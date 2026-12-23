@@ -1,6 +1,9 @@
 //! The review brief (design 1144, ryueda 12.F): in one answer, what a
 //! reviewer needs of a design: its blocks; each component with its part
-//! data and datasheet link; each net with its intent, class and pair; the
+//! data and datasheet link; each jumper with its state, where that came
+//! from and the nets it joins (`jumpers`, ryueda 16.E, when there are
+//! any); each net with its
+//! intent, class and pair; the
 //! findings of ERC, the testbenches, and with a board its DRC, channels
 //! and rails, with their waivers; the checklists' findings and coverage;
 //! the reviews already recorded; the open comments, requests and
@@ -12,6 +15,47 @@ use crate::error::Result;
 use crate::id::Id;
 use crate::session::Session;
 use serde_json::{Value, json};
+
+/// Each jumper of the design (ryueda 16.E), in designator order: its
+/// kind, state and where the state came from, and the nets it joins when
+/// bridged (its ties'), else the nets its pins are on.
+fn jumpers_of(nl: &crate::netlist::Netlist, m: &super::model::Model) -> Vec<Value> {
+    let mut out: Vec<(String, Value)> = nl
+        .occurrences
+        .iter()
+        .enumerate()
+        .filter_map(|(c, o)| {
+            let (state, j) = o.jumper.as_ref()?;
+            let refdes = m.comps[c].refdes.clone();
+            let mut nets: Vec<String> = if *state == crate::libcomp::JumperState::Bridged {
+                nl.ties
+                    .iter()
+                    .filter(|t| t.occurrence == o.reference)
+                    .flat_map(|t| t.nets.iter().cloned())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if nets.is_empty() {
+                nets = o
+                    .pins
+                    .iter()
+                    .filter_map(|p| p.net.map(|n| nl.nets[n].name.clone()))
+                    .collect();
+            }
+            nets.sort();
+            nets.dedup();
+            let kind = serde_json::to_value(j.kind).unwrap_or(Value::Null);
+            Some((
+                refdes.clone(),
+                json!({"refdes": refdes, "kind": kind, "state": state.as_str(),
+                       "from": o.jumper_from.map(|f| f.as_str()), "nets": nets}),
+            ))
+        })
+        .collect();
+    out.sort_by_cached_key(|(d, _)| crate::pdm::bom::designator_key(d));
+    out.into_iter().map(|(_, v)| v).collect()
+}
 
 /// `review.brief`: a design's brief (the project's only design unless
 /// named), its board's when `board` is given.
@@ -59,7 +103,7 @@ pub fn brief(
                            "net": pin.net.map(|n| &nl.nets[n].name), "nc": pin.nc})
                 })
                 .collect();
-            json!({
+            let mut j = json!({
                 "refdes": m.comps[c].refdes,
                 "reference": o.reference,
                 "of": o.of,
@@ -72,9 +116,14 @@ pub fn brief(
                 "mpn": lc.map(|l| l.mpn.as_str()).filter(|s| !s.is_empty()),
                 "dnp": m.comps[c].dnp,
                 "pins": pins,
-            })
+            });
+            if let (Some((state, _)), Some(from)) = (&o.jumper, o.jumper_from) {
+                j["jumper"] = json!({"state": state.as_str(), "from": from.as_str()});
+            }
+            j
         })
         .collect();
+    let jumpers = jumpers_of(&nl, &m);
     let nets: Vec<Value> = nl
         .nets
         .iter()
@@ -105,6 +154,10 @@ pub fn brief(
         "checklists": {"findings": findings, "coverage": coverage},
         "reviews": reviews,
     });
+    // Its jumpers, when it has any (ryueda 16.E).
+    if !jumpers.is_empty() {
+        out["jumpers"] = json!(jumpers);
+    }
     // The testbenches' findings, each run (from the caches when fresh).
     let job = ryu_session::job::Job::default();
     let sims: Vec<Value> = crate::sim::run::blocking(session, Some(&d), &job)?

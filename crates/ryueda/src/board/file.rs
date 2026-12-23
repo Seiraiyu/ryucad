@@ -48,6 +48,9 @@ pub const RULES_KIND: &str = "ryueda.board-rules";
 /// A board's keepouts and drawings (ryueda 7.C).
 pub const KEEPOUTS: &str = "keepouts";
 pub const KEEPOUT_KIND: &str = "ryueda.keepout";
+/// Rooms (ryueda 16.E).
+pub const ROOMS: &str = "rooms";
+pub const ROOM_KIND: &str = super::room::ROOM_KIND;
 /// A board's pours (ryueda 7.D).
 pub const POURS: &str = "pours";
 pub const POUR_KIND: &str = "ryueda.pour";

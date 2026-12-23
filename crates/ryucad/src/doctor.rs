@@ -60,7 +60,7 @@ impl Issue {
 }
 
 /// Every issue code, each with its severity.
-pub const CODES: [(&str, &str); 48] = [
+pub const CODES: [(&str, &str); 52] = [
     ("missing_manifest", "error"),
     ("missing_part_index", "error"),
     ("listed_feature_missing", "error"),
@@ -94,6 +94,10 @@ pub const CODES: [(&str, &str); 48] = [
     ("import_unused", "warning"),
     ("import_large", "warning"),
     ("import_misplaced", "warning"),
+    ("font_file_missing", "error"),
+    ("font_file_changed", "error"),
+    ("font_unused", "warning"),
+    ("font_untracked", "warning"),
     ("bom_item_missing", "warning"),
     ("bom_item_duplicate", "error"),
     ("bom_item_unused", "warning"),
@@ -535,6 +539,7 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
     diagnose_unused(root, &mut issues);
     diagnose_items(&mut issues, root);
     diagnose_imports(root, &part_ids, unit, &mut issues);
+    diagnose_fonts(root, &part_ids, &mut issues);
     diagnose_annotations(root, &mut issues);
     diagnose_measures(root, &mut issues);
     diagnose_templates(root, &mut issues);
@@ -661,6 +666,124 @@ fn diagnose_imports(root: &Path, parts: &[&str], unit: Unit, issues: &mut Vec<Is
             ));
         }
     }
+}
+
+/// The files under `fonts/` and the texts that read them: a name that
+/// isn't `<name>.ttf` or `<name>.otf` is unknown; a file a text names that
+/// is missing, or isn't the bytes its hash says, is an error; one no text
+/// reads is unused; one a text reads that Git doesn't track is
+/// `font_untracked` (a clone wouldn't have it). Each listed sketch is
+/// read as JSON, so one that fails to load is still read.
+fn diagnose_fonts(root: &Path, parts: &[&str], issues: &mut Vec<Issue>) {
+    use crate::doc::project::{FONTS, is_font_path};
+    let is_font = |n: &str| is_font_path(&format!("{FONTS}/{n}"));
+    let entries = names(&root.join(FONTS));
+    classify(root, FONTS, &entries, |n, d| !d && is_font(n), &[], issues);
+    // Each file's readers: a sketch file and the hash its texts recorded.
+    let mut readers: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for part in parts {
+        let Some(list) = listed(root, part) else {
+            continue;
+        };
+        for fid in &list.features {
+            let rel = format!("parts/{part}/features/{fid}.json");
+            let Read::Json(v, _) = read(root, &rel) else {
+                continue;
+            };
+            if v["type"] != "sketch" {
+                continue;
+            }
+            let Some(entities) = v["entities"].as_object() else {
+                continue;
+            };
+            for e in entities.values() {
+                if e["type"] != "text" {
+                    continue;
+                }
+                // Only a project font's path, as the project reads it:
+                // anything else (absolute, `..`, outside `fonts/`) fails
+                // the sketch's own read, and is never followed here.
+                if let (Some(p), Some(h)) =
+                    (e["font"]["file"].as_str(), e["font"]["blake3"].as_str())
+                    && is_font_path(p)
+                {
+                    let by = readers.entry(p.to_owned()).or_default();
+                    if !by.iter().any(|(f, x)| *f == rel && x == h) {
+                        by.push((rel.clone(), h.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+    let mut tracked_files: ryu_session::fresh::Files = BTreeMap::new();
+    for (path, by) in &readers {
+        let mut features: Vec<String> = by.iter().map(|(f, _)| f.clone()).collect();
+        features.dedup();
+        let Some(bytes) = font_bytes(root, path) else {
+            issues.push(issue(
+                "font_file_missing",
+                [features.clone(), vec![path.clone()]].concat(),
+                format!(
+                    "{path} is missing or isn't a regular file, and {} set text in it: restore it from Git, or copy the font into fonts/ again",
+                    features.join(", ")
+                ),
+            ));
+            continue;
+        };
+        let now = blake3::hash(&bytes).to_hex().to_string();
+        let mut changed: Vec<String> = by
+            .iter()
+            .filter(|(_, h)| *h != now)
+            .map(|(f, _)| f.clone())
+            .collect();
+        changed.dedup();
+        if !changed.is_empty() {
+            issues.push(issue(
+                "font_file_changed",
+                [changed.clone(), vec![path.clone()]].concat(),
+                format!(
+                    "{path} isn't the font {} recorded: take its new bytes (the repair re-records its hash on every text set in it), or restore it from Git",
+                    changed.join(", ")
+                ),
+            ));
+        }
+        tracked_files.insert(path.clone(), bytes.into());
+    }
+    for (name, is_dir) in &entries {
+        let path = format!("{FONTS}/{name}");
+        if !*is_dir && is_font(name) && !readers.contains_key(&path) {
+            issues.push(issue(
+                "font_unused",
+                vec![path.clone()],
+                format!("no text reads {path}"),
+            ));
+        }
+    }
+    if let Ok(Some(repo)) = crate::git::Repo::open(root)
+        && let Ok(untracked) = repo.untracked(&tracked_files)
+    {
+        for path in untracked {
+            issues.push(issue(
+                "font_untracked",
+                vec![path.clone()],
+                format!(
+                    "{path} isn't tracked by Git, and texts are set in it: a clone won't have it, so its rebuild won't reproduce there; `git add {path}`"
+                ),
+            ));
+        }
+    }
+}
+
+/// The bytes of project font `path` (`fonts/<name>.ttf` or `.otf`), when
+/// it names one and is a file there, as the project loads it
+/// ([`crate::doc::project::is_font_path`]; a link is followed, and a
+/// device is no font): never a file outside the project's names, nor
+/// one that never ends.
+fn font_bytes(root: &Path, path: &str) -> Option<Vec<u8>> {
+    let at = root.join(path);
+    (crate::doc::project::is_font_path(path) && fs::metadata(&at).is_ok_and(|m| m.is_file()))
+        .then(|| fs::read(&at).ok())
+        .flatten()
 }
 
 /// Each assembly with fixed instances an import made that aren't where
@@ -2557,6 +2680,34 @@ fn plan(
                 });
             }
         }
+        "font_file_changed" => {
+            let path = i.files.last().expect("the font file");
+            if let Some(bytes) = font_bytes(root, path) {
+                let now = blake3::hash(&bytes).to_hex().to_string();
+                let mut changes = Vec::new();
+                for rel in &i.files[..i.files.len() - 1] {
+                    let Read::Json(mut v, _) = read(root, rel) else {
+                        continue;
+                    };
+                    if let Some(es) = v.get_mut("entities").and_then(Value::as_object_mut) {
+                        for e in es.values_mut() {
+                            if e["type"] == "text" && e["font"]["file"] == path.as_str() {
+                                e["font"]["blake3"] = json!(now);
+                            }
+                        }
+                    }
+                    changes.push(write(rel, canonical_bytes(&v)));
+                }
+                out.push(Repair {
+                    id: id("rehash"),
+                    summary: format!(
+                        "take {path} as it is now: every text set in it records its new BLAKE3"
+                    ),
+                    changes,
+                    params: Vec::new(),
+                });
+            }
+        }
         "import_unused" => out.push(Repair {
             id: id("delete"),
             summary: format!("delete {first}, which nothing reads (Git's history keeps it)"),
@@ -3292,6 +3443,185 @@ pub(crate) mod tests {
         assert!(!r.join("imports/old.step").exists());
         fs::remove_file(r.join("imports/Notes.txt")).unwrap();
         assert_eq!(codes(r), []);
+    }
+
+    #[test]
+    fn font_files_are_checked_against_their_texts() {
+        let dir = healthy();
+        let r = dir.path();
+        let bytes = ryu_draw::font::outline::Bundled::InterRegular.bytes();
+        let hash = blake3::hash(bytes).to_hex().to_string();
+        let t = "parts/p/features/t.json";
+        let sketch = |h: &str| {
+            canonical::to_string(&json!({
+                "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",
+                "type": "sketch", "plane": "xy", "constraints": {},
+                "entities": {
+                    "p1": {"type": "point", "m": [0, 0]},
+                    "t1": {"type": "text", "text": "A", "height": "3 mm", "at": "p1",
+                           "font": {"file": "fonts/inter.ttf", "blake3": h}},
+                    "t2": {"type": "text", "text": "B", "height": "3 mm", "at": "p1",
+                           "font": {"file": "fonts/inter.ttf", "blake3": h}}}}))
+        };
+        w(r, t, &sketch(&hash));
+        w(
+            r,
+            "parts/p/part.json",
+            &canonical::to_string(&json!({"features": ["a", "b", "t"], "format": 1,
+                                          "kind": "ryucad.part"})),
+        );
+        let fonts = |r: &std::path::Path| -> Vec<(&'static str, Vec<String>)> {
+            codes(r)
+                .into_iter()
+                .filter(|(c, _)| c.starts_with("font_"))
+                .collect()
+        };
+        let path = "fonts/inter.ttf".to_owned();
+        assert_eq!(
+            fonts(r),
+            [("font_file_missing", vec![t.to_owned(), path.clone()])]
+        );
+        fs::create_dir_all(r.join("fonts")).unwrap();
+        fs::write(r.join(&path), bytes).unwrap();
+        assert_eq!(fonts(r), []);
+        // Replaced by another face: both texts re-recorded in one change.
+        let other = ryu_draw::font::outline::Bundled::InterSemiBold.bytes();
+        fs::write(r.join(&path), other).unwrap();
+        assert_eq!(
+            fonts(r),
+            [("font_file_changed", vec![t.to_owned(), path.clone()])]
+        );
+        let repairs = offered(r);
+        let rehash = repairs
+            .keys()
+            .find(|k| k.starts_with("font_file_changed:rehash:"))
+            .unwrap()
+            .clone();
+        fix(r, &[&repairs[&rehash]], Params::default());
+        let now = blake3::hash(other).to_hex().to_string();
+        assert_eq!(fs::read_to_string(r.join(t)).unwrap(), sketch(&now));
+        assert_eq!(fonts(r), []);
+        // A file no text reads, and a name that isn't a font's.
+        fs::write(r.join("fonts/old.otf"), b"x").unwrap();
+        fs::write(r.join("fonts/Notes.txt"), b"x").unwrap();
+        let c = codes(r);
+        assert!(
+            c.contains(&("font_unused", vec!["fonts/old.otf".to_owned()])),
+            "{c:?}"
+        );
+        assert!(
+            c.contains(&("unknown_file", vec!["fonts/Notes.txt".to_owned()])),
+            "{c:?}"
+        );
+        fs::remove_file(r.join("fonts/old.otf")).unwrap();
+        fs::remove_file(r.join("fonts/Notes.txt")).unwrap();
+        // In a repository that hasn't added it, the file a text reads is
+        // untracked; added, it isn't.
+        let git = |args: &[&str]| {
+            let out = ryupdm::git_env::isolated()
+                .args(args)
+                .current_dir(r)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        assert_eq!(fonts(r), [("font_untracked", vec![path.clone()])]);
+        git(&["add", "fonts/inter.ttf"]);
+        assert_eq!(fonts(r), []);
+    }
+
+    /// #1972's review: a text's font path that isn't a project font's
+    /// (absolute, through `..`, a device) is never read, hashed, nor
+    /// re-recorded by a repair; and a project font that is a link to a
+    /// device is no file, there or in the project's load.
+    #[test]
+    fn font_paths_outside_the_project_are_never_read() {
+        let dir = healthy();
+        let r = dir.path();
+        let outside = tempfile::tempdir().unwrap();
+        let theirs = outside.path().join("secret.ttf");
+        fs::write(&theirs, b"not yours").unwrap();
+        let zero = "0".repeat(64);
+        let t = "parts/p/features/t.json";
+        w(
+            r,
+            "parts/p/part.json",
+            &canonical::to_string(&json!({"features": ["a", "b", "t"], "format": 1,
+                                          "kind": "ryucad.part"})),
+        );
+        let up = format!(
+            "fonts/{}/secret.ttf",
+            std::iter::repeat_n("..", r.components().count() + 1)
+                .collect::<Vec<_>>()
+                .join("/")
+        );
+        for path in [
+            theirs.to_str().unwrap().to_owned(),
+            "/dev/zero".to_owned(),
+            "../secret.ttf".to_owned(),
+            up,
+            // Windows' separator and drives: outside the project there.
+            r"fonts/..\..\..\secret.ttf".to_owned(),
+            "fonts/C:secret.ttf".to_owned(),
+        ] {
+            let sketch = canonical::to_string(&json!({
+                "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",
+                "type": "sketch", "plane": "xy", "constraints": {},
+                "entities": {
+                    "p1": {"type": "point", "m": [0, 0]},
+                    "t1": {"type": "text", "text": "A", "height": "3 mm", "at": "p1",
+                           "font": {"file": path, "blake3": zero}}}}));
+            w(r, t, &sketch);
+            let issues = diagnose(r);
+            assert!(
+                issues
+                    .iter()
+                    .all(|i| !i.code.starts_with("font_file") && !i.files.contains(&path)),
+                "{path}: {:?}",
+                issues
+                    .iter()
+                    .map(|i| (i.code, &i.files))
+                    .collect::<Vec<_>>()
+            );
+            let repairs = offered(r);
+            assert!(
+                repairs.keys().all(|k| !k.starts_with("font_file")),
+                "{path}: {repairs:?}"
+            );
+            assert_eq!(fs::read_to_string(r.join(t)).unwrap(), sketch, "{path}");
+        }
+        // A project font that links to a device is missing, not read.
+        #[cfg(unix)]
+        {
+            let path = "fonts/zero.ttf".to_owned();
+            fs::create_dir_all(r.join("fonts")).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", r.join(&path)).unwrap();
+            w(
+                r,
+                t,
+                &canonical::to_string(&json!({
+                    "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",
+                    "type": "sketch", "plane": "xy", "constraints": {},
+                    "entities": {
+                        "p1": {"type": "point", "m": [0, 0]},
+                        "t1": {"type": "text", "text": "A", "height": "3 mm", "at": "p1",
+                               "font": {"file": path, "blake3": zero}}}})),
+            );
+            let c = codes(r);
+            assert!(
+                c.contains(&("font_file_missing", vec![t.to_owned(), path.clone()])),
+                "{c:?}"
+            );
+            assert!(
+                !c.iter().any(|(code, _)| *code == "font_file_changed"),
+                "{c:?}"
+            );
+        }
     }
 
     #[test]

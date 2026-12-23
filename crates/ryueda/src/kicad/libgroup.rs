@@ -94,6 +94,9 @@ pub fn group(
         sym: String,
         footprint: Option<String>,
         exclude: bool,
+        /// Its symbol is from KiCad's `Jumper` library (ryueda 16.E), and
+        /// the jumper its name states.
+        jumper: Option<Option<crate::libcomp::Jumper>>,
     }
     let mut groups: BTreeMap<String, Vec<Part>> = BTreeMap::new();
     for (ck, info) in &built.comps {
@@ -138,6 +141,11 @@ pub fn group(
             sym: sym.clone(),
             footprint,
             exclude: it.exclude_from_sim,
+            jumper: info
+                .lib_id
+                .split_once(':')
+                .filter(|(l, _)| super::import::jumper_symbol_library(l))
+                .map(|(_, n)| super::import::kicad_jumper(n)),
         });
     }
     let mut taken: BTreeMap<String, usize> = BTreeMap::new();
@@ -157,6 +165,12 @@ pub fn group(
         *n += 1;
         let key = if *n == 1 { base } else { format!("{base} {n}") };
         let mut fields = fields_of(&first.props);
+        if let Some(j) = &first.jumper {
+            fields.category = Some(ryueda_parts::category::Category::Jumper);
+            if j.is_some() {
+                fields.jumper = j.clone();
+            }
+        }
         let symbol_pins: Vec<String> = lib
             .symbols
             .get(&first.sym)

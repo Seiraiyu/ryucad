@@ -121,6 +121,8 @@ const KEEPOUT: &[F] = &[
     F("polygon", "polygon", Q::Points),
     F("keeps", "keeps", Q::Plain),
     F("layers", "layers", Q::Plain),
+    // An access keepout's height (ryueda 16.E): parts taller are kept out.
+    F("max_height", "max_height_nm", Q::Len),
 ];
 
 const FIELD: &[F] = &[

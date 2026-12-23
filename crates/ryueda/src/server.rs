@@ -3150,7 +3150,9 @@ fn dispatch(
             board, codes, si, ..
         } => crate::board::cmd::drc(session, &board, &codes, si),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
-        Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
+        Request::BoardRulesShow { board, builtin } => {
+            crate::board::rulecmd::show(session.project(), &board, builtin)
+        }
         Request::BoardRulesSet {
             board,
             class,
@@ -3462,6 +3464,47 @@ fn dispatch(
         } => {
             crate::board::keepcmd::delete(session, &board, &keepouts, expected_revision.as_deref())
         }
+        Request::BoardRoomAdd {
+            board,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            id,
+            ops,
+            expected_revision,
+        } => {
+            let sides = (!sides.is_empty()).then(|| json!(sides));
+            let one = json!({"contour": contour, "rect": rect, "parts": parts,
+                             "sides": sides, "strict": strict, "id": id});
+            crate::board::roomcmd::add(
+                session,
+                &board,
+                crate::board::route::asks(ops, one)?,
+                expected_revision.as_deref(),
+            )
+        }
+        Request::BoardRoomEdit {
+            board,
+            room,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            expected_revision,
+        } => {
+            let sides = (!sides.is_empty()).then(|| json!(sides));
+            let a = json!({"contour": contour, "rect": rect, "parts": parts,
+                           "sides": sides, "strict": strict});
+            crate::board::roomcmd::edit(session, &board, &room, &a, expected_revision.as_deref())
+        }
+        Request::BoardRoomDelete {
+            board,
+            rooms,
+            expected_revision,
+        } => crate::board::roomcmd::delete(session, &board, &rooms, expected_revision.as_deref()),
         Request::BoardPourAdd {
             board,
             net,

@@ -372,6 +372,8 @@ impl Connectivity {
                     .filter(|f| f.whole)
                     .map(|f| f.id.as_str().to_owned())
                     .collect();
+                // ryueda 16.E: a jumper's state or groups.
+                self.built.ties = s.ties.clone();
                 if renamed_board {
                     // Every reference names the board.
                     self.built.by_ref.clear();

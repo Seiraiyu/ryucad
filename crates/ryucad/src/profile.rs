@@ -48,6 +48,9 @@ pub struct Keys {
     /// sketch's points, a face's vertices by name. A loft starts a loop at
     /// one of them.
     pub points: BTreeMap<Id, Point2>,
+    /// A text segment's key, and where it came from (plan 55.B): its
+    /// entity is in `segments` too.
+    pub texts: BTreeMap<u128, crate::text::Origin>,
 }
 
 impl Keys {
@@ -77,6 +80,26 @@ impl Keys {
             ProfileError::ChainBroken { after, .. } => vec![self.segment(after)],
             _ => Vec::new(),
         };
+        out.dedup();
+        out
+    }
+
+    /// The text characters the kernel's profile fault names, if any.
+    pub fn chars_of(&self, e: &ProfileError) -> Vec<usize> {
+        let keys: Vec<u128> = match *e {
+            ProfileError::BadRange { segment }
+            | ProfileError::ShortSegment { segment }
+            | ProfileError::ClosedSegmentNotAlone { segment }
+            | ProfileError::SeamLoop { segment } => vec![segment.0],
+            ProfileError::NotClosed { after, .. } => vec![after.0],
+            ProfileError::Touching { a, b } => vec![a.0, b.0],
+            _ => Vec::new(),
+        };
+        let mut out: Vec<usize> = keys
+            .iter()
+            .filter_map(|k| self.texts.get(k).map(|o| o.char))
+            .collect();
+        out.sort_unstable();
         out.dedup();
         out
     }
@@ -169,15 +192,42 @@ pub(crate) fn segment(
             let circle = Circle2::new(frame, *r_m).map_err(degenerate)?;
             (Curve2::Circle2(circle), 0.0, TAU)
         }
-        Geometry::Point { .. } => unreachable!("loops hold curves"),
+        Geometry::Point { .. } | Geometry::Text(_) => unreachable!("loops hold curves"),
     };
     let (t0, t1) = if reversed { (t1, t0) } else { (t0, t1) };
     Ok(Segment { key, curve, t0, t1 })
 }
 
-/// The profile of a solved sketch: every closed loop, or only those that
-/// hold one of `chosen`'s entities. Faults are `profile_invalid`, naming
-/// the sketch's entities.
+/// Each non-construction text of `solved` that `chosen` selects (every
+/// one when it is empty), united, as loops keyed in `keys`.
+fn text_loops(solved: &Solved, chosen: &[Id], keys: &mut Keys) -> Result<Vec<Loop>> {
+    let mut out = Vec::new();
+    for (id, t) in &solved.texts {
+        if t.construction || !(chosen.is_empty() || chosen.contains(id)) {
+            continue;
+        }
+        let u = crate::text::united(t)?;
+        for l in &u.loops {
+            keys.loops.insert(l.key.0, id.clone());
+            for g in &l.segments {
+                keys.segments.insert(g.key.0, id.clone());
+                keys.texts.insert(g.key.0, u.origins[&g.key.0].clone());
+            }
+            out.push(l.clone());
+        }
+    }
+    Ok(out)
+}
+
+/// Whether `c` is a text of `solved` that makes loops.
+fn is_text(solved: &Solved, c: &Id) -> bool {
+    solved.texts.get(c).is_some_and(|t| !t.construction)
+}
+
+/// The profile of a solved sketch: every closed loop and every text's
+/// united glyphs, or only the loops that hold one of `chosen`'s entities
+/// and the texts it names (ryucad 55.B). Faults are `profile_invalid`,
+/// naming the sketch's entities, and a text's characters (`chars`).
 pub fn profile(
     part: &Id,
     sketch: &Id,
@@ -186,7 +236,7 @@ pub fn profile(
 ) -> Result<(ValidProfile, Keys)> {
     let all = &solved.report.loops;
     for c in chosen {
-        if !all.iter().any(|l| l.iter().any(|(e, _)| e == c)) {
+        if !is_text(solved, c) && !all.iter().any(|l| l.iter().any(|(e, _)| e == c)) {
             return Err(Error::new(
                 Code::ProfileInvalid,
                 format!("{c} is not on a closed loop of sketch {sketch}"),
@@ -198,13 +248,6 @@ pub fn profile(
         .iter()
         .filter(|l| chosen.is_empty() || l.iter().any(|(e, _)| chosen.contains(e)))
         .collect();
-    if loops.is_empty() {
-        return Err(Error::new(
-            Code::ProfileInvalid,
-            format!("sketch {sketch} has no closed loop to sweep"),
-        )
-        .with("entities", Vec::<Id>::new()));
-    }
     let mut keys = Keys::default();
     let mut out = Vec::new();
     for l in loops {
@@ -228,6 +271,14 @@ pub fn profile(
             key: LoopKey(lk),
             segments,
         });
+    }
+    out.extend(text_loops(solved, chosen, &mut keys)?);
+    if out.is_empty() {
+        return Err(Error::new(
+            Code::ProfileInvalid,
+            format!("sketch {sketch} has no closed loop to sweep"),
+        )
+        .with("entities", Vec::<Id>::new()));
     }
     let frame = Frame::from_rigid(&solved.frame).map_err(|e| {
         Error::new(Code::Internal, "a sketch frame that isn't one").with("kernel", format!("{e:?}"))
@@ -256,7 +307,7 @@ pub fn surface(
     let on_loop = |c: &Id| report.loops.iter().any(|l| l.iter().any(|(e, _)| e == c));
     let on_chain = |c: &Id| report.open.iter().any(|(es, _)| es.contains(c));
     for c in chosen {
-        if !on_loop(c) && !on_chain(c) {
+        if !is_text(solved, c) && !on_loop(c) && !on_chain(c) {
             return Err(Error::new(
                 Code::ProfileInvalid,
                 format!("{c} is on no loop or open chain of sketch {sketch}"),
@@ -289,6 +340,7 @@ pub fn surface(
             segments,
         });
     }
+    loops.extend(text_loops(solved, chosen, &mut keys)?);
     let mut chains = Vec::new();
     for ((entities, _), walk) in report.open.iter().zip(&report.paths) {
         if !picked(&entities.iter().collect::<Vec<_>>()) {
@@ -627,6 +679,22 @@ pub fn of_face(
     Ok((valid, keys))
 }
 
+/// `v`, a swept entity's origin, with text segment `k`'s character, glyph,
+/// contour and run, and its piece where the union cut it (ryucad 55.B);
+/// `v` alone for a segment of a sketch curve.
+fn texted(keys: &Keys, mut v: Value, k: u128) -> Value {
+    if let Some(t) = keys.texts.get(&k) {
+        v["char"] = json!(t.char);
+        v["glyph"] = json!(t.glyph.to_string());
+        v["contour"] = json!(t.contour);
+        v["run"] = json!(t.run);
+        if let Some(piece) = t.piece {
+            v["piece"] = json!(piece);
+        }
+    }
+    v
+}
+
 /// Where each entity of a sweep came from, by the hex of its stable name:
 /// a side from its sketch entity, a cap from its loop and end, an edge or
 /// vertex from the entities either side of it. These are the names the
@@ -668,16 +736,24 @@ pub fn origins(
                 .map(|g| derive(R::Segment, &[Name::from_u128(g.key.0)]))
                 .collect();
             for (k, e) in ids.iter().enumerate() {
+                let g = l.segments[k].key.0;
                 let side = derive(R::Side, &[stands[k]]);
-                put(side, json!({"sketch": sketch, "entity": e}));
+                put(
+                    side,
+                    texted(keys, json!({"sketch": sketch, "entity": e}), g),
+                );
                 put(
                     derive(R::AxisEdge, &[stands[k]]),
-                    json!({"sketch": sketch, "entity": e, "axis": true}),
+                    texted(
+                        keys,
+                        json!({"sketch": sketch, "entity": e, "axis": true}),
+                        g,
+                    ),
                 );
                 for (end, cap) in caps {
                     put(
                         derive(R::CapEdge, &[cap, side]),
-                        json!({"sketch": sketch, "entity": e, "cap": end}),
+                        texted(keys, json!({"sketch": sketch, "entity": e, "cap": end}), g),
                     );
                 }
                 // The profile vertex between this curve and the one before.
@@ -765,7 +841,8 @@ pub(crate) fn sketch_invalid(sketch: &Id, keys: &Keys, e: ryukei::Error) -> Erro
     match e {
         ryukei::Error::InvalidProfile(p) => {
             let entities = keys.of_fault(&p);
-            Error::new(
+            let chars = keys.chars_of(&p);
+            let err = Error::new(
                 Code::ProfileInvalid,
                 format!(
                     "sketch {sketch}: {} ({})",
@@ -778,7 +855,12 @@ pub(crate) fn sketch_invalid(sketch: &Id, keys: &Keys, e: ryukei::Error) -> Erro
                 ),
             )
             .with("entities", &entities)
-            .with("kernel", format!("{p:?}"))
+            .with("kernel", format!("{p:?}"));
+            if chars.is_empty() {
+                err
+            } else {
+                err.with("chars", chars)
+            }
         }
         e => Error::new(Code::ProfileInvalid, format!("sketch {sketch}: {e}"))
             .with("kernel", format!("{e:?}")),
@@ -791,6 +873,153 @@ mod tests {
     use crate::doc::sketch::Sketch;
     use crate::units::Unit;
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    /// The rectangle fixture (20 × 10 mm) with point p9 at `at` (mm) and
+    /// text t1 of `fields`, solved, its texts laid out.
+    fn with_text(at: [f64; 2], fields: serde_json::Value) -> Solved {
+        let mut t = json!({"type": "text", "at": "p9"});
+        for (k, v) in fields.as_object().unwrap() {
+            t[k] = v.clone();
+        }
+        let mut f = crate::doc::fixtures::rectangle();
+        f["format"] = json!(crate::doc::sketch::TEXT_FORMAT);
+        f["entities"]["p9"] = json!({"type": "point", "m": [at[0] / 1000.0, at[1] / 1000.0]});
+        f["entities"]["t1"] = t;
+        let p = [(
+            "width".to_owned(),
+            crate::expr::Expr::parse("20 mm").unwrap(),
+        )]
+        .into();
+        let env = crate::expr::Env::new(&p);
+        let s: Sketch = match crate::doc::files::Feature::from_json(&f, Unit::Mm, &env).unwrap() {
+            crate::doc::files::Feature::Sketch(s) => s,
+            _ => unreachable!(),
+        };
+        crate::sketch::solve(&id("s"), &s)
+            .unwrap()
+            .with_texts(&Id::parse("p", "part").unwrap(), &id("s"), &BTreeMap::new())
+            .unwrap()
+    }
+
+    #[test]
+    fn text_inside_a_rectangle_makes_holes_and_islands() {
+        let p = Id::parse("p", "part").unwrap();
+        let h = with_text(
+            [10.0, 5.0],
+            json!({"text": "H", "height": "5 mm",
+            "align": "center", "valign": "middle"}),
+        );
+        let (v, keys) = profile(&p, &id("s"), &h, &[]).unwrap();
+        assert_eq!(v.lumps().len(), 1);
+        assert_eq!(v.lumps()[0].holes.len(), 1);
+        let hole = &v.lumps()[0].holes[0];
+        assert!(
+            hole.segments
+                .iter()
+                .all(|g| keys.segments[&g.key.0] == id("t1"))
+        );
+        assert!(
+            hole.segments
+                .iter()
+                .all(|g| keys.texts[&g.key.0].glyph == 'H')
+        );
+        // An O's counter is an island in its hole.
+        let o = with_text(
+            [10.0, 5.0],
+            json!({"text": "O", "height": "5 mm",
+            "align": "center", "valign": "middle"}),
+        );
+        let (v, _) = profile(&p, &id("s"), &o, &[]).unwrap();
+        assert_eq!(v.lumps().len(), 2);
+        // Chosen alone, the text is the profile.
+        let (v, _) = profile(&p, &id("s"), &o, &[id("t1")]).unwrap();
+        assert_eq!(v.lumps().len(), 1);
+        assert_eq!(v.lumps()[0].holes.len(), 1);
+        // Construction text makes no loop.
+        let c = with_text(
+            [10.0, 5.0],
+            json!({"text": "O", "height": "5 mm", "construction": true}),
+        );
+        let (v, _) = profile(&p, &id("s"), &c, &[]).unwrap();
+        assert_eq!((v.lumps().len(), v.lumps()[0].holes.len()), (1, 0));
+        let e = profile(&p, &id("s"), &c, &[id("t1")]).unwrap_err();
+        assert_eq!(e.code, Code::ProfileInvalid);
+    }
+
+    #[test]
+    fn text_touching_a_line_is_refused_naming_both() {
+        let p = Id::parse("p", "part").unwrap();
+        // On l1's line (y = 0), baseline start: the H's feet lie along it.
+        let s = with_text([5.0, 0.0], json!({"text": "H", "height": "5 mm"}));
+        let e = profile(&p, &id("s"), &s, &[]).unwrap_err();
+        assert_eq!(e.code, Code::ProfileInvalid);
+        let entities = e.details["entities"].as_array().unwrap();
+        assert!(
+            entities.contains(&json!("t1")) && entities.contains(&json!("l1")),
+            "{e:?}"
+        );
+        assert_eq!(e.details["chars"], json!([0]));
+    }
+
+    #[test]
+    fn faces_swept_from_text_name_their_character_glyph_contour_and_run() {
+        use ryukei::name::{Name, Role, SweepRole as R};
+        let p = Id::parse("p", "part").unwrap();
+        let s = with_text([30.0, 30.0], json!({"text": "AH", "height": "5 mm"}));
+        let (v, keys) = profile(&p, &id("s"), &s, &[id("t1")]).unwrap();
+        let key = OpKey::from_bytes(b"ryucad.feature\0p\0e");
+        let (body, _) = ryukei::sweep::extrude(key, &v, v.frame().z().get(), 0.0, 0.001).unwrap();
+        let o = origins(key, &id("s"), &v, &keys);
+        for f in body.faces() {
+            assert!(o.contains_key(&body.face(f).unwrap().name.to_string()));
+        }
+        let h = keys.texts.iter().find(|(_, x)| x.glyph == 'H').unwrap();
+        let side = Name::derive(
+            key,
+            Role::Sweep(R::Side),
+            &[Name::derive(
+                key,
+                Role::Sweep(R::Segment),
+                &[Name::from_u128(*h.0)],
+            )],
+        );
+        assert_eq!(
+            o[&side.to_string()],
+            json!({"sketch": "s", "entity": "t1", "char": 1, "glyph": "H",
+                   "contour": h.1.contour, "run": h.1.run})
+        );
+    }
+
+    #[test]
+    fn a_text_beside_a_rectangle_leaves_the_rectangles_profile_alone() {
+        let p = Id::parse("p", "part").unwrap();
+        let s = crate::sketch::tests::solve_ops(json!([
+            {"op": "add", "id": "a", "type": "point", "at": [0, 0]},
+            {"op": "add", "id": "b", "type": "point", "at": [40, 0]},
+            {"op": "add", "id": "c", "type": "point", "at": [40, 20]},
+            {"op": "add", "id": "d", "type": "point", "at": [0, 20]},
+            {"op": "add", "id": "l1", "type": "line", "start": "a", "end": "b"},
+            {"op": "add", "id": "l2", "type": "line", "start": "b", "end": "c"},
+            {"op": "add", "id": "l3", "type": "line", "start": "c", "end": "d"},
+            {"op": "add", "id": "l4", "type": "line", "start": "d", "end": "a"},
+            {"op": "add", "id": "q", "type": "point", "at": [100, 100]},
+            {"op": "add", "id": "t1", "type": "text", "text": "HI", "at": "q", "height": "5 mm"}
+        ]));
+        assert!(s.report.converged);
+        // Only the rectangle is a solver loop; the text's loops come in Task 14.
+        assert_eq!(s.report.loops.len(), 1);
+        let (v, _) = profile(&p, &id("s"), &s, &[]).unwrap();
+        assert_eq!(v.lumps().len(), 1);
+        let key = OpKey::from_bytes(b"ryucad.feature\0p\0e");
+        let (body, _) = ryukei::sweep::extrude(key, &v, v.frame().z().get(), 0.0, 0.002).unwrap();
+        assert_eq!(body.faces().count(), 6);
+        // The anchor is where the solve left it, and the text drew nothing.
+        let q = &s.sketch.entities[&id("q")].geometry;
+        assert_eq!(*q, crate::doc::sketch::Geometry::Point { m: [0.1, 0.1] });
+        let view = crate::sketch_view::drawing(&s, 0.1, crate::units::Unit::Mm);
+        assert!(view.curves.iter().all(|c| c.entity.as_str() != "t1"));
+    }
 
     fn id(s: &str) -> Id {
         Id::parse(s, "entity").unwrap()

@@ -35,6 +35,13 @@ pub struct Model<'a> {
     pub nets: Vec<Net>,
     /// Each net's pins: (component, pin) indices.
     pub on: Vec<Vec<(usize, usize)>>,
+    /// Each net's representative in the group bridged jumpers tie it
+    /// into ([`Netlist::tied`], ryueda 16.E).
+    pub tie_of: Vec<usize>,
+    /// The tied groups by representative ([`Netlist::tie_groups`]).
+    pub groups: std::sync::OnceLock<std::collections::BTreeMap<usize, Vec<usize>>>,
+    /// `0..nets`, so an untied net's group is a slice of itself.
+    pub index: Vec<usize>,
 }
 
 /// A name normalised for matching: letters and digits, upper case
@@ -117,7 +124,25 @@ impl<'a> Model<'a> {
             comps,
             nets,
             on,
+            tie_of: nl.tied(),
+            groups: Default::default(),
+            index: (0..nl.nets.len()).collect(),
         }
+    }
+
+    /// The nets tied into one with `n` by bridged jumpers, `n` among them
+    /// (ryueda 16.E).
+    pub fn group(&self, n: usize) -> impl Iterator<Item = usize> + '_ {
+        // Most designs tie nothing: no scan of every net per call (#1976
+        // review); a tied net's group is gathered once.
+        let groups = self
+            .groups
+            .get_or_init(|| crate::netlist::Netlist::tie_groups(&self.tie_of));
+        let g: &[usize] = match groups.get(&self.tie_of[n]) {
+            Some(g) => g,
+            None => std::slice::from_ref(&self.index[n]),
+        };
+        g.iter().copied()
     }
 
     /// A pin's reference (`mitayi/u3/26`), as ERC's findings name pins.

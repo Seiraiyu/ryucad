@@ -185,15 +185,97 @@ pub(crate) fn judge_one(
     }
 }
 
-/// Every placed part's constraints, judged (a DRC rule).
-pub fn constraints(board: &str, b: &BoardFiles, occs: &[Occ], s: &BoardShapes) -> Vec<Finding> {
+/// Every placed part's constraints, judged (a DRC rule), and its
+/// rotation against its rules' (ryueda 16.E).
+pub fn constraints(
+    board: &str,
+    b: &BoardFiles,
+    occs: &[Occ],
+    s: &BoardShapes,
+    rules: &Rules,
+) -> Vec<Finding> {
     let mut out = Vec::new();
+    let mut placed = Vec::new();
     for o in occs {
         let Some(Ok(pl)) = b.placements.get(&o.reference).map(|l| l.item.as_ref()) else {
             continue;
         };
         for c in &pl.constraints {
             out.extend(judge_one(board, o.label(), &o.reference, s, pl, c));
+        }
+        placed.push((format!("{board}:{}", o.label()), pl));
+    }
+    out.extend(by_rules(board, rules, &placed));
+    out
+}
+
+/// Parts on a side their rules forbid (an error), turned to a rotation
+/// their rules don't list, or polarised parts off their group's rotation
+/// (warnings) (ryueda 16.E). `placed` is each part's owner
+/// (`<board>:<label>`) and placement.
+pub fn by_rules(board: &str, rules: &Rules, placed: &[(String, &Placement)]) -> Vec<Finding> {
+    let labels = rules.labels();
+    let mut out = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<(&str, i64)>> = Default::default();
+    for (owner, pl) in placed {
+        let subj = rules.subject_owner(owner, &labels);
+        let rot = pl.rotation_mdeg.rem_euclid(360_000);
+        if let Some((allowed, src)) = rules.sides_of(&subj)
+            && !allowed.contains(&pl.side)
+        {
+            out.push(finding(
+                Code::PlacementSide,
+                Severity::Error,
+                board,
+                vec![owner.clone()],
+                format!(
+                    "{owner} is on the {}, which its rules ({src}) forbid",
+                    pl.side.name()
+                ),
+                json!({"side": pl.side, "allowed": allowed, "rule": src}),
+            ));
+        }
+        if let Some((allowed, src)) = rules.orientations_of(&subj)
+            && !allowed.contains(&rot)
+        {
+            out.push(finding(
+                Code::PlacementOrientation,
+                Severity::Warning,
+                board,
+                vec![owner.clone()],
+                format!(
+                    "{owner} is turned {} mdeg, which its rules ({src}) don't list",
+                    pl.rotation_mdeg
+                ),
+                json!({"rotation_mdeg": pl.rotation_mdeg, "allowed": allowed, "rule": src}),
+            ));
+        }
+        if let Some(src) = rules.polarised_same_of(&subj) {
+            groups.entry(src).or_default().push((owner, rot));
+        }
+    }
+    for (src, parts) in groups {
+        let mut count: std::collections::BTreeMap<i64, usize> = Default::default();
+        for (_, r) in &parts {
+            *count.entry(*r).or_default() += 1;
+        }
+        // The most common rotation, ties to the lower angle.
+        let Some(win) = count
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+            .map(|(r, _)| *r)
+        else {
+            continue;
+        };
+        for (owner, r) in parts.into_iter().filter(|(_, r)| *r != win) {
+            out.push(finding(
+                Code::PlacementOrientation,
+                Severity::Warning,
+                board,
+                vec![owner.to_owned()],
+                format!("{owner} is turned {r} mdeg; its polarised group ({src}) is at {win}"),
+                json!({"rotation_mdeg": r, "allowed": [win], "rule": src, "polarised_same": true}),
+            ));
         }
     }
     out
@@ -282,6 +364,7 @@ fn blocked(
     pads: &[PadInfo],
     body: &Shape,
     others: &[Other],
+    rooms: &[PartRoom],
     opts: &BodyOptions,
 ) -> Option<String> {
     let n = s.n();
@@ -326,6 +409,16 @@ fn blocked(
             return Some(k.reference.clone());
         }
     }
+    // ryueda 16.E: a room's part stays wholly inside it, and a stranger
+    // out of a strict one.
+    for r in rooms {
+        if r.belongs && !r.area.holds(&b) {
+            return Some(format!("room {} holds it", r.reference));
+        }
+        if !r.belongs && r.strict && r.area.touches(&b) {
+            return Some(format!("strict room {}", r.reference));
+        }
+    }
     for p in pads {
         let Some(pb) = p.copper.bounds() else {
             continue;
@@ -350,6 +443,43 @@ fn blocked(
         }
     }
     None
+}
+
+/// A room as one part's search sees it (ryueda 16.E): its area, and
+/// whether the part belongs in it (its query names the part, and it holds
+/// the part's side), judged once a search.
+struct PartRoom {
+    reference: String,
+    area: super::room::Area,
+    bounds: Option<Rect>,
+    belongs: bool,
+    strict: bool,
+}
+
+/// The rooms that bear on a part placed on `side`: the ones it belongs
+/// in, and the strict ones it doesn't.
+fn part_rooms(
+    s: &BoardShapes,
+    rules: &Rules,
+    owner: &str,
+    side: PlacementSide,
+    opts: &BodyOptions,
+) -> Vec<PartRoom> {
+    let labels = rules.labels();
+    s.rooms
+        .iter()
+        .filter_map(|r| {
+            let named = r.parts.matches(&rules.subject_owner(owner, &labels));
+            let belongs = named && (r.sides.is_empty() || r.sides.contains(&side));
+            (belongs || r.strict).then(|| PartRoom {
+                reference: r.reference.clone(),
+                area: super::room::Area::of(&r.shape, opts),
+                bounds: r.shape.bounds(),
+                belongs,
+                strict: r.strict,
+            })
+        })
+        .collect()
 }
 
 /// Whether one constraint holds for a candidate's copper and body.
@@ -464,6 +594,23 @@ pub fn legal_sites(
         )
         .with("param", "side"));
     }
+    let owner = format!("{board}:{}", o.label());
+    let labels = rules.labels();
+    if let Some((sides, src)) = rules.sides_of(&rules.subject_owner(&owner, &labels))
+        && !sides.contains(&ask.side)
+    {
+        let names: Vec<&str> = sides.iter().map(|x| x.name()).collect();
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "the part's rules ({src}) permit only the {}, but --side is {}",
+                names.join(" and "),
+                ask.side.name()
+            ),
+        )
+        .with("param", "side")
+        .with("rule", src));
+    }
     let opts = BodyOptions::default();
     let n = s.n();
     let fields = super::file::PartFields::default();
@@ -524,6 +671,13 @@ pub fn legal_sites(
             "the legaliser needs --near or --edge",
         ));
     };
+    let rooms = part_rooms(s, rules, &owner, ask.side, &opts);
+    // A room's part is sought from the nearest point of its room's box,
+    // not over the whole board (ryueda 16.E).
+    let t = match rooms.iter().find(|r| r.belongs).and_then(|r| r.bounds) {
+        Some(b) => Point::new(t.x.clamp(b.min.x, b.max.x), t.y.clamp(b.min.y, b.max.y)),
+        None => t,
+    };
     let g = rules.placement_grid().value.max(1);
     let snap = |v: i64| v.div_euclid(g) * g + if v.rem_euclid(g) * 2 >= g { g } else { 0 };
     let (tx, ty) = (snap(t.x), snap(t.y));
@@ -539,7 +693,6 @@ pub fn legal_sites(
         let (dx, dy) = (i128::from(p.x - t.x), i128::from(p.y - t.y));
         (dx * dx + dy * dy, p.x, p.y)
     });
-    let owner = format!("{board}:{}", o.label());
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
     let mut found: Vec<(Point, usize)> = Vec::new();
@@ -556,7 +709,9 @@ pub fn legal_sites(
         if !ok {
             continue;
         }
-        match blocked(s, rules, &owner, ask.side, &pads, &body, &others, &opts) {
+        match blocked(
+            s, rules, &owner, ask.side, &pads, &body, &others, &rooms, &opts,
+        ) {
             None => {
                 found.push((*p, tried + 1));
                 if found.len() >= count {
@@ -602,6 +757,8 @@ mod tests {
                 .into_iter()
                 .collect(),
                 dnp: false,
+                jumper: None,
+                jumper_kind: None,
             },
             Some(fp),
         )
@@ -687,6 +844,59 @@ mod tests {
             sites.windows(2).all(|w| w[0].1 < w[1].1),
             "in the legaliser's order: {sites:?}"
         );
+    }
+
+    /// ryueda 16.E: R9 belongs in room power, asked near a pad just
+    /// outside it, and lands wholly inside; a stranger to a strict room,
+    /// asked near a pad inside it, lands outside.
+    #[test]
+    fn the_legaliser_keeps_a_rooms_part_inside_and_strangers_out() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let mut s = board(30 * MM, 20 * MM);
+        s.room("power", (0, 0, 6 * MM, 6 * MM), json!({"part": "R*"}), true)
+            .smd("u1", "7", (8 * MM, 3 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (8 * MM, 3 * MM), (2 * MM, 2 * MM), false);
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: 3 * MM,
+        }];
+        let ask = Ask {
+            occ: &o,
+            rotation_mdeg: 0,
+            side: PlacementSide::Top,
+            constraints: &c,
+            now: None,
+        };
+        let free = {
+            let mut t = s.clone();
+            t.rooms.clear();
+            legalise("b", &t, &rules(), &JLC_2L, &ask).unwrap()
+        };
+        assert!(
+            free["at"][0].as_i64().unwrap() > 6 * MM,
+            "without the room: {free}"
+        );
+        let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
+        let x = v["at"][0].as_i64().unwrap();
+        assert!(x < 6 * MM - 500 * UM, "inside the room: {v}");
+        // A stranger: the strict room holds U parts only.
+        s.rooms[0].parts = serde_json::from_value(json!({"part": "U*"})).unwrap();
+        let mut s2 = board(30 * MM, 20 * MM);
+        s2.rooms = s.rooms.clone();
+        s2.smd("u1", "7", (5 * MM, 3 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (5 * MM, 3 * MM), (2 * MM, 2 * MM), false);
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: 2 * MM,
+        }];
+        let ask = Ask {
+            constraints: &c,
+            ..ask
+        };
+        let v = legalise("b", &s2, &rules(), &JLC_2L, &ask).unwrap();
+        let (x, y) = (v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap());
+        assert!(x > 6 * MM || y > 6 * MM, "outside the strict room: {v}");
     }
 
     #[test]
@@ -901,6 +1111,167 @@ mod tests {
             "the left edge is 3 mm off"
         );
         assert!(j(&e(EdgeSide::Any, 3 * MM - 1)).is_some());
+    }
+
+    /// Rules over parts `R1`, `R2`, `D1`.. (each label's category from
+    /// its letter), from `file`.
+    fn part_rules(file: serde_json::Value, labels: &[&str]) -> Rules {
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L),
+            Some(serde_json::from_value(file).unwrap()),
+            Default::default(),
+        );
+        for l in labels {
+            r.parts.insert(
+                l.to_lowercase(),
+                crate::board::rules::PartFacts {
+                    refdes: Some((*l).into()),
+                    category: Some(
+                        if l.starts_with('D') {
+                            "diode"
+                        } else {
+                            "resistor"
+                        }
+                        .into(),
+                    ),
+                    ..Default::default()
+                },
+            );
+        }
+        r.classify_parts();
+        r
+    }
+
+    fn turned(mdeg: i64) -> Placement {
+        Placement {
+            rotation_mdeg: mdeg,
+            ..Placement::default()
+        }
+    }
+
+    #[test]
+    fn a_part_turned_to_an_unlisted_angle_is_a_warning() {
+        let rules = part_rules(
+            json!({"defaults": {"orientations": [0, 90000]},
+                "scoped": {"r3": {"priority": 1, "scope": {"part": "R3"}, "set": {"orientations": "any"}}}}),
+            &["R1", "R2", "R3"],
+        );
+        let (a, b, c) = (turned(180_000), turned(-270_000), turned(45_000));
+        let placed = [
+            ("b:R1".to_owned(), &a),
+            ("b:R2".to_owned(), &b),
+            ("b:R3".to_owned(), &c),
+        ];
+        let f = by_rules("b", &rules, &placed);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::PlacementOrientation);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:R1"]);
+        assert_eq!(f[0].details["allowed"], json!([0, 90000]));
+        assert_eq!(f[0].details["rule"], "board");
+        assert!(by_rules("b", &part_rules(json!({}), &["R1"]), &placed[..1]).is_empty());
+    }
+
+    #[test]
+    fn polarised_parts_of_a_class_share_one_rotation() {
+        let rules = part_rules(
+            json!({"part_classes": {"diodes": {"category": "diode"}},
+                "scoped": {"d": {"priority": 1, "scope": {"part_class": "diodes"}, "set": {"polarised_same": true}}}}),
+            &["D1", "D2", "D3", "R1"],
+        );
+        let (z, h) = (turned(0), turned(180_000));
+        let placed = [
+            ("b:D1".to_owned(), &z),
+            ("b:D2".to_owned(), &z),
+            ("b:D3".to_owned(), &h),
+            ("b:R1".to_owned(), &h),
+        ];
+        let f = by_rules("b", &rules, &placed);
+        // The minority rotation is the one found: D3.
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:D3"]);
+        assert_eq!(f[0].details["polarised_same"], true);
+        assert_eq!(f[0].details["allowed"], json!([0]));
+        // A tie goes to the lower angle.
+        let f = by_rules("b", &rules, &placed[1..3]);
+        assert_eq!(f[0].refs, ["b:D3"]);
+    }
+
+    #[test]
+    fn a_part_on_a_side_its_rules_forbid_is_an_error() {
+        let rules = part_rules(
+            json!({"scoped": {"top-only": {"priority": 1, "scope": {"part": "U*"},
+                "set": {"sides": ["top"]}}}}),
+            &["U1", "U2", "R1"],
+        );
+        let bottom = Placement {
+            side: PlacementSide::Bottom,
+            ..Placement::default()
+        };
+        let top = Placement::default();
+        let placed = [
+            ("b:U1".to_owned(), &bottom),
+            ("b:U2".to_owned(), &top),
+            ("b:R1".to_owned(), &bottom),
+        ];
+        let f = by_rules("b", &rules, &placed);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::PlacementSide);
+        assert_eq!(f[0].severity, Severity::Error);
+        assert_eq!(f[0].refs, ["b:U1"]);
+        assert_eq!(f[0].details["side"], "bottom");
+        assert_eq!(f[0].details["allowed"], json!(["top"]));
+        assert_eq!(f[0].details["rule"], "rule:top-only");
+        for bad in [json!([]), json!(["top", "top"])] {
+            let r: crate::board::rules::RulesFile =
+                serde_json::from_value(json!({"defaults": {"sides": bad}})).unwrap();
+            let f = crate::board::rules::judge(&r, &JLC_2L, &Default::default(), 2);
+            assert_eq!(f[0].error.details["pointer"], "/defaults/sides", "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_legaliser_refuses_a_side_its_rules_forbid() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"));
+        let c = [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: 3 * MM,
+        }];
+        let rules = part_rules(
+            json!({"scoped": {"top-only": {"priority": 1, "scope": {"part": "R9"},
+                "set": {"sides": ["top"]}}}}),
+            &["R9"],
+        );
+        let ask = |side| Ask {
+            occ: &o,
+            rotation_mdeg: 0,
+            side,
+            constraints: &c,
+            now: None,
+        };
+        let e = legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Bottom), 1).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert_eq!(e.details["param"], "side");
+        assert_eq!(e.details["rule"], "rule:top-only");
+        assert!(legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Top), 1).is_ok());
+    }
+
+    #[test]
+    fn an_orientation_outside_a_turn_is_refused() {
+        let r: crate::board::rules::RulesFile =
+            serde_json::from_value(json!({"defaults": {"orientations": [0, 360000]}})).unwrap();
+        let f = crate::board::rules::judge(&r, &JLC_2L, &Default::default(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].error.details["pointer"], "/defaults/orientations/1");
+        assert!(
+            serde_json::from_value::<crate::board::rules::RulesFile>(
+                json!({"defaults": {"orientations": "all"}})
+            )
+            .is_err()
+        );
     }
 
     #[test]

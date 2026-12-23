@@ -8,6 +8,7 @@ common
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
+  tied arr The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
@@ -52,6 +53,7 @@ invalid_param exit 1 "Invalid param"
   fraction num The fraction given.
   face str The face at fault.
   flag str The command-line flag at fault.
+  rule str The rule that refused it, by its source (`rule:<id>`, `class:<id>`, `board`; `board place --side`, ryueda 16.E).
   rules arr The rule codes accepted.
   codes arr The codes accepted.
   classes arr The classes accepted.
@@ -265,6 +267,7 @@ profile_invalid exit 1 "Profile invalid"
   points any The points at fault.
   role str The role the profile plays.
   face str The face used as the profile.
+  chars arr The characters at fault, by index in the text (a text's glyphs, ryucad 55.B).
 
 invalid_extent exit 1 "Invalid extent"
   feature str The feature whose extent it is.
@@ -957,12 +960,54 @@ drc_mask_on_pad exit 1 "DRC mask on pad"
 drc_paste_forbidden exit 1 "DRC paste forbidden"
   layer str The paste layer.
   fix str How to clear it.
+  jumper str Set when the paste bridges an open jumper's gap: the jumper, as `<board>:<designator>` (ryueda 16.E).
+  pads arr With `jumper`: the pads its paste joins.
 
 drc_paste_off_pad exit 1 "DRC paste off pad"
   layer str The paste layer.
   change_nm num The paste opening's change from the pad on each side, in nanometres.
   rule str Where the change came from, as `drc_mask_on_pad`'s.
   rule_kind str `paste.margin`.
+
+drc_component_spacing exit 1 "DRC component spacing"
+  parts arr The two parts, as `<board>:<designator>`.
+  facing str `side`, `end` or `side_end`: how the two bodies face.
+  distance_nm num The bodies' distance, in nanometres.
+  rule_nm num The spacing the rule asks for this facing, in nanometres.
+  vertical_nm num The height gap the rule asks, when it sets one.
+  rule str The rule's source (`rule:<id>`, `class:<id>`, `board`).
+  rule_kind str `component_spacing`.
+
+placement_orientation exit 1 "Placement orientation"
+  rotation_mdeg num The part's rotation, in millidegrees.
+  allowed arr The rotations the rule allows, in millidegrees.
+  polarised_same bool Set when the part is off its class's one rotation.
+  rule str The rule's source.
+
+placement_side exit 1 "Placement side"
+  side str The side the part is on.
+  allowed arr The sides the rule permits.
+  rule str The rule's source.
+
+room_outside exit 1 "Room outside"
+  room str The room's reference.
+  part str The part, as `<board>:<designator>`.
+
+room_intruder exit 1 "Room intruder"
+  room str The room's reference.
+  part str The foreign part, as `<board>:<designator>`.
+
+drc_under_part exit 1 "DRC under part"
+  part str The part crossed, as `<board>:<designator>`.
+  net str The crossing net's name.
+  length_nm num The track's centreline length inside the courtyard (0 for a via).
+  via bool Set when the crossing item is a via.
+  rule str The rule's source.
+
+jumper_state_mismatch exit 1 "Jumper state mismatch"
+  part str The jumper, as `<board>:<designator>`.
+  state str Its fabricated state (`open`).
+  pads arr The pads its own copper joins.
 
 silk_ref_overlap exit 1 "Silk ref overlap"
   layer str The silk layer the two designators overlap on.
@@ -995,6 +1040,15 @@ drc_hole_clearance exit 1 "DRC hole clearance"
 
 board_class_not_found exit 1 "Board class not found"
   class str The net class the rules name, which the design doesn't have.
+
+board_room_not_found exit 1 "Board room not found"
+  room str The room asked for.
+
+part_class_not_found exit 1 "Part class not found"
+  part_class str The part class the scope names.
+
+libcomp_jumper_not_jumper exit 1 "Libcomp jumper not jumper"
+  category str The library component's category.
 
 board_preset_not_found exit 1 "Board preset not found"
   preset str The preset asked for.
@@ -2194,3 +2248,36 @@ manufacture_inserts_differ exit 1 "Manufacture inserts differ"
   part str The part.
   assembly str The assembly `--in` named.
   occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.
+
+font_missing exit 1 "Font missing"
+  font str The font asked for: a bundled name or ID, or a project file's path.
+  bundled arr The bundled font IDs there are.
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+font_mismatch exit 1 "Font mismatch"
+  font str The project font file's path.
+  recorded str The BLAKE3 its text recorded.
+  found str The BLAKE3 of the file as it is.
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+font_unsupported exit 1 "Font unsupported"
+  font str The font: a bundled ID or a project file's path.
+  reason str Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`).
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+glyph_missing exit 1 "Glyph missing"
+  font str The font: a bundled ID or a project file's path.
+  chars arr The characters it has no glyph for, in order of first use.
+  entity str The text at fault.
+  feature str The sketch that holds the text.
+
+text_islands exit 1 "Text islands"
+  part str The part.
+  feature str The cut.
+  target str The solid it cut.
+  entities arr The text entities in its profile.
+  lumps_before num The target's lumps before the cut.
+  lumps_after num Its lumps after it.

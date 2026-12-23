@@ -57,6 +57,7 @@ fn others(kind: &str, key: Option<String>, body: Map<String, Value>, lines: &mut
         "ryueda.hole" => hole(&key, &body, lines),
         "ryueda.pour" => pour(&key, &body, lines),
         "ryueda.keepout" => each_member("keepout", &key, &body, lines),
+        "ryueda.room" => each_member("room", &key, &body, lines),
         "ryueda.board-drawing" => each_member("drawing", &key, &body, lines),
         "ryueda.board" => board(&body, lines),
         "ryueda.board-rules" => rules(&body, lines),

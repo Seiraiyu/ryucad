@@ -213,6 +213,7 @@ impl FeatureKind for Sketches {
         };
         let r = crate::sketch::context(cx.part, cx.part.order(), cx.id, s, cx.before)
             .and_then(|c| crate::sketch::solve_in(cx.id, s, &c))
+            .and_then(|s| s.with_texts(&cx.part.id, cx.id, &cx.part.fonts))
             .map(|s| crate::rebuild::Output::Sketch(std::sync::Arc::new(s)));
         (r, None)
     }

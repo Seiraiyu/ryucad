@@ -85,6 +85,7 @@ fn rules_atom(at: &str) -> bool {
             | ["classes", _, "via" | "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "layers", _]
             | ["scoped", _]
+            | ["part_classes", _]
     )
 }
 
@@ -97,6 +98,11 @@ fn placement_atom(at: &str) -> bool {
 /// A keepout's contour is one value, and its envelope's mark (ryueda 9.C).
 fn keepout_atom(at: &str) -> bool {
     matches!(segs(at).as_slice(), ["contour"] | ["mcad"])
+}
+
+/// A room's contour and its parts query are each one value (ryueda 16.E).
+fn room_atom(at: &str) -> bool {
+    matches!(segs(at).as_slice(), ["contour"] | ["parts"])
 }
 
 /// A hole's envelope mark is one value (ryueda 9.C).
@@ -127,7 +133,7 @@ fn track_atom(at: &str) -> bool {
 fn libcomp_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
-        ["symbol"] | ["category"] | ["footprints", _, "footprint"] | ["pin_data", _]
+        ["symbol"] | ["category"] | ["jumper"] | ["footprints", _, "footprint"] | ["pin_data", _]
     )
 }
 
@@ -161,6 +167,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::board::RULES_KIND => rules_atom,
         crate::board::PLACEMENT_KIND => placement_atom,
         crate::board::file::KEEPOUT_KIND => keepout_atom,
+        crate::board::file::ROOM_KIND => room_atom,
         crate::board::HOLE_KIND => hole_atom,
         crate::board::file::POUR_KIND => pour_atom,
         crate::board::TRACK_KIND => track_atom,
@@ -177,6 +184,7 @@ fn sets(kind: &str) -> &'static [&'static str] {
         conn::COMPONENT_KIND | conn::NET_KIND | conn::RAIL_KIND => &["tags"],
         crate::style::KIND => &["locks"],
         crate::board::file::KEEPOUT_KIND => &["keeps", "layers"],
+        crate::board::file::ROOM_KIND => &["sides"],
         _ => &[],
     }
 }
@@ -463,6 +471,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::board::HOLE_KIND => crate::board::file::HOLE_NEWEST,
         crate::board::file::KEEPOUT_KIND => crate::board::file::NEWEST_ITEM,
         crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
+        crate::board::file::ROOM_KIND => crate::board::room::ROOM_FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
         crate::import::record::KIND => crate::import::record::FORMAT,
         crate::sim::bench::KIND => crate::sim::bench::FORMAT,
@@ -1042,6 +1051,48 @@ mod tests {
         );
         assert_eq!(m.value["locks"], json!(["dash"]));
         assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/rules"]);
+    }
+
+    #[test]
+    fn a_rooms_contour_and_parts_are_one_value_its_sides_a_set() {
+        let sq = |w: i64| {
+            json!({"start": [0, 0], "edges": [{"type": "line", "to": [w, 0]},
+            {"type": "line", "to": [w, w]}, {"type": "line", "to": [0, 0]}]})
+        };
+        let room = |extra: Value| {
+            let mut v = json!({"kind": crate::board::file::ROOM_KIND, "format": 1,
+                "contour": sq(10), "parts": {"part": "U*"}});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let base = room(json!({"sides": ["top"]}));
+        // One side makes it strict, the other adds a side and moves no
+        // contour: both kept.
+        let m = merge(
+            Some(&base),
+            &room(json!({"sides": ["top"], "strict": true})),
+            &room(json!({"sides": ["bottom", "top"]})),
+        );
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(m.value["strict"], true);
+        assert_eq!(m.value["sides"], json!(["bottom", "top"]));
+        // Two contours, or two parts queries: one value each, so they
+        // conflict whole.
+        let m = merge(
+            Some(&base),
+            &room(json!({"sides": ["top"], "contour": sq(20)})),
+            &room(json!({"sides": ["top"], "contour": sq(30)})),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/contour"]);
+        let m = merge(
+            Some(&base),
+            &room(json!({"sides": ["top"], "parts": {"part": "U1"}})),
+            &room(json!({"sides": ["top"], "parts": {"category": "ic"}})),
+        );
+        assert_eq!(m.conflicts.keys().collect::<Vec<_>>(), ["/parts"]);
+        assert_eq!(newest(crate::board::file::ROOM_KIND), Some(1));
     }
 
     #[test]

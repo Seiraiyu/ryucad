@@ -818,6 +818,59 @@ fn equations_from_the_cli() {
 }
 
 #[test]
+fn text_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&["feature", "add", "p", "sketch", "--id", "s"]);
+    p.write(
+        "ops.json",
+        r#"[{"op": "add", "type": "text", "text": "RYU", "height": "5 mm", "at": [10, 10],
+             "align": "center"}]"#,
+    );
+    let r = p.ok(&["sketch", "edit", "p", "s", "@ops.json"]);
+    assert_eq!(r["added"], json!(["p1", "t1"]), "{r}");
+    let g = p.ok(&["sketch", "get", "p", "s"]);
+    let b = &g["entities"]["t1"]["bounds"]["sketch"];
+    // Centred on x = 10 mm, sitting on the baseline at y = 10 mm.
+    let (x0, x1) = (b[0][0].as_f64().unwrap(), b[1][0].as_f64().unwrap());
+    assert!(x0 < 0.01 && 0.01 < x1, "{g}");
+    assert!((b[0][1].as_f64().unwrap() - 0.01).abs() < 1e-4, "{g}");
+    assert_eq!(g["entities"]["t1"]["height"], 0.005);
+    // A font that isn't there is refused by its code.
+    p.write(
+        "bad.json",
+        r#"[{"op": "set", "id": "t1", "font": "fonts/none.ttf"}]"#,
+    );
+    let e = p.fails(
+        &["sketch", "edit", "p", "s", "@bad.json"],
+        "font_missing",
+        1,
+    );
+    assert!(
+        e["details"]["bundled"].as_array().unwrap().len() >= 2,
+        "{e}"
+    );
+    // A character the font lacks, added or set: refused by its code, its
+    // details as declared (a debug build checks them as it answers).
+    for (name, op) in [
+        (
+            "add.json",
+            r#"[{"op": "add", "type": "text", "text": "☃", "height": "3 mm", "at": [5, 5]}]"#,
+        ),
+        ("set.json", r#"[{"op": "set", "id": "t1", "text": "R☃"}]"#),
+    ] {
+        p.write(name, op);
+        let e = p.fails(
+            &["sketch", "edit", "p", "s", &format!("@{name}")],
+            "glyph_missing",
+            1,
+        );
+        assert_eq!(e["details"]["chars"], json!(["\u{2603}"]), "{e}");
+    }
+}
+
+#[test]
 fn sketches_from_the_cli() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
@@ -1591,7 +1644,18 @@ fn sketch_edit_help_lists_every_type() {
     for t in ryucad::doc::sketch::ConstraintType::ALL {
         assert!(help.contains(t.as_str()), "{}: {help}", t.as_str());
     }
-    for t in ["point", "line", "arc", "circle", "\"r\": Q"] {
+    for t in [
+        "point",
+        "line",
+        "arc",
+        "circle",
+        "\"r\": Q",
+        "text",
+        "\"font\"",
+        "\"valign\"",
+        "\"line_spacing\"",
+        "\"width\"",
+    ] {
         assert!(help.contains(t), "{t}: {help}");
     }
 }
