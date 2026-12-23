@@ -99,6 +99,46 @@ fn codes(brief: &Value) -> Vec<(String, String)> {
     out
 }
 
+/// What the clean RP2040's brief says passed (ryueda 22.F, #1558): each
+/// built-in check's passed references, ERC's nets and pins judged, and
+/// with its board, PI's rails solved. Run on the round's clean brief, so
+/// the project is built once.
+fn the_brief_says_what_passed(clean: &Value) {
+    let cov = |code: &str| -> Value {
+        clean["checklists"]["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == code)
+            .cloned()
+            .unwrap_or_else(|| panic!("{code}: {clean}"))
+    };
+    let regs = cov("review_regulator_caps");
+    assert_eq!(regs["passed"].as_array().unwrap().len(), 1, "{regs}");
+    assert_eq!(regs["findings"], 0, "{regs}");
+    let esd = cov("review_connector_esd");
+    assert_eq!(esd["findings"], 6, "{esd}");
+    for c in clean["checklists"]["coverage"].as_array().unwrap() {
+        assert_eq!(
+            c["judged"].as_u64().unwrap(),
+            c["passed"].as_array().unwrap().len() as u64 + c["findings"].as_u64().unwrap(),
+            "{c}"
+        );
+    }
+    let all = &clean["coverage"];
+    assert_eq!(
+        all["erc"]["nets_judged"].as_u64().unwrap(),
+        clean["nets"].as_array().unwrap().len() as u64,
+        "{all}"
+    );
+    assert!(all["erc"]["pins_judged"].as_u64().unwrap() > 0, "{all}");
+    assert_eq!(all["checklists"]["findings"], 6, "{all}");
+    let pi = &all["board"]["pi"];
+    assert!(pi["solved"].as_u64().unwrap() > 0, "{all}");
+    assert!(pi["solved"].as_u64() <= pi["rails"].as_u64(), "{all}");
+    assert!(all["board"]["drc"]["pads"].as_u64().unwrap() > 0, "{all}");
+}
+
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -139,6 +179,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     ] {
         assert_eq!(judged(code), n, "{code}");
     }
+    the_brief_says_what_passed(&clean);
     // RUN has the RP2040's on-chip pull-up: skipped, and said so.
     let reset = clean["checklists"]["coverage"]
         .as_array()

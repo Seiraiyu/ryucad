@@ -42,13 +42,31 @@ const FEEDBACK: &[&str] = &["FB", "ADJ", "VSNS", "VSENSE", "SENSE", "VFB"];
 /// Pin names that make a connector USB's (normalised).
 pub(crate) const USB_PINS: &[&str] = &["DP", "DM", "D", "CC1", "CC2", "CC", "VBUS"];
 
-/// What a check judged and what it skipped for want of data.
+/// What a check judged and what it skipped for want of data, and of
+/// what it judged, what passed and how many had findings (ryueda 22.F):
+/// `judged` is `passed.len() + findings`; the skipped aren't judged.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Coverage {
     pub code: String,
     pub judged: usize,
+    /// The references judged fine.
+    pub passed: Vec<String>,
+    /// How many of the judged had a finding.
+    pub findings: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped: Vec<Value>,
+}
+
+impl Coverage {
+    /// One subject judged, `r`, with whether it held.
+    pub fn judged(&mut self, r: String, held: bool) {
+        self.judged += 1;
+        if held {
+            self.passed.push(r);
+        } else {
+            self.findings += 1;
+        }
+    }
 }
 
 /// The built-in checks' findings, sorted, and each check's coverage.
@@ -61,6 +79,9 @@ pub(crate) struct Out<'a> {
     pub(crate) design: &'a Id,
     pub(crate) findings: Vec<Finding>,
     pub(crate) coverage: Vec<Coverage>,
+    /// The subject judged last ([`Out::judge`]): its check, reference
+    /// and the findings there were before it, settled at the next.
+    pending: Option<(usize, String, usize)>,
 }
 
 impl Out<'_> {
@@ -77,7 +98,28 @@ impl Out<'_> {
         });
     }
 
+    /// Subject `r` judged by check `k`: it passed unless a finding is
+    /// added before the next subject is judged.
+    pub(crate) fn judge(&mut self, k: usize, r: String) {
+        self.settle();
+        self.pending = Some((k, r, self.findings.len()));
+    }
+
+    /// Subject `r` judged by check `k` already, its findings those added
+    /// since there were `since`.
+    pub(crate) fn judged_since(&mut self, k: usize, r: String, since: usize) {
+        self.settle();
+        self.coverage[k].judged(r, self.findings.len() == since);
+    }
+
+    fn settle(&mut self) {
+        if let Some((k, r, since)) = self.pending.take() {
+            self.coverage[k].judged(r, self.findings.len() == since);
+        }
+    }
+
     pub(crate) fn cover(&mut self, code: Code) -> usize {
+        self.settle();
         self.coverage.push(Coverage {
             code: json!(code).as_str().unwrap_or_default().to_owned(),
             ..Coverage::default()
@@ -92,6 +134,7 @@ pub fn run(design: &Id, m: &Model) -> Ran {
         design,
         findings: Vec::new(),
         coverage: Vec::new(),
+        pending: None,
     };
     // Four checks live beside the correctness rules they answer to
     // (ryueda 18.E), in their order here, under their review codes.
@@ -104,6 +147,7 @@ pub fn run(design: &Id, m: &Model) -> Ran {
     review::unused_input(&mut o, m);
     led_current(&mut o, m);
     divider_ratio(&mut o, m);
+    o.settle();
     o.findings
         .sort_by(|a, b| (a.code as u32, &a.refs).cmp(&(b.code as u32, &b.refs)));
     Ran {
@@ -211,7 +255,7 @@ fn reset_floating(o: &mut Out, m: &Model) {
                     "reason": format!("pulled up inside its part ({PULLED_UP})")}));
                 continue;
             }
-            o.coverage[k].judged += 1;
+            o.judge(k, m.pin_ref(c, i));
             let floating = match pin.net {
                 None => !pin.nc,
                 Some(n) => !defined(m, n),
@@ -277,7 +321,7 @@ fn crystal_load(o: &mut Out, m: &Model) {
                 "reason": "not two signal pins each with one capacitor of known value to ground"}));
             continue;
         }
-        o.coverage[k].judged += 1;
+        o.judge(k, m.comp_ref(c));
         let (c1, c2) = (pair[0].1 * 1e12, pair[1].1 * 1e12);
         let load = c1 * c2 / (c1 + c2) + STRAY_PF;
         let need = cl * 1e12;
@@ -318,7 +362,7 @@ fn usb_c_cc(o: &mut Out, m: &Model) {
             if name != "CC1" && name != "CC2" && name != "CC" {
                 continue;
             }
-            o.coverage[k].judged += 1;
+            o.judge(k, m.pin_ref(c, i));
             let label = m.pin_label(c, i);
             let downs: Vec<(usize, Option<f64>)> = pin
                 .net
@@ -407,7 +451,7 @@ fn led_current(o: &mut Out, m: &Model) {
             skip(o, "its resistor's value isn't known");
             continue;
         };
-        o.coverage[k].judged += 1;
+        o.judge(k, m.comp_ref(c));
         let amps = (volts - vf).max(0.0) / ohms;
         if amps > rating {
             o.add(
@@ -501,7 +545,7 @@ fn divider_ratio(o: &mut Out, m: &Model) {
                 continue;
             };
             let rail = &rail;
-            o.coverage[k].judged += 1;
+            o.judge(k, m.pin_ref(c, i));
             let set = vref * (1.0 + t / b);
             let want = m.nets[*rail].volts.unwrap_or(0.0);
             if (set - want).abs() > DIVIDER_TOLERANCE * want {
@@ -599,6 +643,15 @@ mod tests {
     /// As [`found`], with each pair of nets in `ties` tied by a bridged
     /// jumper (ryueda 16.E).
     fn found_tied(parts: &[Part], ties: &[(&str, &str)]) -> Vec<(String, Value)> {
+        ran_tied(parts, ties)
+            .findings
+            .into_iter()
+            .map(|f| (json!(f.code).as_str().unwrap().to_owned(), f.details))
+            .collect()
+    }
+
+    /// Every built-in check run over `parts`, nets in `ties` tied.
+    fn ran_tied(parts: &[Part], ties: &[(&str, &str)]) -> Ran {
         let mut names: Vec<&str> = Vec::new();
         for p in parts {
             for (_, _, n) in &p.pins {
@@ -719,10 +772,62 @@ mod tests {
             on,
         };
         run(&nl.design, &m)
-            .findings
-            .into_iter()
-            .map(|f| (json!(f.code).as_str().unwrap().to_owned(), f.details))
-            .collect()
+    }
+
+    /// Each check's coverage adds up (ryueda 22.F): what it judged is
+    /// what passed and what had findings, over parts each check finds
+    /// fault with and parts it passes.
+    #[test]
+    fn each_checks_coverage_is_what_passed_and_what_had_findings() {
+        let parts = [
+            part(
+                "U1",
+                Category::Ic,
+                &[],
+                &[
+                    ("SDA", Bidirectional, "SDA"),
+                    ("SCL", Bidirectional, "SCL"),
+                    ("RUN", Input, "RUN"),
+                    ("EN", Input, ""),
+                    ("VDD", PowerIn, "3V3"),
+                ],
+            ),
+            r("R1", "4.7k", "SDA", "3V3"),
+            r("R2", "10k", "RUN", "X"),
+            part(
+                "U2",
+                Category::Regulator,
+                &[],
+                &[("VIN", PowerIn, "5V"), ("VOUT", PowerOut, "3V3")],
+            ),
+            c("C1", "10u", "5V"),
+        ];
+        let ran = ran_tied(&parts, &[]);
+        assert_eq!(ran.coverage.len(), 9);
+        let mut both = (false, false);
+        for cov in &ran.coverage {
+            assert_eq!(
+                cov.judged,
+                cov.passed.len() + cov.findings,
+                "{}: {cov:?}",
+                cov.code
+            );
+            both.0 |= !cov.passed.is_empty();
+            both.1 |= cov.findings > 0;
+        }
+        assert_eq!(both, (true, true), "{:?}", ran.coverage);
+        let bus = ran
+            .coverage
+            .iter()
+            .find(|c| c.code == "review_bus_pullup")
+            .unwrap();
+        assert_eq!((bus.passed.len(), bus.findings), (1, 1), "{bus:?}");
+        let reg = ran
+            .coverage
+            .iter()
+            .find(|c| c.code == "review_regulator_caps")
+            .unwrap();
+        assert_eq!((reg.passed.len(), reg.findings), (0, 1), "{reg:?}");
     }
 
     #[test]

@@ -137,6 +137,30 @@ pub fn brief(
         .collect();
     let erc = crate::erc::erc(p, Some(d.as_str()))?;
     let (findings, coverage) = super::checklists(p, &d, &nl);
+    // What each family judged and what passed (ryueda 22.F), counted from
+    // what each check already computed.
+    let sum = |key: &str| -> u64 {
+        coverage
+            .iter()
+            .map(|c| match &c[key] {
+                Value::Array(a) => a.len() as u64,
+                v => v.as_u64().unwrap_or(0),
+            })
+            .sum()
+    };
+    let erc_findings: u64 = erc["designs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| x["findings"].as_array().map_or(0, |f| f.len() as u64))
+        .sum();
+    let mut covered = json!({
+        "checklists": {"judged": sum("judged"), "passed": sum("passed"),
+                       "findings": sum("findings"), "skipped": sum("skipped")},
+        "erc": {"nets_judged": nl.nets.len(),
+                "pins_judged": nl.occurrences.iter().map(|o| o.pins.len()).sum::<usize>(),
+                "findings": erc_findings},
+    });
     let mut out = json!({
         "design": d,
         "name": dfile.map(|x| x.name.as_str()),
@@ -159,6 +183,25 @@ pub fn brief(
         .map(|(_, f)| f)
         .collect();
     out["sims"] = json!(sims);
+    // The testbenches' measures that passed, from the runs just made.
+    let benches: Vec<Id> = session
+        .project()
+        .sims
+        .iter()
+        .filter(|(_, l)| l.item.as_ref().is_ok_and(|b| b.design == d))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let (mut measures, mut passed) = (0u64, 0u64);
+    for b in &benches {
+        if let Ok(Some(r)) = crate::sim::run::cached_in(session, b.as_str()) {
+            for o in crate::sim::run::outcomes(&r.bench, &r.built, &r.ran) {
+                measures += 1;
+                passed += u64::from(o.verdict == crate::sim::measure::Verdict::Pass);
+            }
+        }
+    }
+    covered["sims"] = json!({"benches": benches.len(), "measures": measures,
+                             "passed": passed, "findings": sims.len()});
     // The reviews already recorded, each adopted finding read against
     // what its check reports now (ryueda 22.F), the testbenches just run.
     let reads = super::record::reads(session, Some(&d));
@@ -186,8 +229,18 @@ pub fn brief(
     if let Some(bid) = &bid {
         let check = session.board_check(bid)?;
         let si = crate::si::cmd::findings(session, bid)?;
-        let pi = crate::board::picmd::findings(session, bid)?;
+        let (pi, rails) = crate::board::picmd::findings_and_rails(session, bid)?;
         let p = session.project();
+        let s = &check.shapes;
+        covered["board"] = json!({
+            "drc": {"pads": s.pads.len(), "tracks": s.tracks.len(), "vias": s.vias.len(),
+                    "holes": s.holes.len(), "pours": s.pours.len(),
+                    "findings": check.findings.len()},
+            "si": {"channels": p.boards[bid].channels.len(), "findings": si.len()},
+            "pi": {"rails": rails.len(),
+                   "solved": rails.iter().filter(|r| r["solved"] == true).count(),
+                   "findings": pi.len()},
+        });
         let waivers = p
             .boards
             .get(bid)
@@ -207,6 +260,7 @@ pub fn brief(
             "waivers": waivers,
         });
     }
+    out["coverage"] = covered;
     if files {
         let p = session.project();
         let mut ids: Vec<&Id> = nl.occurrences.iter().map(|o| &o.block).collect();

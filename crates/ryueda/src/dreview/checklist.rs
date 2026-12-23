@@ -418,8 +418,12 @@ pub fn run(
                 }
                 Require::PulledTo { rail } => net.is_some_and(|n| pulled_to(m, n, rail)),
             };
-            cov.judged += 1;
-            if !holds {
+            if holds {
+                cov.judged(subject_ref, true);
+                continue;
+            }
+            cov.judged(subject_ref.clone(), false);
+            {
                 let refs = vec![subject_ref];
                 findings.push(Finding {
                     id: finding_id(

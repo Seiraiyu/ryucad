@@ -280,8 +280,12 @@ pub fn judge_review(d: &Id, m: &Model, cid: &str, rules: &[Rule]) -> (Vec<Findin
                 // Review judges the design, not its drawing.
                 _ => continue,
             };
-            cov.judged += 1;
-            if !holds {
+            if holds {
+                cov.judged(subject_ref, true);
+                continue;
+            }
+            cov.judged(subject_ref.clone(), false);
+            {
                 let refs = vec![subject_ref];
                 findings.push(Finding {
                     id: finding_id(
