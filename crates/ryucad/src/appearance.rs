@@ -598,10 +598,13 @@ pub fn unresolved_entries(session: &mut Session, part: &Id) -> Vec<Value> {
 fn file_unresolved(part: &Id, layer: &AppearanceFile, shown: &BTreeMap<Id, Shown>) -> Vec<Value> {
     let mut out = Vec::new();
     for k in layer.faces.keys() {
-        let Some((solid, name)) = k.split_once('/') else {
+        let Some((solid, name)) = k.rsplit_once('/') else {
             continue;
         };
-        let Some(b) = Id::parse(solid, "solid").ok().and_then(|s| shown.get(&s)) else {
+        let Some(b) = Id::solid_key(solid, "solid")
+            .ok()
+            .and_then(|s| shown.get(&s))
+        else {
             continue;
         };
         let alive = crate::doc::reference::parse_name(name)
@@ -644,7 +647,7 @@ fn entries_unresolved(session: &mut Session, part: &Id, f: &AppearanceFile) -> V
         return out;
     };
     for k in f.solids.keys() {
-        if Id::parse(k, "solid").is_ok_and(|s| !shown.contains_key(&s)) {
+        if Id::solid_key(k, "solid").is_ok_and(|s| !shown.contains_key(&s)) {
             out.push(unresolved(
                 part,
                 &format!("/solids/{}", escape(k)),
@@ -654,10 +657,10 @@ fn entries_unresolved(session: &mut Session, part: &Id, f: &AppearanceFile) -> V
         }
     }
     for k in f.faces.keys() {
-        let Some((solid, name)) = k.split_once('/') else {
+        let Some((solid, name)) = k.rsplit_once('/') else {
             continue;
         };
-        let solid = Id::parse(solid, "solid").ok();
+        let solid = Id::solid_key(solid, "solid").ok();
         let alive = solid.as_ref().and_then(|s| shown.get(s)).is_some_and(|b| {
             crate::doc::reference::parse_name(name)
                 .is_some_and(|n| b.built.body.by_name(n).is_some() || b.has_face(n))
@@ -825,17 +828,38 @@ fn entry_of_with(session: &Session, reference: &str, whole: bool) -> Result<(Id,
         }
         return Ok((part, Entry::Occurrence(rest.to_owned())));
     }
-    match segments.as_slice() {
-        [solid] => Ok((part, Entry::Solid(Id::parse(solid, "solid")?.to_string()))),
-        [solid, name] if is_name(name) => Ok((
+    // A solid by its key, an inserted one's `<insert>/…/<solid>` too
+    // (#1700), and a face of it by its name after the key. A key of more
+    // than one segment starts with one of the part's inserts; anything
+    // else (a sketch's entity) can't be coloured.
+    let last = segments[segments.len() - 1];
+    let (key, name) = match segments.len() > 1 && is_name(last) {
+        true => (&segments[..segments.len() - 1], Some(last)),
+        false => (&segments[..], None),
+    };
+    let inserted = |first: &str| {
+        Id::parse(first, "feature").is_ok_and(|f| {
+            matches!(
+                p.features.get(&f),
+                Some(Ok(crate::doc::files::Feature::Insert(_)))
+            )
+        })
+    };
+    if key.len() == 1 || inserted(key[0]) {
+        let solid = Id::solid_key(&key.join("/"), "solid")?;
+        return Ok((
             part,
-            Entry::Face(face_key(Id::parse(solid, "solid")?.as_str(), name)),
-        )),
-        _ => Err(not_colourable(
-            reference,
-            "a part colours itself, its solids (<part>/<solid>) and their faces (<part>/<solid>/<name>); not edges, vertices or sketches",
-        )),
+            match name {
+                Some(n) => Entry::Face(face_key(solid.as_str(), n)),
+                None => Entry::Solid(solid.to_string()),
+            },
+        ));
     }
+    Err(not_colourable(
+        reference,
+        "a part colours itself, its solids (<part>/<solid>, an inserted one by its key \
+         <part>/<insert>/…/<solid>) and their faces (<part>/<solid>/<name>); not edges, vertices or sketches",
+    ))
 }
 
 /// Checks that `entry` of `part` names something the model has now.
@@ -851,16 +875,16 @@ fn check_resolves(session: &mut Session, part: &Id, entry: &Entry, reference: &s
         Entry::Part => Ok(()),
         Entry::Solid(k) => {
             let shown = shown_solids(session, part)?;
-            Id::parse(k, "solid")
+            Id::solid_key(k, "solid")
                 .ok()
                 .filter(|s| shown.contains_key(s))
                 .map(drop)
                 .ok_or_else(|| missing("solid"))
         }
         Entry::Face(k) => {
-            let (solid, name) = k.split_once('/').expect("a face key has a solid");
+            let (solid, name) = k.rsplit_once('/').expect("a face key has a solid");
             let shown = shown_solids(session, part)?;
-            let body = Id::parse(solid, "solid")
+            let body = Id::solid_key(solid, "solid")
                 .ok()
                 .and_then(|s| shown.get(&s))
                 .ok_or_else(|| missing("solid"))?;

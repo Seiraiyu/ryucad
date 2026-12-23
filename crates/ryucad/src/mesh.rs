@@ -1337,6 +1337,7 @@ pub(crate) mod tests {
 
     fn sphere(r: &str) -> (Feature, Built) {
         let f = Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Sphere,
             params: [("radius".to_owned(), Quantity::parse(r, Unit::Mm).unwrap())].into(),
             placement: Placement::identity(Unit::Mm),
@@ -1350,6 +1351,7 @@ pub(crate) mod tests {
     /// A sphere of radius `r` built as feature `id`: its names follow `id`.
     pub(crate) fn sphere_built(r: &str, id: &str) -> (Feature, Built) {
         let f = Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Sphere,
             params: [("radius".to_owned(), Quantity::parse(r, Unit::Mm).unwrap())].into(),
             placement: Placement::identity(Unit::Mm),
@@ -1856,6 +1858,7 @@ pub(crate) mod tests {
     #[test]
     fn json_names_every_face_edge_and_vertex() {
         let f = Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Cylinder,
             params: [
                 ("radius".to_owned(), Quantity::parse("5", Unit::Mm).unwrap()),

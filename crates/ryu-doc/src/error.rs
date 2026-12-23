@@ -519,6 +519,10 @@ pub enum Code {
     /// Import: a source rule whose condition or constraint ryueda's rule
     /// set can't say, left out (a warning).
     ImportRuleDropped,
+    /// Import: how a board's vias in pads are judged: the via-in-pad rule
+    /// its source said, or the vias already in pads waived where the
+    /// source's DRC never judged them (a warning; ryueda 23.C, #1709).
+    ImportViaInPad,
     /// Import: an embedded symbol or footprint that differs from the one
     /// the library holds under its name, imported under its own ID (a
     /// warning).
@@ -2134,6 +2138,10 @@ pub enum Code {
     /// USD; in ryufield 1.B every format) of a part that has one. The
     /// field bodies are in the details.
     ExportFieldUnsupported,
+    /// ryucad: a `part.ensure` given no features for a part that has
+    /// some, which would delete them all (#1639); `empty: true` says it is
+    /// meant.
+    EnsureEmptiesPart,
 }
 
 impl Code {
@@ -2330,6 +2338,7 @@ impl Code {
         Code::ImportUnsupported,
         Code::ImportDropped,
         Code::ImportRuleDropped,
+        Code::ImportViaInPad,
         Code::ImportSymbolDiffers,
         Code::ImportSimModelDropped,
         Code::ImportPartMoved,
@@ -2833,6 +2842,7 @@ impl Code {
         Code::FieldUnbounded,
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
+        Code::EnsureEmptiesPart,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2921,6 +2931,14 @@ pub type Result<T, E = Error> = core::result::Result<T, E>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ensure_that_would_empty_a_part_exits_one() {
+        let c = Code::EnsureEmptiesPart;
+        assert_eq!(json!(c), json!("ensure_empties_part"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c));
+    }
 
     #[test]
     fn a_pcbas_mismatch_is_a_code() {
@@ -4282,6 +4300,7 @@ mod tests {
             (Code::ImportUnsupported, "import_unsupported"),
             (Code::ImportDropped, "import_dropped"),
             (Code::ImportRuleDropped, "import_rule_dropped"),
+            (Code::ImportViaInPad, "import_via_in_pad"),
             (Code::ImportSymbolDiffers, "import_symbol_differs"),
             (Code::ImportSimModelDropped, "import_sim_model_dropped"),
             (Code::ImportPartMoved, "import_part_moved"),

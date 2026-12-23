@@ -22,7 +22,8 @@ In the answer, `result.bodies[0]` has:
   with `frame.origin`, `frame.z` and `radius`), `faces` (the two it joins),
   and `origin.feature`.
 
-All in metres. How to choose:
+All in metres, each beside its text in the project's unit (`radius_value`
+`"25 mm"`, `origin_value` `"(0 mm, 0 mm, 10 mm)"`). How to choose:
 
 | You want | Look for |
 |---|---|

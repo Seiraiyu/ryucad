@@ -275,7 +275,8 @@ pub(crate) fn blend_in(
                     let other: Vec<_> = c
                         .edges
                         .iter()
-                        .map(|&(k, _)| specs[k].faces[1 - c.rail_side(&specs, k)])
+                        .enumerate()
+                        .map(|(p, &(k, _))| specs[k].faces[1 - c.rail_side_at(&specs, p)])
                         .collect();
                     chains[ci].rail_faces = other;
                 }
