@@ -1947,32 +1947,11 @@ fn today_or(asked: &Option<String>) -> String {
         .unwrap_or_else(|| ryuplm::day::today().as_str().to_owned())
 }
 
-/// A JSON-valued flag's text (#1193): `@FILE` reads FILE, from where the
-/// CLI runs; `-` reads stdin, for one flag a command; anything else is the
-/// text itself. A file or stdin is decoded as the import reader decodes
-/// text: a byte order mark's encoding (UTF-16 as Windows PowerShell 5.1's
-/// `>` writes it), else UTF-8, else Windows-1252.
+/// A JSON-valued flag's text (#1193): ryu-doc's reader, shared with
+/// ryueda (ryueda 15.C): `@FILE` from where the CLI runs, `-` from stdin
+/// once a command, else the text itself.
 fn json_text(flag: &str, given: &str, here: &Path, stdin: &mut bool) -> Result<String> {
-    let bytes = if given == "-" {
-        if std::mem::replace(stdin, true) {
-            return Err(Error::new(
-                Code::Usage,
-                format!("{flag} -: only one flag of a command can read stdin"),
-            ));
-        }
-        let mut b = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
-            .map_err(|e| Error::io(Path::new("-"), &e))?;
-        b
-    } else if let Some(file) = given.strip_prefix('@') {
-        let p = here.join(file);
-        std::fs::read(&p).map_err(|e| Error::io(&p, &e))?
-    } else {
-        return Ok(given.to_owned());
-    };
-    use ryuplm::import::text;
-    text::decode(&bytes, text::sniff(&bytes))
-        .map_err(|r| Error::new(Code::InvalidJson, format!("{flag} {given}: {}", r.message)))
+    ryu_doc::arg::json_text(flag, given, here, stdin)
 }
 
 fn on_off(s: &str) -> core::result::Result<bool, String> {

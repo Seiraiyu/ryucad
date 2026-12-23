@@ -734,7 +734,7 @@ pub(crate) mod tests {
     fn a_recorded_cost_stops_the_roll_and_a_loop_is_a_cycle() {
         let mut cat = kit();
         // SUB records its own cost: it isn't looked into.
-        cat.items.get_mut(&id("0000000000003")).unwrap().cost = cost("7", None, None);
+        cat.item_mut(&id("0000000000003")).unwrap().cost = cost("7", None, None);
         let world = World::alone(&cat);
         let (lines, _) =
             Walk::new(&world, true).bom(&key(&cat, 1), &mut Fixed::default(), &At::Working);
@@ -745,8 +745,7 @@ pub(crate) mod tests {
         // SUB names KIT: KIT → SUB → KIT.
         let mut looped = kit();
         looped
-            .items
-            .get_mut(&id("0000000000003"))
+            .item_mut(&id("0000000000003"))
             .unwrap()
             .bom
             .push(line(7, "0000000000001", "1"));
@@ -764,15 +763,11 @@ pub(crate) mod tests {
     fn an_unknown_currency_is_unrecorded_and_another_catalogues_child_unresolved() {
         let mut cat = kit();
         cat.manifest.cost.currency = None;
-        cat.items
-            .get_mut(&id("0000000000001"))
-            .unwrap()
-            .bom
-            .push(line(
-                8,
-                "0123456789abcdef0123456789abcdef:k3v9q2m8x4c1p",
-                "1",
-            ));
+        cat.item_mut(&id("0000000000001")).unwrap().bom.push(line(
+            8,
+            "0123456789abcdef0123456789abcdef:k3v9q2m8x4c1p",
+            "1",
+        ));
         let world = World::alone(&cat);
         let (lines, _) =
             Walk::new(&world, false).bom(&key(&cat, 1), &mut Fixed::default(), &At::Working);

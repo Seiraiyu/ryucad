@@ -13,7 +13,7 @@ use ryueda_parts::category::Category;
 use ryueda_parts::record::Record;
 
 /// What the call asks to make (`--with`, `--pins`, `--footprint kicad:…`).
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Ask {
     #[serde(default = "yes")]

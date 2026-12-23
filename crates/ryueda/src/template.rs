@@ -26,7 +26,7 @@ pub const TEMPLATES: [Class; 9] = [
 ];
 
 /// A pin a box or op-amp template places: its number, name and type.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PinSpec {
     pub number: String,

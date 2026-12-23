@@ -178,7 +178,7 @@ pub fn max_age() -> u64 {
 /// The most results an answer gives, however many are asked for.
 pub const MAX_LIMIT: usize = 1000;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
     #[serde(default, skip_serializing_if = "Option::is_none")]

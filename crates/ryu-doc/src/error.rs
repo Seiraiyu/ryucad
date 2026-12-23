@@ -2142,6 +2142,31 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryucad: a `query:` reference that matches no face or edge of the
+    /// part as the features before it leave it (#1636): `query`,
+    /// `pointer`.
+    ReferenceQueryEmpty,
+    /// ryucad: a `query:` reference that matches more than one face or
+    /// edge where the field takes one (#1636): `query`, `pointer`, and
+    /// `matches`, every reference it matched. Never guessed.
+    ReferenceQueryAmbiguous,
+    /// ryucad `manufacture package` refusal (ryucad 50.C): a sheet metal
+    /// process asked of a part the sheet recognizer doesn't read as one;
+    /// `reason` is `sheet.get`'s.
+    ManufactureNotSheet,
+    /// ryucad `manufacture package` warning: a CNC part with tapped holes
+    /// or fits and no drawing, since a shop quotes threads and tolerances
+    /// from the drawing.
+    ManufactureNeedsDrawing,
+    /// ryucad `manufacture package` warning: built from the working files,
+    /// not a release.
+    ManufactureUnreleased,
+    /// ryucad `manufacture package` warning: neither `manufacture.json`
+    /// nor the part's PDM properties name a material.
+    ManufactureNoMaterial,
+    /// ryucad `manufacture package` warning: occurrences of the part in
+    /// `--in` carry different inserts; the summary takes the first's.
+    ManufactureInsertsDiffer,
     /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
     /// doesn't know, or a project font file that doesn't exist. The IDs
     /// that exist are in the details, and the hint says to copy the file
@@ -2864,6 +2889,13 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::ReferenceQueryEmpty,
+        Code::ReferenceQueryAmbiguous,
+        Code::ManufactureNotSheet,
+        Code::ManufactureNeedsDrawing,
+        Code::ManufactureUnreleased,
+        Code::ManufactureNoMaterial,
+        Code::ManufactureInsertsDiffer,
         Code::FontMissing,
         Code::FontMismatch,
         Code::FontUnsupported,
@@ -2967,6 +2999,18 @@ mod tests {
     }
 
     #[test]
+    fn a_reference_query_that_fails_exits_one() {
+        for (c, name) in [
+            (Code::ReferenceQueryEmpty, "reference_query_empty"),
+            (Code::ReferenceQueryAmbiguous, "reference_query_ambiguous"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
     fn a_pcbas_mismatch_is_a_code() {
         // ryuplm 10.A (#1659).
         let c: Code = serde_json::from_value(serde_json::json!("item_pcba_mismatch")).unwrap();
@@ -3008,6 +3052,22 @@ mod tests {
         for (c, name) in [
             (Code::FastenerNoLength, "fastener_no_length"),
             (Code::FastenerNeedsNut, "fastener_needs_nut"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
+    fn manufacture_codes_are_declared() {
+        for (c, name) in [
+            (Code::ManufactureNotSheet, "manufacture_not_sheet"),
+            (Code::ManufactureNeedsDrawing, "manufacture_needs_drawing"),
+            (Code::ManufactureUnreleased, "manufacture_unreleased"),
+            (Code::ManufactureNoMaterial, "manufacture_no_material"),
+            (Code::ManufactureInsertsDiffer, "manufacture_inserts_differ"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);

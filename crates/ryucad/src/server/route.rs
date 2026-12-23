@@ -216,6 +216,26 @@ pub(crate) fn dispatch(
             properties,
             expected_revision,
         } => crate::pdm::set(session, &part, properties, expected_revision.as_deref()),
+        Request::ManufactureSet {
+            part,
+            process,
+            material,
+            finish,
+            colour,
+            note,
+            expected_revision,
+        } => crate::manufacture::set(
+            session,
+            &part,
+            [
+                ("process", process),
+                ("material", material),
+                ("finish", finish),
+                ("colour", colour),
+                ("note", note),
+            ],
+            expected_revision.as_deref(),
+        ),
         Request::ParamList { part, scope, rev } => feature::param_list(session, part, scope, rev),
         Request::ParamSet {
             part,
@@ -826,8 +846,10 @@ pub(crate) fn dispatch(
             part,
             feature,
             entity,
+            edges,
+            faces,
             rev,
-        } => view::inspect_request(session, part, feature, entity, rev),
+        } => view::inspect_request(session, part, feature, entity, edges, faces, rev),
         Request::CheckFormat {} => check_format(session),
         Request::Check {
             part,
@@ -1272,6 +1294,10 @@ pub(crate) fn dispatch(
         Request::ReleasePackage { .. } => Err(Error::new(
             Code::Internal,
             "release.package answers with bytes",
+        )),
+        Request::ManufacturePackage { .. } => Err(Error::new(
+            Code::Internal,
+            "manufacture.package answers with bytes",
         )),
         Request::DrawingRender { .. } | Request::DrawingExport { .. } => Err(Error::new(
             Code::Internal,

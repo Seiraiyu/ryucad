@@ -714,6 +714,114 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
         worst,
         Duration::from_millis(20),
     );
+    // #1178: the text filter, one scan of the listing's text, warm.
+    let text = json!({"sort": "class", "limit": 200, "text": "bracket"});
+    list(&mut slot, text.clone());
+    let mut fastest = Duration::MAX;
+    for _ in 0..5 {
+        let t = Instant::now();
+        list(&mut slot, text.clone());
+        fastest = fastest.min(t.elapsed());
+    }
+    within(
+        "a text-filtered window of 100,000 items, warm",
+        fastest,
+        Duration::from_millis(5),
+    );
+}
+
+/// Design 1567's write bars (#1310): one `item edit` among 100,000 items
+/// through a warm daemon's session, logged and published as the daemon
+/// does, in 50 ms; the first text-filtered window after it within the
+/// warm window's 20 ms.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: the bars time a release build"
+)]
+fn a_write_among_a_hundred_thousand_items() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("big");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    write_catalogue(&root, "bar", 100_000);
+    let marks = tempfile::tempdir().unwrap();
+    let mut slot = Some(
+        ryuplm::session::Session::open(&root)
+            .unwrap()
+            .with_watch(&marks.path().join("m")),
+    );
+    // Through the daemon's own path: the activity log kept, revisions
+    // published.
+    let mut live = ryu_session::live::Live::<ryuplm::Plm>::new();
+    let mut ask = |slot: &mut Option<ryuplm::session::Session>, method: &str, params: Value| {
+        ryuplm::server::handle_safely(
+            slot,
+            Some(&mut live),
+            None,
+            &root,
+            Request::from_rpc(method, Some(params)).unwrap(),
+        )
+        .unwrap()
+        .result
+    };
+    ask(&mut slot, "project.info", json!({}));
+    let text = json!({"sort": "class", "limit": 200, "text": "bracket"});
+    let first = ask(&mut slot, "item.list", json!({"limit": 5}));
+    ask(&mut slot, "item.list", text.clone());
+    let full = |slot: &Option<ryuplm::session::Session>| {
+        slot.as_ref().unwrap().watch_status().unwrap()["full_checks"]
+            .as_u64()
+            .unwrap()
+    };
+    let full_before = full(&slot);
+    let (mut edit, mut read) = (Duration::ZERO, Duration::ZERO);
+    for (k, row) in first["items"].as_array().unwrap().iter().enumerate() {
+        let id = row["id"].as_str().unwrap();
+        let t = Instant::now();
+        let v = ask(
+            &mut slot,
+            "item.edit",
+            json!({"item": id, "name": format!("Bracket {k}")}),
+        );
+        let took = t.elapsed();
+        let s = slot.as_ref().unwrap();
+        println!("edit {k}: {took:?}");
+        edit = edit.max(took);
+        assert_eq!(v["item"]["name"], format!("Bracket {k}"), "{v}");
+        assert!(
+            s.last_write().is_some(),
+            "the edit was taken in, not read again"
+        );
+        let t = Instant::now();
+        let v = ask(&mut slot, "item.list", text.clone());
+        let took = t.elapsed();
+        println!(
+            "the window after edit {k}: {took:?}, {} of {}",
+            v["count"], v["total"]
+        );
+        read = read.max(took);
+    }
+    let w = slot.as_ref().unwrap().watch_status().unwrap();
+    println!("watch: {w}");
+    assert_eq!(
+        w["watching"], true,
+        "the bar measures a watched session: {w}"
+    );
+    assert!(
+        full(&slot) - full_before <= 1,
+        "more than one full check over the edits: {w}"
+    );
+    within(
+        "one item edit among 100,000 items, warm",
+        edit,
+        Duration::from_millis(50),
+    );
+    within(
+        "the first text-filtered window after an edit",
+        read,
+        Duration::from_millis(20),
+    );
 }
 
 /// Design 936's client bar: a 100,000-row first import on a ledger
@@ -1077,7 +1185,7 @@ fn ten_thousand_ecos() {
     let base: std::collections::BTreeMap<String, Vec<u8>> = now.clone();
     let ctl: std::collections::BTreeSet<_> = items.iter().take(1_000).cloned().collect();
     for id in &ctl {
-        let mut i = base_cat.items[id].clone();
+        let mut i = ryuplm::item::Item::clone(&base_cat.items[id]);
         i.description = Some("changed".into());
         now.insert(ryuplm::ids::item_path(id), i.to_text().into_bytes());
     }
