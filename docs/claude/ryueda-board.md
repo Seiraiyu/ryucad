@@ -1101,3 +1101,16 @@ Design 1360's phases 9-10 (#1571, #1566, #1556). Plan 1584 decides where parts m
   - The RP2040's `v3led` is now a 0.45 mm via at 15.65, clear of J6, a fine-pitch part.
   - The RP2040 keeps its `drc_under_part` warnings as the expected list `RP2040_UNDER_PART`, and its corners rise to 29 (r40 and r207).
   - The review round's seeded fault tracks r168 and r169 run under U3, so they now also raise fine-pitch `drc_under_part` errors, left on purpose.
+
+## Answers that say why (decided in ryueda 15.E)
+
+Design 1366's phase 10 (#1265, #1266, #1250, #1198, #1576, #1171), plan 1679.
+
+- **`tune_no_room` names its blocker and what fits.** `ryu_route::meander::fit_by` reports the first obstacle a meander's legality meets (`Unfit::NoRoom { by }`, through `route::edges_blocker`), and `board tune` names it as a board reference in `details.by`. `details.fits` lists, per side (`left`, `right`, `both`), the largest amplitude that does fit: the asked amplitude times `k/8` (`k` from 8 down to 1, never under the track's width). A bisection was planned, but legality isn't monotone in the amplitude, so the steps are tried in order.
+- **A set `pair.width` the solve gives way is said.** With `pair.gap` set too, an impedance target solves the width at the gap, and a set width that differs isn't used (`Rules::width_overridden`). `rules set` and `rules explain` warn `rule_overridden`, with `rule`, `set`, `used`, `source`, `net` and `layer`, and say how to keep the width: unset `pair.gap`, or drop the target. `explain` marks the layer `overrides: "pair.width"`.
+- **Layer pair rules on the board's defaults.** `layer.<L>.pair.*`, `layer.<L>.track_width` and `layer.<L>.fanout.*` may be the defaults' (no `--class`). Per field, the order is the class's layer value, then the class's own value, then the defaults' layer value, then the defaults' value (`Rules::layer_value`).
+- **Thermal spokes.** `pour::WANTED_SPOKES` (2) is the one default count: the rules' default, the finding's and ryu-doc's documented `wanted`, held together by `the_details_text_names_wanted_spokes`. `pour_thermal_starved` gives the connection's `gap_nm` and `spoke_nm` and offers, in order:
+  - `board rules set … pour.thermal_gap=… pour.thermal_spoke=…`;
+  - clearing the copper or keepout in the way;
+  - `--connect solid`.
+- **`board show --tracks` answers geometry.** `points` holds each track's corners in nm: a polyline's points, or a path's start and each edge's end. A path's arcs come in `arcs` as `{edge, mid}`. The count is `point_count`, which renamed `points` (a release note). `--net` keeps the tracks on a net, in any form the netlist reads. `--near` keeps those with a point within a part's courtyard box or its pads' copper boxes. Both require `--tracks`, as `--ref` does.
