@@ -41,6 +41,9 @@ pub struct App {
     /// Whether the window had the focus at the last frame.
     focused: bool,
     recent: Vec<&'static str>,
+    /// What opens a link the frame asked for: the browser, or a test's
+    /// record of it (#1967).
+    pub opener: Box<dyn FnMut(&str)>,
     /// Whether a merge was in progress at the last frame (`None` before
     /// the first).
     merging: Option<bool>,
@@ -93,6 +96,7 @@ impl App {
             compare_with: None,
             focused: true,
             recent: Vec::new(),
+            opener: Box::new(crate::ui::platform::open_url),
             // Unknown until the first frame, which opens the Conflicts tile
             // or closes one a saved layout kept.
             merging: None,
@@ -714,7 +718,7 @@ impl eframe::App for App {
             .ctx()
             .output_mut(|o| crate::ui::platform::take_urls(&mut o.commands));
         for url in urls {
-            crate::ui::platform::open_url(&url);
+            (self.opener)(&url);
         }
     }
 

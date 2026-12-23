@@ -135,20 +135,14 @@ fn the_library_is_searched_and_a_datasheet_followed() {
         h.state().opened().unwrap().library.page.reference,
         "lib/self/libcomp/r_47k"
     );
-    // The maker's datasheet first, opened by the browser.
+    // The maker's datasheet first, opened by the app's opener (the
+    // browser, here a record of it).
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
     h.get_by_label("Maker's datasheet").click();
     h.step();
-    let opened: Vec<String> = h
-        .output()
-        .platform_output
-        .commands
-        .iter()
-        .filter_map(|c| match c {
-            egui::OutputCommand::OpenUrl(u) => Some(u.url.clone()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(opened, [MAKER]);
+    assert_eq!(*opened.lock().unwrap(), [MAKER]);
     assert!(h.query_by_label("Distributor's datasheet").is_some());
     // Where the design places it: R1, shown and selected.
     assert!(h.query_by_label("R1").is_some(), "R1 isn't listed as a use");
