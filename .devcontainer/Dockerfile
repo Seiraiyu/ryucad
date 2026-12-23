@@ -89,6 +89,9 @@ ARG USD_VALIDATION_VERSION=1.23.0
 ARG USD_BREP_VERSION=1.0.1
 # ryukei-bench's dxf reference (plan 16.B): ezdxf, pure Python.
 ARG EZDXF_VERSION=1.4.5
+# ryukei-bench's xlsx reference (plan 50.D, question 2096): openpyxl, pure
+# Python, reading the BOM workbooks ryupdm writes.
+ARG OPENPYXL_VERSION=3.1.5
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3-venv \
     && rm -rf /var/lib/apt/lists/* \
@@ -98,8 +101,8 @@ RUN apt-get update \
     && /opt/uv/bin/uv pip install -q --python /opt/usd \
         usd-core==${USD_CORE_VERSION} "usd-brep[validation]==${USD_BREP_VERSION}" \
         "usd-validation-nvidia[usd]==${USD_VALIDATION_VERSION}" \
-        ezdxf==${EZDXF_VERSION} \
-    && /opt/usd/bin/python -c "import usd_brep, pxr, brep_validator, ezdxf" \
+        ezdxf==${EZDXF_VERSION} openpyxl==${OPENPYXL_VERSION} \
+    && /opt/usd/bin/python -c "import usd_brep, pxr, brep_validator, ezdxf, openpyxl" \
     && chmod -R a+rX /opt/uv /opt/usd
 
 # gerbv (GPL-2.0, C), only for ryueda's tests/gerbv.rs (design 732): a
