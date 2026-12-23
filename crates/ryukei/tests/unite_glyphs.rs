@@ -214,16 +214,19 @@ fn the_overlapping_label_unites_within_its_bar() {
 }
 
 #[test]
-fn a_union_is_the_same_on_one_thread_as_on_many() {
+fn a_union_is_the_same_on_one_thread_as_on_four() {
     let f = Font::from_bytes(Bundled::InterRegular.bytes()).unwrap();
     let mut s = spec("MERRY CHRISTMAS", -0.0025);
     s.height = Some(0.01);
     let l = layout(&f, &s).unwrap();
-    let many = unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap();
-    let one = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap()
-        .install(|| unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap());
-    assert_eq!(one, many);
+    // Pools of their own, so a one-CPU runner still compares one thread
+    // with four, not one with one (#1972's review).
+    let on = |n: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .unwrap()
+            .install(|| unite_loops(OpKey(5), Frame::WORLD, loops(&l)).unwrap())
+    };
+    assert_eq!(on(1), on(4));
 }

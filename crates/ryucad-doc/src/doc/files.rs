@@ -3659,7 +3659,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sketch_with_a_text_is_format_38_and_one_without_keeps_2() {
+    fn a_sketch_with_a_text_is_format_39_and_one_without_keeps_2() {
         use super::super::sketch::TEXT_FORMAT;
         const { assert!(FEATURE_FORMAT >= TEXT_FORMAT) };
         let mut v = crate::doc::fixtures::rectangle();

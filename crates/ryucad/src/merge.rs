@@ -3056,6 +3056,13 @@ mod tests {
         ours["entities"]["t1"]["at"] = json!("p1");
         let mut theirs = base.clone();
         theirs["entities"]["t1"]["text"] = json!("MERRY CHRISTMAS");
+        // Ours moved the text off p3 and removed it, theirs changed the
+        // string: both hold, and p3 stays gone.
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert!(m.value["entities"].get("p3").is_none(), "{}", m.value);
+        assert_eq!(m.value["entities"]["t1"]["at"], "p1");
+        assert_eq!(m.value["entities"]["t1"]["text"], "MERRY CHRISTMAS");
         // Theirs removed p3 while ours kept the text on it.
         let mut ours2 = base.clone();
         ours2["entities"]["t1"]["height"] = json!("9 mm");
@@ -3068,7 +3075,6 @@ mod tests {
             m.conflicts
         );
         assert_eq!(m.value["entities"]["p3"], base["entities"]["p3"]);
-        let _ = (ours, theirs);
     }
 
     #[test]
