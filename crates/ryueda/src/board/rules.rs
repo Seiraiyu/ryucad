@@ -5015,7 +5015,6 @@ mod tests {
             pair: Some(LayerPair {
                 width_nm: Some(w),
                 gap_nm: Some(150_000),
-                ..Default::default()
             }),
             ..Default::default()
         };
@@ -5042,11 +5041,13 @@ mod tests {
         r.file.classes.insert(fast.clone(), class);
         let w = r.pair_width_rule(Some("dp"), 0).unwrap();
         assert_eq!((w.value, w.source.as_str()), (300_000, "class:fast"));
-        let mut class = RuleSet::default();
-        class.pair = Some(PairRule {
-            width_nm: Some(220_000),
+        let class = RuleSet {
+            pair: Some(PairRule {
+                width_nm: Some(220_000),
+                ..Default::default()
+            }),
             ..Default::default()
-        });
+        };
         r.file.classes.insert(fast, class);
         let w = r.pair_width_rule(Some("dp"), 0).unwrap();
         assert_eq!((w.value, w.source.as_str()), (220_000, "class:fast"));
