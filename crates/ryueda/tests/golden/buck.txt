@@ -36,7 +36,7 @@ board.buck.ipc2581 05a753c1a01307d1e84d7b1b99ed542f
 board.buck.islands 1ee88fe71efef70630e17612870fe25a
 board.buck.layout 1291ebc3954e7023b06e2c8e7026834e
 board.buck.mcad a7bc82b62a9b2ca03a5b314c52f29c7b
-board.buck.model3d 36bff189925cf89adfb5dcf96d648ac8
+board.buck.model3d da7043e1c552eecc4093407bfcabb432
 board.buck.pours b0d39408bc7301743dec0601f729fee8
 board.buck.rules de0421958adcb019fb2f97734d490211
 board.buck.scene 49a401d2c0f9e460191fd7ad029c08ba
