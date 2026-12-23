@@ -113,8 +113,9 @@ pub const MAX_OUTLINE: u8 = 7;
 pub const NUMERIC_COLUMNS: [&str; 5] =
     ["item", "quantity", "unit_price", "price_break", "extended"];
 
-/// The column names shown in the price number format.
-pub const PRICE_COLUMNS: [&str; 3] = ["unit_price", "price_break", "extended"];
+/// The column names shown in the price number format (`price_break` is a
+/// count, so a plain number).
+pub const PRICE_COLUMNS: [&str; 2] = ["unit_price", "extended"];
 
 /// The custom number format for prices: at least two places, and no digit
 /// hidden up to eight.

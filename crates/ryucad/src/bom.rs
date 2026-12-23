@@ -226,17 +226,31 @@ fn price_total(rows: &[bom::Flat], p: &Prices) -> Value {
 /// problems, findings}`, `columns` the CSV's (its declared properties in
 /// the settings' order), whatever the format.
 pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
-    let csv = match ask.format.unwrap_or("json") {
-        "json" => false,
-        "csv" => true,
+    read(session, ask).map(|(v, _)| v)
+}
+
+/// `bom.get`'s answer, and with `format: xlsx` the workbook's bytes
+/// ([`workbook`]) beside it.
+pub(crate) fn read(session: &mut Session, ask: &Ask) -> Result<(Value, Option<Vec<u8>>)> {
+    let (csv, xlsx) = match ask.format.unwrap_or("json") {
+        "json" => (false, false),
+        "csv" => (true, false),
+        "xlsx" => (false, true),
         other => {
             return Err(Error::new(
                 Code::InvalidParam,
-                format!("format is json or csv, not {other:?}"),
+                format!("format is json, csv or xlsx, not {other:?}"),
             )
             .with("param", "format"));
         }
     };
+    if xlsx && ask.flat {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "a workbook holds both the indented and the flat BOM: leave out flat",
+        )
+        .with("param", "flat"));
+    }
     let label = label_of(ask.rev);
     let files_rev = if label.is_some() { None } else { ask.rev };
     let prices = if ask.prices {
@@ -283,13 +297,37 @@ pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
                 &price_columns,
             ),
         });
-        // The flat rows: the flat BOM's, and the priced total's whichever
-        // form was asked.
-        let flat_rows = if ask.flat || prices.is_some() {
+        // The flat rows: the flat BOM's, the priced total's whichever
+        // form was asked, and the workbook's Flat sheet.
+        let flat_rows = if ask.flat || prices.is_some() || xlsx {
             bom::flat(&whole, &g.config)
         } else {
             Vec::new()
         };
+        let total = prices.as_ref().map(|p| price_total(&flat_rows, p));
+        if xlsx {
+            let shown = match ask.depth {
+                None => whole,
+                Some(d) => bom::tree(reader, &part, &rev, Some(d))?,
+            };
+            let (book, skipped) = workbook(
+                &shown,
+                &flat_rows,
+                &g.config,
+                extra.as_ref(),
+                total.as_ref(),
+            )?;
+            if !skipped.is_empty() {
+                v["warnings"] = json!(skipped);
+            }
+            if let Some(t) = total {
+                v["prices"] = t;
+            }
+            if let Some(c) = &g.commit {
+                v["commit"] = json!(c);
+            }
+            return Ok((v, Some(book)));
+        }
         if ask.flat {
             v["flat"] = flat_rows
                 .iter()
@@ -316,15 +354,84 @@ pub fn get(session: &mut Session, ask: &Ask) -> Result<Value> {
                 v["csv"] = json!(bom::csv_tree_with(&shown, &g.config, extra.as_ref()));
             }
         }
-        if let Some(p) = &prices {
-            v["prices"] = price_total(&flat_rows, p);
+        if let Some(t) = total {
+            v["prices"] = t;
         }
         if let Some(c) = &g.commit {
             v["commit"] = json!(c);
         }
-        Ok(v)
+        Ok((v, None))
     })?;
     Ok(v)
+}
+
+/// The BOM as a workbook (ryucad 50.D, design 1500 phase 7): `Indented`
+/// (`shown`, to the depth asked), `Flat` (`rows`, the whole BOM) ending
+/// with one bold total line per currency when `total` (`price_total`'s)
+/// is given, then `JLCMC` when some line is JLCMC's
+/// ([`crate::components::jlcmc::bom_sheet`]). Its second part lists the
+/// lines the JLCMC sheet leaves out. Text XML can't hold is
+/// `invalid_param`, with its sheet and cell.
+pub(crate) fn workbook(
+    shown: &Row,
+    rows: &[bom::Flat],
+    config: &Config,
+    extra: Option<&bom::Extra>,
+    total: Option<&Value>,
+) -> Result<(Vec<u8>, Vec<Value>)> {
+    use ryupdm::bom::xlsx::{self, Cell, Line, Refused};
+    let tree = xlsx::tree(shown, config, extra);
+    let mut flat = xlsx::flat(rows, config, extra);
+    if let Some(by) = total.and_then(|t| t["total"].as_object()) {
+        let at = |name: &str| flat.header.iter().position(|h| h == name);
+        let (name, currency, extended) = (at("name"), at("currency"), at("extended"));
+        for (code, sum) in by {
+            let mut cells = vec![Cell::Empty; flat.header.len()];
+            let mut put = |i: Option<usize>, c: Cell| {
+                if let Some(i) = i {
+                    cells[i] = c;
+                }
+            };
+            put(name, Cell::Text("total".into()));
+            put(currency, Cell::Text(code.clone()));
+            put(
+                extended,
+                Cell::typed(sum.as_str().unwrap_or_default(), true),
+            );
+            flat.lines.push(Line {
+                outline: 0,
+                bold: true,
+                cells,
+            });
+        }
+    }
+    let mut sheets = vec![tree, flat];
+    let (jlcmc, skipped) = crate::components::jlcmc::bom_sheet(rows);
+    sheets.extend(jlcmc);
+    let book = xlsx::write(&sheets).map_err(|e| {
+        let err = Error::new(Code::InvalidParam, e.text());
+        match e {
+            Refused::Character { sheet, cell, ch } => err
+                .with("sheet", sheet)
+                .with("cell", cell)
+                .with("char", format!("U+{:04X}", u32::from(ch))),
+            Refused::SheetName(n) => err.with("sheet", n),
+            Refused::TooLarge(_) => err.with("reason", "too_large"),
+        }
+    })?;
+    Ok((book, skipped))
+}
+
+/// The whole flat BOM of `part` in the working files (tests).
+#[cfg(test)]
+pub(crate) fn flat_of(session: &mut Session, part: &str) -> Vec<bom::Flat> {
+    reading(session, None, |reader, g| {
+        let p = root(reader.project, Some(part))?;
+        let whole = bom::tree(reader, &p, &Rev::Working, None)?;
+        Ok(bom::flat(&whole, &g.config))
+    })
+    .unwrap()
+    .1
 }
 
 /// The whole BOM of `part` at `rev` (or `None` when the part isn't
