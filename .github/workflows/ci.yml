@@ -1,18 +1,19 @@
 name: CI
 
 # The checks every pull request must pass: fmt, clippy, the unit tests
-# and the golden hashes on every platform, every test that isn't ignored
+# and the golden hashes on Linux and Windows (macOS: below), every test that isn't ignored
 # on Linux x64, the doctests, and the Python client. Linux x64 and
 # Windows build once each (build-linux-x64, build-windows) and pack the
 # build with `cargo nextest archive`; their test jobs run slices of the
-# archive and build nothing (ryucad 51.A, design 1504). arm and macOS
-# build and run in one job each; macOS's also runs clippy first, so a
-# run takes one macOS runner, not two (macOS runners queue for an hour
-# or more, and a second job queued again after the first). The rest
+# archive and build nothing (ryucad 51.A, design 1504). arm builds and
+# runs in one job. macOS runs only in full.yml, before every release and
+# nightly, never here (the owner's choice on 2026-12-23, for pull
+# requests' wall time: macOS runners queued for one to two hours): its
+# clippy, its unit tests and golden hashes, and the rest. The rest
 # (debug builds of every test on every platform, the release suites,
-# CPU levels, the devcontainer, the installers) is full.yml's. Pushes
-# to main run these checks too, and only main saves the caches pull
-# requests start from.
+# CPU levels, the devcontainer, the installers) is full.yml's as well.
+# Pushes to main run these checks too, and only main saves the caches
+# pull requests start from.
 #
 # main's merge queue runs the same jobs on each merge group (its commit
 # is the pull request merged onto the queue's main), so a pull request
@@ -22,8 +23,8 @@ name: CI
 # (their ref is gh-readonly-queue/main/..., not main).
 #
 # A push to main cancels main's older run still in progress, so a burst
-# of merges runs the newest commit, not a queue of macOS jobs one a
-# commit. Each pull request's own run tested it before it merged, and a
+# of merges runs the newest commit, not a queue of runs, one a commit.
+# Each pull request's own run tested it before it merged, and a
 # cancelled main run's commits are covered by the newer run, which
 # includes them.
 on:
@@ -67,7 +68,7 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
-    # macOS's clippy runs in its test job (below), on the same runner.
+    # Not macOS: full.yml runs its clippy (see the header).
     name: clippy on ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -357,19 +358,17 @@ jobs:
           if-no-files-found: error
 
   test:
-    # arm and macOS build and run in one job each: nothing there is
-    # built twice, so an archive would only add a transfer. Their unit
-    # tests and golden hashes, as before.
+    # arm builds and runs in one job: nothing there is built twice, so
+    # an archive would only add a transfer. Its unit tests and golden
+    # hashes, as before. macOS's are full.yml's (see the header).
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    # macOS builds the workspace in 38 min on its three cores (report
-    # 1499), and runs clippy first (clippy's own job had 20 min), so it
-    # gets 80; arm takes about 22.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 45 }}
+    # arm takes about 22 min.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
@@ -382,11 +381,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.154
-      # macOS's clippy, the clippy job's two steps, before its tests.
-      - if: runner.os == 'macOS'
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - if: runner.os == 'macOS'
-        run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
       # The ci profile (Cargo.toml): optimized a little, no debug info.
       - run: cargo nextest run --cargo-profile ci --profile ci --workspace --lib --bins --test determinism
       - if: success() || failure()

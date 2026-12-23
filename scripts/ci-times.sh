@@ -2,8 +2,9 @@
 # CI's times on main over a week (ryucad 51.F): Windows' build and test
 # jobs, macOS's test job, the run's start to its last macOS job, how
 # long macOS's jobs waited for a runner (ryucad 53.B), and the run's
-# wall time. Since macOS's clippy moved into its test job, the "macOS
-# job" row includes clippy.
+# wall time. ci.yml runs no macOS since 2026-12-23 (full.yml does), so
+# the macOS rows are empty, and left out, for any week after that; they
+# stay for comparing the weeks before.
 #
 # usage: sh scripts/ci-times.sh [since YYYY-MM-DD] [until YYYY-MM-DD]
 #
