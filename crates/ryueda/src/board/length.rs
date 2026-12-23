@@ -43,7 +43,7 @@ pub struct NetLength {
     pub pairs: Vec<(String, String, Option<i64>)>,
 }
 
-fn depths_of(s: &Stackup) -> Vec<f64> {
+pub(crate) fn depths_of(s: &Stackup) -> Vec<f64> {
     let (mut c, mut d) = (Vec::new(), Vec::new());
     for l in &s.layers {
         match l {

@@ -1610,6 +1610,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): two nets' tracks running side by side,
     /// within a parallel rule's gap, longer than it allows (ryueda 16.F).
     RouteParallel,
+    /// ryueda DRC finding (a warning): a via's plated barrel left past the last
+    /// layer its net meets it on, longer than its `via_stub_max_nm` (ryueda 16.F).
+    ViaStub,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2771,6 +2774,7 @@ impl Code {
         Code::RouteStub,
         Code::RouteExposed,
         Code::RouteParallel,
+        Code::ViaStub,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3529,6 +3533,7 @@ mod tests {
             (Code::RouteStub, "route_stub"),
             (Code::RouteExposed, "route_exposed"),
             (Code::RouteParallel, "route_parallel"),
+            (Code::ViaStub, "via_stub"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

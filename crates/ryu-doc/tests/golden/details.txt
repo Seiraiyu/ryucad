@@ -1231,6 +1231,14 @@ route_parallel exit 1 "Nets side by side too long"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `parallel`.
 
+via_stub exit 1 "Via stub too long"
+  via str The via.
+  layer str The stub's far end: the last layer its barrel still plates that way.
+  length_nm num The stub, centre to centre of the copper, in nanometres.
+  max_nm num The longest its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `via_stub_max_nm`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

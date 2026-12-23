@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 82] = [
+pub const KEYS: [&str; 83] = [
     "clearance",
     "track_width",
     "via",
@@ -103,6 +103,7 @@ pub const KEYS: [&str; 82] = [
     "stub_max",
     "exposed_max",
     "parallel",
+    "via_stub_max",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -526,6 +527,7 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
         ("stub_max", v) => s.stub_max_nm = v.map(len).transpose()?,
         ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
+        ("via_stub_max", v) => s.via_stub_max_nm = v.map(len).transpose()?,
         // ryueda 16.F: GAP,LENGTH[,adjacent] by semicolons.
         ("parallel", v) => {
             let bad = || {
@@ -1362,7 +1364,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 27] = [
+    let fields: [Explained; 28] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1393,6 +1395,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("stub_max", |s| s.stub_max_nm.is_some()),
         ("exposed_max", |s| s.exposed_max_nm.is_some()),
         ("parallel", |s| s.parallel.is_some()),
+        ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2359,6 +2362,8 @@ mod tests {
         assert_eq!(s.stub_max_nm, None);
         apply(&mut s, "exposed_max", Some("20"), mm).unwrap();
         assert_eq!(s.exposed_max_nm, Some(20_000_000));
+        apply(&mut s, "via_stub_max", Some("0.25"), mm).unwrap();
+        assert_eq!(s.via_stub_max_nm, Some(250_000));
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.

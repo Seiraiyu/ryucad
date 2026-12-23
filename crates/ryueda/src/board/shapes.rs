@@ -418,22 +418,28 @@ pub fn flashed(
 /// `l` (ryueda 16.F's back-drill refusal), as [`flashed`] judges it for
 /// unused copper: a track or arc of the net on `l` touching it, or a
 /// pour of the net on `l` covering `at` by its outline.
-pub fn net_meets(s: &BoardShapes, b: &BoardFiles, net: &str, at: Point, d: i64, l: usize) -> bool {
+pub fn net_meets(
+    s: &BoardShapes,
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    net: &str,
+    at: Point,
+    d: i64,
+    l: usize,
+) -> bool {
     let n = s.n();
-    let outline = super::pour::flat(&s.outline);
-    let pours: Vec<(usize, String, ryu_copper::poly::Polygons)> = b
-        .pours
-        .values()
-        .filter(|x| fine(&x.faults))
-        .filter_map(|x| x.item.as_ref().ok())
-        .filter(|p| p.net == net && p.layer.index(n) == Some(l))
-        .map(|p| (l, p.net.clone(), super::pour::boundary(p, &outline)))
-        .collect();
+    // ryueda 16.F's via stubs: a pad of the net on `l` meeting it too
+    // (a via in a pad).
     let reach: Vec<Reach> = s
         .tracks
         .iter()
         .filter(|t| t.net == net && t.layer.index(n) == Some(l))
         .map(|t| Reach::new(l, t.net.clone(), t.shape.clone()))
+        .chain(
+            s.pads
+                .iter()
+                .filter(|p| p.net.as_deref() == Some(net) && p.on(l, n))
+                .map(|p| Reach::new(l, net.to_owned(), p.copper.clone())),
+        )
         .collect();
     flashed(
         crate::footprint::Unused::Remove,
@@ -442,9 +448,31 @@ pub fn net_meets(s: &BoardShapes, b: &BoardFiles, net: &str, at: Point, d: i64, 
         &disc(at, d),
         Some(net),
         &reach,
-        &pours,
+        pours,
         at,
     )
+}
+
+/// The board's pours' outlines by layer and net, before their fill, as
+/// unused-copper flashing reads them (ryueda 16.F).
+pub fn pour_outlines(
+    s: &BoardShapes,
+    b: &BoardFiles,
+) -> Vec<(usize, String, ryu_copper::poly::Polygons)> {
+    let n = s.n();
+    let outline = super::pour::flat(&s.outline);
+    b.pours
+        .values()
+        .filter(|x| fine(&x.faults))
+        .filter_map(|x| x.item.as_ref().ok())
+        .filter_map(|p| {
+            Some((
+                p.layer.index(n)?,
+                p.net.clone(),
+                super::pour::boundary(p, &outline),
+            ))
+        })
+        .collect()
 }
 
 /// A layer's entry: the layer, its owner and the shape drawn.

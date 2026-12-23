@@ -984,6 +984,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["Parallelism / crosstalk"],
         &[],
     ),
+    k(
+        "via_stub_max",
+        "Longest via stub",
+        "length",
+        Single,
+        &["via_stub"],
+        Whole,
+        &["Max Via Stub Length (Back Drilling)"],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1200,7 +1211,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Max Via Stub Length (Back Drilling)",
         "High Speed",
-        Status::Planned("16.F"),
+        Status::Covered(&["via_stub_max"]),
     ),
     (
         "Return Path",

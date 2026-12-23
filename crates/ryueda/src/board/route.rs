@@ -710,8 +710,9 @@ fn set_backdrill(
     let names = super::stackup::names(n);
     let at = ryu_board::geom::Point::new(v.at[0], v.at[1]);
     if let Some(s) = shapes {
+        let pours = super::shapes::pour_outlines(s, b);
         for (l, name) in names.iter().enumerate().take(z + 1).skip(a) {
-            if super::shapes::net_meets(s, b, &v.net, at, v.diameter_on(l, n), l) {
+            if super::shapes::net_meets(s, &pours, &v.net, at, v.diameter_on(l, n), l) {
                 return Err(invalid(
                     format!(
                         "a back-drill to {layer} removes {name}, where {} meets via {vid}",

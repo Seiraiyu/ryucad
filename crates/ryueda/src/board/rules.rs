@@ -361,6 +361,11 @@ pub struct RuleSet {
     /// against every other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel: Option<Vec<ParallelRule>>,
+    /// The longest plated barrel a via may leave past the last layer its
+    /// net meets it on, toward either surface (ryueda 16.F): longer is
+    /// `via_stub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_stub_max_nm: Option<i64>,
 }
 
 /// One entry of a parallel rule (ryueda 16.F): two nets' runs whose
@@ -1314,6 +1319,7 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("return_stitch_max_nm".to_owned(), s.return_stitch_max_nm),
         ("stub_max_nm".to_owned(), s.stub_max_nm),
         ("exposed_max_nm".to_owned(), s.exposed_max_nm),
+        ("via_stub_max_nm".to_owned(), s.via_stub_max_nm),
     ];
     for (k, p) in s.parallel.iter().flatten().enumerate() {
         lengths.push((format!("parallel/{k}/gap_nm"), Some(p.gap_nm)));
@@ -3408,6 +3414,12 @@ impl Rules {
         self.scoped_pair(&sa, &sb, &get)
             .or_else(|| self.level_of(&sa, get))
             .or_else(|| self.level_of(&sb, get))
+    }
+
+    /// The longest stub `s`'s vias may leave (ryueda 16.F), and its
+    /// source.
+    pub fn via_stub_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
+        self.level_of(s, |x| x.via_stub_max_nm)
     }
 
     /// The widest gap any parallel rule judges (ryueda 16.F).

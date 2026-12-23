@@ -1743,6 +1743,14 @@ details! {
         key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
         key("rule_kind", Str, "`parallel`."),
     ],
+    ViaStub => [
+        key("via", Str, "The via."),
+        key("layer", Str, "The stub's far end: the last layer its barrel still plates that way."),
+        key("length_nm", Num, "The stub, centre to centre of the copper, in nanometres."),
+        key("max_nm", Num, "The longest its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`via_stub_max_nm`."),
+    ],
     RouteViaCount => [
         key("net", Str, "The net."),
         key("count", Num, "How many vias it holds."),
@@ -2616,6 +2624,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::RouteStub, "Stub off its chain too long"),
     (Code::RouteExposed, "Net too long on the outer layers"),
     (Code::RouteParallel, "Nets side by side too long"),
+    (Code::ViaStub, "Via stub too long"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),

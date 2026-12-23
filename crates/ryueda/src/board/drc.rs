@@ -5941,6 +5941,93 @@ fn via_counts(find: &Find, board: &str, rules: &Rules) -> Vec<Finding> {
     out
 }
 
+/// Vias leaving a plated barrel past the last layer their net meets
+/// them on, toward either surface, longer than their `via_stub_max_nm`
+/// (ryueda 16.F): one warning a via and side. The stub runs from the
+/// outermost layer the net meets it on to the farthest layer its barrel
+/// still plates that way (a back-drill strips its span), centre to
+/// centre of the copper as `length::graph_of` counts barrels. A via its
+/// net meets on no layer isn't judged. Whole-board: a stub moves with
+/// any track or pour that meets the via, not only the via's own edits.
+fn via_stubs(
+    s: &BoardShapes,
+    stackup: &super::stackup::Stackup,
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    if !rules.sets(|x| x.via_stub_max_nm.is_some()) {
+        return Vec::new();
+    }
+    let n = s.n();
+    let z = super::length::depths_of(stackup);
+    if z.len() != n {
+        return Vec::new();
+    }
+    let names = super::stackup::names(n);
+    let drilled: BTreeMap<&str, (usize, usize)> = s
+        .holes
+        .iter()
+        .filter_map(|h| match (&h.of, h.backdrilled) {
+            (super::shapes::HoleOf::Via(id), Some((span, _))) => Some((id.as_str(), span)),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for v in &s.vias {
+        let mut sub = rules.subject_net(Some(&v.net));
+        sub.kind = Some(crate::query::Kind::Via);
+        let Some((max, source)) = rules.via_stub_max_of(&sub) else {
+            continue;
+        };
+        let back = drilled.get(v.id.as_str()).copied();
+        let plated = |l: usize| !back.is_some_and(|(a, b)| (a..=b).contains(&l));
+        let used: Vec<usize> = (v.from..=v.to)
+            .filter(|&l| plated(l))
+            .filter(|&l| {
+                super::shapes::net_meets(s, pours, &v.net, v.at, v.diameter_on_board(l), l)
+            })
+            .collect();
+        let (Some(&first), Some(&last)) = (used.first(), used.last()) else {
+            continue;
+        };
+        // Toward the top, then the bottom: the farthest layer still
+        // plated beyond the used ones, contiguous with them.
+        let up = (v.from..first).rev().take_while(|&l| plated(l)).last();
+        let down = ((last + 1)..=v.to).take_while(|&l| plated(l)).last();
+        for (end, from) in [(up, first), (down, last)] {
+            let Some(end) = end else { continue };
+            let length = ryu_route::length::barrel(&z, from, end).round() as i64;
+            if length <= max {
+                continue;
+            }
+            out.push(finding(
+                Code::ViaStub,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:via/{}", v.id)],
+                format!(
+                    "via {} leaves a {:.3} mm stub from {} to {}; {source} allows {:.3} mm",
+                    v.id,
+                    length as f64 / 1e6,
+                    names[from],
+                    names[end],
+                    max as f64 / 1e6
+                ),
+                json!({
+                    "via": format!("{board}:via/{}", v.id),
+                    "layer": names[end],
+                    "length_nm": length,
+                    "max_nm": max,
+                    "rule": source,
+                    "rule_kind": "via_stub_max_nm",
+                }),
+            ));
+        }
+    }
+    out
+}
+
 /// Nets routed longer on the outer layers than their `exposed_max_nm`
 /// (ryueda 16.F): one warning a net, at its outer tracks. Each layer's
 /// tracks summed as `length::of_net`'s `per_layer` sums them; inner
@@ -6134,7 +6221,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 47] = [
+const RULES: [Rule; 48] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6262,6 +6349,14 @@ const RULES: [Rule; 47] = [
     |c| super::topology::findings(c.shapes, &c.stackup, c.board, c.rules),
     |c| exposed(c.shapes, c.board, c.rules),
     |c| super::pairs::parallel(c.shapes, c.board, c.rules),
+    |c| {
+        let pours = if c.rules.sets(|x| x.via_stub_max_nm.is_some()) {
+            super::shapes::pour_outlines(c.shapes, c.files)
+        } else {
+            Vec::new()
+        };
+        via_stubs(c.shapes, &c.stackup, &pours, c.board, c.rules)
+    },
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6275,6 +6370,7 @@ pub const RAISES: &[Code] = &[
     Code::RouteStub,
     Code::RouteExposed,
     Code::RouteParallel,
+    Code::ViaStub,
     Code::RouteCorner,
     Code::RouteViaCount,
     Code::DrcViaStyle,
@@ -6645,6 +6741,7 @@ pub(crate) fn check_edit(
         "rule.topology",
         "rule.exposed",
         "rule.parallel",
+        "rule.via_stubs",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -11375,6 +11472,81 @@ mod tests {
         s.vias.pop();
         s.vias.pop();
         assert!(run(&s, &r).is_empty(), "two vias at a max of two");
+    }
+
+    /// A 4-layer board: a through via of net a, a track of a on in1
+    /// leaving it, and `rules`' via_stub_max.
+    fn stub_board(max: i64) -> (BoardShapes, Rules) {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .track(
+                "t",
+                "a",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(5 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        (s, rules_16f(json!({"defaults": {"via_stub_max_nm": max}})))
+    }
+
+    fn stubs(s: &BoardShapes, r: &Rules) -> Vec<Finding> {
+        via_stubs(s, &crate::board::preset::jlc_4l_stackup(), &[], "b", r)
+    }
+
+    /// ryueda 16.F: a through via used only on in1 leaves its barrel
+    /// below to the bottom, a stub longer than 1 mm on JLC's 1.6 mm
+    /// stack; above, a short one to the top.
+    #[test]
+    fn a_through_via_used_on_in1_has_a_stub_to_the_bottom() {
+        let (s, r) = stub_board(MM);
+        let f = stubs(&s, &r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::ViaStub);
+        assert_eq!(f[0].details["layer"], "copper.bottom");
+        assert_eq!(f[0].refs, ["b:via/v"]);
+        let len = f[0].details["length_nm"].as_i64().unwrap();
+        assert!(len > MM && len < 2 * MM, "{len}");
+        // Under the top's short stub too at a micron.
+        let (s, r) = stub_board(UM);
+        assert_eq!(stubs(&s, &r).len(), 2);
+        // Off until set.
+        assert!(stubs(&s, &rules_16f(json!({}))).is_empty());
+    }
+
+    /// ryueda 16.F: back-drilling in2 and the bottom clears the stub.
+    #[test]
+    fn backdrilling_it_clears_the_stub() {
+        let (mut s, r) = stub_board(MM);
+        s.holes[0].backdrilled = Some(((2, 3), 500 * UM));
+        assert!(stubs(&s, &r).is_empty(), "{:#?}", stubs(&s, &r));
+    }
+
+    /// ryueda 16.F: a blind top-in1 via used on both has no stub; its
+    /// barrel ends at in1.
+    #[test]
+    fn a_blind_via_has_no_stub_past_its_span() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .track(
+                "t",
+                "a",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(5 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            )
+            .track(
+                "u",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(5 * MM, 5 * MM), (5 * MM, 8 * MM)],
+            );
+        s.vias[0].to = 1;
+        s.holes[0].span = (0, 1);
+        let r = rules_16f(json!({"defaults": {"via_stub_max_nm": UM}}));
+        assert!(stubs(&s, &r).is_empty(), "{:#?}", stubs(&s, &r));
     }
 
     /// ryueda 16.F: a net longer on the outer layers than its
