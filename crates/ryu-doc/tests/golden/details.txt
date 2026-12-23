@@ -2153,22 +2153,26 @@ font_missing exit 1 "Font missing"
   font str The font asked for: a bundled name or ID, or a project file's path.
   bundled arr The bundled font IDs there are.
   entity str The text that names it.
+  feature str The sketch that holds the text.
 
 font_mismatch exit 1 "Font mismatch"
   font str The project font file's path.
   recorded str The BLAKE3 its text recorded.
   found str The BLAKE3 of the file as it is.
   entity str The text that names it.
+  feature str The sketch that holds the text.
 
 font_unsupported exit 1 "Font unsupported"
   font str The font: a bundled ID or a project file's path.
   reason str Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`).
   entity str The text that names it.
+  feature str The sketch that holds the text.
 
 glyph_missing exit 1 "Glyph missing"
   font str The font: a bundled ID or a project file's path.
   chars arr The characters it has no glyph for, in order of first use.
   entity str The text at fault.
+  feature str The sketch that holds the text.
 
 text_islands exit 1 "Text islands"
   part str The part.

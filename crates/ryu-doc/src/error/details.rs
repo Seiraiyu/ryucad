@@ -2395,22 +2395,26 @@ details! {
         key("font", Str, "The font asked for: a bundled name or ID, or a project file's path."),
         key("bundled", Arr, "The bundled font IDs there are."),
         key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
     ],
     FontMismatch => [
         key("font", Str, "The project font file's path."),
         key("recorded", Str, "The BLAKE3 its text recorded."),
         key("found", Str, "The BLAKE3 of the file as it is."),
         key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
     ],
     FontUnsupported => [
         key("font", Str, "The font: a bundled ID or a project file's path."),
         key("reason", Str, "Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`)."),
         key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
     ],
     GlyphMissing => [
         key("font", Str, "The font: a bundled ID or a project file's path."),
         key("chars", Arr, "The characters it has no glyph for, in order of first use."),
         key("entity", Str, "The text at fault."),
+        key("feature", Str, "The sketch that holds the text."),
     ],
     TextIslands => [
         key("part", Str, "The part."),

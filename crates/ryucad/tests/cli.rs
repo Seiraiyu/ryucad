@@ -851,6 +851,23 @@ fn text_from_the_cli() {
         e["details"]["bundled"].as_array().unwrap().len() >= 2,
         "{e}"
     );
+    // A character the font lacks, added or set: refused by its code, its
+    // details as declared (a debug build checks them as it answers).
+    for (name, op) in [
+        (
+            "add.json",
+            r#"[{"op": "add", "type": "text", "text": "☃", "height": "3 mm", "at": [5, 5]}]"#,
+        ),
+        ("set.json", r#"[{"op": "set", "id": "t1", "text": "R☃"}]"#),
+    ] {
+        p.write(name, op);
+        let e = p.fails(
+            &["sketch", "edit", "p", "s", &format!("@{name}")],
+            "glyph_missing",
+            1,
+        );
+        assert_eq!(e["details"]["chars"], json!(["\u{2603}"]), "{e}");
+    }
 }
 
 #[test]
