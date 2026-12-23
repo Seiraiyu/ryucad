@@ -134,7 +134,9 @@ impl Body {
 #[derive(Clone, Copy, Debug)]
 enum Slot {
     Body(usize, EntityKind, usize),
-    Curve(usize, usize),
+    /// A sketch's curves `j..j + n` of one entity: one, or a text's
+    /// contours.
+    Curve(usize, usize, usize),
     Dot(usize, usize),
     /// A datum, path or helix, by its place among the marks.
     Datum(usize),
@@ -886,7 +888,13 @@ impl Picker {
         for (i, (key, d)) in sketches.iter().enumerate() {
             let named = |e: &str| format!("{}/{}/{e}", key.0, key.1);
             for (j, c) in d.curves.iter().enumerate() {
-                index.insert(named(&c.entity), Slot::Curve(i, j));
+                // A text's contours lie side by side: one slot holds them.
+                match index.get_mut(&named(&c.entity)) {
+                    Some(Slot::Curve(si, s, n)) if *si == i && *s + *n == j => *n += 1,
+                    _ => {
+                        index.insert(named(&c.entity), Slot::Curve(i, j, 1));
+                    }
+                }
             }
             for (j, p) in d.dots.iter().enumerate() {
                 index.insert(named(&p.entity), Slot::Dot(i, j));
@@ -1137,7 +1145,10 @@ impl Picker {
                     EntityKind::Vertex => vec![b.at(m.vertices[j].1)],
                 }
             }
-            Slot::Curve(i, j) => self.sketches[i].1.curves[j].points.clone(),
+            Slot::Curve(i, j, n) => self.sketches[i].1.curves[j..j + n]
+                .iter()
+                .flat_map(|c| c.points.iter().copied())
+                .collect(),
             Slot::Dot(i, j) => vec![self.sketches[i].1.dots[j].at],
             Slot::Datum(i) => self.marks[i].points().collect(),
         }
@@ -1184,9 +1195,9 @@ impl Picker {
         let slot = self.slot(reference)?;
         Some(match slot {
             Slot::Body(i, EntityKind::Face, j) => Place::Face(self.bodies[i].key.clone(), j),
-            Slot::Body(_, EntityKind::Edge, _) | Slot::Curve(..) => {
-                Place::Edge(self.slot_points(slot))
-            }
+            Slot::Body(_, EntityKind::Edge, _) => Place::Edge(self.slot_points(slot)),
+            // A text's first contour: [`Picker::places`] gives them all.
+            Slot::Curve(i, j, _) => Place::Edge(self.sketches[i].1.curves[j].points.clone()),
             Slot::Body(_, EntityKind::Vertex, _) | Slot::Dot(..) => {
                 Place::Vertex(self.slot_points(slot)[0])
             }
@@ -1198,6 +1209,18 @@ impl Picker {
                 (None, None) => return None,
             },
         })
+    }
+
+    /// Every place the entity `reference` is drawn: each contour of a
+    /// sketch text, else what [`Picker::place`] gives.
+    pub fn places(&self, reference: &str) -> Vec<Place> {
+        match self.slot(reference) {
+            Some(Slot::Curve(i, j, n)) => self.sketches[i].1.curves[j..j + n]
+                .iter()
+                .map(|c| Place::Edge(c.points.clone()))
+                .collect(),
+            _ => self.place(reference).into_iter().collect(),
+        }
     }
 
     /// The points of the given entities, those in the meshes and
@@ -1256,7 +1279,7 @@ impl Picker {
     pub fn kind(&self, reference: &str) -> Option<Target> {
         Some(match self.slot(reference)? {
             Slot::Body(_, k, _) => Target::Body(k),
-            Slot::Curve(i, j) => Target::Sketch(self.sketches[i].1.curves[j].ty),
+            Slot::Curve(i, j, _) => Target::Sketch(self.sketches[i].1.curves[j].ty),
             Slot::Dot(..) => Target::Sketch("point"),
             Slot::Datum(i) => Target::Datum(self.marks[i].kind),
         })
@@ -2583,6 +2606,71 @@ mod tests {
         let h = pick(&bare, [0.3, 0.5, 0.0], 2.0).unwrap();
         assert_eq!(h.kind, Target::Body(EntityKind::Face));
         assert_eq!(bare.place("p/s/p1"), None);
+    }
+
+    #[test]
+    fn a_text_is_picked_placed_and_framed_whole() {
+        use crate::core::sketch::{Curve, Drawing};
+        use ryucad::sketch_view::EntityState;
+        let mut model = square_model();
+        // Two contours of one text just above the square, apart.
+        let contour = |x: f64| Curve {
+            entity: "t1".into(),
+            ty: "text",
+            construction: false,
+            state: EntityState::Under,
+            points: vec![
+                [x, 0.4, 1e-4],
+                [x + 0.1, 0.4, 1e-4],
+                [x + 0.1, 0.6, 1e-4],
+                [x, 0.6, 1e-4],
+                [x, 0.4, 1e-4],
+            ],
+        };
+        let d = Drawing {
+            revision: "r".into(),
+            curves: vec![contour(0.2), contour(0.6)],
+            dots: Vec::new(),
+            labels: Vec::new(),
+        };
+        model.sketches.insert(("p".into(), "s".into()), Arc::new(d));
+        let picker = Picker::new(&model);
+        let camera = view::frame(
+            [0.0, 0.0, -0.5],
+            [1.0, 1.0, 0.0],
+            StandardView::Top,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5, 0.5, -0.25], 1.0);
+        let size = [400.0, 400.0];
+        let pick = |p: [f64; 3]| {
+            let n = pr.ndc(p).unwrap();
+            let s = [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]];
+            picker.pick(&pr, size, [s[0], s[1] + 2.0])
+        };
+        // Either contour picks the one text.
+        for at in [[0.25, 0.4, 0.0], [0.65, 0.4, 0.0]] {
+            let h = pick(at).unwrap();
+            assert_eq!(
+                (h.kind, h.entity.as_str()),
+                (Target::Sketch("text"), "p/s/t1")
+            );
+        }
+        // Painted, placed and framed whole: every contour.
+        let t = ["p/s/t1".to_owned()];
+        assert_eq!(picker.places(&t[0]).len(), 2);
+        assert!(
+            picker
+                .places(&t[0])
+                .iter()
+                .all(|p| matches!(p, Place::Edge(ps) if ps.len() == 5))
+        );
+        assert_eq!(picker.points_of(&t).len(), 10);
+        let (lo, hi) = picker.bounds_of(&t).unwrap();
+        assert_eq!((lo[0], hi[0]), (0.2, 0.7));
+        assert_eq!(picker.kind(&t[0]), Some(Target::Sketch("text")));
+        // A line's places are its one place.
+        assert_eq!(picker.places("p/s/none"), Vec::new());
     }
 
     #[test]

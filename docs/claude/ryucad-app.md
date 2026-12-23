@@ -114,6 +114,13 @@ The design is document 193 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The daemon writes.** Export sends `export` with the format, the options it takes and `out`, the path made absolute (the app runs on the daemon's machine), and the daemon writes the file as it does for `ryucad export --out`: the window never holds the bytes; `export` is a long request, so the status line shows its progress and Cancel (see Feedback above). The answer shows the bytes written, the triangles where meshes were, the path, and the failing features left out; an `export_failed` refusal lists the failing features and says to tick Skip failing features; a refusal shows its card (`form::error`: the code's title and the message), and the faces it names (`export_mesh_faults`'s every face, `export_unrepresentable`'s one) each with Show, which selects that face where the window draws it (its part's face, or the same face in every occurrence of that part in the shown assembly, `core::export::shown_refs`) and frames it.
 - **Testing.** `core::export` unit tests (each format's request, the path following the format, answers, refusals' faces, faces in occurrences); the app's `tests/step.rs` against a real daemon (STEP, then every other format and encoding written by the daemon, the next export starting from the last's choices, a chord refused); the window test `file_export_writes_the_shown_part` (STEP, then STL chosen in the window).
 
+## Sketch text in the app (decided in ryucad 55.C)
+
+- **Read.** `core::sketch::Drawing::from_get` reads a text's `polylines` as `Curve`s of type `text`, one a contour, side by side, in its solve state; dashed when construction, as other curves.
+- **Picked whole.** `pick::Slot::Curve(i, j, n)` holds curves `j..j + n` of sketch `i`: one for a line, arc or circle, a text's contours for a text. Any contour picks the text (`Target::Sketch("text")`); `Picker::places` gives every contour, which the view paints for a selection, a hover or an agent's highlight (`place` keeps one place: the first contour); `points_of` and `bounds_of` take all of them, so framing fits the text.
+- **Snapshot.** The viewport snapshot's sketch carries `Ry` (redrawn from CI's lavapipe artifact, Q2359).
+- **Testing.** `core::sketch`'s and `core::pick`'s text tests.
+
 ## Navigation and forms (decided in ryucad phase 11)
 
 The design is document 199 in the Coxswain planning project `ryucad-ryukei`; these are its phases 6 and 7, plan 11.D.
