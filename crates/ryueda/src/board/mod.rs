@@ -63,6 +63,7 @@ pub mod rules;
 pub mod scene;
 pub mod select;
 pub mod shapes;
+pub(crate) mod silkguard;
 pub mod sitecmd;
 pub mod sliver;
 pub mod smd;
