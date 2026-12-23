@@ -452,7 +452,7 @@ fn reblend_plain(
             });
         }
     }
-    let (mut out, journal) = crate::blend::blend_in(key, body, &edges, m).map_err(|e| {
+    let (mut out, journal) = crate::blend::neutral_in(key, body, &edges, m).map_err(|e| {
         let lost = match &e {
             Error::InvalidBlend(be) => {
                 let face = refused_edge(be)
