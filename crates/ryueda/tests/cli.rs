@@ -12473,6 +12473,115 @@ fn the_tag_connect_crowds_the_qspi_escape() {
 }
 
 /// The RP2040 with its Tag-Connect placed, as 17.D's round starts.
+/// ryueda 23.D (#1705): `board near` gives each hole the clearance that
+/// applies to it (its kind's preset floor, or a hole rule), and each
+/// keepout its clearance of 0, what it keeps out, where it comes from,
+/// and how far a track's and a via's centre must stay off it.
+#[test]
+fn board_near_reads_hole_and_keepout_clearances() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "3mm", "--kind", "hole",
+    ]);
+    let holes = v["items"].as_array().unwrap();
+    assert!(!holes.is_empty(), "{v}");
+    for h in holes {
+        let c = &h["clearance"];
+        assert!(c["value_nm"].as_i64().unwrap() > 0, "{h}");
+        assert_eq!(c["source"], "preset", "{h}");
+        assert!(c["id"].is_string(), "{h}");
+    }
+    let k = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "1mm", "--kind", "keepout",
+    ]);
+    let ko = &k["items"][0];
+    assert_eq!(
+        ko["clearance"],
+        json!({"value_nm": 0, "source": "ryueda"}),
+        "{k}"
+    );
+    assert_eq!(
+        ko["from"],
+        json!({"source": "footprint", "id": "J11"}),
+        "{k}"
+    );
+    assert_eq!(ko["keeps"], json!(["vias", "pours"]), "{k}");
+    assert!(ko["reach"]["via_nm"].as_i64().unwrap() > 0, "{k}");
+    assert!(ko["reach"]["track_nm"].as_i64().unwrap() > 0, "{k}");
+}
+
+/// ryueda 23.D (#1705): measured against a hole, the clearance is the
+/// hole's own (as `board near` gives it), not copper's; a keepout is
+/// measured too, at its clearance of 0.
+#[test]
+fn board_measure_judges_a_hole_by_its_hole_clearance() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let near = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "3mm", "--kind", "hole",
+    ]);
+    let h = &near["items"][0];
+    let href = h["reference"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let v = p.ok(&["board", "measure", id, "J11/1", &href]);
+    let c = &v["closest"]["clearance"];
+    assert_eq!(c["value"], h["clearance"]["value_nm"], "{v} {near}");
+    assert!(c["source"].as_str().unwrap().starts_with("preset:"), "{v}");
+    let k = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "1mm", "--kind", "keepout",
+    ]);
+    let kref = k["items"][0]["reference"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let m = p.ok(&["board", "measure", id, "J11/1", &kref]);
+    assert_eq!(
+        m["closest"]["clearance"],
+        json!({"value": 0, "source": "ryueda"}),
+        "{m}"
+    );
+}
+
+/// ryueda 23.D (#1705): `rules explain` takes a hole and answers its
+/// clearance, outer and inner; a pad with a hole says its hole's too.
+#[test]
+fn rules_explain_answers_a_holes_clearance() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let near = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "3mm", "--kind", "hole",
+    ]);
+    let h = &near["items"][0];
+    let href = h["reference"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let v = p.ok(&["board", "rules", "explain", id, &href]);
+    let it = &v["items"][0];
+    assert_eq!(it["kind"], "hole", "{v}");
+    assert_eq!(
+        it["hole_clearance"]["value_nm"], h["clearance"]["value_nm"],
+        "{v} {h}"
+    );
+    assert_eq!(it["hole_clearance"]["source"], "preset", "{v}");
+    assert!(
+        it["inner_hole_clearance"]["value_nm"].as_i64().unwrap() > 0,
+        "{v}"
+    );
+}
+
 fn searched_round_start() -> Pair {
     Pair::fixture("rp2040-round")
 }
@@ -12754,6 +12863,13 @@ fn a_pairs_vias_never_void_its_reference() {
             && f["details"]["by"].as_array().is_some_and(|b| !b.is_empty())),
         "{e}"
     );
+    // ryueda 23.D: the refusal names the pair's own vias, `by` the first.
+    let vias = e["error"]["details"]["vias"].as_array().unwrap();
+    assert!(
+        !vias.is_empty() && vias.iter().all(|x| x.as_str().unwrap().contains(":via/")),
+        "{e}"
+    );
+    assert_eq!(e["error"]["details"]["by"], vias[0], "{e}");
 }
 
 /// A refused certificate leaves everything as it was (ryueda 21.C,

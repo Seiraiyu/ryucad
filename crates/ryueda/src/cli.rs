@@ -2437,7 +2437,7 @@ enum RulesCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// The rules that apply to one item (a pad, track, via or net:NAME) or a pair, and where each came from.
+    /// The rules that apply to one item (a pad, track, via, hole such as `J11/@p5#hole` or `hole/<id>`, or net:NAME) or a pair, and where each came from.
     Explain {
         board: String,
         #[arg(required = true, num_args = 1..=2)]
