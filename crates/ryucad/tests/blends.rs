@@ -749,10 +749,6 @@ fn pedestal_1844(s: &mut Session, w: f64) {
 /// can't be capped by the top arc's circle carried on, and the strip check
 /// took the top arc's far end for its near one.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "slow in a debug build: full.yml runs it in release"
-)]
 fn the_pedestals_sharp_opening_corners_take_a_uniform_pass() {
     let (_dir, mut s) = project();
     pedestal_1844(&mut s, 50.0);
