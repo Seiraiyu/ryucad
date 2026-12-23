@@ -16,6 +16,8 @@
 //! revision, and carry the project and the name the reading project's
 //! manifest (else the first other project's) gives it.
 
+pub mod xlsx;
+
 use crate::config::Scheme;
 use crate::label;
 use crate::lines::{custom, field};
