@@ -11,6 +11,7 @@
 //! to its height, drawn translucent.
 
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// A point in metres.
 pub type V3 = [f32; 3];
@@ -761,6 +762,46 @@ pub const PLACEHOLDER: [u8; 3] = [230, 160, 40];
 pub const PLACEHOLDER_ALPHA: u8 = 90;
 /// A ghost's opacity: a DNP part shown as a ghost.
 pub const GHOST_ALPHA: f32 = 0.25;
+
+/// What the window holds for the 3D tile (ryueda 19.F): the board it
+/// shows, built from `board.model3d`, and the meshes it has, by key.
+/// The camera is the window's alone, never sent.
+#[derive(Default)]
+pub struct View3d {
+    /// The 3D tile is open: `model3d` is followed.
+    pub open: bool,
+    /// The board asked for, by ID.
+    pub board: Option<String>,
+    pub model: Option<Board3d>,
+    /// `board.model3d`'s refusal, which greys the tile.
+    pub error: Option<ryu_doc::error::Error>,
+    /// Asked again when the ask in flight is answered.
+    pub due: bool,
+    pub meshes: BTreeMap<String, std::sync::Arc<MeshDraw>>,
+    /// A mesh's error: its `model3d.meshed`'s, or why its bytes were
+    /// refused.
+    pub mesh_errors: BTreeMap<String, Value>,
+    pub orbit: Option<Orbit>,
+}
+
+impl View3d {
+    /// The meshes the answer says are cached that the window lacks.
+    pub fn wanted(&self) -> Vec<String> {
+        self.model
+            .iter()
+            .flat_map(|m| &m.meshes)
+            .filter(|(k, s)| s == "cached" && !self.meshes.contains_key(k))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    /// Whether ryueda found no mesher: every mesh says `no_mesher`.
+    pub fn no_mesher(&self) -> bool {
+        self.model
+            .as_ref()
+            .is_some_and(|m| !m.meshes.is_empty() && m.meshes.iter().all(|(_, s)| s == "no_mesher"))
+    }
+}
 
 /// A mesh as the 3D tile holds it for picking and drawing: every body's
 /// triangles in the mesh's own metres, and their box.
