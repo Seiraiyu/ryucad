@@ -1304,6 +1304,22 @@ pub(crate) fn build_over(
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
     let rnet = base.net_or_new(net);
+    // ryueda 23.D (#1764): a via the legaliser places goes clear of silk
+    // when one of its nearest sites is; only asked when a step needs it.
+    let via_prefer = steps
+        .iter()
+        .any(|s| matches!(s, Step::Via { near: true, .. }))
+        .then(|| {
+            let guard = std::sync::Arc::new(super::silkguard::SilkGuard::new(
+                &check.shapes,
+                &check.rules,
+                net,
+            ));
+            let d = via.diameter_nm;
+            ryu_route::route::Prefer(std::sync::Arc::new(move |q, lo, hi| {
+                guard.under(q, d, (lo, hi)).is_none()
+            }))
+        });
     let routed = ryu_route::route::route(
         &Ask {
             net: rnet,
@@ -1321,6 +1337,7 @@ pub(crate) fn build_over(
             detour_factor: DETOUR_FACTOR,
             mode: ctx.mode,
             caps: Caps::DEFAULT,
+            via_prefer,
         },
         &world,
         &base,
