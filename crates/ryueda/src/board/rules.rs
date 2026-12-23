@@ -3420,7 +3420,7 @@ impl Rules {
             .or_else(|| below(&|c| c.spokes.map(i64::from)).map(|(v, s)| (v as u8, s)));
         let (spokes, wanted, spokes_source) = match stated {
             Some((n, s)) => (n, n, s),
-            None => (4, 2, "ryueda".to_owned()),
+            None => (4, super::pour::WANTED_SPOKES, "ryueda".to_owned()),
         };
         let angle = scoped(self, item, pour, |c| c.angle)
             .map(|x| x.0)

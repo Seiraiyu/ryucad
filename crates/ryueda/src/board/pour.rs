@@ -40,6 +40,11 @@ impl Connect {
     }
 }
 
+/// The thermal spokes a pad wants when no rule sets a count (ryueda
+/// 15.E, #1198): one place for the rules' default, the finding and its
+/// documented `wanted`.
+pub const WANTED_SPOKES: u8 = 2;
+
 /// A pad or via a fill reaches by spokes (ryueda 16.C: what it wants
 /// too).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2138,7 +2143,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_boxed_in_on_three_sides_is_starved() {
+    fn a_starved_thermal_wants_wanted_spokes() {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
             .smd("r2", "1", (34 * MM / 10, 5 * MM), (MM, MM), Some("sig"))
@@ -2154,9 +2159,11 @@ mod tests {
         assert_eq!(starved.len(), 1, "{f:?}");
         assert_eq!(starved[0].details["spokes"], 1);
         // It says what is wanted and the ways out (round 7.G, buck-1).
-        assert_eq!(starved[0].details["wanted"], 2);
+        assert_eq!(starved[0].details["wanted"], WANTED_SPOKES);
         assert!(
-            starved[0].message.contains("at least 2"),
+            starved[0]
+                .message
+                .contains(&format!("at least {WANTED_SPOKES}")),
             "{}",
             starved[0].message
         );
@@ -2166,6 +2173,17 @@ mod tests {
             starved[0].message
         );
         assert!(starved[0].refs.contains(&"b:r1/1".to_owned()));
+    }
+
+    #[test]
+    fn the_details_text_names_wanted_spokes() {
+        // ryu-doc can't read the constant; this holds the two together.
+        let k = crate::error::details::find(Code::PourThermalStarved, "wanted").unwrap();
+        assert!(
+            k.about.contains(&format!("else {WANTED_SPOKES}")),
+            "{}",
+            k.about
+        );
     }
 
     #[test]
