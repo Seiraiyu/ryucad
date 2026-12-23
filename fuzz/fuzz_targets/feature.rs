@@ -170,7 +170,7 @@ fn base() -> &'static [(Id, Feature)] {
                     "entities": {"p1": {"type": "point", "m": [0.005, 0.005]}}}"#;
         // A text on `b`'s top (ryucad 55.B), so a fuzzed extrude of `x`
         // embosses or engraves lettering.
-        let x = r#"{"format": 38, "kind": "ryucad.feature", "type": "sketch",
+        let x = r#"{"format": 39, "kind": "ryucad.feature", "type": "sketch",
                     "placement": {"origin": ["0 mm", "0 mm", "5 mm"],
                                   "x": [1, 0, 0], "z": [0, 0, 1]},
                     "constraints": {},

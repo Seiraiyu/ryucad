@@ -239,9 +239,9 @@ pub const DEFAULT_FONT: &str = "inter-4.1-regular";
 
 /// The feature format that holds a sketch's text (ryucad 55.B). Every
 /// sketch without one stays at 2. Taken in the order stages merge: if
-/// another stage holds 38 when this merges, move this to the next free
+/// another stage holds a number when this merges, move this to the next free
 /// number; nothing else names it.
-pub const TEXT_FORMAT: u64 = 38;
+pub const TEXT_FORMAT: u64 = 39;
 
 /// A text's font: a bundled face by its versioned ID, or a font file in
 /// the project's `fonts/` folder with the BLAKE3 recorded when it was
@@ -1248,7 +1248,7 @@ impl Sketch {
             })
     }
 
-    /// Whether it holds a text: what makes it format 38 (Task 4).
+    /// Whether it holds a text: what makes it format 39 (`TEXT_FORMAT`).
     pub fn has_text(&self) -> bool {
         self.texts().next().is_some()
     }

@@ -769,8 +769,18 @@ pub fn request(
     if !threads.is_empty() && reference.is_none() {
         v["threads"] = json!(threads);
     }
+    // Every length in the unit too (#1637); `Row::to_json`, which the
+    // hole_specs golden hashes, is left as it is.
+    crate::measure::with_units(&mut v, unit, HOLE_LENGTHS);
     Ok(v)
 }
+
+/// The keys of a `holes` answer that hold metres under a plain name
+/// (#1637): depths, and threads' sizes and ends. `thread` is also a row's
+/// thread object, which `with_units` leaves alone.
+pub(crate) const HOLE_LENGTHS: &[&str] = &[
+    "drill", "tip", "thread", "major", "minor", "pitch", "lead", "mouth", "end",
+];
 
 fn row_key(r: &Row) -> Key {
     let instance = r

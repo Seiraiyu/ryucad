@@ -80,7 +80,13 @@ fn every_pitfall_names_its_issue() {
         .unwrap()
         .1;
     let lines: Vec<&str> = text.lines().filter(|l| l.starts_with("- ")).collect();
-    assert!(lines.len() >= 6, "{text}");
+    // Read, and every issue it names is an entry's (none written in a form
+    // the release script's grep would miss); none left says so.
+    assert!(
+        !lines.is_empty() || text.contains("No known pitfalls"),
+        "{text}"
+    );
+    assert_eq!(testing::issues(text).len(), lines.len(), "{text}");
     for line in lines {
         assert!(line.starts_with("- **"), "{line}");
         assert_eq!(

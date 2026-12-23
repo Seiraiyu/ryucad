@@ -3279,6 +3279,7 @@ mod tests {
 
     fn feature(ty: PrimitiveType, params: &[(&str, &str)]) -> Feature {
         Feature::Primitive(Primitive {
+            align: None,
             ty,
             params: params
                 .iter()
@@ -3549,6 +3550,7 @@ mod tests {
         let mut placement = crate::doc::files::Placement::identity(Unit::Mm);
         placement.origin = origin.map(q);
         Feature::Primitive(Primitive {
+            align: None,
             ty,
             params: params
                 .iter()

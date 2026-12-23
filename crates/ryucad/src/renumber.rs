@@ -1362,7 +1362,7 @@ mod tests {
     #[test]
     fn a_texts_anchor_follows_its_point() {
         let sketch = json!({
-            "format": 38, "kind": "ryucad.feature", "type": "sketch", "plane": "xy",
+            "format": 39, "kind": "ryucad.feature", "type": "sketch", "plane": "xy",
             "constraints": {},
             "entities": {
                 "p1": {"type": "point", "m": [0, 0]},

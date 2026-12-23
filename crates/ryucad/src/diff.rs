@@ -4627,7 +4627,7 @@ mod tests {
                 "t2": {"type": "text", "text": "x", "at": "p3", "width": "9 mm",
                        "construction": true},
             },
-            "format": 38, "kind": "ryucad.feature", "plane": "xy", "type": "sketch",
+            "format": 39, "kind": "ryucad.feature", "plane": "xy", "type": "sketch",
         });
         let t = text(v);
         assert!(
@@ -4643,7 +4643,7 @@ mod tests {
     #[test]
     fn a_texts_changed_fields_are_listed() {
         let a = json!({
-            "constraints": {}, "format": 38, "kind": "ryucad.feature", "plane": "xy", "type": "sketch",
+            "constraints": {}, "format": 39, "kind": "ryucad.feature", "plane": "xy", "type": "sketch",
             "entities": {"p3": {"m": [0, 0], "type": "point"},
                          "t1": {"type": "text", "text": "MERRY", "at": "p3", "height": "7 mm"}},
         });
@@ -6028,6 +6028,7 @@ mod tests {
         use crate::units::{Quantity, Unit};
         let id = |s: &str| crate::doc::id::Id::parse(s, "feature").unwrap();
         let f = Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Sphere,
             params: [("radius".to_owned(), Quantity::parse("1", Unit::Mm).unwrap())].into(),
             placement: Placement::identity(Unit::Mm),

@@ -1738,6 +1738,7 @@ pub(crate) mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            via_in_pad_from: None,
         };
         b.class_rules.insert(
             "Power".into(),

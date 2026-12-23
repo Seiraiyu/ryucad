@@ -14,6 +14,7 @@ fn id(s: &str) -> Id {
 
 fn feature(ty: PrimitiveType, params: &[(&str, &str)]) -> Feature {
     Feature::Primitive(Primitive {
+        align: None,
         ty,
         params: params
             .iter()

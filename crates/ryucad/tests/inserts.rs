@@ -523,3 +523,119 @@ fn a_failing_source_inserts_what_it_shows_and_warns() {
     assert_eq!(ins["warnings"][0]["code"], "insert_source_failed", "{ins}");
     assert_eq!(ins["warnings"][0]["failing"], json!(["holes"]), "{ins}");
 }
+
+/// The issue's three parts (#1700): pcb's board, inserted into r as b,
+/// and r into s as brkt. Each inserted solid is reached by its key, whole
+/// or by an entity.
+#[test]
+fn an_inserted_solid_is_reached_by_its_key_at_any_depth() {
+    let (_dir, mut s) = board();
+    must(&mut s, "part.create", json!({"part": "r"}));
+    add(
+        &mut s,
+        "r",
+        json!({"type": "insert", "id": "b", "of": "pcb"}),
+    );
+    must(&mut s, "part.create", json!({"part": "s"}));
+    add(
+        &mut s,
+        "s",
+        json!({"type": "insert", "id": "brkt", "of": "r"}),
+    );
+    let own = must(&mut s, "mass", json!({"of": "pcb/board"}))["volume"]["value"].clone();
+    for of in ["r/b/board", "s/brkt/b/board"] {
+        let m = must(&mut s, "mass", json!({"of": of}));
+        assert_eq!(m["volume"]["value"], own, "{of}: {m}");
+    }
+    // An entity of the inserted solid, by its key and name, at each depth.
+    for (part, key) in [("r", "b/board"), ("s", "brkt/b/board")] {
+        let edge = any_edge(&mut s, part, key);
+        let m = must(&mut s, "measure", json!({"entities": [edge]}));
+        assert!(m.to_string().contains("length"), "{edge}: {m}");
+    }
+    // The insert alone is no solid: the error lists the keys to use.
+    let e = call(&mut s, "mass", json!({"of": "r/b"})).unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::NotFound, "{e:?}");
+    assert_eq!(e.details["solids"], json!(["b/board"]), "{e:?}");
+    ryucad::error::details::check(&e);
+    let e = call(
+        &mut s,
+        "measure",
+        json!({"entities": ["r/b/0123456789abcdef0123456789abcdef"]}),
+    )
+    .unwrap_err();
+    assert!(e.details["solids"].to_string().contains("b/board"), "{e:?}");
+}
+
+/// #1700: an inserted solid, and one of its faces, coloured by its key.
+#[test]
+fn an_inserted_solid_and_its_face_take_a_colour_by_key() {
+    let (_dir, mut s) = board();
+    must(&mut s, "part.create", json!({"part": "r"}));
+    add(
+        &mut s,
+        "r",
+        json!({"type": "insert", "id": "b", "of": "pcb"}),
+    );
+    must(
+        &mut s,
+        "appearance.set",
+        json!({"entities": ["r/b/board"], "colour": "#ff0000"}),
+    );
+    let inspect = must(&mut s, "inspect", json!({"part": "r", "feature": "b"}));
+    let top = face(inserted(&inspect, "b/board"), 1.0);
+    must(
+        &mut s,
+        "appearance.set",
+        json!({"entities": [format!("r/b/board/{top}")], "colour": "#00ff00"}),
+    );
+    let got = must(&mut s, "appearance.get", json!({"part": "r"}));
+    let text = got.to_string();
+    assert!(
+        text.contains("b/board") && text.contains("#ff0000") && text.contains("#00ff00"),
+        "{got}"
+    );
+    // Not a key the model shows: refused, as before.
+    let e = call(
+        &mut s,
+        "appearance.set",
+        json!({"entities": ["r/b/nope"], "colour": "#ff0000"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, ryucad::error::Code::NotFound, "{e:?}");
+}
+
+/// #1700, Q2215: the model's inspect lists each untouched inserted solid
+/// briefly, by its key; its insert gives it whole, and an entity of it is
+/// found by key and name.
+#[test]
+fn inspect_lists_each_inserted_solid_by_its_key() {
+    let (_dir, mut s) = board();
+    must(&mut s, "part.create", json!({"part": "r"}));
+    add(
+        &mut s,
+        "r",
+        json!({"type": "insert", "id": "b", "of": "pcb"}),
+    );
+    let v = must(&mut s, "inspect", json!({"part": "r"}));
+    let b = inserted(&v, "b/board");
+    assert_eq!(b["inserted"], true, "{v}");
+    assert_eq!(b["feature"], "b");
+    assert!(
+        b["bounds"]["min"].is_array() && b.get("faces").is_none(),
+        "{b}"
+    );
+    // Whole when its insert is asked for; an entity by key and name.
+    let whole = must(&mut s, "inspect", json!({"part": "r", "feature": "b"}));
+    let top = face(inserted(&whole, "b/board"), 1.0);
+    let e = must(
+        &mut s,
+        "inspect",
+        json!({"part": "r", "entity": format!("r/b/board/{top}")}),
+    );
+    assert_eq!(
+        (e["kind"].as_str(), e["solid"].as_str()),
+        (Some("face"), Some("b/board")),
+        "{e}"
+    );
+}
