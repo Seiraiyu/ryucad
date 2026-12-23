@@ -1910,7 +1910,7 @@ mod tests {
             ),
             (
                 "library/components/sj.json".into(),
-                json!({"kind": "ryueda.libcomp", "format": 6, "symbol": {"id": "sj"}, "prefix": "JP",
+                json!({"kind": "ryueda.libcomp", "format": 7, "symbol": {"id": "sj"}, "prefix": "JP",
                        "category": "jumper", "jumper": {"kind": "solder", "default": "open"}}),
             ),
             (

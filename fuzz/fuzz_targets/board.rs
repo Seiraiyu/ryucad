@@ -626,9 +626,9 @@ fuzz_target!(|data: &[u8]| {
             _ => {}
         }
         c["jumper"] = j;
-        // A jumper needs format 6 (libcomp::format_of), which `put`'s
+        // A jumper needs format 7 (libcomp::format_of), which `put`'s
         // generic rule doesn't know.
-        c["format"] = json!(6);
+        c["format"] = json!(7);
         c["kind"] = json!("ryueda.libcomp");
         files.insert(path.to_owned(), ryueda::canonical::to_string(&c).into_bytes());
         if b.next() % 2 == 0 {

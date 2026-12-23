@@ -133,9 +133,9 @@ fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
         }
         lc["jumper"] = j;
     }
-    // A jumper needs format 6, pin data and footprint-only 5
+    // A jumper needs format 7, pin data and footprint-only 5
     // (libcomp::format_of).
-    put_at(&mut f, "library/components/c.json", "ryueda.libcomp", lc, if jumper { 6 } else { 5 });
+    put_at(&mut f, "library/components/c.json", "ryueda.libcomp", lc, if jumper { 7 } else { 5 });
     for r in 0..2 {
         let mut v = json!({"name": format!("R{r}")});
         if let Some(volts) = VOLTAGES[b.next() % VOLTAGES.len()] {

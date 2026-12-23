@@ -17,10 +17,10 @@ pub use ryueda_parts::record::Offer;
 
 pub const KIND: &str = "ryueda.libcomp";
 /// The newest format read: 2 holds `category` and `alternates`, 3 `sim`,
-/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 6 `jumper`
-/// (ryueda 16.E); each written only by files that have them
-/// ([`format_of`]).
-pub const FORMAT: u64 = 6;
+/// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 7 `jumper`
+/// (ryueda 16.E; 6 is ryueda 19.E's `maker_datasheet`); each written only
+/// by files that have them ([`format_of`]).
+pub const FORMAT: u64 = 7;
 
 /// A jumper's fabricated state (ryueda 16.E).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -223,7 +223,7 @@ pub struct LibComp {
     /// Its S-parameters in a channel (format 4, ryueda 12.D).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub si: Option<Si>,
-    /// What kind of jumper it is, when it is one (format 6, ryueda 16.E).
+    /// What kind of jumper it is, when it is one (format 7, ryueda 16.E).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jumper: Option<Jumper>,
     /// What its pins do with voltages, by pin number or name (format 5,
@@ -347,13 +347,13 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 6 with a jumper, 5 with
+/// The format a component's file is written at: 7 with a jumper, 5 with
 /// pin data or footprint-only, 4 with S-parameters, 3 with a simulation
 /// binding, else 2 with a category or alternates, else 1, so every other
 /// file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
     if c.jumper.is_some() {
-        6
+        7
     } else if !c.pin_data.is_empty() || c.footprint_only {
         5
     } else if c.si.is_some() {
@@ -664,11 +664,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_jumper_libcomp_round_trips_at_format_6() {
+    fn a_jumper_libcomp_round_trips_at_format_7() {
         let c = sj();
-        assert_eq!(format_of(&c), 6);
+        assert_eq!(format_of(&c), 7);
         let v = doc::to_value(&c, KIND, format_of(&c));
-        assert_eq!(v["format"], 6);
+        assert_eq!(v["format"], 7);
         assert_eq!(
             v["jumper"],
             json!({"kind": "solder", "default": "open", "groups": [["1", "2"]]})

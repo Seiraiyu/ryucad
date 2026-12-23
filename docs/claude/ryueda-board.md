@@ -1075,7 +1075,7 @@ Design 1360's phases 9-10 (#1571, #1566, #1556). Plan 1584 decides where parts m
 - **The router goes round foreign parts.** When the board has a part under `warn` or `forbid`, a route search keeps off foreign courtyards, and retries without that cost when it is refused. A crossing is reported only where a route actually crosses a courtyard.
 - **Jumpers.**
   - `Category::Jumper` is inferred from the `JP` and `SJ` prefixes.
-  - A library component's `jumper` field holds `kind`, `default` and `groups` (libcomp format 6; 18.E took format 5 for `pin_data`), set with `libcomp edit --jumper`.
+  - A library component's `jumper` field holds `kind`, `default` and `groups` (libcomp format 7; 18.E took format 5 for `pin_data`, 19.E format 6 for `maker_datasheet`), set with `libcomp edit --jumper`.
   - A component's `jumper_state` (component format 3) is set with `component edit <block>/<component> --jumper-state` (Q2257: no bare-designator form).
   - KiCad's solder jumpers and `net_tie_pad_groups` are imported.
   - A bridged jumper's groups are `ties` in the flattened netlist, and ERC and review read nets through them.

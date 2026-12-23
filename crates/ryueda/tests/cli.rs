@@ -5177,7 +5177,7 @@ fn libcomp_edit_sets_a_jumper() {
     );
     assert_eq!(edited["faults"], json!([]), "JP infers the jumper category");
     let text = fs::read_to_string(&path).unwrap();
-    assert!(text.contains("\"format\": 6"), "{text}");
+    assert!(text.contains("\"format\": 7"), "{text}");
     // A pin its symbol lacks is refused: the write would leave the
     // library with an error.
     let bad = p.fails(
