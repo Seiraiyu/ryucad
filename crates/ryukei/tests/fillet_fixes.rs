@@ -1315,4 +1315,31 @@ fn each_of_the_openings_corner_edges_is_filleted_alone_on_its_curved_wall() {
         assert_eq!(check_intersections(&f), [], "{e}");
     }
 }
-
+/// #1844 in the kernel: the opening's six corner edges at 1 mm together,
+/// alone and with the top rim's 1 mm too. At each top corner the upright's
+/// fillet and the top arc's trim each other from their double point on the
+/// wall (33.B); the strip check then took the top arc's rail's far end for
+/// the upright's rail's near one and refused it `Overflow` (34.B).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_corners_on_its_curved_wall_take_a_uniform_pass() {
+    let b = pedestal_body(50.0);
+    let opening = opening_edges(&b, 50.0);
+    let rim = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[2], 38.0 * MM) && at(q[2], 38.0 * MM)
+    });
+    for (label, edges) in [
+        ("opening", opening.clone()),
+        ("and rim", [opening, rim].concat()),
+    ] {
+        let blends: Vec<_> = edges.iter().map(|&e| fillet(e, MM)).collect();
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        assert_eq!(check(&f), [], "{label}");
+        assert_eq!(check_intersections(&f), [], "{label}");
+        let m = tessellate(&f, &MeshParams::new(1e-4, 0.1)).unwrap();
+        assert!(m.faults.is_empty(), "{label}: {:?}", m.faults);
+    }
+}
