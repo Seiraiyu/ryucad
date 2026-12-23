@@ -10154,10 +10154,65 @@ fn command() -> clap::Command {
             c.mut_subcommand(n, |s| examples(s, &p))
         })
     }
+    /// Each reference argument's long help ends with the forms its kind
+    /// takes (ryueda 15.D, #1562), the forms `not_found` names.
+    fn forms(c: clap::Command, path: &str) -> clap::Command {
+        let names: Vec<String> = c
+            .get_subcommands()
+            .map(|s| s.get_name().to_owned())
+            .collect();
+        let c = c.mut_args(|a| {
+            let Some(line) = forms_of(&a, path) else {
+                return a;
+            };
+            let help = a
+                .get_long_help()
+                .or(a.get_help())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            a.long_help(format!("{help}\n\n{line}"))
+        });
+        names.iter().fold(c, |c, n| {
+            let p = if path.is_empty() {
+                n.clone()
+            } else {
+                format!("{path} {n}")
+            };
+            c.mut_subcommand(n, |s| forms(s, &p))
+        })
+    }
     let root = names.iter().fold(root, |root, n| {
         root.mut_subcommand(n, |s| point(s, guide_for(n)))
     });
-    examples(root, "")
+    forms(examples(root, ""), "")
+}
+
+/// The forms a reference argument of command `path` takes, by its value
+/// name (ryueda 15.D): `None` for an argument that names no object.
+fn forms_of(a: &clap::Arg, path: &str) -> Option<&'static str> {
+    use ryueda::refs::*;
+    if !a.get_action().takes_values() || a.is_hide_set() || a.is_global_set() {
+        return None;
+    }
+    let name = a.get_value_names().and_then(|v| v.first()).map_or_else(
+        || a.get_id().to_string().to_uppercase(),
+        ToString::to_string,
+    );
+    // A library's pins and components are its own, not the design's.
+    if path.starts_with("lib ") || path.starts_with("libcomp ") {
+        return None;
+    }
+    let board = path == "board" || path.starts_with("board ");
+    Some(match name.as_str() {
+        "COMPONENT" | "COMPONENTS" => FORMS_COMPONENT,
+        "PIN" | "PINS" if a.get_id() != "unset_pin_data" => FORMS_PIN,
+        "NET" | "NETS" => FORMS_NET,
+        "RAIL" => FORMS_RAIL,
+        "NODE" => FORMS_NODE,
+        "REF" | "REFS" | "A" | "B" | "FROM" if board => FORMS_BOARD_ITEM,
+        "REF" | "REFS" => FORMS_ANY,
+        _ => return None,
+    })
 }
 
 /// The command's words in `args` (the program's name first): every word
@@ -10741,6 +10796,62 @@ mod tests {
             .join()
             .unwrap();
         assert!(bad.is_empty(), "{bad:#?}");
+    }
+
+    /// ryueda 15.D (#1562): every reference argument's long help names
+    /// the forms its kind takes.
+    #[test]
+    fn every_ref_argument_names_its_forms() {
+        fn walk(c: &clap::Command, path: &str, seen: &mut Vec<String>, bad: &mut Vec<String>) {
+            for a in c.get_arguments() {
+                if let Some(want) = forms_of(a, path) {
+                    seen.push(format!("{path} {}", a.get_id()));
+                    let help = a
+                        .get_long_help()
+                        .map(ToString::to_string)
+                        .unwrap_or_default();
+                    if !help.contains(want) {
+                        bad.push(format!("{path} {}", a.get_id()));
+                    }
+                }
+            }
+            for s in c.get_subcommands() {
+                let here = if path.is_empty() {
+                    s.get_name().to_owned()
+                } else {
+                    format!("{path} {}", s.get_name())
+                };
+                walk(s, &here, seen, bad);
+            }
+        }
+        let (seen, bad, finding) = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let (mut seen, mut bad) = (Vec::new(), Vec::new());
+                let mut c = command();
+                c.build();
+                walk(&c, "", &mut seen, &mut bad);
+                let finding = c
+                    .find_subcommand_mut("review")
+                    .and_then(|c| c.find_subcommand_mut("record"))
+                    .and_then(|c| c.find_subcommand_mut("finding"))
+                    .map(|c| c.render_long_help().to_string())
+                    .unwrap_or_default();
+                (seen, bad, finding)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(bad.is_empty(), "{bad:#?}");
+        assert!(seen.len() > 40, "{seen:#?}");
+        assert!(finding.contains("lib/<alias>/libcomp/<id>"), "{finding}");
+        // The forms are the ones `not_found` names.
+        for kind in ["component show", "connect", "board route"] {
+            assert!(
+                seen.iter().any(|s| s.starts_with(kind)),
+                "{kind}: {seen:#?}"
+            );
+        }
     }
 
     /// #1707: --through and --via become steps in the order given.

@@ -272,6 +272,8 @@ pub const FORMS_PIN: &str = "A pin: mitayi/c17/2, pico:c17/2, <board>:C17/2 (a p
 pub const FORMS_NET: &str = "A net: its block reference by ID or name (mitayi/v_en, mitayi/V_EN), rail:<id or name>, or <block>/rail:<id or name>";
 pub const FORMS_RAIL: &str =
     "A rail: rail:<id or name>, <block>/rail:<id or name>, or its ID or name alone";
+pub const FORMS_NODE: &str = "What a pin connects to: a net of its block by ID or name (SDA, mitayi/sda), rail:<id or name> or a rail's name alone (3V3), port:<name>, bus:<name>, harness:<name>, or nc";
+pub const FORMS_BOARD_ITEM: &str = "A board item: a part by designator (C17), a pad (C17/2), <board>:C17, a design occurrence (pico:c17) or block reference (mitayi/c17/2), a net (net:<id or name>, SDA, rail:3V3), or an item by ID (track/<id>, via/<id>, hole/<id>, pour/<id>, keepout/<id>)";
 pub const FORMS_ANY: &str = "A reference: a block reference (mitayi/c17, mitayi/c17/2, mitayi/v_en, mitayi/rail:v3v3), a design occurrence (pico:c17), a board reference (<board>:C17, <board>:C17/2, <board>:via/<id>, <board>:outline), a designator alone (C17), or a library object (lib/<alias>/libcomp/<id>)";
 
 /// The forms `want` takes, as help and `not_found` give them.
@@ -279,7 +281,8 @@ pub fn forms(want: Want) -> &'static str {
     match want {
         Want::Component => FORMS_COMPONENT,
         Want::Pin => FORMS_PIN,
-        Want::Net | Want::Node => FORMS_NET,
+        Want::Net => FORMS_NET,
+        Want::Node => FORMS_NODE,
         Want::Rail => FORMS_RAIL,
         Want::Any => FORMS_ANY,
     }
