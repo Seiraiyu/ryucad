@@ -2103,7 +2103,9 @@ enum SimCmd {
     /// or model it runs with, the parts inferred, excluded and left out
     /// apart too, and the warnings. --brief answers only each measure's
     /// value and verdict, the findings and whether it passed: no vectors,
-    /// no parts lists, no warnings.
+    /// no parts lists, no warnings. Still answered when brief, since each
+    /// says what was run: an automatic stop's `stopped` and `stopped_at`,
+    /// the `ties`, and a measure's `suggest`.
     Run {
         sim: String,
         /// Write each analysis's <analysis>.csv, .json, .svg and .png
