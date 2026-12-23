@@ -824,6 +824,11 @@ pub fn ratsnest(
 pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
     let mut out = Vec::new();
     for o in &c.conn.report.opens {
+        // A net with a planned order (ryueda 16.F's topology) follows it.
+        if let Some(links) = scheduled(c, o) {
+            out.extend(links);
+            continue;
+        }
         for x in super::connect::connections(&c.conn, o) {
             let mut v = super::connect::connection_json(&c.conn, &x);
             v["net"] = json!(o.net);
@@ -831,6 +836,85 @@ pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
         }
     }
     out
+}
+
+/// An open net's links by its topology's order (ryueda 16.F): each
+/// consecutive pair of the order on different islands for a chain (a
+/// daisy chain, a mid-driven one or a fly-by), each load off the
+/// driver's island to the driver for a star, from pad anchor to pad
+/// anchor. `None` when the net has no order, or when those links leave
+/// some island unjoined (a schedule naming only some pads): the nearest
+/// links' tree then, as for any net.
+fn scheduled(
+    c: &super::drc::BoardCheck,
+    o: &ryu_copper::netlist::Open<super::layout::Key>,
+) -> Option<Vec<Value>> {
+    use super::topology::Kind;
+    let (kind, order) = super::topology::planned(&c.shapes, &c.rules, &o.net)?;
+    let built = &c.conn.built;
+    // Each pad reference's island and key (its first, by the island's
+    // sorted keys).
+    let mut on: std::collections::BTreeMap<String, (usize, &super::layout::Key)> =
+        Default::default();
+    for (i, (_, keys)) in o.islands.iter().enumerate() {
+        for k in keys {
+            // A through-hole pad stands on its island by its drill.
+            if matches!(
+                k,
+                super::layout::Key::Pad { .. } | super::layout::Key::PadDrill { .. }
+            ) {
+                on.entry(built.reference(k)).or_insert((i, k));
+            }
+        }
+    }
+    let at = |r: &str| {
+        c.shapes
+            .pads
+            .iter()
+            .find(|p| p.reference == r)
+            .map(|p| p.at)
+    };
+    let pairs: Vec<(&String, &String)> = match kind {
+        Kind::Star => order[1..].iter().map(|l| (&order[0], l)).collect(),
+        _ => order.windows(2).map(|w| (&w[0], &w[1])).collect(),
+    };
+    let mut root: Vec<usize> = (0..o.islands.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    let mut out = Vec::new();
+    for (a, b) in pairs {
+        let (Some(&(ia, ka)), Some(&(ib, kb))) = (on.get(a), on.get(b)) else {
+            continue;
+        };
+        if ia == ib {
+            continue;
+        }
+        let (Some(pa), Some(pb)) = (at(a), at(b)) else {
+            continue;
+        };
+        let (ra, rb) = (find(&mut root, ia), find(&mut root, ib));
+        root[ra] = rb;
+        let (dx, dy) = ((pb.x - pa.x) as f64, (pb.y - pa.y) as f64);
+        out.push(json!({
+            "a": a,
+            "a_layer": built.layer_name(c.conn.layer_of(ka)),
+            "a_at": [pa.x, pa.y],
+            "b": b,
+            "b_layer": built.layer_name(c.conn.layer_of(kb)),
+            "b_at": [pb.x, pb.y],
+            "distance_nm": ryu_math::sqrt(dx * dx + dy * dy).round() as i64,
+            "net": o.net,
+        }));
+    }
+    let r0 = find(&mut root, 0);
+    (0..o.islands.len())
+        .all(|i| find(&mut root, i) == r0)
+        .then_some(out)
 }
 
 /// `<board>:<label>` of each occurrence the board doesn't place, as its

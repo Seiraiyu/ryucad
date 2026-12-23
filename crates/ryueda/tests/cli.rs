@@ -18268,6 +18268,69 @@ fn ratsnest_from_the_cli() {
     );
 }
 
+/// ryueda 16.F: a net with a topology's order has a ratsnest that
+/// follows it: a daisy chain's consecutive pads, a star's loads to its
+/// driver; other nets keep the nearest links' tree.
+#[test]
+fn a_daisy_chain_nets_ratsnest_follows_its_schedule() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // sda's three pads, U1/3, R1/1 and J1/4, each on its own island.
+    p.ok(&["board", "track", "delete", id, "sda", "sda_r1"]);
+    let links = |p: &Pair| -> Vec<(String, String)> {
+        let r = p.ok(&["board", "ratsnest", id, "--net", "sda"]);
+        let mut v: Vec<(String, String)> = r["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let end = |k: &str| {
+                    let s = c[k].as_str().unwrap();
+                    s.split_once(':').map_or(s, |x| x.1).to_owned()
+                };
+                let (a, b) = (end("a"), end("b"));
+                if a < b { (a, b) } else { (b, a) }
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let tree = links(&p);
+    assert_eq!(tree.len(), 2, "{tree:?}");
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let set = |rule: &str| {
+        p.ok(&[
+            "board",
+            "rules",
+            "add",
+            id,
+            "sda_topology",
+            "--scope",
+            r#"{"net":"sda"}"#,
+            "--priority",
+            "1",
+            rule,
+        ]);
+    };
+    // A chain J1/4 → U1/3 → R1/1.
+    set("topology=daisy_chain;J1/4,U1/3,R1/1");
+    assert_eq!(
+        links(&p),
+        [pair("J1/4", "U1/3"), pair("R1/1", "U1/3")],
+        "{tree:?}"
+    );
+    p.ok(&["board", "rules", "remove", id, "sda_topology"]);
+    // A star from R1/1: each load to it.
+    set("topology=star;R1/1,U1/3,J1/4");
+    assert_eq!(links(&p), [pair("J1/4", "R1/1"), pair("R1/1", "U1/3")]);
+    p.ok(&["board", "rules", "remove", id, "sda_topology"]);
+    assert_eq!(links(&p), tree, "the nearest links' tree again");
+}
+
 /// #1077: `ryueda config` reads and writes this machine's preferences.
 #[test]
 fn config_gets_and_sets_a_preference() {
