@@ -2150,6 +2150,23 @@ pub enum Code {
     /// edge where the field takes one (#1636): `query`, `pointer`, and
     /// `matches`, every reference it matched. Never guessed.
     ReferenceQueryAmbiguous,
+    /// ryucad `manufacture package` refusal (ryucad 50.C): a sheet metal
+    /// process asked of a part the sheet recognizer doesn't read as one;
+    /// `reason` is `sheet.get`'s.
+    ManufactureNotSheet,
+    /// ryucad `manufacture package` warning: a CNC part with tapped holes
+    /// or fits and no drawing, since a shop quotes threads and tolerances
+    /// from the drawing.
+    ManufactureNeedsDrawing,
+    /// ryucad `manufacture package` warning: built from the working files,
+    /// not a release.
+    ManufactureUnreleased,
+    /// ryucad `manufacture package` warning: neither `manufacture.json`
+    /// nor the part's PDM properties name a material.
+    ManufactureNoMaterial,
+    /// ryucad `manufacture package` warning: occurrences of the part in
+    /// `--in` carry different inserts; the summary takes the first's.
+    ManufactureInsertsDiffer,
 }
 
 impl Code {
@@ -2853,6 +2870,11 @@ impl Code {
         Code::EnsureEmptiesPart,
         Code::ReferenceQueryEmpty,
         Code::ReferenceQueryAmbiguous,
+        Code::ManufactureNotSheet,
+        Code::ManufactureNeedsDrawing,
+        Code::ManufactureUnreleased,
+        Code::ManufactureNoMaterial,
+        Code::ManufactureInsertsDiffer,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2988,6 +3010,22 @@ mod tests {
         for (c, name) in [
             (Code::FastenerNoLength, "fastener_no_length"),
             (Code::FastenerNeedsNut, "fastener_needs_nut"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
+    fn manufacture_codes_are_declared() {
+        for (c, name) in [
+            (Code::ManufactureNotSheet, "manufacture_not_sheet"),
+            (Code::ManufactureNeedsDrawing, "manufacture_needs_drawing"),
+            (Code::ManufactureUnreleased, "manufacture_unreleased"),
+            (Code::ManufactureNoMaterial, "manufacture_no_material"),
+            (Code::ManufactureInsertsDiffer, "manufacture_inserts_differ"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);

@@ -326,6 +326,13 @@ pub(crate) fn feature_add(
     if !assemblies.is_empty() {
         v["assemblies"] = json!(assemblies);
     }
+    // A new sketch's frame (#1944): on a face, which way its x and y run
+    // is the face's, so the caller learns it before placing points.
+    if let Feature::Sketch(_) = &f
+        && let Ok(frame) = crate::sketch::frame(session, &pid, &fid)
+    {
+        v["frame"] = frame;
+    }
     followed.extend(no_effect_of(session, &pid, &fid, &f));
     if !followed.is_empty() {
         v["warnings"] = json!(followed);

@@ -649,6 +649,28 @@ details! {
         key("size", Str, "The thread a nut must take."),
         key("series", Arr, "The hex nut series components.json or the cache holds in that size."),
     ],
+    ManufactureNotSheet => [
+        key("part", Str, "The part."),
+        key("process", Str, "The process asked: `sheet_metal`."),
+        key("reason", Str, "Why `sheet.get` reads no sheet (`not_sheet` and the rest)."),
+    ],
+    ManufactureNeedsDrawing => [
+        key("part", Str, "The part."),
+        key("threads", Num, "Its tapped holes."),
+        key("fits", Num, "Its holes with a fit."),
+    ],
+    ManufactureUnreleased => [
+        key("part", Str, "The part."),
+        key("state", Str, "Its release state (`in_work`, `released`, `modified`, `obsolete`)."),
+    ],
+    ManufactureNoMaterial => [
+        key("part", Str, "The part."),
+    ],
+    ManufactureInsertsDiffer => [
+        key("part", Str, "The part."),
+        key("assembly", Str, "The assembly `--in` named."),
+        key("occurrences", Arr, "Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`."),
+    ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
         key("product", Str, "The product the link is to."),

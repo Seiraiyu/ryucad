@@ -224,6 +224,10 @@ enum Command {
     /// measure, make or buy, and the project's own.
     #[command(subcommand)]
     Props(PropsCmd),
+    /// How a part is made, and the package a shop's upload page takes: JLCCNC (CNC, sheet
+    /// metal) and JLC3DP (print), with a quote-ready summary.
+    #[command(subcommand)]
+    Manufacture(ManufactureCmd),
     /// Propose a part's next revision, or make its latest one obsolete. Records are files
     /// under releases/, official once the release branch holds them.
     #[command(subcommand)]
@@ -3164,6 +3168,56 @@ enum PropsCmd {
 }
 
 #[derive(Subcommand)]
+enum ManufactureCmd {
+    /// Set how a part is made (parts/<part>/manufacture.json): its process, the shop's words
+    /// for its material, its finish, colour and a note. "" clears one; the file goes when
+    /// none is left.
+    Set {
+        part: String,
+        /// cnc, sheet_metal or print.
+        #[arg(long)]
+        process: Option<String>,
+        /// The shop's words, such as "Aluminum 6061-T6"; the PDM material when left out.
+        #[arg(long)]
+        material: Option<String>,
+        #[arg(long)]
+        finish: Option<String>,
+        #[arg(long)]
+        colour: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Build the package a shop's upload page takes: for JLCCNC (cnc, sheet_metal) the STEP,
+    /// a sheet's flat DXF and the drawings as PDF; for JLC3DP (print) the STEP and an STL;
+    /// with summary.json and summary.txt (material, box, mass, bends, threads, fits,
+    /// inserts). <number>-<rev>-<service>.zip here if --out is left out.
+    Package {
+        part: String,
+        /// jlccnc or jlc3dp.
+        #[arg(long = "for", value_name = "SERVICE")]
+        service: String,
+        /// cnc, sheet_metal or print; else manufacture.json's, else sheet_metal for a bent sheet,
+        /// else the service's first.
+        #[arg(long)]
+        process: Option<String>,
+        /// How many to order (1 if left out).
+        #[arg(long)]
+        quantity: Option<u64>,
+        /// A release label (A or label:A); the working files if left out.
+        #[arg(long)]
+        rev: Option<String>,
+        /// An assembly placing the part: its press-in hardware, through the joints.
+        #[arg(long = "in", value_name = "ASSEMBLY")]
+        within: Option<String>,
+        /// The zip to write, or a folder (one that exists, or a path ending in /).
+        #[arg(long, value_name = "FILE.zip|DIR")]
+        out: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
 enum ReleaseCmd {
     /// Write the record of a part's next revision, with its content hash, revising properties
     /// and rebuilt bodies. It is a proposal until the release branch holds it; nothing is
@@ -3300,7 +3354,9 @@ enum SketchCmd {
         ops: Option<Ops>,
     },
     /// The solved geometry, in the sketch's frame and the part's, with each entity's and
-    /// constraint's state, curves as polylines and dimensions' labels.
+    /// constraint's state, curves as polylines and dimensions' labels. `sketch show` is the
+    /// same command.
+    #[command(visible_alias = "show")]
     Get {
         part: String,
         sketch: String,
@@ -6515,6 +6571,46 @@ fn request(cmd: &Command) -> Option<Request> {
                 .collect(),
             expected_revision: expect.revision.clone(),
         },
+        Command::Manufacture(ManufactureCmd::Set {
+            part,
+            process,
+            material,
+            finish,
+            colour,
+            note,
+            expect,
+        }) => Request::ManufactureSet {
+            part: part.clone(),
+            process: process.clone(),
+            material: material.clone(),
+            finish: finish.clone(),
+            colour: colour.clone(),
+            note: note.clone(),
+            expected_revision: expect.revision.clone(),
+        },
+        Command::Manufacture(ManufactureCmd::Package {
+            part,
+            service,
+            process,
+            quantity,
+            rev,
+            within,
+            out,
+        }) => Request::ManufacturePackage {
+            part: part.clone(),
+            service: service.clone(),
+            process: process.clone(),
+            quantity: *quantity,
+            rev: rev.clone(),
+            within: within.clone(),
+            // Made absolute with the request's other paths
+            // (`client::absolute`), a trailing separator kept.
+            into: match out {
+                None => Some(".".to_owned()),
+                Some(_) => None,
+            },
+            out: out.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        },
         Command::Release(ReleaseCmd::Package {
             cmd: Some(PackageCmd::Verify { file, rebuild }),
             ..
@@ -8765,6 +8861,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("release", "deliver/git-and-releases"),
     ("pdm", "deliver/git-and-releases"),
     ("props", "deliver/git-and-releases"),
+    ("manufacture", "deliver/manufacture"),
     ("diff", "deliver/git-and-releases"),
     ("merge", "deliver/git-and-releases"),
     ("git", "deliver/git-and-releases"),
