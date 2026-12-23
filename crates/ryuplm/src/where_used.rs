@@ -120,7 +120,7 @@ fn rows_in_of(
 ) -> Vec<Vec<Value>> {
     rows_of(
         &cat.manifest.project,
-        cat.items.iter(),
+        cat.items.iter().map(|(i, x)| (i, &**x)),
         ts,
         reps,
         at,
@@ -138,7 +138,7 @@ pub fn rows_in(
 ) -> Vec<Value> {
     rows(
         &cat.manifest.project,
-        cat.items.iter(),
+        cat.items.iter().map(|(i, x)| (i, &**x)),
         t,
         reps,
         at,
@@ -186,7 +186,10 @@ fn released_rows(
             let at = At::Commit(r.commit.clone());
             let found = rows_of(
                 &cat.manifest.project,
-                cat.items.get_key_value(&part).into_iter(),
+                cat.items
+                    .get_key_value(&part)
+                    .into_iter()
+                    .map(|(i, x)| (i, &**x)),
                 ts,
                 reps,
                 &at,
@@ -460,7 +463,7 @@ mod tests {
         // Another catalogue names this one's items by project and ID.
         let mut other = cat.clone();
         other.manifest.project = crate::id::ProjectId::from_bytes([8; 16]);
-        for it in other.items.values_mut() {
+        for it in other.items.values_mut().map(std::sync::Arc::make_mut) {
             for l in &mut it.bom {
                 l.item.catalogue = Some(cat.manifest.project.clone());
             }

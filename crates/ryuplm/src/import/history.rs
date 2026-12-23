@@ -138,27 +138,38 @@ pub fn carried(item: &Item) -> Option<&str> {
 /// carried legacy label isn't one of the revision scheme's (design 935).
 pub fn foreign(src: &dyn Source, cat: &Catalogue, config: &Config) -> Vec<Error> {
     let released = released(src).unwrap_or_default();
-    let scheme = config.revisions;
     cat.items
         .iter()
-        .filter(|(id, _)| !released.contains(*id))
-        .filter_map(|(id, item)| {
-            let c = carried(item)?;
-            ryupdm::label::index(scheme, c).is_none().then(|| {
-                Error::new(
-                    Code::ItemHistoryLabelForeign,
-                    format!(
-                        "item {id}: its legacy label {c:?} isn't a {} label; its first release takes {}",
-                        scheme.as_str(),
-                        ryupdm::label::first(scheme)
-                    ),
-                )
-                .with("item", id)
-                .with("label", c)
-                .with("scheme", scheme.as_str())
-            })
-        })
+        .filter_map(|(id, item)| foreign_item(&released, config, id, item))
         .collect()
+}
+
+/// [`foreign`]'s finding for one item, `released` the items with a
+/// release (#1310 judges a write's items alone).
+pub fn foreign_item(
+    released: &BTreeSet<Id>,
+    config: &Config,
+    id: &Id,
+    item: &Item,
+) -> Option<Error> {
+    let scheme = config.revisions;
+    if released.contains(id) {
+        return None;
+    }
+    let c = carried(item)?;
+    ryupdm::label::index(scheme, c).is_none().then(|| {
+        Error::new(
+            Code::ItemHistoryLabelForeign,
+            format!(
+                "item {id}: its legacy label {c:?} isn't a {} label; its first release takes {}",
+                scheme.as_str(),
+                ryupdm::label::first(scheme)
+            ),
+        )
+        .with("item", id)
+        .with("label", c)
+        .with("scheme", scheme.as_str())
+    })
 }
 
 #[cfg(test)]

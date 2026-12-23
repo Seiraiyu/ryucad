@@ -48,6 +48,7 @@ pub mod index;
 pub mod item;
 pub mod items;
 pub mod judge;
+pub mod judged;
 pub mod ledger;
 pub mod links;
 pub mod listing;

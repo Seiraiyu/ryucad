@@ -26,31 +26,40 @@ pub fn unschemed(cat: &Catalogue, config: &Config) -> Vec<Error> {
         return Vec::new();
     }
     crate::judge::per_item(cat, |id, item| {
-        let class = item.class.as_deref();
-        let schemes: Vec<&NumberScheme> = config
-            .schemes
-            .iter()
-            .filter(|s| applies(s, class))
-            .collect();
-        if schemes.iter().any(|s| s.pattern.matches(&item.number)) {
-            return Vec::new();
-        }
-        let names: Vec<&str> = schemes.iter().map(|s| s.name.as_str()).collect();
-        vec![
-            Error::new(
-                Code::PartNumberUnschemed,
-                format!(
-                    "item {id}: number {:?} matches no numbering scheme ({})",
-                    item.number,
-                    names.join(", ")
-                ),
-            )
-            .with("item", id)
-            .with("pointer", "/number")
-            .with("value", &item.number)
-            .with("schemes", &names),
-        ]
+        unschemed_item(config, id, item).into_iter().collect()
     })
+}
+
+/// [`unschemed`]'s finding for one item: `part_number_unschemed` when the
+/// settings have item schemes and none that applies matches its number.
+pub fn unschemed_item(config: &Config, id: &Id, item: &crate::item::Item) -> Option<Error> {
+    if !config.schemes.iter().any(|s| s.kind == SchemeKind::Item) {
+        return None;
+    }
+    let class = item.class.as_deref();
+    let schemes: Vec<&NumberScheme> = config
+        .schemes
+        .iter()
+        .filter(|s| applies(s, class))
+        .collect();
+    if schemes.iter().any(|s| s.pattern.matches(&item.number)) {
+        return None;
+    }
+    let names: Vec<&str> = schemes.iter().map(|s| s.name.as_str()).collect();
+    Some(
+        Error::new(
+            Code::PartNumberUnschemed,
+            format!(
+                "item {id}: number {:?} matches no numbering scheme ({})",
+                item.number,
+                names.join(", ")
+            ),
+        )
+        .with("item", id)
+        .with("pointer", "/number")
+        .with("value", &item.number)
+        .with("schemes", &names),
+    )
 }
 
 /// The item scheme `name` names, or the one `class` takes, or the only one.
@@ -215,13 +224,25 @@ pub fn local(
 /// `part_number_duplicate` for live items sharing a number, then for a
 /// live item whose number a release record of another item names.
 pub fn duplicates(src: &dyn Source, cat: &Catalogue) -> Vec<Error> {
+    duplicates_among(
+        &held_by(src, cat).0,
+        cat.items.iter().map(|(id, i)| (id, &**i)),
+    )
+}
+
+/// [`duplicates`] among `items` alone, with `held` the item space's
+/// [`held_by`]: every item of a number's group must be among them for
+/// its findings to be the catalogue's (#1310 judges a write's groups).
+pub fn duplicates_among<'a>(
+    held: &BTreeMap<String, Vec<Id>>,
+    items: impl Iterator<Item = (&'a Id, &'a crate::item::Item)> + Clone,
+) -> Vec<Error> {
     let mut out: Vec<Error> =
-        ryupdm::props::duplicates(cat.items.iter().map(|(id, i)| (id, i.number.as_str())))
+        ryupdm::props::duplicates(items.clone().map(|(id, i)| (id, i.number.as_str())))
             .into_iter()
             .map(|(id, e)| e.with("item", &id))
             .collect();
-    let held = held_by(src, cat).0;
-    for (id, item) in &cat.items {
+    for (id, item) in items {
         let others: Vec<&Id> = held
             .get(&item.number)
             .map(|v| v.iter().filter(|p| *p != id).collect())
