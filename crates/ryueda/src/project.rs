@@ -1345,6 +1345,28 @@ impl Project {
                 }
             }
         }
+        // Match groups' nets and pairs against the design's (ryueda 16.F),
+        // only for boards whose rules hold any.
+        if let (Ok(board), Some(rules)) = (&b.board.item, &b.rules)
+            && let Ok(r) = &rules.item
+            && !r.match_groups.is_empty()
+            && p.conn.designs.contains_key(&board.design)
+            && let Ok(n) = crate::netlist::flattened(p, &board.design)
+        {
+            let nets: std::collections::BTreeSet<String> = n
+                .nets
+                .iter()
+                .map(|x| crate::board::occ::local(&board.design, &x.id))
+                .collect();
+            let pair_of = crate::board::rules::NetTerms::of(&n).pair_of;
+            let path = join(&crate::board::file::board_dir(id), crate::board::RULES_FILE);
+            for (gid, g) in &r.match_groups {
+                let at = format!("/match_groups/{gid}");
+                for f in crate::board::rules::members(g, &nets, &pair_of, &at).1 {
+                    out.push(f.with("path", &path));
+                }
+            }
+        }
         // Route nets against the design's flattened nets: only for
         // boards with routes, and only when the design flattens (its
         // own faults say why when it doesn't).

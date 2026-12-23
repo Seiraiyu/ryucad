@@ -1551,7 +1551,8 @@ details! {
         key("bound", Str, "min, max or match: the bound it breaks."),
         key("target_nm", Num, "The bound's length (for match, the class's longest less match_nm)."),
         key("gap_nm", Num, "How far it is from the bound."),
-        key("rule", Str, "The rule's source."),
+        key("rule", Str, "The rule's source: `class:<id>`, or `group:<id>` for a match group."),
+        key("group", Str, "The match group, when one judged it (ryueda 16.F)."),
     ],
     DrcImpedance => [
         key("net", Str, "The net."),
@@ -1760,7 +1761,8 @@ details! {
         key("match_ps", Num, "The rule's delay_match_ps, for match."),
         key("uncertain", Bool, "True when its copper crosses a layer or dielectric with no εr: no delay is guessed."),
         key("at", Str, "Where, when uncertain: the copper layer or the pair of layers a barrel joins."),
-        key("rule", Str, "The rule's source: `class:<id>`."),
+        key("rule", Str, "The rule's source: `class:<id>`, or `group:<id>` for a match group."),
+        key("group", Str, "The match group, when one judged it."),
     ],
     RouteViaCount => [
         key("net", Str, "The net."),

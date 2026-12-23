@@ -569,6 +569,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["skew"],
     ),
     k(
+        "match_groups",
+        "Match groups across classes",
+        "group",
+        Board,
+        &["drc_length", "drc_delay"],
+        Whole,
+        &["Matched Lengths (by xSignal)"],
+        &["Match groups"],
+        &[],
+    ),
+    k(
         "length.delay_min",
         "Least delay",
         "time",
@@ -1367,7 +1378,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Propagation delay / match groups",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["length.delay_max", "match_groups"]),
     ),
     (
         "Total etch length",
@@ -1587,7 +1598,10 @@ mod tests {
                 out.extend(alts.split('|').map(|a| format!("{stem}.{a}")));
                 continue;
             }
-            let k = k.replace(".<L>", "").replace(".<A>/<B>", "");
+            let k = k
+                .replace(".<L>", "")
+                .replace(".<A>/<B>", "")
+                .replace(".<ID>", "");
             match k.split_once('|') {
                 Some((a, b)) => {
                     let stem = &a[..a.rfind('.').map_or(0, |i| i + 1)];

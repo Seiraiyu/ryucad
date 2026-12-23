@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 86] = [
+pub const KEYS: [&str; 87] = [
     "clearance",
     "track_width",
     "via",
@@ -107,6 +107,7 @@ pub const KEYS: [&str; 86] = [
     "exposed_max",
     "parallel",
     "via_stub_max",
+    "match_groups.<ID>",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -1058,17 +1059,18 @@ pub fn set(
             "set",
         ));
     }
-    {
-        let s = set_of(&mut f, class)?;
-        for kv in pairs {
-            if unset {
-                apply(s, kv, None, unit)?;
-            } else {
-                let (k, v) = kv
-                    .split_once('=')
-                    .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
-                apply(s, k, Some(v), unit)?;
-            }
+    for kv in pairs {
+        let (k, v) = if unset {
+            (kv.as_str(), None)
+        } else {
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
+            (k, Some(v))
+        };
+        match k.strip_prefix("match_groups.") {
+            Some(g) => group(&mut f, class, g, v)?,
+            None => apply(set_of(&mut f, class)?, k, v, unit)?,
         }
     }
     f.classes.retain(|_, s| !s.is_empty());
@@ -1077,6 +1079,37 @@ pub fn set(
     let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
     Ok(v)
+}
+
+/// `match_groups.<ID>=JSON` (ryueda 16.F): a board's match group, set
+/// whole from its JSON (`nets`, `pairs`, `tolerance_nm`, `tolerance_ps`)
+/// or, unset, removed; never a class's.
+fn group(f: &mut RulesFile, class: Option<&str>, id: &str, value: Option<&str>) -> Result<()> {
+    let key = format!("match_groups.{id}");
+    if class.is_some() {
+        return Err(invalid(
+            "match groups are the board's: leave out --class",
+            &key,
+        ));
+    }
+    let id = Id::parse(id, "group")?;
+    match value {
+        None => {
+            f.match_groups.remove(&id);
+        }
+        Some(v) => {
+            let g: rules::MatchGroup = serde_json::from_str(v).map_err(|e| {
+                invalid(
+                    format!(
+                        "{key} is a JSON object of nets, pairs, tolerance_nm and tolerance_ps: {e}"
+                    ),
+                    &key,
+                )
+            })?;
+            f.match_groups.insert(id, g);
+        }
+    }
+    Ok(())
 }
 
 fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
@@ -2380,6 +2413,29 @@ mod tests {
         assert_eq!(s.exposed_max_nm, Some(20_000_000));
         apply(&mut s, "via_stub_max", Some("0.25"), mm).unwrap();
         assert_eq!(s.via_stub_max_nm, Some(250_000));
+    }
+
+    /// ryueda 16.F: a match group is set whole from its JSON, only on the
+    /// board, and removed.
+    #[test]
+    fn match_groups_apply() {
+        let mut f = RulesFile::default();
+        group(
+            &mut f,
+            None,
+            "ddr_dq",
+            Some(r#"{"nets":["dq*"],"pairs":["dqs_p"],"tolerance_ps":5}"#),
+        )
+        .unwrap();
+        let g = &f.match_groups[&Id::parse("ddr_dq", "group").unwrap()];
+        assert_eq!(
+            (g.nets.len(), g.pairs.len(), g.tolerance_ps),
+            (1, 1, Some(5))
+        );
+        assert!(group(&mut f, Some("fast"), "ddr_dq", None).is_err());
+        assert!(group(&mut f, None, "ddr_dq", Some(r#"{"nets":1}"#)).is_err());
+        group(&mut f, None, "ddr_dq", None).unwrap();
+        assert!(f.match_groups.is_empty());
     }
 
     /// ryueda 16.F: a class's delays take whole picoseconds, and clear.

@@ -1248,7 +1248,8 @@ drc_delay exit 1 "Net delay out of its bounds"
   match_ps num The rule's delay_match_ps, for match.
   uncertain bool True when its copper crosses a layer or dielectric with no εr: no delay is guessed.
   at str Where, when uncertain: the copper layer or the pair of layers a barrel joins.
-  rule str The rule's source: `class:<id>`.
+  rule str The rule's source: `class:<id>`, or `group:<id>` for a match group.
+  group str The match group, when one judged it.
 
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
@@ -1437,7 +1438,8 @@ drc_length exit 1 "DRC length"
   bound str min, max or match: the bound it breaks.
   target_nm num The bound's length (for match, the class's longest less match_nm).
   gap_nm num How far it is from the bound.
-  rule str The rule's source.
+  rule str The rule's source: `class:<id>`, or `group:<id>` for a match group.
+  group str The match group, when one judged it (ryueda 16.F).
 
 drc_impedance exit 1 "DRC impedance"
   net str The net.

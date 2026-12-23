@@ -887,6 +887,109 @@ pub struct RulesFile {
     pub part_classes: BTreeMap<Id, crate::query::Query>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
+    /// Match groups by ID (ryueda 16.F): nets and pairs matched to each
+    /// other in length or delay, across classes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub match_groups: BTreeMap<Id, MatchGroup>,
+}
+
+/// A match group (ryueda 16.F): nets by pattern (a glob or a `/regex/`)
+/// and pairs by either half's net, each member within the tolerance of
+/// the group's longest, by length, by delay, or both. A pair's length
+/// (or delay) is its longer half's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchGroup {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_ps: Option<i64>,
+}
+
+/// A match group's member: a net, or a pair's halves (P first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Member {
+    Net(String),
+    Pair(String, String),
+}
+
+/// A match group's members among `nets` (local net IDs) and the pairs
+/// `pair_of` holds, and the faults of what it names (`at` its pointer):
+/// a pattern no net matches or a pair the design doesn't pair
+/// (`board_net_not_found`), a member named twice (`invalid_document`).
+pub fn members(
+    g: &MatchGroup,
+    nets: &BTreeSet<String>,
+    pair_of: &BTreeMap<String, (String, crate::conn::Polarity)>,
+    at: &str,
+) -> (Vec<Member>, Vec<Fault>) {
+    let mut out = Vec::new();
+    let mut faults = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let twice = |n: &str, pointer: String| {
+        Fault::error(
+            Code::InvalidDocument,
+            format!("match group {at} names net {n} twice"),
+        )
+        .with("pointer", pointer)
+    };
+    for (i, pat) in g.nets.iter().enumerate() {
+        let pointer = format!("{at}/nets/{i}");
+        let hit: Vec<&String> = nets
+            .iter()
+            .filter(|n| crate::rulelang::pattern::matches(pat, n))
+            .collect();
+        if hit.is_empty() {
+            faults.push(
+                Fault::error(
+                    Code::BoardNetNotFound,
+                    format!("match group {at}'s {pat} matches no net of the design; `ryueda netlist` lists them"),
+                )
+                .with("pointer", pointer),
+            );
+            continue;
+        }
+        for n in hit {
+            if !seen.insert(n.clone()) {
+                faults.push(twice(n, pointer.clone()));
+                continue;
+            }
+            out.push(Member::Net(n.clone()));
+        }
+    }
+    for (i, name) in g.pairs.iter().enumerate() {
+        let pointer = format!("{at}/pairs/{i}");
+        let Some((other, pol)) = pair_of.get(name) else {
+            faults.push(
+                Fault::error(
+                    Code::BoardNetNotFound,
+                    format!("match group {at} names pair {name}, which the design doesn't pair; give either half's net"),
+                )
+                .with("pointer", pointer),
+            );
+            continue;
+        };
+        let (p, q) = if *pol == crate::conn::Polarity::P {
+            (name.clone(), other.clone())
+        } else {
+            (other.clone(), name.clone())
+        };
+        let mut dup = false;
+        for h in [&p, &q] {
+            if !seen.insert(h.clone()) {
+                faults.push(twice(h, pointer.clone()));
+                dup = true;
+            }
+        }
+        if !dup {
+            out.push(Member::Pair(p, q));
+        }
+    }
+    (out, faults)
 }
 
 fn below(pointer: String, what: &str, value: i64, floor: i64, preset: &str) -> Fault {
@@ -1545,6 +1648,22 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
                 )
                 .with("pointer", format!("/waivers/{id}")),
             );
+        }
+    }
+    for (id, g) in &r.match_groups {
+        let at = format!("/match_groups/{id}");
+        let bad = |what: &str| {
+            Fault::error(Code::InvalidDocument, format!("match group {id} {what}"))
+                .with("pointer", &at)
+        };
+        if g.nets.is_empty() && g.pairs.is_empty() {
+            out.push(bad("names no nets or pairs"));
+        }
+        if g.tolerance_nm.is_none() && g.tolerance_ps.is_none() {
+            out.push(bad("needs tolerance_nm, tolerance_ps or both"));
+        }
+        if g.tolerance_nm.is_some_and(|x| x < 0) || g.tolerance_ps.is_some_and(|x| x < 0) {
+            out.push(bad("has a negative tolerance"));
         }
     }
     judge_scoped(r, preset, classes, copper, &mut out);
