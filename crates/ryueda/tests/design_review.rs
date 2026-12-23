@@ -95,7 +95,7 @@ fn codes(brief: &Value) -> Vec<(String, String)> {
     };
     take(&brief["checklists"]["findings"]);
     take(&brief["board"]["si"]);
-    take(&brief["board"]["pi"]);
+    take(&brief["board"]["pi"]["findings"]);
     out
 }
 
@@ -188,7 +188,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
         .find(|c| c["code"] == "review_reset_floating")
         .unwrap();
     assert_eq!(reset["skipped"][0]["ref"], "pico:u3/26", "{reset}");
-    let pi_clean: Vec<String> = clean["board"]["pi"]
+    let pi_clean: Vec<String> = clean["board"]["pi"]["findings"]
         .as_array()
         .unwrap()
         .iter()
@@ -308,5 +308,56 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
             .iter()
             .any(|f| f["code"] == "review_stale" && f["details"]["refs"] == json!([via])),
         "{c}"
+    );
+}
+
+/// A rail its setup can't solve (ryueda 22.F, #1559's neighbour): the
+/// buck's board before its PI intent has rails with no sources, listed
+/// under `board.pi.setup` with the command that supplies them, apart from
+/// `board.pi.findings`; given the intent, none is left.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn pi_setup_findings_stand_apart_in_the_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("buck");
+    projects::make_buck(&board, &|d, a| {
+        ryueda(d, a);
+    });
+    let id = buck_board::BOARD;
+    let b = ryueda(&board, &["review", "brief", "--board", id]);
+    let setup = b["board"]["pi"]["setup"].as_array().unwrap();
+    assert!(!setup.is_empty(), "{}", b["board"]["pi"]);
+    for f in setup {
+        assert_eq!(f["code"], "pi_no_data", "{f}");
+        assert_eq!(f["details"]["setup"], true, "{f}");
+        let hint = f["details"]["hint"].as_str().unwrap();
+        assert!(hint.contains("ryueda "), "{f}");
+    }
+    assert!(
+        setup.iter().any(|f| f["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("pi.sources")),
+        "{setup:?}"
+    );
+    assert!(
+        b["board"]["pi"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] != "pi_no_data"),
+        "{}",
+        b["board"]["pi"]
+    );
+    run(&board, buck_board::pi());
+    let b = ryueda(&board, &["review", "brief", "--board", id]);
+    assert_eq!(
+        b["board"]["pi"]["setup"],
+        serde_json::json!([]),
+        "{}",
+        b["board"]["pi"]
     );
 }

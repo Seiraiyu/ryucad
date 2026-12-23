@@ -256,7 +256,12 @@ pub fn brief(
             "revision": p.boards[bid].revision,
             "drc": drc,
             "si": si,
-            "pi": pi,
+            // A rail its setup can't solve (22.F) apart from what the
+            // copper says.
+            "pi": {
+                "findings": pi.iter().filter(|f| f.details["setup"] != true).collect::<Vec<_>>(),
+                "setup": pi.iter().filter(|f| f.details["setup"] == true).collect::<Vec<_>>(),
+            },
             "waivers": waivers,
         });
     }

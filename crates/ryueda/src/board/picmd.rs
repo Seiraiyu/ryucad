@@ -464,7 +464,8 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
                     b,
                     refs,
                     format!("rail {} isn't solved: {}", r.name, reason.replace('_', " ")),
-                    json!({"rail": r.name, "reason": reason}),
+                    json!({"rail": r.name, "reason": reason, "setup": true,
+                           "hint": pi::setup_hint(reason, b, &r.name)}),
                 ));
                 answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
                 continue;
@@ -495,7 +496,8 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
                     b,
                     refs,
                     format!("rail {} isn't solved: {}", r.name, reason.replace('_', " ")),
-                    json!({"rail": r.name, "reason": reason}),
+                    json!({"rail": r.name, "reason": reason, "setup": true,
+                           "hint": pi::setup_hint(reason, b, &r.name)}),
                 ));
                 answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
             }

@@ -2109,6 +2109,7 @@ pi_decoupling_far exit 1 "Pi decoupling far"
 pi_no_data exit 1 "Pi no data"
   rail str The rail.
   reason str Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`.
+  setup bool Always true: the board's setup lacks it, not its copper (ryueda 22.F).
 
 pi_unconverged exit 1 "Pi unconverged"
   rail str The rail.

@@ -2386,6 +2386,7 @@ details! {
     PiNoData => [
         key("rail", Str, "The rail."),
         key("reason", Str, "Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`."),
+        key("setup", Bool, "Always true: the board's setup lacks it, not its copper (ryueda 22.F)."),
     ],
     PiUnconverged => [
         key("rail", Str, "The rail."),
