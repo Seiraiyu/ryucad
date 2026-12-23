@@ -1498,8 +1498,20 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "r57",
         ],
+        // Under U3 until a later step deletes it: rule:ryueda-fine-pitch's
+        // error, which a write is refused for since #1976's review.
         &[
-            "board", "via", "add", "pico", "--net", "usb_boot", "--at", "20.6,6.6", "--id", "vboot",
+            "board",
+            "via",
+            "add",
+            "pico",
+            "--net",
+            "usb_boot",
+            "--at",
+            "20.6,6.6",
+            "--id",
+            "vboot",
+            "--allow-errors",
         ],
         &[
             "board",
