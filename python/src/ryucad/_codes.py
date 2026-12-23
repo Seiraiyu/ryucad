@@ -704,6 +704,8 @@ class Code(str, Enum):
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
     ENSURE_EMPTIES_PART = "ensure_empties_part"
+    REFERENCE_QUERY_EMPTY = "reference_query_empty"
+    REFERENCE_QUERY_AMBIGUOUS = "reference_query_ambiguous"
 
 
 #: Each code's exit class.
@@ -1401,4 +1403,6 @@ EXIT: dict[Code, int] = {
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
     Code.ENSURE_EMPTIES_PART: 1,
+    Code.REFERENCE_QUERY_EMPTY: 1,
+    Code.REFERENCE_QUERY_AMBIGUOUS: 1,
 }
