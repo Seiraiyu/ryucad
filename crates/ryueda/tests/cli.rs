@@ -23876,7 +23876,9 @@ fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
         assert!(gtl.contains("WasherPad"), "{gtl}");
     }
     // IPC-2581 (main's, forwarded): the ring is copper on its net on
-    // every layer, and the hole is in the plated drill layer.
+    // every layer, and the hole is in the plated drill layer. Its time
+    // given: an uncommitted board's file is stamped now, and the two runs
+    // can fall in different seconds (release 13, the v0.13.0 gate).
     p.ok(&[
         "board",
         "export",
@@ -23886,6 +23888,8 @@ fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
         "--format",
         "ipc2581",
         "--allow-errors",
+        "--time-stamp",
+        "2026-12-23T00:00:00Z",
     ]);
     for top in [&p.direct, &p.daemon] {
         let xml = fs::read_to_string(top.join("board/ipc/main.ipc2581.xml")).unwrap();
