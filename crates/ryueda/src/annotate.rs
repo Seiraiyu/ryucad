@@ -27,7 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const BAND: Nm = 10 * GRID;
 
 /// The order designators run in on a sheet.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Order {
     /// Down each column, the columns left to right.
@@ -38,7 +40,9 @@ pub enum Order {
 }
 
 /// Which components `annotate` numbers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Reset {
     /// Those with no designator or a placeholder (`R?`).

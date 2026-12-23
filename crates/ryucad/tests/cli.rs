@@ -12443,6 +12443,78 @@ fn print_request_is_the_op_a_batch_takes() {
     );
 }
 
+/// #1196: ryucad's JSON flags read `@FILE` relative to `-C`'s folder
+/// and `-` from stdin, sending what the inline JSON sends; a text value
+/// from a file or stdin loses its line ending; stdin is read once.
+#[test]
+fn json_flags_read_files_and_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    let drives = r#"[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]"#;
+    fs::write(sub.join("drives.json"), drives).unwrap();
+    let print = |args: &[&str], stdin: &str| -> Value {
+        let out = Command::cargo_bin("ryucad")
+            .unwrap()
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env("RYUCAD_NO_DAEMON", "1")
+            .env("RYUCAD_RUNTIME_DIR", dir.path().join("run"))
+            .env("RYUCAD_CONFIG_DIR", dir.path().join("config"))
+            .current_dir(dir.path())
+            .args(args)
+            .write_stdin(stdin)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let save = [
+        "--print-request",
+        "motion",
+        "save",
+        "arm",
+        "swing",
+        "--drives",
+    ];
+    let inline = print(&[&save[..], &[drives]].concat(), "");
+    assert_eq!(inline["result"]["method"], "motion.save", "{inline}");
+    let file = print(&[&["-C", "sub"][..], &save, &["@drives.json"]].concat(), "");
+    assert_eq!(file, inline);
+    let piped = print(&[&save[..], &["-"]].concat(), drives);
+    assert_eq!(piped, inline);
+    // Relative to -C's folder, not the process's: not found without it.
+    let e = print(&[&save[..], &["@drives.json"]].concat(), "");
+    assert_eq!(e["error"]["code"], "io", "{e}");
+    // A value that isn't JSON is its text, line ending dropped; JSON is JSON.
+    let id = "parts/p/features/b.json#/params/x";
+    let resolve = ["--print-request", "merge", "resolve", id, "--value", "-"];
+    let v = print(&resolve, "13 mm\n");
+    assert_eq!(
+        v["result"]["params"]["resolutions"][0]["value"], "13 mm",
+        "{v}"
+    );
+    let v = print(&resolve, "{\"a\": 1}\n");
+    assert_eq!(
+        v["result"]["params"]["resolutions"][0]["value"],
+        json!({"a": 1}),
+        "{v}"
+    );
+    // Stdin once a command.
+    let e = print(
+        &[
+            "--print-request",
+            "assembly",
+            "solve",
+            "arm",
+            "--mate",
+            "-",
+            "--mate",
+            "-",
+        ],
+        r#"{"form": "revolute"}"#,
+    );
+    assert_eq!(e["error"]["code"], "invalid_param", "{e}");
+}
+
 #[test]
 fn init_writes_agents_md_and_keeps_what_is_there() {
     let p = Pair::new();

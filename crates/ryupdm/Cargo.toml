@@ -31,6 +31,9 @@ ryu-doc = { path = "../ryu-doc" }
 ryu-git = { path = "../ryu-git" }
 # ryucad's files, for ryucad's half (`cad`) only.
 ryucad-doc = { path = "../ryucad-doc", optional = true }
+# JSON schemas of the inputs ryueda's flags take (`config::Declaration`),
+# behind `schema`, for ryueda's `schema` command (ryueda 15.C).
+schemars = { version = "1.2", optional = true }
 serde = { version = "1", features = ["derive"] }
 # HTTPS for fetching dependencies: rustls with ring and web PKI roots, as
 # ryucad's review client (see its Cargo.toml for why ring).
@@ -53,3 +56,5 @@ cad = ["dep:ryucad-doc"]
 # Signing attestations (`attest::sign`) and a test key, for this crate's
 # tests, ryucad's scenarios and goldens, and the fuzz targets.
 testing = []
+# `JsonSchema` on the typed inputs (`config::Declaration`): ryueda's.
+schema = ["dep:schemars"]
