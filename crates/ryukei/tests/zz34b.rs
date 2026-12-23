@@ -1156,3 +1156,44 @@ fn zz_1844_single() {
     let r = blend(K, &b, &blends);
     eprintln!("S all: {:?}", r.as_ref().map(|(x, _)| check(x).len()).map_err(|e| format!("{e:?}")));
 }
+
+#[test]
+fn zz_1844_measure() {
+    let w = 50.0;
+    let b = pedestal(w);
+    let id = Rigid::IDENTITY;
+    let on = |p: [f64; 3]| (at(p[0].abs(), w / 2.0 * MM)) && (at(p[2], 0.0) || at(p[2], 22.0 * MM));
+    let along_y = |p: [f64; 3], q: [f64; 3]| at(p[0], q[0]) && at(p[2], q[2]);
+    let opening = edges_where(&b, &id, |p, q| on(p) && on(q) && !along_y(p, q));
+    let chord = 2e-5;
+    let t = std::time::Instant::now();
+    let v0 = volume(&b, chord);
+    let mut singles = 0.0;
+    for &e in &opening {
+        let (r, _) = blend(K, &b, &[fillet(e, 1.0 * MM)]).unwrap();
+        let d = v0 - volume(&r, chord);
+        eprintln!("M single {e}: removed {:.6} mm3", d * 1e9);
+        singles += d;
+    }
+    let blends: Vec<_> = opening.iter().map(|&e| fillet(e, 1.0 * MM)).collect();
+    let (r, _) = blend(K, &b, &blends).unwrap();
+    let ci = check_intersections(&r);
+    let all = v0 - volume(&r, chord);
+    eprintln!("M all: removed {:.6} mm3, singles sum {:.6}, diff {:.6} mm3, check_intersections {:?}, {:?}", all * 1e9, singles * 1e9, (singles - all) * 1e9, ci.len(), t.elapsed());
+}
+
+#[test]
+fn zz_1844_unequal() {
+    let w = 50.0;
+    let b = pedestal(w);
+    let id = Rigid::IDENTITY;
+    let on = |p: [f64; 3]| (at(p[0].abs(), w / 2.0 * MM)) && (at(p[2], 0.0) || at(p[2], 22.0 * MM));
+    let along_y = |p: [f64; 3], q: [f64; 3]| at(p[0], q[0]) && at(p[2], q[2]);
+    let opening = edges_where(&b, &id, |p, q| on(p) && on(q) && !along_y(p, q));
+    let upright = |n: &Name| { let e = b.edges().find(|&e| b.edge(e).unwrap().name == *n).unwrap(); let x = b.edge(e).unwrap(); !at(b.vertex(x.start).unwrap().point.z, b.vertex(x.end).unwrap().point.z) };
+    for (ru, ra) in [(0.5, 1.0), (1.0, 0.5), (0.5, 0.5), (2.0, 1.0)] {
+        let blends: Vec<_> = opening.iter().map(|e| fillet(*e, if upright(e) { ru } else { ra } * MM)).collect();
+        let r = blend(K, &b, &blends);
+        eprintln!("U {ru}/{ra}: {:?}", r.as_ref().map(|(x, _)| (check(x).len(), check_intersections(x).len())).map_err(|e| format!("{e:?}")));
+    }
+}
