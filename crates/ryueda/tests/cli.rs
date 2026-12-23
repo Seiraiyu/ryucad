@@ -12872,6 +12872,103 @@ fn a_pairs_vias_never_void_its_reference() {
     assert_eq!(e["error"]["details"]["by"], vias[0], "{e}");
 }
 
+/// The searched round's board with the USB pair written on the bottom
+/// over in2 (+3V3), as [`a_pairs_vias_never_void_its_reference`] lays it:
+/// a controlled pair whose reference another net's via can void.
+fn with_the_usb_pair() -> Pair {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    for (part, at) in [("J8", "3.8,11.6"), ("J9", "3.8,10.0")] {
+        p.ok(&[
+            "board",
+            "place",
+            id,
+            part,
+            "--at",
+            at,
+            "--side",
+            "bottom",
+            "--allow-errors",
+        ]);
+    }
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
+    p.ok(&["board", "pair", id, "usb_dp", "--ops", ops]);
+    p
+}
+
+/// ryueda 23.D (#1710): a GND via 0.67 mm beside the pair cuts in2 under
+/// it (main wrote this route with a `drc_reference_void`). The via there
+/// is refused, naming the track whose reference it would void; 1.4 mm
+/// off, the route passes with no void.
+#[test]
+fn a_routes_vias_never_void_another_nets_reference() {
+    let p = with_the_usb_pair();
+    let id = rp2040_board::BOARD;
+    let route = |via: &str| {
+        let args = [
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "C13/2",
+            "--to",
+            "J2/S1@p20",
+            "--layer",
+            "top",
+            "--via",
+            via,
+            "--to-layer",
+            "bottom",
+        ];
+        p.both_in("board", &args)
+    };
+    let (code, e) = route("2.0,14");
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(e["error"]["code"], "route_blocked", "{e}");
+    let by = e["error"]["details"]["by"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{e}"));
+    assert!(
+        by.contains(":track/") && by.ends_with("#reference/in2"),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains("void"),
+        "{e}"
+    );
+    let (code, v) = route("1.4,13.6");
+    assert_eq!(code, 0, "{v}");
+    for f in v["result"]["drc"]["added"].as_array().unwrap() {
+        assert_ne!(f["code"], "drc_reference_void", "{v}");
+    }
+}
+
+/// ryueda 23.D (#1710): C9 beside the pair, fanned to its planes, takes
+/// via sites clear of in2 under the pair (main's finder voided it: one
+/// `drc_reference_void` naming the fanout's via).
+#[test]
+fn a_fanouts_vias_never_void_another_nets_reference() {
+    let p = with_the_usb_pair();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C9",
+        "--at",
+        "10,16",
+        "--side",
+        "bottom",
+        "--allow-errors",
+    ]);
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "C9"]);
+    assert_eq!(v["fanned"].as_array().unwrap().len(), 2, "{v}");
+    for f in v["drc"]["added"].as_array().unwrap() {
+        assert_ne!(f["code"], "drc_reference_void", "{v}");
+    }
+}
+
 /// A refused certificate leaves everything as it was (ryueda 21.C,
 /// question 2044: the dry run edits the board's kept state in place; a
 /// state an update replaced is put back on refusal, one edited in place

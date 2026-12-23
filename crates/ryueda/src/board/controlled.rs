@@ -214,15 +214,15 @@ fn voiding_vias(
 /// (ryueda 23.D, #1710): per reference layer, the box of each controlled
 /// track's region grown by the via's reach less its radius, so a via
 /// centre outside it reaches no region, as [`voiding_vias`]' box test
-/// judges. None on layers `net` is poured on (its own plane), and none
-/// for `net`'s own tracks.
+/// judges, with the track's ID. None on layers `net` is poured on (its
+/// own plane), and none for `net`'s own tracks.
 pub(crate) fn void_guards(
     s: &BoardShapes,
     rules: &Rules,
     net: &str,
     diameter: i64,
     drill: i64,
-) -> Vec<(usize, Rect)> {
+) -> Vec<(usize, Rect, String)> {
     if rules.target_of.is_empty() || rules.lines.is_empty() {
         return Vec::new();
     }
@@ -274,6 +274,7 @@ pub(crate) fn void_guards(
                             Point::new(b.min.x - grow, b.min.y - grow),
                             Point::new(b.max.x + grow, b.max.y + grow),
                         ),
+                        t.id.to_string(),
                     ));
                 }
             }

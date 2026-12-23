@@ -213,6 +213,19 @@ pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
         Refusal::Blocked { by, narrowest } => {
             let r = w.reference(&by);
             let (board, item) = r.split_once(':').unwrap_or(("<board>", r.as_str()));
+            // A via on another net's controlled reference (ryueda 23.D).
+            if let Some((track, layer)) = r.split_once(REFERENCE) {
+                let short = track.split_once(':').map_or(track, |x| x.1);
+                return Error::new(
+                    Code::RouteBlocked,
+                    format!("a via there would void {track}'s reference on {layer}: another net's via cuts its plane"),
+                )
+                .with("by", r.as_str())
+                .with(
+                    "fix",
+                    format!("put the via (--via) farther from {track}, or change layer where no controlled track runs over another net's plane; `ryueda board near {board} {short} --within 1mm` shows what lies round it"),
+                );
+            }
             let near = format!("`ryueda board near {board} {item} --within 1mm` shows what crowds it");
             let Some(g) = narrowest else {
                 return Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
@@ -1144,6 +1157,10 @@ pub(crate) fn guides_of(
     Ok(ryu_route::search::guides(&s, &seen, &world))
 }
 
+/// How a reference guard names itself after its track's reference:
+/// `<board>:track/<id>#reference/<layer>`.
+pub(crate) const REFERENCE: &str = "#reference/";
+
 /// Other nets' controlled references as obstacles to `net`'s vias
 /// (ryueda 23.D, #1710): `controlled::void_guards`' boxes, blocking vias
 /// only, so the search and the via legaliser offer no site that voids.
@@ -1161,9 +1178,9 @@ pub(crate) fn void_guards(
         via.drill_nm,
     )
     .into_iter()
-    .map(|(layer, r)| ryu_route::world::Item {
+    .map(|(layer, r, track)| ryu_route::world::Item {
         key: RouteKey::Keepout(format!(
-            "{board}:layer/{} (a controlled track's reference)",
+            "{board}:track/{track}{REFERENCE}{}",
             super::file::CopperLayer::at(layer, check.shapes.n()).short()
         )),
         net: None,
