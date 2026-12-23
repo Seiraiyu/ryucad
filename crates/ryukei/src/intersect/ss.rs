@@ -994,10 +994,302 @@ fn with_pcurves(raw: Raw, surfaces: [&Surface; 2], m: &Meter) -> Result<Branch, 
     })
 }
 
+/// The four ways out of a double point `q` of where `a` and `b` meet,
+/// both tangent there to the plane of normal `n` (two concave fillets
+/// rolling on one face, where their rails cross, #1882): the null
+/// directions of the difference of their second fundamental forms on
+/// that plane, each both ways round. To second order the height of one
+/// surface over the other is that form, so the intersection leaves `q`
+/// along its null directions. Any two surfaces with second derivatives
+/// at `q`. `None` where either surface's parameters are degenerate at
+/// `q`, or the form isn't clearly a saddle (no crossing branches).
+pub(crate) fn double_rays(
+    a: &Surface,
+    b: &Surface,
+    q: Point3,
+    n: crate::geom::Vector3,
+) -> Option<[crate::geom::Vector3; 4]> {
+    use crate::geom::Vector3;
+    let n = n.normalize()?.get();
+    let seed = if n.x.abs() < 0.6 {
+        Vector3::new(1.0, 0.0, 0.0)
+    } else {
+        Vector3::new(0.0, 1.0, 0.0)
+    };
+    let e1 = (seed - n * seed.dot(n)).normalize()?.get();
+    let e2 = n.cross(e1);
+    // Each surface's second fundamental form along `n`, in (e1, e2).
+    let form = |s: &Surface| -> Option<[f64; 3]> {
+        let (u, v) = s.project(q).param;
+        let e = s.eval(u, v);
+        let (g00, g01, g11) = (e.du.dot(e.du), e.du.dot(e.dv), e.dv.dot(e.dv));
+        let det = g00 * g11 - g01 * g01;
+        // NaN fails too.
+        if det.partial_cmp(&(1e-24 * g00.max(g11) * g00.max(g11)))
+            != Some(core::cmp::Ordering::Greater)
+        {
+            return None;
+        }
+        // A tangent vector's parameter coordinates, `(JᵀJ)⁻¹ Jᵀ w`.
+        let coords = |w: Vector3| {
+            let r = [e.du.dot(w), e.dv.dot(w)];
+            [
+                (g11 * r[0] - g01 * r[1]) / det,
+                (g00 * r[1] - g01 * r[0]) / det,
+            ]
+        };
+        let (c1, c2) = (coords(e1), coords(e2));
+        let h = [n.dot(e.duu), n.dot(e.duv), n.dot(e.dvv)];
+        let ii = |x: [f64; 2], y: [f64; 2]| {
+            x[0] * y[0] * h[0] + (x[0] * y[1] + x[1] * y[0]) * h[1] + x[1] * y[1] * h[2]
+        };
+        Some([ii(c1, c1), ii(c1, c2), ii(c2, c2)])
+    };
+    let (fa, fb) = (form(a)?, form(b)?);
+    let (p, h, r) = (fa[0] - fb[0], fa[1] - fb[1], fa[2] - fb[2]);
+    let scale = p.abs().max(h.abs()).max(r.abs());
+    let disc = h * h - p * r;
+    // A saddle by a clear margin over the forms' rounding.
+    if !(scale > 0.0 && disc > 1e-12 * scale * scale) {
+        return None;
+    }
+    let s = crate::math::sqrt(disc);
+    let pairs = if p.abs() >= r.abs() {
+        [(-h + s, p), (-h - s, p)]
+    } else {
+        [(r, -h + s), (r, -h - s)]
+    };
+    let [d0, d1] = pairs.map(|(x, y)| (e1 * x + e2 * y).normalize().map(|d| d.get()));
+    let (d0, d1) = (d0?, d1?);
+    Some([d0, -d0, d1, -d1])
+}
+
+/// The steps off a double point [`from_double_point`] tries, as
+/// fractions of its region's diagonal, from the longest: a long step's
+/// branch has curved off its ray, a short one's cut lies where no
+/// crossing certifies (the pinned gusset of #1882 builds at 1/64 and
+/// 1/96 only).
+const DOUBLE_STEPS: [f64; 11] = [
+    16.0, 24.0, 32.0, 48.0, 64.0, 96.0, 128.0, 192.0, 256.0, 384.0, 512.0,
+];
+
+/// The branch of where `a` and `b` meet inside `region` that leaves
+/// their double point `q` along `ray` (one of [`double_rays`]), from `q`
+/// (#1882). No trace certifies its way through `q`, where the surfaces
+/// are tangent and their difference vanishes to second order, so the
+/// region is cut short of `q` across the ray's largest axis, a step
+/// along the ray ([`DOUBLE_STEPS`]): there the branch crosses the cut as
+/// a simple crossing, and [`surface_surface_in`] settles the cut region
+/// as it would any other. The branch with an end within half the step
+/// of the ray's crossing of the cut is the ray's, and its points from
+/// that end, after `q`, are fitted again as one branch from `q`. The
+/// first step that settles so answers; `Ok(None)` where none does. A
+/// failure of the meter's passes through.
+pub(crate) fn from_double_point(
+    a: &Surface,
+    b: &Surface,
+    q: Point3,
+    ray: crate::geom::Vector3,
+    region: &Box3,
+    m: &Meter,
+) -> Result<Option<Branch>, Failure> {
+    for parts in DOUBLE_STEPS {
+        match double_step(a, b, q, ray, region, parts, m) {
+            Ok(Some(b)) => return Ok(Some(b)),
+            Ok(None) | Err(Failure::Uncertain) => {
+                if m.halted() {
+                    return Err(Failure::Uncertain);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+/// [`from_double_point`] at one step, the region's diagonal over `parts`.
+fn double_step(
+    a: &Surface,
+    b: &Surface,
+    q: Point3,
+    ray: crate::geom::Vector3,
+    region: &Box3,
+    parts: f64,
+    m: &Meter,
+) -> Result<Option<Branch>, Failure> {
+    let size = (region.max() - region.min()).length();
+    let step = size / parts;
+    let d = [ray.x, ray.y, ray.z];
+    let k = (0..3)
+        .max_by(|&i, &j| d[i].abs().total_cmp(&d[j].abs()))
+        .expect("three axes");
+    let qk = [q.x, q.y, q.z][k];
+    let cut = qk + step * d[k];
+    let (mut lo, mut hi) = (region.min(), region.max());
+    let set = |p: &mut Point3, v: f64| match k {
+        0 => p.x = v,
+        1 => p.y = v,
+        _ => p.z = v,
+    };
+    if d[k] > 0.0 {
+        set(&mut lo, cut);
+    } else {
+        set(&mut hi, cut);
+    }
+    if [lo.x - hi.x, lo.y - hi.y, lo.z - hi.z][k] >= 0.0 {
+        return Ok(None);
+    }
+    let SurfaceHit::Meet { branches, .. } = surface_surface_in(a, b, &Box3::new(lo, hi), m)? else {
+        return Ok(None);
+    };
+    let target = q + ray * step;
+    let mut best: Option<(f64, usize, bool)> = None;
+    for (i, br) in branches.iter().enumerate() {
+        if br.curve.period().is_some() {
+            continue;
+        }
+        for (first, t) in [(true, br.range[0]), (false, br.range[1])] {
+            let dist = br.curve.point(t).distance(target);
+            if best.is_none_or(|x| dist < x.0) {
+                best = Some((dist, i, first));
+            }
+        }
+    }
+    let Some((dist, i, first)) = best else {
+        return Ok(None);
+    };
+    if dist > step / 2.0 {
+        return Ok(None);
+    }
+    let br = &branches[i];
+    let [t0, t1] = br.range;
+    const SAMPLES: u32 = 64;
+    let mut points = vec![q];
+    for j in 0..=SAMPLES {
+        let f = f64::from(j) / f64::from(SAMPLES);
+        let t = if first {
+            t0 + (t1 - t0) * f
+        } else {
+            t1 - (t1 - t0) * f
+        };
+        points.push(br.curve.point(t));
+    }
+    let traced = Traced {
+        points,
+        closed: false,
+        params: Vec::new(),
+    };
+    let swapped = rank(a) > rank(b);
+    let order = if swapped { [b, a] } else { [a, b] };
+    let mut lone = Vec::new();
+    Ok(fitted(&[traced], order, swapped, &mut lone, m)?
+        .into_iter()
+        .next())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geom::{Frame, Plane, Vector3};
+
+    /// #1882 and #1844's double point: a torus (axis z, major 199, minor 1)
+    /// and a cylinder of radius 1 parallel to z, both tangent to the R200
+    /// wall at q = (200, 0, 0). In the wall's plane (y, z) the torus's
+    /// height over it is `y²/400 + z²/2` and the cylinder's `y²/2` to
+    /// second order, so the branches leave q where
+    /// `(1/200 - 1) y² + z² = 0`: `z = ±y √0.995`, each both ways round.
+    #[test]
+    fn a_torus_and_a_cylinder_tangent_at_a_point_leave_it_along_four_rays() {
+        use crate::geom::{Cylinder, Torus};
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        let torus = Surface::Torus(
+            Torus::new(Frame::new(Point3::ORIGIN, z, x).unwrap(), 199.0, 1.0).unwrap(),
+        );
+        let cylinder = Surface::Cylinder(
+            Cylinder::new(Frame::new(Point3::new(199.0, 0.0, 0.0), z, x).unwrap(), 1.0).unwrap(),
+        );
+        let q = Point3::new(200.0, 0.0, 0.0);
+        for (a, b) in [(&torus, &cylinder), (&cylinder, &torus)] {
+            for n in [x, -x] {
+                let rays = double_rays(a, b, q, n).expect("a saddle");
+                let k = crate::math::sqrt(0.995);
+                let want = [(1.0, k), (1.0, -k)]
+                    .map(|(y, z)| Vector3::new(0.0, y, z).normalize().unwrap().get());
+                for r in rays {
+                    assert!(r.x.abs() < 1e-12, "{r:?}");
+                    let along = want.iter().map(|w| r.dot(*w).abs()).fold(0.0, f64::max);
+                    assert!((along - 1.0).abs() < 1e-9, "{r:?}");
+                }
+                // Each way round once: the four rays are two lines.
+                assert!((rays[0] + rays[1]).length() < 1e-12);
+                assert!((rays[2] + rays[3]).length() < 1e-12);
+                assert!(rays[0].dot(rays[2]).abs() < 1.0 - 1e-3);
+            }
+        }
+        // Two cylinders whose axes are parallel, both tangent to a plane
+        // along a line, aren't a saddle.
+        let other = Surface::Cylinder(
+            Cylinder::new(Frame::new(Point3::new(198.0, 0.0, 0.0), z, x).unwrap(), 2.0).unwrap(),
+        );
+        assert!(double_rays(&cylinder, &other, q, x).is_none());
+    }
+
+    /// radius 0.1 along x and one of 0.2 along y, both resting on z = 0
+    /// and so touching it at the origin, where their lines of contact
+    /// cross. The height difference there is `y²/0.2 - x²/0.4`, so the
+    /// branches leave the origin where `y = ±x/√2`. Each ray's branch
+    /// starts at the origin, heads along its ray, and lies on both
+    /// cylinders: `y² + (z - 0.1)² = 0.01` and `x² + (z - 0.2)² = 0.04`.
+    #[test]
+    fn a_branch_leaves_a_double_point_along_its_ray() {
+        use crate::geom::Cylinder;
+        let cyl = |o: Point3, z: Vector3, r: f64| {
+            let x = Vector3::new(0.0, 0.0, 1.0);
+            Surface::Cylinder(Cylinder::new(Frame::new(o, z, x).unwrap(), r).unwrap())
+        };
+        let a = cyl(Point3::new(0.0, 0.0, 0.1), Vector3::new(1.0, 0.0, 0.0), 0.1);
+        let b = cyl(Point3::new(0.0, 0.0, 0.2), Vector3::new(0.0, 1.0, 0.0), 0.2);
+        let q = Point3::ORIGIN;
+        let rays = double_rays(&a, &b, q, Vector3::new(0.0, 0.0, 1.0)).expect("a saddle");
+        let region = Box3::new(
+            Point3::new(-0.15, -0.15, -0.01),
+            Point3::new(0.15, 0.15, 0.2),
+        );
+        // unmetered: a unit test.
+        let m = Meter::free();
+        for ray in rays {
+            assert!(
+                (ray.y.abs() - ray.x.abs() / crate::math::sqrt(2.0)).abs() < 1e-9,
+                "{ray:?}"
+            );
+            let br = from_double_point(&a, &b, q, ray, &region, &m)
+                .unwrap()
+                .expect("a branch");
+            let ends = br.range.map(|t| br.curve.point(t));
+            let (start, t) = if ends[0].distance(q) < ends[1].distance(q) {
+                (ends[0], br.range[0] + 1e-3 * (br.range[1] - br.range[0]))
+            } else {
+                (ends[1], br.range[1] - 1e-3 * (br.range[1] - br.range[0]))
+            };
+            assert!(start.distance(q) <= br.tolerance, "{start:?}");
+            let p = br.curve.point(t);
+            assert!(
+                (p - q).normalize().unwrap().get().dot(ray) > 0.99,
+                "{p:?} {ray:?}"
+            );
+            for k in 0..=16 {
+                let t = br.range[0] + (br.range[1] - br.range[0]) * f64::from(k) / 16.0;
+                let p = br.curve.point(t);
+                let on_a = crate::math::sqrt(p.y * p.y + (p.z - 0.1) * (p.z - 0.1)) - 0.1;
+                let on_b = crate::math::sqrt(p.x * p.x + (p.z - 0.2) * (p.z - 0.2)) - 0.2;
+                assert!(
+                    on_a.abs() <= 2.0 * br.tolerance && on_b.abs() <= 2.0 * br.tolerance,
+                    "{p:?}"
+                );
+            }
+        }
+    }
 
     /// A gently curved spline patch over `[0, 1]²` in x and y, and the
     /// plane `x = 1` through its domain edge `u = 1`: the curve where they

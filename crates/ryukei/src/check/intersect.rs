@@ -323,8 +323,19 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
     // turn tangent along part of the edge, and traced minutes before
     // `apart_beside` accepted them). A trace under the cap gives what it
     // gives uncapped. Past the certificate, today's ladder runs as it did.
+    // Two analytic faces' cap is larger (#1840): their trace is the cheap
+    // analytic one.
     if !tangent && !shared.is_empty() {
-        match m.capped_by(SHARED_TRACE_FIRST, || face_face_in((body, a), (body, b), m)) {
+        let analytic = [a, b].iter().all(|&f| {
+            crate::intersect::implicit::Implicit::of(&body.surfaces[body.faces[f].surface])
+                .is_some()
+        });
+        let first = if analytic {
+            SHARED_ANALYTIC_FIRST
+        } else {
+            SHARED_TRACE_FIRST
+        };
+        match m.capped_by(first, || face_face_in((body, a), (body, b), m)) {
             Ok(meet) => traced = Some(meet),
             Err(_) => {
                 if let Some(verdict) = crossing_beside(body, a, b, &shared, m) {
@@ -1240,6 +1251,15 @@ const WITHIN_LAST: u64 = 1 << 18;
 /// (a DIP socket's carried traces, 300,000 units each).
 const SHARED_TRACE_FIRST: u64 = 1 << 17;
 
+/// [`SHARED_TRACE_FIRST`] for two faces whose surfaces both have implicit
+/// forms, which the analytic tracer settles (#1840): a fillet's cylinder
+/// ending across a corner arc's cylinder, sharing its end curve, traces in
+/// 141,646 to 273,108 units (37 to 95 ms), where under the smaller cap the
+/// certificate then took 9.6 to 20 s. The pairs whose traces fail after
+/// millions of units, which the smaller cap protects (DirectFET's,
+/// CP_Radial_Tantal's), are NURBS or carried surfaces.
+const SHARED_ANALYTIC_FIRST: u64 = 1 << 19;
+
 /// The parts each face's search against the section plane gets when the
 /// plane is tried first, for faces tangent along an edge they share: a
 /// pair the plane parts settles in a few dozen units, where each face's
@@ -1506,6 +1526,7 @@ mod tests {
         const { assert!(WITHIN_FIRST < WITHIN_LAST) };
         const { assert!(WITHIN_FIRST < SHARED_TRACE_FIRST) };
         const { assert!(SHARED_TRACE_FIRST < WITHIN_LAST) };
+        assert!(SHARED_ANALYTIC_FIRST < trace / 64);
         assert!(WITHIN_LAST < trace / 64);
     }
 
