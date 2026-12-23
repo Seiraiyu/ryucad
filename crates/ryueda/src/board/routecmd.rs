@@ -1115,6 +1115,11 @@ pub(crate) fn guides_of(
 ) -> Result<(Vec<ryu_route::search::Guide>, ryu_route::search::Searched)> {
     let check = session.board_check(&ctx.id)?;
     let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
+    let guards = void_guards(&check, &ctx.net, &ctx.via);
+    let seen = ryu_route::world::Overlay {
+        base: &world,
+        added: &guards,
+    };
     let _stage = crate::profile::stage("route.search");
     let bounds = check
         .shapes
@@ -1136,7 +1141,38 @@ pub(crate) fn guides_of(
         bounds,
         candidates,
     };
-    Ok(ryu_route::search::guides(&s, &world, &world))
+    Ok(ryu_route::search::guides(&s, &seen, &world))
+}
+
+/// Other nets' controlled references as obstacles to `net`'s vias
+/// (ryueda 23.D, #1710): `controlled::void_guards`' boxes, blocking vias
+/// only, so the search and the via legaliser offer no site that voids.
+pub(crate) fn void_guards(
+    check: &super::drc::BoardCheck,
+    net: &str,
+    via: &super::rules::ViaRule,
+) -> Vec<ryu_route::world::Item<RouteKey>> {
+    let board = &check.conn.built.board;
+    super::controlled::void_guards(
+        &check.shapes,
+        &check.rules,
+        net,
+        via.diameter_nm,
+        via.drill_nm,
+    )
+    .into_iter()
+    .map(|(layer, r)| ryu_route::world::Item {
+        key: RouteKey::Keepout(format!(
+            "{board}:layer/{} (a controlled track's reference)",
+            super::file::CopperLayer::at(layer, check.shapes.n()).short()
+        )),
+        net: None,
+        layer,
+        body: ryu_route::walk::box_body(r),
+        fixed: true,
+        blocks: ryu_route::world::Blocks::Vias,
+    })
+    .collect()
 }
 
 /// One try of `ctx` with `steps`: routed over the board's kept check,
@@ -1149,8 +1185,47 @@ pub(crate) fn attempt(
     before: &Before,
 ) -> Result<Value> {
     let (w, ours, made, what) = build(session, ctx, steps)?;
+    refuse_self_voids(session, &ctx.id, &w, &ours, before)?;
     certify(session, &ctx.id, &what, w, &ours, before)?;
     Ok(made)
+}
+
+/// A write's own reference voids refused (ryueda 23.D, #1710): route and
+/// fanout call it before the certificate, as `board pair` does. Only a
+/// write with a via of its own can make one.
+pub(crate) fn refuse_self_voids(
+    session: &mut Session,
+    id: &Id,
+    w: &Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<()> {
+    if !ours.iter().any(|r| r.contains(":via/")) {
+        return Ok(());
+    }
+    let voided = self_voids(session, id, w.clone(), ours, before)?;
+    let Some(first) = voided.first() else {
+        return Ok(());
+    };
+    let mut vias: Vec<String> = voided
+        .iter()
+        .flat_map(caused_by)
+        .filter(|r| ours.contains(r))
+        .collect();
+    vias.sort();
+    vias.dedup();
+    let by = vias.first().cloned().unwrap_or_default();
+    Err(Error::new(
+        Code::RouteBlocked,
+        format!("the write's via {by} voids another net's reference: {}", first.message),
+    )
+    .with("by", by.as_str())
+    .with("vias", &vias)
+    .with("findings", &voided)
+    .with(
+        "fix",
+        "move the via off the reference under that track (--via elsewhere, or a waypoint that keeps the route on its side), or change layer where no controlled track runs above",
+    ))
 }
 
 /// A try's files, its references and its answer's part, without writing.
@@ -1202,7 +1277,13 @@ pub(crate) fn build_over(
     let via = ctx.via;
     let world_stage = crate::profile::stage("route.world");
     let base = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
-    let world = ryu_route::world::Overlay { base: &base, added };
+    // ryueda 23.D: other nets' references block this net's vias.
+    let mut seen = void_guards(&check, net, &via);
+    seen.extend_from_slice(added);
+    let world = ryu_route::world::Overlay {
+        base: &base,
+        added: &seen,
+    };
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
     let rnet = base.net_or_new(net);
@@ -1391,9 +1472,9 @@ pub(crate) fn new_errors<'a, B: std::borrow::Borrow<super::drc::Finding>>(
 
 /// The reference voids `w`'s own vias would make (ryueda 17.D's round 2),
 /// nothing kept: new `drc_reference_void`s whose `details.by` names one
-/// of `ours`. `board pair` refuses them; the certificate itself still
-/// excuses every reference void (ryueda 8.C), so a route's or fanout's
-/// are answered by DRC but not refused.
+/// of `ours`. `board pair`, `route` and `fanout` refuse them (ryueda
+/// 23.D); the certificate itself still excuses every reference void
+/// (ryueda 8.C), so `via add` and `place` only answer them.
 pub(crate) fn self_voids(
     session: &mut Session,
     id: &Id,

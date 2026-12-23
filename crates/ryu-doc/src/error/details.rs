@@ -1482,6 +1482,7 @@ details! {
         key("layer", Str, "The track's layer."),
         key("reference", Str, "The reference layer that doesn't cover it."),
         key("uncertain", Bool, "Whether the cover is within the fill's error bound."),
+        key("by", Arr, "The other nets' vias whose holes made the void, by board reference (ryueda 17.D)."),
     ],
     DrcReferenceSplit => [
         key("track", Str, "The track, by ID."),

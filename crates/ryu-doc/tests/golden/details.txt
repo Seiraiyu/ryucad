@@ -1307,6 +1307,7 @@ drc_reference_void exit 1 "DRC reference void"
   layer str The track's layer.
   reference str The reference layer that doesn't cover it.
   uncertain bool Whether the cover is within the fill's error bound.
+  by arr The other nets' vias whose holes made the void, by board reference (ryueda 17.D).
 
 drc_reference_split exit 1 "DRC reference split"
   track str The track, by ID.

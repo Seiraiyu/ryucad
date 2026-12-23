@@ -150,7 +150,7 @@ fn before(x: Frac, y: Frac) -> bool {
 
 /// The whole box as a body: what a hull may meet anywhere inside it (a
 /// corner-to-corner probe misses obstacles near the other two corners).
-fn box_body(r: Rect) -> Body {
+pub fn box_body(r: Rect) -> Body {
     let c = [
         r.min,
         Point::new(r.max.x, r.min.y),

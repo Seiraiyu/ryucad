@@ -425,9 +425,15 @@ fn fan_each(
         };
         let base = RouteWorld::new(&check);
         let rnet = base.net_or_new(&pk.net);
+        // ryueda 23.D (#1710): the finder offers no site whose via would
+        // void another net's controlled reference.
+        let seen: Vec<Item<RouteKey>> = super::routecmd::void_guards(&check, &pk.net, &via)
+            .into_iter()
+            .chain(added.iter().cloned())
+            .collect();
         let world = Overlay {
             base: &base,
-            added: &added,
+            added: &seen,
         };
         // In its own pad (`--via-in-pad`), the pad neither blocks the via
         // nor keeps its floor from it (#1475).
@@ -765,7 +771,11 @@ fn certify_set(
             w.0.extend(d.w.0.iter().cloned());
             ours.extend(d.ours.iter().cloned());
         }
-        match certify(session, id, &format!("board {id} fanout"), w, &ours, before) {
+        // ryueda 23.D (#1710): a void the fanout's own vias make is
+        // refused as the certificate refuses an error, its pads left.
+        let judged = super::routecmd::refuse_self_voids(session, id, &w, &ours, before)
+            .and_then(|()| certify(session, id, &format!("board {id} fanout"), w, &ours, before));
+        match judged {
             Ok(()) => break,
             Err(e) if e.code == Code::RouteBlocked => {
                 let named: BTreeSet<String> = e.details["findings"]
