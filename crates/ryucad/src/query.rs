@@ -634,5 +634,4 @@ mod tests {
         let m = matches(&mut s, "edges", "type=circle z=t");
         assert_eq!(centres(&m), ["(0 mm, 0 mm, 10 mm)"]);
     }
-
 }

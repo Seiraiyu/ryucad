@@ -916,6 +916,69 @@ fn sketches_from_the_cli() {
     assert_eq!(p.ok(&["doctor"])["healthy"], true);
 }
 
+/// Picking by geometry from the CLI (#1636): `inspect --edges` and
+/// `--faces`, and `query:` where a reference is taken, written as names.
+#[test]
+fn queries_pick_edges_and_faces_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "housing"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "box",
+        "--id",
+        "flange",
+        "--param",
+        "x=80",
+        "--param",
+        "y=80",
+        "--param",
+        "z=10",
+        "--origin=-40,-40,0",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "cylinder",
+        "--id",
+        "boss",
+        "--radius",
+        "25",
+        "--param",
+        "height=30",
+        "--origin",
+        "0,0,10",
+        "--operation",
+        "join",
+        "--target",
+        "flange",
+    ]);
+    let v = p.ok(&[
+        "inspect",
+        "housing",
+        "--edges",
+        "type=circle radius=25mm z=10mm",
+    ]);
+    assert_eq!(v["count"], 1, "{v}");
+    let root = v["matches"][0]["reference"].as_str().unwrap().to_owned();
+    assert_eq!(v["matches"][0]["centre_value"], "(0 mm, 0 mm, 10 mm)");
+    let v = p.ok(&[
+        "inspect",
+        "housing",
+        "--faces",
+        "type=plane normal=+z z=max",
+    ]);
+    assert_eq!(v["count"], 1, "{v}");
+    p.fails(
+        &["inspect", "housing", "--edges", "colour=red"],
+        "query_invalid",
+        1,
+    );
+}
+
 #[test]
 fn sketches_are_drawn_from_the_cli() {
     let p = Pair::new();
