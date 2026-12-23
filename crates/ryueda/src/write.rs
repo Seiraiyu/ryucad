@@ -348,7 +348,31 @@ pub fn block<'a>(p: &'a Project, text: &str) -> Result<&'a BlockFiles> {
 }
 
 /// A block and an object in it, from `<block>/<id>`.
+///
+/// A component or a net in any form ryueda prints is read first
+/// ([`crate::refs::any`], ryueda 15.D): `pico:c17`, `<board>:C17`, `C17`,
+/// a net's ID in another case.
 pub fn in_block<'a>(p: &'a Project, text: &str, what: &str) -> Result<(&'a BlockFiles, Id)> {
+    let read;
+    let text = match what {
+        "component" => match crate::refs::any(p, text, crate::refs::Want::Component) {
+            Ok(c) => {
+                read = c;
+                read.as_str()
+            }
+            // Not a reference path: `any`'s refusal names the forms.
+            Err(e) if !text.contains('/') => return Err(e),
+            Err(_) => text,
+        },
+        "net" => match crate::refs::any(p, text, crate::refs::Want::Net) {
+            Ok(c) if !c.starts_with("rail:") && !c.contains("/rail:") => {
+                read = c;
+                read.as_str()
+            }
+            _ => text,
+        },
+        _ => text,
+    };
     let Some((b, id)) = text.split_once('/') else {
         return Err(Error::new(
             Code::InvalidParam,
@@ -405,7 +429,11 @@ pub fn component_in(block: &BlockFiles, text: &str) -> Result<Id> {
 }
 
 /// A pin, from `<block>/<component>/<pin>`.
+/// Any form ryueda prints is read first ([`crate::refs::any`], ryueda
+/// 15.D): `pico:c17/2`, `<board>:C17/2` (a pad), `C17/2`.
 pub fn pin<'a>(p: &'a Project, text: &str) -> Result<(&'a BlockFiles, Id, String)> {
+    let read = crate::refs::any_or_same(p, text, crate::refs::Want::Pin);
+    let text = read.as_str();
     match text.splitn(3, '/').collect::<Vec<_>>().as_slice() {
         [b, c, pin] => {
             let block = block(p, b)?;
@@ -478,6 +506,33 @@ pub fn node(p: &Project, b: &BlockFiles, text: &str) -> Result<Node> {
             )
             .with("port", port)
         });
+    }
+    if let Some(id) = b.net(text)? {
+        return Ok(Node::Net(id.clone()));
+    }
+    // Any other form ryueda prints (ryueda 15.D): a rail by its name or
+    // ID alone, `<block>/rail:<name>`, a net's ID in another case, or a
+    // net of this block by its full reference.
+    let full = if text.contains('/') {
+        text.to_owned()
+    } else {
+        format!("{}/{text}", b.id)
+    };
+    if let Ok(c) = crate::refs::any(p, &full, crate::refs::Want::Node) {
+        let rest = c.split_once('/').map_or(c.as_str(), |(_, r)| r);
+        if let Some(r) = c
+            .strip_prefix("rail:")
+            .or_else(|| rest.strip_prefix("rail:"))
+            && let Some(id) = p.conn.rail(r)
+        {
+            return Ok(Node::Rail(id.clone()));
+        }
+        if c.split_once('/')
+            .is_some_and(|(blk, _)| blk == b.id.as_str())
+            && let Some(id) = b.net(rest)?
+        {
+            return Ok(Node::Net(id.clone()));
+        }
     }
     b.net(text)?.cloned().map(Node::Net).ok_or_else(|| {
         Error::new(

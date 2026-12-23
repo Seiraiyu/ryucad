@@ -160,6 +160,8 @@ not_found exit 1 "Not found"
   solids any The solids there are.
   reference str The reference that resolved to nothing, as text.
   ref str An older spelling of `reference`, carried beside it.
+  closest arr The reference paths nearest it, nearest first (ryueda 15.D).
+  forms str The forms the argument takes (ryueda 15.D).
   entity str The entity reference asked for.
   param str The parameter asked for, or the request parameter that named it.
   parameter str An older spelling of `param`, carried beside it.
@@ -324,6 +326,14 @@ feature_no_effect exit 1 "Feature no effect"
   operation str The operation (`join`, `cut`, `intersect`).
   tool str The tool that touched nothing.
   point str A hole's point or place whose tool it was.
+  seed str A pattern's seed whose instance it was.
+  instance any A pattern's instance (`[i]` or `[i, j]`).
+
+bead_end_led_out exit 1 "Bead end led out"
+  part str The part.
+  feature str The feature whose bead was led out.
+  end str Which end of the path: `start` or `end`.
+  length str The lead-out's length, in the project's unit.
   seed str A pattern's seed whose instance it was.
   instance any A pattern's instance (`[i]` or `[i, j]`).
 
@@ -2281,3 +2291,12 @@ text_islands exit 1 "Text islands"
   entities arr The text entities in its profile.
   lumps_before num The target's lumps before the cut.
   lumps_after num Its lumps after it.
+
+ambiguous_ref exit 1 "Ambiguous ref"
+  given str The reference as given.
+  candidates arr Each object it names, in the form the command reads.
+  param str The parameter it was given for, when one: `board` for a value that names a board and an item.
+
+ref_spelling exit 1 "Ref spelling"
+  given str The reference as given.
+  canonical str The object's own spelling, which it was read as.

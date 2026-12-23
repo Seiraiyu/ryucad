@@ -292,6 +292,8 @@ details! {
         key("solids", Any, "The solids there are."),
         key("reference", Str, "The reference that resolved to nothing, as text."),
         alias("ref", "reference"),
+        key("closest", Arr, "The reference paths nearest it, nearest first (ryueda 15.D)."),
+        key("forms", Str, "The forms the argument takes (ryueda 15.D)."),
         key("entity", Str, "The entity reference asked for."),
         key("param", Str, "The parameter asked for, or the request parameter that named it."),
         alias("parameter", "param"),
@@ -497,6 +499,14 @@ details! {
         key("operation", Str, "The operation (`join`, `cut`, `intersect`)."),
         key("tool", Str, "The tool that touched nothing."),
         key("point", Str, "A hole's point or place whose tool it was."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
+    BeadEndLedOut => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose bead was led out."),
+        key("end", Str, "Which end of the path: `start` or `end`."),
+        key("length", Str, "The lead-out's length, in the project's unit."),
         key("seed", Str, "A pattern's seed whose instance it was."),
         key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
     ],
@@ -1303,6 +1313,15 @@ details! {
     ],
     RuleInvalid => [
         key("rule", Str, "The rule's full layered ID, when its file names one."),
+    ],
+    AmbiguousRef => [
+        key("given", Str, "The reference as given."),
+        key("candidates", Arr, "Each object it names, in the form the command reads."),
+        key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
+    ],
+    RefSpelling => [
+        key("given", Str, "The reference as given."),
+        key("canonical", Str, "The object's own spelling, which it was read as."),
     ],
     RuleOverridden => [
         key("rule", Str, "The rule whose derived instruction gave way."),

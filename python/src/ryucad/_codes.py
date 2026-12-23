@@ -70,6 +70,7 @@ class Code(str, Enum):
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
     FEATURE_NO_EFFECT = "feature_no_effect"
+    BEAD_END_LED_OUT = "bead_end_led_out"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -728,6 +729,8 @@ class Code(str, Enum):
     FONT_UNSUPPORTED = "font_unsupported"
     GLYPH_MISSING = "glyph_missing"
     TEXT_ISLANDS = "text_islands"
+    AMBIGUOUS_REF = "ambiguous_ref"
+    REF_SPELLING = "ref_spelling"
 
 
 #: Each code's exit class.
@@ -791,6 +794,7 @@ EXIT: dict[Code, int] = {
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
     Code.FEATURE_NO_EFFECT: 1,
+    Code.BEAD_END_LED_OUT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,
@@ -1449,4 +1453,6 @@ EXIT: dict[Code, int] = {
     Code.FONT_UNSUPPORTED: 1,
     Code.GLYPH_MISSING: 1,
     Code.TEXT_ISLANDS: 1,
+    Code.AMBIGUOUS_REF: 1,
+    Code.REF_SPELLING: 1,
 }

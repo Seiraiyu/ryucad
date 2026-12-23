@@ -321,6 +321,8 @@ pub fn answer(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     let Call { req, preview } = call;
+    // What the request's references were read as (ryueda 15.D).
+    crate::refs::begin();
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
@@ -339,6 +341,10 @@ pub fn answer(
             refreshing.elapsed(),
         );
     }
+    // A board request's board, the only board when it names none
+    // (ryueda 15.D).
+    let mut req = req;
+    crate::board::cmd::fill(&mut req, session.project())?;
     let before = live.as_deref().map(Live::snapshot);
     // Comments' first look, before the request (ryueda 19.A).
     if let Some(l) = live.as_deref_mut()
@@ -550,7 +556,7 @@ pub fn answer(
         publish_boards(l, session);
         publish_comments(l, session);
     }
-    result
+    crate::refs::answered(result)
 }
 
 /// A batch's answer with the project's revision after it (ryueda 15.B),
@@ -1084,7 +1090,8 @@ pub(crate) fn working(
                 .with("comment", cid.as_str())
                 .with("revisions", json!(moved)));
             }
-            let inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
+            let mut inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
+            crate::board::cmd::fill(&mut inner, session.project())?;
             let note = format!("applied its suggestion ({})", s.method);
             let settle = || crate::comment::Settle {
                 note: Some(&note),
@@ -1215,7 +1222,8 @@ fn suggestion(
     v: &Value,
     job: &ryu_session::job::Job,
 ) -> Result<crate::comment::Suggest> {
-    let inner = inner_request(v)?;
+    let mut inner = inner_request(v)?;
+    crate::board::cmd::fill(&mut inner, session.project())?;
     if !inner.mutates() {
         return Err(Error::new(
             Code::InvalidParam,
@@ -1284,7 +1292,9 @@ fn caller_by(live: Option<&mut Live<Eda>>, me: Option<&str>) -> crate::comment::
 /// A read request answered from `p`, a revision's project at `commit`.
 fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Result<Answer> {
     match req {
-        Request::Resolve { refs, .. } => crate::anchor::stand_all(p, &refs).map(Answer::json),
+        Request::Resolve { refs, any, .. } => {
+            crate::anchor::stand_all(p, &refs, any).map(Answer::json)
+        }
         Request::Query {
             query,
             parse_only: true,
@@ -1654,7 +1664,9 @@ fn dispatch(
     job: &ryu_session::job::Job,
 ) -> Result<Value> {
     match req {
-        Request::Resolve { refs, .. } => crate::anchor::stand_all(session.project(), &refs),
+        Request::Resolve { refs, any, .. } => {
+            crate::anchor::stand_all(session.project(), &refs, any)
+        }
         Request::Query {
             query,
             parse_only: true,
@@ -4337,6 +4349,10 @@ fn dispatch(
         }
         Request::HighlightSet { refs, style, label } => {
             let live = live.ok_or_else(|| live::no_live_session("highlight.set"))?;
+            let refs: Vec<String> = refs
+                .iter()
+                .map(|r| crate::refs::canonical(session.project(), r))
+                .collect();
             crate::refs::resolve_all(session.project(), &refs)?;
             let id = live.caller(me);
             let highlights = live.highlight(&id, style, label, refs)?.to_vec();
@@ -4444,10 +4460,13 @@ fn dispatch(
                 Some(id) => vec![live.get(id)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
-            if let Some((board, reference)) = board_reference(session.project(), &reference)? {
+            if let Some((board, reference)) =
+                crate::refs::board_reference(session.project(), &reference)?
+            {
                 return show_on_board(session, live, &board, &reference, &who, &by);
             }
             let p = session.project();
+            let reference = crate::refs::canonical(p, &reference);
             let r = crate::refs::resolve(p, &reference)?;
             // Where it is for no one in particular: the answer's, and a
             // refusal before anyone's view moves if it is drawn nowhere.
@@ -4515,21 +4534,6 @@ fn dispatch(
     }
 }
 
-/// `reference` as a board reference (`<board>:U1/1`, the board by ID or
-/// by name), with the board's ID before the colon; `None` when what is
-/// before the colon names no board (a sheet's reference). Design and
-/// board IDs share the project's ID space, so a prefix is at most one.
-fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
-    let Some((prefix, rest)) = reference.split_once(':') else {
-        return Ok(None);
-    };
-    match crate::board::cmd::find(p, prefix) {
-        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
-        Err(e) if e.code == Code::BoardNotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// A board scope's kept check and scene owners (ryueda 19.C's `query`),
 /// taken before the project is borrowed; `None` for a block's.
 fn kept_board(
@@ -4551,7 +4555,7 @@ fn kept_board(
 fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
-        match board_reference(session.project(), r)? {
+        match crate::refs::board_reference(session.project(), r)? {
             Some((board, r)) => {
                 let owners = session.board_scene_owners(&board)?;
                 if crate::board::scene::locate(&owners, &r).is_none() {
@@ -4567,8 +4571,9 @@ fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
                 out.push(r);
             }
             None => {
-                crate::refs::resolve(session.project(), r)?;
-                out.push(r.clone());
+                let r = crate::refs::canonical(session.project(), r);
+                crate::refs::resolve(session.project(), &r)?;
+                out.push(r);
             }
         }
     }
@@ -4585,7 +4590,7 @@ struct Kept {
 
 impl Kept {
     fn names(&mut self, session: &mut Session, r: &str) -> bool {
-        match board_reference(session.project(), r) {
+        match crate::refs::board_reference(session.project(), r) {
             Ok(Some((board, r))) => self
                 .owners
                 .entry(board.to_string())

@@ -17,3 +17,9 @@ ryucad inspect tab
 
 Then add an `edge_flange` with `--edge` set to one of the long edges `inspect`
 lists, `--angle 90`, and `--length 15`.
+
+A bead's square or ramp end right after an arc in its path is led out: the
+path runs on straight along the arc's tangent first, by the sheet's
+thickness, and a ramp's run back besides. The answer warns
+`bead_end_led_out` with `end` and `length`. To keep the bead within the
+drawn path, end the path in a line.

@@ -29,5 +29,11 @@ ryucad components place EDLA-S1-M3-L8 --into frame --dry-run
   the datasheet's address.
 - `bom ASM --flat --prices` prices component lines from the cache, with a
   total by currency. A line without a price says why (`price_missing`).
+- `bom ASM --prices --out ASM.xlsx` (or `--format xlsx --out FILE`) writes a
+  workbook: `Indented` (folded by level), `Flat` (a total line per
+  currency) and, when some line is JLCMC's, `JLCMC`, one line per part
+  number in the columns of JLCMC's own BOM template, ready for its Upload
+  BOM. Both views are always there, so `--flat` is refused. It is written
+  offline from the cache.
 - A `components_cache_stale` warning names the sync to run. The project
   never needs the cache: a deleted cache rebuilds the same.

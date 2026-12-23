@@ -25070,6 +25070,10 @@ fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
         "--format",
         "ipc2581",
         "--allow-errors",
+        // An uncommitted board's file time is now: fixed, so the
+        // in-process and daemon answers can't straddle a second (#1995).
+        "--time-stamp",
+        "2026-12-23T00:00:00Z",
     ]);
     for top in [&p.direct, &p.daemon] {
         let xml = fs::read_to_string(top.join("board/ipc/main.ipc2581.xml")).unwrap();
@@ -28103,6 +28107,24 @@ fn the_ws2812_case() {
     assert!(f.is_empty(), "{f:?}");
 }
 
+/// A result without the `resolved` map ryueda 15.D answers beside it.
+fn unresolved(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.remove("resolved");
+    }
+    v
+}
+
+/// The breakout with its board `main`: design `board`, root block
+/// `breakout` (J1, U2, C2, C3, R1, R2), the sensor placed as `s1`.
+fn breakout_with_main() -> Pair {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p
+}
+
 /// The buck with both datasheets on its 47k resistor (R1), written
 /// both ways by `libcomp edit --datasheet` and `--maker-datasheet`.
 fn buck_with_datasheets(env: &[(&str, &str)]) -> Pair {
@@ -28117,6 +28139,541 @@ fn buck_with_datasheets(env: &[(&str, &str)]) -> Pair {
         "https://maker.example/r.pdf",
     ]);
     p
+}
+
+#[test]
+fn a_non_canonical_ref_is_answered_as_resolved() {
+    let p = breakout_with_main();
+    // The form a command reads is answered without `resolved`.
+    let canonical = p.ok(&["component", "show", "breakout/r1"]);
+    assert!(canonical.get("resolved").is_none(), "{canonical}");
+    // Any other is answered with what it was read as.
+    let v = p.ok(&["component", "show", "R1"]);
+    assert_eq!(v["resolved"], json!({"R1": "breakout/r1"}), "{v}");
+    assert_eq!(unresolved(v), canonical);
+}
+
+#[test]
+fn component_show_takes_every_form() {
+    let p = breakout_with_main();
+    let want = p.ok(&["component", "show", "breakout/r1"]);
+    for given in ["board:r1", "main:R1", "R1", "breakout/R1"] {
+        let v = p.ok(&["component", "show", given]);
+        assert_eq!(v["resolved"][given], "breakout/r1", "{given}: {v}");
+        assert_eq!(unresolved(v), want, "{given}");
+    }
+    // A component of a placed block, by its occurrence.
+    let u1 = p.ok(&["component", "show", "board:s1/u1"]);
+    assert_eq!(u1["resolved"]["board:s1/u1"], "sensor/u1", "{u1}");
+    // A form of nothing names the forms.
+    let e = p.fails(&["component", "show", "R9"], "not_found", 1);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("its designator alone"),
+        "{e}"
+    );
+}
+
+#[test]
+fn connect_takes_a_refdes_pin_and_a_net_by_name() {
+    let p = breakout_with_main();
+    p.ok(&["disconnect", "R1/1"]);
+    p.ok(&["disconnect", "breakout/r1/2"]);
+    let v = p.ok(&["connect", "board:r1/1", "breakout/SDA"]);
+    assert_eq!(v["resolved"]["board:r1/1"], "breakout/r1/1", "{v}");
+    // A rail by its name alone.
+    p.ok(&["connect", "R1/2", "3V3"]);
+    let r1 = p.ok(&["component", "show", "breakout/r1"]);
+    let text = r1.to_string();
+    assert!(text.contains("breakout/sda"), "{r1}");
+    assert!(text.contains("v3v3"), "{r1}");
+}
+
+#[test]
+fn rail_show_takes_rail_by_name() {
+    let p = breakout_with_main();
+    for given in ["3V3", "v3v3", "rail:3V3", "breakout/rail:3V3"] {
+        let v = p.ok(&["rail", "edit", given, "--name", "3V3", "--dry-run"]);
+        assert!(v.to_string().contains("v3v3"), "{given}: {v}");
+    }
+}
+
+#[test]
+fn place_instructions_take_a_refdes() {
+    let p = breakout_with_main();
+    p.ok(&["place", "breakout", "beside board:r1 breakout/J1 right"]);
+    let list = p.ok(&["place", "breakout", "--list"]);
+    assert_eq!(
+        list["instructions"][0]["refs"],
+        json!(["breakout/j1", "breakout/r1"]),
+        "{list}"
+    );
+}
+
+#[test]
+fn board_route_takes_a_net_by_any_spelling() {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let route = |net: &str| {
+        p.ok(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            net,
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--dry-run",
+        ])
+    };
+    let want = route("rail:v3v3");
+    for given in ["rail:3V3", "3V3", "rail/v3v3", "breakout/rail:3V3"] {
+        let v = route(given);
+        assert_eq!(unresolved(v.clone()), want, "{given}: {v}");
+    }
+    // An ID in another case is read, with a warning naming its spelling.
+    let (code, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "route",
+            "main",
+            "--net",
+            "rail:V3V3",
+            "--from",
+            "R1/2",
+            "--to",
+            "R2/2",
+            "--layer",
+            "top",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(code, 0, "{v}");
+    let mut r = unresolved(v["result"].clone());
+    let w = r.as_object_mut().unwrap().remove("warnings").unwrap();
+    assert_eq!(w[0]["code"], "ref_spelling", "{v}");
+    assert_eq!(w[0]["details"]["canonical"], "rail:v3v3", "{v}");
+    assert_eq!(r, want);
+    // A block's net by its block reference.
+    let sda = p.ok(&["board", "rules", "explain", "main", "net:sda"]);
+    for given in ["breakout/sda", "breakout/SDA", "SDA"] {
+        let v = p.ok(&["board", "rules", "explain", "main", given]);
+        assert_eq!(v["items"][0]["net"], sda["items"][0]["net"], "{given}: {v}");
+    }
+}
+
+#[test]
+fn board_rules_scope_takes_a_refdes_and_a_net_name() {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let want = p.ok(&["board", "rules", "explain", "main", "R1/2"]);
+    for given in ["board:r1/2", "breakout/r1/2", "breakout/R1/2"] {
+        let v = p.ok(&["board", "rules", "explain", "main", given]);
+        assert_eq!(v["resolved"][given], "main:R1/2", "{given}: {v}");
+        assert_eq!(unresolved(v), want, "{given}");
+    }
+    let v = p.ok(&["board", "rules", "explain", "main", "board:r1/2", "SDA"]);
+    assert_eq!(v["items"][0]["reference"], "main:R1/2", "{v}");
+    assert_eq!(v["items"][1]["net"], "sda", "{v}");
+    // A part by its occurrence.
+    let d = p.ok(&["board", "describe", "main", "--ref", "board:r1"]);
+    assert_eq!(d["resolved"]["board:r1"], "main:R1", "{d}");
+}
+
+#[test]
+fn review_record_ref_unchanged() {
+    let p = breakout_with_main();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let finding = |r: &str| {
+        vec![
+            "review".to_owned(),
+            "record".into(),
+            "finding".into(),
+            "r1".into(),
+            "--code".into(),
+            "review_divider_ratio".into(),
+            "--severity".into(),
+            "error".into(),
+            "--ref".into(),
+            r.into(),
+            "--message".into(),
+            "a second look".into(),
+            "--dry-run".into(),
+        ]
+    };
+    let run = |r: &str| {
+        let a = finding(r);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        p.ok(&a)
+    };
+    // Every printed form is taken; a board's and a block's as before.
+    for given in [
+        "breakout/r1",
+        "main:R1/2",
+        "R1",
+        "board:r1/2",
+        "breakout/SDA",
+    ] {
+        run(given);
+    }
+    let a = finding("R99");
+    let a: Vec<&str> = a.iter().map(String::as_str).collect();
+    p.fails(&a, "ref_unresolved", 1);
+}
+
+/// Every string a command printed under a key that names an object
+/// (`refs`, `reference`, `pin`, `ref`), with where it was printed.
+fn printed_refs(v: &Value, at: &str, out: &mut Vec<(String, String)>) {
+    match v {
+        Value::Object(o) => {
+            for (k, x) in o {
+                match (k.as_str(), x) {
+                    ("refs", Value::Array(a)) => out.extend(
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(|s| (s.to_owned(), at.to_owned())),
+                    ),
+                    ("reference" | "pin" | "ref", Value::String(s)) => {
+                        out.push((s.clone(), at.to_owned()))
+                    }
+                    _ => printed_refs(x, at, out),
+                }
+            }
+        }
+        Value::Array(a) => a.iter().for_each(|x| printed_refs(x, at, out)),
+        _ => {}
+    }
+}
+
+/// ryueda 15.D: every reference ERC, DRC, lint, the review brief, the
+/// netlist, `board show` and `component show` print is read back by
+/// `resolve --any` (#1555): what an agent holds from an answer, it can
+/// give. Without `--any`, text that isn't an anchor is still refused.
+#[test]
+fn every_printed_ref_resolves() {
+    let breakout = breakout_with_main();
+    breakout.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    for p in [
+        breakout,
+        Pair::fixture("buck-board"),
+        Pair::fixture("rp2040-placed"),
+    ] {
+        let mut printed = Vec::new();
+        let mut run = |args: &[&str]| {
+            let (_, v) = p.run_in(&p.direct, "board", args);
+            printed_refs(&v["result"], &args.join(" "), &mut printed);
+        };
+        for args in [&["erc"][..], &["lint"], &["review", "brief"], &["netlist"]] {
+            run(args);
+        }
+        let (_, list) = p.run_in(&p.direct, "board", &["board", "list"]);
+        for b in list["result"]["boards"].as_array().unwrap() {
+            let id = b["id"].as_str().unwrap();
+            run(&["board", "drc", id]);
+            run(&["board", "show", id, "--pads"]);
+        }
+        let (_, nl) = p.run_in(&p.direct, "board", &["netlist"]);
+        let first = nl["result"]["components"][0]["reference"]
+            .as_str()
+            .or_else(|| nl["result"]["occurrences"][0]["reference"].as_str())
+            .map(str::to_owned);
+        if let Some(c) = first {
+            run(&["component", "show", &c]);
+        }
+        // A board's own file reference (`board/<id>`) names the board,
+        // which board commands take by its ID.
+        printed.retain(|(r, _)| !r.starts_with("board/"));
+        printed.sort();
+        printed.dedup_by(|a, b| a.0 == b.0);
+        assert!(printed.len() > 10, "{printed:?}");
+        let (code, e) = p.run_in(&p.direct, "board", &["resolve", "R1"]);
+        assert_eq!(
+            (code, &e["error"]["code"]),
+            (1, &json!("invalid_param")),
+            "{e}"
+        );
+        // The refusal says where the reading is, and what it reads as.
+        let m = e["error"]["message"].as_str().unwrap();
+        assert!(
+            m.contains("`resolve --any`") && m.contains("it reads as"),
+            "{e}"
+        );
+        let (_, e) = p.run_in(&p.direct, "board", &["resolve", "nothing-at-all"]);
+        let m = e["error"]["message"].as_str().unwrap();
+        assert!(m.contains("`resolve --any`"), "{e}");
+        for chunk in printed.chunks(200) {
+            let mut args = vec!["resolve", "--any"];
+            args.extend(chunk.iter().map(|(r, _)| r.as_str()));
+            let (code, v) = p.run_in(&p.direct, "board", &args);
+            if code != 0 {
+                let bad = v["error"]["details"]["ref"]
+                    .as_str()
+                    .or(v["error"]["details"]["reference"].as_str())
+                    .unwrap_or_default();
+                let from = chunk.iter().find(|(r, _)| r == bad).map(|x| x.1.as_str());
+                panic!("{bad} (printed by {from:?}) doesn't resolve: {v}");
+            }
+            for (x, (r, from)) in v["result"]["refs"].as_array().unwrap().iter().zip(chunk) {
+                assert_eq!(x["ref"], r.as_str(), "{x}");
+                // A gone anchor is still read: it names what took it away.
+                assert!(
+                    x["stands"] == true || x.get("removed_in").is_some() || x["gone"] == true,
+                    "{r} (printed by {from}): {x}"
+                );
+                // A reading's kind is never guessed.
+                if x.get("canonical").is_some() {
+                    assert!(x["kind"].is_string(), "{r} (printed by {from}): {x}");
+                }
+            }
+        }
+    }
+}
+
+/// ryueda 15.D (#1551): a board request without its board is the
+/// project's only board's, over the wire (a batch's ops, in process and
+/// through the daemon).
+#[test]
+fn board_requests_default_to_the_only_board_over_the_wire() {
+    let p = breakout_with_main();
+    let ops = [
+        json!({"method": "board.place", "params": {"ref": "R1", "at": ["10", "10"]}}),
+        json!({"method": "board.via.add", "params": {"net": "rail:gnd", "at": ["20", "5"], "id": "v9"}}),
+        json!({"method": "board.via.delete", "params": {"vias": ["v9"]}}),
+        json!({"method": "board.via.add", "params": {"net": "rail:gnd", "at": ["21", "5"], "id": "v10"}}),
+    ];
+    let text: String = ops.iter().map(|o| format!("{o}\n")).collect();
+    p.write("board/ops.jsonl", &text);
+    let v = p.ok(&["batch", "ops.jsonl"]);
+    assert_eq!(v["ops"].as_array().unwrap().len(), 4, "{v}");
+    let show = p.ok(&["board", "show", "main", "--vias"]);
+    let s = show.to_string();
+    assert!(s.contains("v10") && !s.contains("\"v9\""), "{show}");
+    assert!(
+        s.contains("\"placement\":{\"at\":[10000000,10000000]"),
+        "{show}"
+    );
+    // A second board: the request must name one.
+    p.ok(&[
+        "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
+    ]);
+    p.write(
+        "board/one.jsonl",
+        &format!(
+            "{}\n",
+            json!({"method": "board.via.delete", "params": {"vias": ["v10"]}})
+        ),
+    );
+    let e = p.fails(&["batch", "one.jsonl"], "invalid_param", 1);
+    assert!(
+        e["message"].as_str().unwrap().contains("main (Main)"),
+        "{e}"
+    );
+}
+
+/// The breakout's board `main` with R1 placed and tracks `ids` (`main`
+/// a track whose ID is the board's, for the ID rule).
+fn breakout_with_tracks(ids: &[&str]) -> Pair {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    for id in ids {
+        p.ok(&[
+            "board", "track", "add", "main", "--net", "rail:gnd", "--layer", "bottom", "--path",
+            "2,2", "4,2", "--id", id,
+        ]);
+    }
+    p
+}
+
+/// ryueda 15.D (#1551): with one board, every shape of board command
+/// answers the same with its board left out.
+#[test]
+fn board_commands_default_to_the_only_board() {
+    let p = breakout_with_tracks(&["t1"]);
+    let same = |with: &[&str], without: &[&str]| {
+        let a = p.ok(with);
+        let b = p.ok(without);
+        assert_eq!(unresolved(a), unresolved(b), "{without:?}");
+    };
+    same(&["board", "status", "main"], &["board", "status"]);
+    same(
+        &[
+            "board",
+            "track",
+            "edit",
+            "main",
+            "t1",
+            "--width",
+            "0.3mm",
+            "--dry-run",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "t1",
+            "--width",
+            "0.3mm",
+            "--dry-run",
+        ],
+    );
+    same(
+        &["board", "track", "delete", "main", "t1", "--dry-run"],
+        &["board", "track", "delete", "t1", "--dry-run"],
+    );
+    same(
+        &[
+            "board",
+            "rules",
+            "set",
+            "main",
+            "clearance=0.2mm",
+            "--dry-run",
+        ],
+        &["board", "rules", "set", "clearance=0.2mm", "--dry-run"],
+    );
+    same(
+        &["board", "measure", "main", "R1/1", "R1/2"],
+        &["board", "measure", "R1/1", "R1/2"],
+    );
+    let scope = r#"{"part":"R1"}"#;
+    same(
+        &[
+            "board",
+            "rules",
+            "add",
+            "main",
+            "r1",
+            "--scope",
+            scope,
+            "--priority",
+            "10",
+            "clearance=0.15mm",
+            "--dry-run",
+        ],
+        &[
+            "board",
+            "rules",
+            "add",
+            "r1",
+            "--scope",
+            scope,
+            "--priority",
+            "10",
+            "clearance=0.15mm",
+            "--dry-run",
+        ],
+    );
+    same(
+        &["board", "place", "main", "R1", "--at", "12,10", "--dry-run"],
+        &["board", "place", "R1", "--at", "12,10", "--dry-run"],
+    );
+    same(
+        &["board", "describe", "main", "R1"],
+        &["board", "describe", "R1"],
+    );
+    // A flag between the board and the list: clap reads `main` as the
+    // list's first item, and the ID rule takes it as the board.
+    p.ok(&["class", "add", "Power", "--id", "power"]);
+    same(
+        &[
+            "board",
+            "rules",
+            "set",
+            "main",
+            "--class",
+            "power",
+            "clearance=0.3mm",
+            "--dry-run",
+        ],
+        &[
+            "board",
+            "rules",
+            "set",
+            "--class",
+            "power",
+            "clearance=0.3mm",
+            "--dry-run",
+        ],
+    );
+    // A lone word is the finding to waive, as it is the part to place.
+    let (_, drc) = p.run_in(&p.direct, "board", &["board", "drc"]);
+    let report = if drc["ok"] == json!(true) {
+        &drc["result"]
+    } else {
+        &drc["error"]["details"]["report"]
+    };
+    let f = report["findings"][0]["id"]
+        .as_str()
+        .expect("a finding")
+        .to_owned();
+    same(
+        &["board", "waive", "main", &f, "--reason", "r", "--dry-run"],
+        &["board", "waive", &f, "--reason", "r", "--dry-run"],
+    );
+    // A wrong count is a usage error naming the form.
+    let e = p.fails(&["board", "measure", "a", "b", "c", "d"], "usage", 2);
+    assert!(
+        e["message"].as_str().unwrap().contains("[BOARD]")
+            || e["message"].as_str().unwrap().contains("BOARD"),
+        "{e}"
+    );
+}
+
+#[test]
+fn two_boards_refuse_and_name_them() {
+    let p = breakout_with_main();
+    p.ok(&[
+        "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
+    ]);
+    let e = p.fails(&["board", "status"], "invalid_param", 1);
+    let m = e["message"].as_str().unwrap();
+    assert!(m.contains("main (Main)") && m.contains("two (Two)"), "{e}");
+    assert_eq!(e["details"]["boards"], json!(["main", "two"]), "{e}");
+    // Named, each is used.
+    p.ok(&["board", "status", "two"]);
+}
+
+#[test]
+fn no_board_says_how_to_make_one() {
+    let p = Pair::breakout();
+    let e = p.fails(&["board", "status"], "not_found", 1);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("`ryueda board create`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_list_item_that_is_a_board_id_is_ambiguous() {
+    let p = breakout_with_tracks(&["t1", "main"]);
+    // `main` is the board and a track: which it is can't be told
+    // (question 2374).
+    let e = p.fails(
+        &["board", "track", "delete", "main", "t1", "--dry-run"],
+        "ambiguous_ref",
+        1,
+    );
+    assert_eq!(e["details"]["given"], "main", "{e}");
+    // Alone too.
+    p.fails(
+        &["board", "track", "delete", "main", "--dry-run"],
+        "ambiguous_ref",
+        1,
+    );
+    // A first value naming no board is the list's first item.
+    let v = p.ok(&["board", "track", "delete", "t1", "main", "--dry-run"]);
+    assert_eq!(v["dry_run"], true, "{v}");
 }
 
 /// A maker's datasheet (ryueda 19.E), alike both ways: written by

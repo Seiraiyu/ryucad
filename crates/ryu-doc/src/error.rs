@@ -154,6 +154,12 @@ pub enum Code {
     /// through unchanged. `feature`, `target`, `operation`, `tool`, and
     /// `point`, `seed` or `instance` for one of several tools.
     FeatureNoEffect,
+    /// A warning (ryucad 52.F, #1715): a bead's square or ramp end after
+    /// an arc, built with a straight lead-out along the arc's end tangent
+    /// (a sheet's thickness, and a ramp's back besides), so the bead
+    /// reaches past the drawn path there. `part`, `feature`, `form`,
+    /// `end` (`start` or `end`), `length` and `length_m`.
+    BeadEndLedOut,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -2226,6 +2232,14 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
+    /// ryueda: a reference that names more than one object (ryueda 15.D,
+    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// ryueda warning: a reference read in another spelling than the
+    /// object's own (a net's ID in another case, ryueda 15.D);
+    /// `details.given` and `details.canonical`.
+    RefSpelling,
 }
 
 impl Code {
@@ -2293,6 +2307,7 @@ impl Code {
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
         Code::FeatureNoEffect,
+        Code::BeadEndLedOut,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -2951,6 +2966,8 @@ impl Code {
         Code::FontUnsupported,
         Code::GlyphMissing,
         Code::TextIslands,
+        Code::AmbiguousRef,
+        Code::RefSpelling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -4115,6 +4132,22 @@ mod tests {
     }
 
     #[test]
+    fn bead_end_led_out_is_a_declared_warning_code() {
+        // ryucad 52.F (#1715): a bead end led out past an arc.
+        assert_eq!(json!(Code::BeadEndLedOut), json!("bead_end_led_out"));
+        assert_eq!(Code::BeadEndLedOut.exit_code(), 1);
+        let keys: Vec<&str> = Code::BeadEndLedOut
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["part", "feature", "end", "length"] {
+            assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
     fn sheet_metal_code() {
         assert_eq!(json!(Code::SheetMetalFailed), json!("sheet_metal_failed"));
         assert_eq!(Code::SheetMetalFailed.exit_code(), 1);
@@ -4352,6 +4385,8 @@ mod tests {
             (Code::LintMandatory, "lint_mandatory"),
             (Code::RuleInvalid, "rule_invalid"),
             (Code::RuleOverridden, "rule_overridden"),
+            (Code::AmbiguousRef, "ambiguous_ref"),
+            (Code::RefSpelling, "ref_spelling"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
