@@ -598,7 +598,8 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// The ties whose own copper alone makes a short (ryueda 16.E), by
 /// their indices in the board's ties, or `None` when other copper makes
 /// it. They are the ties whose pads' nets, two or more, are all the
-/// short's and whose part has copper graphics on the island. Taking
+/// short's and whose part has copper graphics on the island, and their
+/// nets together are exactly the short's. Taking
 /// those graphics out of the island, no piece left joins items of two
 /// nets: the bridges alone join them. Tracks on a jumper's pads keep
 /// their nets apart; any other copper between the nets (a track, another
@@ -633,6 +634,16 @@ fn own_ties(
         })
         .collect();
     if ties.is_empty() {
+        return None;
+    }
+    // The ties' nets together must be exactly the short's: a third net
+    // touching a bridge is a short the ties don't excuse (jumpers in
+    // series still cover theirs).
+    let covered: BTreeSet<&String> = ties
+        .iter()
+        .flat_map(|&i| c.built.ties[i].pads.iter().filter_map(|p| p.2.as_ref()))
+        .collect();
+    if &covered != nets {
         return None;
     }
     let bridge = |k: &Key| matches!(k, Key::Graphic { occ, .. } if parts.contains(occ.as_str()));
@@ -9512,6 +9523,31 @@ mod tests {
         let s = jumper(Some(crate::libcomp::JumperState::Open), true);
         let f = copper(&connect::connect("b", &s), false);
         assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
+    }
+
+    /// #1976 review: a third net's copper touching only a bridged
+    /// jumper's bridge makes a short {a, b, c}. The tie names a and b
+    /// only, so it excuses none of it; an open jumper's mismatch doesn't
+    /// hide the short to c either.
+    #[test]
+    fn a_third_net_on_a_jumpers_bridge_is_a_short() {
+        use crate::board::file::CopperLayer;
+        for state in [
+            crate::libcomp::JumperState::Bridged,
+            crate::libcomp::JumperState::Open,
+        ] {
+            let mut s = jumper(Some(state), true);
+            s.smd("r9", "1", (3 * MM, 8 * MM), (600 * UM, 600 * UM), Some("c"))
+                .track(
+                    "tc",
+                    "c",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(3 * MM, 8 * MM), (3 * MM, 5 * MM)],
+                );
+            let f = copper(&connect::connect("b", &s), false);
+            assert!(codes(&f).contains(&Code::NetShort), "{state:?}: {f:?}");
+        }
     }
 
     #[test]
