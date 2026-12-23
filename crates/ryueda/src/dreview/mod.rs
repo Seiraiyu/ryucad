@@ -5,6 +5,7 @@
 //! finds against stable references, which `check` lists until resolved
 //! or waived.
 
+pub mod adopt;
 pub mod brief;
 pub mod checklist;
 pub mod checks;
