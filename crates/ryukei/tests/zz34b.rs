@@ -1139,3 +1139,20 @@ fn zz_1844_which() {
         eprintln!("W single {e}: {:?}", blend(K, &b, &[fillet(e, 1.0 * MM)]).err());
     }
 }
+
+#[test]
+fn zz_1844_single() {
+    let w = 50.0;
+    let b = pedestal(w);
+    let id = Rigid::IDENTITY;
+    let on = |p: [f64; 3]| (at(p[0].abs(), w / 2.0 * MM)) && (at(p[2], 0.0) || at(p[2], 22.0 * MM));
+    let along_y = |p: [f64; 3], q: [f64; 3]| at(p[0], q[0]) && at(p[2], q[2]);
+    let opening = edges_where(&b, &id, |p, q| on(p) && on(q) && !along_y(p, q));
+    for &e in &opening {
+        let r = blend(K, &b, &[fillet(e, 1.0 * MM)]);
+        eprintln!("S single {e}: {:?}", r.as_ref().map(|(x, _)| check(x).len()).map_err(|e| format!("{e:?}")));
+    }
+    let blends: Vec<_> = opening.iter().map(|&e| fillet(e, 1.0 * MM)).collect();
+    let r = blend(K, &b, &blends);
+    eprintln!("S all: {:?}", r.as_ref().map(|(x, _)| check(x).len()).map_err(|e| format!("{e:?}")));
+}

@@ -111,9 +111,9 @@ pub(crate) fn capped_crossing(
     meter: &crate::work::Meter,
 ) -> Result<Crossing, EndFail> {
     let e = &body.edges[cut];
-    let Curve::Line(_) = &body.curves[e.curve] else {
+    if !matches!(&body.curves[e.curve], Curve::Line(_) | Curve::Circle(_)) {
         { eprintln!("OVF end.rs line 115"); return Err(EndFail::Overflow); }
-    };
+    }
     if !matches!(
         surface,
         Surface::Plane(_)
@@ -140,7 +140,11 @@ pub(crate) fn capped_crossing(
         let CurveHit::Point { t, point, .. } = h else {
             return Err(EndFail::Uncertain);
         };
-        let at = curve.project(point).param;
+        let mut at = curve.project(point).param;
+        if let Some(period) = curve.period() {
+            // ZZ34B: carried on round a circle, the nearer way past the vertex
+            at = tv + (at - tv) - ((at - tv) / period).round() * period;
+        }
         let past = (at - tv) * dir;
         if past <= 0.0 || curve.point(at).distance(point) > slack {
             continue;
