@@ -144,7 +144,7 @@ fn margin_lengths(m: &Margins) -> Vec<i64> {
 }
 
 /// How copper pours meet a pad.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoneConnect {
     None,
@@ -221,7 +221,7 @@ impl Pad {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PadKind {
     Smd,
@@ -236,7 +236,9 @@ pub enum PadKind {
 /// What happens to a via's or through pad's copper on a layer where
 /// nothing of its net connects (ryueda 22.B, #1402; Altium's unused pad
 /// removal, KiCad's `remove_unused_layers` and `keep_end_layers`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Unused {
     /// Copper on every layer it spans.
@@ -286,7 +288,7 @@ pub struct PadStack {
     pub layers: BTreeMap<crate::board::file::CopperLayer, LayerPad>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PadProperty {
     Bga,
@@ -298,7 +300,7 @@ pub enum PadProperty {
     Mechanical,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Corner {
     TopLeft,
@@ -307,14 +309,14 @@ pub enum Corner {
     BottomRight,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Anchor {
     Circle,
     Rect,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PadShape {
     Circle,
@@ -369,7 +371,7 @@ pub struct Thermal {
 }
 
 /// A drawn shape: on a layer as a graphic, or in a custom pad's frame.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Shape {
     Line {
@@ -490,7 +492,9 @@ pub struct Keepout {
 }
 
 /// What a keepout keeps out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Keep {
     Copper,
@@ -560,7 +564,7 @@ pub enum Model {
 }
 
 /// A part of a ryucad project in the same repository.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RyucadModel {
     pub project: String,

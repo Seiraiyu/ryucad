@@ -27,7 +27,7 @@ pub const MAX_DEPTH: usize = 16;
 /// The most leaves a type carries: a bound on work.
 pub const MAX_LEAVES: usize = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberKind {
     Net,
@@ -35,7 +35,7 @@ pub enum MemberKind {
     Harness,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Member {
     pub name: String,

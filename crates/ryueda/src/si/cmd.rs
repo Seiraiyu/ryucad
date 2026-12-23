@@ -157,6 +157,22 @@ impl Fields {
     }
 }
 
+/// `--limits` as asked (ryueda 15.C): each list kept as given, so the
+/// JSON `Fields::apply` reads is what it read before.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LimitsAsk {
+    /// How far off its target the TDR may be, millionths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impedance_tolerance_ppm: Option<i64>,
+    /// At least this many decibels up to each frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_loss: Option<Vec<channel::LossLimit>>,
+    /// At most this many decibels up to each frequency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insertion_loss: Option<Vec<channel::LossLimit>>,
+}
+
 /// Refuses `c` with its first fault, or a net the design lacks.
 fn judged(p: &Project, bid: &Id, cid: &Id, c: &Channel) -> Result<()> {
     let path = route_path(bid, CHANNELS, cid);
@@ -600,4 +616,46 @@ pub fn touchstone_check(p: &Project, file: &str) -> Result<Value> {
         v["comments"] = json!(r.comments);
     }
     Ok(v)
+}
+
+#[cfg(test)]
+mod ask_tests {
+    use super::*;
+    use crate::input::{OrNone, read};
+
+    #[test]
+    fn bands_and_limits_round_trip_with_none() {
+        for v in [
+            json!({"to": "5 GHz", "points": 2001}),
+            json!({"to": "100 GHz", "points": 2001}),
+            json!("none"),
+        ] {
+            let b: OrNone<channel::Band> = read(v.clone(), "/band").unwrap();
+            assert_eq!(serde_json::to_value(&b).unwrap(), v);
+        }
+        for v in [
+            json!({"impedance_tolerance_ppm": 150000}),
+            json!({"insertion_loss": [{"to": "1 GHz", "db": "0.01"}]}),
+            json!({"impedance_tolerance_ppm": 100000, "return_loss": [{"to": "480 MHz", "db": "10"}], "insertion_loss": [{"to": "1 GHz", "db": "3"}]}),
+            json!({"return_loss": []}),
+            json!("none"),
+        ] {
+            let l: OrNone<LimitsAsk> = read(v.clone(), "/limits").unwrap();
+            assert_eq!(serde_json::to_value(&l).unwrap(), v);
+        }
+        let e = read::<OrNone<channel::Band>>(json!({"to": "5 GHz", "point": 2001}), "/band")
+            .unwrap_err();
+        assert_eq!(e.details["pointer"], "/band/point", "{e:?}");
+        assert_eq!(e.details["known"], json!(["to", "points"]), "{e:?}");
+        let e = read::<OrNone<channel::Band>>(json!("off"), "/band").unwrap_err();
+        assert_eq!(e.details["pointer"], "/band", "{e:?}");
+        assert_eq!(e.details["wanted"], "an object, or \"none\"", "{e:?}");
+        let e = read::<OrNone<LimitsAsk>>(
+            json!({"return_loss": [{"to": "480 MHz", "db": 10}]}),
+            "/limits",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/limits/return_loss/0/db", "{e:?}");
+        assert_eq!(e.details["wanted"], "a string", "{e:?}");
+    }
 }

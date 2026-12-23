@@ -349,6 +349,16 @@ enum Command {
         /// Only this entity: its name, or a full reference <part>/<feature>/<name>.
         #[arg(long)]
         entity: Option<String>,
+        /// Only the edges this query matches, with their references: terms
+        /// type, radius, length, axis, parallel, x, y, z (a value, min or
+        /// max), feature, solid ('type=circle radius=30mm z=max'). The same
+        /// query, as query:<query>, is taken wherever a reference is.
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["faces", "entity", "feature"])]
+        edges: Option<String>,
+        /// Only the faces this query matches: terms type, radius, normal,
+        /// axis, parallel, x, y, z, feature, solid ('type=plane normal=+z z=max').
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["entity", "feature"])]
+        faces: Option<String>,
         #[command(flatten)]
         rev: RevArg,
     },
@@ -1281,7 +1291,8 @@ enum MergeCmd {
         ours: bool,
         #[arg(long, group = "how")]
         theirs: bool,
-        /// A JSON value to put in place.
+        /// A JSON value to put in place (text that isn't JSON is that string), or @FILE holding
+        /// it, or - to read it from stdin.
         #[arg(long, group = "how", value_name = "JSON")]
         value: Option<String>,
         /// A planned repair's ID.
@@ -1495,6 +1506,7 @@ enum ConfigCmd {
     /// 500, '["/a/project"]'.
     Set {
         key: String,
+        /// The value: JSON, or else a string; @FILE reads it from a file, - from stdin.
         value: String,
         #[command(flatten)]
         scope: ScopeArgs,
@@ -1623,9 +1635,10 @@ enum AssemblyCmd {
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
         /// A mate to solve with, writing nothing, as JSON of the fields
-        /// feature add takes for a mate: {"form": "revolute", "a": REF, "b": REF}.
+        /// feature add takes for a mate: {"form": "revolute", "a": REF, "b": REF}; or @FILE
+        /// holding it, or - to read it from stdin.
         #[arg(long = "mate", value_name = "JSON", value_parser = json_object)]
-        mates: Vec<Value>,
+        mates: Vec<Json<Value>>,
     },
     /// Sweep a motion, writing nothing: step its drives from start to
     /// end, each step solved from the last, and report where it is
@@ -1655,9 +1668,10 @@ enum AssemblyCmd {
             requires = "mate"
         )]
         to: Option<String>,
-        /// Drives, as a motion file writes them.
+        /// Drives, as a motion file writes them, or @FILE holding them, or - to read them from
+        /// stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        drives: Option<Value>,
+        drives: Option<Json<Value>>,
         /// Steps from start to end, 2 to 1,000 (11 when left out; a saved
         /// motion has its own).
         #[arg(long, conflicts_with = "motion")]
@@ -1999,15 +2013,17 @@ enum PdmCmd {
         /// Declare a custom property: finish='{"type":"enum","values":["bare","anodized"]}'.
         /// Types: string, text, integer, number, quantity (with "dim"), boolean, enum (with
         /// "values"); "required" (false) and "revising" (true) are optional.
+        /// NAME=@FILE reads the declaration from a file, NAME=- from stdin.
         #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
-        properties: Vec<(String, Value)>,
+        properties: Vec<(String, Json<Value>)>,
         /// Remove a custom property's declaration.
         #[arg(long = "remove-property", value_name = "NAME")]
         remove: Vec<String>,
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
+        /// Or @FILE holding it, or - to read it from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
-        approvals: Option<Value>,
+        approvals: Option<Json<Value>>,
         /// Remove the approval rules.
         #[arg(long)]
         no_approvals: bool,
@@ -2067,9 +2083,10 @@ enum HoleCmd {
         /// The hole's callout, such as "M6x1.0-6H THRU" or "CBORE ISO4762 M5".
         #[arg(long, value_name = "SPEC")]
         spec: String,
-        /// Hole fields as JSON, laid over the spec's ('{"diameter": "6.9 mm"}').
+        /// Hole fields as JSON, laid over the spec's ('{"diameter": "6.9 mm"}'), or @FILE
+        /// holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_object)]
-        fields: Option<Value>,
+        fields: Option<Json<Value>>,
         /// Read this part's parameters.
         #[arg(long)]
         part: Option<String>,
@@ -2291,7 +2308,8 @@ enum ModeArg {
 /// rectangles, then texts, after the JSON's).
 #[derive(Args, Clone, Debug, Default)]
 struct MarkArgs {
-    /// Marks as the file has them, {"part", "list"} (touches optional), or @FILE.
+    /// Marks as the file has them, {"part", "list"} (touches optional), or @FILE holding
+    /// them, or - to read them from stdin.
     #[arg(long, value_name = "JSON|@FILE")]
     marks: Option<String>,
     /// The part or assembly the shorthand marks are drawn on.
@@ -2328,6 +2346,15 @@ impl MarkArgs {
         out
     }
 
+    /// `--marks`' `@FILE` or `-` read into its text (#1196), `@FILE`
+    /// against `here` (`-C`'s folder).
+    fn read_json(&mut self, here: &Path, stdin: &mut bool) -> Result<()> {
+        if let Some(m) = &mut self.marks {
+            *m = ryu_doc::arg::json_text("--marks", m, here, stdin)?;
+        }
+        Ok(())
+    }
+
     /// The marks these flags give, if any: `--marks` read (a file after
     /// `@`), the shorthands after them, `--model` naming the part.
     fn read(&self) -> Result<Option<ryucad::proto::MarksArg>> {
@@ -2335,19 +2362,12 @@ impl MarkArgs {
         let mut m = match &self.marks {
             None if short.is_empty() => return Ok(None),
             None => ryucad::proto::MarksArg::default(),
-            Some(text) => {
-                let text = match text.strip_prefix('@') {
-                    Some(path) => std::fs::read_to_string(path)
-                        .map_err(|e| Error::new(Code::Usage, format!("--marks @{path}: {e}")))?,
-                    None => text.clone(),
-                };
-                serde_json::from_str(&text).map_err(|e| {
-                    Error::new(
-                        Code::Usage,
-                        format!("--marks isn't {{\"part\", \"list\"}} JSON: {e}"),
-                    )
-                })?
-            }
+            Some(text) => serde_json::from_str(text).map_err(|e| {
+                Error::new(
+                    Code::Usage,
+                    format!("--marks isn't {{\"part\", \"list\"}} JSON: {e}"),
+                )
+            })?,
         };
         if let Some(p) = &self.model {
             if !m.part.is_empty() && m.part != *p {
@@ -2394,7 +2414,7 @@ enum AnnotationsCmd {
     },
     /// Propose a change: a request run over your draft, kept, not written.
     Propose {
-        /// {"method": …, "params": …}
+        /// {"method": …, "params": …}, or @FILE holding it, or - to read it from stdin.
         #[arg(long, value_name = "JSON")]
         request: String,
         #[arg(long)]
@@ -2557,8 +2577,9 @@ enum ExplodeCmd {
         /// The steps, as the file writes them:
         /// '[{"instances": ["lid"], "translate": [0, 0, "40 mm"]},
         /// {"instances": ["p1"], "rotate": {"axis": [0, 0, 1], "angle": "90 deg"}}]'.
+        /// Or @FILE holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        steps: Value,
+        steps: Json<Value>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2603,8 +2624,9 @@ enum MotionCmd {
         /// '[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]' or
         /// '[{"instances": ["p1"], "rotate": {"axis": {"origin": [0, 0, 0],
         /// "direction": "z"}, "from": "0 deg", "to": "90 deg"}}]'.
+        /// Or @FILE holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        drives: Value,
+        drives: Json<Value>,
         /// Steps from start to end, 2 to 1,000 (11 when left out).
         #[arg(long)]
         steps: Option<u32>,
@@ -2651,9 +2673,9 @@ enum MotionCmd {
         part: String,
         #[arg(conflicts_with = "drives", required_unless_present = "drives")]
         motion: Option<String>,
-        /// Inline drives, as `save --drives` takes them.
+        /// Inline drives, as `save --drives` takes them (@FILE or - for stdin too).
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        drives: Option<Value>,
+        drives: Option<Json<Value>>,
         /// Steps of the inline drives (11 when left out).
         #[arg(long, requires = "drives")]
         steps: Option<u32>,
@@ -2697,8 +2719,9 @@ enum DrawingCmd {
     Edit {
         part: String,
         drawing: String,
+        /// The ops (above) as JSON, or @FILE holding them, or - to read them from stdin.
         #[arg(long, value_name = "JSON", value_parser = json_array)]
-        ops: Value,
+        ops: Json<Value>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3129,11 +3152,73 @@ fn sheet_point(text: &str) -> core::result::Result<Value, Error> {
     }
 }
 
-fn json_array(s: &str) -> core::result::Result<Value, String> {
+/// A JSON-valued flag's value (#1196, ryueda 15.C): inline JSON read by
+/// clap as it always was; `@FILE` and `-` kept as given until
+/// [`read_json_flags`] reads them, `@FILE` against the folder the
+/// command runs as (`-C`'s), which clap doesn't know yet.
+#[derive(Clone)]
+enum Json<T> {
+    Read(T),
+    Later(String),
+}
+
+impl<T> Json<T> {
+    /// The value: `main` reads every `Later` before a request is built.
+    fn get(&self) -> &T {
+        match self {
+            Json::Read(v) => v,
+            Json::Later(given) => panic!("{given}: read_json_flags reads every JSON flag first"),
+        }
+    }
+
+    /// A `Later` read: its text (`@FILE` against `here`, `-` from stdin,
+    /// once a command) checked by `now`, the flag's own check; a fault
+    /// is `usage`, as clap's is for inline text.
+    fn read(
+        &mut self,
+        flag: &str,
+        here: &Path,
+        stdin: &mut bool,
+        now: fn(&str) -> core::result::Result<T, String>,
+    ) -> Result<()> {
+        if let Json::Later(given) = self {
+            let text = ryu_doc::arg::json_text(flag, given, here, stdin)?;
+            let v =
+                now(&text).map_err(|e| Error::new(Code::Usage, format!("{flag} {given}: {e}")))?;
+            *self = Json::Read(v);
+        }
+        Ok(())
+    }
+}
+
+/// Whether a JSON flag's text names a file (`@FILE`) or stdin (`-`).
+fn deferred(s: &str) -> bool {
+    s == "-" || s.starts_with('@')
+}
+
+/// A JSON flag's value for clap: inline text checked by `now` now,
+/// `@FILE` and `-` kept for [`read_json_flags`].
+fn later<T>(
+    s: &str,
+    now: fn(&str) -> core::result::Result<T, String>,
+) -> core::result::Result<Json<T>, String> {
+    if deferred(s) {
+        Ok(Json::Later(s.to_owned()))
+    } else {
+        now(s).map(Json::Read)
+    }
+}
+
+/// Text that must be a JSON array.
+fn array_now(s: &str) -> core::result::Result<Value, String> {
     match serde_json::from_str::<Value>(s) {
         Ok(v @ Value::Array(_)) => Ok(v),
         _ => Err("expected a JSON array".to_owned()),
     }
+}
+
+fn json_array(s: &str) -> core::result::Result<Json<Value>, String> {
+    later(s, array_now)
 }
 
 #[derive(Subcommand)]
@@ -3294,8 +3379,8 @@ enum PackageCmd {
 enum SketchCmd {
     /// Apply a batch of edits with one solve, or refuse them all.
     ///
-    /// OPS is a JSON array (or @FILE holding one) of ops. With no ops, re-solves and writes the
-    /// positions. Quantities are strings with units ("10 mm"), expressions over parameters
+    /// OPS is a JSON array of ops, or @FILE holding one, or - to read it from stdin. With no
+    /// ops, re-solves and writes the positions. Quantities are strings with units ("10 mm"), expressions over parameters
     /// ("width / 2"), or bare numbers in the project's default unit.
     ///
     /// Ops:
@@ -3331,8 +3416,9 @@ enum SketchCmd {
     Edit {
         part: String,
         sketch: String,
+        /// The ops (below) as JSON, or @FILE holding them, or - to read them from stdin.
         #[arg(value_name = "OPS", value_parser = ops)]
-        ops: Option<Ops>,
+        ops: Option<Json<Ops>>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3340,8 +3426,10 @@ enum SketchCmd {
     Solve {
         part: String,
         sketch: String,
+        /// The ops (see sketch edit) as JSON, or @FILE holding them, or - to read them from
+        /// stdin.
         #[arg(value_name = "OPS", value_parser = ops)]
-        ops: Option<Ops>,
+        ops: Option<Json<Ops>>,
     },
     /// The solved geometry, in the sketch's frame and the part's, with each entity's and
     /// constraint's state, curves as polylines and dimensions' labels. `sketch show` is the
@@ -3784,10 +3872,10 @@ struct FieldArgs {
         overrides_with = "propagate"
     )]
     propagate: Option<bool>,
-    /// A fillet's or chamfer's groups as JSON, or @FILE holding them, for more than one
-    /// size: [{"radius": "2 mm", "edges": ["<part>/<solid>/<name>"]}, ...].
+    /// A fillet's or chamfer's groups as JSON, or @FILE holding them, or - for stdin, for more
+    /// than one size: [{"radius": "2 mm", "edges": ["<part>/<solid>/<name>"]}, ...].
     #[arg(long, value_name = "JSON", value_parser = groups)]
-    groups: Option<Groups>,
+    groups: Option<Json<Groups>>,
     /// A point of its sketch a hole drills at; repeat for several. Every point no curve
     /// uses when left out. Or a point a points pattern places copies at.
     #[arg(long = "point", value_name = "POINT")]
@@ -3955,12 +4043,12 @@ struct FieldArgs {
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
     /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
     /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
-    /// for none.
+    /// for none. Or @FILE holding it, or - to read it from stdin.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
-    a_offset: Option<Value>,
-    /// --b's offset, as --a-offset.
+    a_offset: Option<Json<Value>>,
+    /// --b's offset, as --a-offset (@FILE or - for stdin too).
     #[arg(long, value_name = "JSON", value_parser = json_object)]
-    b_offset: Option<Value>,
+    b_offset: Option<Json<Value>>,
     /// A slider's, cylindrical or planar mate's distance along its axis of --a's frame (z
     /// unless --axis) ("" to let it go).
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
@@ -4410,10 +4498,10 @@ struct FieldArgs {
     /// The unfold a refold folds back by.
     #[arg(long, value_name = "UNFOLD")]
     unfold: Option<String>,
-    /// A field's tree as JSON, or @FILE holding it: {"node": "intersect", "of": [...]}.
+    /// A field's tree as JSON, @FILE holding it, or - for stdin: {"node": "intersect", "of": [...]}.
     /// `ryucad feature types field` lists every node and its fields.
     #[arg(long, value_name = "JSON", value_parser = node_tree)]
-    node: Option<NodeTree>,
+    node: Option<Json<NodeTree>>,
     /// A field's body's resolution (0.2mm): it founds a field body sampled that finely;
     /// "" makes it a field other fields reuse, founding nothing.
     #[arg(long, value_name = "LENGTH")]
@@ -4612,10 +4700,34 @@ fn section_loops(args: &[String]) -> Result<Vec<Vec<String>>> {
     Ok(out)
 }
 
-fn json_object(s: &str) -> core::result::Result<Value, String> {
+/// Text that must be a JSON object.
+fn object_now(s: &str) -> core::result::Result<Value, String> {
     match serde_json::from_str::<Value>(s) {
         Ok(v @ Value::Object(_)) => Ok(v),
         _ => Err("expected a JSON object".to_owned()),
+    }
+}
+
+fn json_object(s: &str) -> core::result::Result<Json<Value>, String> {
+    later(s, object_now)
+}
+
+impl FieldArgs {
+    /// The JSON flags' `@FILE` and `-` read (#1196).
+    fn read_json(&mut self, here: &Path, stdin: &mut bool) -> Result<()> {
+        if let Some(o) = &mut self.a_offset {
+            o.read("--a-offset", here, stdin, object_now)?;
+        }
+        if let Some(o) = &mut self.b_offset {
+            o.read("--b-offset", here, stdin, object_now)?;
+        }
+        if let Some(g) = &mut self.groups {
+            g.read("--groups", here, stdin, groups_now)?;
+        }
+        if let Some(n) = &mut self.node {
+            n.read("--node", here, stdin, node_tree_now)?;
+        }
+        Ok(())
     }
 }
 
@@ -4862,7 +4974,7 @@ impl FieldArgs {
             tool: None,
             tool_faces: (!self.tool_faces.is_empty()).then(|| self.tool_faces.clone()),
             groups: if self.with_groups.is_empty() {
-                self.groups.clone().map(|g| g.0)
+                self.groups.as_ref().map(|g| g.get().0.clone())
             } else {
                 Some(Value::Array(
                     self.with_groups
@@ -4971,8 +5083,8 @@ impl FieldArgs {
             fixed: self.fixed,
             a: self.a.clone(),
             b: self.b.clone(),
-            a_offset: self.a_offset.clone(),
-            b_offset: self.b_offset.clone(),
+            a_offset: self.a_offset.as_ref().map(|o| o.get().clone()),
+            b_offset: self.b_offset.as_ref().map(|o| o.get().clone()),
             distance: self.distance.clone().map(Value::String),
             limits: {
                 let mut l = Map::new();
@@ -5187,8 +5299,8 @@ impl FieldArgs {
             unfold: self.unfold.clone(),
             node: self
                 .node
-                .clone()
-                .map(|n| n.0)
+                .as_ref()
+                .map(|n| n.get().0.clone())
                 .or_else(|| self.field_template()),
             resolution: self.resolution.clone(),
         }
@@ -5418,42 +5530,47 @@ fn camera_arg(
     })
 }
 
-/// A JSON array of sketch ops, or `@FILE` holding one.
-fn ops(s: &str) -> core::result::Result<Ops, String> {
-    let text = match s.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-        None => s.to_owned(),
-    };
-    serde_json::from_str(&text)
+/// Sketch ops from one argument's JSON text.
+fn ops_now(s: &str) -> core::result::Result<Ops, String> {
+    serde_json::from_str(s)
         .map(Ops)
         .map_err(|e| format!("OPS must be a JSON array of ops: {e}"))
 }
 
-/// A field's tree as a JSON object, or `@FILE` holding one.
-fn node_tree(s: &str) -> core::result::Result<NodeTree, String> {
-    let text = match s.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-        None => s.to_owned(),
-    };
-    match serde_json::from_str(&text) {
+/// A field's tree from one argument's JSON text: a node object.
+fn node_tree_now(s: &str) -> core::result::Result<NodeTree, String> {
+    match serde_json::from_str(s) {
         Ok(v @ Value::Object(_)) => Ok(NodeTree(v)),
         Ok(_) => Err("JSON must be a node object: {\"node\": \"tpms\", ...}".to_owned()),
         Err(e) => Err(format!("JSON must be a node object: {e}")),
     }
 }
 
-/// A JSON array of a fillet's or chamfer's groups, or `@FILE` holding
-/// one.
-fn groups(s: &str) -> core::result::Result<Groups, String> {
-    let text = match s.strip_prefix('@') {
-        Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?,
-        None => s.to_owned(),
-    };
-    match serde_json::from_str(&text) {
+/// A field's tree as a JSON object, or `@FILE` or `-` holding one (read
+/// by [`read_json_flags`] against `-C`'s folder, #1196).
+fn node_tree(s: &str) -> core::result::Result<Json<NodeTree>, String> {
+    later(s, node_tree_now)
+}
+
+/// A JSON array of sketch ops, or `@FILE` or `-` holding one (read by
+/// [`read_json_flags`] against `-C`'s folder, #1196).
+fn ops(s: &str) -> core::result::Result<Json<Ops>, String> {
+    later(s, ops_now)
+}
+
+/// A fillet's or chamfer's groups from one argument's JSON text.
+fn groups_now(s: &str) -> core::result::Result<Groups, String> {
+    match serde_json::from_str(s) {
         Ok(v @ Value::Array(_)) => Ok(Groups(v)),
         Ok(_) => Err("JSON must be an array of groups".to_owned()),
         Err(e) => Err(format!("JSON must be an array of groups: {e}")),
     }
+}
+
+/// A JSON array of a fillet's or chamfer's groups, or `@FILE` or `-`
+/// holding one (read by [`read_json_flags`], #1196).
+fn groups(s: &str) -> core::result::Result<Json<Groups>, String> {
+    later(s, groups_now)
 }
 
 /// The `--face` values after each `--with`, from the command line as
@@ -5606,11 +5723,16 @@ fn param(s: &str) -> core::result::Result<(String, String), String> {
         .ok_or_else(|| "expected NAME=VALUE".to_owned())
 }
 
-/// `NAME=JSON`, the JSON a property's declaration.
-fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
+/// Any JSON text.
+fn any_json(s: &str) -> core::result::Result<Value, String> {
+    serde_json::from_str(s).map_err(|e| format!("not JSON: {e}"))
+}
+
+/// `NAME=JSON`, the JSON a property's declaration (`NAME=@FILE` and
+/// `NAME=-` read later, #1196).
+fn declaration(s: &str) -> core::result::Result<(String, Json<Value>), String> {
     let (k, v) = param(s)?;
-    let v = serde_json::from_str(&v).map_err(|e| format!("not JSON: {e}"))?;
-    Ok((k, v))
+    Ok((k, later(&v, any_json)?))
 }
 
 /// Three comma-separated values; commas inside parentheses belong to an
@@ -5784,7 +5906,7 @@ fn request(cmd: &Command) -> Option<Request> {
             rev: rev.clone(),
             mates: mates
                 .iter()
-                .filter_map(|m| m.as_object().cloned())
+                .filter_map(|m| m.get().as_object().cloned())
                 .collect(),
             moves: instance
                 .iter()
@@ -5816,7 +5938,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::AssemblySweep {
             part: part.clone(),
             motion: motion.clone(),
-            drives: drives.clone(),
+            drives: drives.as_ref().map(|d| d.get().clone()),
             mate: mate.clone(),
             from: from.clone(),
             to: to.clone(),
@@ -6107,7 +6229,7 @@ fn request(cmd: &Command) -> Option<Request> {
         },
         Command::Hole(HoleCmd::Derive { spec, fields, part }) => Request::HoleDerive {
             spec: Some(spec.clone()),
-            fields: fields.clone(),
+            fields: fields.as_ref().map(|f| f.get().clone()),
             part: part.clone(),
         },
         Command::Insert(InsertCmd::Update {
@@ -6368,7 +6490,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::ExplodeSave {
             part: part.clone(),
             explode: explode.clone(),
-            steps: steps.clone(),
+            steps: steps.get().clone(),
             expected_revision: expect.revision.clone(),
         },
         Command::Explode(ExplodeCmd::Delete {
@@ -6403,7 +6525,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::MotionSave {
             part: part.clone(),
             motion: motion.clone(),
-            drives: drives.clone(),
+            drives: drives.get().clone(),
             steps: *steps,
             expected_revision: expect.revision.clone(),
         },
@@ -6447,7 +6569,7 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::MotionFrames {
             part: part.clone(),
             motion: motion.clone(),
-            drives: drives.clone(),
+            drives: drives.as_ref().map(|d| d.get().clone()),
             steps: *steps,
             frames: *frames,
         },
@@ -6525,13 +6647,13 @@ fn request(cmd: &Command) -> Option<Request> {
             pattern: pattern.clone(),
             properties: properties
                 .iter()
-                .cloned()
+                .map(|(k, v)| (k.clone(), v.get().clone()))
                 .chain(remove.iter().map(|n| (n.clone(), Value::Null)))
                 .collect(),
             approvals: if *no_approvals {
                 Some(Value::Bool(false))
             } else {
-                approvals.clone()
+                approvals.as_ref().map(|a| a.get().clone())
             },
             bump: bump.clone(),
             package_formats: if *default_package_formats {
@@ -6667,13 +6789,13 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::SketchEdit {
             part: part.clone(),
             sketch: sketch.clone(),
-            ops: ops.clone().map_or_else(Vec::new, |o| o.0),
+            ops: ops.as_ref().map_or_else(Vec::new, |o| o.get().0.clone()),
             expected_revision: expect.revision.clone(),
         },
         Command::Sketch(SketchCmd::Solve { part, sketch, ops }) => Request::SketchSolve {
             part: part.clone(),
             sketch: sketch.clone(),
-            ops: ops.clone().map_or_else(Vec::new, |o| o.0),
+            ops: ops.as_ref().map_or_else(Vec::new, |o| o.get().0.clone()),
         },
         Command::Sketch(SketchCmd::Get {
             part,
@@ -6822,11 +6944,15 @@ fn request(cmd: &Command) -> Option<Request> {
             part,
             feature,
             entity,
+            edges,
+            faces,
             rev,
         } => Request::Inspect {
             part: part.clone(),
             feature: feature.clone(),
             entity: entity.clone(),
+            edges: edges.clone(),
+            faces: faces.clone(),
             rev: rev.rev.clone(),
         },
         Command::CheckFormat => Request::CheckFormat {},
@@ -7667,6 +7793,78 @@ fn json_input(file: &str, here: &Path, what: &str) -> Result<Value> {
         .map_err(|e| Error::new(Code::Usage, format!("{what} isn't JSON: {e}")))
 }
 
+/// Every JSON flag's `@FILE` and `-` read (#1196), before anything
+/// builds a request: `@FILE` relative to `here` (`-C`'s folder), `-`
+/// from stdin, once a command (`stdin` says whether a flag already has).
+fn read_json_flags(cmd: &mut Command, here: &Path, stdin: &mut bool) -> Result<()> {
+    match cmd {
+        Command::Assembly(AssemblyCmd::Solve { mates, .. }) => {
+            for m in mates {
+                m.read("--mate", here, stdin, object_now)?;
+            }
+        }
+        Command::Assembly(AssemblyCmd::Sweep {
+            drives: Some(d), ..
+        })
+        | Command::Motion(MotionCmd::Frames {
+            drives: Some(d), ..
+        }) => d.read("--drives", here, stdin, array_now)?,
+        Command::Motion(MotionCmd::Save { drives, .. }) => {
+            drives.read("--drives", here, stdin, array_now)?
+        }
+        Command::Explode(ExplodeCmd::Save { steps, .. }) => {
+            steps.read("--steps", here, stdin, array_now)?
+        }
+        Command::Drawing(DrawingCmd::Edit { ops, .. }) => {
+            ops.read("--ops", here, stdin, array_now)?
+        }
+        Command::Pdm(PdmCmd::Configure {
+            properties,
+            approvals,
+            ..
+        }) => {
+            for (_, p) in properties {
+                p.read("--property", here, stdin, any_json)?;
+            }
+            if let Some(a) = approvals {
+                a.read("--approvals", here, stdin, object_now)?;
+            }
+        }
+        Command::Hole(HoleCmd::Derive {
+            fields: Some(f), ..
+        }) => f.read("--fields", here, stdin, object_now)?,
+        Command::Feature(FeatureCmd::Add { fields, .. } | FeatureCmd::Edit { fields, .. }) => {
+            fields.read_json(here, stdin)?
+        }
+        Command::Sketch(
+            SketchCmd::Edit { ops: Some(o), .. } | SketchCmd::Solve { ops: Some(o), .. },
+        ) => o.read("OPS", here, stdin, ops_now)?,
+        Command::Annotations(
+            AnnotationsCmd::Add { marks, .. } | AnnotationsCmd::Edit { marks, .. },
+        ) => marks.read_json(here, stdin)?,
+        Command::Merge(MergeCmd::Resolve { value: Some(v), .. }) => {
+            read_text("--value", v, here, stdin)?
+        }
+        Command::Config(ConfigCmd::Set { value, .. }) => read_text("VALUE", value, here, stdin)?,
+        Command::Annotations(AnnotationsCmd::Propose { request, .. }) => {
+            *request = ryu_doc::arg::json_text("--request", request, here, stdin)?
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A flag whose text is JSON or else a string (`merge resolve --value`,
+/// `config set`'s value): `@FILE` or `-` read into it (#1196), its line
+/// endings trimmed so a file's `13 mm` is the string it says.
+fn read_text(flag: &str, given: &mut String, here: &Path, stdin: &mut bool) -> Result<()> {
+    if deferred(given) {
+        let text = ryu_doc::arg::json_text(flag, given, here, stdin)?;
+        *given = text.trim_end_matches(['\r', '\n']).to_owned();
+    }
+    Ok(())
+}
+
 /// The request `ryucad part ensure` sends: its file's declaration with
 /// the part (a file naming another is `usage`) and `--expect` over it.
 /// `None` for every other command.
@@ -8300,7 +8498,7 @@ fn drawing_request(d: &DrawingCmd) -> Result<Request> {
             drawing,
             ops,
             expect,
-        } => edit(part, drawing, ops.clone(), expect),
+        } => edit(part, drawing, ops.get().clone(), expect),
         DrawingCmd::View(DrawingViewCmd::Add {
             part,
             drawing,
@@ -8942,6 +9140,12 @@ pub fn main() -> ExitCode {
     {
         return finish(Err(e), Vec::new(), cli.pretty);
     }
+    // JSON flags' @FILE and - (#1196): read against -C's folder, before
+    // anything builds a request from them.
+    let json = here(&cli).and_then(|h| read_json_flags(&mut cli.command, &h, &mut false));
+    if let Err(e) = json {
+        return finish(Err(e), Vec::new(), cli.pretty);
+    }
     // Docs are for the agent to read: Markdown, not the envelope.
     if let Command::Docs { topic } = &cli.command {
         return match ryucad::skills::docs(topic.as_deref()) {
@@ -9201,6 +9405,39 @@ mod tests {
                 }
             }
             assert!(n > 50, "only {n} commands in the skills");
+        });
+    }
+
+    /// #1196 (design 1366): every ryucad flag that takes JSON says in its
+    /// help that it takes `@FILE` and `-` (stdin), as ryueda's do.
+    #[test]
+    fn every_json_flags_help_names_a_file_and_stdin() {
+        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
+            for a in c.get_arguments() {
+                let id = a.get_id().as_str();
+                let names = a.get_value_names().unwrap_or_default();
+                let json = names
+                    .iter()
+                    .any(|n| n.as_str().contains("JSON") || n.as_str() == "OPS")
+                    || (path.ends_with(" config set") && id == "value");
+                if json {
+                    *seen += 1;
+                    let help = a.get_help().map(ToString::to_string).unwrap_or_default();
+                    if !(help.contains("@FILE") && help.contains("stdin")) {
+                        bad.push(format!("{path} {id}"));
+                    }
+                }
+            }
+            for s in c.get_subcommands() {
+                walk(s, &format!("{path} {}", s.get_name()), bad, seen);
+            }
+        }
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            let (mut bad, mut seen) = (Vec::new(), 0);
+            walk(&Cli::command(), "ryucad", &mut bad, &mut seen);
+            assert!(seen >= 22, "only {seen} JSON flags found");
+            assert!(bad.is_empty(), "{bad:#?}");
         });
     }
 
@@ -9552,7 +9789,8 @@ mod tests {
     fn marks_parse_from_json_shorthands_and_a_file() {
         on_cli_stack(|| {
             let req = |args: &[&str]| {
-                let cli = Cli::try_parse_from(args).unwrap();
+                let mut cli = Cli::try_parse_from(args).unwrap();
+                read_json_flags(&mut cli.command, Path::new("."), &mut false).unwrap();
                 let Command::Annotations(c) = &cli.command else {
                     panic!()
                 };
@@ -9679,6 +9917,152 @@ mod tests {
             assert!(
                 matches!(&cli.command, Command::Open { dir: Some(d) } if d == &PathBuf::from("."))
             );
+        });
+    }
+
+    /// #1196: config set's value and propose's request read `@FILE`
+    /// against `here`; a value's text keeps meaning a string.
+    #[test]
+    fn text_flags_read_a_file_against_here() {
+        on_cli_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("t.txt"), "dark\n").unwrap();
+            std::fs::write(
+                dir.path().join("r.json"),
+                r#"{"method": "feature.edit", "params": {"part": "p", "id": "b"}}"#,
+            )
+            .unwrap();
+            let here = dir.path().to_owned();
+            let read = move |args: &[&str]| -> Value {
+                let mut cli = Cli::try_parse_from(args).unwrap();
+                read_json_flags(&mut cli.command, &here, &mut false).unwrap();
+                serde_json::to_value(request(&cli.command).unwrap()).unwrap()
+            };
+            let v = read(&["ryucad", "config", "set", "ui.theme", "@t.txt"]);
+            assert_eq!(v["params"]["value"], "dark", "{v}");
+            assert_eq!(read(&["ryucad", "config", "set", "ui.theme", "dark"]), v);
+            let v = read(&["ryucad", "annotations", "propose", "--request", "@r.json"]);
+            assert_eq!(v["params"]["request"]["method"], "feature.edit", "{v}");
+        });
+    }
+
+    /// #1196: sketch OPS and --groups read `@FILE` against `-C`'s
+    /// folder, not the process's, and `-` from stdin once; --marks too.
+    #[test]
+    fn sketch_ops_groups_and_marks_read_against_here() {
+        on_cli_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let ops = r#"[{"op": "add", "type": "point", "at": ["0", "10 mm"]}]"#;
+            let groups = r#"[{"radius": "2 mm", "edges": ["p/b/e1"]}]"#;
+            std::fs::write(dir.path().join("ops.json"), ops).unwrap();
+            std::fs::write(dir.path().join("g.json"), groups).unwrap();
+            let here = dir.path().to_owned();
+            let read = move |args: &[&str], stdin: bool| -> Result<Value> {
+                let mut cli = Cli::try_parse_from(args)
+                    .map_err(|e| Error::new(Code::Usage, e.to_string()))?;
+                read_json_flags(&mut cli.command, &here, &mut { stdin })?;
+                Ok(serde_json::to_value(request(&cli.command).unwrap()).unwrap())
+            };
+            let file = read(&["ryucad", "sketch", "edit", "p", "s", "@ops.json"], false).unwrap();
+            let inline = read(&["ryucad", "sketch", "edit", "p", "s", ops], false).unwrap();
+            assert_eq!(file, inline);
+            let v = read(&["ryucad", "sketch", "solve", "p", "s", "@ops.json"], false).unwrap();
+            assert_eq!(v["params"]["ops"][0]["type"], "point", "{v}");
+            let v = read(
+                &[
+                    "ryucad", "feature", "add", "p", "fillet", "--groups", "@g.json",
+                ],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["groups"][0]["radius"], "2 mm", "{v}");
+            // `-` is read once a command.
+            let e = read(&["ryucad", "sketch", "edit", "p", "s", "-"], true).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam);
+            let e = read(
+                &[
+                    "ryucad",
+                    "annotations",
+                    "add",
+                    "--comment",
+                    "x",
+                    "--marks",
+                    "-",
+                ],
+                true,
+            )
+            .unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam);
+        });
+    }
+
+    /// #1196: a JSON flag's `@FILE` is read against the folder the
+    /// command runs as (the `here` main passes: `-C`'s), checked as
+    /// inline text is; a second `-` is refused before stdin is read;
+    /// inline JSON sends what it always did.
+    #[test]
+    fn json_flags_read_a_file_against_here() {
+        on_cli_stack(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let drives = r#"[{"mate": "hinge", "angle": {"from": "-6 deg", "to": "6 deg"}}]"#;
+            std::fs::write(dir.path().join("d.json"), drives).unwrap();
+            std::fs::write(dir.path().join("o.json"), r#"{"form": "revolute"}"#).unwrap();
+            std::fs::write(dir.path().join("p.json"), r#"{"type": "string"}"#).unwrap();
+            let here = dir.path().to_owned();
+            let read = move |args: &[&str], stdin: bool| -> Result<Value> {
+                let mut cli = Cli::try_parse_from(args)
+                    .map_err(|e| Error::new(Code::Usage, e.to_string()))?;
+                read_json_flags(&mut cli.command, &here, &mut { stdin })?;
+                Ok(serde_json::to_value(request(&cli.command).unwrap()).unwrap())
+            };
+            let save = |d: &str| {
+                ["ryucad", "motion", "save", "arm", "swing", "--drives", d].map(str::to_owned)
+            };
+            let inline = read(&save(drives).each_ref().map(String::as_str), false).unwrap();
+            let file = read(&save("@d.json").each_ref().map(String::as_str), false).unwrap();
+            assert_eq!(file, inline);
+            assert_eq!(file["params"]["drives"][0]["mate"], "hinge", "{file}");
+            // The file's JSON checked as inline text is: an object isn't drives.
+            let e = read(&save("@o.json").each_ref().map(String::as_str), false).unwrap_err();
+            assert_eq!(e.code, Code::Usage);
+            assert!(
+                e.message
+                    .contains("--drives @o.json: expected a JSON array"),
+                "{}",
+                e.message
+            );
+            // A missing file is io; a second `-` is refused unread.
+            let e = read(&save("@nowhere.json").each_ref().map(String::as_str), false).unwrap_err();
+            assert_eq!(e.code, Code::Io);
+            let e = read(&save("-").each_ref().map(String::as_str), true).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam);
+            // An object flag, repeated; NAME=@FILE; an offset in FieldArgs.
+            let v = read(
+                &["ryucad", "assembly", "solve", "arm", "--mate", "@o.json"],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["mates"][0]["form"], "revolute", "{v}");
+            let v = read(
+                &["ryucad", "pdm", "configure", "--property", "finish=@p.json"],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["properties"]["finish"]["type"], "string", "{v}");
+            let v = read(
+                &[
+                    "ryucad",
+                    "feature",
+                    "edit",
+                    "arm",
+                    "m1",
+                    "--a-offset",
+                    "@o.json",
+                ],
+                false,
+            )
+            .unwrap();
+            assert_eq!(v["params"]["a_offset"]["form"], "revolute", "{v}");
         });
     }
 

@@ -327,6 +327,8 @@ impl Workspace {
             part: key.0.clone(),
             feature: tweak.then(|| key.1.clone()),
             entity: None,
+            edges: None,
+            faces: None,
             rev: self.model_rev(),
         };
         self.send(req, Route::Model(model::Asked::Made(key, revision)));

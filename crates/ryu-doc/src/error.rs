@@ -2142,6 +2142,14 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryucad: a `query:` reference that matches no face or edge of the
+    /// part as the features before it leave it (#1636): `query`,
+    /// `pointer`.
+    ReferenceQueryEmpty,
+    /// ryucad: a `query:` reference that matches more than one face or
+    /// edge where the field takes one (#1636): `query`, `pointer`, and
+    /// `matches`, every reference it matched. Never guessed.
+    ReferenceQueryAmbiguous,
     /// ryucad `manufacture package` refusal (ryucad 50.C): a sheet metal
     /// process asked of a part the sheet recognizer doesn't read as one;
     /// `reason` is `sheet.get`'s.
@@ -2860,6 +2868,8 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::ReferenceQueryEmpty,
+        Code::ReferenceQueryAmbiguous,
         Code::ManufactureNotSheet,
         Code::ManufactureNeedsDrawing,
         Code::ManufactureUnreleased,
@@ -2960,6 +2970,18 @@ mod tests {
         assert_eq!(json!(c), json!("ensure_empties_part"));
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c));
+    }
+
+    #[test]
+    fn a_reference_query_that_fails_exits_one() {
+        for (c, name) in [
+            (Code::ReferenceQueryEmpty, "reference_query_empty"),
+            (Code::ReferenceQueryAmbiguous, "reference_query_ambiguous"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+        }
     }
 
     #[test]

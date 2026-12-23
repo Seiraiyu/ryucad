@@ -358,6 +358,115 @@ fn bad_arguments_are_a_usage_error_in_json() {
     );
 }
 
+/// `ryueda args` in `dir`, outside any project: its exit code and JSON.
+fn outside(dir: &Path, args: &[&str]) -> (i32, Value) {
+    let out = ryueda(&dir.join("run"))
+        .current_dir(dir)
+        .env("RYUEDA_NO_DAEMON", "1")
+        .args(args)
+        .output()
+        .unwrap();
+    parse(out, dir)
+}
+
+/// [`outside`]'s `result`, which must be there.
+fn outside_ok(dir: &Path, args: &[&str]) -> Value {
+    let (code, v) = outside(dir, args);
+    assert_eq!((code, &v["ok"]), (0, &json!(true)), "{args:?}: {v}");
+    v["result"].clone()
+}
+
+/// [`outside`]'s `error`, which must be there.
+fn outside_err(dir: &Path, args: &[&str]) -> Value {
+    let (code, v) = outside(dir, args);
+    assert_ne!(code, 0, "{args:?}: {v}");
+    v["error"].clone()
+}
+
+/// ryueda 15.C: `schema` answers a command's params, its JSON flags with
+/// their examples and, where promised, its answer; `--all` every command.
+#[test]
+fn schema_answers_every_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = outside_ok(dir.path(), &["schema", "board", "route"]);
+    assert_eq!(s["command"], "board route");
+    assert_eq!(s["method"], "board.route");
+    assert_eq!(
+        s["params"]["$schema"],
+        "https://json-schema.org/draft/2020-12/schema"
+    );
+    assert!(s["flags"]["--ops"].is_object(), "{s}");
+    assert!(
+        s["examples"]["--ops"].is_array() || s["examples"]["--ops"].is_object(),
+        "{s}"
+    );
+    assert!(s["answer"].is_object(), "a write's envelope");
+    let s = outside_ok(dir.path(), &["schema", "net", "show"]);
+    assert!(s.get("answer").is_none(), "{s}");
+    let e = outside_err(dir.path(), &["schema", "board", "rout"]);
+    assert_eq!(e["code"], "invalid_param");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|k| k == "board route")
+    );
+    let all = outside_ok(dir.path(), &["schema", "--all"]);
+    let commands = all["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), ryueda::schema::COMMANDS.len());
+    for c in commands {
+        assert!(c["params"].is_object(), "{}", c["command"]);
+    }
+}
+
+/// ryueda 15.C: `--help --json` answers the command tree: words, summary
+/// and method; each flag's name, type, default, values, whether it
+/// repeats and whether it takes @FILE and -, a JSON flag's schema by $ref.
+#[test]
+fn help_json_answers_the_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = outside_ok(dir.path(), &["--help", "--json"]);
+    assert_eq!(tree["command"], "");
+    let board = tree["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "board")
+        .unwrap();
+    let route = board["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["command"] == "board route")
+        .unwrap();
+    assert_eq!(route["method"], "board.route");
+    assert!(route["summary"].as_str().unwrap().len() > 3);
+    let ops = route["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--ops")
+        .unwrap();
+    assert_eq!(ops["type"], "json");
+    assert_eq!(ops["file"], true);
+    assert_eq!(ops["$ref"], "ryueda schema board route#/flags/--ops");
+    let one = outside_ok(dir.path(), &["board", "route", "--help", "--json"]);
+    assert_eq!(one["command"], "board route");
+    // A switch named json is a switch, not JSON.
+    let query = outside_ok(dir.path(), &["query", "--help", "--json"]);
+    let json = query["flags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "--json")
+        .unwrap();
+    assert_eq!(json["type"], "switch", "{json}");
+    // `title-block put --json X` keeps its own flag.
+    let e = outside_err(dir.path(), &["title-block", "put", "--json"]);
+    assert_eq!(e["code"], "usage");
+}
+
 #[test]
 fn projects_and_library_projects_from_the_cli() {
     let p = Pair::new();
@@ -2945,303 +3054,8 @@ fn watchers_hear_of_pointing() {
 /// command, and each command exists.
 #[test]
 fn every_protocol_method_has_a_command() {
-    let commands: &[(&str, &[&str])] = &[
-        ("project.info", &["info"]),
-        ("project.edit", &["project", "edit"]),
-        ("lib.add", &["lib", "add"]),
-        ("lib.list", &["lib", "list"]),
-        ("lib.pin", &["lib", "pin"]),
-        ("lib.outdated", &["lib", "outdated"]),
-        ("lib.parts", &["lib", "parts"]),
-        ("lib.fetch", &["lib", "fetch"]),
-        ("lib.update", &["lib", "update"]),
-        ("lib.uses", &["lib", "uses"]),
-        ("symbol.create", &["symbol", "create"]),
-        ("symbol.edit", &["symbol", "edit"]),
-        ("symbol.show", &["symbol", "show"]),
-        ("symbol.list", &["symbol", "list"]),
-        ("symbol.delete", &["symbol", "delete"]),
-        ("footprint.show", &["footprint", "show"]),
-        ("footprint.list", &["footprint", "list"]),
-        ("footprint.create", &["footprint", "create"]),
-        ("footprint.edit", &["footprint", "edit"]),
-        ("footprint.delete", &["footprint", "delete"]),
-        ("footprint.render", &["footprint", "render"]),
-        ("libcomp.create", &["libcomp", "create"]),
-        ("libcomp.edit", &["libcomp", "edit"]),
-        ("libcomp.show", &["libcomp", "show"]),
-        ("libcomp.list", &["libcomp", "list"]),
-        ("libcomp.delete", &["libcomp", "delete"]),
-        ("libcomp.sim.set", &["libcomp", "sim", "set"]),
-        ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
-        ("libcomp.sim.show", &["libcomp", "sim", "show"]),
-        ("libcomp.si.set", &["libcomp", "si", "set"]),
-        ("libcomp.si.clear", &["libcomp", "si", "clear"]),
-        ("sim.model.check", &["sim", "model", "check"]),
-        ("sim.list", &["sim", "list"]),
-        ("sim.show", &["sim", "show"]),
-        ("sim.create", &["sim", "create"]),
-        ("sim.edit", &["sim", "edit"]),
-        ("sim.delete", &["sim", "delete"]),
-        ("sim.run", &["sim", "run"]),
-        ("sim.netlist", &["sim", "netlist"]),
-        ("parts.search", &["parts", "search"]),
-        ("parts.sync", &["parts", "sync"]),
-        ("parts.refresh", &["parts", "refresh"]),
-        ("parts.sources", &["parts", "sources"]),
-        ("parts.show", &["parts", "show"]),
-        ("parts.configure", &["parts", "configure"]),
-        ("import.kicad", &["import", "kicad"]),
-        ("import.altium", &["import", "altium"]),
-        ("import.design", &["import", "design"]),
-        ("import.list", &["import", "list"]),
-        ("import.show", &["import", "show"]),
-        ("import.forget", &["import", "forget"]),
-        ("import.update", &["import", "update"]),
-        ("import.check", &["import", "check"]),
-        ("rail.add", &["rail", "add"]),
-        ("rail.edit", &["rail", "edit"]),
-        ("tag", &["tag"]),
-        ("annotate", &["annotate"]),
-        ("annotate.lock", &["annotate", "lock"]),
-        ("annotate.unlock", &["annotate", "unlock"]),
-        ("rail.delete", &["rail", "delete"]),
-        ("rail.list", &["rail", "list"]),
-        ("class.add", &["class", "add"]),
-        ("class.edit", &["class", "edit"]),
-        ("class.delete", &["class", "delete"]),
-        ("class.list", &["class", "list"]),
-        ("design.create", &["design", "create"]),
-        ("design.edit", &["design", "edit"]),
-        ("design.delete", &["design", "delete"]),
-        ("design.list", &["design", "list"]),
-        ("board.create", &["board", "create"]),
-        ("preset.list", &["preset", "list"]),
-        ("preset.show", &["preset", "show"]),
-        ("preset.stackups", &["preset", "stackups"]),
-        ("preset.create", &["preset", "create"]),
-        ("preset.edit", &["preset", "edit"]),
-        ("preset.delete", &["preset", "delete"]),
-        ("board.edit", &["board", "edit"]),
-        ("board.delete", &["board", "delete"]),
-        ("board.list", &["board", "list"]),
-        ("board.show", &["board", "show"]),
-        ("board.place", &["board", "place"]),
-        ("board.unplace", &["board", "unplace"]),
-        ("board.render", &["board", "render"]),
-        ("board.route", &["board", "route"]),
-        ("board.pair", &["board", "pair"]),
-        ("board.tune", &["board", "tune"]),
-        ("board.track.add", &["board", "track", "add"]),
-        ("board.track.edit", &["board", "track", "edit"]),
-        ("board.track.delete", &["board", "track", "delete"]),
-        ("board.track.drag", &["board", "track", "drag"]),
-        ("board.via.move", &["board", "via", "move"]),
-        ("board.via.add", &["board", "via", "add"]),
-        ("board.via.edit", &["board", "via", "edit"]),
-        ("board.via.delete", &["board", "via", "delete"]),
-        ("board.hole.add", &["board", "hole", "add"]),
-        ("board.hole.delete", &["board", "hole", "delete"]),
-        ("board.drc", &["board", "drc"]),
-        ("board.status", &["board", "status"]),
-        ("board.rules.show", &["board", "rules", "show"]),
-        ("board.rules.set", &["board", "rules", "set"]),
-        ("board.rules.unset", &["board", "rules", "unset"]),
-        ("board.rules.explain", &["board", "rules", "explain"]),
-        ("board.rules.add", &["board", "rules", "add"]),
-        ("board.rules.edit", &["board", "rules", "edit"]),
-        ("board.rules.remove", &["board", "rules", "remove"]),
-        ("board.rules.severity", &["board", "rules", "severity"]),
-        ("board.rules.kinds", &["board", "rules", "kinds"]),
-        ("board.waive", &["board", "waive"]),
-        ("board.waive_import", &["board", "waive"]),
-        ("board.measure", &["board", "measure"]),
-        ("board.near", &["board", "near"]),
-        ("board.overlaps", &["board", "overlaps"]),
-        ("board.describe", &["board", "describe"]),
-        ("board.find_site", &["board", "find-site"]),
-        ("board.unroute", &["board", "unroute"]),
-        ("board.fanout", &["board", "fanout"]),
-        ("board.swap", &["board", "swap"]),
-        ("board.stackup", &["board", "stackup"]),
-        ("board.impedance", &["board", "impedance"]),
-        ("board.length", &["board", "length"]),
-        ("board.ratsnest", &["board", "ratsnest"]),
-        ("board.scene", &["board", "scene"]),
-        ("board.group.list", &["board", "group", "list"]),
-        ("board.keepout.add", &["board", "keepout", "add"]),
-        ("board.pi.run", &["board", "pi", "run"]),
-        ("board.si.channel.add", &["board", "si", "channel", "add"]),
-        ("board.si.channel.edit", &["board", "si", "channel", "edit"]),
-        (
-            "board.si.channel.delete",
-            &["board", "si", "channel", "delete"],
-        ),
-        ("board.si.channel.list", &["board", "si", "channel", "list"]),
-        ("board.si.channel.show", &["board", "si", "channel", "show"]),
-        ("board.si.run", &["board", "si", "run"]),
-        (
-            "board.si.touchstone.check",
-            &["board", "si", "touchstone", "check"],
-        ),
-        ("board.text.add", &["board", "text", "add"]),
-        ("board.drawing.add", &["board", "drawing", "add"]),
-        ("board.drawing.edit", &["board", "drawing", "edit"]),
-        ("board.drawing.delete", &["board", "drawing", "delete"]),
-        ("board.document.create", &["board", "document", "create"]),
-        ("board.document.list", &["board", "document", "list"]),
-        ("board.document.show", &["board", "document", "show"]),
-        (
-            "board.document.describe",
-            &["board", "document", "describe"],
-        ),
-        ("board.document.lint", &["board", "document", "lint"]),
-        ("board.document.edit", &["board", "document", "edit"]),
-        ("board.document.layout", &["board", "document", "layout"]),
-        ("board.document.render", &["board", "document", "render"]),
-        ("board.document.export", &["board", "document", "export"]),
-        ("board.document.delete", &["board", "document", "delete"]),
-        ("board.document.rename", &["board", "document", "rename"]),
-        ("board.keepout.edit", &["board", "keepout", "edit"]),
-        ("board.keepout.delete", &["board", "keepout", "delete"]),
-        ("board.pour.add", &["board", "pour", "add"]),
-        ("board.pour.edit", &["board", "pour", "edit"]),
-        ("board.pour.delete", &["board", "pour", "delete"]),
-        ("board.group.move", &["board", "group", "move"]),
-        ("board.group.flip", &["board", "group", "flip"]),
-        ("board.mcad", &["board", "mcad"]),
-        ("board.envelope.apply", &["board", "envelope", "apply"]),
-        ("board.envelope.detach", &["board", "envelope", "detach"]),
-        ("board.export", &["board", "export"]),
-        ("block.create", &["block", "create"]),
-        ("block.edit", &["block", "edit"]),
-        ("harness.create", &["harness", "create"]),
-        ("harness.edit", &["harness", "edit"]),
-        ("harness.show", &["harness", "show"]),
-        ("harness.list", &["harness", "list"]),
-        ("harness.remove", &["harness", "remove"]),
-        ("block.show", &["block", "show"]),
-        ("block.list", &["block", "list"]),
-        ("block.delete", &["block", "delete"]),
-        ("component.add", &["component", "add"]),
-        ("component.edit", &["component", "edit"]),
-        ("component.delete", &["component", "delete"]),
-        ("component.show", &["component", "show"]),
-        ("connect", &["connect"]),
-        ("disconnect", &["disconnect"]),
-        ("nc", &["nc"]),
-        ("net.add", &["net", "add"]),
-        ("net.edit", &["net", "edit"]),
-        ("net.rename", &["net", "rename"]),
-        ("net.join", &["net", "join"]),
-        ("net.delete", &["net", "delete"]),
-        ("net.show", &["net", "show"]),
-        ("instance.add", &["instance", "add"]),
-        ("instance.edit", &["instance", "edit"]),
-        ("instance.delete", &["instance", "delete"]),
-        ("instance.show", &["instance", "show"]),
-        ("netlist", &["netlist"]),
-        ("erc", &["erc"]),
-        ("erc.waive", &["erc", "waive"]),
-        ("erc.configure", &["erc", "configure"]),
-        ("lint.get", &["lint"]),
-        ("lint.configure", &["lint", "configure"]),
-        ("lint.rule.add", &["lint", "rule", "add"]),
-        ("lint.rule.edit", &["lint", "rule", "edit"]),
-        ("lint.rule.remove", &["lint", "rule", "remove"]),
-        ("lint.rule.show", &["lint", "rule", "show"]),
-        ("lint.rule.list", &["lint", "rule", "list"]),
-        ("lint.rule.test", &["lint", "rule", "test"]),
-        ("lint.test", &["lint", "test"]),
-        ("lib.check", &["lib", "check"]),
-        ("style.get", &["style"]),
-        ("style.explain", &["style", "explain"]),
-        ("style.set", &["style", "set"]),
-        ("style.unset", &["style", "unset"]),
-        ("style.rule", &["style", "rule", "add"]),
-        ("style.palette", &["style", "palette", "set"]),
-        ("style.title_block", &["style", "title-block"]),
-        ("style.title_block.set", &["style", "title-block", "set"]),
-        ("style.lock", &["style", "lock"]),
-        ("title_block.put", &["title-block", "put"]),
-        ("title_block.show", &["title-block", "show"]),
-        ("title_block.list", &["title-block", "list"]),
-        ("title_block.remove", &["title-block", "remove"]),
-        ("pdm.init", &["pdm", "init"]),
-        ("pdm.new_id", &["pdm", "new-id"]),
-        ("pdm.config", &["pdm", "config"]),
-        ("pdm.configure", &["pdm", "configure"]),
-        ("props.get", &["props", "show"]),
-        ("props.set", &["props", "set"]),
-        ("release.propose", &["release", "propose"]),
-        ("release.obsolete", &["release", "obsolete"]),
-        ("release.list", &["release", "list"]),
-        ("release.check", &["release", "check"]),
-        ("release.sync", &["release", "sync"]),
-        ("release.package", &["release", "package"]),
-        ("release.package.verify", &["release", "package", "verify"]),
-        ("bom.get", &["bom"]),
-        ("bom.diff", &["bom", "diff"]),
-        ("bom.where_used", &["where-used"]),
-        ("standards.get", &["standards"]),
-        ("standards.set", &["standards", "set"]),
-        ("check", &["check"]),
-        ("diff", &["diff"]),
-        ("doctor", &["doctor"]),
-        ("doctor.repair", &["doctor"]),
-        ("merge.status", &["merge", "status"]),
-        ("merge.resolve", &["merge", "resolve"]),
-        ("layout", &["layout"]),
-        ("layout.place", &["place"]),
-        ("layout.instructions", &["place"]),
-        ("describe", &["describe"]),
-        ("render", &["render"]),
-        ("output", &["output"]),
-        ("scene", &["scene"]),
-        ("resolve", &["resolve"]),
-        ("query", &["query"]),
-        ("review.brief", &["review", "brief"]),
-        ("review.checklist.run", &["review", "checklist", "run"]),
-        ("review.checklist.list", &["review", "checklist", "list"]),
-        ("review.record.add", &["review", "record", "add"]),
-        ("review.record.finding", &["review", "record", "finding"]),
-        ("review.record.close", &["review", "record", "resolve"]),
-        ("review.record.list", &["review", "record", "list"]),
-        ("review.record.show", &["review", "record", "show"]),
-        ("comment.add", &["comment", "add"]),
-        ("comment.list", &["comments"]),
-        ("comment.show", &["comment", "show"]),
-        ("comment.reply", &["comment", "reply"]),
-        ("comment.claim", &["comment", "claim"]),
-        ("comment.resolve", &["comment", "resolve"]),
-        ("comment.reject", &["comment", "reject"]),
-        ("comment.reopen", &["comment", "reopen"]),
-        ("comment.edit", &["comment", "edit"]),
-        ("comment.delete", &["comment", "delete"]),
-        ("comment.apply", &["comment", "apply"]),
-        ("assuming", &["assume"]),
-        ("activity.log", &["history"]),
-        ("batch", &["batch"]),
-        ("undo", &["undo"]),
-        ("redo", &["redo"]),
-        ("session.hello", &["participants"]),
-        ("participant.list", &["participants"]),
-        ("compare.set", &["compare"]),
-        ("compare.get", &["compare"]),
-        ("history.log", &["git", "log"]),
-        ("selection.get", &["selection"]),
-        ("selection.set", &["select"]),
-        ("highlight.set", &["highlight"]),
-        ("highlight.clear", &["highlight"]),
-        ("activity.set", &["status"]),
-        ("view.get", &["view"]),
-        ("view.set", &["view", "set"]),
-        ("view.show", &["view", "show"]),
-        ("subscribe", &["watch"]),
-        ("request.cancel", &["cancel"]),
-        ("daemon.status", &["daemon", "status"]),
-        ("daemon.shutdown", &["daemon", "stop"]),
-    ];
+    // ryueda 15.C: the table is the library's, which `ryueda schema` reads.
+    let commands = ryueda::schema::COMMANDS;
     let methods = protocol_methods();
     assert_eq!(methods.len(), commands.len(), "{methods:?}");
     for m in methods {
@@ -3729,6 +3543,115 @@ fn symbols_from_the_cli() {
     p.fails(&["symbol", "delete", "r_small-2"], "not_found", 1);
 }
 
+/// Symbol ops are typed (ryueda 15.C): a lone op is a list of one, and a
+/// bad field's fault points at it with the names known.
+#[test]
+fn symbol_ops_are_typed_from_the_cli() {
+    let p = Pair::projects();
+    p.ok(&["symbol", "create", "R_Small", "--ops", RESISTOR]);
+    let one = p.ok(&[
+        "symbol",
+        "edit",
+        "r_small",
+        "--ops",
+        r#"{"op": "set", "pin": "1", "name": "A", "unit": null}"#,
+    ]);
+    assert_eq!(one["symbol"]["pins"]["1"]["name"], "A");
+    let e = p.fails(
+        &[
+            "symbol",
+            "edit",
+            "r_small",
+            "--ops",
+            r#"[{"op": "set", "pin": "1", "side": "upward"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/side");
+    assert_eq!(
+        e["details"]["known"],
+        json!(["left", "right", "up", "down"])
+    );
+    let e = p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--ops",
+            r#"[{"op": "add", "graphic": "rect", "start": [0, 0], "end": [1, 1], "fil": "body"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/fil");
+    // The walker's own checks still answer as they did.
+    let e = p.fails(
+        &[
+            "symbol",
+            "edit",
+            "r_small",
+            "--ops",
+            r#"[{"op": "remove", "pin": "9"}]"#,
+        ],
+        "pin_not_found",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/pin");
+}
+
+/// A template's `--pins` are read typed (ryueda 15.C): a bad pin type
+/// points at its field with the types known.
+#[test]
+fn symbol_pins_are_typed_from_the_cli() {
+    let p = Pair::projects();
+    let e = p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--template",
+            "ic",
+            "--pins",
+            r#"[{"number": "1", "name": "VDD", "type": "power_in"}, {"number": "2", "type": "inptu"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/1/type");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("input")),
+        "{e}"
+    );
+    let e = p.fails(
+        &[
+            "symbol",
+            "create",
+            "X",
+            "--template",
+            "ic",
+            "--pins",
+            r#"[{"number": "1", "type": "input", "colour": "red"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/pins/0/colour");
+    let made = p.ok(&[
+        "symbol",
+        "create",
+        "U",
+        "--template",
+        "ic",
+        "--pins",
+        r#"[{"number": "1", "name": "VDD", "type": "power_in"}]"#,
+    ]);
+    assert_eq!(made["symbol"]["pins"]["1"]["name"], "VDD");
+}
+
 /// A STEP file that parses.
 const STEP: &str = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('r','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1=CARTESIAN_POINT('',(0.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n";
 
@@ -3868,6 +3791,74 @@ fn testbenches_from_the_cli() {
     let (code, back) = p.run_in(&p.daemon, "board", &["sim", "show", "i2c"]);
     assert_eq!(code, 0, "{back}");
     assert_eq!(back["result"]["bench"], edited["bench"]);
+}
+
+/// ryueda 15.C: a testbench's ops are read typed. One op alone is a list
+/// of one, and a fault names the field at fault and what it takes, in
+/// process and through the daemon alike. Nothing refused is written.
+#[test]
+fn testbench_ops_are_refused_at_their_field() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "sim",
+        "create",
+        "T",
+        "--design",
+        "board",
+        "--ground",
+        "rail:gnd",
+        "--id",
+        "t",
+        "--ops",
+        r#"{"op": "add", "probe": "sda", "net": "sda"}"#,
+    ]);
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "t",
+            "--ops",
+            r#"[{"op": "set", "probe": "sda", "nett": "scl"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/nett");
+    assert_eq!(
+        e["details"]["known"],
+        json!(["probe", "net", "pin", "source"])
+    );
+    let e = p.fails(
+        &[
+            "sim", "create", "U", "--design", "board", "--ground", "rail:gnd", "--id", "u",
+            "--ops",
+            r#"[{"op": "add", "analysis": "tran", "kind": "tran", "stop": "1 us"},
+                {"op": "add", "measure": "m", "of": "sda", "what": "rise", "analysis": "tran", "unit": "ns"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/1/what");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("rise_time")),
+        "{e}"
+    );
+    let e = p.fails(
+        &[
+            "sim",
+            "edit",
+            "t",
+            "--ops",
+            r#"[{"op": "set", "ground": null}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/ground");
+    assert_eq!(p.ok(&["sim", "list"])["sims"].as_array().unwrap().len(), 1);
 }
 
 impl Pair {
@@ -5365,6 +5356,42 @@ fn footprints_and_library_components_from_the_cli() {
     p.ok(&["symbol", "delete", "r"]);
 }
 
+/// `--footprints` read typed (ryueda 15.C): a fault points at the field
+/// and names the fields a footprint takes.
+#[test]
+fn libcomp_footprints_faults_point_at_the_field() {
+    let p = Pair::projects();
+    let e = p.fails(
+        &[
+            "libcomp",
+            "create",
+            "X",
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--footprints",
+            r#"[{"footprint": "r_0402", "pin": {"1": ["1"]}}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/footprints/0/pin", "{e}");
+    assert_eq!(e["details"]["known"], json!(["footprint", "pins"]), "{e}");
+    let e = p.fails(
+        &[
+            "libcomp",
+            "edit",
+            "x",
+            "--footprints",
+            r#"[{"footprint": "r_0402", "pins": {"1": "1"}}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/footprints/0/pins/1", "{e}");
+}
+
 #[test]
 fn blocks_rails_classes_and_designs_from_the_cli() {
     let p = Pair::projects();
@@ -6231,6 +6258,34 @@ fn pdm_settings_and_properties_answer_alike_in_process_and_through_the_daemon() 
         1,
     );
     p.fails(&["props", "show", "nope"], "not_found", 1);
+    // ryueda 15.C: a declaration typed; its fault points into it.
+    p.ok(&[
+        "pdm",
+        "configure",
+        "--property",
+        r#"pitch={"type": "quantity", "dim": "length"}"#,
+    ]);
+    let e = p.fails(
+        &[
+            "pdm",
+            "configure",
+            "--property",
+            r#"finish={"type": "colour"}"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/properties/finish/type", "{e}");
+    p.fails(&["pdm", "configure", "--property", "finish"], "usage", 2);
+    p.ok(&["pdm", "configure", "--remove-property", "pitch"]);
+    // --approvals is an object: anything else is refused at its pointer
+    // (a usage error before 15.C).
+    let e = p.fails(
+        &["pdm", "configure", "--approvals", "[1]"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/approvals", "{e}");
 }
 
 #[test]
@@ -6832,6 +6887,23 @@ fn standards_from_the_cli() {
     assert!(!p.direct.join("board/library/standards.json").exists());
 }
 
+/// ryueda 15.C (#1196): `@FILE` is read from the folder the command runs
+/// as, `-C`'s, as ryucad's and ryuplm's are; the value parsers clap runs
+/// read it so too.
+#[test]
+fn a_json_file_is_read_relative_to_dash_c() {
+    let p = Pair::projects();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(top.join("board/ops.json"), RESISTOR).unwrap();
+        let (code, v) = p.run_in(
+            top,
+            "",
+            &["-C", "board", "symbol", "create", "R", "--ops", "@ops.json"],
+        );
+        assert_eq!(code, 0, "{v}");
+    }
+}
+
 /// #1196: a JSON-valued flag takes @FILE (here UTF-16 with its byte order
 /// mark, as Windows PowerShell 5.1's `>` writes it) and `-` (stdin), in
 /// process and through the daemon alike; only one flag of a command reads
@@ -6861,8 +6933,8 @@ fn json_flags_take_a_file_and_stdin() {
         assert_eq!(code, 0, "{v}");
         assert_eq!(v["result"]["standards"]["shapes"], "ansi", "{v}");
     }
-    // A missing file: a value parser's refusal is a usage error.
-    let e = p.fails(&["standards", "set", "@nope.json"], "usage", 2);
+    // A missing file: refused naming it.
+    let e = p.fails(&["standards", "set", "@nope.json"], "invalid_param", 1);
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
     // Two flags of one command can't both read stdin.
     for top in [&p.direct, &p.daemon] {
@@ -13364,7 +13436,15 @@ fn a_keepouts_unknown_key_is_refused() {
         "invalid_param",
         1,
     );
-    assert_eq!(e["details"]["param"], "layers", "{e}");
+    // ryueda 15.C: the typed read refuses it, pointing at it with the keys.
+    assert_eq!(e["details"]["pointer"], "/ops/0/layers", "{e}");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("layer")),
+        "{e}"
+    );
     let ops = r#"[{"rect":[1,1,2,2],"keep":["vias"],"layer":["top"]}]"#;
     p.ok(&["board", "keepout", "add", "b", "--ops", ops]);
 }
@@ -15051,6 +15131,45 @@ fn presets_from_the_cli() {
     assert_eq!(l["presets"].as_array().unwrap().len(), 2, "{l}");
 }
 
+/// ryueda 15.C: preset edit's JSON values (stackup, assembly) read from
+/// @FILE or stdin, as the JSON flags do; lengths stay as given.
+#[test]
+fn preset_edit_reads_json_values_from_a_file_and_stdin() {
+    let p = Pair::breakout();
+    p.ok(&["preset", "create", "acme-4l", "--from", "jlc-4l"]);
+    let stackup = p.ok(&["preset", "show", "jlc-4l"])["preset"]["stackup"].clone();
+    assert!(stackup.is_object(), "{stackup}");
+    p.write(
+        "board/stackup.json",
+        &format!("{}\n", serde_json::to_string_pretty(&stackup).unwrap()),
+    );
+    let e = p.ok(&[
+        "preset",
+        "edit",
+        "acme-4l",
+        "stackup=@stackup.json",
+        "clearance_nm=0.15mm",
+    ]);
+    assert_eq!(e["preset"]["stackup"], stackup, "{e}");
+    assert_eq!(e["preset"]["clearance_nm"], 150_000, "{e}");
+    for top in [&p.direct, &p.daemon] {
+        let out = p
+            .command_in(top, "board", &["preset", "edit", "acme-4l", "stackup=-"])
+            .write_stdin(stackup.to_string())
+            .output()
+            .unwrap();
+        let (code, v) = parse(out, top);
+        assert_eq!(code, 0, "{v}");
+        assert_eq!(v["result"]["preset"]["stackup"], stackup, "{v}");
+    }
+    let e = p.fails(
+        &["preset", "edit", "acme-4l", "stackup=@nope.json"],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+}
+
 /// A board's rules from the CLI (ryueda 7.B): a default and a class rule
 /// set, refused under the preset, shown with their sources, explained for
 /// a pair, unset again; a track drawn with no width takes its class's.
@@ -16485,6 +16604,35 @@ fn text_and_drawings_from_the_cli() {
         "--ops",
         &json!({"text": "REV B"}).to_string(),
     ]);
+    // ryueda 15.C (design 1366): one ask; a list of one is read as it, a
+    // second is refused at its index.
+    p.ok(&[
+        "board",
+        "drawing",
+        "edit",
+        id,
+        "rev",
+        "--ops",
+        &json!([{"text": "REV C"}]).to_string(),
+    ]);
+    let e = p.fails(
+        &[
+            "board",
+            "drawing",
+            "edit",
+            id,
+            "rev",
+            "--ops",
+            &json!([{"text": "A"}, {"text": "B"}]).to_string(),
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/1", "{e}");
+    assert!(
+        e["message"].as_str().unwrap().contains("ryueda batch"),
+        "{e}"
+    );
     p.ok(&["board", "export", id, "--out", "fabd"]);
     assert_ne!(gto("fab0"), gto("fabd"), "the text is in the top silk");
     for top in [&p.direct, &p.daemon] {
@@ -17485,6 +17633,32 @@ fn config_gets_and_sets_a_preference() {
         true,
         "its default: gone"
     );
+    // ryueda 15.C: a value from a file (its line ending dropped) or stdin.
+    fs::write(d.path().join("deps.json"), "[\"../boards\"]\n").unwrap();
+    let (code, v) = config(&["set", "pdm.dependents", "@deps.json"]);
+    assert_eq!(
+        (code, &v["result"]["value"]),
+        (0, &json!(["../boards"])),
+        "{v}"
+    );
+    let out = ryueda(&run)
+        .current_dir(d.path())
+        .args(["config", "set", "pdm.dependents", "-"])
+        .write_stdin("[\"../other\"]")
+        .output()
+        .unwrap();
+    let (code, v) = parse(out, d.path());
+    assert_eq!(
+        (code, &v["result"]["value"]),
+        (0, &json!(["../other"])),
+        "{v}"
+    );
+    let (code, v) = config(&["set", "pdm.dependents", "@nope.json"]);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (1, Some("invalid_param")),
+        "{v}"
+    );
 }
 
 /// A footprint by ops (ryueda 7.F): one pad, a courtyard, a reference.
@@ -17656,6 +17830,37 @@ fn a_footprint_is_created_from_the_cli() {
         "invalid_param",
         1,
     );
+}
+
+/// `--ops` read typed (ryueda 15.C): a fault names the field at fault
+/// and what it wanted (#1574's drill), and one op alone is a list of one.
+#[test]
+fn footprint_ops_faults_point_at_the_field() {
+    let p = Pair::projects();
+    let e = p.fails(
+        &["footprint", "create", "Hole", "--ops", r#"[{"op": "add", "pad": null, "kind": "npth", "shape": "circle", "at": [0, 0], "size": ["3", "3"], "drill": {"diameter": "3"}, "layers": ["copper.all"]}]"#],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/drill/shape", "{e}");
+    let e = p.fails(
+        &["footprint", "create", "X", "--ops", r#"[{"op": "add", "graphic": null, "type": "rect", "layer": "courtyard.top", "keeps": ["tracks"]}]"#],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/ops/0/keeps", "{e}");
+    assert!(
+        e["details"]["known"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("width")),
+        "{e}"
+    );
+    let made = p.ok(&[
+        "footprint", "create", "One", "--ops",
+        r#"{"op": "add", "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at": [0, 0], "size": ["1", "1"], "layers": ["copper.top"]}"#,
+    ]);
+    assert_eq!(made["added"], json!(["p1"]), "{made}");
 }
 
 #[test]

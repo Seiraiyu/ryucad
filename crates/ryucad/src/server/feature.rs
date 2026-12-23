@@ -189,11 +189,14 @@ pub(super) fn built(
     session: &mut Session,
     pid: &Id,
     ty: &str,
-    given: Given,
+    mut given: Given,
     id: Option<&str>,
     list: &[Id],
     at: usize,
 ) -> Result<(Feature, Option<Value>)> {
+    // A `query:` reference names what the features before it built
+    // (#1636): resolved here, so the file holds names.
+    crate::query::resolve_given(session, pid, &list[..at], &mut given)?;
     let unit = session.project().manifest.default_unit;
     let p = session.project().part(pid)?;
     let env = p.env.clone();
@@ -397,6 +400,12 @@ pub(crate) fn feature_edit(
 ) -> Result<Value> {
     let (pid, fid) = (part_id(part)?, feature_id(id)?);
     let unit = session.project().manifest.default_unit;
+    let mut given = given;
+    {
+        let list = order(session.project().part(&pid)?)?;
+        let at = list.iter().position(|f| *f == fid).unwrap_or(list.len());
+        crate::query::resolve_given(session, &pid, &list[..at], &mut given)?;
+    }
     let (old, env) = {
         let p = session.project().part(&pid)?;
         (feature(p, &fid)?.clone(), p.env.clone())

@@ -329,6 +329,53 @@ fn unsolved(id: &Id, report: &Report) -> Error {
     .with("report", report.to_json())
 }
 
+/// A sketch whose constraints are redundant or in conflict (#1665): the
+/// message names the first redundant set (else the first conflicting
+/// one) and the constraint to drop, the one of the set this edit added
+/// last (`added`, in order), else the set's last; `hint` says the same.
+fn overconstrained(id: &Id, report: &Report, added: &[Id]) -> Error {
+    let (set, says) = match (report.redundant.first(), report.conflicting.first()) {
+        (Some(s), _) => (s, "say the same thing"),
+        (None, Some(s)) => (s, "can't all hold"),
+        (None, None) => {
+            return Error::new(
+                Code::SketchOverconstrained,
+                format!("sketch {id}: some constraints are redundant or in conflict"),
+            )
+            .with("feature", id)
+            .with("report", report.to_json());
+        }
+    };
+    let drop = added
+        .iter()
+        .rev()
+        .find(|a| set.contains(a))
+        .or_else(|| set.last())
+        .expect("a set has members");
+    let names: Vec<&str> = set.iter().map(Id::as_str).collect();
+    let why = if added.contains(drop) {
+        "the last of them this edit adds"
+    } else {
+        "the last of them"
+    };
+    Error::new(
+        Code::SketchOverconstrained,
+        format!(
+            "sketch {id}: constraints {} {says}; remove {drop}, {why}",
+            names.join(", ")
+        ),
+    )
+    .with("feature", id)
+    .with("report", report.to_json())
+    .with(
+        "hint",
+        format!(
+            "leave out {drop} (on a written sketch, {{\"op\": \"remove\", \"id\": \"{drop}\"}}): \
+             the rest of the set already holds what it says"
+        ),
+    )
+}
+
 /// What a sketch reads from outside itself: the frame of its plane, and
 /// where its projected entities go.
 #[derive(Clone, Debug, PartialEq)]
@@ -1291,12 +1338,7 @@ pub fn edit(
         return Err(unsolved(&fid, &report));
     }
     if report.state == State::Over {
-        return Err(Error::new(
-            Code::SketchOverconstrained,
-            format!("sketch {fid}: some constraints are redundant or in conflict"),
-        )
-        .with("feature", &fid)
-        .with("report", report.to_json()));
+        return Err(overconstrained(&fid, &report, &applied.added));
     }
     // Whether the solve moved anything.
     let changed = solved != s;
@@ -2073,6 +2115,20 @@ pub(crate) mod tests {
         assert_eq!(
             e.details["report"]["redundant"][0],
             json!(["c1", "c2", "c6"])
+        );
+        // It names the set and the one to drop (#1665): c6, which this
+        // edit adds.
+        assert!(
+            e.message
+                .contains("constraints c1, c2, c6 say the same thing; remove c6"),
+            "{e}"
+        );
+        assert!(
+            e.details["hint"]
+                .as_str()
+                .unwrap()
+                .starts_with("leave out c6"),
+            "{e}"
         );
         let e = call(
             &mut s,

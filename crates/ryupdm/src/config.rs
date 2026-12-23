@@ -218,6 +218,45 @@ impl Decl {
     }
 }
 
+/// A custom property's declaration as `pdm configure --property` takes
+/// it (ryueda 15.C): its fields typed, so a fault names the field and
+/// what it wanted. [`Decl::from_json`] still judges it whole: a `dim`
+/// only with `quantity` and known, `values` only with `enum`, non-empty
+/// and unique.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Declaration {
+    #[serde(rename = "type")]
+    pub ty: TypeName,
+    /// A quantity's dimension, as ryucad names it: `length`, `voltage`, …
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim: Option<String>,
+    /// An enum's values: non-empty, unique strings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<Vec<String>>,
+    /// Whether a release needs it (false unless given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    /// Whether a release pins it (true unless given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revising: Option<bool>,
+}
+
+/// A declaration's `type`, as [`Type::name`] writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TypeName {
+    String,
+    Text,
+    Integer,
+    Number,
+    Quantity,
+    Boolean,
+    Enum,
+}
+
 /// The properties ryupdm understands, which a project can't redeclare.
 pub const CORE: [&str; 8] = [
     "number",
@@ -924,6 +963,34 @@ pub fn branch_name(b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 15.C: a declaration read typed writes back as given and means
+    /// what `Decl::from_json` reads it as; an unknown type or field doesn't
+    /// read.
+    #[test]
+    fn declarations_read_typed_as_decl_reads_them() {
+        for v in [
+            json!({"type": "quantity", "dim": "length"}),
+            json!({"type": "string"}),
+            json!({"type": "text", "required": true, "revising": false}),
+            json!({"type": "enum", "values": ["matte", "gloss"]}),
+            json!({"type": "boolean", "required": false}),
+            json!({"type": "integer"}),
+            json!({"type": "number", "revising": true}),
+        ] {
+            let d: Declaration = serde_json::from_value(v.clone()).unwrap();
+            let back = serde_json::to_value(&d).unwrap();
+            assert_eq!(back, v);
+            assert_eq!(
+                Decl::from_json(&back, "/p").unwrap(),
+                Decl::from_json(&v, "/p").unwrap()
+            );
+        }
+        assert!(serde_json::from_value::<Declaration>(json!({"type": "colour"})).is_err());
+        assert!(
+            serde_json::from_value::<Declaration>(json!({"type": "string", "size": 1})).is_err()
+        );
+    }
 
     #[test]
     fn package_formats_default_by_product() {
