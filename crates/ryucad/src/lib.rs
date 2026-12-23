@@ -136,6 +136,7 @@ pub mod playback;
 pub mod process;
 pub mod profile;
 pub mod proto;
+pub mod query;
 pub mod rebuild;
 pub mod redline;
 pub mod reference;
@@ -159,6 +160,7 @@ pub mod surface;
 pub mod sweep_view;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod text;
 pub mod thread;
 pub mod transfer;
 pub mod tweak;

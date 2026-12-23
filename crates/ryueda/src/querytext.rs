@@ -311,6 +311,7 @@ fn build(key: &str, op: &str, value: Value, term: &str, at: usize) -> Result<Que
             "pin_type" => Query::PinType(v.into()),
             "idiom" => Query::Idiom(v.into()),
             "region" => Query::Region(v.into()),
+            "touching" => Query::Touching(v.into()),
             "where" => Query::Where(v.into()),
             "dnp" => match v {
                 "true" => Query::Dnp(true),
@@ -417,6 +418,7 @@ fn pair(q: &Query) -> Option<(&'static str, &str)> {
         Query::PinType(v) => ("pin_type", v),
         Query::Idiom(v) => ("idiom", v),
         Query::Region(v) => ("region", v),
+        Query::Touching(v) => ("touching", v),
         Query::Where(v) => ("where", v),
         _ => return None,
     })

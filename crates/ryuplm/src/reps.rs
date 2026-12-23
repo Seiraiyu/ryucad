@@ -1130,6 +1130,38 @@ pub(crate) mod tests {
 
     #[cfg(feature = "cad")]
     #[test]
+    fn a_reference_part_is_no_line() {
+        let d = tempfile::tempdir().unwrap();
+        let mech = d.path().canonicalize().unwrap().join("mech");
+        cad_project(
+            &mech,
+            &pid(3),
+            &["bolt", "can", "stud"],
+            &[("crusher", &[("bolt", 4), ("can", 3), ("stud", 3)])],
+        );
+        for part in ["can", "stud"] {
+            fs::write(
+                mech.join(format!("parts/{part}/properties.json")),
+                crate::canonical::to_string(&serde_json::json!(
+                    {"format": 3, "kind": "ryupdm.properties", "role": "reference"}
+                )),
+            )
+            .unwrap();
+        }
+        let src = crate::source::Folder(&mech);
+        let project = ryucad_doc::doc::project::Project::load_from(&mech, &src).unwrap();
+        let mut cache = ryupdm::structure::Cache::new();
+        let crusher = Id::parse("crusher", "part").unwrap();
+        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &crusher).unwrap();
+        let got: Vec<(String, u64)> = lines
+            .iter()
+            .map(|l| (l.part.to_string(), l.quantity))
+            .collect();
+        assert_eq!(got, [("bolt".into(), 4)]);
+    }
+
+    #[cfg(feature = "cad")]
+    #[test]
     fn ryucad_lines_are_the_assemblys_children() {
         let d = tempfile::tempdir().unwrap();
         let top = d.path().canonicalize().unwrap();

@@ -1,6 +1,6 @@
 name: e2e
 
-# Design 1606 (ryucad 56): every published ryucad, ryueda and ryudfm tag,
+# Design 1606 (ryucad 56): every published ryucad, ryueda, ryudfm and ryuplm tag,
 # pre-release or final, installed with the release's own installer on
 # macOS ARM, Linux x64 and ARM, and Windows; the product's smoke script
 # and scripts/e2e/<product>/*.sh run against what was installed; one
@@ -11,12 +11,12 @@ name: e2e
 # for fixes to the app's window or to drawing on real GPUs.
 on:
   workflow_run:
-    workflows: ["Release", "ryueda release", "ryudfm release"]
+    workflows: ["Release", "ryueda release", "ryudfm release", "ryuplm release"]
     types: [completed]
   workflow_dispatch:
     inputs:
       tag:
-        description: "a published tag: v0.13.1-pre.1, ryueda-v0.3.2-pre.1, ryudfm-v0.1.0-pre.1"
+        description: "a published tag: v0.13.1-pre.1, ryueda-v0.3.2-pre.1, ryudfm-v0.1.0-pre.1, ryuplm-v0.2.1-pre.1"
         required: true
   pull_request:
     paths: [".github/workflows/e2e.yml"]
@@ -57,7 +57,7 @@ jobs:
             pull_request)
               list=$(gh release list -R "$GITHUB_REPOSITORY" -L 200 --json tagName,isPrerelease \
                 -q '.[] | select(.isPrerelease) | .tagName')
-              tags=$(for p in 'v[0-9]' 'ryueda-v' 'ryudfm-v'; do
+              tags=$(for p in 'v[0-9]' 'ryueda-v' 'ryudfm-v' 'ryuplm-v'; do
                 printf '%s\n' "$list" | grep -m 1 "^$p" || echo "::notice::no published $p pre-release to test" >&2
               done)
               ;;
@@ -67,8 +67,9 @@ jobs:
             case "$tag" in
               ryueda-v*) product=ryueda; version=${tag#ryueda-v}; installer=install-ryueda; workflow=ryueda-release.yml; app=true ;;
               ryudfm-v*) product=ryudfm; version=${tag#ryudfm-v}; installer=install-ryudfm; workflow=ryudfm-release.yml; app=false ;;
+              ryuplm-v*) product=ryuplm; version=${tag#ryuplm-v}; installer=install-ryuplm; workflow=ryuplm-release.yml; app=true ;;
               v[0-9]*) product=ryucad; version=${tag#v}; installer=install; workflow=release.yml; app=true ;;
-              *) echo "::notice::$tag is no ryucad, ryueda or ryudfm tag: no e2e"; continue ;;
+              *) echo "::notice::$tag is no ryucad, ryueda, ryudfm or ryuplm tag: no e2e"; continue ;;
             esac
             if ! gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
               echo "::notice::$tag has no published release: no e2e"
@@ -207,6 +208,7 @@ jobs:
             ryucad) RYUCAD_SMOKE_RELEASE=1 RYUCAD_REQUIRE_GPU=1 sh scripts/smoke.sh "$EXE" "$APPEXE" ;;
             ryueda) RYUEDA_REQUIRE_GPU=1 sh scripts/smoke-ryueda.sh "$EXE" "" "$APPEXE" ;;
             ryudfm) sh scripts/smoke-ryudfm.sh "$EXE" ;;
+            ryuplm) RYUPLM_REQUIRE_GPU=1 sh scripts/smoke-ryuplm.sh "$EXE" "$APPEXE" ;;
           esac 2>&1 | tee "$LOGS/smoke.log"
       - if: ${{ !cancelled() }}
         id: repros

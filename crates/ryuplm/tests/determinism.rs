@@ -63,7 +63,12 @@ fn structure_answers_the_same_everywhere() {
     // An edited copy: every seventh item's first line doubled, every
     // eleventh's last line removed.
     let mut b = cat.clone();
-    for (k, item) in b.items.values_mut().enumerate() {
+    for (k, item) in b
+        .items
+        .values_mut()
+        .map(std::sync::Arc::make_mut)
+        .enumerate()
+    {
         if k % 7 == 0
             && let Some(l) = item.bom.first_mut()
         {
@@ -406,7 +411,7 @@ fn costs_answer_the_same_everywhere() {
     g.section("diff").str(&d.to_string());
     // Cost never revises: every item hashes as it would without one.
     for (id, item) in &cat.items {
-        let mut bare = item.clone();
+        let mut bare = ryuplm::item::Item::clone(item);
         bare.cost = None;
         assert_eq!(
             ryuplm::pdm::content_of(item),
@@ -452,7 +457,7 @@ fn ecos_answer_the_same_everywhere() {
     let base_cat = Catalogue::load(&base).unwrap();
     let mut now = files.clone();
     for id in cat.items.keys().take(40) {
-        let mut i = cat.items[id].clone();
+        let mut i = ryuplm::item::Item::clone(&cat.items[id]);
         i.description = Some("changed".into());
         now.insert(ryuplm::ids::item_path(id), i.to_text().into_bytes());
     }

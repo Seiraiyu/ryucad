@@ -23,8 +23,15 @@ pub const FORMAT: u64 = 5;
 /// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
 /// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
-    // A pad's paste use (ryueda 16.B).
-    if f.pads.values().any(|p| p.paste.is_some()) {
+    // A pad's paste use (ryueda 16.B), or a standoff (ryueda 16.E,
+    // question 2258).
+    // A keepout's height too (16.E).
+    // A declared net tie (ryueda 16.E) too.
+    if f.pads.values().any(|p| p.paste.is_some())
+        || f.standoff_nm.is_some()
+        || !f.net_ties.is_empty()
+        || f.keepouts.values().any(|k| k.max_height_nm.is_some())
+    {
         return 5;
     }
     if !f.jumpers.is_empty() {
@@ -74,12 +81,21 @@ pub struct Footprint {
     /// what height keepouts judge; ryucad's PCBA import measures it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_nm: Option<i64>,
+    /// How far its body's underside stands off the board (ryueda 16.E):
+    /// a part's height span is `[standoff_nm, height_nm]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standoff_nm: Option<i64>,
     /// Pads joined inside the part (KiCad's jumper pad groups; ryueda
     /// 22.C): each group by pad number, a group of one number every pad
     /// of that number. Connectivity takes a group's pads as joined, so
     /// the board needs no copper between them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub jumpers: Vec<Vec<String>>,
+    /// Pads a declared net tie joins (KiCad's `net_tie_pad_groups`; ryueda
+    /// 16.E): the board judges copper between them as the tie, not a
+    /// short, when the part's jumper is bridged. Format 5.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub net_ties: Vec<Vec<String>>,
 }
 
 /// How the footprint is mounted, as a placement file reads it.
@@ -144,7 +160,7 @@ fn margin_lengths(m: &Margins) -> Vec<i64> {
 }
 
 /// How copper pours meet a pad.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ZoneConnect {
     None,
@@ -221,7 +237,7 @@ impl Pad {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PadKind {
     Smd,
@@ -236,7 +252,9 @@ pub enum PadKind {
 /// What happens to a via's or through pad's copper on a layer where
 /// nothing of its net connects (ryueda 22.B, #1402; Altium's unused pad
 /// removal, KiCad's `remove_unused_layers` and `keep_end_layers`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Unused {
     /// Copper on every layer it spans.
@@ -286,7 +304,7 @@ pub struct PadStack {
     pub layers: BTreeMap<crate::board::file::CopperLayer, LayerPad>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PadProperty {
     Bga,
@@ -298,7 +316,7 @@ pub enum PadProperty {
     Mechanical,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Corner {
     TopLeft,
@@ -307,14 +325,14 @@ pub enum Corner {
     BottomRight,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Anchor {
     Circle,
     Rect,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PadShape {
     Circle,
@@ -369,7 +387,7 @@ pub struct Thermal {
 }
 
 /// A drawn shape: on a layer as a graphic, or in a custom pad's frame.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Shape {
     Line {
@@ -487,10 +505,17 @@ pub struct Keepout {
     pub polygon: Vec<Point>,
     pub keeps: Vec<Keep>,
     pub layers: Vec<String>,
+    /// An access keepout's height (ryueda 16.E, format 5): other parts
+    /// taller than this, on its side, may not reach under it; 0 keeps
+    /// every part out (a programming clip's legs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height_nm: Option<i64>,
 }
 
 /// What a keepout keeps out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Keep {
     Copper,
@@ -560,7 +585,7 @@ pub enum Model {
 }
 
 /// A part of a ryucad project in the same repository.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RyucadModel {
     pub project: String,
@@ -973,6 +998,20 @@ impl Footprint {
                             format!("jumper group {g} names pad {n:?}, which the footprint hasn't"),
                         )
                         .with("pointer", format!("/jumpers/{g}/{i}"))
+                        .with("reason", "jumper_pad_unknown"),
+                    );
+                }
+            }
+        }
+        for (g, group) in self.net_ties.iter().enumerate() {
+            for (i, n) in group.iter().enumerate() {
+                if !self.pads.values().any(|p| p.number.as_deref() == Some(n)) {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!("net tie {g} names pad {n:?}, which the footprint hasn't"),
+                        )
+                        .with("pointer", format!("/net_ties/{g}/{i}"))
                         .with("reason", "jumper_pad_unknown"),
                     );
                 }

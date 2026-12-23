@@ -1004,7 +1004,10 @@ pub(crate) fn working(
         } => {
             let by = caller_by(live.as_deref_mut(), me);
             let suggest = match suggest {
-                Some(s) => Some(suggestion(session, live, me, &s, job)?),
+                Some(s) => {
+                    let v = serde_json::to_value(&s).expect("a suggestion serializes");
+                    Some(suggestion(session, live, me, &v, job)?)
+                }
                 None => None,
             };
             crate::comment::add(
@@ -1819,7 +1822,7 @@ fn dispatch(
             template.as_deref(),
             &pins,
             &pin_table,
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::SymbolEdit {
@@ -1835,7 +1838,7 @@ fn dispatch(
             name.as_deref(),
             units,
             class.as_deref(),
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::SymbolShow { symbol, .. } => libcmd::symbol_show(session.project(), &symbol),
@@ -2057,7 +2060,7 @@ fn dispatch(
             id.as_deref(),
             mount.as_deref(),
             height.as_deref(),
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::FootprintEdit {
@@ -2081,7 +2084,7 @@ fn dispatch(
                 flags,
                 height,
             },
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::FootprintDelete {
@@ -2409,8 +2412,8 @@ fn dispatch(
                 to_model: Some(to_model),
                 from_termination,
                 to_termination,
-                band,
-                limits,
+                band: band.map(|b| serde_json::to_value(b).expect("inputs serialize")),
+                limits: limits.map(|l| serde_json::to_value(l).expect("inputs serialize")),
             },
             all_controlled,
             expected_revision.as_deref(),
@@ -2442,8 +2445,8 @@ fn dispatch(
                 to_model,
                 from_termination,
                 to_termination,
-                band,
-                limits,
+                band: band.map(|b| serde_json::to_value(b).expect("inputs serialize")),
+                limits: limits.map(|l| serde_json::to_value(l).expect("inputs serialize")),
             },
             expected_revision.as_deref(),
         ),
@@ -2481,7 +2484,7 @@ fn dispatch(
                 ground: &ground,
                 scope: scope.as_deref(),
                 id: id.as_deref(),
-                ops: &ops,
+                ops: &crate::input::values(&ops.0),
             },
             expected_revision.as_deref(),
         ),
@@ -2494,7 +2497,7 @@ fn dispatch(
             session,
             &sim,
             name.as_deref(),
-            &ops,
+            &crate::input::values(&ops.0),
             expected_revision.as_deref(),
         ),
         Request::SimDelete {
@@ -2584,7 +2587,15 @@ fn dispatch(
                 revisions,
                 release_branch,
                 pattern,
-                properties,
+                properties: properties
+                    .into_iter()
+                    .map(|(k, d)| {
+                        (
+                            k,
+                            serde_json::to_value(d).expect("a declaration serializes"),
+                        )
+                    })
+                    .collect(),
                 approvals,
                 bump,
                 force,
@@ -2819,7 +2830,9 @@ fn dispatch(
             &name,
             &design,
             rect.as_ref(),
-            outline.as_ref(),
+            outline
+                .map(|o| serde_json::to_value(o).expect("inputs serialize"))
+                .as_ref(),
             envelope.as_deref(),
             layers,
             preset.as_deref(),
@@ -2857,10 +2870,16 @@ fn dispatch(
             session,
             &board,
             name.as_deref(),
-            outline.as_ref(),
-            cutouts.as_ref(),
+            outline
+                .map(|o| serde_json::to_value(o).expect("inputs serialize"))
+                .as_ref(),
+            cutouts
+                .map(|c| serde_json::to_value(c).expect("inputs serialize"))
+                .as_ref(),
             layers,
-            stackup.as_ref(),
+            stackup
+                .map(|s| serde_json::to_value(s).expect("inputs serialize"))
+                .as_ref(),
             preset.as_deref(),
             expected_revision.as_deref(),
         ),
@@ -2898,7 +2917,7 @@ fn dispatch(
             let asks = if ops.is_none() && r#ref.is_none() {
                 Vec::new()
             } else {
-                crate::board::route::asks(ops, one)?
+                crate::board::route::asks(crate::board::asks::list(ops), one)?
             };
             crate::board::cmd::place(session, &board, asks, expected_revision.as_deref())
         }
@@ -2912,7 +2931,12 @@ fn dispatch(
             ask,
             expected_revision,
             ..
-        } => crate::board::routecmd::route(session, &board, &ask, expected_revision.as_deref()),
+        } => crate::board::routecmd::route(
+            session,
+            &board,
+            &serde_json::to_value(&ask.0).expect("inputs serialize"),
+            expected_revision.as_deref(),
+        ),
         Request::BoardTune {
             board,
             ask,
@@ -2924,7 +2948,12 @@ fn dispatch(
             ask,
             expected_revision,
             ..
-        } => crate::board::paircmd::pair(session, &board, &ask, expected_revision.as_deref()),
+        } => crate::board::paircmd::pair(
+            session,
+            &board,
+            &serde_json::to_value(&ask.0).expect("inputs serialize"),
+            expected_revision.as_deref(),
+        ),
         Request::BoardTrackDrag {
             board,
             ask,
@@ -2951,7 +2980,7 @@ fn dispatch(
             crate::board::route::track_add(
                 session,
                 &board,
-                crate::board::route::asks(ops, one)?,
+                crate::board::route::asks(crate::board::asks::list(ops), one)?,
                 expected_revision.as_deref(),
             )
         }
@@ -2964,17 +2993,20 @@ fn dispatch(
             path,
             lock,
             expected_revision,
-        } => crate::board::route::track_edit(
-            session,
-            &board,
-            &track,
-            net.as_deref(),
-            layer.as_deref(),
-            width.as_deref(),
-            path.as_ref(),
-            lock,
-            expected_revision.as_deref(),
-        ),
+        } => {
+            let path = path.map(|p| serde_json::to_value(p).expect("inputs serialize"));
+            crate::board::route::track_edit(
+                session,
+                &board,
+                &track,
+                net.as_deref(),
+                layer.as_deref(),
+                width.as_deref(),
+                path.as_ref(),
+                lock,
+                expected_revision.as_deref(),
+            )
+        }
         Request::BoardSwap {
             board,
             reference,
@@ -3045,7 +3077,7 @@ fn dispatch(
             crate::board::route::via_add(
                 session,
                 &board,
-                crate::board::route::asks(ops, one)?,
+                crate::board::route::asks(crate::board::asks::list(ops), one)?,
                 expected_revision.as_deref(),
             )
         }
@@ -3088,7 +3120,7 @@ fn dispatch(
             crate::board::route::hole_add(
                 session,
                 &board,
-                crate::board::route::asks(ops, one)?,
+                crate::board::route::asks(crate::board::asks::list(ops), one)?,
                 expected_revision.as_deref(),
             )
         }
@@ -3103,7 +3135,9 @@ fn dispatch(
             board, codes, si, ..
         } => crate::board::cmd::drc(session, &board, &codes, si),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
-        Request::BoardRulesShow { board } => crate::board::rulecmd::show(session.project(), &board),
+        Request::BoardRulesShow { board, builtin } => {
+            crate::board::rulecmd::show(session.project(), &board, builtin)
+        }
         Request::BoardRulesSet {
             board,
             class,
@@ -3143,8 +3177,10 @@ fn dispatch(
             session,
             &board,
             &id,
-            &scope,
-            scope2.as_ref(),
+            &serde_json::to_value(&scope).expect("inputs serialize"),
+            scope2
+                .map(|q| serde_json::to_value(q).expect("inputs serialize"))
+                .as_ref(),
             priority,
             label.as_deref(),
             &set,
@@ -3165,8 +3201,12 @@ fn dispatch(
             session,
             &board,
             &id,
-            scope.as_ref(),
-            scope2.as_ref(),
+            scope
+                .map(|q| serde_json::to_value(q).expect("inputs serialize"))
+                .as_ref(),
+            scope2
+                .map(|q| serde_json::to_value(q).expect("inputs serialize"))
+                .as_ref(),
             no_scope2,
             priority,
             label.as_deref(),
@@ -3344,7 +3384,7 @@ fn dispatch(
         } => crate::board::drawcmd::add(
             session,
             &board,
-            crate::board::route::asks(Some(ops), Value::Null)?,
+            crate::board::route::asks(crate::board::asks::list(Some(ops)), Value::Null)?,
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingEdit {
@@ -3356,7 +3396,7 @@ fn dispatch(
             session,
             &board,
             &drawing,
-            &ops,
+            &serde_json::to_value(&ops.0).expect("inputs serialize"),
             expected_revision.as_deref(),
         ),
         Request::BoardDrawingDelete {
@@ -3383,7 +3423,7 @@ fn dispatch(
             crate::board::keepcmd::add(
                 session,
                 &board,
-                crate::board::route::asks(ops, one)?,
+                crate::board::route::asks(crate::board::asks::list(ops), one)?,
                 expected_revision.as_deref(),
             )
         }
@@ -3409,6 +3449,47 @@ fn dispatch(
         } => {
             crate::board::keepcmd::delete(session, &board, &keepouts, expected_revision.as_deref())
         }
+        Request::BoardRoomAdd {
+            board,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            id,
+            ops,
+            expected_revision,
+        } => {
+            let sides = (!sides.is_empty()).then(|| json!(sides));
+            let one = json!({"contour": contour, "rect": rect, "parts": parts,
+                             "sides": sides, "strict": strict, "id": id});
+            crate::board::roomcmd::add(
+                session,
+                &board,
+                crate::board::route::asks(ops, one)?,
+                expected_revision.as_deref(),
+            )
+        }
+        Request::BoardRoomEdit {
+            board,
+            room,
+            contour,
+            rect,
+            parts,
+            sides,
+            strict,
+            expected_revision,
+        } => {
+            let sides = (!sides.is_empty()).then(|| json!(sides));
+            let a = json!({"contour": contour, "rect": rect, "parts": parts,
+                           "sides": sides, "strict": strict});
+            crate::board::roomcmd::edit(session, &board, &room, &a, expected_revision.as_deref())
+        }
+        Request::BoardRoomDelete {
+            board,
+            rooms,
+            expected_revision,
+        } => crate::board::roomcmd::delete(session, &board, &rooms, expected_revision.as_deref()),
         Request::BoardPourAdd {
             board,
             net,
@@ -3435,7 +3516,7 @@ fn dispatch(
             crate::board::pourcmd::add(
                 session,
                 &board,
-                crate::board::route::asks(ops, one)?,
+                crate::board::route::asks(crate::board::asks::list(ops), one)?,
                 expected_revision.as_deref(),
             )
         }
@@ -4038,7 +4119,11 @@ fn dispatch(
         Request::StandardsSet {
             patch,
             expected_revision,
-        } => crate::standards::set(session, &patch, expected_revision.as_deref()),
+        } => crate::standards::set(
+            session,
+            &serde_json::to_value(&patch).expect("a patch serializes"),
+            expected_revision.as_deref(),
+        ),
         Request::LayoutInstructions { block } => {
             crate::schemcmd::instructions(session.project(), &block)
         }

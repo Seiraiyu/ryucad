@@ -215,7 +215,9 @@ impl PaperSize {
 }
 
 /// ISO A4 to A0 and ANSI A to E.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PaperSize {
     A4,
@@ -231,7 +233,9 @@ pub enum PaperSize {
     AnsiE,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {
     #[default]
@@ -1627,12 +1631,14 @@ impl Project {
                 let path = lib.path(ObjKind::Libcomp, id);
                 let sim = crate::sim::check::check(c, symbol.as_ref().ok().copied(), lib);
                 let si = crate::si::binding::check(c, symbol.as_ref().ok().copied(), lib);
+                let jumper = c.judge_jumper(symbol.as_ref().ok().copied());
                 let faults = c
                     .check(symbol, &footprints)
                     .into_iter()
                     .chain(c.check_data())
                     .chain(sim)
                     .chain(si)
+                    .chain(jumper)
                     .map(|f| f.with("path", &path))
                     .collect();
                 found.push((alias.clone(), id.clone(), faults));

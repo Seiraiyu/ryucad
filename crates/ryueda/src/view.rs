@@ -34,7 +34,7 @@ pub struct View {
 }
 
 /// A board as a participant shows it (design 1035).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BoardView {
     /// The board's ID.
@@ -95,7 +95,7 @@ impl BoardView {
 
 /// Where a window looks, in the sheet's frame (nanometres, y up): the
 /// window's centre, and how many nanometres a point spans.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Camera {
     pub centre_nm: [i64; 2],

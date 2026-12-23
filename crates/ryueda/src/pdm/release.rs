@@ -38,6 +38,9 @@ fn property_problems(pdm: &ryupdm::props::Pdm, part: &Id, config: &Config) -> Ve
         (Ok(_), None) => return Vec::new(),
     };
     let mut out: Vec<Value> = pp.faults.iter().map(|e| json!(e)).collect();
+    if props.values.contains_key("role") {
+        out.push(json!(super::role_unsupported(part)));
+    }
     for name in ryupdm::props::missing(config, &props) {
         out.push(json!(
             Error::new(
@@ -1195,6 +1198,22 @@ mod tests {
         )
         .unwrap();
         s.reload().unwrap();
+    }
+
+    #[test]
+    fn a_reference_role_is_a_release_problem() {
+        let mut files: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+        files.insert(
+            "properties/d.json".into(),
+            br#"{"format":3,"kind":"ryupdm.properties","number":"100-0001","role":"reference"}"#
+                .to_vec(),
+        );
+        let d = Id::parse("d", "part").unwrap();
+        let pdm =
+            ryupdm::props::Pdm::of_for::<crate::Eda>(&files, [d.clone()], ryu_doc::units::Unit::Mm);
+        let p = property_problems(&pdm, &d, &Config::default());
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].to_string().contains("\"role\""), "{p:?}");
     }
 
     #[test]

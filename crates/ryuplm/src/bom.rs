@@ -132,61 +132,79 @@ pub fn cycle_error(c: &[Id]) -> Error {
 /// doesn't read (`invalid_quantity`), a child this catalogue hasn't
 /// (`bom_item_missing`), each at its line, then every cycle of own lines.
 pub fn judge(cat: &Catalogue) -> Vec<Error> {
+    let mut out: Vec<Error> = cat
+        .items
+        .iter()
+        .flat_map(|(id, item)| line_faults(cat, id, item))
+        .collect();
+    out.extend(cycle_faults(cat));
+    out
+}
+
+/// Item `id`'s own lines' faults, each at its line: what [`judge`] gives
+/// it before the cycles. They read the item and whether its children are
+/// the catalogue's, nothing else.
+pub fn line_faults(cat: &Catalogue, id: &Id, item: &crate::item::Item) -> Vec<Error> {
     let own = &cat.manifest.project;
     let mut out = Vec::new();
-    for (id, item) in &cat.items {
-        for (i, l) in item.bom.iter().enumerate() {
-            let at = format!("/bom/{i}");
-            if !quantity_ok(&l.quantity) {
-                out.push(
-                    Error::new(
-                        Code::InvalidQuantity,
-                        format!(
-                            "item {id}: line {} has quantity {:?}: a positive decimal number, in the child's unit",
-                            l.line, l.quantity
-                        ),
-                    )
-                    .with("item", id)
-                    .with("line", &l.line)
-                    .with("pointer", format!("{at}/quantity")),
-                );
-            }
-            if let Some(u) = &l.unit
-                && !crate::item::UNITS.contains(&u.as_str())
-            {
-                out.push(
-                    Error::new(
-                        Code::InvalidQuantity,
-                        format!(
-                            "item {id}: line {} has unit {u:?}: each, m, m2, m3, kg or l",
-                            l.line
-                        ),
-                    )
-                    .with("item", id)
-                    .with("line", &l.line)
-                    .with("pointer", format!("{at}/unit")),
-                );
-            }
-            if local(own, &l.item).is_some_and(|c| !cat.items.contains_key(c)) {
-                out.push(
-                    Error::new(
-                        Code::BomItemMissing,
-                        format!(
-                            "item {id}: line {} names item {}, which the catalogue hasn't",
-                            l.line,
-                            l.item.text()
-                        ),
-                    )
-                    .with("item", id)
-                    .with("line", &l.line)
-                    .with("child", l.item.text())
-                    .with("pointer", format!("{at}/item")),
-                );
-            }
+    for (i, l) in item.bom.iter().enumerate() {
+        let at = format!("/bom/{i}");
+        if !quantity_ok(&l.quantity) {
+            out.push(
+                Error::new(
+                    Code::InvalidQuantity,
+                    format!(
+                        "item {id}: line {} has quantity {:?}: a positive decimal number, in the child's unit",
+                        l.line, l.quantity
+                    ),
+                )
+                .with("item", id)
+                .with("line", &l.line)
+                .with("pointer", format!("{at}/quantity")),
+            );
+        }
+        if let Some(u) = &l.unit
+            && !crate::item::UNITS.contains(&u.as_str())
+        {
+            out.push(
+                Error::new(
+                    Code::InvalidQuantity,
+                    format!(
+                        "item {id}: line {} has unit {u:?}: each, m, m2, m3, kg or l",
+                        l.line
+                    ),
+                )
+                .with("item", id)
+                .with("line", &l.line)
+                .with("pointer", format!("{at}/unit")),
+            );
+        }
+        if local(own, &l.item).is_some_and(|c| !cat.items.contains_key(c)) {
+            out.push(
+                Error::new(
+                    Code::BomItemMissing,
+                    format!(
+                        "item {id}: line {} names item {}, which the catalogue hasn't",
+                        l.line,
+                        l.item.text()
+                    ),
+                )
+                .with("item", id)
+                .with("line", &l.line)
+                .with("child", l.item.text())
+                .with("pointer", format!("{at}/item")),
+            );
         }
     }
-    out.extend(cycles(&own_edges(cat)).iter().map(|c| cycle_error(c)));
     out
+}
+
+/// Every cycle of own lines, each `bom_cycle` at its first item.
+pub fn cycle_faults(cat: &Catalogue) -> Vec<Error> {
+    cycles(&own_edges(cat))
+        .iter()
+        .map(|c| cycle_error(c))
+        .collect()
 }
 
 /// What `bom add` and `bom edit` set on a line.

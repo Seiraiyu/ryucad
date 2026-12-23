@@ -105,6 +105,31 @@ pub enum Fault {
     /// the plane is its second, over 2 mm along (ryueda 16.D:
     /// smd_to_plane).
     FarCap(usize),
+    /// The board's rules ask 5 mm between every two parts' bodies, more
+    /// than any pitch leaves (ryueda 16.E: drc_component_spacing).
+    SpacingTooClose,
+    /// A scoped rule lets part `n` turn to 90° only (ryueda 16.E:
+    /// placement_orientation).
+    TurnedWrong(usize),
+    /// A scoped rule puts part `n` on the bottom only; it is on the top
+    /// (ryueda 16.E: placement_side).
+    WrongSide(usize),
+    /// A room for part `n` in the board's corner, away from it (ryueda
+    /// 16.E: room_outside).
+    OutOfRoom(usize),
+    /// A strict room for `U*` (no part) round part `n` (ryueda 16.E:
+    /// room_intruder).
+    IntoStrictRoom(usize),
+    /// The footprint's courtyard gains a finger 2 mm off its centre,
+    /// reaching past the next row's tracks, so other rows' nets run
+    /// under it (ryueda 16.E: drc_under_part, a warning by default).
+    UnderPart,
+    /// Every part an open solder jumper whose footprint bridges its pads
+    /// with copper (ryueda 16.E: jumper_state_mismatch).
+    OpenJumperBridged,
+    /// The footprint 0.5 mm tall, and a top keepout of 0.3 mm round part
+    /// `n` (ryueda 16.E: drc_keepout_height).
+    LegsKeepout(usize),
 }
 
 /// Where [`Fault::Neck`]'s slot crosses the board: half a pitch right of
@@ -361,17 +386,60 @@ fn put(dir: &Path, rel: &str, kind: &str, mut v: Value) {
 }
 
 /// The board's rules: `rules`, with [`Spec::scoped`]'s merged in.
-fn rules_of(s: &Spec) -> Option<Value> {
+fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
+    // ryueda 16.E's placement faults state their rules.
+    let placed = match s.fault {
+        Some(Fault::SpacingTooClose) => Some((
+            "defaults",
+            json!({"component_spacing":
+            {"side_nm": 5 * MM, "end_nm": 5 * MM, "side_end_nm": 5 * MM}}),
+        )),
+        Some(Fault::TurnedWrong(n)) => Some((
+            "scoped",
+            json!({"turned": {"priority": 90,
+            "scope": {"part": label(n)}, "set": {"orientations": [90_000]}}}),
+        )),
+        Some(Fault::WrongSide(n)) => Some((
+            "scoped",
+            json!({"side": {"priority": 90,
+            "scope": {"part": label(n)}, "set": {"sides": ["bottom"]}}}),
+        )),
+        _ => None,
+    };
+    if let Some((at, v)) = placed {
+        let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        for (k, x) in v.as_object().unwrap() {
+            r[at][k] = x.clone();
+        }
+        return Some(r);
+    }
     if s.scoped_many {
         let p = ryueda::board::preset::JLC_2L;
         let floor = p.clearance_nm;
         let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        // ryueda 16.E: 16 part classes, a component spacing matrix, and
+        // within the 64 rules part-class scopes, under_parts and region
+        // scopes over the 8 rooms (Spec::bar()'s parts are 5 by 3 mm
+        // apart, so 0.1 mm spacing finds nothing).
+        r["defaults"]["component_spacing"] =
+            json!({"side_nm": 100 * UM, "end_nm": 100 * UM, "side_end_nm": 100 * UM});
         for k in 0..16i64 {
             let c = floor + k * UM;
-            r["scoped"][format!("part{k}")] = json!({"priority": k,
-                "scope": {"part": format!("R{}", k + 1)}, "set": {"clearance_nm": c}});
+            r["part_classes"][format!("cls{k}")] = json!({"part": format!("R{}", k + 1)});
+            r["scoped"][format!("part{k}")] = if k % 2 == 0 {
+                json!({"priority": k, "scope": {"part_class": format!("cls{k}")},
+                    "set": {"clearance_nm": c}})
+            } else {
+                json!({"priority": k, "scope": {"part": format!("R{}", k + 1)},
+                    "set": {"clearance_nm": c, "under_parts": "warn"}})
+            };
+            let layer = if k < 8 {
+                json!({"all": [{"layer": ["top"]}, {"kind": "track"}]})
+            } else {
+                json!({"all": [{"region": format!("room{}", k - 8)}, {"kind": "track"}]})
+            };
             r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
-                "scope": {"all": [{"layer": ["top"]}, {"kind": "track"}]},
+                "scope": layer,
                 "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
             // ryueda 16.C: 16 on planes and pours, with its plane keys, so
             // the fill and DRC take the by-subject path.
@@ -470,6 +538,44 @@ pub fn write(dir: &Path, s: &Spec) {
             .collect();
         put(dir, "library/components/r.json", &kind, Value::Object(body));
     }
+    // ryueda 16.E: the footprint and library component patched.
+    let patch = |rel: &str, f: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        let path = dir.join(rel);
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let kind = v["kind"].as_str().unwrap().to_owned();
+        let mut body: serde_json::Map<String, Value> = v
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, _)| *k != "kind" && *k != "format")
+            .map(|(k, x)| (k.clone(), x.clone()))
+            .collect();
+        f(&mut body);
+        put(dir, rel, &kind, Value::Object(body));
+    };
+    match s.fault {
+        Some(Fault::UnderPart) => patch("library/footprints/r_0402.json", &|b| {
+            b["graphics"]["finger"] = json!({"layer": "courtyard.top", "type": "rect",
+                "start": [1_950_000, 600_000], "end": [2_050_000, 2_900_000], "width_nm": 50_000});
+        }),
+        Some(Fault::OpenJumperBridged) => {
+            patch("library/footprints/r_0402.json", &|b| {
+                b["graphics"]["bridge"] = json!({"layer": "copper.top", "type": "line",
+                    "start": [-480_000, 0], "end": [480_000, 0], "width_nm": 200_000});
+            });
+            patch("library/components/r.json", &|b| {
+                b.insert("category".into(), json!("jumper"));
+                b.insert(
+                    "jumper".into(),
+                    json!({"kind": "solder", "default": "open"}),
+                );
+            });
+        }
+        Some(Fault::LegsKeepout(_)) => patch("library/footprints/r_0402.json", &|b| {
+            b.insert("height_nm".into(), json!(500_000));
+        }),
+        _ => {}
+    }
     let p = ryueda::project::Project::load(dir).unwrap();
     let design = ryueda::id::Id::parse("d", "design").unwrap();
     let (_, occs) = ryueda::board::occ::occurrences(&p, &design).unwrap();
@@ -514,8 +620,54 @@ pub fn write(dir: &Path, s: &Spec) {
             d.clone(),
         );
     }
-    if let Some(r) = rules_of(s) {
+    let label = |n: usize| {
+        occs.iter()
+            .find(|o| o.reference == occ(n))
+            .map(|o| o.label().to_owned())
+            .unwrap()
+    };
+    if let Some(r) = rules_of(s, &label) {
         put(dir, "boards/main/rules.json", "ryueda.board-rules", r);
+    }
+    // ryueda 16.E: rooms and a height keepout.
+    let square = |(x, y): (i64, i64), hw: i64, hh: i64| {
+        json!({"start": [x - hw, y - hh], "edges": [
+            {"type": "line", "to": [x + hw, y - hh]}, {"type": "line", "to": [x + hw, y + hh]},
+            {"type": "line", "to": [x - hw, y + hh]}, {"type": "line", "to": [x - hw, y - hh]}]})
+    };
+    if s.scoped_many {
+        for k in 0..8 {
+            let n = k * 12;
+            put(
+                dir,
+                &format!("boards/main/rooms/room{k}.json"),
+                ryueda::board::file::ROOM_KIND,
+                json!({"contour": square(s.place(n).0, 2200 * UM, 1300 * UM),
+                       "parts": {"part": label(n)}}),
+            );
+        }
+    }
+    match s.fault {
+        Some(Fault::OutOfRoom(n)) => put(
+            dir,
+            "boards/main/rooms/away.json",
+            ryueda::board::file::ROOM_KIND,
+            json!({"contour": square((MM, MM), 400 * UM, 400 * UM), "parts": {"part": label(n)}}),
+        ),
+        Some(Fault::IntoStrictRoom(n)) => put(
+            dir,
+            "boards/main/rooms/strict.json",
+            ryueda::board::file::ROOM_KIND,
+            json!({"contour": square(s.place(n).0, 2 * MM, MM), "parts": {"part": "U*"}, "strict": true}),
+        ),
+        Some(Fault::LegsKeepout(n)) => put(
+            dir,
+            "boards/main/keepouts/legs.json",
+            "ryueda.keepout",
+            json!({"contour": square(s.place(n).0, 1500 * UM, 800 * UM), "layers": ["top"],
+                   "keeps": [], "max_height_nm": 300_000, "side": "top"}),
+        ),
+        _ => {}
     }
     for n in 0..s.count() {
         put(
@@ -903,8 +1055,11 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// what reaches the kept islands and open nets (ryueda 21.C): a track of a
 /// pour's net shifted whole by up to 2 mm, joining or leaving the pour's
 /// islands (12), or a track cut short at its middle, opening its net
-/// until an undo closes it (13). Nothing to edit leaves the files as they
-/// are.
+/// until an undo closes it (13). Or ryueda 16.E's (15, drawn only when
+/// asked for by name): a part flipped to the other side where it is; a
+/// room added round a part (for `R*`, strict or not), moved, or deleted;
+/// or, where the parts are jumpers, a component's jumper state set or
+/// cleared (a design edit). Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -1135,6 +1290,93 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                        "points": [[at.0, at.1], [end.0, end.1]]}),
             );
         }
+        15 => match next(r) % 3 {
+            0 => {
+                let Some(pl) = pick(&under(files, "placements"), r) else {
+                    return;
+                };
+                let mut v = json_of(files, &pl);
+                let bottom = v["side"] == "bottom";
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                if bottom {
+                    o.remove("side");
+                } else {
+                    o.insert("side".into(), json!("bottom"));
+                }
+                put_in(files, &pl, "ryueda.placement", v);
+            }
+            1 => {
+                let rooms = under(files, "rooms");
+                match pick(&rooms, r) {
+                    Some(room) if next(r).is_multiple_of(2) => {
+                        files.remove(&room);
+                    }
+                    Some(room) => {
+                        let mut v = json_of(files, &room);
+                        let (dx, dy) = (shift(r, 2 * MM), shift(r, 2 * MM));
+                        let at = |p: &Value| {
+                            json!([p[0].as_i64().unwrap() + dx, p[1].as_i64().unwrap() + dy])
+                        };
+                        v["contour"]["start"] = at(&v["contour"]["start"]);
+                        for e in v["contour"]["edges"].as_array_mut().unwrap() {
+                            e["to"] = at(&e["to"]);
+                        }
+                        let o = v.as_object_mut().unwrap();
+                        o.remove("format");
+                        o.remove("kind");
+                        put_in(files, &room, ryueda::board::file::ROOM_KIND, v);
+                    }
+                    None => {
+                        let Some(pl) = pick(&under(files, "placements"), r) else {
+                            return;
+                        };
+                        let at = &json_of(files, &pl)["at"];
+                        let (x, y) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+                        let (hw, hh) = (2 * MM, MM);
+                        let n = next(r) % 4;
+                        put_in(
+                            files,
+                            &format!("boards/main/rooms/room{n}.json"),
+                            ryueda::board::file::ROOM_KIND,
+                            json!({"contour": {"start": [x - hw, y - hh], "edges": [
+                                {"type": "line", "to": [x + hw, y - hh]}, {"type": "line", "to": [x + hw, y + hh]},
+                                {"type": "line", "to": [x - hw, y + hh]}, {"type": "line", "to": [x - hw, y - hh]}]},
+                                "parts": {"part": if n.is_multiple_of(2) { "R*" } else { "U*" }},
+                                "strict": n % 2 == 1}),
+                        );
+                    }
+                }
+            }
+            _ => {
+                let comps: Vec<String> = files
+                    .keys()
+                    .filter(|k| k.starts_with("blocks/ch/components/r"))
+                    .cloned()
+                    .collect();
+                if !s.fault.is_some_and(|f| f == Fault::OpenJumperBridged) {
+                    return;
+                }
+                let Some(c) = pick(&comps, r) else { return };
+                let mut v = json_of(files, &c);
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                match next(r) % 3 {
+                    0 => {
+                        o.remove("jumper_state");
+                    }
+                    1 => {
+                        o.insert("jumper_state".into(), json!("open"));
+                    }
+                    _ => {
+                        o.insert("jumper_state".into(), json!("bridged"));
+                    }
+                }
+                put_in(files, &c, "ryueda.component", v);
+            }
+        },
         7 => {
             let extra: Vec<String> = files
                 .keys()

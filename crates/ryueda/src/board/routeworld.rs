@@ -4,7 +4,7 @@
 //! aren't (they refill round new copper). Clearances are the board's
 //! resolved rules, as DRC applies them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ryu_board::geom::{Edge, Nm, Point};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
@@ -22,6 +22,9 @@ pub enum RouteKey {
     Keepout(String),
     /// The outline's (or a cutout's) edge.
     Edge,
+    /// A part's courtyard on its side, by its owner (`<board>:<label>`;
+    /// ryueda 16.E): its own nets pass, others go round.
+    Courtyard(String),
 }
 
 /// The kind of an obstacle, for its clearance.
@@ -33,6 +36,7 @@ enum Kind {
     Npth,
     Keepout,
     Edge,
+    Courtyard,
 }
 
 pub struct RouteWorld<'a> {
@@ -50,6 +54,18 @@ pub struct RouteWorld<'a> {
     by_id: std::cell::OnceCell<(BTreeMap<String, usize>, BTreeMap<String, usize>)>,
     /// The widest mask opening's change of any pad (ryueda 16.B).
     widest_mask: Nm,
+    /// Whether courtyards are obstacles at all (ryueda 16.E): only for
+    /// the point-to-point router, which asks by [`RouteWorld::courtyards`].
+    with_courtyards: bool,
+    /// Whether courtyards under `warn` are obstacles too (ryueda 16.E):
+    /// the router's first pass; those under `forbid` always are.
+    soft_courtyards: bool,
+    /// Each part's `under_parts`, by its owner (ryueda 16.E).
+    under: BTreeMap<String, super::rules::UnderParts>,
+    /// The router numbers of the nets each part has a pad on, by owner.
+    pads_of_owner: BTreeMap<String, BTreeSet<u32>>,
+    /// The net being routed, whose own parts' courtyards are left out.
+    routing: Option<u32>,
 }
 
 /// A track shape's stroke edges.
@@ -93,9 +109,107 @@ impl<'a> RouteWorld<'a> {
                 .flat_map(|x| x.openings.mask.iter().flatten())
                 .map(|c| c.change_nm)
                 .fold(check.preset.mask_expansion_nm, Nm::max),
+            with_courtyards: false,
+            soft_courtyards: false,
+            under: BTreeMap::new(),
+            pads_of_owner: BTreeMap::new(),
+            routing: None,
         };
+        let s = &check.shapes;
+        let labels = check.rules.labels();
+        let owner_of: BTreeMap<&str, &str> = s
+            .courtyards
+            .iter()
+            .map(|c| (c.occurrence.as_str(), c.owner.as_str()))
+            .collect();
+        for c in &s.courtyards {
+            let level = check
+                .rules
+                .under_parts_of(&check.rules.subject_owner(&c.owner, &labels))
+                .0;
+            w.under.insert(c.owner.clone(), level);
+        }
+        for p in &s.pads {
+            if let (Some(o), Some(n)) = (
+                owner_of.get(p.occurrence.as_str()),
+                p.net.as_deref().and_then(|n| w.ids.get(n)),
+            ) {
+                w.pads_of_owner
+                    .entry((*o).to_owned())
+                    .or_default()
+                    .insert(*n);
+            }
+        }
         w.extra = w.extras();
         w
+    }
+
+    /// The same world with the courtyards of parts under `warn` as
+    /// obstacles too (ryueda 16.E): the router's first pass goes round
+    /// them, and only a second, without them, crosses one. Courtyards
+    /// under `forbid` are obstacles either way, under `allow` never.
+    pub fn courtyards(mut self, on: bool) -> Self {
+        self.with_courtyards = true;
+        self.soft_courtyards = on;
+        self.extra = self.extras();
+        self
+    }
+
+    /// [`RouteWorld::courtyards`] for a route of `net`: the courtyards of
+    /// parts with a pad on it are left out, since the route starts or
+    /// ends in them, and each part's `under_parts` is its level for `net`
+    /// (ryueda 16.E).
+    pub fn courtyards_for(mut self, on: bool, net: &str) -> Self {
+        self.routing = self.net(net);
+        // Each part's level for this net, as DRC resolves it: rules
+        // scoped by net or net class count too (#1976 review).
+        let labels = self.check.rules.labels();
+        for c in &self.check.shapes.courtyards {
+            let level = self
+                .check
+                .rules
+                .under_parts_of(&self.check.rules.subject_under(&c.owner, net, &labels))
+                .0;
+            self.under.insert(c.owner.clone(), level);
+        }
+        self.courtyards(on)
+    }
+
+    /// Whether a courtyard is one the second pass drops (ryueda 16.E):
+    /// a part under `warn`.
+    pub fn soft_courtyard(&self, key: &RouteKey) -> bool {
+        matches!(key, RouteKey::Courtyard(o)
+            if self.under.get(o) == Some(&super::rules::UnderParts::Warn))
+    }
+
+    /// Whether the board has a part under `warn`, which a second pass
+    /// may cross (ryueda 16.E).
+    pub fn has_soft_courtyards(&self) -> bool {
+        self.under
+            .values()
+            .any(|u| *u == super::rules::UnderParts::Warn)
+    }
+
+    /// Whether a route's runs touch the courtyard of a part under `warn`
+    /// on its side, but for the parts whose nets it is on (ryueda 16.E).
+    pub fn crosses_soft(&self, routed: &ryu_route::route::Routed<RouteKey>, net: u32) -> bool {
+        let opts = BodyOptions::default();
+        self.check.shapes.courtyards.iter().any(|c| {
+            if !self.soft_courtyard(&RouteKey::Courtyard(c.owner.clone()))
+                || self
+                    .pads_of_owner
+                    .get(&c.owner)
+                    .is_some_and(|o| o.contains(&net))
+            {
+                return false;
+            }
+            let layer = if c.bottom { self.copper_layers - 1 } else { 0 };
+            let yard = Body::of_shape(&c.shape, &opts);
+            routed.runs.iter().filter(|r| r.layer == layer).any(|r| {
+                measure::touches(&yard, &ryu_route::world::stroke_body(&r.edges, r.width))
+                    != Verdict::No
+            })
+        })
     }
 
     /// A surface pad's mask opening's change on `layer`'s side (ryueda
@@ -288,6 +402,33 @@ impl<'a> RouteWorld<'a> {
                 ));
             }
         }
+        for c in shapes.courtyards.iter().filter(|_| self.with_courtyards) {
+            use super::rules::UnderParts;
+            match self.under.get(&c.owner) {
+                Some(UnderParts::Forbid) => {}
+                Some(UnderParts::Warn) if self.soft_courtyards => {}
+                _ => continue,
+            }
+            if self.routing.is_some_and(|n| {
+                self.pads_of_owner
+                    .get(&c.owner)
+                    .is_some_and(|o| o.contains(&n))
+            }) {
+                continue;
+            }
+            let layer = if c.bottom { self.copper_layers - 1 } else { 0 };
+            out.push((
+                Item {
+                    key: RouteKey::Courtyard(c.owner.clone()),
+                    net: None,
+                    layer,
+                    body: Body::of_shape(&c.shape, &opts),
+                    fixed: true,
+                    blocks: Blocks::All,
+                },
+                Kind::Courtyard,
+            ));
+        }
         let edge = Body::of_shape(&shapes.edges, &opts);
         if !edge.is_empty() {
             for layer in 0..self.copper_layers {
@@ -315,6 +456,7 @@ impl<'a> RouteWorld<'a> {
             RouteKey::Copper(_) => Kind::Copper,
             RouteKey::Keepout(_) => Kind::Keepout,
             RouteKey::Edge => Kind::Edge,
+            RouteKey::Courtyard(_) => Kind::Courtyard,
         }
     }
 
@@ -322,7 +464,7 @@ impl<'a> RouteWorld<'a> {
     pub fn reference(&self, key: &RouteKey) -> String {
         match key {
             RouteKey::Copper(k) => self.check.conn.built.reference(k),
-            RouteKey::Keepout(r) => r.clone(),
+            RouteKey::Keepout(r) | RouteKey::Courtyard(r) => r.clone(),
             RouteKey::Edge => format!("{}:edge", self.check.conn.built.board),
         }
     }
@@ -535,6 +677,16 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
             // a tracks keepout and only DRC refused the route.
             Kind::Keepout => 1,
             Kind::Edge => rules.edge_clearance(mine).value,
+            // A part's own nets pass under it (ryueda 16.E); others must
+            // not touch its courtyard, as for a keepout.
+            Kind::Courtyard => match &other.key {
+                RouteKey::Courtyard(o)
+                    if self.pads_of_owner.get(o).is_some_and(|n| n.contains(&net)) =>
+                {
+                    0
+                }
+                _ => 1,
+            },
         }
     }
 
@@ -666,6 +818,201 @@ mod tests {
             .into_iter()
             .find(|i| matches!(&i.key, RouteKey::Copper(Key::Pad { .. })))
             .unwrap()
+    }
+
+    /// `placed()`'s check with its first part's courtyard grown to 6 mm
+    /// square, so a track can cross it 2 mm from its pads.
+    fn grown(p: &crate::project::Project, id: &crate::id::Id) -> crate::board::drc::BoardCheck {
+        let mut check = crate::board::drc::check(p, &p.boards[id]).unwrap();
+        let s = std::sync::Arc::make_mut(&mut check.shapes);
+        let r = s.courtyards[0].shape.bounds().unwrap();
+        let at = Point::new((r.min.x + r.max.x) / 2, (r.min.y + r.max.y) / 2);
+        s.courtyards[0].shape = crate::board::testing::rect(at, 6_000_000, 6_000_000);
+        check
+    }
+
+    #[allow(clippy::result_large_err)]
+    /// A new net routed straight across `c`'s courtyard, 2 mm above its
+    /// centre and 1.5 mm past its sides, on the top, walking round.
+    fn across(
+        w: &RouteWorld,
+        c: &crate::board::shapes::CourtyardInfo,
+    ) -> Result<ryu_route::route::Routed<RouteKey>, ryu_route::walk::Refusal<RouteKey>> {
+        let r = c.shape.bounds().unwrap();
+        let y = (r.min.y + r.max.y) / 2 + 2_000_000;
+        let ask = ryu_route::route::Ask {
+            net: w.net_or_new("sig_16e"),
+            from: Point::new(r.min.x - 1_500_000, y),
+            to: Point::new(r.max.x + 1_500_000, y),
+            layer: 0,
+            steps: vec![],
+            corners: ryu_route::leg::Corners::Deg45,
+            posture: ryu_route::leg::Posture::Straight,
+            radius: 0,
+            width: vec![150_000; w.copper_layers],
+            via_diameter: 600_000,
+            grid: super::super::routecmd::ROUTING_GRID_NM,
+            via_search: super::super::routecmd::VIA_SEARCH_NM,
+            detour_factor: super::super::routecmd::DETOUR_FACTOR,
+            mode: ryu_route::route::Mode::Walkaround,
+            caps: ryu_route::shove::Caps::DEFAULT,
+            via_prefer: None,
+        };
+        ryu_route::route::route(&ask, w, w)
+    }
+
+    /// Whether a route's runs touch a courtyard.
+    fn crosses(
+        routed: &ryu_route::route::Routed<RouteKey>,
+        c: &crate::board::shapes::CourtyardInfo,
+    ) -> bool {
+        let opts = BodyOptions::default();
+        let yard = Body::of_shape(&c.shape, &opts);
+        routed.runs.iter().any(|run| {
+            measure::touches(&yard, &ryu_route::world::stroke_body(&run.edges, 150_000))
+                != Verdict::No
+        })
+    }
+
+    /// ryueda 16.E: the first pass goes round a part's courtyard, and
+    /// without courtyards the same route runs straight under it.
+    #[test]
+    fn a_route_goes_round_a_foreign_part_when_it_can() {
+        let (_d, p, id) = placed();
+        let check = grown(&p, &id);
+        let c = &check.shapes.courtyards[0];
+        let hard = RouteWorld::new(&check).courtyards(false);
+        assert!(
+            crosses(&across(&hard, c).unwrap(), c),
+            "the test needs a straight crossing"
+        );
+        let soft = RouteWorld::new(&check).courtyards(true);
+        let routed = across(&soft, c).unwrap();
+        assert!(!crosses(&routed, c), "it went round");
+        assert!(soft.soft_courtyard(&RouteKey::Courtyard(c.owner.clone())));
+    }
+
+    /// ryueda 16.E: a part's own nets pass its courtyard, others must not
+    /// touch it; under `forbid` it is an obstacle with courtyards off too.
+    #[test]
+    fn a_courtyard_lets_its_parts_nets_through_and_forbid_is_hard() {
+        let (_d, p, id) = placed();
+        let check = grown(&p, &id);
+        let c = &check.shapes.courtyards[0];
+        let own = check
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.occurrence == c.occurrence && x.net.is_some())
+            .and_then(|x| x.net.clone())
+            .expect("a pad on a net");
+        let w = RouteWorld::new(&check).courtyards(true);
+        let item = w
+            .extra
+            .iter()
+            .find(|(i, _)| i.key == RouteKey::Courtyard(c.owner.clone()))
+            .map(|(i, _)| i.clone())
+            .expect("its courtyard");
+        assert_eq!(w.need(w.net(&own).unwrap(), &item, 0), 0, "its own net");
+        assert_eq!(w.need(w.net_or_new("sig_16e"), &item, 0), 1);
+        // A route of the part's own net starts or ends in it: left out.
+        assert!(
+            !RouteWorld::new(&check)
+                .courtyards_for(true, &own)
+                .extra
+                .iter()
+                .any(|(i, _)| i.key == RouteKey::Courtyard(c.owner.clone()))
+        );
+        // The other routers see no courtyards at all.
+        assert!(
+            !RouteWorld::new(&check)
+                .extra
+                .iter()
+                .any(|(i, _)| matches!(i.key, RouteKey::Courtyard(_)))
+        );
+        assert!(
+            !RouteWorld::new(&check)
+                .courtyards(false)
+                .extra
+                .iter()
+                .any(|(i, _)| matches!(i.key, RouteKey::Courtyard(_))),
+            "warn courtyards go in the second pass"
+        );
+        let rules =
+            r#"{"format":3,"kind":"ryueda.board-rules","defaults":{"under_parts":"forbid"}}"#;
+        let (_d, p, id) = placed_with(&[("boards/b/rules.json".into(), rules.into())]);
+        let check = grown(&p, &id);
+        let c = &check.shapes.courtyards[0];
+        let w = RouteWorld::new(&check).courtyards(false);
+        assert!(!w.soft_courtyard(&RouteKey::Courtyard(c.owner.clone())));
+        let routed = across(&w, c).unwrap();
+        assert!(!crosses(&routed, c), "forbid is a wall in both passes");
+    }
+
+    /// #1976 review: `forbid` scoped by net holds for a route of that
+    /// net, as DRC resolves it per part and net; other nets still see a
+    /// `warn` courtyard.
+    #[test]
+    fn a_net_scoped_forbid_is_hard_for_that_nets_route() {
+        let rules = r#"{"format":3,"kind":"ryueda.board-rules","scoped":{"clk":{"priority":0,"scope":{"net":"CLK_16E"},"set":{"under_parts":"forbid"}}}}"#;
+        let (_d, p, id) = placed_with(&[("boards/b/rules.json".into(), rules.into())]);
+        let check = grown(&p, &id);
+        let c = &check.shapes.courtyards[0];
+        let key = RouteKey::Courtyard(c.owner.clone());
+        let clk = RouteWorld::new(&check).courtyards_for(false, "CLK_16E");
+        assert!(!clk.soft_courtyard(&key), "forbid for CLK_16E");
+        assert!(
+            clk.extra.iter().any(|(i, _)| i.key == key),
+            "a wall in the second pass too"
+        );
+        let other = RouteWorld::new(&check).courtyards_for(true, "OTHER_16E");
+        assert!(other.soft_courtyard(&key), "warn for any other net");
+    }
+
+    /// ryueda 16.E: a wall of courtyard across the whole board, so
+    /// nothing goes round it: the second pass crosses it and says so,
+    /// and under `forbid` the first refusal stands.
+    #[test]
+    fn a_route_crosses_a_part_only_when_nothing_else_fits() {
+        use crate::board::routecmd::two_pass;
+        let wall = |p: &crate::project::Project, id: &crate::id::Id| {
+            let mut check = grown(p, id);
+            let s = std::sync::Arc::make_mut(&mut check.shapes);
+            let r = s.courtyards[0].shape.bounds().unwrap();
+            let at = Point::new((r.min.x + r.max.x) / 2, 25_000_000);
+            s.courtyards[0].shape = crate::board::testing::rect(at, 6_000_000, 60_000_000);
+            check
+        };
+        let (_d, p, id) = placed();
+        let check = wall(&p, &id);
+        let c = &check.shapes.courtyards[0];
+        let go = |w: &RouteWorld| across(w, &check.shapes.courtyards[0]).map_err(Box::new);
+        assert!(
+            go(&RouteWorld::new(&check).courtyards(true)).is_err(),
+            "no way round"
+        );
+        let net = RouteWorld::new(&check).net_or_new("sig_16e");
+        let (_, routed, crossed) = two_pass(
+            RouteWorld::new(&check).courtyards(true),
+            || RouteWorld::new(&check).courtyards(false),
+            go,
+            net,
+        )
+        .unwrap();
+        assert!(crossed && crosses(&routed, c));
+        let rules =
+            r#"{"format":3,"kind":"ryueda.board-rules","defaults":{"under_parts":"forbid"}}"#;
+        let (_d, p, id) = placed_with(&[("boards/b/rules.json".into(), rules.into())]);
+        let check = wall(&p, &id);
+        let go = |w: &RouteWorld| across(w, &check.shapes.courtyards[0]).map_err(Box::new);
+        let net = RouteWorld::new(&check).net_or_new("sig_16e");
+        let refused = two_pass(
+            RouteWorld::new(&check).courtyards(true),
+            || RouteWorld::new(&check).courtyards(false),
+            go,
+            net,
+        );
+        assert!(refused.is_err(), "forbid stays a wall");
     }
 
     /// ryueda 16.B: another net's via keeps the mask rule from the pad's

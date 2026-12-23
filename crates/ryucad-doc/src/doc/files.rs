@@ -98,7 +98,7 @@ pub const THIN_WALL: f64 = 1e-5;
 /// a hole's fastener part (ryucad 46.D), 35 a component from a catalogue
 /// (ryucad 46.E), 36 a field (ryufield 1.B), 37 which way a hole drills: a
 /// coaxial place's face or a sketch hole's reverse (ryucad 52.B), 38 a
-/// primitive's align (ryucad 52.C). A
+/// primitive's align (ryucad 52.C), 39 a sketch's text (ryucad 55.B). A
 /// feature is written at the lowest format that holds it, so one with
 /// only literals stays 1.
 pub const FEATURE_FORMAT: u64 = {
@@ -131,6 +131,7 @@ pub const FEATURE_FORMAT: u64 = {
         super::field::FORMAT,
         super::hole::DIRECTION_FORMAT,
         ALIGN_FORMAT,
+        super::sketch::TEXT_FORMAT,
     ];
     let (mut max, mut i) = (0, 0);
     while i < all.len() {
@@ -763,6 +764,7 @@ fn expression_strings(v: &mut Value) -> Vec<&mut String> {
                 }
             }
             ("constraints", c) => out.extend(Sketch::expression_strings(c)),
+            ("entities", e) => out.extend(Sketch::text_expression_strings(e)),
             (k @ ("fraction" | "at" | "translate" | "rotate"), x) => {
                 out.extend(super::datum::expression_strings(k, x))
             }
@@ -935,7 +937,18 @@ pub fn manifest_format(v: &Value) -> u64 {
 /// expression.
 pub fn feature_format(v: &Value) -> u64 {
     let ty = v.get("type").and_then(Value::as_str);
-    // Highest first: a primitive aligned otherwise is 38 (ryucad 52.C).
+    // Highest first: a sketch's text is 39 (ryucad 55.B).
+    if ty == Some("sketch")
+        && v.get("entities")
+            .and_then(Value::as_object)
+            .is_some_and(|m| {
+                m.values()
+                    .any(|e| e.get("type").and_then(Value::as_str) == Some("text"))
+            })
+    {
+        return super::sketch::TEXT_FORMAT;
+    }
+    // Then: a primitive aligned otherwise is 38 (ryucad 52.C).
     if matches!(ty, Some("box" | "cylinder" | "cone" | "sphere" | "torus"))
         && v.get("align").is_some()
     {
@@ -1433,7 +1446,14 @@ impl Feature {
 
     /// The lowest format that holds this feature.
     pub fn format(&self) -> u64 {
-        // Highest first, as `feature_format`: a primitive aligned
+        // Highest first, as `feature_format`.
+        // A sketch's text is 39 (ryucad 55.B).
+        if let Feature::Sketch(s) = self
+            && s.has_text()
+        {
+            return super::sketch::TEXT_FORMAT;
+        }
+        // Then a primitive aligned
         // otherwise is 38 (ryucad 52.C), which way a hole drills 37
         // (ryucad 52.B).
         if let Feature::Primitive(p) = self
@@ -2012,6 +2032,29 @@ impl Feature {
             Feature::Import(i) => Some(i),
             _ => None,
         }
+    }
+
+    /// The project font files (`fonts/…`) its sketch's texts read, each
+    /// once, in path order (design 1529, plan 55.B).
+    pub fn fonts_read(&self) -> Vec<&str> {
+        use super::sketch::{FontRef, Geometry};
+        let Feature::Sketch(s) = self else {
+            return Vec::new();
+        };
+        let mut out: Vec<&str> = s
+            .entities
+            .values()
+            .filter_map(|e| match &e.geometry {
+                Geometry::Text(t) => match &t.font {
+                    FontRef::File { path, .. } => Some(path.as_str()),
+                    FontRef::Bundled(_) => None,
+                },
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// The file under `imports/` it reads: an import's STEP file, a board
@@ -3613,6 +3656,27 @@ mod tests {
             assert!(at.iter().any(|x| x == p), "{p} in {at:?}");
         }
         assert!(feature_names(&v).contains("e"));
+    }
+
+    #[test]
+    fn a_sketch_with_a_text_is_format_39_and_one_without_keeps_2() {
+        use super::super::sketch::TEXT_FORMAT;
+        const { assert!(FEATURE_FORMAT >= TEXT_FORMAT) };
+        let mut v = crate::doc::fixtures::rectangle();
+        assert_eq!(feature_format(&v), 2);
+        v["entities"]["t1"] = json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm"});
+        assert_eq!(feature_format(&v), TEXT_FORMAT);
+        let p = [(
+            "width".to_owned(),
+            crate::expr::Expr::parse("20 mm").unwrap(),
+        )]
+        .into();
+        let f = Feature::from_json(&v, crate::units::Unit::Mm, &crate::expr::Env::new(&p)).unwrap();
+        assert_eq!(f.format(), TEXT_FORMAT);
+        assert_eq!(f.to_json()["format"], TEXT_FORMAT);
+        // Text isn't a field's or a hole's: a sketch's type decides.
+        let field = json!({"type": "field", "entities": {"t1": {"type": "text"}}});
+        assert_eq!(feature_format(&field), super::super::field::FORMAT);
     }
 
     #[test]

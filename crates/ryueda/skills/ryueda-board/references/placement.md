@@ -36,6 +36,17 @@ ryueda board describe main
 - **`board describe`.** Gives the board in words: each part with its neighbours.
 - **Taking a part off.** `board unplace main R3` takes it off the board (its tracks become ratsnest).
 
+## Rooms
+
+```sh run=divider
+ryueda board room add main --rect 0,0,10,10 --parts '{"part": "R*"}' --id dividers
+ryueda board room edit main dividers --sides top --strict
+ryueda board room edit main dividers --sides both --no-strict
+ryueda board room delete main dividers
+```
+
+A room is an area holding the parts `--parts` names (a query over parts: `category`, `footprint`, `part`, `all`, `any`, `not`, `everything`), on the sides `--sides` lists (top, bottom or both, the default). `--strict` keeps every other part out. A room is also a rule scope: `{"region": "dividers"}` takes what lies wholly inside it, `{"touching": "dividers"}` what reaches into it. A part the room names that isn't wholly inside is `room_outside`; another part inside a strict room is `room_intruder`. Like a rule, a room's write is never refused for the findings it makes. An unknown room is `board_room_not_found`.
+
 ## Designators on silk
 
 Designators are judged against pads' openings (`silk_over_pad`, an error at the preset's 0.15 mm), tented vias (`silk_over_via`), other silk (`silk_overlap`, also under a part: `designator_under_part`), the edge (`silk_off_board`), their size (`silk_text_small`, an error) and the way they read (`designator_unreadable`). Each such finding's `details.fixes[0].command` clears it: run it as given (`board place main R3 --ref-at X,Y --ref-rotation 90`); `fixes_none: "no_room"` means hide the designator instead. `--ref-at` is in the part's own frame, not the board's (#1488), and in `--ops` a bare integer angle is millidegrees while a string carries its unit (`"90 deg"`), as `find-site`'s ops write it. `--ops` merges `fields.reference` key by key, so `{"ref":"R3","fields":{"reference":{"hidden":true}}}` keeps its place. A footprint's own silk art near its own pads is only a warning (`details.own_art`). Then render `--layer silk.top` and look.

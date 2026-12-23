@@ -151,8 +151,19 @@ fn double_start(
         return Ok(None);
     }
     let ray = rays[cos[0].1];
-    intersect::from_double_point(&surfaces[0], &surfaces[1], q, ray, region, meter)
+    meter.capped_by(DOUBLE_START_CAP, || {
+        intersect::from_double_point(&surfaces[0], &surfaces[1], q, ray, region, meter)
+    })
 }
+
+/// The most a trim's start from its double point may spend
+/// ([`double_start`]): it runs only where the meet was `Uncertain`, which
+/// refuses without it, so past the cap the trim refuses as it did. A
+/// squircle's rim written to two decimals, its joints kinked 1e-3 rad,
+/// met uncertain at every trim and spent up to 10.65M units in one
+/// start that found nothing (42.9M units and 41 s to
+/// refuse, where 4 s refused before 33.B).
+const DOUBLE_START_CAP: u64 = 1 << 20;
 
 /// A trim's refusal at its vertex `at`, for an intersector's failure.
 fn refusal(f: Failure, at: crate::name::Name) -> Error {

@@ -1029,7 +1029,9 @@ pub fn to_footprint(
             .get("HEIGHT")
             .and_then(|h| length_text(h, r))
             .filter(|&h| h > 0),
+        standoff_nm: None,
         jumpers: Vec::new(),
+        net_ties: Vec::new(),
     };
     let id = |k: &str, n: usize| Id::parse(&format!("{k}{n}"), "footprint object").expect("an ID");
     let mut bodies = Vec::new();
@@ -1045,6 +1047,7 @@ pub fn to_footprint(
                 polygon,
                 keeps: vec![Keep::Copper],
                 layers: vec!["copper.all".into()],
+                max_height_nm: None,
             },
         );
     };
@@ -1243,6 +1246,7 @@ pub fn to_footprint(
                                 polygon: pts,
                                 keeps: vec![Keep::Pours],
                                 layers: vec![on.0.expect("a copper layer")],
+                                max_height_nm: None,
                             },
                         );
                         continue;

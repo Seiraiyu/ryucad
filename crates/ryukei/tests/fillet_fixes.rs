@@ -692,8 +692,8 @@ fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
 /// #1786's pedestal in the kernel: the outer squircle (45.5 mm half
 /// across, R200 sides, R19.25 corners) 38 mm tall, its bore (38.5, R193,
 /// R11.26) 35 mm deep from below, and the opening, `w` mm wide from y =
-/// 30 mm, 22 mm high: the opening's two bottom edges, each filleted `r`.
-fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+/// 30 mm, 22 mm high, its corners sharp.
+fn pedestal_body(w: f64) -> Body {
     use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
     let outer = arc_prism(&squircle(45.5, 200.0, 19.25, None), 38.0);
     let bore = arc_prism(&squircle(38.5, 193.0, 11.26, None), 35.0);
@@ -712,9 +712,15 @@ fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
             place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
         },
     ];
-    let b = boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+    boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
         .unwrap()
-        .0;
+        .0
+}
+
+/// [`pedestal_body`], and it with the opening's two bottom edges each
+/// filleted `r`.
+fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+    let b = pedestal_body(w);
     let feet = edges_where(&b, &Rigid::IDENTITY, |p, q| {
         let x = |s: [f64; 3]| at(s[0].abs(), w / 2.0 * MM);
         x(p) && x(q) && at(p[2], 0.0) && at(q[2], 0.0)
@@ -1055,3 +1061,433 @@ fn gusset_trims_certify_in_either_order() {
 /// `Uncertain`: none since their trims start at their double point
 /// (#1882; bytes `[0, 1, 0, 0, 0, 3, 0, 1, 0, 1]` was the one).
 const GUSSET_REFUSED: usize = 0;
+
+/// #1786's pedestal at W = 46 with R8 on the opening's top corners, as
+/// ryucad's `pedestal_1786` builds it (its `the_kernels_pedestal_is_this_
+/// builders` holds this file to the builder).
+fn pedestal_1835() -> Body {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/pedestal_1835.body"),
+    )
+    .unwrap();
+    ryukei::codec::decode_body(&bytes).unwrap()
+}
+
+/// #1835's pass on that pedestal: `feet` mm on the opening's two bottom
+/// edges, 1 mm on every other convex edge, the edges found by where they
+/// are as ryucad's `pedestal_pass` finds them.
+fn pedestal_1835_pass(b: &Body, feet: f64) -> Vec<EdgeBlend> {
+    let w = 46.0;
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let side = |p: [f64; 3]| near(p[0].abs(), w / 2.0);
+    let reach = |p: [f64; 3]| p[0].abs().max(p[1].abs());
+    let mut out = Vec::new();
+    for e in b.edges() {
+        let x = b.edge(e).unwrap();
+        let [p, q] = [x.start, x.end].map(|v| {
+            let p = b.vertex(v).unwrap().point;
+            [p.x / MM, p.y / MM, p.z / MM]
+        });
+        let both = |z: f64| near(p[2], z) && near(q[2], z);
+        if both(0.0) && side(p) && side(q) {
+            out.push(fillet(x.name, feet * MM));
+            continue;
+        }
+        let round_the_opening = p[1] > 29.0
+            && q[1] > 29.0
+            && p[2] < 22.0 + 1e-6
+            && q[2] < 22.0 + 1e-6
+            && !(near(p[0], q[0]) && near(p[2], q[2]))
+            && !both(0.0);
+        if both(0.0)
+            || both(38.0)
+            || (both(35.0) && reach(p) < 39.0 && reach(q) < 39.0)
+            || round_the_opening
+        {
+            out.push(fillet(x.name, MM));
+        }
+    }
+    out
+}
+
+/// #1835: the pedestal's pass with its feet at 3, 2 and 1.5 mm. At 2 and
+/// 1.5 the bore rim's 1 mm rolls along each foot's end curve past half its
+/// curvature radius, a banded pipe (ryukei 34.A). Each builds and checks
+/// clean, and each change of the feet takes what `pedestal_feet_taken`
+/// says the feet alone do, less what the 1 mm rim fillets already take at
+/// the feet's four ends: at most each end's 1 mm of the feet's corner,
+/// 4 (1 − π/4)(r_a² − r_b²) × 1 mm.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_pass_rolls_past_half_its_feet_end_curves() {
+    let b = pedestal_1835();
+    let whole = volume(&b, 2e-6);
+    let sizes = [3.0, 2.0, 1.5];
+    let mut taken = Vec::new();
+    for feet in sizes {
+        let blends = pedestal_1835_pass(&b, feet);
+        assert_eq!(blends.len(), 54, "{feet} mm");
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{feet} mm: {e:?}"));
+        assert_eq!(check_intersections(&f), [], "{feet} mm");
+        taken.push((whole - volume(&f, 2e-6)) / (MM * MM * MM));
+    }
+    for i in 0..2 {
+        let (ra, rb) = (sizes[i], sizes[i + 1]);
+        let got = taken[i] - taken[i + 1];
+        let feet = pedestal_feet_taken(46.0, ra) - pedestal_feet_taken(46.0, rb);
+        let overlap = 4.0 * (1.0 - PI / 4.0) * (ra * ra - rb * rb);
+        assert!(
+            got <= feet && got >= feet - overlap,
+            "{ra} to {rb} mm: {got} mm³ against the feet's {feet}, less at most {overlap}"
+        );
+    }
+}
+
+/// An ellipse's perimeter, by Simpson's rule over 20,000 panels.
+fn ellipse_perimeter(a: f64, b: f64) -> f64 {
+    let n = 20_000;
+    let h = 2.0 * PI / f64::from(n);
+    let f = |t: f64| math::hypot(a * math::sin(t), b * math::cos(t));
+    (0..=n)
+        .map(|i| {
+            let k = if i == 0 || i == n {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            k * f(h * f64::from(i))
+        })
+        .sum::<f64>()
+        * h
+        / 3.0
+}
+
+/// An elliptic prism's volume with its top rim filleted at `r` below the
+/// rim's least curvature radius: the corner's area A = r²(1 − π/4) along
+/// the rim's length L, less its first moment about the edge, M = r³(10 −
+/// 3π)/12, times the rim's total curvature, ∫κ ds = 2π (a section's area
+/// element at depth u in from a convex planar edge scales by 1 − κu).
+fn elliptic_rim_filleted(a: f64, b: f64, h: f64, r: f64) -> f64 {
+    let area = r * r * (1.0 - PI / 4.0);
+    let moment = r * r * r * (10.0 - 3.0 * PI) / 12.0;
+    PI * a * b * h - (area * ellipse_perimeter(a, b) - 2.0 * PI * moment)
+}
+
+/// #1835 on its simplest edge: 12 seeded upright elliptic prisms, 15 to
+/// 30 mm across, b/a from 0.4 to 0.8, turned about z and placed anywhere,
+/// their top rims filleted at 0.5 to 0.9 of their least curvature radius
+/// b²/a. Past half of it the fillet's tube folds and its face is a pipe
+/// banded between its feet (ryukei 34.A). Each builds, checks clean and
+/// holds the closed form within 1e-3 (the mesh at a chord of a/1000 reads
+/// up to 3.6e-4 off). Tilted placements are #1952's.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn elliptic_rims_filleted_past_half_their_curvature() {
+    let mut g = Lcg::new(0x3441_7069_7065);
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    for case in 0..12 {
+        let t = Vector3::new(
+            g.next_f64(-50.0, 50.0),
+            g.next_f64(-50.0, 50.0),
+            g.next_f64(-50.0, 50.0),
+        ) * MM;
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(z, g.next_f64(0.0, PI)));
+        let a = g.next_f64(15.0, 30.0) * MM;
+        let b = a * g.next_f64(0.4, 0.8);
+        let h = g.next_f64(10.0, 20.0) * MM;
+        let r = b * b / a * g.next_f64(0.5, 0.9);
+        let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, &place).unwrap();
+        let top = edges_where(&body, &place, |p, q| at(p[2], h) && at(q[2], h));
+        assert_eq!(top.len(), 1, "case {case}");
+        let (out, _) =
+            blend(K, &body, &[fillet(top[0], r)]).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
+        assert_eq!(check_intersections(&out), [], "case {case}");
+        let want = elliptic_rim_filleted(a, b, h, r);
+        let got = volume(&out, 1e-3 * a);
+        assert!(
+            (got - want).abs() <= 1e-3 * want,
+            "case {case}: {got} against {want}"
+        );
+    }
+}
+
+/// At the rim's least curvature radius (and just below it, past where the
+/// band's margin leaves the section clear of the centres of curvature) the
+/// fillet is refused, naming the rim.
+#[test]
+fn an_elliptic_rim_at_its_least_curvature_radius_is_refused() {
+    let place = Rigid::IDENTITY;
+    let b = ryukei_testkit::blend_bytes::elliptic_prism(20.0 * MM, 10.0 * MM, 10.0 * MM, &place)
+        .unwrap();
+    let top = edges_where(&b, &place, |p, q| {
+        at(p[2], 10.0 * MM) && at(q[2], 10.0 * MM)
+    });
+    for r in [5.0, 4.999] {
+        assert_eq!(
+            refused(blend(K, &b, &[fillet(top[0], r * MM)])),
+            BlendError::RadiusTooLarge { edge: top[0] },
+            "{r} mm"
+        );
+    }
+}
+
+/// A prism tilted out of the upright (case 10 of a seeded tilted family:
+/// a = 2.77 m, b/a = 0.52, any axis), its rim filleted at 0.64 of its
+/// least curvature radius: a band regular in closed form that halving the
+/// spine alone couldn't certify, its trigonometric box losing θ's
+/// correlation with itself. Halving θ as well certifies it (ryukei 34.A).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_tilted_elliptic_rim_is_certified_across_its_band() {
+    let mut g = Lcg::new(0x3441_7069_7065);
+    for case in 0..=10 {
+        let axis = loop {
+            let v = Vector3::new(
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+                g.next_f64(-1.0, 1.0),
+            );
+            if v.length() > 0.2 {
+                break v.normalize().unwrap();
+            }
+        };
+        let t = Vector3::new(
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+            g.next_f64(-3.0, 3.0),
+        );
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+        let a = g.next_f64(1.5, 3.0);
+        let b = a * g.next_f64(0.4, 0.8);
+        let h = g.next_f64(1.0, 2.0);
+        let r = b * b / a * g.next_f64(0.5, 0.9);
+        if case < 10 {
+            continue;
+        }
+        let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, &place).unwrap();
+        let top = edges_where(&body, &place, |p, q| at(p[2], h) && at(q[2], h));
+        let (out, _) = blend(K, &body, &[fillet(top[0], r)]).unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(check_intersections(&out), []);
+        let want = elliptic_rim_filleted(a, b, h, r);
+        let got = volume(&out, 1e-4);
+        assert!((got - want).abs() <= 1e-4 * want, "{got} against {want}");
+    }
+}
+
+/// The pedestal's six convex edges round its opening's top corners: the
+/// four uprights at x = ±w/2 from the underside to z = 22 mm, two on the
+/// R200 outer wall and two on the R193 bore, and the two top arcs at
+/// z = 22 mm on each wall (#1844). The lines along y at the top corners
+/// are concave and stay sharp.
+fn opening_edges(b: &Body, w: f64) -> Vec<Name> {
+    let on = |p: [f64; 3]| at(p[0].abs(), w / 2.0 * MM) && (at(p[2], 0.0) || at(p[2], 22.0 * MM));
+    let along_y = |p: [f64; 3], q: [f64; 3]| at(p[0], q[0]) && at(p[2], q[2]);
+    let e = edges_where(b, &Rigid::IDENTITY, |p, q| on(p) && on(q) && !along_y(p, q));
+    assert_eq!(e.len(), 6, "{e:?}");
+    e
+}
+
+/// Each of the opening's six edges filleted 1 mm alone (#1844). An
+/// upright's rail on its wall crosses the opening's top plane past the top
+/// arc's end, so its end is capped by the arc's circle carried on; before
+/// 34.B only a line carried on, and the four uprights were `Overflow`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn each_of_the_openings_corner_edges_is_filleted_alone_on_its_curved_wall() {
+    let b = pedestal_body(50.0);
+    for e in opening_edges(&b, 50.0) {
+        let (f, _) = blend(K, &b, &[fillet(e, MM)]).unwrap_or_else(|x| panic!("{e}: {x:?}"));
+        assert_eq!(check(&f), [], "{e}");
+        assert_eq!(check_intersections(&f), [], "{e}");
+    }
+}
+/// #1844 in the kernel: the opening's six corner edges at 1 mm together,
+/// alone and with the top rim's 1 mm too. At each top corner the upright's
+/// fillet and the top arc's trim each other from their double point on the
+/// wall (33.B); the strip check then took the top arc's rail's far end for
+/// the upright's rail's near one and refused it `Overflow` (34.B).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_corners_on_its_curved_wall_take_a_uniform_pass() {
+    let b = pedestal_body(50.0);
+    let opening = opening_edges(&b, 50.0);
+    let rim = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[2], 38.0 * MM) && at(q[2], 38.0 * MM)
+    });
+    for (label, edges) in [
+        ("opening", opening.clone()),
+        ("and rim", [opening, rim].concat()),
+    ] {
+        let blends: Vec<_> = edges.iter().map(|&e| fillet(e, MM)).collect();
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        assert_eq!(check(&f), [], "{label}");
+        assert_eq!(check_intersections(&f), [], "{label}");
+        let m = tessellate(&f, &MeshParams::new(1e-4, 0.1)).unwrap();
+        assert!(m.faults.is_empty(), "{label}: {:?}", m.faults);
+    }
+}
+
+/// The pedestal's flat-wall twin: a 91 × 91 × 38 mm block, a 77 × 77 mm
+/// bore 35 mm deep from below, and the same `w` mm opening, so the
+/// opening's walls are 7 mm planes where the pedestal's are R200 and R193.
+fn flat_pedestal_body(w: f64) -> Body {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let at_corner = |half: f64| Rigid::translation(Vector3::new(-half * MM, -half * MM, 0.0));
+    let outer = primitive::block(OpKey(1), 91.0 * MM, 91.0 * MM, 38.0 * MM, &at_corner(45.5))
+        .unwrap()
+        .0;
+    let bore = primitive::block(OpKey(2), 77.0 * MM, 77.0 * MM, 35.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let opening = primitive::block(OpKey(3), w * MM, 30.0 * MM, 23.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place: Rigid::translation(Vector3::new(-38.5 * MM, -38.5 * MM, -MM)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &opening,
+            place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
+        },
+    ];
+    boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+        .unwrap()
+        .0
+}
+
+/// What the opening's six edges at 1 mm take together, less what they take
+/// one at a time, in mm³: the four corners' share, where each corner's two
+/// fillets trim each other instead of each ending capped. Also checks every
+/// single fillet of a flat body against (1 − π/4) r² L.
+fn corners_share(b: &Body, flat: bool) -> f64 {
+    use ryukei::measure::{MassOptions, mass};
+    let mm3 = MM * MM * MM;
+    let vol = |x: &Body| {
+        mass(x, 1.0, &MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let whole = vol(b);
+    let opening = opening_edges(b, 50.0);
+    let mut singles = 0.0;
+    for &e in &opening {
+        let (f, _) = blend(K, b, &[fillet(e, MM)]).unwrap_or_else(|x| panic!("{e}: {x:?}"));
+        let taken = (whole - vol(&f)) / mm3;
+        if flat {
+            // An upright is 22 mm long, a top edge 50.
+            let len = if taken < 7.0 { 22.0 } else { 50.0 };
+            near(taken, (1.0 - PI / 4.0) * len, 1e-4);
+        }
+        singles += taken;
+    }
+    let blends: Vec<_> = opening.iter().map(|&e| fillet(e, MM)).collect();
+    let (f, _) = blend(K, b, &blends).unwrap();
+    (whole - vol(&f)) / mm3 - singles
+}
+
+/// #1844's corners on the R200 and R193 walls take what the flat-wall
+/// twin's take, within 0.02 mm³: the twin's corners share 0.3835 mm³ and
+/// the pedestal's 0.3896, the wall's curvature (r/R = 1/200 of terms of
+/// order r³). `mass`'s values agree to about 1e-9 of the volume, far
+/// inside that; its certified bounds on a 91 mm curved body are hundreds
+/// of mm³, so they can't carry the check and only the values are compared.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_curved_corners_take_what_flat_ones_do() {
+    let flat = corners_share(&flat_pedestal_body(50.0), true);
+    let curved = corners_share(&pedestal_body(50.0), false);
+    assert!(flat > 0.3 && flat < 0.5, "{flat}");
+    near(curved, flat, 0.02);
+}
+
+/// #1844's corners with the uprights and the top arcs at unequal sizes, as
+/// the design asks of the bore side too: 0.5 and 1 mm each way, and 0.5 mm
+/// on all six. 2 mm uprights under 1 mm arcs are still `Overflow` (the
+/// docs' limit).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_corners_take_unequal_sizes() {
+    let b = pedestal_body(50.0);
+    let opening = opening_edges(&b, 50.0);
+    let upright = |n: Name| {
+        let e = b.edges().find(|&e| b.edge(e).unwrap().name == n).unwrap();
+        let x = b.edge(e).unwrap();
+        !at(
+            b.vertex(x.start).unwrap().point.z,
+            b.vertex(x.end).unwrap().point.z,
+        )
+    };
+    for (up, top) in [(0.5, 1.0), (1.0, 0.5), (0.5, 0.5)] {
+        let blends: Vec<_> = opening
+            .iter()
+            .map(|&e| fillet(e, if upright(e) { up } else { top } * MM))
+            .collect();
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{up}/{top}: {e:?}"));
+        assert_eq!(check(&f), [], "{up}/{top}");
+        assert_eq!(check_intersections(&f), [], "{up}/{top}");
+    }
+}
+
+/// The units [`a_squircles_rim_written_short_refuses_within_a_budget`]
+/// gives the rim: it refuses in about 14.1M with each trim's start from
+/// its double point capped, and spent 42.9M (41 s in release) without
+/// the cap, one start alone taking 10.65M and finding nothing.
+const SHORT_RIM_BUDGET: u64 = 24_000_000;
+
+/// ryucad's `a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is`
+/// in the kernel: a squircle (9.1 mm half-width, R40 sides, R3.85
+/// corners) written to two decimals, so its joints kink about 1e-3 rad,
+/// extruded 2 mm and its rim filleted 1 mm. It is refused `Uncertain`,
+/// within [`SHORT_RIM_BUDGET`]: every trim's meet is uncertain, and its
+/// start from the double point is capped, so the refusal costs what it
+/// did before 33.B rather than timing out ryucad's test.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_squircles_rim_written_short_refuses_within_a_budget() {
+    let h = 2.0;
+    let b = arc_prism(&squircle(9.1, 40.0, 3.85, Some(2)), h);
+    let top = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[2], h * MM) && at(q[2], h * MM)
+    });
+    assert_eq!(top.len(), 8);
+    let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, MM)).collect();
+    let w = ryukei::work::Work::unlimited().with_budget(SHORT_RIM_BUDGET);
+    let got = ryukei::blend::blend_with(K, &b, &blends, &w);
+    assert!(
+        matches!(got, Err(Error::InvalidBlend(BlendError::Uncertain { .. }))),
+        "{:?} after {} units",
+        got.err(),
+        w.spent()
+    );
+}

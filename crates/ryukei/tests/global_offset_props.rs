@@ -64,7 +64,9 @@ fn boundary_distance(b: &Body, q: Point3) -> f64 {
 /// E5-2650 and an AMD Opteron 6380 (120.6 and 138.6 s), so it stays
 /// listed; `offsets.rs`' `a_closing_edge_on_a_spline_offset_traces_quickly`
 /// bounds it in work units instead.
-const KNOWN_SLOW: &[u64] = &[3, 14];
+/// Seed 18 (#1980): 4 to 40 s on macOS and ARM runners, 161 s on a
+/// Windows runner (v0.13.0's gate, release 13).
+const KNOWN_SLOW: &[u64] = &[3, 14, 18];
 
 /// How long a case may run before it is cancelled.
 const DEADLINE: Duration = Duration::from_secs(120);

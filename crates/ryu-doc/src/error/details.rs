@@ -114,7 +114,7 @@ pub const COMMON: &[Key] = &[
     key(
         "method",
         Kind::Str,
-        "In a batch, the method of the op that failed.",
+        "The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).",
     ),
     key(
         "faults",
@@ -130,6 +130,11 @@ pub const COMMON: &[Key] = &[
         "net_names",
         Arr,
         "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
+    ),
+    key(
+        "tied",
+        Arr,
+        "The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).",
     ),
 ];
 
@@ -197,6 +202,7 @@ details! {
         key("fraction", Num, "The fraction given."),
         key("face", Str, "The face at fault."),
         key("flag", Str, "The command-line flag at fault."),
+        key("rule", Str, "The rule that refused it, by its source (`rule:<id>`, `class:<id>`, `board`; `board place --side`, ryueda 16.E)."),
         key("rules", Arr, "The rule codes accepted."),
         key("codes", Arr, "The codes accepted."),
         key("classes", Arr, "The classes accepted."),
@@ -367,6 +373,8 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("wanted", Any, "What would have been accepted, for a request's param read from the wire (ryueda 15.C)."),
+        alias("expected", "wanted"),
         key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
@@ -424,6 +432,8 @@ details! {
         key("entity", Str, "The entity it reads."),
         key("solid", Str, "The solid it reads."),
         key("view", Str, "The view it reads."),
+        key("role", Str, "The role that holds the reference, when a reference reads it."),
+        key("reference", Str, "The reference, as <part>/<feature>/<name>."),
     ],
     RebuildFailed => [
         key("feature", Str, "The feature that failed."),
@@ -464,6 +474,7 @@ details! {
         key("points", Any, "The points at fault."),
         key("role", Str, "The role the profile plays."),
         key("face", Str, "The face used as the profile."),
+        key("chars", Arr, "The characters at fault, by index in the text (a text's glyphs, ryucad 55.B)."),
     ],
     WrongPartKind => [
         key("part", Str, "The part of the wrong kind."),
@@ -849,6 +860,8 @@ details! {
     DrcPasteForbidden => [
         key("layer", Str, "The paste layer."),
         key("fix", Str, "How to clear it."),
+        key("jumper", Str, "Set when the paste bridges an open jumper's gap: the jumper, as `<board>:<designator>` (ryueda 16.E)."),
+        key("pads", Arr, "With `jumper`: the pads its paste joins."),
     ],
     DrcPasteOffPad => [
         key("layer", Str, "The paste layer."),
@@ -970,6 +983,55 @@ details! {
         key("within_nm", Num, "How near the constraint asks it to be, in nanometres."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("missing", Bool, "Whether the constraint's target is missing."),
+    ],
+    DrcComponentSpacing => [
+        key("parts", Arr, "The two parts, as `<board>:<designator>`."),
+        key("facing", Str, "`side`, `end` or `side_end`: how the two bodies face."),
+        key("distance_nm", Num, "The bodies' distance, in nanometres."),
+        key("rule_nm", Num, "The spacing the rule asks for this facing, in nanometres."),
+        key("vertical_nm", Num, "The height gap the rule asks, when it sets one."),
+        key("rule", Str, "The rule's source (`rule:<id>`, `class:<id>`, `board`)."),
+        key("rule_kind", Str, "`component_spacing`."),
+    ],
+    PlacementOrientation => [
+        key("rotation_mdeg", Num, "The part's rotation, in millidegrees."),
+        key("allowed", Arr, "The rotations the rule allows, in millidegrees."),
+        key("polarised_same", Bool, "Set when the part is off its class's one rotation."),
+        key("rule", Str, "The rule's source."),
+    ],
+    PlacementSide => [
+        key("side", Str, "The side the part is on."),
+        key("allowed", Arr, "The sides the rule permits."),
+        key("rule", Str, "The rule's source."),
+    ],
+    RoomOutside => [
+        key("room", Str, "The room's reference."),
+        key("part", Str, "The part, as `<board>:<designator>`."),
+    ],
+    RoomIntruder => [
+        key("room", Str, "The room's reference."),
+        key("part", Str, "The foreign part, as `<board>:<designator>`."),
+    ],
+    DrcUnderPart => [
+        key("part", Str, "The part crossed, as `<board>:<designator>`."),
+        key("net", Str, "The crossing net's name."),
+        key("length_nm", Num, "The track's centreline length inside the courtyard (0 for a via)."),
+        key("via", Bool, "Set when the crossing item is a via."),
+        key("rule", Str, "The rule's source."),
+    ],
+    JumperStateMismatch => [
+        key("part", Str, "The jumper, as `<board>:<designator>`."),
+        key("state", Str, "Its fabricated state (`open`)."),
+        key("pads", Arr, "The pads its own copper joins."),
+    ],
+    BoardRoomNotFound => [
+        key("room", Str, "The room asked for."),
+    ],
+    PartClassNotFound => [
+        key("part_class", Str, "The part class the scope names."),
+    ],
+    LibcompJumperNotJumper => [
+        key("category", Str, "The library component's category."),
     ],
     PlacementNoRoom => [
         key("blocked_by", Str, "What blocked the nearest point that held the constraints."),
@@ -2395,6 +2457,7 @@ details! {
         key("at", Num, "Its byte offset in the text form, when it was text."),
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
+        key("query", Str, "ryucad: the whole query, as given (#1636)."),
     ],
     FieldUnbounded => [
         key("feature", Str, "The field feature; `pointer` is the node with no bound."),
@@ -2414,6 +2477,46 @@ details! {
     EnsureEmptiesPart => [
         key("part", Str, "The part the ensure names."),
         key("features", Num, "How many features it holds, which the ensure would delete."),
+    ],
+    ReferenceQueryEmpty => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+    ],
+    ReferenceQueryAmbiguous => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+        key("matches", Arr, "Every reference it matched, sorted."),
+    ],
+    FontMissing => [
+        key("font", Str, "The font asked for: a bundled name or ID, or a project file's path."),
+        key("bundled", Arr, "The bundled font IDs there are."),
+        key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    FontMismatch => [
+        key("font", Str, "The project font file's path."),
+        key("recorded", Str, "The BLAKE3 its text recorded."),
+        key("found", Str, "The BLAKE3 of the file as it is."),
+        key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    FontUnsupported => [
+        key("font", Str, "The font: a bundled ID or a project file's path."),
+        key("reason", Str, "Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`)."),
+        key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    GlyphMissing => [
+        key("font", Str, "The font: a bundled ID or a project file's path."),
+        key("chars", Arr, "The characters it has no glyph for, in order of first use."),
+        key("entity", Str, "The text at fault."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    TextIslands => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The cut."),
+        key("target", Str, "The solid it cut."),
+        key("entities", Arr, "The text entities in its profile."),
+        key("lumps_before", Num, "The target's lumps before the cut."),
+        key("lumps_after", Num, "Its lumps after it."),
     ],
 }
 
@@ -2747,6 +2850,22 @@ pub fn golden() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_wire_fault_declares_what_it_wanted() {
+        assert_eq!(alias_of(Code::InvalidDocument, "expected"), Some("wanted"));
+        let keys: Vec<&str> = keys(Code::InvalidDocument)
+            .unwrap()
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        assert!(
+            keys.contains(&"wanted") && keys.contains(&"known"),
+            "{keys:?}"
+        );
+        // `method` is common: a batch's op and a wire request's params alike.
+        assert!(find(Code::InvalidDocument, "method").is_some());
+    }
 
     #[test]
     fn each_kind_admits_its_values() {
