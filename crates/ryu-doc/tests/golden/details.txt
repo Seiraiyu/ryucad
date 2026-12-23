@@ -1184,6 +1184,20 @@ route_via_count exit 1 "Net over its via count"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `vias_max`.
 
+route_corner exit 1 "Track corner off its style"
+  net str The track's net.
+  layer str The track's layer.
+  at arr The corner, or the short chamfer's or small arc's start, [x, y] nm.
+  angle_mdeg num How far the track turns there, in millidegrees (0 for a short chamfer or a small arc).
+  style str The rule's style: `45`, `90` or `arc`.
+  why str `turn`, `off_axis`, `setback` or `radius`.
+  setback_nm num A short chamfer's length, in nanometres.
+  setback_min_nm num The rule's least chamfer, in nanometres.
+  radius_nm num A small arc's radius, in nanometres.
+  radius_min_nm num The rule's least radius, in nanometres.
+  rule str Where the rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `corners`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

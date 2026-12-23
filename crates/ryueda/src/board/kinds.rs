@@ -929,6 +929,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["Max via count"],
         &[],
     ),
+    k(
+        "corners",
+        "Track corners",
+        "style, setback, radius",
+        Single,
+        &["route_corner"],
+        PerObject,
+        &["Routing Corners"],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -974,7 +985,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Routing",
         Status::Covered(&["layers_allowed"]),
     ),
-    ("Routing Corners", "Routing", Status::Planned("16.F")),
+    ("Routing Corners", "Routing", Status::Covered(&["corners"])),
     (
         "Routing Via Style",
         "Routing",

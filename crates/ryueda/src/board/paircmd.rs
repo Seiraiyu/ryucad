@@ -15,8 +15,7 @@ use super::cmd::board_of;
 use super::file::{CopperLayer, TRACK_KIND, TRACKS, VIA_KIND, VIAS, Via, route_path};
 use super::route::{answer, field, named_layer, net_of, nets, positive, start};
 use super::routecmd::{
-    DETOUR_FACTOR, certify, corners_of, invalid, mode, posture_of, refusal, shoved_writes,
-    steps_of, track_file,
+    DETOUR_FACTOR, certify, invalid, mode, posture_of, refusal, shoved_writes, steps_of, track_file,
 };
 use super::routeworld::RouteWorld;
 use crate::error::{Code, Error, Result};
@@ -225,7 +224,7 @@ fn pair_by_id(
         ));
     }
     let mode = mode(ask)?;
-    let corners = corners_of(ask)?;
+    let corners = super::routecmd::corners_for(ask, &check.rules, &net)?;
     if corners == ryu_route::leg::Corners::Any {
         return Err(invalid(
             "a pair's corners are 45, 90 or arc: any-angle legs can't hold a gap",

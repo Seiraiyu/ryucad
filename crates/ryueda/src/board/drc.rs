@@ -4592,6 +4592,7 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
     Code::RouteLayer,
+    Code::RouteCorner,
     Code::DrcViaStyle,
     Code::RoomOutside,
     Code::RoomIntruder,
@@ -5748,6 +5749,156 @@ fn layer_pairs_in(
 /// Tracks on a layer their net's routing layers don't allow (ryueda
 /// 16.F): an error, one per track. Vias aren't judged: a via passes
 /// through layers it isn't routed on.
+/// Tracks turning other than their `corners` rule allows (ryueda 16.F),
+/// each turn classified exactly ([`super::angle::turn`]): one warning a
+/// corner, a short chamfer, an off-axis segment or a small arc.
+fn corners_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    use super::angle::{Turn, travel_in, travel_out, turn};
+    use super::rules::CornerStyle;
+    if !rules.sets(|s| s.corners.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in find.tracks() {
+        let r = format!("{board}:track/{}", t.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        let Some(l) = t.layer.index(n) else { continue };
+        let name = super::file::CopperLayer::at(l, n).short();
+        let mut subject = rules.subject_net(Some(&t.net));
+        subject.kind = Some(crate::query::Kind::Track);
+        subject.layer = Some(&name);
+        rules.in_rooms(&mut subject, &r);
+        let Some((rule, source)) = rules.corners_of(&subject) else {
+            continue;
+        };
+        if rule.style == CornerStyle::Any {
+            continue;
+        }
+        let path = super::pairs::edges(t);
+        let mut push = |at: ryu_board::geom::Point,
+                        angle: i64,
+                        why: &str,
+                        extra: serde_json::Value,
+                        msg: String| {
+            let mut d = json!({
+                "net": t.net, "layer": name, "at": [at.x, at.y], "angle_mdeg": angle,
+                "style": rule.style.name(), "why": why, "rule": source, "rule_kind": "corners",
+            });
+            if let (Some(m), serde_json::Value::Object(x)) = (d.as_object_mut(), extra) {
+                m.extend(x);
+            }
+            out.push(finding(
+                Code::RouteCorner,
+                Severity::Warning,
+                board,
+                vec![r.clone()],
+                format!(
+                    "track {} {msg}; {source}'s corners are {}",
+                    t.id,
+                    rule.style.name()
+                ),
+                d,
+            ));
+        };
+        let mm = crate::textconv::mm;
+        // Each joint of two edges.
+        let turns: Vec<Turn> = path
+            .windows(2)
+            .map(|w| turn(travel_in(&w[0]), travel_out(&w[1])))
+            .collect();
+        for (k, w) in path.windows(2).enumerate() {
+            let at = w[0].end();
+            let arcs = matches!(w[0], Edge::Arc(_)) || matches!(w[1], Edge::Arc(_));
+            let ok = match (rule.style, turns[k]) {
+                (_, Turn::Straight) => true,
+                (CornerStyle::Deg45, Turn::Deg45) => !arcs,
+                (CornerStyle::Deg90, Turn::Right) => !arcs,
+                _ => false,
+            };
+            if !ok {
+                let angle = super::angle::mdeg(travel_in(&w[0]), travel_out(&w[1]));
+                push(
+                    at,
+                    angle,
+                    "turn",
+                    json!({}),
+                    format!(
+                        "turns {}° at ({}, {})",
+                        super::angle::deg(angle),
+                        mm(at.x),
+                        mm(at.y)
+                    ),
+                );
+            }
+        }
+        for (k, e) in path.iter().enumerate() {
+            match (rule.style, e) {
+                (CornerStyle::Deg90, Edge::Segment(g)) if g.a.x != g.b.x && g.a.y != g.b.y => push(
+                    g.a,
+                    0,
+                    "off_axis",
+                    json!({}),
+                    format!("runs off the axes from ({}, {})", mm(g.a.x), mm(g.a.y)),
+                ),
+                // A chamfer: a segment between two 45° turns.
+                (CornerStyle::Deg45, Edge::Segment(g)) => {
+                    let Some(least) = rule.setback_min_nm.filter(|&v| v > 0) else {
+                        continue;
+                    };
+                    let chamfer = k > 0
+                        && k + 1 < path.len()
+                        && turns[k - 1] == Turn::Deg45
+                        && turns[k] == Turn::Deg45;
+                    let len2 = g.b.minus(g.a).len2();
+                    if chamfer && len2 < (least as i128) * (least as i128) {
+                        let len = ryu_math::sqrt(len2 as f64).round() as i64;
+                        push(
+                            g.a,
+                            0,
+                            "setback",
+                            json!({"setback_nm": len, "setback_min_nm": least}),
+                            format!(
+                                "chamfers {} mm at ({}, {}), under {} mm",
+                                mm(len),
+                                mm(g.a.x),
+                                mm(g.a.y),
+                                mm(least)
+                            ),
+                        );
+                    }
+                }
+                (CornerStyle::Arc, Edge::Arc(a)) => {
+                    let Some(least) = rule.radius_min_nm.filter(|&v| v > 0) else {
+                        continue;
+                    };
+                    let r2 = a.radius2();
+                    if r2 < (least as i128) * (least as i128) {
+                        let radius = ryu_math::sqrt(r2 as f64).round() as i64;
+                        push(
+                            a.start,
+                            0,
+                            "radius",
+                            json!({"radius_nm": radius, "radius_min_nm": least}),
+                            format!(
+                                "bends at {} mm radius from ({}, {}), under {} mm",
+                                mm(radius),
+                                mm(a.start.x),
+                                mm(a.start.y),
+                                mm(least)
+                            ),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// Nets holding more vias than their `vias_max` (ryueda 16.F): one
 /// warning a net, at its vias. A whole-board rule: counting a net's vias
 /// is cheaper than knowing which nets an edit's deleted vias left.
@@ -5932,7 +6083,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 43] = [
+const RULES: [Rule; 44] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6053,6 +6204,10 @@ const RULES: [Rule; 43] = [
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         via_counts(&f, c.board, c.rules)
     },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        corners_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
+    },
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6062,6 +6217,7 @@ const RULES: [Rule; 43] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::RouteLayer,
+    Code::RouteCorner,
     Code::RouteViaCount,
     Code::DrcViaStyle,
     Code::BoardEdgeCutOutside,
@@ -6423,6 +6579,7 @@ pub(crate) fn check_edit(
         "rule.route_layers",
         "rule.via_styles",
         "rule.via_counts",
+        "rule.corners",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -11007,6 +11164,127 @@ mod tests {
             Some(serde_json::from_value(file).unwrap()),
             Default::default(),
         )
+    }
+
+    /// ryueda 16.F: under a 45 rule a right angle is route_corner, a 45°
+    /// turn is clean; under 90 a right angle is clean.
+    #[test]
+    fn a_right_angle_under_a_45_rule_is_route_corner() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(2)
+            .track(
+                "right",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (5 * MM, MM), (5 * MM, 5 * MM)],
+            )
+            .track(
+                "chamfer",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, 7 * MM), (5 * MM, 7 * MM), (6 * MM, 8 * MM)],
+            );
+        let run = |r: &Rules| corners_in(&Find::whole(&s), 2, "b", r, Scope::All);
+        assert!(run(&rules_16f(json!({}))).is_empty(), "off until set");
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "45"}}}),
+        ));
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteCorner);
+        assert_eq!(f[0].refs, ["b:track/right"]);
+        assert_eq!(f[0].details["angle_mdeg"], 90_000);
+        assert_eq!(f[0].details["at"], json!([5 * MM, MM]));
+        assert_eq!(f[0].details["why"], "turn");
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "90"}}}),
+        ));
+        let why: Vec<(&str, &str)> = f
+            .iter()
+            .map(|f| (f.refs[0].as_str(), f.details["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            why,
+            [("b:track/chamfer", "turn"), ("b:track/chamfer", "off_axis")],
+            "{f:#?}"
+        );
+        assert!(
+            run(&rules_16f(
+                json!({"defaults": {"corners": {"style": "any"}}})
+            ))
+            .is_empty()
+        );
+    }
+
+    /// ryueda 16.F: a 45° chamfer shorter than setback_min_nm is
+    /// route_corner; one as long is clean.
+    #[test]
+    fn a_short_chamfer_is_under_its_setback() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A 0.3 mm chamfer (0.3/√2 each way is not whole: 3 by 4 is 5).
+        s.layers(2).track(
+            "t",
+            "sig",
+            CopperLayer::Top,
+            200 * UM,
+            &[
+                (MM, MM),
+                (4 * MM, MM),
+                (4 * MM + 300 * UM, MM + 300 * UM),
+                (4 * MM + 300 * UM, 5 * MM),
+            ],
+        );
+        let run = |r: &Rules| corners_in(&Find::whole(&s), 2, "b", r, Scope::All);
+        let rule = |least: i64| {
+            rules_16f(json!({"defaults": {"corners": {"style": "45", "setback_min_nm": least}}}))
+        };
+        // The chamfer is 0.3·√2 ≈ 0.424 mm long.
+        let f = run(&rule(500_000));
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["why"], "setback");
+        assert_eq!(f[0].details["setback_nm"], 424_264);
+        assert!(run(&rule(424_264)).is_empty());
+    }
+
+    /// ryueda 16.F: under an arc rule an arc under radius_min_nm is
+    /// route_corner, and a sharp vertex is too.
+    #[test]
+    fn an_arc_under_its_radius() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(2)
+            .arc_track(
+                "arc",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                [(2 * MM, 5 * MM), (3 * MM, 6 * MM), (4 * MM, 5 * MM)],
+            )
+            .track(
+                "sharp",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (5 * MM, MM), (5 * MM, 3 * MM)],
+            );
+        let run = |r: &Rules| corners_in(&Find::whole(&s), 2, "b", r, Scope::All);
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "arc", "radius_min_nm": 2_000_000}}}),
+        ));
+        let why: Vec<(&str, &str)> = f
+            .iter()
+            .map(|f| (f.refs[0].as_str(), f.details["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            why,
+            [("b:track/arc", "radius"), ("b:track/sharp", "turn")],
+            "{f:#?}"
+        );
+        assert_eq!(f[0].details["radius_nm"], 1_000_000);
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "arc", "radius_min_nm": 1_000_000}}}),
+        ));
+        assert_eq!(f.len(), 1, "{f:#?}");
     }
 
     /// ryueda 16.F: a net with more vias than its vias_max is one

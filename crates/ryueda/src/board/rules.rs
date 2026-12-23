@@ -340,6 +340,46 @@ pub struct RuleSet {
     /// `route_via_count`, at its vias.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vias_max: Option<u32>,
+    /// How a scope's tracks turn (ryueda 16.F): off until set; the
+    /// router's default corners too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<CornerRule>,
+}
+
+/// A corner style (ryueda 16.F).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CornerStyle {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "45")]
+    Deg45,
+    #[serde(rename = "90")]
+    Deg90,
+    #[serde(rename = "arc")]
+    Arc,
+}
+
+impl CornerStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            CornerStyle::Any => "any",
+            CornerStyle::Deg45 => "45",
+            CornerStyle::Deg90 => "90",
+            CornerStyle::Arc => "arc",
+        }
+    }
+}
+
+/// How tracks turn (ryueda 16.F): a style, a 45° chamfer's least length
+/// and an arc's least radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CornerRule {
+    pub style: CornerStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setback_min_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_min_nm: Option<i64>,
 }
 
 /// One via a rule allows (ryueda 16.F): its drill, its diameter, its span
@@ -1312,6 +1352,10 @@ fn judge_copper(s: &RuleSet, at: &str, copper: usize, out: &mut Vec<Fault>) {
             );
         }
         lengths.push(("neck/length_max_nm".to_owned(), Some(n.length_max_nm)));
+    }
+    if let Some(c) = s.corners {
+        lengths.push(("corners/setback_min_nm".to_owned(), c.setback_min_nm));
+        lengths.push(("corners/radius_min_nm".to_owned(), c.radius_min_nm));
     }
     if let Some(e) = s.edge_clearance_by {
         for (k, v) in e.entries() {
@@ -3291,6 +3335,11 @@ impl Rules {
     /// level's; `None` is any.
     pub fn layers_allowed_of(&self, s: &crate::query::Subject) -> Option<(Vec<String>, String)> {
         self.level_of(s, |x| x.layers_allowed.clone())
+    }
+
+    /// How `s`'s tracks turn (ryueda 16.F), and the level's source.
+    pub fn corners_of(&self, s: &crate::query::Subject) -> Option<(CornerRule, String)> {
+        self.level_of(s, |x| x.corners)
     }
 
     /// The most vias `s`'s net may hold (ryueda 16.F), and its source.

@@ -381,6 +381,22 @@ pub(crate) fn corners_of(ask: &Value) -> Result<Corners> {
     }
 }
 
+/// `--corners`, else the net's `corners` rule's style (ryueda 16.F;
+/// `any` is the router's 45), else 45.
+pub(crate) fn corners_for(ask: &Value, rules: &super::rules::Rules, net: &str) -> Result<Corners> {
+    use super::rules::CornerStyle;
+    if field(ask, "corners").is_some() {
+        return corners_of(ask);
+    }
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Track);
+    Ok(match rules.corners_of(&s).map(|(c, _)| c.style) {
+        Some(CornerStyle::Deg90) => Corners::Deg90,
+        Some(CornerStyle::Arc) => Corners::Arc,
+        _ => Corners::Deg45,
+    })
+}
+
 /// `--posture`: straight (the default) or diagonal.
 pub(crate) fn posture_of(ask: &Value) -> Result<Posture> {
     match field(ask, "posture").and_then(Value::as_str) {
@@ -627,7 +643,7 @@ fn route_by_id(
         },
     );
     spans_in_styles(rules, &net, &spans, n)?;
-    let corners = corners_of(ask)?;
+    let corners = corners_for(ask, rules, &net)?;
     let posture = posture_of(ask)?;
     let radius = match field(ask, "radius") {
         Some(v) => super::route::positive(v, unit, "radius")?,

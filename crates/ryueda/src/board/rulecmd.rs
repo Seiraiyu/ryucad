@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 77] = [
+pub const KEYS: [&str; 78] = [
     "clearance",
     "track_width",
     "via",
@@ -98,6 +98,7 @@ pub const KEYS: [&str; 77] = [
     "layers_allowed",
     "via_styles",
     "vias_max",
+    "corners",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -570,6 +571,35 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                     .filter(|l| !l.is_empty())
                     .collect()
             });
+        }
+        // ryueda 16.F: STYLE[,setback=L][,radius=L].
+        ("corners", v) => {
+            s.corners = v
+                .map(|t| {
+                    let bad = || {
+                        invalid(
+                            "corners is any, 45, 90 or arc, then setback=L or radius=L (45,setback=0.2mm)",
+                            key,
+                        )
+                    };
+                    let mut parts = t.split(',').map(str::trim);
+                    let style = serde_json::from_value(json!(parts.next().unwrap_or("")))
+                        .map_err(|_| bad())?;
+                    let mut c = super::rules::CornerRule {
+                        style,
+                        setback_min_nm: None,
+                        radius_min_nm: None,
+                    };
+                    for part in parts {
+                        match part.split_once('=') {
+                            Some(("setback", x)) => c.setback_min_nm = Some(len(x.trim())?),
+                            Some(("radius", x)) => c.radius_min_nm = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    Ok(c)
+                })
+                .transpose()?;
         }
         ("vias_max", v) => {
             s.vias_max = v
@@ -1271,7 +1301,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 22] = [
+    let fields: [Explained; 23] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1297,6 +1327,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("layers_allowed", |s| s.layers_allowed.is_some()),
         ("via_styles", |s| s.via_styles.is_some()),
         ("vias_max", |s| s.vias_max.is_some()),
+        ("corners", |s| s.corners.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2195,6 +2226,23 @@ mod tests {
         );
         apply(&mut s, "layers_allowed", None, mm).unwrap();
         assert_eq!(s.layers_allowed, None);
+    }
+
+    /// ryueda 16.F: `corners` takes a style and its lengths, and clears.
+    #[test]
+    fn corners_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "corners", Some("45,setback=0.2"), mm).unwrap();
+        let c = s.corners.unwrap();
+        assert_eq!(c.style, rules::CornerStyle::Deg45);
+        assert_eq!(c.setback_min_nm, Some(200_000));
+        apply(&mut s, "corners", Some("arc, radius=1mm"), mm).unwrap();
+        assert_eq!(s.corners.unwrap().radius_min_nm, Some(1_000_000));
+        assert!(apply(&mut s, "corners", Some("30"), mm).is_err());
+        assert!(apply(&mut s, "corners", Some("45,chamfer=1"), mm).is_err());
+        apply(&mut s, "corners", None, mm).unwrap();
+        assert_eq!(s.corners, None);
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.

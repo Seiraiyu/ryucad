@@ -13077,6 +13077,43 @@ fn a_route_on_a_disallowed_layer_is_refused() {
     assert_eq!(e["details"]["param"], "to_layer", "{e}");
 }
 
+/// ryueda 16.F: with no --corners the router takes the net's corners
+/// rule's style: 90 lays axis-parallel legs only.
+#[test]
+fn the_router_takes_the_rules_corner_style() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/24",
+        "--to",
+        "J5/1",
+        "--layer",
+        "top",
+        "--width",
+        "0.15",
+    ];
+    // Whether the route's first track (its leg on top) turns off the axes.
+    let diagonal = |v: &Value| {
+        let pts = v["tracks"][0]["track"]["points"]
+            .as_array()
+            .unwrap()
+            .clone();
+        pts.windows(2)
+            .any(|w| w[0][0] != w[1][0] && w[0][1] != w[1][1])
+    };
+    assert!(diagonal(&p.ok(&ask)), "45 by default");
+    p.ok(&["board", "rules", "set", id, "corners=90"]);
+    assert!(!diagonal(&p.ok(&ask)), "the rule's 90");
+    let mut given = ask.to_vec();
+    given.extend(["--corners", "45"]);
+    assert!(diagonal(&p.ok(&given)), "--corners over the rule");
+}
+
 /// ryueda 16.F: `board route` and `board via add` take `--via-style`,
 /// one of the net's styles: the via written has its drill and diameter.
 #[test]
