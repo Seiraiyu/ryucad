@@ -94,6 +94,9 @@ pub struct ModelFile {
     pub len: usize,
     /// Why it isn't a STEP exchange structure, if it isn't.
     pub unreadable: Option<String>,
+    /// Its bytes, kept only for a pinned library's snapshot (#1477): it
+    /// has no working tree to read them from again.
+    pub bytes: Option<Arc<[u8]>>,
 }
 
 /// A SPICE file under `library/spice/` (ryueda 12.A).
@@ -358,6 +361,7 @@ pub fn load(src: &dyn Source, alias: &str, base: &str) -> Result<Library> {
                 unreadable: None,
                 len: bytes.len(),
                 blake3,
+                bytes: None,
             },
         );
     }

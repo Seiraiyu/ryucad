@@ -9516,6 +9516,9 @@ fn an_organisations_locks_refuse_a_projects_writes() {
             "lint": {"severity": {"sch_jog": "error"}}}"#,
     );
     p.ok(&["project", "edit", "--style-from", "passives"]);
+    // #1467: the library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
     let block = "top";
     let e = p.fails(
         &["style", "set", "R1", "colour=hv", "--block", block],
@@ -16808,6 +16811,24 @@ fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
     assert!(msg.ends_with("to meet near R1/2"), "{msg}");
 }
 
+/// #1478: the MCAD commands' help names the ryucad that has their other
+/// half, and how to update it.
+#[test]
+fn board_mcad_help_names_ryucad_v0_12() {
+    for args in [
+        &["create"][..],
+        &["envelope"],
+        &["envelope", "apply"],
+        &["mcad"],
+    ] {
+        let h = board_help(args);
+        assert!(h.contains("ryucad v0.12.0 or later"), "{args:?}: {h}");
+    }
+    let m = board_help(&["mcad"]);
+    assert!(m.contains("--update"), "{m}");
+    assert!(m.contains("installer again"), "{m}");
+}
+
 /// `board place --help` says a part a constraint moves says so (#1263).
 #[test]
 fn board_place_help_says_a_moved_part_says_so() {
@@ -16851,6 +16872,73 @@ fn designators_overlapping_are_a_warning() {
     assert!(
         m["drc"]["removed"].as_array().unwrap().contains(&f["id"]),
         "{m}"
+    );
+}
+
+/// A designator given on the board (#1488): a part at 180° stores the
+/// offset in its own frame, so the designator is drawn where it was asked;
+/// the overlap's advice names both flags and the part's turn.
+#[test]
+fn a_designator_is_placed_in_board_coordinates() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "14,10",
+        "--rotation",
+        "180",
+        "--ref-at-board",
+        "20,15",
+    ]);
+    // 180°: (20 - 14, 15 - 10) turned back is (-6, -5) mm.
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-6_000_000, -5_000_000]),
+        "{v}"
+    );
+    let ops = json!([{"ref": "R2", "ref_at_board": ["10", "11.26"]}]).to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    let f = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        // silk_ref_overlap is silk_overlap's on main (ryueda 16.B).
+        .find(|f| f["code"] == "silk_overlap" && f["details"]["moved"] == "R2")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    let m = f["message"].as_str().unwrap();
+    assert!(
+        m.contains("--ref-at DX,DY") && m.contains("--ref-at-board X,Y"),
+        "{f}"
+    );
+    assert!(m.contains("turned 180°"), "{f}");
+    assert_eq!(f["details"]["moved"], "R2", "{f}");
+    assert_eq!(f["details"]["part_rotation_mdeg"], 180_000, "{f}");
+    assert_eq!(
+        f["details"]["ref_at_nm"],
+        json!([4_000_000, -1_260_000]),
+        "{f}"
+    );
+    p.fails(
+        &[
+            "board",
+            "place",
+            "main",
+            "R2",
+            "--ref-at",
+            "1,1",
+            "--ref-at-board",
+            "1,1",
+        ],
+        "usage",
+        2,
     );
 }
 
@@ -17423,6 +17511,11 @@ fn board_commands_take_nets_by_name() {
     assert_eq!(r, r2);
     let d = p.ok(&["board", "describe", id, "--net", "GND"]);
     assert!(d.to_string().contains("rail:gnd"), "{d}");
+    // A rail's name in either case after `rail:`, and render --net (#1476).
+    assert_eq!(r, p.ok(&["board", "ratsnest", id, "--net", "rail:GND"]));
+    p.ok(&[
+        "board", "render", id, "--out", "gnd.png", "--size", "200", "--net", "GND",
+    ]);
     p.fails(
         &["board", "describe", id, "--net", "nope"],
         "board_net_not_found",
@@ -28105,6 +28198,43 @@ fn the_ws2812_case() {
     );
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
     assert!(f.is_empty(), "{f:?}");
+}
+
+/// `board show` and `board scene` name each net by its ID (#1587), so
+/// the app shows `GND`, not `xwgs4tvwj4`.
+#[test]
+fn board_show_and_scene_name_the_nets() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let s = p.ok(&["board", "show", id]);
+    let nets = s["nets"].as_object().expect("board show has nets");
+    assert!(!nets.is_empty(), "{s}");
+    assert!(
+        nets.values()
+            .all(|n| n.as_str().is_some_and(|n| !n.is_empty()))
+    );
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    // Every net the ratsnest names is in the map.
+    for c in scene["ratsnest"].as_array().unwrap() {
+        if let Some(n) = c["net"].as_str() {
+            assert!(nets.contains_key(n), "{n} not in {nets:?}");
+        }
+    }
+    // A rail renamed moves no piece: the live daemon's scene still names
+    // it anew, as a fresh `board show` does (review of #1587).
+    p.ok(&["rail", "edit", "gnd", "--name", "0V"]);
+    let s = p.ok(&["board", "show", id]);
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    assert!(
+        s["nets"].as_object().unwrap().values().any(|n| n == "0V"),
+        "{s}"
+    );
 }
 
 /// A result without the `resolved` map ryueda 15.D answers beside it.

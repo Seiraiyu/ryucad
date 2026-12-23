@@ -740,6 +740,7 @@ pub(crate) mod tests {
             release_branch: "main".into(),
             via: vec![],
             labels,
+            style: None,
         }
     }
 
@@ -983,6 +984,7 @@ mod neutral {
             release_branch: "main".into(),
             via: Vec::new(),
             labels: BTreeMap::new(),
+            style: None,
         };
         const C: Commands = CAD;
         type Toy = crate::testing::Toy;

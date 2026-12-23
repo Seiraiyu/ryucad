@@ -78,6 +78,7 @@ pub fn redraw(d: &DesignatorInfo, ref_at: [i64; 2], rot: i64) -> DesignatorInfo 
         shape: text.placed(&place, Polarity::Positive),
         reading_mdeg: super::shapes::reading(rot, d.part_mdeg, d.bottom),
         field_mdeg: rot,
+        field_at: ref_at,
         ..d.clone()
     }
 }

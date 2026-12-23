@@ -1169,16 +1169,22 @@ enum LibCmd {
     Parts { alias: String },
     /// Pin library components (<alias>/<component>) at a release label,
     /// each one's latest official label, or back to working (a library
-    /// in this repository only).
+    /// in this repository only). With --style, pin <alias>'s style.json
+    /// (the organisation style, `project edit --style-from`) at the newest
+    /// commit of its release branch: a library in another repository has
+    /// no working tree to read it from.
     Pin {
         #[arg(required = true)]
         components: Vec<String>,
-        #[arg(long, conflicts_with_all = ["latest", "working"])]
+        #[arg(long, conflicts_with_all = ["latest", "working", "style"])]
         label: Option<String>,
-        #[arg(long, conflicts_with = "working")]
+        #[arg(long, conflicts_with_all = ["working", "style"])]
         latest: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "style")]
         working: bool,
+        /// Pin the organisation style of <alias> (one alias, no component).
+        #[arg(long)]
+        style: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1329,11 +1335,19 @@ enum FootprintCmd {
     /// "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at":
     /// [0, 0], "size": ["1 mm", "1 mm"], "layers": ["copper.top"]},
     /// {"op": "add", "graphic": null, "type": "rect", "layer":
-    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...}.
+    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...},
+    /// {"op": "add", "keepout": null, "polygon": [[x, y], ...], "layers":
+    /// [...], "keeps": [...]}. A pad's kind is smd, through, connector
+    /// (copper and mask, no paste) or npth; a drill with a diameter is
+    /// round, one with a size a slot.
     Create {
         name: String,
         #[arg(long)]
         id: Option<String>,
+        /// Copy this footprint first (<id> or lib/<alias>/footprint/<id>),
+        /// then apply --ops to the copy (#1574).
+        #[arg(long)]
+        from: Option<String>,
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
@@ -1350,6 +1364,9 @@ enum FootprintCmd {
     },
     /// Apply a batch of ops (add, remove, set, move on pads, graphics,
     /// keepouts, fields and models) all or nothing, and set its fields.
+    /// A pad's kind is smd, through, connector or npth; a keepout takes
+    /// polygon, layers and keeps; a drill with a diameter is round, one
+    /// with a size a slot.
     /// A through pad also takes "stack": {"inner": {"shape", "size"},
     /// "bottom": {...}, "layers": {"in1": {...}}} and "unused": keep,
     /// remove or remove_keep_ends (ryueda 22.B).
@@ -2679,6 +2696,8 @@ enum BoardCmd {
         outline: Option<String>,
         /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
         /// its outline, cutouts, holes and keepouts, MCAD's until detached.
+        /// `ryucad envelope` is in ryucad v0.12.0 or later: running ryucad's
+        /// installer again updates it.
         #[arg(long, value_name = "FILE", conflicts_with = "rect")]
         envelope: Option<PathBuf>,
         /// Copper layers (the preset's by default): N of the preset's copper
@@ -2802,6 +2821,16 @@ enum BoardCmd {
         /// likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
+        /// The designator's place on the board: X,Y, in board coordinates
+        /// (where the part's place is), turned into the part's frame and
+        /// stored as --ref-at is (#1488).
+        #[arg(
+            long,
+            value_name = "X,Y",
+            allow_hyphen_values = true,
+            conflicts_with = "ref_at"
+        )]
+        ref_at_board: Option<String>,
         /// The designator's rotation relative to the part, degrees.
         #[arg(long, allow_hyphen_values = true)]
         ref_rotation: Option<String>,
@@ -2823,7 +2852,7 @@ enum BoardCmd {
         /// ("1.5mm", "90 deg", or "90" in the project's unit and degrees),
         /// as find-site's ops write them.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_at_board", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3226,6 +3255,8 @@ enum BoardCmd {
     /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
     /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
     /// drill, keepouts, all MCAD's until detached), or `detach` it.
+    /// `ryucad envelope` is in ryucad v0.12.0 or later: running ryucad's
+    /// installer again updates it.
     #[command(subcommand)]
     Envelope(EnvelopeCmd),
     /// Pours: copper of one net filled over an area or the whole board,
@@ -3528,6 +3559,9 @@ enum BoardCmd {
     /// effective one (parts' edge cuts included); vias' holes only with
     /// --vias. With --check FILE nothing is written: it answers whether
     /// FILE is what would be written now (mcad_stale names what differs).
+    /// ryucad v0.12.0 or later imports it (`ryucad import <board>.pcba.json`)
+    /// and refreshes an import (`ryucad import <file> --update <name>`);
+    /// running ryucad's installer again updates ryucad.
     Mcad {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -4134,6 +4168,8 @@ enum EnvelopeCmd {
     /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
     /// its keepouts. Applied again, it replaces what the last one wrote and
     /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    /// The envelope is written by `ryucad envelope`, in ryucad v0.12.0 or
+    /// later.
     #[command(allow_missing_positional = true)]
     Apply {
         /// The board's ID; the project's only board when left out.
@@ -6442,12 +6478,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             label,
             latest,
             working,
+            style,
             expect,
         }) => Request::LibPin {
             components: components.clone(),
             label: label.clone(),
             latest: *latest,
             working: *working,
+            style: *style,
             expected_revision: expect.expect.clone(),
         },
         Command::Lib(LibCmd::Check {
@@ -6806,10 +6844,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
-        Command::Footprint(FootprintCmd::Create { name, id, mount, height, ops, expect }) => {
+        Command::Footprint(FootprintCmd::Create { name, id, from, mount, height, ops, expect }) => {
             Request::FootprintCreate {
                 name: name.clone(),
                 id: id.clone(),
+                from: from.clone(),
                 mount: mount.clone(),
                 height: height.clone(),
                 ops: json_typed("--ops", "/ops", ops)?,
@@ -8446,6 +8485,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             group,
             ungroup,
             ref_at,
+            ref_at_board,
             ref_rotation,
             ref_hide,
             ref_show,
@@ -8467,6 +8507,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_at: ref_at
                 .as_deref()
                 .map(|a| pair_arg("--ref-at", a))
+                .transpose()?,
+            ref_at_board: ref_at_board
+                .as_deref()
+                .map(|a| pair_arg("--ref-at-board", a))
                 .transpose()?,
             ref_rotation: ref_rotation.clone(),
             ref_hide: *ref_hide,
@@ -10448,12 +10492,28 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     let models = dir.join("models");
     std::fs::create_dir_all(&models).map_err(|e| Error::io(&models, &e))?;
     let mut named = std::collections::BTreeSet::new();
-    for m in result["models"].as_array().into_iter().flatten() {
-        let (Some(src), Some(b3)) = (m["source"].as_str(), m["blake3"].as_str()) else {
+    for m in result["models"].as_array_mut().into_iter().flatten() {
+        let Some(b3) = m["blake3"].as_str().map(str::to_owned) else {
             continue;
         };
         let to = format!("{b3}.step");
-        let bytes = std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?;
+        // A pinned library's model comes as its text (#1477), or its bytes
+        // in hex when they aren't UTF-8, dropped from the printed answer;
+        // a working tree's by its path.
+        let text = m.as_object_mut().and_then(|o| o.remove("text"));
+        let hex = m.as_object_mut().and_then(|o| o.remove("hex"));
+        let bytes = match (text, hex) {
+            (Some(Value::String(t)), _) => t.into_bytes(),
+            (_, Some(Value::String(h))) => ryueda::board::mcad::unhex(&h).ok_or_else(|| {
+                Error::new(Code::Internal, format!("model {b3}'s bytes aren't hex"))
+            })?,
+            _ => {
+                let Some(src) = m["source"].as_str() else {
+                    continue;
+                };
+                std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?
+            }
+        };
         ryueda::source::write_atomic(&models.join(&to), &bytes)?;
         named.insert(to);
     }

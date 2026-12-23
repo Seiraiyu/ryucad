@@ -785,10 +785,18 @@ impl Names<'_> {
                     return Err(usage(text, "note REGION|SHEET TEXT"));
                 };
                 let note = words.join(" ");
-                if note.trim().is_empty()
-                    || note.chars().count() > ryusch::layout::NOTE_MAX
-                    || note.contains(['\n', '\r'])
-                {
+                let length = note.chars().count();
+                if length > ryusch::layout::NOTE_MAX {
+                    let limit = ryusch::layout::NOTE_MAX;
+                    return Err(Error::new(
+                        Code::NoteTooLong,
+                        format!("a note holds at most {limit} characters; this one has {length}"),
+                    )
+                    .with("limit", limit)
+                    .with("length", length)
+                    .with("instruction", text));
+                }
+                if note.trim().is_empty() || note.contains(['\n', '\r']) {
                     return Err(usage(
                         text,
                         "note REGION|SHEET TEXT (one line of 1 to 120 characters)",
@@ -1225,12 +1233,15 @@ mod tests {
             }
         );
         assert_eq!(names.text(&i), format!("note {sid} \"Rev {{rev}}\""));
-        // Too long, or empty: refused.
+        // Too long (#1476), or empty: refused.
         let long = "x".repeat(121);
+        let e = names.read(&format!("note {sid} {long}")).unwrap_err();
+        assert_eq!(e.code, Code::NoteTooLong, "{}", e.message);
         assert_eq!(
-            names.read(&format!("note {sid} {long}")).unwrap_err().code,
-            Code::InvalidParam
+            (&e.details["limit"], &e.details["length"]),
+            (&serde_json::json!(120), &serde_json::json!(121))
         );
+        crate::error::details::check(&e);
         assert_eq!(
             names.read(&format!("note {sid}")).unwrap_err().code,
             Code::InvalidParam

@@ -1385,7 +1385,8 @@ pub enum Code {
     PcbaUnreadable,
     /// A PCBA document newer than this build reads (ryueda 9.B).
     PcbaFormatTooNew,
-    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B), or
+    /// isn't in the library its footprint came from (`board mcad`, #1477).
     PcbaModelMissing,
     /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
     PcbaModelChanged,
@@ -2186,6 +2187,18 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryueda: a layout note longer than a note may be (`limit`), with
+    /// its `length` (ryueda-release 3p2.C, #1476).
+    NoteTooLong,
+    /// ryueda `check` and `output` (a warning; an error where the
+    /// organisation locks the field): a title-block field a style sets
+    /// names a `{property}` nothing sets, so it would print blank
+    /// (`field`, `property`, `layer`; ryueda-release 3p2.C, #1468).
+    TitleBlockPropertyUnset,
+    /// ryueda and ryuplm releases (a warning): the release branch the
+    /// PDM settings name isn't in the repository, so no record becomes
+    /// official (`release_branch`, `current`, `branches`; #1167, #1473).
+    ReleaseBranchMissing,
     /// ryucad: a `query:` reference that matches no face or edge of the
     /// part as the features before it leave it (#1636): `query`,
     /// `pointer`.
@@ -2954,6 +2967,9 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::NoteTooLong,
+        Code::TitleBlockPropertyUnset,
+        Code::ReleaseBranchMissing,
         Code::ReferenceQueryEmpty,
         Code::ReferenceQueryAmbiguous,
         Code::ManufactureNotSheet,
@@ -3346,6 +3362,21 @@ mod tests {
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn ryueda_3p2c_codes() {
+        for (c, s) in [
+            (Code::NetAmbiguous, "net_ambiguous"),
+            (Code::NoteTooLong, "note_too_long"),
+            (Code::TitleBlockPropertyUnset, "title_block_property_unset"),
+            (Code::ReleaseBranchMissing, "release_branch_missing"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
     }
 
     #[test]
