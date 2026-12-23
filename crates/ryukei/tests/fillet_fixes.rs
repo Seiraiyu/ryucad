@@ -692,8 +692,8 @@ fn a_fillet_whose_rail_runs_past_its_cut_ends_across_the_run() {
 /// #1786's pedestal in the kernel: the outer squircle (45.5 mm half
 /// across, R200 sides, R19.25 corners) 38 mm tall, its bore (38.5, R193,
 /// R11.26) 35 mm deep from below, and the opening, `w` mm wide from y =
-/// 30 mm, 22 mm high: the opening's two bottom edges, each filleted `r`.
-fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+/// 30 mm, 22 mm high, its corners sharp.
+fn pedestal_body(w: f64) -> Body {
     use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
     let outer = arc_prism(&squircle(45.5, 200.0, 19.25, None), 38.0);
     let bore = arc_prism(&squircle(38.5, 193.0, 11.26, None), 35.0);
@@ -712,9 +712,15 @@ fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
             place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
         },
     ];
-    let b = boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+    boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
         .unwrap()
-        .0;
+        .0
+}
+
+/// [`pedestal_body`], and it with the opening's two bottom edges each
+/// filleted `r`.
+fn pedestal_feet(w: f64, r: f64) -> (Body, Body) {
+    let b = pedestal_body(w);
     let feet = edges_where(&b, &Rigid::IDENTITY, |p, q| {
         let x = |s: [f64; 3]| at(s[0].abs(), w / 2.0 * MM);
         x(p) && x(q) && at(p[2], 0.0) && at(q[2], 0.0)
@@ -1250,6 +1256,177 @@ fn a_tilted_elliptic_rim_is_certified_across_its_band() {
         let want = elliptic_rim_filleted(a, b, h, r);
         let got = volume(&out, 1e-4);
         assert!((got - want).abs() <= 1e-4 * want, "{got} against {want}");
+    }
+}
+
+/// The pedestal's six convex edges round its opening's top corners: the
+/// four uprights at x = ±w/2 from the underside to z = 22 mm, two on the
+/// R200 outer wall and two on the R193 bore, and the two top arcs at
+/// z = 22 mm on each wall (#1844). The lines along y at the top corners
+/// are concave and stay sharp.
+fn opening_edges(b: &Body, w: f64) -> Vec<Name> {
+    let on = |p: [f64; 3]| at(p[0].abs(), w / 2.0 * MM) && (at(p[2], 0.0) || at(p[2], 22.0 * MM));
+    let along_y = |p: [f64; 3], q: [f64; 3]| at(p[0], q[0]) && at(p[2], q[2]);
+    let e = edges_where(b, &Rigid::IDENTITY, |p, q| on(p) && on(q) && !along_y(p, q));
+    assert_eq!(e.len(), 6, "{e:?}");
+    e
+}
+
+/// Each of the opening's six edges filleted 1 mm alone (#1844). An
+/// upright's rail on its wall crosses the opening's top plane past the top
+/// arc's end, so its end is capped by the arc's circle carried on; before
+/// 34.B only a line carried on, and the four uprights were `Overflow`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn each_of_the_openings_corner_edges_is_filleted_alone_on_its_curved_wall() {
+    let b = pedestal_body(50.0);
+    for e in opening_edges(&b, 50.0) {
+        let (f, _) = blend(K, &b, &[fillet(e, MM)]).unwrap_or_else(|x| panic!("{e}: {x:?}"));
+        assert_eq!(check(&f), [], "{e}");
+        assert_eq!(check_intersections(&f), [], "{e}");
+    }
+}
+/// #1844 in the kernel: the opening's six corner edges at 1 mm together,
+/// alone and with the top rim's 1 mm too. At each top corner the upright's
+/// fillet and the top arc's trim each other from their double point on the
+/// wall (33.B); the strip check then took the top arc's rail's far end for
+/// the upright's rail's near one and refused it `Overflow` (34.B).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_corners_on_its_curved_wall_take_a_uniform_pass() {
+    let b = pedestal_body(50.0);
+    let opening = opening_edges(&b, 50.0);
+    let rim = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[2], 38.0 * MM) && at(q[2], 38.0 * MM)
+    });
+    for (label, edges) in [
+        ("opening", opening.clone()),
+        ("and rim", [opening, rim].concat()),
+    ] {
+        let blends: Vec<_> = edges.iter().map(|&e| fillet(e, MM)).collect();
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{label}: {e:?}"));
+        assert_eq!(check(&f), [], "{label}");
+        assert_eq!(check_intersections(&f), [], "{label}");
+        let m = tessellate(&f, &MeshParams::new(1e-4, 0.1)).unwrap();
+        assert!(m.faults.is_empty(), "{label}: {:?}", m.faults);
+    }
+}
+
+/// The pedestal's flat-wall twin: a 91 × 91 × 38 mm block, a 77 × 77 mm
+/// bore 35 mm deep from below, and the same `w` mm opening, so the
+/// opening's walls are 7 mm planes where the pedestal's are R200 and R193.
+fn flat_pedestal_body(w: f64) -> Body {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let at_corner = |half: f64| Rigid::translation(Vector3::new(-half * MM, -half * MM, 0.0));
+    let outer = primitive::block(OpKey(1), 91.0 * MM, 91.0 * MM, 38.0 * MM, &at_corner(45.5))
+        .unwrap()
+        .0;
+    let bore = primitive::block(OpKey(2), 77.0 * MM, 77.0 * MM, 35.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let opening = primitive::block(OpKey(3), w * MM, 30.0 * MM, 23.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place: Rigid::translation(Vector3::new(-38.5 * MM, -38.5 * MM, -MM)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &opening,
+            place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
+        },
+    ];
+    boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+        .unwrap()
+        .0
+}
+
+/// What the opening's six edges at 1 mm take together, less what they take
+/// one at a time, in mm³: the four corners' share, where each corner's two
+/// fillets trim each other instead of each ending capped. Also checks every
+/// single fillet of a flat body against (1 − π/4) r² L.
+fn corners_share(b: &Body, flat: bool) -> f64 {
+    use ryukei::measure::{MassOptions, mass};
+    let mm3 = MM * MM * MM;
+    let vol = |x: &Body| {
+        mass(x, 1.0, &MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let whole = vol(b);
+    let opening = opening_edges(b, 50.0);
+    let mut singles = 0.0;
+    for &e in &opening {
+        let (f, _) = blend(K, b, &[fillet(e, MM)]).unwrap_or_else(|x| panic!("{e}: {x:?}"));
+        let taken = (whole - vol(&f)) / mm3;
+        if flat {
+            // An upright is 22 mm long, a top edge 50.
+            let len = if taken < 7.0 { 22.0 } else { 50.0 };
+            near(taken, (1.0 - PI / 4.0) * len, 1e-4);
+        }
+        singles += taken;
+    }
+    let blends: Vec<_> = opening.iter().map(|&e| fillet(e, MM)).collect();
+    let (f, _) = blend(K, b, &blends).unwrap();
+    (whole - vol(&f)) / mm3 - singles
+}
+
+/// #1844's corners on the R200 and R193 walls take what the flat-wall
+/// twin's take, within 0.02 mm³: the twin's corners share 0.3835 mm³ and
+/// the pedestal's 0.3896, the wall's curvature (r/R = 1/200 of terms of
+/// order r³). `mass`'s values agree to about 1e-9 of the volume, far
+/// inside that; its certified bounds on a 91 mm curved body are hundreds
+/// of mm³, so they can't carry the check and only the values are compared.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_curved_corners_take_what_flat_ones_do() {
+    let flat = corners_share(&flat_pedestal_body(50.0), true);
+    let curved = corners_share(&pedestal_body(50.0), false);
+    assert!(flat > 0.3 && flat < 0.5, "{flat}");
+    near(curved, flat, 0.02);
+}
+
+/// #1844's corners with the uprights and the top arcs at unequal sizes, as
+/// the design asks of the bore side too: 0.5 and 1 mm each way, and 0.5 mm
+/// on all six. 2 mm uprights under 1 mm arcs are still `Overflow` (the
+/// docs' limit).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_corners_take_unequal_sizes() {
+    let b = pedestal_body(50.0);
+    let opening = opening_edges(&b, 50.0);
+    let upright = |n: Name| {
+        let e = b.edges().find(|&e| b.edge(e).unwrap().name == n).unwrap();
+        let x = b.edge(e).unwrap();
+        !at(
+            b.vertex(x.start).unwrap().point.z,
+            b.vertex(x.end).unwrap().point.z,
+        )
+    };
+    for (up, top) in [(0.5, 1.0), (1.0, 0.5), (0.5, 0.5)] {
+        let blends: Vec<_> = opening
+            .iter()
+            .map(|&e| fillet(e, if upright(e) { up } else { top } * MM))
+            .collect();
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{up}/{top}: {e:?}"));
+        assert_eq!(check(&f), [], "{up}/{top}");
+        assert_eq!(check_intersections(&f), [], "{up}/{top}");
     }
 }
 

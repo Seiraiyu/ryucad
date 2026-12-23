@@ -59,7 +59,7 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
 ## Capped ends (decided in ryukei 31.B, #1758)
 
 - **Why.** A concave fillet ending at a free end (a rib's root edge where it meets the rib's end face, no other blended edge there) has its rail on the face it rolls on running past the end face's footprint: it never crosses the cut, and the blend refused `Overflow`. Other kernels cap it with the end face carried on.
-- **The rule.** Where `end::crossing` finds no crossing (`EndFail::Overflow`), `end::capped_crossing` meets the rail with the end face's surface on the cut's line carried on past the vertex, the hit nearest the vertex. Only a cut on a line carries on, and only onto an analytic end face (plane, cylinder, cone, sphere, torus); otherwise `Overflow` stands. The build splits the cut inside and carries its far piece on to the crossing (`move_end`), so an end's topology is unchanged. The overflow check takes the carried-on stretch as one more curve on the rail's face, which it may meet only at its own cut: a face standing across the end face's extension refuses `Overflow`. The intersection is charged to `Work`.
+- **The rule.** Where `end::crossing` finds no crossing (`EndFail::Overflow`), `end::capped_crossing` meets the rail with the end face's surface on the cut's line carried on past the vertex, the hit nearest the vertex. Only a cut on a line or, since 34.B, a circle (taken the nearer way round from the vertex) carries on, and only onto an analytic end face (plane, cylinder, cone, sphere, torus); otherwise `Overflow` stands. The build splits the cut inside and carries its far piece on to the crossing (`move_end`), so an end's topology is unchanged. The overflow check takes the carried-on stretch as one more curve on the rail's face, which it may meet only at its own cut: a face standing across the end face's extension refuses `Overflow`. The intersection is charged to `Work`.
 - **Volumes.** A capped end square to its edge adds nothing to `r² (1 − π/4) × length`; an oblique one (a pointed rib, a sloped gusset face) adds its slant times the section's first moment about the edge, `r³ (10 − 3π) / 12`, as the fillet runs on past the vertex.
 - **Testing and limits.** `tests/blends.rs` (the issue's rib against SOLIDWORKS's 13825.752 mm³, its three-box gusset and twins, a pointed rib, a triangular gusset's six edges, a block across the cap refused), `tests/blend_props.rs`'s `capped_ends_of_ribs_on_plates` (32 seeded ribs). Two fillets trimming at a vertex where the trim runs out past the sharp edge (a capped trim: the triangular gusset's closed loop) build since ryukei 32.D (**Capped trims** below). Goldens didn't move.
 
@@ -151,6 +151,28 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
   - #1952: pipe fillets on tilted prisms are refused at 0.36ρ, and check and mesh slowly.
 
   No golden moved.
+
+## The opening's corners on a curved wall (decided in ryukei 34.B, #1844)
+
+- **Why.** On #1786's pedestal at W = 50, 1 mm on the opening's six corner edges was refused on the R200 and R193 walls, though the flat-walled twin builds. The six edges are the four uprights and the two top arcs; the top corners' concave lines stay sharp. 33.B's double-point start settled the corners' trims, and two refusals were left:
+  - **A single upright.** Its rail on the wall crosses the opening's top plane past the top arc's end. So its end is capped (31.B) by the arc carried on, and `capped_crossing` carried only lines.
+  - **The six together.** The strip check (`overflow::in_strip`) found the upright's rail in the top arc's strip. `nearest_to` shifts a periodic edge's parameter up a period when it falls before the interval's start, and then clamped it into the interval. So a point just before the arc's start was measured from the arc's far end, and the section ran 51 mm across the strip.
+- **The rule.**
+  - `capped_crossing` carries a circle cut on as it does a line. The hit's parameter is taken the nearer way round from the vertex, and the carried-on cut is checked inside its face as before.
+  - `in_strip` measures a point outside an edge's interval from the edge's nearer end. For a line that is the clamp, and for a periodic edge it is the end the point is beside.
+  - Both change only answers that were `Overflow`, so nothing that built moved. No golden moved.
+- **Testing.**
+  - `tests/fillet_fixes.rs` (release only):
+    - each of the six edges alone;
+    - the six together, with and without the top rim;
+    - 0.5/1, 1/0.5 and 0.5/0.5 mm (uprights/arcs);
+    - the corners' share of the volume (the six together less the six alone) against the flat-wall twin's, within 0.02 mm³ (0.3896 against 0.3835 mm³). The twin's single fillets are held to (1 − π/4) r² L.
+
+    These replace the exact section integral the design asked for: `mass`'s certified bounds on the 91 mm curved body are hundreds of mm³, so only its values are compared.
+  - ryucad's `the_pedestals_sharp_opening_corners_take_a_uniform_pass` covers #1844 itself: the R3-flared opening, with 1 mm on its 44 convex edges.
+- **Limits.**
+  - 2 mm uprights under 1 mm top arcs are still `Overflow`.
+  - #1948 (deleting or resizing the feet past the outer wall's tangent vertex) is the re-trim's walk, not the blend's, and is ryukei 35's.
 
 ## Tangency within the resolution (decided in release 0.8.1)
 
