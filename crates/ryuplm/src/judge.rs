@@ -68,7 +68,7 @@ pub fn config(src: &dyn Source) -> Result<Config, Fault> {
 }
 
 pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
-    crate::judged::Judged::of(src, cat, cx).faults()
+    crate::judged::Judged::all(src, cat, cx)
 }
 
 /// The per-item findings [`all`] gives `id` first: its AML, class,

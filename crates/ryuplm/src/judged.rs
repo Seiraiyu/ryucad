@@ -140,6 +140,14 @@ fn duplicates_of(
     let items = members
         .iter()
         .filter_map(|id| cat.items.get_key_value(id).map(|(i, x)| (i, &**x)));
+    duplicates_in(held, items)
+}
+
+/// The duplicates pass over `items`, by item.
+fn duplicates_in<'a>(
+    held: &BTreeMap<String, Vec<Id>>,
+    items: impl Iterator<Item = (&'a Id, &'a Item)> + Clone,
+) -> ByItem {
     let mut out = ByItem::new();
     for e in crate::numbers::duplicates_among(held, items) {
         let id = Id::parse(e.details["item"].as_str().unwrap_or(""), "item")
@@ -150,8 +158,35 @@ fn duplicates_of(
 }
 
 impl Judged {
-    /// Every finding of `cat`'s own files, by pass.
+    /// Every finding of `cat`'s own files, by pass, with the indexes and
+    /// tallies [`Judged::after`] and [`Judged::counts`] read.
     pub fn of(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Judged {
+        let mut j = Judged::passes(src, cat, cx);
+        for (id, item) in &cat.items {
+            j.numbers
+                .entry(item.number.clone())
+                .or_default()
+                .push(id.clone());
+            for c in children(cat, item) {
+                j.parents.entry(c.clone()).or_default().insert(id.clone());
+            }
+        }
+        let mut errors = BTreeMap::new();
+        let mut counts = BTreeMap::new();
+        j.each(|f| tally(&mut errors, &mut counts, f, true));
+        j.errors = errors;
+        j.counts = counts;
+        j
+    }
+
+    /// Every finding, in [`crate::judge::all`]'s order, with no index or
+    /// tally built: what a check reads once (ryuplm 10.D's check bar).
+    pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
+        Judged::passes(src, cat, cx).into_faults()
+    }
+
+    /// Each pass's findings, the indexes and tallies empty.
+    fn passes(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Judged {
         let config = crate::judge::config(src);
         let c = config.as_ref().ok();
         let files = cat.faults.iter().cloned().map(err).collect();
@@ -172,17 +207,6 @@ impl Judged {
         let ecos = crate::ecos::judge(src, cat);
         let held = crate::numbers::held_by(src, cat).0;
         let released = crate::import::history::released(src).unwrap_or_default();
-        let mut numbers: BTreeMap<String, Vec<Id>> = BTreeMap::new();
-        let mut parents: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
-        for (id, item) in &cat.items {
-            numbers
-                .entry(item.number.clone())
-                .or_default()
-                .push(id.clone());
-            for c in children(cat, item) {
-                parents.entry(c.clone()).or_default().insert(id.clone());
-            }
-        }
         let (properties, duplicates, unschemed, doc_numbers, elsewhere, eco_unschemed, foreign) =
             match c {
                 Some(c) => {
@@ -192,8 +216,7 @@ impl Judged {
                             .map(err)
                             .collect()
                     });
-                    let all: BTreeSet<Id> = cat.items.keys().cloned().collect();
-                    let duplicates = duplicates_of(cat, &held, &all);
+                    let duplicates = duplicates_in(&held, cat.items.iter().map(|(i, x)| (i, &**x)));
                     let unschemed = by_item(cat, |id, item| {
                         crate::numbers::unschemed_item(c, id, item)
                             .into_iter()
@@ -232,7 +255,7 @@ impl Judged {
                 }
                 None => Default::default(),
             };
-        let mut j = Judged {
+        Judged {
             files,
             config,
             imports,
@@ -249,19 +272,34 @@ impl Judged {
             elsewhere,
             eco_unschemed,
             foreign,
-            numbers,
+            numbers: BTreeMap::new(),
             held,
             released,
-            parents,
+            parents: BTreeMap::new(),
             errors: BTreeMap::new(),
             counts: BTreeMap::new(),
-        };
-        let mut errors = BTreeMap::new();
-        let mut counts = BTreeMap::new();
-        j.each(|f| tally(&mut errors, &mut counts, f, true));
-        j.errors = errors;
-        j.counts = counts;
-        j
+        }
+    }
+
+    /// Every finding, moved out in [`crate::judge::all`]'s order.
+    fn into_faults(self) -> Vec<Fault> {
+        let mut out = self.files;
+        out.extend(self.config.err());
+        out.extend(self.imports);
+        out.extend(self.items.into_values().flatten());
+        out.extend(self.links);
+        out.extend(self.lines.into_values().flatten());
+        out.extend(self.cycles);
+        out.extend(self.documents);
+        out.extend(self.ecos);
+        out.extend(self.properties.into_values().flatten());
+        out.extend(self.duplicates.into_values().flatten());
+        out.extend(self.unschemed.into_values().flatten());
+        out.extend(self.doc_numbers);
+        out.extend(self.elsewhere);
+        out.extend(self.eco_unschemed);
+        out.extend(self.foreign.into_values().flatten());
+        out
     }
 
     /// Each finding in [`crate::judge::all`]'s order.
