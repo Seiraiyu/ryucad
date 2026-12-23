@@ -5461,6 +5461,9 @@ enum LintCmd {
     /// and preferred styles (resistor=us|iec, local_nets=wires|labels|grouped);
     /// `default` for a value puts it back; repeat each.
     Configure {
+        /// A rule's weight: how much its findings count in the score of
+        /// the drawn sheet. Weights don't steer the router or the layout:
+        /// to draw a net another way, give `place` an instruction.
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]
         weight: Vec<(String, String)>,
         #[arg(long = "severity", value_parser = pair, value_name = "CODE=LEVEL")]
