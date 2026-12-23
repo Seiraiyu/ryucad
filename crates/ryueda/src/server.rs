@@ -1280,7 +1280,9 @@ fn caller_by(live: Option<&mut Live<Eda>>, me: Option<&str>) -> crate::comment::
 /// A read request answered from `p`, a revision's project at `commit`.
 fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Result<Answer> {
     match req {
-        Request::Resolve { refs, .. } => crate::anchor::stand_all(p, &refs).map(Answer::json),
+        Request::Resolve { refs, any, .. } => {
+            crate::anchor::stand_all(p, &refs, any).map(Answer::json)
+        }
         Request::Query {
             query,
             parse_only: true,
@@ -1647,7 +1649,9 @@ fn dispatch(
     job: &ryu_session::job::Job,
 ) -> Result<Value> {
     match req {
-        Request::Resolve { refs, .. } => crate::anchor::stand_all(session.project(), &refs),
+        Request::Resolve { refs, any, .. } => {
+            crate::anchor::stand_all(session.project(), &refs, any)
+        }
         Request::Query {
             query,
             parse_only: true,

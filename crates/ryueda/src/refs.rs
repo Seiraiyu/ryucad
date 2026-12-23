@@ -771,7 +771,7 @@ mod tests {
         library_in(&root);
         design_in(&root);
         for (path, text) in extra {
-            crate::source::write_atomic(&root.join(path), text.as_bytes().to_vec()).unwrap();
+            crate::source::write_atomic(&root.join(path), text.as_bytes()).unwrap();
         }
         let p = Project::load(&root).unwrap();
         (dir, p)

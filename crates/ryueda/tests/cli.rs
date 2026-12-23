@@ -27516,7 +27516,8 @@ fn printed_refs(v: &Value, at: &str, out: &mut Vec<(String, String)>) {
 
 /// ryueda 15.D: every reference ERC, DRC, lint, the review brief, the
 /// netlist, `board show` and `component show` print is read back by
-/// `resolve` (#1555): what an agent holds from an answer, it can give.
+/// `resolve --any` (#1555): what an agent holds from an answer, it can
+/// give. Without `--any`, text that isn't an anchor is still refused.
 #[test]
 fn every_printed_ref_resolves() {
     let breakout = breakout_with_main();
@@ -27554,8 +27555,14 @@ fn every_printed_ref_resolves() {
         printed.sort();
         printed.dedup_by(|a, b| a.0 == b.0);
         assert!(printed.len() > 10, "{printed:?}");
+        let (code, e) = p.run_in(&p.direct, "board", &["resolve", "R1"]);
+        assert_eq!(
+            (code, &e["error"]["code"]),
+            (1, &json!("invalid_param")),
+            "{e}"
+        );
         for chunk in printed.chunks(200) {
-            let mut args = vec!["resolve"];
+            let mut args = vec!["resolve", "--any"];
             args.extend(chunk.iter().map(|(r, _)| r.as_str()));
             let (code, v) = p.run_in(&p.direct, "board", &args);
             if code != 0 {

@@ -3175,6 +3175,12 @@ pub enum Request {
         refs: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Text that isn't a thread anchor is answered with the form
+        /// ryueda reads it as (ryueda 15.D, `refs::any`): `{ref, stands,
+        /// canonical, kind}`. Without it, such text is refused, as the
+        /// review service relies on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        any: bool,
     },
     /// What a query selects (ryueda 19.C, #1584): `query` the text form
     /// or the JSON form; over `board`'s owners or `block`'s sheet items

@@ -175,16 +175,21 @@ pub fn stand(p: &Project, anchor: &str) -> Result<Value> {
 /// `resolve`: each of `anchors` as [`stand`] answers it, in order;
 /// the first malformed one refuses the whole call.
 ///
-/// Text that isn't an anchor but names something in a form ryueda prints
-/// (ryueda 15.D: `R1`, `pico:c17/2`, `mitayi/V_EN`, `rail/v3v3`) is
-/// answered `{ref, stands: true, canonical, kind}`, its canonical form
-/// as [`crate::refs::any`] reads it; anchors answer as they always did.
-pub fn stand_all(p: &Project, anchors: &[String]) -> Result<Value> {
+/// With `any` (ryueda 15.D, `resolve --any`), text that isn't an anchor
+/// but names something in a form ryueda prints (`R1`, `pico:c17/2`,
+/// `mitayi/V_EN`, `rail/v3v3`) is answered `{ref, stands: true,
+/// canonical, kind}`, its canonical form as [`crate::refs::any`] reads
+/// it; anchors answer as they always did, and without `any` such text is
+/// refused as before (the review service relies on it).
+pub fn stand_all(p: &Project, anchors: &[String], any: bool) -> Result<Value> {
     let mut read: std::collections::BTreeMap<&str, String> = Default::default();
     for a in anchors {
         if board_split(a)?.is_none()
             && let Err(e) = split(a)
         {
+            if !any {
+                return Err(e);
+            }
             match crate::refs::any(p, a, crate::refs::Want::Any) {
                 Ok(c) => {
                     read.insert(a.as_str(), c);
@@ -266,6 +271,7 @@ mod tests {
                 format!("board/{id}:track/nope"),
                 "board/nope:R1".to_owned(),
             ],
+            false,
         )
         .unwrap();
         let r = v["refs"].as_array().unwrap();

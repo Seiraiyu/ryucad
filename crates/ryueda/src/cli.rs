@@ -648,6 +648,11 @@ enum Command {
     Resolve {
         #[arg(required = true, value_name = "REF")]
         refs: Vec<String>,
+        /// Read text that isn't a thread anchor in any form ryueda prints
+        /// (R1, d:r1, top/R1, main:R1/2, rail:3V3) and answer the form it
+        /// reads as: `{ref, stands, canonical, kind}`.
+        #[arg(long)]
+        any: bool,
         #[command(flatten)]
         rev: Rev,
     },
@@ -4660,12 +4665,10 @@ fn split_board_words(mut cli: Cli) -> std::result::Result<Cli, String> {
         // `board place R1`: one word is the part, the board left out.
         Command::Board(BoardCmd::Place {
             board, r#ref, ops, ..
-        }) => {
-            if r#ref.is_none() && ops.is_none() {
-                *r#ref = board.take();
-                if r#ref.is_none() {
-                    return Err("usage: ryueda board place [BOARD] <REF> (or --ops)".into());
-                }
+        }) if r#ref.is_none() && ops.is_none() => {
+            *r#ref = board.take();
+            if r#ref.is_none() {
+                return Err("usage: ryueda board place [BOARD] <REF> (or --ops)".into());
             }
         }
         // `board waive F1`: one word is the finding, the board left out.
@@ -4674,15 +4677,13 @@ fn split_board_words(mut cli: Cli) -> std::result::Result<Cli, String> {
             finding,
             from_import,
             ..
-        }) => {
-            if finding.is_none() && from_import.is_none() {
-                *finding = board.take();
-                if finding.is_none() {
-                    return Err(
-                        "usage: ryueda board waive [BOARD] <FINDING> --reason <R> (or --from-import <IMPORT>)"
-                            .into(),
-                    );
-                }
+        }) if finding.is_none() && from_import.is_none() => {
+            *finding = board.take();
+            if finding.is_none() {
+                return Err(
+                    "usage: ryueda board waive [BOARD] <FINDING> --reason <R> (or --from-import <IMPORT>)"
+                        .into(),
+                );
             }
         }
         _ => {}
@@ -7973,9 +7974,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .map(|t| named("theme", t, "light, dark"))
                 .transpose()?,
         },
-        Command::Resolve { refs, rev } => Request::Resolve {
+        Command::Resolve { refs, any, rev } => Request::Resolve {
             refs: refs.clone(),
             rev: rev.rev.clone(),
+            any: *any,
         },
         Command::Query { query, board, block, json, rev } => Request::Query {
             query: if query.trim_start().starts_with('{') {
@@ -11621,16 +11623,16 @@ mod tests {
                             argv.join(" "),
                             e.render().to_string().lines().next().unwrap_or_default()
                         )),
-                        Ok(cli) => match request(&cli.command, std::path::Path::new(".")) {
-                            Ok(Some(mut r)) => {
-                                if r.board_arg_mut().is_some_and(|b| !b.is_none()) {
-                                    bad.push(format!("{}: sent a board", argv.join(" ")));
-                                }
+                        // A command reading a file or JSON it was given as
+                        // a word refuses it after parsing: parsed.
+                        Ok(cli) => {
+                            if let Ok(Some(mut r)) =
+                                request(&cli.command, std::path::Path::new("."))
+                                && r.board_arg_mut().is_some_and(|b| !b.is_none())
+                            {
+                                bad.push(format!("{}: sent a board", argv.join(" ")));
                             }
-                            // A command reading a file or JSON it was given
-                            // as a word refuses it after parsing: parsed.
-                            Ok(None) | Err(_) => {}
-                        },
+                        }
                     }
                 }
                 (bad, seen)
