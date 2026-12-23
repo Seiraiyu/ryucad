@@ -1717,6 +1717,8 @@ fn every_protocol_method_has_a_command() {
         ("release.sync", &["release", "sync"]),
         ("release.package", &["release", "package"]),
         ("release.package.verify", &["release", "package", "verify"]),
+        ("manufacture.set", &["manufacture", "set"]),
+        ("manufacture.package", &["manufacture", "package"]),
         ("release.propose", &["release", "propose"]),
         ("release.obsolete", &["release", "obsolete"]),
         ("sketch.edit", &["sketch", "edit"]),
@@ -3117,6 +3119,146 @@ fn merges_through_the_cli() {
     assert_eq!(code, 0, "{v}");
     let (_, v) = p.run_in(&p.daemon, "", &["merge", "status"]);
     assert_eq!(v["result"]["conflicts"][0]["id"], id);
+}
+
+#[test]
+fn manufacture_set_from_the_cli_and_undone() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    p.ok(&["part", "create", "p"]);
+    let v = p.ok(&[
+        "manufacture",
+        "set",
+        "p",
+        "--process",
+        "cnc",
+        "--material",
+        "Aluminum 6061-T6",
+        "--finish",
+        "anodized",
+    ]);
+    assert_eq!(
+        v["manufacture"],
+        json!({"finish": "anodized", "material": "Aluminum 6061-T6", "process": "cnc"})
+    );
+    p.fails(
+        &["manufacture", "set", "p", "--process", "laser"],
+        "invalid_param",
+        1,
+    );
+    let v = p.ok(&["manufacture", "set", "p", "--finish", ""]);
+    assert_eq!(v["manufacture"]["finish"], Value::Null);
+    // The daemon logged it: one undo takes the last write back.
+    let (code, u) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let text = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();
+    assert!(text.contains("\"finish\": \"anodized\""), "{text}");
+}
+
+#[test]
+fn manufacture_package_from_the_cli_is_the_same_bytes_both_ways() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    // One project ID both ways, so revisions and the summaries agree.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    p.ok(&["part", "create", "housing"]);
+    p.ok(&[
+        "feature", "add", "housing", "box", "--id", "b", "--param", "x=30", "--param", "y=30",
+        "--param", "z=20",
+    ]);
+    p.ok(&["props", "set", "housing", "number=300-0001"]);
+    p.ok(&[
+        "manufacture",
+        "set",
+        "housing",
+        "--material",
+        "PLA",
+        "--colour",
+        "white",
+    ]);
+    let v = p.ok(&[
+        "manufacture",
+        "package",
+        "housing",
+        "--for",
+        "jlc3dp",
+        "--quantity",
+        "5",
+    ]);
+    assert_eq!(v["file_name"], "300-0001-working-jlc3dp.zip");
+    assert_eq!(v["warnings"][0]["code"], "manufacture_unreleased");
+    let zip = fs::read(p.direct.join("300-0001-working-jlc3dp.zip")).unwrap();
+    assert_eq!(
+        zip,
+        fs::read(p.daemon.join("300-0001-working-jlc3dp.zip")).unwrap()
+    );
+    // --out, again the same bytes.
+    p.ok(&[
+        "manufacture",
+        "package",
+        "housing",
+        "--for",
+        "jlc3dp",
+        "--quantity",
+        "5",
+        "--out",
+        "h.zip",
+    ]);
+    assert_eq!(fs::read(p.daemon.join("h.zip")).unwrap(), zip);
+    p.fails(
+        &[
+            "manufacture",
+            "package",
+            "housing",
+            "--for",
+            "jlc3dp",
+            "--process",
+            "cnc",
+        ],
+        "invalid_param",
+        1,
+    );
+    // A plate with a boss is no sheet at all; the housing, a flat sheet to
+    // the recognizer, would be taken as one (Task 11's narrowed D10).
+    p.ok(&["part", "create", "bossed"]);
+    p.ok(&[
+        "feature", "add", "bossed", "box", "--id", "blk", "--param", "x=40", "--param", "y=30",
+        "--param", "z=2",
+    ]);
+    p.ok(&[
+        "feature",
+        "add",
+        "bossed",
+        "cylinder",
+        "--id",
+        "boss",
+        "--param",
+        "radius=3",
+        "--param",
+        "height=10",
+        "--origin",
+        "20,15,0",
+        "--operation",
+        "join",
+        "--target",
+        "blk",
+    ]);
+    p.fails(
+        &[
+            "manufacture",
+            "package",
+            "bossed",
+            "--for",
+            "jlccnc",
+            "--process",
+            "sheet_metal",
+        ],
+        "manufacture_not_sheet",
+        1,
+    );
 }
 
 #[test]

@@ -114,6 +114,7 @@ pub mod interference;
 pub mod kind;
 pub mod live;
 pub mod loft;
+pub mod manufacture;
 pub mod mass;
 pub mod mate;
 pub mod materials;

@@ -82,7 +82,7 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
   ryucad's `a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is` covers the hint, and the `fillet_runs` golden section covers the new paths. Still refused:
   - kinks past the bound;
   - NIST FTC 07's creased join (#378), whose crease `tangent_along` doesn't certify;
-  - a fillet past half the curvature radius of a non-circular edge, such as #1786 item 3's rolled corner at 1 + 2 mm, which is a pipe and is `RadiusTooLarge`.
+  - a fillet past half the curvature radius of a non-circular edge, such as #1786 item 3's rolled corner at 1 + 2 mm, which builds since 34.A (**Fillet pipes past half their curvature** below).
 
 ## Ends across a smooth run (decided in ryukei 32.C, #1786)
 
@@ -132,6 +132,24 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
   - `ss`'s unit tests: a torus and a cylinder tangent at a point (#1844's wall, the rays against `z = ±y √0.995`), and two cylinders resting on a plane (the branch from the origin on both, along `y = ±x/√2`).
   - `tests/blends.rs`' 96 seeded gussets and `tests/fillet_fixes.rs`' 480 gusset cases, none refused.
   - No golden moved.
+
+## Fillet pipes past half their curvature (decided in ryukei 34.A, #1835)
+
+- **Why.** A fillet along a non-circular edge is a `Pipe`, and `Pipe::new` certifies its whole turn regular (`r κ < 1` over the spine). A convex fillet on a convex edge of curvature radius ρ has a spine of radius about ρ − r, so from r ≈ ρ/2 the tube folds and the fillet was `RadiusTooLarge`, though it covers only the section between its feet. #1786's pedestal was refused this way at 1 + 1.5 and 1 + 2 mm: the bore rim's 1 mm rolls along each foot's end curve on the R193 wall, whose curvature radius is about the foot's.
+- **The rule.** Where `Pipe::new` (or `on_rail`) refuses, `fillet::fillet_surface` builds the pipe folding and bands it over the θ its feet span (`Pipe::band_spanned`, the rule 29.A's offsets use: the feet's angles at 65 parameters, grown by a twentieth of the width and 1 mrad). The band is certified regular (`P_s · c' > 0` in interval arithmetic) over cells of spine and θ: 29.A's pass (the spine halved, to depth 12) first, and only a band it leaves undecided gets a second pass halving θ too, held to `THETA_CELLS` (2^12) cells, so certification's worst case is 29.A's plus 4,096 cells (#1959's review). The band's trigonometric box loses θ's correlation with itself, and halving the spine alone refused regular bands under tilted placements. Otherwise, or where the spine itself collapses (r at ρ), the answer stays `RadiusTooLarge`. It is tried only after `Pipe::new` refuses, so no fillet that built changed.
+- **What builds.** The section's arc, grown by the band's margin, must stay clear of the spine's centres of curvature: about r < ρ / (1 + sin m) ≈ 0.93ρ where the faces are square to the curvature (an elliptic prism's rim). Where a face leans towards the centre it stops sooner, because the rolling ball's surface itself folds there (a cylinder cut at a 0.3 rad tilt builds to 6 mm of 9.55, and not 8). ryucad's `radius_too_large` hint for a curved edge gives its least curvature radius.
+- **Its form.** A banded pipe's NURBS form (`to_nurbs_within`) is its band of the turn alone, its `v` knots on the band under `Reparam::Angle`, so the folding turn is never written.
+- **Testing and limits.** `tests/fillet_fixes.rs` (release only) covers:
+  - #1786's pedestal (`tests/data/pedestal_1835.body`, held byte for byte to ryucad's `pedestal_1786` builder) at 3, 2 and 1.5 mm against `pedestal_feet_taken` less the rim fillets' overlap;
+  - 12 seeded upright elliptic prisms at 0.5–0.9ρ against A·L − 2π·M (A = r²(1 − π/4), M = r³(10 − 3π)/12, ∫κ ds = 2π);
+  - a tilted prism that needs the θ split;
+  - r = ρ refused.
+
+  ryucad's `the_pedestals_feet_past_half_the_bore_corners_build` and `a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is` cover the protocol. The `fillet_pipe_bands` golden section and the `blend` fuzz target's `pipe_band_case` (a first byte of 32 modulo 64) cover the new paths. Still open:
+  - #1949: pipe fillets, banded or not, don't read back from STEP past about 0.4ρ (`Heal(NoPcurve)`);
+  - #1952: pipe fillets on tilted prisms are refused at 0.36ρ, and check and mesh slowly.
+
+  No golden moved.
 
 ## Tangency within the resolution (decided in release 0.8.1)
 
