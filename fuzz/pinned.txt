@@ -4,6 +4,7 @@
 # scripts/fuzz-cmin.sh puts back what cmin drops, and sets a slow one
 # apart in fuzz/slow/<target>/. Add a line for every seed you commit.
 eda/block-places-itself-twice
+eda/design-detail-undeclared
 edit/7c8b16c0c64b6a6730dd3c682b5b5a1f653892c6
 export/369e6c2dad09cadb36cd856e291fa9bf3cd6d1a1
 export/833e50582ead27138f837c741208ebde6ebdb02a
