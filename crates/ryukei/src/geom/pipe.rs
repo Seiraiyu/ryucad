@@ -178,6 +178,71 @@ impl Rail {
 /// The deepest a stretch of spine is halved while certifying a pipe.
 const MAX_DEPTH: u32 = 12;
 
+/// The most cells the second pass of a banded pipe's certification
+/// visits, over all its stretches (ryukei 34.A): as many as 29.A's pass
+/// has leaves on one stretch. Halving spine and band together splits a
+/// cell four ways, so without a cap a band undecided to `MAX_DEPTH` would
+/// cost up to `4^MAX_DEPTH` cells.
+const THETA_CELLS: u64 = 1 << MAX_DEPTH;
+
+/// What a certification pass found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Every cell is certified regular.
+    Regular,
+    /// Some cell is certified to fold.
+    Folds,
+    /// Some cell stayed undecided at `MAX_DEPTH`, or the pass ran out of
+    /// cells.
+    Undecided,
+}
+
+/// One certification pass over `stretches` of spine and, for a banded
+/// pipe, its `band`: each cell is asked of `regular` (`Some(true)`
+/// regular, `Some(false)` folding, `None` undecided), and an undecided one
+/// is halved along the spine, and across the band too where `split_theta`
+/// is set, down to `MAX_DEPTH`. With `cap`, the pass visits at most that
+/// many cells, and is undecided past them.
+fn certify_cells(
+    stretches: Vec<[f64; 2]>,
+    band: Option<[f64; 2]>,
+    split_theta: bool,
+    cap: Option<u64>,
+    regular: impl Fn([f64; 2], Option<[f64; 2]>) -> Option<bool>,
+) -> Verdict {
+    let mut left = cap;
+    let mut stack: Vec<([f64; 2], Option<[f64; 2]>, u32)> =
+        stretches.into_iter().map(|r| (r, band, 0)).collect();
+    while let Some((range, theta, depth)) = stack.pop() {
+        if let Some(n) = left.as_mut() {
+            if *n == 0 {
+                return Verdict::Undecided;
+            }
+            *n -= 1;
+        }
+        match regular(range, theta) {
+            Some(true) => {}
+            Some(false) => return Verdict::Folds,
+            None if depth < MAX_DEPTH => {
+                let m = (range[0] + range[1]) / 2.0;
+                let halves = match theta {
+                    Some([a, b]) if split_theta => {
+                        let c = (a + b) / 2.0;
+                        vec![Some([a, c]), Some([c, b])]
+                    }
+                    t => vec![t],
+                };
+                for t in halves {
+                    stack.push(([range[0], m], t, depth + 1));
+                    stack.push(([m, range[1]], t, depth + 1));
+                }
+            }
+            None => return Verdict::Undecided,
+        }
+    }
+    Verdict::Regular
+}
+
 /// Constant jets from a vector.
 fn constant<T: Num>(v: Vector3) -> JVec<T> {
     v.to_array().map(|x| Jet::constant(T::of(x)))
@@ -457,27 +522,33 @@ impl Pipe {
     }
 
     fn certify(&self) -> Result<(), Error> {
-        let mut stack: Vec<([f64; 2], u32)> =
-            self.stretches().into_iter().map(|r| (r, 0)).collect();
-        while let Some((range, depth)) = stack.pop() {
-            match self.regular_over(range) {
-                Some(true) => {}
-                Some(false) => return Err(Error::Degenerate),
-                None if depth < MAX_DEPTH => {
-                    let m = (range[0] + range[1]) / 2.0;
-                    stack.push(([range[0], m], depth + 1));
-                    stack.push(([m, range[1]], depth + 1));
-                }
-                None => return Err(Error::Degenerate),
-            }
+        // 29.A's pass first, the spine halved alone: everything that
+        // certified before certifies here the same way. Only a banded pipe
+        // it leaves undecided gets a second pass that halves the band too
+        // (ryukei 34.A), since the band's trigonometric box loses `θ`'s
+        // correlation with itself; that pass is held to `THETA_CELLS`.
+        let regular = |range, theta| self.regular_over(range, theta);
+        let verdict = match certify_cells(self.stretches(), self.band, false, None, regular) {
+            Verdict::Undecided if self.band.is_some() => certify_cells(
+                self.stretches(),
+                self.band,
+                true,
+                Some(THETA_CELLS),
+                regular,
+            ),
+            v => v,
+        };
+        match verdict {
+            Verdict::Regular => Ok(()),
+            Verdict::Folds | Verdict::Undecided => Err(Error::Degenerate),
         }
-        Ok(())
     }
 
-    /// Whether the pipe is regular over a stretch of spine: `Some(false)`
+    /// Whether the pipe is regular over a stretch of spine (and of a banded
+    /// pipe's band, `band`): `Some(false)`
     /// where the spine is certified to cross to the anchor's other side,
     /// `None` where rounding can't tell.
-    fn regular_over(&self, range: [f64; 2]) -> Option<bool> {
+    fn regular_over(&self, range: [f64; 2], band: Option<[f64; 2]>) -> Option<bool> {
         let d = self.spine.jet_box(range);
         if self.rail.is_none() {
             let (dist, foot) = anchor_distance(&self.anchor, d[0])?;
@@ -493,7 +564,7 @@ impl Pipe {
         let (e1, e2) = self.frame(c, cp, self.rail_box(range)?)?;
         let dot = |a: IVec3, b: IVec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let speed2 = dot(d[1], d[1]);
-        if let Some(band) = self.band {
+        if let Some(band) = band {
             // `P_s · c' = |c'|² - r u(θ) · c''` with `u = cos θ e₁ +
             // sin θ e₂` (e₁, e₂ ⟂ c', so e·c' = 0 and e'·c' = -e·c''):
             // positive over the band, the pipe is regular there.
@@ -664,6 +735,34 @@ impl Pipe {
         p.frames = p.stretches().iter().map(|_| OnceLock::new()).collect();
         p.certify()?;
         Ok(p)
+    }
+
+    /// The band of `θ` two directions from the spine span over `params`
+    /// (design 1448, shared by offsets and fillets since ryukei 34.A): each
+    /// direction's angle from `e₁` towards `e₂` at every parameter,
+    /// unwrapped along them from `0`, grown by a twentieth of the band's
+    /// width and a thousandth of a radian each way. The margin only sizes
+    /// the domain: a rail that leaves the band fails its pcurve's fit,
+    /// which refuses the operation. `None` where the frame isn't defined.
+    pub(crate) fn band_spanned(
+        &self,
+        params: impl IntoIterator<Item = f64>,
+        dirs: impl Fn(f64) -> [Vector3; 2],
+    ) -> Option<[f64; 2]> {
+        let (mut lo, mut hi, mut prev) = (0.0f64, 0.0f64, [0.0f64; 2]);
+        for t in params {
+            let e1 = self.normal(t, 0.0)?.get();
+            let e2 = self.normal(t, core::f64::consts::FRAC_PI_2)?.get();
+            for (k, w) in dirs(t).into_iter().enumerate() {
+                let mut th = math::atan2(w.dot(e2), w.dot(e1));
+                th += TAU * ((prev[k] - th) / TAU).round();
+                prev[k] = th;
+                lo = lo.min(th);
+                hi = hi.max(th);
+            }
+        }
+        let m = 0.05 * (hi - lo) + 1e-3;
+        Some([lo - m, hi + m])
     }
 
     /// The band of `θ` a banded pipe is certified over.
@@ -974,7 +1073,8 @@ impl Pipe {
     /// until that is within the tolerance (or its frame can be enclosed),
     /// up to 20 times; past that the
     /// call fails with `Degenerate`, as it does for a range outside a
-    /// clamped spine's domain or longer than a closed one's period.
+    /// clamped spine's domain or longer than a closed one's period. A
+    /// banded pipe's form covers its band alone.
     pub fn to_nurbs_within(
         &self,
         [s0, s1]: [f64; 2],
@@ -1053,6 +1153,27 @@ impl Pipe {
             .flat_map(|_| TURN.iter().map(|&(.., w)| w))
             .collect();
         let surface = NurbsSurface::new([along, turn_knots()?], points, Some(weights))?;
+        // A banded pipe's form is its band of the turn alone, so the turn
+        // past it, which may fold, is never written (ryukei 34.A).
+        let surface = match self.band {
+            Some(band) => {
+                let range = band.map(|t| Reparam::Angle.to_nurbs(t));
+                let part = surface.part(super::nurbs::Direction::V, range)?;
+                // `part` takes a periodic direction's range modulo its
+                // period; the knots go back by whole turns so that
+                // `Reparam::Angle` maps the band onto them.
+                let v = &part.knots()[1];
+                let turns = ((v.domain()[0] - range[0]) / TAU).round() * TAU;
+                let knots: Vec<f64> = v.knots().iter().map(|k| k - turns).collect();
+                let v = KnotVector::clamped(v.degree(), &knots, v.mults())?;
+                NurbsSurface::new(
+                    [part.knots()[0].clone(), v],
+                    part.control_points().collect(),
+                    Some(part.weights().to_vec()),
+                )?
+            }
+            None => surface,
+        };
         Ok((surface, [Reparam::Identity, Reparam::Angle], worst))
     }
 

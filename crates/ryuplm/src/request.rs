@@ -884,9 +884,9 @@ mod tests {
     fn a_reference_resolves_by_id_then_number_then_previous_number() {
         let mut own = cat("own");
         let ids: Vec<Id> = own.items.keys().cloned().collect();
-        own.items.get_mut(&ids[0]).unwrap().number = "A-1".into();
-        own.items.get_mut(&ids[1]).unwrap().number = "A-2".into();
-        own.items.get_mut(&ids[1]).unwrap().previous_numbers = vec!["A-1".into(), "OLD-9".into()];
+        own.item_mut(&ids[0]).unwrap().number = "A-1".into();
+        own.item_mut(&ids[1]).unwrap().number = "A-2".into();
+        own.item_mut(&ids[1]).unwrap().previous_numbers = vec!["A-1".into(), "OLD-9".into()];
         let ix = Index::new(&[&own], &[]);
         // An ID, bare or as a reference or a link.
         for s in [
@@ -926,10 +926,10 @@ mod tests {
             other.items.keys().next().unwrap().clone(),
         );
         let c = other.items.keys().nth(1).unwrap().clone();
-        own.items.get_mut(&a).unwrap().number = "X-1".into();
-        other.items.get_mut(&b).unwrap().number = "X-1".into();
-        other.items.get_mut(&b).unwrap().previous_numbers.clear();
-        other.items.get_mut(&c).unwrap().number = "Y-1".into();
+        own.item_mut(&a).unwrap().number = "X-1".into();
+        other.item_mut(&b).unwrap().number = "X-1".into();
+        other.item_mut(&b).unwrap().previous_numbers.clear();
+        other.item_mut(&c).unwrap().number = "Y-1".into();
         let ix = Index::new(&[&own], &[&other]);
         let Names::One(f) = ix.resolve(&named("X-1")) else {
             panic!()
@@ -969,7 +969,7 @@ mod tests {
     fn read_answers_ghs_issue_or_a_bare_body() {
         let mut own = cat("own");
         let id = own.items.keys().next().unwrap().clone();
-        own.items.get_mut(&id).unwrap().number = "BRK-1".into();
+        own.item_mut(&id).unwrap().number = "BRK-1".into();
         let issue = json!({
             "number": 12, "title": "Bracket cracks", "url": "https://github.com/acme/parts/issues/12",
             "labels": [{"name": "bug"}, {"name": "change-request"}], "state": "OPEN",
@@ -1138,8 +1138,8 @@ mod tests {
             a.items.keys().next().unwrap().clone(),
             b.items.keys().next().unwrap().clone(),
         );
-        a.items.get_mut(&x).unwrap().number = "X-1".into();
-        b.items.get_mut(&y).unwrap().number = "X-1".into();
+        a.item_mut(&x).unwrap().number = "X-1".into();
+        b.item_mut(&y).unwrap().number = "X-1".into();
         let v = read("### Items\n\nX-1\n", true, &[], &[&a, &b]).unwrap();
         assert_eq!(
             v["parts"][0]["ambiguous"].as_array().unwrap().len(),
@@ -1165,10 +1165,10 @@ mod tests {
     fn a_written_body_reads_back() {
         let mut own = cat("own");
         let ids: Vec<Id> = own.items.keys().cloned().collect();
-        own.items.get_mut(&ids[0]).unwrap().number = "BRK-1".into();
+        own.item_mut(&ids[0]).unwrap().number = "BRK-1".into();
         // Two items share a number: that one is written by reference.
-        own.items.get_mut(&ids[1]).unwrap().number = "DUP".into();
-        own.items.get_mut(&ids[2]).unwrap().number = "DUP".into();
+        own.item_mut(&ids[1]).unwrap().number = "DUP".into();
+        own.item_mut(&ids[2]).unwrap().number = "DUP".into();
         let v = write(
             &own,
             &["BRK-1".into(), ids[1].to_string(), "BRK-1".into()],

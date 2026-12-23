@@ -20,6 +20,9 @@ Third-party material kept under its own licence:
   three it offers; Copyright (c) 2010, Alan Ott, Signal 11 Software).
   Their texts are in crates/ryucad-app/licenses and in those platforms'
   release archives' licenses folder.
+- ryueda generates its inputs' JSON Schemas with schemars (MIT; Copyright
+  (c) 2019 Graham Esau) and names an input's faulty field with
+  serde_path_to_error (MIT or Apache-2.0; Copyright David Tolnay).
 - Test corpora: NIST's MBE PMI test models (public domain) in
   crates/ryustep/tests/corpus, and cuts of them in
   crates/ryukei/tests/data/nist_*.body; boards in crates/ryudfm/tests/corpus and

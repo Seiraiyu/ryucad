@@ -50,7 +50,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # Every failing test binary, not only the first: a red night names
       # every red test (ryucad 51.D).
-      - run: cargo test --workspace --no-fail-fast
+      # Timing bars out of this gate (release 13, the owner's choice A):
+      # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
+      - run: cargo test --workspace --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
         env:
           # Debug info is most of target/: with it, every test binary of the
           # workspace didn't fit the 37 GB a smaller runner leaves (v0.8.0-pre.3).
@@ -221,7 +223,9 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test extent_props
       - if: matrix.part != 2
-        run: cargo test -p ryukei --release --test fuzz_regressions
+        # Timing bars out of this gate (release 13, the owner's choice A):
+        # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
+        run: cargo test -p ryukei --release --test fuzz_regressions -- --exact --skip offset_past_curvature_stops_soon_after_its_cancel
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test snug_fits
       - if: matrix.part != 2
@@ -330,7 +334,9 @@ jobs:
       - if: matrix.part != 1
         run: cargo test -p ryucad --features bench --release --test answer_peak -- --nocapture
       - if: matrix.part != 1
-        run: cargo test -p ryueda --release --test bar -- --nocapture
+        # Timing bars out of this gate (release 13, the owner's choice A):
+        # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
+        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars
       # Plan 8.D: the RP2040's board replayed both ways, clean and exported
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
       - if: matrix.part != 1
@@ -390,7 +396,10 @@ jobs:
         run: cargo test -p ryu-copper --release --test poly_props
       - if: matrix.part != 1
         run: cargo test -p ryu-copper --release --test connect_props
-      - if: matrix.part != 2
+      # Not on macOS: its job ran past 330 minutes with every test passed,
+      # cancelled here (release 13); ubuntu's, arm's and windows' compile
+      # the benches.
+      - if: matrix.part != 2 && matrix.os != 'macos-latest'
         run: cargo bench --workspace --no-run
 
   release-only:
@@ -436,7 +445,9 @@ jobs:
         run: cargo test -p ryucad --release --no-fail-fast --test hole_bar --test script_bar --test text_bar -- --nocapture --test-threads 1
       # #849's bar: a script's writes with a headless window attached.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryucad-app --release --test script_burst -- --nocapture
+        # Timing bars out of this gate (release 13, the owner's choice A):
+        # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
+        run: cargo test -p ryucad-app --release --test script_burst -- --nocapture --exact --skip a_window_costs_a_script_little
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --test board_props
       # The live check's seeded edits about pours and a large cached state
@@ -583,7 +594,8 @@ jobs:
             export CARGO_BUILD_JOBS=2
             export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
             df -h / && free -m
-            RYUCAD_REQUIRE_GPU=1 cargo test --workspace --no-fail-fast
+            # Timing bars out of this gate (release 13): strict on bars.yml.
+            RYUCAD_REQUIRE_GPU=1 cargo test --workspace --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
             df -h / && free -m
           push: never
       - name: ryudfm's pinned boards

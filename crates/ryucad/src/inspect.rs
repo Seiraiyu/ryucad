@@ -128,7 +128,7 @@ pub fn body_extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
 }
 
 /// One face's box for [`body_extent`].
-fn face_extent(body: &Body, face: FaceId) -> Box3 {
+pub(crate) fn face_extent(body: &Body, face: FaceId) -> Box3 {
     let loose = || ryukei::intersect::face_box(body, face);
     let f = body.face(face).expect("live face");
     let surface = body.surface(f.surface).expect("live surface");
@@ -174,7 +174,7 @@ fn face_extent(body: &Body, face: FaceId) -> Box3 {
 
 /// The box around a curve over `[t0, t1]`: a line's ends, a circle's or
 /// an ellipse's ends and the extremes it passes; a spline's hull.
-fn curve_extent(c: &Curve, [t0, t1]: [f64; 2]) -> Box3 {
+pub(crate) fn curve_extent(c: &Curve, [t0, t1]: [f64; 2]) -> Box3 {
     match c {
         Curve::Circle(_) | Curve::Ellipse(_) => {
             // c(t) = m + a cos t + b sin t.

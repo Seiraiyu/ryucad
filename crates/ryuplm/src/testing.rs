@@ -80,7 +80,7 @@ pub fn structure(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, crate::rep
     let mut f = catalogue(seed, n);
     let cat = crate::load::Catalogue::load(&f).expect("the seeded catalogue reads");
     let ids: Vec<Id> = cat.items.keys().cloned().collect();
-    let mut items: Vec<Item> = ids.iter().map(|id| cat.items[id].clone()).collect();
+    let mut items: Vec<Item> = ids.iter().map(|id| Item::clone(&cat.items[id])).collect();
     let (cad, eda) = (
         ProjectId::from_bytes([3; 16]),
         ProjectId::from_bytes([4; 16]),
@@ -937,7 +937,7 @@ fn compliance_with(
     }
     let mut declared_leaves = 0usize;
     for (k, (id, item)) in cat.items.iter().enumerate() {
-        let mut item = item.clone();
+        let mut item = Item::clone(item);
         let leaf = item.bom.is_empty() && item.links.is_empty();
         if leaf {
             let status = match k % 5 {
@@ -1039,7 +1039,7 @@ fn costs_with(
     };
     let mut priced = 0usize;
     for (k, (id, item)) in cat.items.iter().enumerate() {
-        let mut item = item.clone();
+        let mut item = Item::clone(item);
         let leaf = item.bom.is_empty() && item.links.is_empty();
         if (leaf && k % 7 != 0) || (!leaf && k % 13 == 0) {
             priced += 1;
@@ -1091,7 +1091,7 @@ pub fn compliance_costs(seed: &str, n: usize) -> (BTreeMap<String, Vec<u8>>, cra
     let cat = crate::load::Catalogue::load(&f).expect("the seeded catalogue reads");
     let costed = crate::load::Catalogue::load(&priced).expect("the priced catalogue reads");
     for (id, item) in &cat.items {
-        let mut item = item.clone();
+        let mut item = Item::clone(item);
         item.cost = costed.items.get(id).and_then(|i| i.cost.clone());
         f.insert(crate::ids::item_path(id), item.to_text().into_bytes());
     }
@@ -1186,7 +1186,7 @@ pub fn random_cost_dag(seed: u64, n: usize) -> BTreeMap<String, Vec<u8>> {
         x >> 33
     };
     for (id, item) in &cat.items {
-        let mut item = item.clone();
+        let mut item = Item::clone(item);
         for l in item.bom.iter_mut() {
             l.quantity = ["1", "3", "0.5", "2.25"][next() as usize % 4].into();
         }
@@ -1302,7 +1302,7 @@ pub fn requests(
     n: usize,
 ) -> Vec<(String, String)> {
     use crate::eco::{Category, Priority};
-    let items: Vec<(&crate::id::Id, &Item)> = cat.items.iter().collect();
+    let items: Vec<(&crate::id::Id, &Item)> = cat.items.iter().map(|(i, x)| (i, &**x)).collect();
     let docs: Vec<&crate::id::Id> = other.documents.keys().collect();
     let item = |k: usize| items[k % items.len()];
     let mut out = vec![

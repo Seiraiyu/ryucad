@@ -24,6 +24,7 @@ farthest 5ee4ff41edbc331b
 fill 25135c1d6598f06e
 fillet_ends 4673f57177b0cd7a
 fillet_fixes 3007ba2df81c67dc
+fillet_pipe_bands b75198ff116871d3
 fillet_runs 75925e24f28abe7c
 fillet_trims 73840d0a1038ced4
 flat_patterns fb1d143a9bde2f49

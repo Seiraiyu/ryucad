@@ -301,8 +301,7 @@ mod tests {
         let a = crate::costing::tests::kit();
         let mut b = a.clone();
         // SCREW re-priced, no line changed.
-        b.items
-            .get_mut(&id("0000000000002"))
+        b.item_mut(&id("0000000000002"))
             .unwrap()
             .cost
             .as_mut()
@@ -370,7 +369,7 @@ mod tests {
         let a = Catalogue::load(&f).unwrap();
         let mut b = a.clone();
         {
-            let pcba = b.items.get_mut(&id("0000000000001")).unwrap();
+            let pcba = b.item_mut(&id("0000000000001")).unwrap();
             pcba.bom[0].quantity = "0.75".into(); // changed
             pcba.bom.remove(1); // removed
             pcba.bom.push(line(3, "0000000000003", "2")); // added

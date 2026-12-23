@@ -335,6 +335,7 @@ fn part(f: Feature, reference: bool, placed: bool) -> Part {
             id("f"),
         ])),
         parameters: None,
+        manufacture: None,
         env: project().clone(),
         project_reads: Default::default(),
         // No project table: a hole's derived sizes are the built-ins'.

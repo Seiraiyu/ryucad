@@ -19,7 +19,7 @@ here.
 | `extrude`, `revolve` | a solid from a sketch's loops | `--sketch`, `--length`, `--extent`, `--operation` |
 | `hole` | holes at sketch points, places or coaxial with an edge | `--sketch`, `--coaxial`, `--diameter`, `--depth`, `--form`, `--spec` |
 | `pattern` | copies of holes, cuts and joins | `--seed`, `--form linear\|circular\|mirror`, `--count`, `--axis`, `--angle` |
-| `fillet`, `chamfer` | rounds and bevels on edges | `--radius`/`--d`, `--edge` (repeat), `--groups` |
+| `fillet`, `chamfer` | rounds and bevels on edges | `--radius`/`--d`, `--edge` (repeat, or `query:type=line parallel=z`), `--groups` |
 | `shell` | a hollowed solid | `--target`, `--thickness`, `--open` |
 
 `--align center,center,min` places a box by its centre on x and y and its
