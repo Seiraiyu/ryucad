@@ -2478,10 +2478,22 @@ impl Rules {
         b: &crate::query::Subject,
     ) -> Option<i64> {
         let get = |r: &RuleSet| r.component_spacing;
-        self.scoped_pair(a, b, &get)
-            .map(|(v, _)| v)
-            .or(self.file.defaults.component_spacing)
-            .and_then(|v| v.vertical_nm)
+        if let Some((v, _)) = self.scoped_pair(a, b, &get) {
+            return v.vertical_nm;
+        }
+        // As [`Rules::spacing_need`]: the rule either part's own scope
+        // matches, the larger gap of the two (#1976 review), else the
+        // board's.
+        let side: Vec<ComponentSpacing> =
+            [self.scoped_single(a, &get), self.scoped_single(b, &get)]
+                .into_iter()
+                .flatten()
+                .map(|(v, _)| v)
+                .collect();
+        if !side.is_empty() {
+            return side.iter().filter_map(|v| v.vertical_nm).max();
+        }
+        self.file.defaults.component_spacing?.vertical_nm
     }
 
     /// Whether any scoped rule sets a field.
@@ -5143,6 +5155,31 @@ mod tests {
         assert_eq!(need(&c, &r, Facing::End), (100000, "rule:c".into()));
         assert_eq!(rules.spacing_vertical(&u, &r), Some(2000000));
         assert_eq!(rules.spacing_vertical(&r, &r), None);
+        // #1976 review: a part's own (single-scope) rule's height gap
+        // applies, as its spacing does.
+        let file: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {"component_spacing": {"side_nm": 250000, "end_nm": 500000, "side_end_nm": 400000, "vertical_nm": 100000}},
+            "scoped": {
+                "u": {"priority": 4, "scope": {"part": "U*"},
+                    "set": {"component_spacing": {"side_nm": 600000, "end_nm": 600000, "side_end_nm": 600000, "vertical_nm": 3000000}}},
+                "c": {"priority": 3, "scope": {"part": "C*"},
+                    "set": {"component_spacing": {"side_nm": 600000, "end_nm": 100000, "side_end_nm": 100000}}}
+            }
+        }))
+        .unwrap();
+        let single = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L.clone()),
+            Some(file),
+            BTreeMap::new(),
+        );
+        assert_eq!(single.spacing_vertical(&u, &r), Some(3000000));
+        assert_eq!(single.spacing_vertical(&r, &u), Some(3000000));
+        assert_eq!(
+            single.spacing_vertical(&c, &r),
+            None,
+            "C's own rule sets no gap"
+        );
+        assert_eq!(single.spacing_vertical(&r, &r), Some(100000), "the board's");
         assert!(
             Rules::plain(&JLC_2L)
                 .spacing_need(&r, &r, Facing::Side)
