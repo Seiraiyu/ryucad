@@ -3299,7 +3299,9 @@ enum SketchCmd {
         ops: Option<Ops>,
     },
     /// The solved geometry, in the sketch's frame and the part's, with each entity's and
-    /// constraint's state, curves as polylines and dimensions' labels.
+    /// constraint's state, curves as polylines and dimensions' labels. `sketch show` is the
+    /// same command.
+    #[command(visible_alias = "show")]
     Get {
         part: String,
         sketch: String,

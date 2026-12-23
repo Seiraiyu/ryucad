@@ -978,6 +978,19 @@ fn sketches_are_drawn_from_the_cli() {
     let g = p.ok(&["sketch", "get", "p", "s"]);
     assert_eq!(g["entities"]["l1"]["polyline"].as_array().unwrap().len(), 2);
     assert_eq!(g["constraints"]["d1"]["label"]["text"], "20 mm");
+    // `sketch show` is `sketch get` (#1945), flags and all, and its help
+    // says so.
+    assert_eq!(p.ok(&["sketch", "show", "p", "s"]), g);
+    assert_eq!(
+        p.ok(&["sketch", "show", "p", "s", "--quality", "fine"]),
+        p.ok(&["sketch", "get", "p", "s", "--quality", "fine"])
+    );
+    let help = std::process::Command::new(env!("CARGO_BIN_EXE_ryucad"))
+        .args(["sketch", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("[alias: show]"), "{help}");
     p.fails(
         &["sketch", "get", "p", "s", "--quality", "best"],
         "invalid_param",

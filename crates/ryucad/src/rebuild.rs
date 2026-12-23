@@ -1372,10 +1372,14 @@ fn build_body(
                 .iter()
                 .map(|(t, b)| ((*t).clone(), passed_through(b)))
                 .collect();
-            let warnings = missed
+            let mut warnings: Vec<Value> = missed
                 .iter()
                 .map(|e| no_effect_warning(&part.id, e))
                 .collect();
+            sketch_hints(
+                holes.as_ref().map(|(h, (s, _))| (h.sketch.as_ref(), s)),
+                &mut warnings,
+            );
             return (
                 Ok(Made {
                     warnings,
@@ -1458,14 +1462,21 @@ fn build_body(
         .collect();
     let applied =
         Arc::new(Applied::new(Arc::clone(&own), operation, places, others).claiming(claimed));
-    let made = made.map(|(solids, warnings)| Made {
-        applied: Some(applied),
-        warnings: missed
+    let made = made.map(|(solids, warnings)| {
+        let mut warnings: Vec<Value> = missed
             .iter()
             .map(|e| no_effect_warning(&part.id, e))
             .chain(warnings)
-            .collect(),
-        ..Made::new(solids)
+            .collect();
+        sketch_hints(
+            holes.as_ref().map(|(h, (s, _))| (h.sketch.as_ref(), s)),
+            &mut warnings,
+        );
+        Made {
+            applied: Some(applied),
+            warnings,
+            ..Made::new(solids)
+        }
     });
     // A cut whose profile holds text may leave the letters' counters as
     // islands: say so (ryucad 55.B, Q2331), and build it anyway.
@@ -1495,6 +1506,14 @@ fn build_body(
     // An exit-dependent hole's tools are as many as its exits, and a hole
     // at places' depend on its references: none goes to the tool cache.
     (made, (!exit_dependent && !at_places).then_some(own))
+}
+
+/// A sketch hole's missed places' warnings, given where each point fell
+/// and the sketch's frame (#1944).
+fn sketch_hints(holes: Option<(Option<&Id>, &Spots)>, warnings: &mut [Value]) {
+    if let Some((Some(sk), Spots::Sketch(solved, points, _))) = holes {
+        crate::hole::place_hints(warnings, sk, solved, points);
+    }
 }
 
 /// Where a hole drills: a sketch's points (and whether the hole is

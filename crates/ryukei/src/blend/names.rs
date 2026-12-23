@@ -44,7 +44,13 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
     for s in &made.segments {
         let mut parents = s.edges.clone();
         parents.sort();
-        let n = body.derive_name("blend", key, role(BlendRole::Face), &parents);
+        let n = body.derive_name_sorted(
+            "blend",
+            key,
+            role(BlendRole::Face),
+            &parents,
+            0..parents.len(),
+        );
         body.rename(EntityId::Face(s.face), n);
         faces.push(n);
     }
@@ -53,7 +59,13 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
     for c in &made.corners {
         let mut parents = vec![c.vertex];
         parents.extend(&c.faces);
-        let n = body.derive_name("blend", key, role(BlendRole::Corner), &parents);
+        let n = body.derive_name_sorted(
+            "blend",
+            key,
+            role(BlendRole::Corner),
+            &parents,
+            1..parents.len(),
+        );
         body.rename(EntityId::Face(c.face), n);
         corner_faces.push(n);
     }
@@ -67,7 +79,7 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
         for &(e, edge) in &c.sections {
             let mut parents = [faces[segment_of(edge)], cf];
             parents.sort();
-            let n = body.derive_name("blend", key, role(BlendRole::Section), &parents);
+            let n = body.derive_name_sorted("blend", key, role(BlendRole::Section), &parents, 0..2);
             body.rename(EntityId::Edge(e), n);
             created.insert(n);
         }
@@ -123,7 +135,7 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
     for t in &made.trims {
         let mut parents = t.edges.map(|e| faces[segment_of(e)]);
         parents.sort();
-        let n = body.derive_name("blend", key, role(BlendRole::Section), &parents);
+        let n = body.derive_name_sorted("blend", key, role(BlendRole::Section), &parents, 0..2);
         body.rename(EntityId::Edge(t.edge), n);
         created.insert(n);
         if let Some((e, face)) = t.end {
@@ -146,7 +158,7 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
         for &(e, [a, b]) in &m.edges {
             let mut parents = [faces[segment_of(a)], faces[segment_of(b)]];
             parents.sort();
-            let n = body.derive_name("blend", key, role(BlendRole::Section), &parents);
+            let n = body.derive_name_sorted("blend", key, role(BlendRole::Section), &parents, 0..2);
             body.rename(EntityId::Edge(e), n);
             created.insert(n);
         }
@@ -169,7 +181,7 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
         if pairs[&pair(a, b)] > 1 {
             parents.push(vertex);
         }
-        let n = body.derive_name("blend", key, role(BlendRole::Section), &parents);
+        let n = body.derive_name_sorted("blend", key, role(BlendRole::Section), &parents, 0..2);
         body.rename(EntityId::Edge(e), n);
         created.insert(n);
     }
@@ -192,7 +204,13 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
             .map(|&e| body.edges[e].name)
             .collect();
         parents.sort();
-        let n = body.derive_name("blend", key, role(BlendRole::Vertex), &parents);
+        let n = body.derive_name_sorted(
+            "blend",
+            key,
+            role(BlendRole::Vertex),
+            &parents,
+            0..parents.len(),
+        );
         body.rename(EntityId::Vertex(v), n);
         created.insert(n);
     }
@@ -244,4 +262,130 @@ pub(crate) fn name(body: &mut Body, key: OpKey, made: &Made) -> Journal {
         journal.push(Event::Modified(n));
     }
     journal
+}
+
+/// `journal` in the order [`name`] makes it, by name within each kind:
+/// a blend run under its neutral key (#1711) makes it in the neutral
+/// names' order, which renaming back leaves as it was.
+pub(crate) fn in_name_order(journal: &Journal) -> Journal {
+    let rank = |e: &Event| match e {
+        Event::Replaced { old, .. } => (0, *old),
+        Event::Created(n) => (1, *n),
+        Event::Modified(n) => (2, *n),
+        _ => (3, Name::from_u128(0)),
+    };
+    let mut events = journal.events().to_vec();
+    events.sort_by_key(rank);
+    let mut out = Journal::new();
+    for e in events {
+        out.push(e);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name `name` derives from parents it sorted is noted as
+    /// sorted (plan 25.C), so a blend run under its neutral key names its
+    /// result as main does (ryukei 31.C).
+    #[test]
+    fn sorted_parents_are_noted() {
+        use crate::blend::{BlendKind, EdgeBlend, blend};
+        use crate::geom::Rigid;
+        use crate::name::record::recording;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let v = b.vertices().next().unwrap();
+        let blends: Vec<EdgeBlend> = b
+            .edges()
+            .filter(|&e| b.edges[e].start == v || b.edges[e].end == v)
+            .map(|e| EdgeBlend {
+                edge: b.edges[e].name,
+                kind: BlendKind::Fillet { radius: 0.1 },
+            })
+            .collect();
+        let (r, seen) = recording(|| blend(OpKey(2), &b, &blends));
+        r.unwrap();
+        let unnoted: Vec<_> = seen
+            .names
+            .values()
+            // Rails' and ends' parents are positional (the blend face,
+            // then what it meets); these four roles' are sorted.
+            .filter(|d| {
+                matches!(
+                    d.role,
+                    Role::Blend(
+                        BlendRole::Face
+                            | BlendRole::Corner
+                            | BlendRole::Section
+                            | BlendRole::Vertex
+                    )
+                ) && d.parents.len() > 1
+                    && d.sorted.is_none()
+            })
+            .map(|d| d.role)
+            .collect();
+        assert!(unnoted.is_empty(), "{unnoted:?}");
+    }
+
+    /// The journal comes in `name`'s order, by name within each kind of
+    /// event, whatever order the run made it in (ryukei 31.C: a blend run
+    /// under its neutral key makes it in neutral names' order).
+    #[test]
+    fn the_journal_is_in_name_order() {
+        use crate::blend::{BlendKind, EdgeBlend, blend};
+        use crate::geom::Rigid;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let blends: Vec<EdgeBlend> = b
+            .edges()
+            .map(|e| EdgeBlend {
+                edge: b.edges[e].name,
+                kind: BlendKind::Fillet { radius: 0.1 },
+            })
+            .collect();
+        let (_, j) = blend(OpKey(2), &b, &blends).unwrap();
+        let rank = |e: &Event| match e {
+            Event::Replaced { old, .. } => (0, *old),
+            Event::Created(n) => (1, *n),
+            Event::Modified(n) => (2, *n),
+            other => panic!("{other:?}"),
+        };
+        let ranks: Vec<_> = j.events().iter().map(rank).collect();
+        assert!(ranks.windows(2).all(|w| w[0] < w[1]), "{ranks:?}");
+    }
+
+    /// A blend under its neutral key writes its result's recipes as the
+    /// caller's key would have (ryukei 31.C): on a block whose names are
+    /// already in slot order, so every tie falls alike under either key,
+    /// the wrapped blend's bytes are the direct run's, recipes included.
+    #[test]
+    fn a_wrapped_blend_writes_the_callers_recipes() {
+        use crate::blend::{BlendKind, EdgeBlend, blend, blend_in};
+        use crate::codec::{encode_body, encode_journal};
+        use crate::geom::Rigid;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let to = crate::name::neutral::index_names(&b);
+        let b = b.renamed(|n| to[&n]).unwrap();
+        let blends: Vec<EdgeBlend> = b
+            .edges()
+            .map(|e| EdgeBlend {
+                edge: b.edges[e].name,
+                kind: BlendKind::Fillet { radius: 0.1 },
+            })
+            .collect();
+        let (wb, wj) = blend(OpKey(2), &b, &blends).unwrap();
+        let (db, dj) = crate::work::run(&crate::work::Work::unlimited(), |m| {
+            blend_in(OpKey(2), &b, &blends, m)
+        })
+        .unwrap();
+        let blended = wb
+            .faces()
+            .filter_map(|f| wb.recipe(wb.faces[f].name))
+            .filter(|r| r.starts_with("blend#2("))
+            .count();
+        assert!(blended > 0);
+        assert_eq!(encode_journal(&wj), encode_journal(&dj));
+        assert_eq!(encode_body(&wb), encode_body(&db));
+    }
 }

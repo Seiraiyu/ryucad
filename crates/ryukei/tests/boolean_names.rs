@@ -247,3 +247,75 @@ fn faces_on_one_surface_the_target_had_keep_their_names() {
         "{journal:?}"
     );
 }
+/// A boolean's result follows no name its operands hold (ryukei 31.C,
+/// #1711): operands renamed by a permutation of their names give the
+/// same body, names apart.
+#[test]
+fn a_boolean_follows_no_operand_name() {
+    let (a, _) = primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+    let (c, _) = primitive::cylinder(
+        OpKey(2),
+        0.3,
+        2.0,
+        &Rigid::translation(Vector3::new(0.5, 0.5, -0.5)),
+    )
+    .unwrap();
+    let flip = |b: &Body| {
+        let mut names: Vec<Name> = b.faces().map(|f| b.face(f).unwrap().name).collect();
+        names.extend(b.edges().map(|e| b.edge(e).unwrap().name));
+        names.extend(b.vertices().map(|v| b.vertex(v).unwrap().name));
+        names.sort();
+        let rev: std::collections::BTreeMap<Name, Name> = names
+            .iter()
+            .zip(names.iter().rev())
+            .map(|(x, y)| (*x, *y))
+            .collect();
+        b.renamed(|n| rev.get(&n).copied().unwrap_or(n)).unwrap()
+    };
+    let cut = |t: &Body, c: &Body| {
+        boolean(
+            OpKey(3),
+            BooleanOp::Subtract,
+            t,
+            &[Tool {
+                key: ToolKey(1),
+                body: c,
+                place: Rigid::IDENTITY,
+            }],
+        )
+        .unwrap()
+        .0
+    };
+    let (r0, r1) = (cut(&a, &c), cut(&flip(&a), &flip(&c)));
+    assert_eq!(r0.dump_unnamed(), r1.dump_unnamed());
+}
+
+/// A split's children come in name order whatever names the boolean ran
+/// under (ryukei 31.C: its neutral key made them in neutral names' order,
+/// which renaming back kept). The seeded cases are the codec golden's.
+#[test]
+fn a_splits_children_are_in_name_order() {
+    use ryukei_testkit::Lcg;
+    use ryukei_testkit::boolean_bytes::boolean_case;
+    let mut splits = 0;
+    for seed in 0..12 {
+        let mut g = Lcg::new(seed);
+        let bytes: Vec<u8> = (0..96).map(|_| (g.next_u64() >> 56) as u8).collect();
+        let Some(case) = boolean_case(&bytes) else {
+            continue;
+        };
+        let Ok((_, journal)) = boolean(OpKey(9), case.op, &case.target, &case.tools()) else {
+            continue;
+        };
+        for e in journal.events() {
+            if let Event::Split { children, .. } = e {
+                splits += 1;
+                assert!(
+                    children.windows(2).all(|w| w[0] < w[1]),
+                    "seed {seed}: {e:?}"
+                );
+            }
+        }
+    }
+    assert!(splits > 0);
+}
