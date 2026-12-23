@@ -394,3 +394,35 @@ fn the_beads_build_under_every_key() {
         }
     }
 }
+
+/// #1711's beads blended, then every blend made again at its own size
+/// (`resize_blends`, a blend edit's re-blend), all under `key` (#1927).
+fn bead_reblended(b: &Bead, key: OpKey, w: &Work) -> Result<(Body, Journal), Error> {
+    use ryukei::tweak::{RecogniseOptions, recognise_blends, resize_blends_with};
+    let (blended, _) = bead_blended(b, key, w)?;
+    let found = recognise_blends(&blended, &RecogniseOptions::default())?;
+    let sizes: Vec<_> = found.blends.iter().map(|r| (r.faces[0], r.kind)).collect();
+    resize_blends_with(key, &blended, &sizes, &RecogniseOptions::default(), w)
+}
+
+/// #1711's beads blended and made again by a blend edit, under eight
+/// keys that name them (#1927): the edit's re-blend broke its ties by
+/// name, as blends did before ryukei 31.C.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "a minute in a debug build: full.yml runs it in release"
+)]
+fn the_bead_blend_edits_are_key_independent() {
+    family(
+        "blend-edit-bead",
+        BEADS
+            .iter()
+            .map(|&row| {
+                let b = bead(row);
+                let case: Case = Box::new(move |k| within_deadline(|w| bead_reblended(&b, k, w)));
+                (row.to_string(), case)
+            })
+            .collect(),
+    );
+}
