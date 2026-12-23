@@ -28674,3 +28674,52 @@ fn tune_no_room_names_its_blocker_and_what_fits() {
         "a lower meander fits beside the via: {e}"
     );
 }
+
+/// ryueda 15.E (#1266): with both a pair's gap and width set, the
+/// impedance solve sets the width at the gap; `rules set` and `rules
+/// explain` say the set width gave way, and how to keep it.
+#[test]
+fn rules_set_says_when_pair_width_gives_way() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let overridden = |v: &Value| -> Vec<Value> {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "rule_overridden")
+            .cloned()
+            .collect()
+    };
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pair.gap=0.15mm",
+        "pair.width=0.2mm",
+    ]);
+    let w = overridden(&s);
+    assert!(!w.is_empty(), "{s}");
+    let d = &w[0]["details"];
+    assert_eq!(d["rule"], "pair.width", "{s}");
+    assert_eq!(d["set"], 200_000, "{s}");
+    assert_ne!(d["used"], 200_000, "{s}");
+    assert!(
+        d["source"].as_str().unwrap().starts_with("impedance:"),
+        "{s}"
+    );
+    let m = w[0]["message"].as_str().unwrap();
+    assert!(m.contains("pair.gap") && m.contains("impedance"), "{m}");
+    // explain marks the width that overrides the rule.
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    assert_eq!(overridden(&e).len(), w.len(), "{e}");
+    let layers = e["items"][0]["layers"].as_object().unwrap();
+    assert!(
+        layers.values().any(|l| l["overrides"] == "pair.width"),
+        "{e}"
+    );
+    // The gap unset: the width holds, and nothing is said.
+    let s = p.ok(&["board", "rules", "unset", id, "pair.gap"]);
+    assert!(overridden(&s).is_empty(), "{s}");
+}

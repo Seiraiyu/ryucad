@@ -1659,6 +1659,37 @@ pub enum Solved {
     },
 }
 
+/// A set `pair.width` the impedance solve gives way (ryueda 15.E).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overridden {
+    /// The pair's P half.
+    pub net: String,
+    pub layer: usize,
+    pub set: i64,
+    pub used: i64,
+    /// `impedance:<model>`.
+    pub source: String,
+}
+
+impl Overridden {
+    /// The `rule_overridden` warning: what gave way, and how to keep it.
+    pub fn warning(&self, layer: &str) -> crate::error::Error {
+        crate::error::Error::new(
+            crate::error::Code::RuleOverridden,
+            format!(
+                "pair.width {} nm gives way on {layer} for {}'s pair: the impedance target sets {} nm ({}) at the set pair.gap; to keep the width, unset pair.gap (the gap is then solved instead) or drop the impedance target",
+                self.set, self.net, self.used, self.source
+            ),
+        )
+        .with("rule", "pair.width")
+        .with("set", self.set)
+        .with("used", self.used)
+        .with("source", self.source.as_str())
+        .with("net", self.net.as_str())
+        .with("layer", layer)
+    }
+}
+
 /// The pair quantity a solve didn't search: `gap` for `width`, and back.
 pub fn other_of(solved: &str) -> &'static str {
     if solved == "width" { "gap" } else { "width" }
@@ -2040,6 +2071,34 @@ impl Rules {
             };
         }
         self.track_width_default(net)
+    }
+
+    /// The set `pair.width` the impedance solve gives way on layer `l`
+    /// for `net`'s pair (ryueda 15.E, #1266): with the gap set too, the
+    /// width is solved at the gap, and a set width that differs isn't
+    /// what's used.
+    pub fn width_overridden(&self, net: &str, l: usize) -> Option<Overridden> {
+        let Some(Solved::Pair { width, .. }) = self.solved.get(&(net.to_owned(), l)) else {
+            return None;
+        };
+        let set = self.pair_width_rule(Some(net), l)?;
+        (width.source.starts_with("impedance:") && width.value != set.value).then(|| Overridden {
+            net: net.to_owned(),
+            layer: l,
+            set: set.value,
+            used: width.value,
+            source: width.source.clone(),
+        })
+    }
+
+    /// Every pair's set width the solve gives way, by its P half's name
+    /// (one per pair and layer), pairs and layers in order.
+    pub fn overridden(&self) -> Vec<Overridden> {
+        self.pair_of
+            .iter()
+            .filter(|(_, (_, pol))| *pol == crate::conn::Polarity::P)
+            .flat_map(|(n, _)| (0..self.copper).filter_map(move |l| self.width_overridden(n, l)))
+            .collect()
     }
 
     /// A pair's rules on layer `l`, for either half (ryueda 8.C).
@@ -4898,6 +4957,40 @@ mod tests {
             r.track_width_on(Some("other"), 0),
             r.track_width_default(Some("other"))
         );
+    }
+
+    #[test]
+    fn a_set_pair_width_the_solve_overrides_is_listed() {
+        // A gap and a width both set at 90 Ω: the width is solved at the
+        // gap (294 µm), and the set 200 µm gives way, once per pair.
+        let mut r = controlled();
+        r.target_of.insert("dp".into(), 90_000);
+        r.file.defaults.pair = Some(PairRule {
+            gap_nm: Some(150_000),
+            width_nm: Some(200_000),
+            ..Default::default()
+        });
+        let r = r.with_stackup(&stack());
+        let o = r.overridden();
+        assert!(!o.is_empty(), "{o:?}");
+        assert!(o.iter().all(|x| x.net == "dp"), "{o:?}");
+        let top = o.iter().find(|x| x.layer == 0).expect("top");
+        assert_eq!((top.set, top.used), (200_000, 294_000));
+        assert_eq!(top.source, "impedance:coupled-coated-microstrip");
+        assert!(r.width_overridden("dn", 0).is_some(), "either half");
+    }
+
+    #[test]
+    fn a_pair_width_the_solve_keeps_is_not() {
+        // A width alone: the gap is solved at it, and the width holds.
+        let mut r = controlled();
+        r.file.defaults.pair = Some(PairRule {
+            width_nm: Some(200_000),
+            ..Default::default()
+        });
+        let r = r.with_stackup(&stack());
+        assert!(r.overridden().is_empty());
+        assert!(r.width_overridden("dp", 0).is_none());
     }
 
     #[test]

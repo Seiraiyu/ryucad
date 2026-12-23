@@ -707,6 +707,11 @@ rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
   instruction str That instruction, in the agent's words.
   by any The instruction it gave way to, by ID; null where it couldn't hold at all.
+  set num For a set rule the solve gave way: the value set, in nanometres.
+  used num The value used instead, in nanometres.
+  source str What the used value came from, such as `impedance:coupled-coated-microstrip`.
+  net str The net it was solved for.
+  layer str The copper layer it was solved on.
 
 title_block_invalid exit 1 "Title block invalid"
 

@@ -1327,6 +1327,11 @@ details! {
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),
         key("by", Any, "The instruction it gave way to, by ID; null where it couldn't hold at all."),
+        key("set", Num, "For a set rule the solve gave way: the value set, in nanometres."),
+        key("used", Num, "The value used instead, in nanometres."),
+        key("source", Str, "What the used value came from, such as `impedance:coupled-coated-microstrip`."),
+        key("net", Str, "The net it was solved for."),
+        key("layer", Str, "The copper layer it was solved on."),
     ],
     HarnessInvalid => [
         key("harness", Str, "The harness type, by its reference."),
