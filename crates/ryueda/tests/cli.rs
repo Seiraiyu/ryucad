@@ -28723,3 +28723,38 @@ fn rules_set_says_when_pair_width_gives_way() {
     let s = p.ok(&["board", "rules", "unset", id, "pair.gap"]);
     assert!(overridden(&s).is_empty(), "{s}");
 }
+
+/// ryueda 15.E (#1576): a layer's pair rules on the board's defaults,
+/// without `--class`, used for an unclassed pair.
+#[test]
+fn rules_set_layer_pair_on_the_board_defaults() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let s = p.ok(&["board", "rules", "set", id, "layer.top.pair.width=0.25mm"]);
+    assert_eq!(
+        s["file"]["defaults"]["layers"]["top"]["pair"]["width_nm"], 250_000,
+        "{s}"
+    );
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let l = &e["items"][0]["layers"];
+    assert_eq!(l["top"]["width_nm"]["value"], 250_000, "{e}");
+    assert_eq!(l["top"]["width_nm"]["source"], "board", "{e}");
+    assert_ne!(l["in1"]["width_nm"]["value"], 250_000, "{e}");
+    // A class's value outranks it.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "pair.width=0.3mm",
+    ]);
+    for n in ["buck/boot", "buck/ph"] {
+        p.ok(&["net", "edit", n, "--class", "power"]);
+    }
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let top = &e["items"][0]["layers"]["top"]["width_nm"];
+    assert_eq!(top["value"], 300_000, "{e}");
+    assert_eq!(top["source"], "class:power", "{e}");
+}

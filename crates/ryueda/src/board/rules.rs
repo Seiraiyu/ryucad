@@ -209,7 +209,8 @@ pub struct RuleSet {
     pub length: Option<LengthRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tune: Option<TuneRule>,
-    /// Per class only: widths by layer name (`top`, `in1`, `bottom`).
+    /// Widths by layer name (`top`, `in1`, `bottom`): a class's, or the
+    /// board's defaults' (ryueda 15.E, #1576), a class's own value first.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub layers: BTreeMap<String, LayerRule>,
     /// How far off its target a controlled track may be, millionths
@@ -1019,12 +1020,8 @@ fn judge_8c(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>
             }
         }
     }
-    if !s.layers.is_empty() && !class {
-        out.push(invalid(
-            format!("{at}/layers"),
-            "per-layer widths are a class's",
-        ));
-    } else {
+    {
+        // ryueda 15.E (#1576): the board's defaults may hold layers too.
         for (layer, r) in &s.layers {
             if !layer_name_ok(layer) {
                 out.push(invalid(
@@ -2024,43 +2021,57 @@ impl Rules {
         (!r.source.starts_with("preset:")).then_some(r)
     }
 
-    /// The pair's gap a rule sets on layer `l`: the class's layer
-    /// override, else the class's or the board's `pair.gap_nm`.
-    fn pair_gap_rule(&self, net: Option<&str>, l: usize) -> Option<Resolved> {
-        if let Some((id, r)) = self.layer_rule(net, l)
-            && let Some(g) = r.pair.and_then(|p| p.gap_nm)
-        {
-            return Some(Resolved {
-                value: g,
-                source: format!("class:{id}"),
-            });
+    /// A per-layer value for `net` on layer `l`: the class's layer
+    /// rule's, else, when the class doesn't set the field at all, the
+    /// board defaults' layer rule's (ryueda 15.E, #1576). So a class's
+    /// own value, on a layer or not, outranks the board's on a layer.
+    fn layer_value(
+        &self,
+        net: Option<&str>,
+        l: usize,
+        on_layer: impl Fn(&LayerRule) -> Option<i64>,
+        in_set: impl Fn(&RuleSet) -> Option<i64>,
+    ) -> Option<Resolved> {
+        let name = super::file::CopperLayer::at(l, self.copper.max(2)).short();
+        if let Some((id, s)) = self.class_set(net) {
+            if let Some(v) = s.layers.get(&name).and_then(&on_layer) {
+                return Some(Resolved {
+                    value: v,
+                    source: format!("class:{id}"),
+                });
+            }
+            if in_set(s).is_some() {
+                return None;
+            }
         }
-        self.set_by_rule(net, |s| s.pair.and_then(|p| p.gap_nm))
+        let v = self.file.defaults.layers.get(&name).and_then(&on_layer)?;
+        Some(Resolved {
+            value: v,
+            source: "board".to_owned(),
+        })
+    }
+
+    /// The pair's gap a rule sets on layer `l`: the class's layer
+    /// override, else the class's `pair.gap_nm`, else the board's layer
+    /// override, else the board's `pair.gap_nm`.
+    fn pair_gap_rule(&self, net: Option<&str>, l: usize) -> Option<Resolved> {
+        let gap = |s: &RuleSet| s.pair.and_then(|p| p.gap_nm);
+        self.layer_value(net, l, |r| r.pair.and_then(|p| p.gap_nm), gap)
+            .or_else(|| self.set_by_rule(net, gap))
     }
 
     fn pair_width_rule(&self, net: Option<&str>, l: usize) -> Option<Resolved> {
-        if let Some((id, r)) = self.layer_rule(net, l)
-            && let Some(w) = r.pair.and_then(|p| p.width_nm)
-        {
-            return Some(Resolved {
-                value: w,
-                source: format!("class:{id}"),
-            });
-        }
-        self.set_by_rule(net, |s| s.pair.and_then(|p| p.width_nm))
+        let width = |s: &RuleSet| s.pair.and_then(|p| p.width_nm);
+        self.layer_value(net, l, |r| r.pair.and_then(|p| p.width_nm), width)
+            .or_else(|| self.set_by_rule(net, width))
     }
 
     /// The width a track of `net` takes on layer `l` (ryueda 8.C): the
     /// class's per-layer width, else the solve for a controlled unpaired
     /// net, else [`Rules::track_width_default`].
     pub fn track_width_on(&self, net: Option<&str>, l: usize) -> Resolved {
-        if let Some((id, r)) = self.layer_rule(net, l)
-            && let Some(w) = r.track_width_nm
-        {
-            return Resolved {
-                value: w,
-                source: format!("class:{id}"),
-            };
+        if let Some(r) = self.layer_value(net, l, |r| r.track_width_nm, |s| s.track_width_nm) {
+            return r;
         }
         if let Some(n) = net
             && let Some(Solved::Single { width, model }) = self.solved.get(&(n.to_owned(), l))
@@ -2182,8 +2193,10 @@ impl Rules {
     pub fn fanout_on(&self, net: Option<&str>, l: usize) -> FanoutResolved {
         let layer = self.layer_rule(net, l).and_then(|(_, r)| r.fanout);
         let class = self.class_set(net).and_then(|(_, s)| s.fanout);
+        let name = super::file::CopperLayer::at(l, self.copper.max(2)).short();
+        let board_layer = self.file.defaults.layers.get(&name).and_then(|r| r.fanout);
         let board = self.file.defaults.fanout;
-        let sets = [layer, class, board];
+        let sets = [layer, class, board_layer, board];
         let first = |f: &dyn Fn(&FanoutRule) -> bool| sets.iter().flatten().find(|r| f(r)).copied();
         FanoutResolved {
             direction: first(&|r| r.direction.is_some())
@@ -4994,6 +5007,55 @@ mod tests {
     }
 
     #[test]
+    fn board_default_layer_pair_rules_are_judged() {
+        // ryueda 15.E (#1576): the board's defaults hold a layer's pair
+        // rules; an unclassed pair takes them, and a class's own value,
+        // on the layer or not, outranks them.
+        let layer = |w: i64| LayerRule {
+            pair: Some(LayerPair {
+                width_nm: Some(w),
+                gap_nm: Some(150_000),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let mut defaults = RuleSet::default();
+        defaults.layers.insert("top".into(), layer(250_000));
+        judge_set(
+            &defaults,
+            &crate::board::preset::JLC_4L,
+            "defaults",
+            false,
+            &mut out,
+        );
+        assert!(out.is_empty(), "{out:?}");
+        let mut r = controlled();
+        r.file.defaults = defaults;
+        let w = r.pair_width_rule(Some("dp"), 0).expect("top");
+        assert_eq!((w.value, w.source.as_str()), (250_000, "board"));
+        assert!(r.pair_width_rule(Some("dp"), 3).is_none(), "bottom unset");
+        let fast = Id::parse("fast", "class").unwrap();
+        r.class_of.insert("dp".into(), fast.clone());
+        let mut class = RuleSet::default();
+        class.layers.insert("top".into(), layer(300_000));
+        r.file.classes.insert(fast.clone(), class);
+        let w = r.pair_width_rule(Some("dp"), 0).unwrap();
+        assert_eq!((w.value, w.source.as_str()), (300_000, "class:fast"));
+        let mut class = RuleSet::default();
+        class.pair = Some(PairRule {
+            width_nm: Some(220_000),
+            ..Default::default()
+        });
+        r.file.classes.insert(fast, class);
+        let w = r.pair_width_rule(Some("dp"), 0).unwrap();
+        assert_eq!((w.value, w.source.as_str()), (220_000, "class:fast"));
+        // The gap the class doesn't set is still the board's layer's.
+        let g = r.pair_gap_rule(Some("dp"), 0).unwrap();
+        assert_eq!((g.value, g.source.as_str()), (150_000, "board"));
+    }
+
+    #[test]
     fn a_pairs_width_is_solved_at_its_gap_else_its_gap_at_its_width() {
         let r = controlled().with_stackup(&stack());
         // No pair rules: the width held at the track width (jlc-4l's
@@ -5141,7 +5203,8 @@ mod tests {
             judge(&f, &JLC_4L, &usb, 4)
         );
         let bad: RulesFile = serde_json::from_value(serde_json::json!({
-            "defaults": {"length": {"max_nm": 1}, "layers": {"top": {"track_width_nm": 200000}}},
+            // 15.E (#1576): the defaults may hold layers; a bad name is still a fault.
+            "defaults": {"length": {"max_nm": 1}, "layers": {"middle": {"track_width_nm": 200000}}},
             "classes": {"usb": {
                 "pair": {"gap_nm": 1000},
                 "length": {"min_nm": 5, "max_nm": 4},
@@ -5164,7 +5227,7 @@ mod tests {
                 "/classes/usb/length",
                 "/classes/usb/pair/gap_nm",
                 "/classes/usb/tune/amplitude_nm",
-                "/defaults/layers",
+                "/defaults/layers/middle",
                 "/defaults/length",
             ]
         );
