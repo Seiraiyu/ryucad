@@ -406,6 +406,10 @@ pub struct RuleSet {
     /// a level, it holds a net against every other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creepage_nm: Option<i64>,
+    /// The order the router takes nets in, higher first (ryueda 16.F):
+    /// stored and shown, judged by no rule; stage 17's router reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_priority: Option<u32>,
 }
 
 /// One entry of a parallel rule (ryueda 16.F): two nets' runs whose

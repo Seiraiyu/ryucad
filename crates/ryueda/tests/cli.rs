@@ -15861,6 +15861,75 @@ fn preset_edit_reads_json_values_from_a_file_and_stdin() {
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
 }
 
+/// ryueda 16.F: `board rules kinds` lists the stage's kinds with the
+/// Altium and Allegro rules each answers, and none is left planned for it.
+#[test]
+fn rules_kinds_lists_16fs_kinds_with_their_altium_and_allegro_names() {
+    let p = Pair::breakout();
+    let k = p.ok(&["board", "rules", "kinds"]);
+    let kinds = k["kinds"].as_array().unwrap();
+    let kind = |key: &str| {
+        kinds
+            .iter()
+            .find(|x| x["key"] == key)
+            .unwrap_or_else(|| panic!("no kind {key}: {k}"))
+    };
+    for key in [
+        "layers_allowed",
+        "via_styles",
+        "vias_max",
+        "corners",
+        "topology",
+        "stub_max",
+        "exposed_max",
+        "parallel",
+        "via_stub_max",
+        "creepage",
+        "pair.neck",
+        "pair.phase_max",
+        "length.delay_max",
+        "match_groups",
+        "routing_priority",
+    ] {
+        kind(key);
+    }
+    assert_eq!(kind("routing_priority")["judged"], "not", "{k}");
+    assert_eq!(kind("vias_max")["allegro"], json!(["Max via count"]), "{k}");
+    let row = |list: &str, rule: &str| {
+        k[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["rule"] == rule)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {list} row {rule}: {k}"))
+    };
+    assert_eq!(
+        row("altium", "Routing Priority")["keys"],
+        json!(["routing_priority"])
+    );
+    assert_eq!(row("altium", "Creepage Distance")["status"], "covered");
+    assert_eq!(
+        row("altium", "Un-Connected Pin")["status"],
+        "not_applicable"
+    );
+    assert_eq!(row("allegro", "Max via count")["status"], "covered");
+    for list in ["altium", "allegro"] {
+        for r in k[list].as_array().unwrap() {
+            assert_ne!(r["plan"], "16.F", "{r}");
+        }
+    }
+    let only = p.ok(&["board", "rules", "kinds", "--only", "altium"]);
+    assert!(
+        only["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["key"] == "creepage"),
+        "{only}"
+    );
+}
+
 /// A board's rules from the CLI (ryueda 7.B): a default and a class rule
 /// set, refused under the preset, shown with their sources, explained for
 /// a pair, unset again; a track drawn with no width takes its class's.

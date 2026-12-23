@@ -1072,6 +1072,17 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &["creepage"],
     ),
+    k(
+        "routing_priority",
+        "Routing order",
+        "count",
+        Single,
+        &[],
+        Not,
+        &["Routing Priority"],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1125,7 +1136,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Routing",
         Status::Covered(&["topology"]),
     ),
-    ("Routing Priority", "Routing", Status::Planned("16.F")),
+    (
+        "Routing Priority",
+        "Routing",
+        Status::Covered(&["routing_priority"]),
+    ),
     (
         "Routing Layers",
         "Routing",
@@ -1583,6 +1598,17 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 16.F: every row its plan named is covered, or why not.
+    #[test]
+    fn no_row_is_planned_for_16f() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            assert!(
+                !matches!(st, Status::Planned("16.F")),
+                "{name} is still planned for 16.F"
+            );
+        }
+    }
+
     #[test]
     fn no_row_is_left_planned_for_16e() {
         for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
