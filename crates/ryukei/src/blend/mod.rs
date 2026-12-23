@@ -181,10 +181,20 @@ pub fn blend_with(
         let faults = crate::check::check(body);
         assert!(faults.is_empty(), "a blend's input is invalid: {faults:?}");
     }
-    // Under the neutral key, on names that depend on the body's arrays
-    // alone, named as `key` names it (ryukei 31.C, #1711): every tie the
-    // blend breaks by name (a chain's rail face, the order specs, chains,
-    // corners, trims, mitres and rolls are taken in) is broken by slot.
+    crate::work::run(work, |m| neutral_in(key, body, blends, m))
+}
+
+/// [`blend_in`] under the neutral key, on names that depend on the body's
+/// arrays alone, named as `key` names it (ryukei 31.C, #1711): every tie
+/// the blend breaks by name (a chain's rail face, the order specs,
+/// chains, corners, trims, mitres and rolls are taken in) is broken by
+/// slot. [`blend_with`] and a blend edit's re-blend (#1927) both run it.
+pub(crate) fn neutral_in(
+    key: OpKey,
+    body: &Body,
+    blends: &[EdgeBlend],
+    m: &Meter,
+) -> Result<(Body, Journal), Error> {
     use crate::name::neutral;
     let to = neutral::index_names(body);
     let at = |n: Name| to.get(&n).copied().unwrap_or(n);
@@ -199,7 +209,7 @@ pub fn blend_with(
         nk,
         &from,
         &[&nb],
-        || crate::work::run(work, |m| blend_in(nk, &nb, &nblends, m)).map(|(b, j)| (b, j, ())),
+        || blend_in(nk, &nb, &nblends, m).map(|(b, j)| (b, j, ())),
         |(), _| (),
     )
     .map(|(b, j, ())| (b, names::in_name_order(&j)))
