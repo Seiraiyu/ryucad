@@ -1031,6 +1031,54 @@ pub fn through(f: &Feature) -> bool {
         || matches!(h.form, HoleForm::Spotface { .. }))
 }
 
+/// A direction as a hint says it: `+X`, `-Z` along an axis (within
+/// 1e-9, words only, never a decision), else its components.
+fn direction_text(v: Vector3) -> String {
+    let c = [v.x, v.y, v.z];
+    for (k, name) in ["X", "Y", "Z"].iter().enumerate() {
+        let off: f64 = (0..3).filter(|j| *j != k).map(|j| c[j].abs()).sum();
+        if off <= 1e-9 && (c[k].abs() - 1.0).abs() <= 1e-9 {
+            return format!("{}{name}", if c[k] > 0.0 { "+" } else { "-" });
+        }
+    }
+    format!("({:.4}, {:.4}, {:.4})", c[0], c[1], c[2])
+}
+
+/// Gives each `feature_no_effect` warning of a sketch hole's place where
+/// its point fell and which way the sketch's axes run in the part's
+/// frame (#1944): on a face, the frame is the face's, and a point placed
+/// as if y ran up misses. Adds `sketch`, `at_m` (the point in the part's
+/// frame) and `frame` (`origin_m`, `x`, `y`), and a `hint`.
+pub fn place_hints(
+    warnings: &mut [serde_json::Value],
+    sketch: &Id,
+    solved: &Solved,
+    points: &[(Id, Point3)],
+) {
+    let f = solved.frame;
+    let o = f.apply_point(Point3::ORIGIN);
+    let x = f.apply_vector(Vector3::new(1.0, 0.0, 0.0));
+    let y = f.apply_vector(Vector3::new(0.0, 1.0, 0.0));
+    for w in warnings.iter_mut() {
+        let Some(p) = w["point"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some((_, at)) = points.iter().find(|(k, _)| k.as_str() == p) else {
+            continue;
+        };
+        w["sketch"] = json!(sketch);
+        w["at_m"] = json!([at.x, at.y, at.z]);
+        w["frame"] =
+            json!({"origin_m": [o.x, o.y, o.z], "x": [x.x, x.y, x.z], "y": [y.x, y.y, y.z]});
+        w["hint"] = json!(format!(
+            "sketch {sketch}'s x runs {} and its y {} in the part's frame: check point {p}'s \
+             coordinates against them (`ryucad sketch get`)",
+            direction_text(x),
+            direction_text(y),
+        ));
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::doc::files::Feature;
