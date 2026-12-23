@@ -14,6 +14,48 @@ use crate::units::Unit;
 use crate::write::{Writes, commit, new_id};
 use serde_json::{Value, json};
 
+/// The board a command names, or the project's only board when it names
+/// none (ryueda 15.D, #1551), as `import::request::the_import` picks an
+/// import: a name is looked up as [`find`] looks it up; with none, no
+/// board is `not_found` saying how to make one, and several are
+/// `invalid_param` naming each.
+pub fn one_board(p: &Project, given: Option<&str>) -> Result<Id> {
+    if let Some(text) = given {
+        return Ok(find(p, text)?.id.clone());
+    }
+    let all: Vec<&BoardFiles> = p.boards.values().collect();
+    match all.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] => Err(Error::new(
+            Code::NotFound,
+            "the project has no board; `ryueda board create` makes one",
+        )
+        .with("param", "board")),
+        many => {
+            let named: Vec<String> = many
+                .iter()
+                .map(|b| match b.board.item.as_ref() {
+                    Ok(x) => format!("{} ({})", b.id, x.name),
+                    Err(_) => b.id.to_string(),
+                })
+                .collect();
+            Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "the project has {} boards: name one ({})",
+                    many.len(),
+                    named.join(", ")
+                ),
+            )
+            .with("param", "board")
+            .with(
+                "boards",
+                many.iter().map(|b| b.id.to_string()).collect::<Vec<_>>(),
+            ))
+        }
+    }
+}
+
 /// The board `text` names: its ID, else its unique name.
 pub fn find<'a>(p: &'a Project, text: &str) -> Result<&'a BoardFiles> {
     if let Ok(id) = Id::parse(text, "board")
@@ -1902,4 +1944,43 @@ pub fn render_of(
     v["notices"] = fault::list(&shapes.notices);
     v["revision"] = json!(b.revision);
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_board_takes_the_only_board() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        assert_eq!(one_board(&p, None).unwrap(), id);
+    }
+
+    #[test]
+    fn one_board_refuses_none_and_names_several() {
+        let (_d, mut p, id) = crate::board::shapes::tests::placed();
+        let mut second = p.boards[&id].clone();
+        second.id = Id::parse("c", "board").unwrap();
+        p.boards.insert(second.id.clone(), second);
+        let e = one_board(&p, None).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert!(e.message.contains("b (B), c (B)"), "{}", e.message);
+        assert_eq!(e.details["boards"], serde_json::json!(["b", "c"]));
+        p.boards.clear();
+        let e = one_board(&p, None).unwrap_err();
+        assert_eq!(e.code, Code::NotFound, "{e:?}");
+        assert!(e.message.contains("`ryueda board create`"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_named_board_is_used_as_given() {
+        let (_d, mut p, id) = crate::board::shapes::tests::placed();
+        let mut second = p.boards[&id].clone();
+        second.id = Id::parse("c", "board").unwrap();
+        p.boards.insert(second.id.clone(), second);
+        assert_eq!(one_board(&p, Some("c")).unwrap().as_str(), "c");
+        assert_eq!(one_board(&p, Some("b")).unwrap(), id);
+        let e = one_board(&p, Some("nope")).unwrap_err();
+        assert_eq!(e.code, Code::BoardNotFound, "{e:?}");
+    }
 }
