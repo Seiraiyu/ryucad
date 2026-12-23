@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 78] = [
+pub const KEYS: [&str; 79] = [
     "clearance",
     "track_width",
     "via",
@@ -99,6 +99,7 @@ pub const KEYS: [&str; 78] = [
     "via_styles",
     "vias_max",
     "corners",
+    "topology",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -571,6 +572,33 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                     .filter(|l| !l.is_empty())
                     .collect()
             });
+        }
+        // ryueda 16.F: KIND[;PAD,PAD…] (the schedule after a semicolon).
+        ("topology", v) => {
+            s.topology = v
+                .map(|t| {
+                    let (kind, sched) = match t.split_once(';') {
+                        Some((k, rest)) => (k.trim(), Some(rest)),
+                        None => (t.trim(), None),
+                    };
+                    let kind = serde_json::from_value(json!(kind)).map_err(|_| {
+                        invalid(
+                            "topology is shortest, daisy_chain, daisy_mid_driven, star or fly_by, then ;PAD,PAD… for its schedule (daisy_chain;U1/3,R4/1,R5/1)",
+                            key,
+                        )
+                    })?;
+                    Ok(super::topology::TopologyRule {
+                        kind,
+                        schedule: sched.map(|r| {
+                            r.split(',')
+                                .map(str::trim)
+                                .filter(|x| !x.is_empty())
+                                .map(str::to_owned)
+                                .collect()
+                        }),
+                    })
+                })
+                .transpose()?;
         }
         // ryueda 16.F: STYLE[,setback=L][,radius=L].
         ("corners", v) => {
@@ -1301,7 +1329,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 23] = [
+    let fields: [Explained; 24] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1328,6 +1356,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("via_styles", |s| s.via_styles.is_some()),
         ("vias_max", |s| s.vias_max.is_some()),
         ("corners", |s| s.corners.is_some()),
+        ("topology", |s| s.topology.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2243,6 +2272,25 @@ mod tests {
         assert!(apply(&mut s, "corners", Some("45,chamfer=1"), mm).is_err());
         apply(&mut s, "corners", None, mm).unwrap();
         assert_eq!(s.corners, None);
+    }
+
+    /// ryueda 16.F: `topology` takes a kind and a schedule after a
+    /// semicolon, and clears.
+    #[test]
+    fn topology_applies() {
+        use super::super::topology::Kind;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "topology", Some("star"), mm).unwrap();
+        assert_eq!(s.topology.as_ref().unwrap().kind, Kind::Star);
+        assert_eq!(s.topology.as_ref().unwrap().schedule, None);
+        apply(&mut s, "topology", Some("daisy_chain;U1/3, R4/1,R5/1"), mm).unwrap();
+        let t = s.topology.clone().unwrap();
+        assert_eq!(t.kind, Kind::DaisyChain);
+        assert_eq!(t.schedule.unwrap(), ["U1/3", "R4/1", "R5/1"]);
+        assert!(apply(&mut s, "topology", Some("ring"), mm).is_err());
+        apply(&mut s, "topology", None, mm).unwrap();
+        assert_eq!(s.topology, None);
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.

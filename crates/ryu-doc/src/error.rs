@@ -1598,6 +1598,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a track turning in a way its
     /// corners rule doesn't allow (ryueda 16.F).
     RouteCorner,
+    /// ryueda DRC finding (a warning): a net whose routing breaks its
+    /// topology rule's kind or order (ryueda 16.F).
+    RouteTopology,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2755,6 +2758,7 @@ impl Code {
         Code::DrcViaStyle,
         Code::RouteViaCount,
         Code::RouteCorner,
+        Code::RouteTopology,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3509,6 +3513,7 @@ mod tests {
             (Code::DrcViaStyle, "drc_via_style"),
             (Code::RouteViaCount, "route_via_count"),
             (Code::RouteCorner, "route_corner"),
+            (Code::RouteTopology, "route_topology"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

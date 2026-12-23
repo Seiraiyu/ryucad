@@ -344,6 +344,9 @@ pub struct RuleSet {
     /// router's default corners too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corners: Option<CornerRule>,
+    /// The order a net's pads are routed in (ryueda 16.F): off until set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<super::topology::TopologyRule>,
 }
 
 /// A corner style (ryueda 16.F).
@@ -1960,6 +1963,10 @@ pub struct Rules {
     /// The facts 16.F's query terms ask of an item, by its reference: set
     /// by each check from its shapes, and only when some scope asks them.
     pub facts: std::sync::Arc<ItemFacts>,
+    /// Which pads drive their nets and which are a resistor's (ryueda
+    /// 16.F's topology): set by each check from the netlist, and only
+    /// when some level sets a topology.
+    pub roles: std::sync::Arc<super::topology::Roles>,
 }
 
 /// What `in_pour` and `via_style` ask of an item (ryueda 16.F), by its
@@ -2100,6 +2107,7 @@ impl Rules {
             solved: BTreeMap::new(),
             rooms: Default::default(),
             facts: Default::default(),
+            roles: Default::default(),
         }
     }
 
@@ -3335,6 +3343,14 @@ impl Rules {
     /// level's; `None` is any.
     pub fn layers_allowed_of(&self, s: &crate::query::Subject) -> Option<(Vec<String>, String)> {
         self.level_of(s, |x| x.layers_allowed.clone())
+    }
+
+    /// `s`'s net's topology (ryueda 16.F), and the level's source.
+    pub fn topology_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(super::topology::TopologyRule, String)> {
+        self.level_of(s, |x| x.topology.clone())
     }
 
     /// How `s`'s tracks turn (ryueda 16.F), and the level's source.

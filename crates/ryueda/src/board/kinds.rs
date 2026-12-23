@@ -940,6 +940,17 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &[],
     ),
+    k(
+        "topology",
+        "Routing topology and its order",
+        "kind, schedule",
+        Single,
+        &["route_topology"],
+        Whole,
+        &["Routing Topology"],
+        &["Topology / wiring schedule"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -978,7 +989,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Routing",
         Status::Covered(&["track_width", "layer.track_width"]),
     ),
-    ("Routing Topology", "Routing", Status::Planned("16.F")),
+    (
+        "Routing Topology",
+        "Routing",
+        Status::Covered(&["topology"]),
+    ),
     ("Routing Priority", "Routing", Status::Planned("16.F")),
     (
         "Routing Layers",
@@ -1260,7 +1275,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Topology / wiring schedule",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["topology"]),
     ),
     ("Stub length", "Electrical", Status::Planned("16.F")),
     ("Exposed length", "Electrical", Status::Planned("16.F")),

@@ -1696,6 +1696,15 @@ details! {
             "How far from `at` the finding looks, in nanometres: an edit nearer judges it again.",
         ),
     ],
+    RouteTopology => [
+        key("net", Str, "The net."),
+        key("kind", Str, "The topology: `shortest`, `daisy_chain`, `daisy_mid_driven`, `star` or `fly_by`."),
+        key("why", Str, "How it breaks it: `out of order`, `driven from an end`, `two loads on one branch`, `no terminator last` or `longer than the shortest tree`."),
+        key("expected", Arr, "The pads in the order wanted (for `shortest`, the shortest tree's length in nanometres)."),
+        key("found", Arr, "The pads in the order routed (for `shortest`, the routed length)."),
+        key("rule", Str, "Where the rule came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`topology`."),
+    ],
     RouteCorner => [
         key("net", Str, "The track's net."),
         key("layer", Str, "The track's layer."),
@@ -2579,6 +2588,7 @@ const TITLES: &[(Code, &str)] = &[
     (Code::DrcViaStyle, "Via of no allowed style"),
     (Code::RouteViaCount, "Net over its via count"),
     (Code::RouteCorner, "Track corner off its style"),
+    (Code::RouteTopology, "Net off its topology"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),

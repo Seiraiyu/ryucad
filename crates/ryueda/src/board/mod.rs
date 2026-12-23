@@ -76,6 +76,7 @@ pub mod stackupcmd;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;
+pub mod topology;
 pub mod tunecmd;
 pub mod under;
 pub mod unroute;

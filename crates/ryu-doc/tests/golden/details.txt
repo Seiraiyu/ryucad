@@ -1198,6 +1198,15 @@ route_corner exit 1 "Track corner off its style"
   rule str Where the rule came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `corners`.
 
+route_topology exit 1 "Net off its topology"
+  net str The net.
+  kind str The topology: `shortest`, `daisy_chain`, `daisy_mid_driven`, `star` or `fly_by`.
+  why str How it breaks it: `out of order`, `driven from an end`, `two loads on one branch`, `no terminator last` or `longer than the shortest tree`.
+  expected arr The pads in the order wanted (for `shortest`, the shortest tree's length in nanometres).
+  found arr The pads in the order routed (for `shortest`, the routed length).
+  rule str Where the rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `topology`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

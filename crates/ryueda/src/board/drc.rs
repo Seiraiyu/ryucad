@@ -6083,7 +6083,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 44] = [
+const RULES: [Rule; 45] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6208,6 +6208,7 @@ const RULES: [Rule; 44] = [
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         corners_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
+    |c| super::topology::findings(c.shapes, &c.stackup, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6217,6 +6218,7 @@ const RULES: [Rule; 44] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::RouteLayer,
+    Code::RouteTopology,
     Code::RouteCorner,
     Code::RouteViaCount,
     Code::DrcViaStyle,
@@ -6509,6 +6511,10 @@ pub(crate) fn check_edit(
     // What 16.F's `in_pour` and `via_style` ask, likewise from this
     // check's shapes, and only when some scope asks.
     rules.facts = Arc::new(super::facts::of(&rules, &shapes, &board));
+    // Topology's drivers and terminators (ryueda 16.F), from the netlist.
+    if rules.sets(|s| s.topology.is_some()) {
+        rules.roles = Arc::new(super::topology::roles(p, &netlist, &board));
+    }
     let incomplete = shapes
         .notices
         .iter()
@@ -6580,6 +6586,7 @@ pub(crate) fn check_edit(
         "rule.via_styles",
         "rule.via_counts",
         "rule.corners",
+        "rule.topology",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -6667,7 +6674,7 @@ pub(crate) fn check_edit(
     let findings = public(&out, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
-    let mut notes = Vec::new();
+    let mut notes = super::topology::notes(&shapes, &rules);
     let old = rules.file.severity.contains_key("silk_ref_overlap")
         || rules
             .file
