@@ -1315,13 +1315,19 @@ pub enum Request {
         /// Levels below the root to list (the indented BOM only).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         depth: Option<usize>,
-        /// `json` (the default) or `csv`, which adds the CSV as `csv`.
+        /// `json` (the default); `csv`, which adds the CSV as `csv`; or
+        /// `xlsx` (ryucad 50.D), the workbook's bytes after the answer, or
+        /// written to `out`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         format: Option<String>,
         /// Price component lines from this machine's catalogue cache
         /// (ryucad 46.E); never fetches.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         prices: bool,
+        /// With `format: xlsx`, the file to write the workbook to (an
+        /// absolute path; never a project file), as `export` writes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        out: Option<String>,
     },
     /// What changed in a BOM between two revisions (`HEAD` and `working`
     /// by default).
@@ -3902,6 +3908,15 @@ mod tests {
             Request::ReleasePackageVerify {
                 file: "/tmp/out/100-B.zip".into(),
                 rebuild: true,
+            },
+            Request::BomGet {
+                part: Some("asm".into()),
+                rev: None,
+                flat: false,
+                depth: Some(2),
+                format: Some("xlsx".into()),
+                prices: true,
+                out: Some("/tmp/out/bom.xlsx".into()),
             },
             Request::ManufacturePackage {
                 part: "p".into(),

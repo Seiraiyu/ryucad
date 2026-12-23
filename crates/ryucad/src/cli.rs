@@ -7004,6 +7004,7 @@ fn request(cmd: &Command) -> Option<Request> {
                 .clone()
                 .or_else(|| show.out.as_ref().map(|_| "csv".to_owned())),
             prices: show.prices,
+            out: None,
         },
         Command::WhereUsed { org: true, .. } => return None,
         Command::WhereUsed {

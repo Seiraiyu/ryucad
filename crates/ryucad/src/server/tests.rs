@@ -6366,6 +6366,101 @@ fn a_priced_workbook_has_numeric_prices_and_totals() {
     assert_eq!(a, b);
 }
 
+/// ryucad 50.D: `bom.get` with `format: xlsx` answers the workbook's bytes
+/// as the request router gives them (the same as in process), or writes
+/// them to `out` as `export` does; `flat` and a CSV `out` are refused, and
+/// a project file is never written over.
+#[test]
+fn bom_xlsx_answers_its_bytes_or_writes_them_to_out() {
+    let (_d, mut s, _c) = priced_frame();
+    fn ask(s: &mut Session, p: Value) -> crate::error::Result<crate::proto::Answer> {
+        answer_live(
+            s,
+            None,
+            None,
+            Request::from_rpc("bom.get", Some(p)).unwrap(),
+        )
+    }
+    let a = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "prices": true}),
+    )
+    .unwrap();
+    let bytes = a.binary.clone().unwrap();
+    assert_eq!(a.result["prices"]["total"], json!({"USD": "0.6349"}));
+    assert!(a.result.get("tree").is_none(), "{}", a.result);
+    let (_, in_process) = crate::bom::read(
+        &mut s,
+        &crate::bom::Ask {
+            part: Some("frame"),
+            rev: None,
+            flat: false,
+            depth: None,
+            format: Some("xlsx"),
+            prices: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(Some(bytes.clone()), in_process);
+    // Written to out: the same bytes, said where and how many.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("bom.xlsx");
+    let a = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "prices": true, "out": out}),
+    )
+    .unwrap();
+    assert!(a.binary.is_none());
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    assert_eq!(a.result["bytes"], bytes.len());
+    assert!(a.result["blake3"].is_string());
+    // Twice, the same bytes.
+    ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "prices": true, "out": out}),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    // Both views are always there: flat is refused.
+    let e = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "flat": true}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["param"].as_str()),
+        (Code::InvalidParam, Some("flat"))
+    );
+    // out is the workbook's only.
+    let e = ask(
+        &mut s,
+        json!({"part": "frame", "format": "csv", "out": out}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["param"].as_str()),
+        (Code::InvalidParam, Some("out"))
+    );
+    // Never over a project file.
+    let part_json = s.root().join("parts/frame/part.json");
+    let before = std::fs::read(&part_json).unwrap();
+    let e = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "out": part_json}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam, "{e}");
+    assert_eq!(std::fs::read(&part_json).unwrap(), before);
+    // A depth limits the Indented sheet only.
+    let mut book = |p: Value| ask(&mut s, p).unwrap().binary.unwrap();
+    let whole = book(json!({"part": "frame", "format": "xlsx"}));
+    let shallow = book(json!({"part": "frame", "format": "xlsx", "depth": 1}));
+    assert_eq!(
+        book_parts(&shallow)["xl/worksheets/sheet2.xml"],
+        book_parts(&whole)["xl/worksheets/sheet2.xml"]
+    );
+}
+
 /// ryucad 46.E: bom --prices prices component lines from the machine's
 /// cache: each line at its count, the total from the flat BOM, the CSV's
 /// five columns after supplier and mpn; a line with no price says why.

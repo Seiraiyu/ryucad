@@ -365,6 +365,36 @@ pub(crate) fn read(session: &mut Session, ask: &Ask) -> Result<(Value, Option<Ve
     Ok(v)
 }
 
+/// `bom.get` with `format: xlsx` (ryucad 50.D): the answer, with the
+/// workbook's bytes after it, or written to `out` as `export` writes
+/// (`{out, bytes, blake3}` added; never a project file).
+pub fn workbook_answer(
+    session: &mut Session,
+    ask: &Ask,
+    out: Option<&str>,
+) -> Result<crate::proto::Answer> {
+    let target = match out {
+        Some(o) => Some(crate::export::out_path(o, session.root())?),
+        None => None,
+    };
+    let (v, book) = read(session, ask)?;
+    let book = book.ok_or_else(|| {
+        Error::new(
+            Code::InvalidParam,
+            "out writes the BOM as a workbook: give format xlsx",
+        )
+        .with("param", "out")
+    })?;
+    let mime = ryupdm::bom::xlsx::MIME;
+    match target {
+        None => Ok(crate::proto::Answer::bytes(v, mime, book)),
+        Some(path) => {
+            let job = session.job().clone();
+            crate::export::deliver(&job, v, Some(&path), mime, |w| w.write_all(&book))
+        }
+    }
+}
+
 /// The BOM as a workbook (ryucad 50.D, design 1500 phase 7): `Indented`
 /// (`shown`, to the depth asked), `Flat` (`rows`, the whole BOM) ending
 /// with one bold total line per currency when `total` (`price_total`'s)
