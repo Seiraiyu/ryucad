@@ -23047,19 +23047,42 @@ fn a_schdot_becomes_a_title_block() {
 /// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
 /// its own copper only when named; a class fans out its signals; the
 /// write is one change, done once and undone.
-/// A fanout's DRC delta: nothing but `silk_over_via` warnings (ryueda
-/// 16.B) and `smd_to_corner` ones (16.D). Its vias don't keep clear of
-/// silk yet: one by U3 lies under its outline art, one under C8's
-/// designator; the fabricator prints silk over a tented via unevenly, a
-/// warning. And its stubs don't keep their first bend 0.2 mm out yet
-/// (U3/49's bends 0.17 mm out): #1883, for 16.F.
-fn adds_only_silk_over_via(v: &Value) {
+/// A fanout's DRC delta: nothing but `smd_to_corner` warnings (16.D):
+/// its stubs don't keep their first bend 0.2 mm out yet (U3/49's bends
+/// 0.17 mm out), #1883, for 16.F. Its vias keep clear of silk since
+/// ryueda 23.D (#1764), so `silk_over_via` is no longer accepted.
+fn adds_only_smd_to_corner(v: &Value) {
     for f in v["drc"]["added"].as_array().unwrap() {
         assert!(
-            ["silk_over_via", "smd_to_corner"].contains(&f["code"].as_str().unwrap())
-                && f["severity"] == "warning",
+            f["code"] == "smd_to_corner" && f["severity"] == "warning",
             "{v}"
         );
+    }
+}
+
+/// ryueda 23.D (#1764): a fanned pad whose via lands under silk anyway
+/// says so, and a designator in the way comes with its --ref-at fix.
+#[test]
+fn a_fanned_via_under_silk_says_what_and_how_to_clear_it() {
+    let p = Pair::fixture("rp2040-placed");
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let silk_added = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_over_via")
+        .count();
+    let fanned = v["fanned"].as_array().unwrap();
+    let said = fanned.iter().filter(|f| f.get("silk").is_some()).count();
+    assert_eq!(silk_added, said, "{v}");
+    for f in fanned {
+        if f["silk"]["designator"] == true {
+            assert!(
+                f["silk"]["fix"].as_str().unwrap().contains("--ref-at"),
+                "{f}"
+            );
+        }
     }
 }
 
@@ -23070,7 +23093,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
     assert_eq!(v["left"], json!([]), "{v}");
-    adds_only_silk_over_via(&v);
+    adds_only_smd_to_corner(&v);
     assert_eq!(v["rounds"], 1, "{v}");
     let fanned = v["fanned"].as_array().unwrap();
     assert_eq!(fanned.len(), 10, "{v}");
@@ -23081,8 +23104,11 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     }
     // U3/49's pattern site would touch U3/48's via (both +3V3): the
     // guard refuses it and the finder's site is taken.
+    // ryueda 23.D (#1764): two pattern sites lie under silk (U3's
+    // outline art, C8's designator), so the finder's clear ones are
+    // taken (7 pattern before).
     let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
-    assert_eq!(pattern, 7, "{v}");
+    assert_eq!(pattern, 5, "{v}");
     assert_eq!(
         fanned.iter().find(|f| f["pad"] == "U3/49").unwrap()["site"],
         "finder"
@@ -23146,7 +23172,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     assert_eq!(v["left"], json!([]), "{v}");
     // Written: once. Again, nothing is left to fan out; undo puts it back.
     let v = p.ok(&["board", "fanout", id, "U3"]);
-    adds_only_silk_over_via(&v);
+    adds_only_smd_to_corner(&v);
     let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
     assert_eq!(e["details"]["considered"], 10, "{e}");
     let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
@@ -23253,7 +23279,7 @@ fn board_fanout_never_joins_its_nets_copper() {
     };
     assert!(!joined());
     let v = p.ok(&["board", "fanout", id, "U3"]);
-    adds_only_silk_over_via(&v);
+    adds_only_smd_to_corner(&v);
     match v["fanned"]
         .as_array()
         .unwrap()
