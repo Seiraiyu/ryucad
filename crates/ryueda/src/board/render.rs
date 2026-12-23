@@ -36,7 +36,7 @@ pub(crate) fn layer_name_ok(name: &str) -> bool {
 }
 
 /// Every layer `board render` knows.
-pub const LAYERS: [&str; 15] = [
+pub const LAYERS: [&str; 16] = [
     "copper.top",
     "copper.bottom",
     "mask.top",
@@ -50,6 +50,7 @@ pub const LAYERS: [&str; 15] = [
     "courtyard.top",
     "courtyard.bottom",
     "keepout",
+    "room",
     "drill",
     "outline",
 ];
@@ -83,6 +84,7 @@ pub fn ink(layer: &str) -> Ink {
         "fab.top" | "fab.bottom" => paint([170, 110, 210], 160),
         "courtyard.top" | "courtyard.bottom" => paint([230, 90, 200], 160),
         "keepout" => paint([220, 60, 60], 90),
+        "room" => paint([220, 60, 60], 45),
         "drill" => Ink::Cut,
         "outline" => paint([240, 200, 40], 255),
         l if l.starts_with("copper.in") => {
@@ -586,6 +588,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
             "drill" => holes.iter().collect(),
             "outline" => vec![&outline],
             "keepout" => s.keepouts.iter().map(|k| &k.shape).collect(),
+            "room" => s.rooms.iter().map(|r| &r.shape).collect(),
             other => s
                 .layers
                 .get(other)

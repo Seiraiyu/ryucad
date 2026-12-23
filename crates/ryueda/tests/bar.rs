@@ -1760,8 +1760,27 @@ fn scoped_rules_cost_little() {
         each
     };
     let (plain, scoped) = (board_of(false), board_of(true));
+    // ryueda 16.E: the scoped board carries its rooms and part classes,
+    // so the bar measures them.
+    {
+        let p = ryueda::project::Project::load(&scoped.path().join("board")).unwrap();
+        let b = &p.boards[&id];
+        assert_eq!(b.rooms.len(), 8);
+        assert!(
+            b.rooms
+                .values()
+                .all(|r| r.item.is_ok() && r.faults.is_empty())
+        );
+        let loaded = b.rules.as_ref().unwrap();
+        assert!(loaded.faults.is_empty(), "{:?}", loaded.faults);
+        let rules = loaded.item.as_ref().unwrap();
+        assert_eq!(rules.part_classes.len(), 16);
+        assert!(rules.defaults.component_spacing.is_some());
+    }
     let (pc, sc) = (cold(plain.path()), cold(scoped.path()));
-    println!("Spec::bar() checked cold: {pc:?} plain, {sc:?} with 64 scoped rules");
+    println!(
+        "Spec::bar() checked cold: {pc:?} plain, {sc:?} with 64 scoped rules, 16 part classes, 8 rooms and a spacing matrix"
+    );
     let (pw, sw) = (writes(plain.path()), writes(scoped.path()));
     let strict = strict();
     let (pj, sj) = (judged(&pw, strict), judged(&sw, strict));

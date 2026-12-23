@@ -84,6 +84,7 @@ pub fn project_file(rel: &str) -> bool {
             crate::board::VIAS,
             crate::board::HOLES,
             crate::board::file::KEEPOUTS,
+            crate::board::file::ROOMS,
             crate::board::file::DRAWINGS,
             crate::board::file::POURS,
             crate::si::channel::CHANNELS,

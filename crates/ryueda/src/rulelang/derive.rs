@@ -183,6 +183,7 @@ pub fn for_block(
         root: b.id.clone(),
         occurrences: Vec::new(),
         nets: Vec::new(),
+        ties: Vec::new(),
     };
     let nl = nl.as_deref().unwrap_or(&empty);
     let mut s = Subjects::of(p, b, &laid, nl);

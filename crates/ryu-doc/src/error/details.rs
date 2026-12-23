@@ -131,6 +131,11 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).",
     ),
+    key(
+        "tied",
+        Arr,
+        "The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -197,6 +202,7 @@ details! {
         key("fraction", Num, "The fraction given."),
         key("face", Str, "The face at fault."),
         key("flag", Str, "The command-line flag at fault."),
+        key("rule", Str, "The rule that refused it, by its source (`rule:<id>`, `class:<id>`, `board`; `board place --side`, ryueda 16.E)."),
         key("rules", Arr, "The rule codes accepted."),
         key("codes", Arr, "The codes accepted."),
         key("classes", Arr, "The classes accepted."),
@@ -854,6 +860,8 @@ details! {
     DrcPasteForbidden => [
         key("layer", Str, "The paste layer."),
         key("fix", Str, "How to clear it."),
+        key("jumper", Str, "Set when the paste bridges an open jumper's gap: the jumper, as `<board>:<designator>` (ryueda 16.E)."),
+        key("pads", Arr, "With `jumper`: the pads its paste joins."),
     ],
     DrcPasteOffPad => [
         key("layer", Str, "The paste layer."),
@@ -975,6 +983,55 @@ details! {
         key("within_nm", Num, "How near the constraint asks it to be, in nanometres."),
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("missing", Bool, "Whether the constraint's target is missing."),
+    ],
+    DrcComponentSpacing => [
+        key("parts", Arr, "The two parts, as `<board>:<designator>`."),
+        key("facing", Str, "`side`, `end` or `side_end`: how the two bodies face."),
+        key("distance_nm", Num, "The bodies' distance, in nanometres."),
+        key("rule_nm", Num, "The spacing the rule asks for this facing, in nanometres."),
+        key("vertical_nm", Num, "The height gap the rule asks, when it sets one."),
+        key("rule", Str, "The rule's source (`rule:<id>`, `class:<id>`, `board`)."),
+        key("rule_kind", Str, "`component_spacing`."),
+    ],
+    PlacementOrientation => [
+        key("rotation_mdeg", Num, "The part's rotation, in millidegrees."),
+        key("allowed", Arr, "The rotations the rule allows, in millidegrees."),
+        key("polarised_same", Bool, "Set when the part is off its class's one rotation."),
+        key("rule", Str, "The rule's source."),
+    ],
+    PlacementSide => [
+        key("side", Str, "The side the part is on."),
+        key("allowed", Arr, "The sides the rule permits."),
+        key("rule", Str, "The rule's source."),
+    ],
+    RoomOutside => [
+        key("room", Str, "The room's reference."),
+        key("part", Str, "The part, as `<board>:<designator>`."),
+    ],
+    RoomIntruder => [
+        key("room", Str, "The room's reference."),
+        key("part", Str, "The foreign part, as `<board>:<designator>`."),
+    ],
+    DrcUnderPart => [
+        key("part", Str, "The part crossed, as `<board>:<designator>`."),
+        key("net", Str, "The crossing net's name."),
+        key("length_nm", Num, "The track's centreline length inside the courtyard (0 for a via)."),
+        key("via", Bool, "Set when the crossing item is a via."),
+        key("rule", Str, "The rule's source."),
+    ],
+    JumperStateMismatch => [
+        key("part", Str, "The jumper, as `<board>:<designator>`."),
+        key("state", Str, "Its fabricated state (`open`)."),
+        key("pads", Arr, "The pads its own copper joins."),
+    ],
+    BoardRoomNotFound => [
+        key("room", Str, "The room asked for."),
+    ],
+    PartClassNotFound => [
+        key("part_class", Str, "The part class the scope names."),
+    ],
+    LibcompJumperNotJumper => [
+        key("category", Str, "The library component's category."),
     ],
     PlacementNoRoom => [
         key("blocked_by", Str, "What blocked the nearest point that held the constraints."),

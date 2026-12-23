@@ -39,7 +39,8 @@ fn footprint_id(o: &Occ) -> String {
 
 /// The rows of every placed, populated occurrence with a footprint,
 /// sorted by designator, and those left out with why (`dnp`,
-/// `exclude_from_pos`, `unplaced`, `footprint_unreadable`).
+/// `exclude_from_pos`, `jumper`: a solder jumper is copper, ryueda 16.E;
+/// `unplaced`, `footprint_unreadable`).
 pub fn rows(occs: &[Occ], b: &BoardFiles) -> (Vec<Row>, Vec<Value>) {
     let mut rows = Vec::new();
     let mut left: Vec<(String, Value)> = Vec::new();
@@ -62,6 +63,10 @@ pub fn rows(occs: &[Occ], b: &BoardFiles) -> (Vec<Row>, Vec<Value>) {
         }
         if f.flags.contains(&Flag::ExcludeFromPos) {
             leave(o, "exclude_from_pos");
+            continue;
+        }
+        if o.jumper_kind == Some(crate::libcomp::JumperKind::Solder) {
+            leave(o, "jumper");
             continue;
         }
         match b
@@ -372,6 +377,38 @@ mod tests {
         assert!(
             left.iter()
                 .any(|l| l["designator"] == "R1" && l["why"] == "dnp"),
+            "{left:?}"
+        );
+    }
+
+    /// ryueda 16.E: a solder jumper is copper, left out saying why; a
+    /// header's shunt and a wire link are parts, placed.
+    #[test]
+    fn solder_jumpers_are_left_out_of_pick_and_place() {
+        use crate::libcomp::JumperKind;
+        let (_dir, p, id) = crate::board::shapes::tests::placed();
+        let b = &p.boards[&id];
+        let design = &b.board.item.as_ref().unwrap().design;
+        let (_, mut occs) = crate::board::occ::occurrences(&p, design).unwrap();
+        let (before, _) = rows(&occs, b);
+        assert!(before.len() >= 2, "{before:?}");
+        let (a, h) = (before[0].designator.clone(), before[1].designator.clone());
+        for o in occs.iter_mut() {
+            if o.label() == a {
+                o.jumper_kind = Some(JumperKind::Solder);
+            } else if o.label() == h {
+                o.jumper_kind = Some(JumperKind::Header);
+            }
+        }
+        let (rows, left) = rows(&occs, b);
+        assert!(rows.iter().all(|r| r.designator != a), "{rows:?}");
+        assert!(
+            rows.iter().any(|r| r.designator == h),
+            "a header jumper's shunt is placed"
+        );
+        assert!(
+            left.iter()
+                .any(|l| l["designator"] == a.as_str() && l["why"] == "jumper"),
             "{left:?}"
         );
     }
