@@ -210,6 +210,99 @@ pub fn ryucad_key(commit: &str, part: &str) -> String {
     h.finalize().to_hex().to_string()
 }
 
+/// Where the window's Open in ryucad keeps board `board`'s ryucad
+/// project: under the parts cache (`<cache>/ryucad/<board>`), else the
+/// temporary folder. Never in the ryueda project.
+pub fn ryucad_dir(board: &str) -> PathBuf {
+    crate::parts::cache_root()
+        .unwrap_or_else(|_| std::env::temp_dir().join("ryueda-cache"))
+        .join("ryucad")
+        .join(board)
+}
+
+/// Runs `exe` with `args` to its end and reads its one JSON answer:
+/// `result`, or its `error`. ryucad's runs are in process
+/// (`RYUCAD_NO_DAEMON`), so no daemon is left behind.
+fn call(exe: &Path, args: &[&std::ffi::OsStr]) -> Result<Value> {
+    let out = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .env("RYUCAD_NO_DAEMON", "1")
+        .output()
+        .map_err(|e| Error::new(Code::Io, format!("{} can't be run: {e}", exe.display())))?;
+    let v: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|_| Error::new(Code::Daemon, format!("{} answered no JSON", exe.display())))?;
+    if v["ok"] == true {
+        return Ok(v["result"].clone());
+    }
+    Err(serde_json::from_value(v["error"].clone())
+        .unwrap_or_else(|_| Error::new(Code::Daemon, format!("{} failed: {v}", exe.display()))))
+}
+
+/// Opens board `board` of the ryueda project `project` in ryucad
+/// (ryueda 19.F): its PCBA written by `ryueda board mcad` into
+/// `<dir>/pcba`, a ryucad project at `dir` made (`ryucad init`) and the
+/// PCBA imported the first time, imported again over itself (`--update`)
+/// after, then `ryucad open` started on it, not waited for. Answers the
+/// project's folder.
+pub fn open_in_ryucad(
+    ryueda: &Path,
+    ryucad: &Path,
+    project: &Path,
+    board: &str,
+    dir: &Path,
+) -> Result<PathBuf> {
+    let os = |s: &'static str| std::ffi::OsStr::new(s);
+    let pcba = dir.join("pcba");
+    let written = call(
+        ryueda,
+        &[
+            os("-C"),
+            project.as_os_str(),
+            os("board"),
+            os("mcad"),
+            std::ffi::OsStr::new(board),
+            os("--out"),
+            pcba.as_os_str(),
+        ],
+    )?;
+    let name = written["file_name"]
+        .as_str()
+        .ok_or_else(|| Error::new(Code::Daemon, "board mcad named no file"))?
+        .to_owned();
+    let file = pcba.join(&name);
+    if dir.join("ryucad.json").is_file() {
+        let imported = format!("imports/{name}");
+        call(
+            ryucad,
+            &[
+                os("-C"),
+                dir.as_os_str(),
+                os("import"),
+                os("--update"),
+                std::ffi::OsStr::new(&imported),
+                file.as_os_str(),
+            ],
+        )?;
+    } else {
+        call(ryucad, &[os("-C"), dir.as_os_str(), os("init")])?;
+        call(
+            ryucad,
+            &[os("-C"), dir.as_os_str(), os("import"), file.as_os_str()],
+        )?;
+    }
+    Command::new(ryucad)
+        .arg("open")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| Error::new(Code::Io, format!("ryucad open can't be run: {e}")))?;
+    Ok(dir.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +412,74 @@ mod tests {
             2,
             "only the fake and its fixture remain"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_in_ryucad_makes_the_project_once_and_imports_again_after() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("argv.log");
+        let script = |name: &str, answer: &str| {
+            let p = dir.path().join(name);
+            std::fs::write(
+                &p,
+                format!(
+                    "#!/bin/sh\necho \"{name} $*\" >> {}\necho '{{\"ok\":true,\"result\":{answer}}}'\n",
+                    log.display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let ryueda = script("ryueda", r#"{"file_name":"main.pcba.json"}"#);
+        let ryucad = script("ryucad", "{}");
+        let project = Path::new("/proj");
+        let out = dir.path().join("rc");
+        let lines = |n: usize| -> Vec<String> {
+            // `open` isn't waited for: wait for its line.
+            for _ in 0..500 {
+                let t = std::fs::read_to_string(&log).unwrap_or_default();
+                if t.lines().count() >= n {
+                    return t.lines().map(str::to_owned).collect();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("{n} lines never came: {:?}", std::fs::read_to_string(&log));
+        };
+        let d = out.display();
+        assert_eq!(
+            open_in_ryucad(&ryueda, &ryucad, project, "main", &out).unwrap(),
+            out
+        );
+        assert_eq!(
+            lines(4),
+            [
+                format!("ryueda -C /proj board mcad main --out {d}/pcba"),
+                format!("ryucad -C {d} init"),
+                format!("ryucad -C {d} import {d}/pcba/main.pcba.json"),
+                format!("ryucad open {d}"),
+            ]
+        );
+        // Made: imported again over itself.
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("ryucad.json"), "{}").unwrap();
+        std::fs::remove_file(&log).unwrap();
+        open_in_ryucad(&ryueda, &ryucad, project, "main", &out).unwrap();
+        assert_eq!(
+            lines(3)[1],
+            format!("ryucad -C {d} import --update imports/main.pcba.json {d}/pcba/main.pcba.json")
+        );
+        // A refusal is ryueda's own error.
+        let bad = dir.path().join("bad");
+        std::fs::write(
+            &bad,
+            "#!/bin/sh\necho '{\"ok\":false,\"error\":{\"code\":\"not_found\",\"message\":\"no board x\"}}'\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let e = open_in_ryucad(&bad, &ryucad, project, "x", &out).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
     }
 }

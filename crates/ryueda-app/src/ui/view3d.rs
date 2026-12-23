@@ -1223,11 +1223,61 @@ impl Gpu3d {
     }
 }
 
-/// What the 3D tile keeps between frames: its pass and its texture.
+/// What the 3D tile keeps between frames: its pass and its texture,
+/// the ryucad found (looked for once), and an Open in ryucad running.
 #[derive(Default)]
 pub struct Kept {
     gpu: Option<Gpu3d>,
     texture: Option<egui::TextureId>,
+    ryucad: Option<Option<std::path::PathBuf>>,
+    opening: Option<std::sync::mpsc::Receiver<ryu_doc::error::Result<std::path::PathBuf>>>,
+}
+
+/// Open in ryucad (ryueda 19.F): shown only when ryucad is found. The
+/// board's PCBA, the ryucad project and `ryucad open` run off the UI
+/// thread ([`ryueda::mesher::open_in_ryucad`]); a failure toasts with
+/// its code.
+fn open_in_ryucad(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept) {
+    if let Some(rx) = &kept.opening {
+        match rx.try_recv() {
+            Ok(r) => {
+                kept.opening = None;
+                let now = std::time::Instant::now();
+                match r {
+                    Ok(dir) => {
+                        w.toasts
+                            .note(&format!("Opened in ryucad: {}", dir.display()), false, now)
+                    }
+                    Err(e) => w.toasts.error("Open in ryucad", &e, 0, now),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => kept.opening = None,
+        }
+    }
+    let Some(ryucad) = kept.ryucad.get_or_insert_with(ryueda::mesher::find).clone() else {
+        return;
+    };
+    let Some(board) = w.view3d.board.clone() else {
+        return;
+    };
+    let busy = kept.opening.is_some();
+    let r = ui
+        .add_enabled(!busy, egui::Button::new("Open in ryucad"))
+        .on_hover_text("Write the board's PCBA, import it into a ryucad project and open it");
+    if r.clicked() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (ryueda, root) = (w.ryueda_exe().to_path_buf(), w.root.clone());
+        let ctx = ui.ctx().clone();
+        std::thread::spawn(move || {
+            let dir = ryueda::mesher::ryucad_dir(&board);
+            let _ = tx.send(ryueda::mesher::open_in_ryucad(
+                &ryueda, &ryucad, &root, &board, &dir,
+            ));
+            ctx.request_repaint();
+        });
+        kept.opening = Some(rx);
+    }
 }
 
 /// The note shown over the 3D view when there is nothing to draw, or
@@ -1346,7 +1396,10 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
     w.show_3d();
     let size = ui.available_size();
     let aspect = f64::from(size.x.max(1.0)) / f64::from(size.y.max(1.0));
-    strip(ui, &mut w.view3d, aspect);
+    ui.horizontal(|ui| {
+        strip(ui, &mut w.view3d, aspect);
+        open_in_ryucad(ui, w, kept);
+    });
     if w.view3d.no_mesher() {
         ui.colored_label(
             egui::Color32::from_rgb(230, 160, 40),

@@ -1680,9 +1680,10 @@ impl Window {
         }
     }
 
-    /// The 3D tile closed: `model3d` is no longer followed.
-    pub fn hide_3d(&mut self) {
-        self.view3d.open = false;
+    /// The ryueda the window's daemon runs: what Open in ryucad writes
+    /// the board's PCBA with.
+    pub fn ryueda_exe(&self) -> &Path {
+        &self.daemon.exe
     }
 
     /// Asks the 3D tile's board: since its token when it is held, so an
