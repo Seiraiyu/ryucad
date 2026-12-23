@@ -221,7 +221,10 @@ fn runs<K: Clone + Ord>(
                         .into_iter()
                         .min_by(|a, b| a.0.key.cmp(&b.0.key))
                 {
-                    return Err(Refusal::Blocked { by: it.key });
+                    return Err(Refusal::Blocked {
+                        by: it.key,
+                        narrowest: None,
+                    });
                 }
             }
             r.pts.clone()
@@ -386,7 +389,7 @@ mod tests {
         assert!(
             matches!(
                 route(&a, &w, &Flat(150_000)),
-                Err(Refusal::Blocked { by: 1 })
+                Err(Refusal::Blocked { by: 1, .. })
             ),
             "{:?}",
             route(&a, &w, &Flat(150_000))
@@ -413,7 +416,7 @@ mod tests {
         let a = ask(true, vec![], P::new(10_000_000, 0));
         assert!(matches!(
             route(&a, &w, &Flat(150_000)),
-            Err(Refusal::Blocked { by: 1 })
+            Err(Refusal::Blocked { by: 1, .. })
         ));
         let a = ask(false, vec![], P::new(10_000_000, 0));
         let r = route(&a, &w, &Flat(150_000)).unwrap();
