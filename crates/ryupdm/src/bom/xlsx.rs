@@ -611,4 +611,122 @@ mod tests {
         assert_eq!(column_name(701), "ZZ");
         assert_eq!(column_name(702), "AAA");
     }
+
+    /// RFC 4180 lines into fields (the CSV's own quoting).
+    fn split_csv(text: &str) -> Vec<Vec<String>> {
+        let mut rows = Vec::new();
+        let (mut row, mut cell, mut quoted, mut chars) =
+            (Vec::new(), String::new(), false, text.chars().peekable());
+        while let Some(c) = chars.next() {
+            match (quoted, c) {
+                (true, '"') if chars.peek() == Some(&'"') => {
+                    chars.next();
+                    cell.push('"');
+                }
+                (true, '"') => quoted = false,
+                (false, '"') => quoted = true,
+                (false, ',') => row.push(std::mem::take(&mut cell)),
+                (false, '\n') => {
+                    row.push(std::mem::take(&mut cell));
+                    rows.push(std::mem::take(&mut row));
+                }
+                (_, c) => cell.push(c),
+            }
+        }
+        rows
+    }
+
+    fn text_of(c: &Cell) -> &str {
+        match c {
+            Cell::Text(t) | Cell::Number(t) => t,
+            Cell::Empty => "",
+        }
+    }
+
+    fn same_as_csv(sheet: &Sheet, csv: &str) {
+        let rows = split_csv(csv);
+        assert_eq!(rows[0], sheet.header);
+        assert_eq!(rows.len() - 1, sheet.lines.len());
+        for (r, l) in rows[1..].iter().zip(&sheet.lines) {
+            let cells: Vec<&str> = l.cells.iter().map(text_of).collect();
+            assert_eq!(r, &cells);
+        }
+    }
+
+    #[test]
+    fn indented_cells_are_the_csvs() {
+        let f = crate::bom::tests::frame();
+        let config = crate::config::Config::read(&f).unwrap();
+        let root = crate::bom::tests::read(&f, "frame", None);
+        let t = tree(&root, &config, None);
+        assert_eq!(t.name, "Indented");
+        same_as_csv(&t, &crate::bom::csv_tree(&root, &config));
+        // `item` and `quantity` are numbers; a quantity in metres too.
+        let q = t.header.iter().position(|h| h == "quantity").unwrap();
+        let item = t.header.iter().position(|h| h == "item").unwrap();
+        assert_eq!(t.lines[0].cells[item], Cell::Number("1".into()));
+        assert!(matches!(t.lines[0].cells[q], Cell::Number(_)));
+        assert_eq!(t.lines[0].cells[0], Cell::Text("1".into()), "level is text");
+        assert_eq!(t.lines[2].outline, 2);
+        assert!(t.price_columns.is_empty());
+    }
+
+    #[test]
+    fn flat_cells_are_the_csvs() {
+        let f = crate::bom::tests::frame();
+        let config = crate::config::Config::read(&f).unwrap();
+        let root = crate::bom::tests::read(&f, "frame", None);
+        let rows = crate::bom::flat(&root, &config);
+        let s = flat(&rows, &config, None);
+        assert_eq!(s.name, "Flat");
+        same_as_csv(&s, &crate::bom::csv_flat(&rows, &config));
+        assert!(s.lines.iter().all(|l| l.outline == 0));
+    }
+
+    #[test]
+    fn a_flat_rows_items_stay_text() {
+        let f = crate::bom::tests::frame();
+        let config = crate::config::Config::read(&f).unwrap();
+        let root = crate::bom::tests::read(&f, "frame", None);
+        let rows = crate::bom::flat(&root, &config);
+        let s = flat(&rows, &config, None);
+        let item = s.header.iter().position(|h| h == "item").unwrap();
+        assert!(
+            s.lines
+                .iter()
+                .all(|l| !matches!(l.cells[item], Cell::Number(_))),
+            "{:?}",
+            s.lines
+        );
+        // A row several assemblies number differently keeps `3;7` whole.
+        assert_eq!(Cell::typed("3;7", false), Cell::Text("3;7".into()));
+    }
+
+    #[test]
+    fn depth_past_seven_is_clamped() {
+        use crate::structure::tests::{block, files, instance};
+        let w = || serde_json::json!("working");
+        let names: Vec<String> = (0..10).map(|i| format!("p{i}")).collect();
+        let mut parts: Vec<(&str, Vec<(&str, serde_json::Value)>)> = Vec::new();
+        for i in 0..10 {
+            let f = if i == 9 {
+                vec![("b", block())]
+            } else {
+                vec![("c", instance(&names[i + 1], w()))]
+            };
+            parts.push((&names[i], f));
+        }
+        let parts: Vec<(&str, &[(&str, serde_json::Value)])> =
+            parts.iter().map(|(n, f)| (*n, &f[..])).collect();
+        let f = files(&parts);
+        let config = crate::config::Config::read(&f).unwrap();
+        let root = crate::bom::tests::read(&f, "p0", None);
+        let t = tree(&root, &config, None);
+        assert_eq!(t.lines.len(), 9);
+        assert_eq!(t.lines[6].outline, 7);
+        assert_eq!(t.lines[8].outline, 7);
+        assert_eq!(t.lines[8].cells[0], Cell::Text("1.1.1.1.1.1.1.1.1".into()));
+        let x = part(&write(&[t]).unwrap(), "xl/worksheets/sheet1.xml");
+        assert!(x.contains("outlineLevelRow=\"7\""), "{x}");
+    }
 }
