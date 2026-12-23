@@ -178,6 +178,71 @@ impl Rail {
 /// The deepest a stretch of spine is halved while certifying a pipe.
 const MAX_DEPTH: u32 = 12;
 
+/// The most cells the second pass of a banded pipe's certification
+/// visits, over all its stretches (ryukei 34.A): as many as 29.A's pass
+/// has leaves on one stretch. Halving spine and band together splits a
+/// cell four ways, so without a cap a band undecided to `MAX_DEPTH` would
+/// cost up to `4^MAX_DEPTH` cells.
+const THETA_CELLS: u64 = 1 << MAX_DEPTH;
+
+/// What a certification pass found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Every cell is certified regular.
+    Regular,
+    /// Some cell is certified to fold.
+    Folds,
+    /// Some cell stayed undecided at `MAX_DEPTH`, or the pass ran out of
+    /// cells.
+    Undecided,
+}
+
+/// One certification pass over `stretches` of spine and, for a banded
+/// pipe, its `band`: each cell is asked of `regular` (`Some(true)`
+/// regular, `Some(false)` folding, `None` undecided), and an undecided one
+/// is halved along the spine, and across the band too where `split_theta`
+/// is set, down to `MAX_DEPTH`. With `cap`, the pass visits at most that
+/// many cells, and is undecided past them.
+fn certify_cells(
+    stretches: Vec<[f64; 2]>,
+    band: Option<[f64; 2]>,
+    split_theta: bool,
+    cap: Option<u64>,
+    regular: impl Fn([f64; 2], Option<[f64; 2]>) -> Option<bool>,
+) -> Verdict {
+    let mut left = cap;
+    let mut stack: Vec<([f64; 2], Option<[f64; 2]>, u32)> =
+        stretches.into_iter().map(|r| (r, band, 0)).collect();
+    while let Some((range, theta, depth)) = stack.pop() {
+        if let Some(n) = left.as_mut() {
+            if *n == 0 {
+                return Verdict::Undecided;
+            }
+            *n -= 1;
+        }
+        match regular(range, theta) {
+            Some(true) => {}
+            Some(false) => return Verdict::Folds,
+            None if depth < MAX_DEPTH => {
+                let m = (range[0] + range[1]) / 2.0;
+                let halves = match theta {
+                    Some([a, b]) if split_theta => {
+                        let c = (a + b) / 2.0;
+                        vec![Some([a, c]), Some([c, b])]
+                    }
+                    t => vec![t],
+                };
+                for t in halves {
+                    stack.push(([range[0], m], t, depth + 1));
+                    stack.push(([m, range[1]], t, depth + 1));
+                }
+            }
+            None => return Verdict::Undecided,
+        }
+    }
+    Verdict::Regular
+}
+
 /// Constant jets from a vector.
 fn constant<T: Num>(v: Vector3) -> JVec<T> {
     v.to_array().map(|x| Jet::constant(T::of(x)))
@@ -457,36 +522,26 @@ impl Pipe {
     }
 
     fn certify(&self) -> Result<(), Error> {
-        // A banded pipe is certified over cells of spine and band: where a
-        // cell can't be told, both are halved (ryukei 34.A), since the
-        // band's trigonometric box loses `θ`'s correlation with itself.
-        // Enclosures only shrink on a cell's parts, so a pipe certified
-        // over spine halves alone is certified here too.
-        let band = self.band;
-        let mut stack: Vec<([f64; 2], Option<[f64; 2]>, u32)> =
-            self.stretches().into_iter().map(|r| (r, band, 0)).collect();
-        while let Some((range, theta, depth)) = stack.pop() {
-            match self.regular_over(range, theta) {
-                Some(true) => {}
-                Some(false) => return Err(Error::Degenerate),
-                None if depth < MAX_DEPTH => {
-                    let m = (range[0] + range[1]) / 2.0;
-                    let halves: Vec<Option<[f64; 2]>> = match theta {
-                        Some([a, b]) => {
-                            let c = (a + b) / 2.0;
-                            vec![Some([a, c]), Some([c, b])]
-                        }
-                        None => vec![None],
-                    };
-                    for t in halves {
-                        stack.push(([range[0], m], t, depth + 1));
-                        stack.push(([m, range[1]], t, depth + 1));
-                    }
-                }
-                None => return Err(Error::Degenerate),
-            }
+        // 29.A's pass first, the spine halved alone: everything that
+        // certified before certifies here the same way. Only a banded pipe
+        // it leaves undecided gets a second pass that halves the band too
+        // (ryukei 34.A), since the band's trigonometric box loses `θ`'s
+        // correlation with itself; that pass is held to `THETA_CELLS`.
+        let regular = |range, theta| self.regular_over(range, theta);
+        let verdict = match certify_cells(self.stretches(), self.band, false, None, regular) {
+            Verdict::Undecided if self.band.is_some() => certify_cells(
+                self.stretches(),
+                self.band,
+                true,
+                Some(THETA_CELLS),
+                regular,
+            ),
+            v => v,
+        };
+        match verdict {
+            Verdict::Regular => Ok(()),
+            Verdict::Folds | Verdict::Undecided => Err(Error::Degenerate),
         }
-        Ok(())
     }
 
     /// Whether the pipe is regular over a stretch of spine (and of a banded

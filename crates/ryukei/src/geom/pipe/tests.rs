@@ -718,3 +718,47 @@ fn a_banded_pipes_form_is_its_band() {
         }
     }
 }
+
+/// Certification's cost is bounded (ryukei 34.A's review): where cells
+/// decide only once fully halved, 29.A's spine pass visits its whole tree,
+/// `2^13 − 1` cells, and the band pass, which splits a cell four ways and
+/// would visit about `4^12` (16.7 million) cells, stops undecided at
+/// `THETA_CELLS`. A cell the band split decides early still certifies.
+#[test]
+fn certification_is_held_to_its_cells() {
+    use std::cell::Cell;
+    let n = 1u64 << MAX_DEPTH;
+    let leaf = |w: f64, whole: f64| w <= whole / n as f64 * (1.0 + 1e-9);
+    let cells = Cell::new(0u64);
+    let spine_only = certify_cells(vec![[0.0, 1.0]], Some([0.0, 1.0]), false, None, |r, _| {
+        cells.set(cells.get() + 1);
+        leaf(r[1] - r[0], 1.0).then_some(true)
+    });
+    assert_eq!((spine_only, cells.get()), (Verdict::Regular, 2 * n - 1));
+    cells.set(0);
+    let both = certify_cells(
+        vec![[0.0, 1.0]],
+        Some([0.0, 1.0]),
+        true,
+        Some(THETA_CELLS),
+        |r, t| {
+            cells.set(cells.get() + 1);
+            let t = t.expect("a band");
+            (leaf(r[1] - r[0], 1.0) && leaf(t[1] - t[0], 1.0)).then_some(true)
+        },
+    );
+    assert_eq!((both, cells.get()), (Verdict::Undecided, THETA_CELLS));
+    cells.set(0);
+    let early = certify_cells(
+        vec![[0.0, 1.0]],
+        Some([0.0, 1.0]),
+        true,
+        Some(THETA_CELLS),
+        |_, t| {
+            cells.set(cells.get() + 1);
+            let t = t.expect("a band");
+            (t[1] - t[0] <= 0.5).then_some(true)
+        },
+    );
+    assert_eq!((early, cells.get()), (Verdict::Regular, 5));
+}
