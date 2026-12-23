@@ -202,6 +202,25 @@ fn id_for(lib: &str, item: &str, taken: &mut BTreeSet<String>) -> Id {
     id
 }
 
+/// A symbol's `Footprint` as a library and a name: `Lib:Name` as written,
+/// or a bare name (vendor downloads write `PDIP8_300MC_MCH`) as the one
+/// `.pretty` folder given in this import that holds it, as KiCad resolves
+/// a bare name against the project's tables (#1738). `Err` holds the
+/// candidates when none or several do.
+fn footprint_name(
+    fp: &str,
+    given: &[FpSource],
+) -> std::result::Result<(String, String), Vec<String>> {
+    if let Some((l, n)) = fp.split_once(':') {
+        return Ok((l.to_owned(), n.to_owned()));
+    }
+    let hits: Vec<&FpSource> = given.iter().filter(|s| s.name == fp).collect();
+    match hits.as_slice() {
+        [one] => Ok((one.lib.clone(), fp.to_owned())),
+        many => Err(many.iter().map(|s| format!("{}:{}", s.lib, s.name)).collect()),
+    }
+}
+
 /// What a symbol's properties give a library component; the rest are
 /// parameters, as written.
 pub(crate) fn component(
@@ -436,15 +455,25 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
             let Some((_, fp)) = it.properties.iter().find(|(k, _)| k == "Footprint") else {
                 continue;
             };
-            let Some((flib, fname)) = fp.split_once(':') else {
-                if !fp.is_empty() {
+            if fp.is_empty() {
+                continue;
+            }
+            let (flib, fname) = match footprint_name(fp, &src.footprints) {
+                Ok(x) => x,
+                Err(candidates) => {
+                    let shown = if candidates.is_empty() {
+                        fp.clone()
+                    } else {
+                        format!("{fp} (one of {})", candidates.join(", "))
+                    };
                     unresolved_fp
                         .entry(path.clone())
                         .or_default()
-                        .insert(fp.clone());
+                        .insert(shown);
+                    continue;
                 }
-                continue;
             };
+            let (flib, fname) = (flib.as_str(), fname.as_str());
             let key = (flib.to_owned(), fname.to_owned());
             if named.contains_key(&key) {
                 continue;
@@ -718,8 +747,9 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
         }
         let mut uses = Vec::new();
         if let Some((_, fp)) = props.iter().find(|(k, _)| k == "Footprint")
-            && let Some((flib, fname)) = fp.split_once(':')
+            && let Ok((flib, fname)) = footprint_name(fp, &src.footprints)
         {
+            let (flib, fname) = (flib.as_str(), fname.as_str());
             let key = (flib.to_owned(), fname.to_owned());
             let id = fp_ids
                 .get(&key)

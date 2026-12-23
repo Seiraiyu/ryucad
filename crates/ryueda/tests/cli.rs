@@ -2675,6 +2675,74 @@ fn kicad_import_from_the_cli() {
     p.fails(&nowhere, "library_missing", 1);
 }
 
+/// Vendor downloads (UltraLibrarian and others) name a symbol's footprint
+/// bare, `R_0402` with no `Lib:`: it resolves against the `.pretty` folders
+/// the same import is given, when exactly one holds it (#1738).
+#[test]
+fn a_bare_footprint_name_resolves_against_the_given_pretty() {
+    let p = Pair::projects();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    // Both ways: the in-process project and the daemon's each read their
+    // own copy.
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(&data, &top.join("kicad"));
+        let sym = top.join("kicad/symbols/Ryu_Test.kicad_sym");
+        let text = fs::read_to_string(&sym).unwrap();
+        fs::write(&sym, text.replace("\"Ryu_Test:R_0402\"", "\"R_0402\"")).unwrap();
+    }
+    let r = p.ok(&[
+        "import",
+        "kicad",
+        "../kicad/symbols/Ryu_Test.kicad_sym",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "../kicad/3dmodels",
+    ]);
+    let unresolved: Vec<&Value> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_unresolved" && n["details"]["kind"] == "footprint")
+        .collect();
+    assert!(
+        unresolved
+            .iter()
+            .all(|n| !n.to_string().contains("R_0402")),
+        "{unresolved:?}"
+    );
+    let c = p.ok(&["libcomp", "show", "lib/self/libcomp/ryu_test_r"]);
+    assert_eq!(
+        c["libcomp"]["footprints"][0]["footprint"]["id"],
+        "ryu_test_r_0402",
+        "{c}"
+    );
+    // A bare name two given folders hold stays unresolved, naming both.
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(
+            &data.join("footprints/Ryu_Test.pretty"),
+            &top.join("kicad/footprints/Other.pretty"),
+        );
+    }
+    let r = p.ok(&[
+        "import",
+        "kicad",
+        "../kicad/symbols/Ryu_Test.kicad_sym",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "../kicad/footprints/Other.pretty",
+        "--models",
+        "../kicad/3dmodels",
+        "--dry-run",
+    ]);
+    let n = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_unresolved" && n.to_string().contains("R_0402"))
+        .unwrap_or_else(|| panic!("an ambiguous bare name is unresolved: {r}"));
+    let s = n.to_string();
+    assert!(s.contains("Other:R_0402") && s.contains("Ryu_Test:R_0402"), "{s}");
+}
+
 /// Altium libraries (ryueda 11.C), written by our own writer: a dry run,
 /// into a library project guarded by its revision, one undoable entry
 /// through the daemon, into this project, again nothing, the IntLib
