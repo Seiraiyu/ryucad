@@ -178,19 +178,70 @@ fn anchor(
     .with("anchor", text))
 }
 
+/// A gap as `route_blocked`'s `shortfall` (ryueda 23.D, #1704).
+pub(crate) fn shortfall_json(w: &RouteWorld, g: &ryu_route::walk::Gap<RouteKey>) -> Value {
+    json!({
+        "between": [w.side(&g.a), w.side(&g.b)],
+        "had_nm": g.had_nm,
+        "needed_nm": g.needed_nm(),
+        "width_nm": g.width_nm,
+        "clearances_nm": g.need_nm,
+        "short_nm": g.short_nm(),
+    })
+}
+
+/// The closer of two shortfalls (ryueda 23.D): the smaller short, then
+/// the smaller room had.
+pub(crate) fn narrower(best: Option<Value>, e: &Error) -> Option<Value> {
+    let Some(s) = e.details.get("shortfall").filter(|s| s.is_object()) else {
+        return best;
+    };
+    let key = |v: &Value| {
+        (
+            v["short_nm"].as_i64().unwrap_or(i64::MAX),
+            v["had_nm"].as_i64().unwrap_or(i64::MAX),
+        )
+    };
+    match best {
+        Some(b) if key(&b) <= key(s) => Some(b),
+        _ => Some(s.clone()),
+    }
+}
+
 pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     match r {
-        Refusal::Blocked { by } => {
+        Refusal::Blocked { by, narrowest } => {
             let r = w.reference(&by);
             let (board, item) = r.split_once(':').unwrap_or(("<board>", r.as_str()));
-            Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
-                .with("by", r.as_str())
-                .with(
-                    "fix",
-                    format!(
-                        "give a waypoint (--through) round it, or another layer by a via; `ryueda board near {board} {item} --within 1mm` shows what crowds it"
-                    ),
-                )
+            let near = format!("`ryueda board near {board} {item} --within 1mm` shows what crowds it");
+            let Some(g) = narrowest else {
+                return Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
+                    .with("by", r.as_str())
+                    .with(
+                        "fix",
+                        format!("give a waypoint (--through) round it, or another layer by a via; {near}"),
+                    );
+            };
+            let mm = crate::textconv::mm;
+            let (a, b) = (w.side(&g.a), w.side(&g.b));
+            Error::new(
+                Code::RouteBlocked,
+                format!(
+                    "nothing legal goes round {r}: needs {} between {a} and {b}, has {}",
+                    mm(g.needed_nm()),
+                    mm(g.had_nm)
+                ),
+            )
+            .with("by", r.as_str())
+            .with("shortfall", shortfall_json(w, &g))
+            .with(
+                "fix",
+                format!(
+                    "no waypoint gets between them: route narrower (--width {} or less, or a net class whose track_width is no more), or move {a} or {b} {} apart; a waypoint helps only round the whole of them; {near}",
+                    mm(g.width_nm - g.short_nm()),
+                    mm(g.short_nm())
+                ),
+            )
         }
         Refusal::Ambiguous { by, sides } => Error::new(
             Code::RouteAmbiguous,
@@ -664,6 +715,8 @@ fn route_by_id(
     // as the route as asked is (design 1358). Waypoints the agent gave are
     // its topology, never searched round.
     // Each pitch in turn, coarsest first, until a guide's route passes.
+    // The narrowest gap any try met is kept (ryueda 23.D).
+    let mut best = narrower(None, &err);
     let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
     for pitch in pitches_of(session, &ctx)? {
         let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES, pitch)?;
@@ -685,11 +738,34 @@ fn route_by_id(
                     });
                     return Ok(answer(session, &id, made, before));
                 }
-                Err(e) if SEARCHED.contains(&e.code) => continue,
+                Err(e) if SEARCHED.contains(&e.code) => {
+                    best = narrower(best, &e);
+                    continue;
+                }
                 Err(e) => return Err(e),
             }
         }
     }
+    let err = match best {
+        Some(s) if err.details.get("shortfall") != Some(&s) => {
+            let between = s["between"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                })
+                .unwrap_or_default();
+            let fix = format!(
+                "no route it searched got through: its narrowest gap, between {between}, is {} short; route narrower (--width), or move one of them",
+                crate::textconv::mm(s["short_nm"].as_i64().unwrap_or(0))
+            );
+            err.with("shortfall", s).with("fix", fix)
+        }
+        Some(s) => err.with("shortfall", s),
+        None => err,
+    };
     Err(err.with(
         "searched",
         json!({"tried": tried, "expanded": expanded, "windows": windows, "pitch_nm": last}),
@@ -1775,5 +1851,94 @@ mod added_tests {
         // A short of other nets is new.
         let other = short(&["b:R1/1", "b:track/new"], &["gnd", "vbat"]);
         assert_eq!(added_errors(&before, &[other], &ours).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod shortfall_tests {
+    use super::*;
+    use crate::board::layout::Key;
+    use crate::board::routeworld::{RouteKey, RouteWorld};
+    use crate::board::shapes::tests::placed;
+    use ryu_route::walk::{Gap, Refusal};
+
+    #[test]
+    fn a_blocked_route_says_its_shortfall_and_that_no_waypoint_helps() {
+        let (_d, p, id) = placed();
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check);
+        let pads: Vec<Key> = check
+            .conn
+            .built
+            .layout
+            .items
+            .keys()
+            .filter(|k| matches!(k, Key::Pad { .. }))
+            .take(2)
+            .cloned()
+            .collect();
+        let (a, b) = (
+            RouteKey::Copper(pads[0].clone()),
+            RouteKey::Copper(pads[1].clone()),
+        );
+        let e = refusal(
+            &w,
+            Refusal::Blocked {
+                by: a.clone(),
+                narrowest: Some(Gap {
+                    a: a.clone(),
+                    b: b.clone(),
+                    had_nm: 280_000,
+                    width_nm: 150_000,
+                    need_nm: [70_000, 70_000],
+                }),
+            },
+        );
+        assert_eq!(e.code, Code::RouteBlocked);
+        let s = &e.details["shortfall"];
+        assert_eq!(s["had_nm"], 280_000, "{e:?}");
+        assert_eq!(s["needed_nm"], 290_000, "{e:?}");
+        assert_eq!(s["short_nm"], 10_000, "{e:?}");
+        assert_eq!(s["between"], json!([w.side(&a), w.side(&b)]), "{e:?}");
+        assert!(e.message.contains("needs 0.29 mm between"), "{}", e.message);
+        assert!(e.message.contains("has 0.28 mm"), "{}", e.message);
+        let fix = e.details["fix"].as_str().unwrap();
+        assert!(fix.contains("--width 0.14 mm"), "{fix}");
+        assert!(!fix.starts_with("give a waypoint"), "{fix}");
+        // Without a gap, the fix is as before.
+        let e = refusal(
+            &w,
+            Refusal::Blocked {
+                by: a,
+                narrowest: None,
+            },
+        );
+        assert!(
+            e.details["fix"]
+                .as_str()
+                .unwrap()
+                .starts_with("give a waypoint")
+        );
+        assert!(e.details.get("shortfall").is_none());
+    }
+
+    #[test]
+    fn the_search_answers_the_gap_closest_to_passing() {
+        let e = |short: i64, had: i64| {
+            Error::new(Code::RouteBlocked, "x").with(
+                "shortfall",
+                json!({"between": ["b:A", "b:B"], "had_nm": had, "needed_nm": had + short, "short_nm": short}),
+            )
+        };
+        let none = Error::new(Code::RouteBlocked, "y");
+        assert_eq!(narrower(None, &none), None);
+        let s = narrower(None, &e(30, 200)).unwrap();
+        let s = narrower(Some(s), &e(10, 280)).unwrap();
+        let s = narrower(Some(s), &e(10, 300)).unwrap();
+        let s = narrower(Some(s), &none).unwrap();
+        assert_eq!(
+            (s["short_nm"].clone(), s["had_nm"].clone()),
+            (json!(10), json!(280))
+        );
     }
 }

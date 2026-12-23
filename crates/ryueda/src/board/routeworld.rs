@@ -326,6 +326,17 @@ impl<'a> RouteWorld<'a> {
             RouteKey::Edge => format!("{}:edge", self.check.conn.built.board),
         }
     }
+
+    /// A side of a gap as a person names it (ryueda 23.D): a drill as its
+    /// owner's `#hole` (`J11/@p5#hole`), anything else by its reference.
+    pub fn side(&self, key: &RouteKey) -> String {
+        match key {
+            RouteKey::Copper(Key::PadDrill { .. } | Key::ViaDrill(_)) => {
+                format!("{}#hole", self.reference(key))
+            }
+            _ => self.reference(key),
+        }
+    }
 }
 
 impl Obstacles<RouteKey> for RouteWorld<'_> {
