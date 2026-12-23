@@ -327,6 +327,14 @@ feature_no_effect exit 1 "Feature no effect"
   seed str A pattern's seed whose instance it was.
   instance any A pattern's instance (`[i]` or `[i, j]`).
 
+bead_end_led_out exit 1 "Bead end led out"
+  part str The part.
+  feature str The feature whose bead was led out.
+  end str Which end of the path: `start` or `end`.
+  length str The lead-out's length, in the project's unit.
+  seed str A pattern's seed whose instance it was.
+  instance any A pattern's instance (`[i]` or `[i, j]`).
+
 release_tag_clash exit 1 "Release tag clash"
   tag str The tag that couldn't be written.
   clashes str The tag Git already holds that it clashes with.

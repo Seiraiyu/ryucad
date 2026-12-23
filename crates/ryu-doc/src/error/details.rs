@@ -500,6 +500,14 @@ details! {
         key("seed", Str, "A pattern's seed whose instance it was."),
         key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
     ],
+    BeadEndLedOut => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose bead was led out."),
+        key("end", Str, "Which end of the path: `start` or `end`."),
+        key("length", Str, "The lead-out's length, in the project's unit."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
     LabelNotFound => [
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
