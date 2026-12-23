@@ -417,7 +417,7 @@ pub(super) fn placed(
             .curve
             .period()
             .filter(|&p| (r1 - r0 - p).abs() <= 1e-12 * p);
-        let mut at: Vec<(f64, f64)> = cuts
+        let at: Vec<(f64, f64)> = cuts
             .iter()
             .filter(|&&(c, tube)| br.curve.distance(c) <= reach + tube)
             .map(|&(c, tube)| {
@@ -433,16 +433,7 @@ pub(super) fn placed(
             })
             .filter(|&(t, _)| r0 <= t && t <= r1)
             .collect();
-        at.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
-        // Two cuts are one only within the branch's tolerance and their
-        // own edges' tubes, not the faces' widest tolerance: a 30 µm edge
-        // elsewhere on a face merged an exact edge's cut into a corner's
-        // 11 µm away, and the stretch began outside the face (#585).
-        at.dedup_by(|x, y| {
-            br.curve.point(x.0).distance(br.curve.point(y.0))
-                <= br.tolerance + super::SLACK + x.1.max(y.1)
-        });
-        let at: Vec<f64> = at.into_iter().map(|x| x.0).collect();
+        let at = merged_cuts(&br.curve, br.tolerance, at);
         // How far each tolerant cut lies from where it cuts the branch.
         let off: Vec<(Point3, f64)> = cuts
             .iter()
@@ -1460,7 +1451,6 @@ fn coincident_by(
         for (e, c2, map, interval) in &chains[k] {
             let mut cuts: Vec<(f64, f64)> = Vec::new();
             for (d, d2, dmap, dint) in &chains[other] {
-                let dtol = faces[other].0.edges[*d].tolerance.get();
                 // An edge both faces use meets itself all along: its only
                 // cuts are its own ends, which bound its pieces anyway. Its
                 // two fins' pcurves, fitted apart (healing's along a
@@ -1477,9 +1467,17 @@ fn coincident_by(
                         .ok_or(Failure::Uncertain)?;
                     for m in found {
                         let back = |s: f64| (s - map[0]) / map[1];
+                        // A crossing on the crossing edge's vertex is known
+                        // to that vertex's tolerance where it is wider (#1759).
+                        let known = |tb: f64| {
+                            crossing_tolerance(faces[other].0, *d, (tb - dmap[0]) / dmap[1])
+                        };
                         match m {
-                            Meet2::Point { ta, .. } => cuts.push((back(ta), dtol)),
-                            Meet2::Overlap { ta, .. } => cuts.extend(ta.map(|t| (back(t), dtol))),
+                            Meet2::Point { ta, tb, .. } => cuts.push((back(ta), known(tb))),
+                            Meet2::Overlap { ta, tb } => {
+                                cuts.push((back(ta[0]), known(tb[0])));
+                                cuts.push((back(ta[1]), known(tb[1])));
+                            }
                         }
                     }
                 }
@@ -1524,6 +1522,40 @@ fn coincident_by(
         }
     }
     Ok(FaceMeet::Coincident { same, rims, whole })
+}
+
+/// The cuts `at` on a branch along `curve` (each a parameter and the tube
+/// its edge is known within), in order, those that are one merged. Two
+/// cuts are one only within the branch's `tolerance` and their own edges'
+/// tubes, not the faces' widest tolerance: a 30 µm edge elsewhere on a
+/// face merged an exact edge's cut into a corner's 11 µm away, and the
+/// stretch began outside the face (#585). Never closer than
+/// `LINEAR_RESOLUTION` past the branch's tolerance, so exact edges' cuts
+/// merge as they did before #585 (#1759).
+fn merged_cuts(curve: &Curve, tolerance: f64, mut at: Vec<(f64, f64)>) -> Vec<f64> {
+    at.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.total_cmp(&y.1)));
+    at.dedup_by(|x, y| {
+        curve.point(x.0).distance(curve.point(y.0))
+            <= tolerance + super::SLACK + x.1.max(y.1).max(LINEAR_RESOLUTION - super::SLACK)
+    });
+    at.into_iter().map(|x| x.0).collect()
+}
+
+/// The tolerance a crossing of `edge` at its parameter `t` is known to:
+/// the edge's own, or that of a vertex of the edge the crossing lies
+/// within, where the vertex's is wider (#1759).
+fn crossing_tolerance(body: &Body, edge: EdgeId, t: f64) -> f64 {
+    let e = &body.edges[edge];
+    let at = body.curves[e.curve].point(t);
+    let mut tol = e.tolerance.get();
+    for v in [e.start, e.end] {
+        let vx = &body.vertices[v];
+        let vt = vx.tolerance.get();
+        if vt > tol && at.distance(vx.point) <= vt {
+            tol = vt;
+        }
+    }
+    tol
 }
 
 /// The pcurve a fin of `edge` in `face` has, carried onto the surface
@@ -2018,6 +2050,84 @@ mod tests {
         assert!(
             matches!(face_face((&a, ta), (&c, tc)).unwrap(), FaceMeet::Meet { ref stretches, .. } if stretches.is_empty())
         );
+    }
+
+    #[test]
+    fn exact_cuts_within_resolution_are_one() {
+        // Two exact edges' cuts 5e-9 m apart on an exact branch: one cut,
+        // as before #585's own-tube rule (#1759).
+        let line = Curve::Line(
+            crate::geom::Line::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0))
+                .unwrap(),
+        );
+        assert_eq!(
+            merged_cuts(&line, 0.0, vec![(0.5, 0.0), (0.5 + 5e-9, 0.0)]).len(),
+            1
+        );
+        // Twice the resolution apart, they stay two.
+        assert_eq!(
+            merged_cuts(&line, 0.0, vec![(0.5, 0.0), (0.5 + 2e-8, 0.0)]).len(),
+            2
+        );
+        // A tolerant edge's tube still reaches as far as it did.
+        assert_eq!(
+            merged_cuts(&line, 0.0, vec![(0.5, 3e-5), (0.5 + 2e-5, 0.0)]).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_crossing_on_a_vertex_is_known_to_the_vertex() {
+        let (a, _) = primitive::block(OpKey(1), 2.0, 2.0, 1.0, &Rigid::IDENTITY).unwrap();
+        // A second block turned by -45 degrees, its corner on the first's
+        // edge y = 0: its two edges there cross that edge at their vertex,
+        // and the stretch x in [1, 2] of it lies on the second's top.
+        let turn = Rigid::rotation(
+            Vector3::new(0.0, 0.0, 1.0).normalize().unwrap(),
+            -core::f64::consts::FRAC_PI_4,
+        );
+        let (mut b, _) = primitive::block(
+            OpKey(2),
+            2.0,
+            2.0,
+            1.0,
+            &Rigid::translation(Vector3::new(1.0, 0.0, 0.0)).then_after(&turn),
+        )
+        .unwrap();
+        let corner = Point3::new(1.0, 0.0, 1.0);
+        let v = b
+            .vertices()
+            .find(|&v| b.vertices[v].point.distance(corner) < 1e-12)
+            .unwrap();
+        b.vertices[v].tolerance = crate::tol::Tolerance::new(1e-6).unwrap();
+        let top = |body: &Body| {
+            faces_of(body)
+                .into_iter()
+                .find(|&f| {
+                    let s = &body.surfaces[body.faces[f].surface];
+                    matches!(s, Surface::Plane(_))
+                        && s.frame().unwrap().z().get().z.abs() > 0.5
+                        && s.distance(Point3::new(0.0, 0.0, 1.0)) < 1e-12
+                })
+                .unwrap()
+        };
+        let FaceMeet::Coincident { rims, .. } = face_face((&a, top(&a)), (&b, top(&b))).unwrap()
+        else {
+            panic!()
+        };
+        // The first block's rim that ends at the corner carries the
+        // corner's tolerance there, not its crossing edges' (#1759).
+        let ends: Vec<f64> = rims
+            .iter()
+            .filter(|r| r.of == 0)
+            .flat_map(|r| {
+                let curve = &a.curves[a.edges[r.edge].curve];
+                (0..2).filter_map(move |i| {
+                    (curve.point(r.range[i]).distance(corner) < 1e-9).then_some(r.ends[i])
+                })
+            })
+            .collect();
+        assert_eq!(ends, vec![1e-6]);
     }
 
     #[test]
