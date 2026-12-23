@@ -15,6 +15,9 @@ A feature's fields are the CLI's flags, but not always by the same name:
 `--reverse` go in `places`. Run the CLI command with `--print-request` to see
 where each flag lands.
 
+An empty `features` over a part that has features is refused
+`ensure_empties_part`; add `"empty": true` to clear the part on purpose.
+
 ## A coaxial hole: a bearing seat
 
 A stepped bore down a boss: a counterbore hole on the boss's top edge,

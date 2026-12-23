@@ -1308,6 +1308,7 @@ mod tests {
         .unwrap();
         for (f, r) in [("a", "1"), ("b", "2")] {
             let feature = Feature::Primitive(Primitive {
+                align: None,
                 ty: PrimitiveType::Sphere,
                 params: [("radius".to_owned(), Quantity::parse(r, Unit::Mm).unwrap())].into(),
                 placement: Placement::identity(Unit::Mm),
@@ -1493,6 +1494,7 @@ mod tests {
         };
         let feature = |r: &str| {
             Feature::Primitive(Primitive {
+                align: None,
                 ty: PrimitiveType::Sphere,
                 params: [("radius".to_owned(), Quantity::parse(r, Unit::Mm).unwrap())].into(),
                 placement: Placement::identity(Unit::Mm),

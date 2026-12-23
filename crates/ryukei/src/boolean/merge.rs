@@ -163,6 +163,15 @@ pub(crate) fn merge(
                 Some(la)
             } else if same_face && within(lb, la) {
                 Some(lb)
+            } else if same_face {
+                // Two loops of one face that share an edge and are
+                // neither a ring nor one inside the other: two pieces of
+                // the face kept either side of an arc that only cut them,
+                // walked as one face (#1836: a foot's patch beside the
+                // bottom face, either side of the bore wall's run on). The
+                // second leaves as a face of its own, and the edge between
+                // them goes by KEF; their loops become one.
+                Some(lb)
             } else {
                 None
             };

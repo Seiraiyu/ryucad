@@ -284,6 +284,88 @@ fn an_agent_session() {
     assert_eq!(p.ok(&["part", "list"])["parts"][0]["features"], 1);
 }
 
+#[test]
+fn a_centred_box_takes_one_command() {
+    // #1641: a primitive placed by its centre, not only its corner.
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "box",
+        "--id",
+        "b",
+        "--param",
+        "x=10",
+        "--param",
+        "y=20",
+        "--param",
+        "z=4",
+        "--align",
+        "center,center,min",
+    ]);
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(-5 mm, -10 mm, 0 mm)",
+        "{v}"
+    );
+    let file = || fs::read_to_string(p.direct.join("parts/p/features/b.json")).unwrap();
+    assert!(file().contains("\"align\""), "{}", file());
+    let shown = p.ok(&["feature", "show", "p", "b"]);
+    assert_eq!(
+        shown["align"],
+        json!(["center", "center", "min"]),
+        "{shown}"
+    );
+    // Edited back to the box's own corner: the field goes.
+    p.ok(&["feature", "edit", "p", "b", "--align", "min,min,min"]);
+    assert!(!file().contains("\"align\""), "{}", file());
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(0 mm, 0 mm, 0 mm)",
+        "{v}"
+    );
+    // A bad word names the field; a sketch takes no align.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "box",
+            "--id",
+            "c",
+            "--param",
+            "x=1",
+            "--param",
+            "y=1",
+            "--param",
+            "z=1",
+            "--align",
+            "centre,min,min",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/align", "{e}");
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "sketch",
+            "--id",
+            "s",
+            "--align",
+            "min,min,min",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("align"), "{e}");
+}
+
 /// Relative paths mean the folder the command runs as: `-C`'s, as
 /// worktree revisions already did (#447), whichever process writes
 /// the file (design 603, 31.A).
@@ -860,6 +942,19 @@ fn sketches_are_drawn_from_the_cli() {
     let g = p.ok(&["sketch", "get", "p", "s"]);
     assert_eq!(g["entities"]["l1"]["polyline"].as_array().unwrap().len(), 2);
     assert_eq!(g["constraints"]["d1"]["label"]["text"], "20 mm");
+    // `sketch show` is `sketch get` (#1945), flags and all, and its help
+    // says so.
+    assert_eq!(p.ok(&["sketch", "show", "p", "s"]), g);
+    assert_eq!(
+        p.ok(&["sketch", "show", "p", "s", "--quality", "fine"]),
+        p.ok(&["sketch", "get", "p", "s", "--quality", "fine"])
+    );
+    let help = std::process::Command::new(env!("CARGO_BIN_EXE_ryucad"))
+        .args(["sketch", "--help"])
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    assert!(help.contains("[alias: show]"), "{help}");
     p.fails(
         &["sketch", "get", "p", "s", "--quality", "best"],
         "invalid_param",
@@ -1854,7 +1949,7 @@ fn feature_types_lists_what_each_type_takes() {
     let types = all["types"].as_array().unwrap();
     assert_eq!(
         types[0],
-        json!({"type": "box", "fields": ["params", "placement", "operation", "targets"],
+        json!({"type": "box", "fields": ["params", "placement", "operation", "targets", "align"],
                "body": null, "founds": "when_new"})
     );
     let names: Vec<&str> = types.iter().map(|t| t["type"].as_str().unwrap()).collect();
@@ -7709,6 +7804,7 @@ fn sections_from_the_cli() {
     };
     assert_eq!(
         cut(&["section", "xy", "--offset", "5", "--flip"]),
+        // A plane keeps no unit sibling (#1637): it is read back strictly.
         json!([{"origin_m": [0.0, 0.0, 0.005], "normal": [0.0, 0.0, -1.0]}])
     );
     assert_eq!(

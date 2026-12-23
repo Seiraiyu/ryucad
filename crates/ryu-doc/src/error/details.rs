@@ -1955,6 +1955,15 @@ details! {
         key("condition", Str, "Its condition as written, when that is what ryueda can't say."),
         key("constraint", Str, "Its constraint, when that is what ryueda can't say."),
     ],
+    ImportViaInPad => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "`via_in_pad`."),
+        key("board", Str, "The board's ID."),
+        key("rule", Str, "The rule carried (`forbidden`, `filled`, `allowed`), when the source said one."),
+        key("from", Str, "What in the source said it: a rule's name, or the vias' protection."),
+        key("why", Str, "Why the source never judged vias in pads, when it didn't."),
+        key("waived", Num, "How many vias already in pads were waived, when the source never judged them."),
+    ],
     ImportSymbolDiffers => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The library item, as `<library> <name>`."),
@@ -2398,6 +2407,10 @@ details! {
         key("part", Str, "The part exported."),
         key("format", Str, "The format asked for."),
         key("fields", Arr, "Each field body, with its part and feature."),
+    ],
+    EnsureEmptiesPart => [
+        key("part", Str, "The part the ensure names."),
+        key("features", Num, "How many features it holds, which the ensure would delete."),
     ],
 }
 

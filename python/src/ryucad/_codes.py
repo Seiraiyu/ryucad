@@ -199,6 +199,7 @@ class Code(str, Enum):
     IMPORT_UNSUPPORTED = "import_unsupported"
     IMPORT_DROPPED = "import_dropped"
     IMPORT_RULE_DROPPED = "import_rule_dropped"
+    IMPORT_VIA_IN_PAD = "import_via_in_pad"
     IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
     IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
     IMPORT_PART_MOVED = "import_part_moved"
@@ -702,6 +703,7 @@ class Code(str, Enum):
     FIELD_UNBOUNDED = "field_unbounded"
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
+    ENSURE_EMPTIES_PART = "ensure_empties_part"
     MANUFACTURE_NOT_SHEET = "manufacture_not_sheet"
     MANUFACTURE_NEEDS_DRAWING = "manufacture_needs_drawing"
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
@@ -899,6 +901,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_UNSUPPORTED: 1,
     Code.IMPORT_DROPPED: 1,
     Code.IMPORT_RULE_DROPPED: 1,
+    Code.IMPORT_VIA_IN_PAD: 1,
     Code.IMPORT_SYMBOL_DIFFERS: 1,
     Code.IMPORT_SIM_MODEL_DROPPED: 1,
     Code.IMPORT_PART_MOVED: 1,
@@ -1402,6 +1405,7 @@ EXIT: dict[Code, int] = {
     Code.FIELD_UNBOUNDED: 1,
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
+    Code.ENSURE_EMPTIES_PART: 1,
     Code.MANUFACTURE_NOT_SHEET: 1,
     Code.MANUFACTURE_NEEDS_DRAWING: 1,
     Code.MANUFACTURE_UNRELEASED: 1,

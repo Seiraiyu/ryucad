@@ -10,7 +10,7 @@ pub mod footprint;
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
 use crate::import::board_only::{Part, add, empty_design};
-use crate::import::model::{Board, Import, Key, Note, SourceKind};
+use crate::import::model::{Board, Import, Key, Note, SourceKind, ViaInPadFrom};
 use ryu_session::job::Job;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -158,6 +158,7 @@ pub fn build_board(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        via_in_pad_from: None,
     };
     // The holes placed pins took.
     let mut pin_places = Vec::new();
@@ -182,6 +183,29 @@ pub fn build_board(
     copper::tracks(doc, layers, &refs, &mut b, source, notes);
     copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
     copper::shapes(doc, layers, &refs, &mut b, source, notes);
+    // IPC-4761's filled and capped vias (ryueda 23.C, #1709, plan 1561
+    // Decision 5): a board that caps any via is made with filled vias in
+    // pads.
+    let capped = doc.step.features.iter().any(|f| {
+        f.sets
+            .iter()
+            .any(|s| s.holes.iter().any(|h| h.plating == "VIA_CAPPED"))
+    });
+    // Its fabricator fills and caps them, so its preset offers it.
+    b.via_in_pad_from = Some(if capped {
+        b.rules.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
+        b.preset.via_in_pad = crate::board::preset::ViaInPadOffer::FilledCapped;
+        ViaInPadFrom::Rule {
+            source: source.to_owned(),
+            said: "VIA_CAPPED vias".to_owned(),
+        }
+    } else {
+        // Q2218 (option 0, the coxswain): waived, Allegro's files too.
+        ViaInPadFrom::Unchecked {
+            source: source.to_owned(),
+            why: "an IPC-2581 file carries no via-in-pad rule".to_owned(),
+        }
+    });
     // Rules: IPC-2581 carries none ryueda reads; the preset's.
     notes.push(Note::warning(
         Code::ImportRuleDropped,

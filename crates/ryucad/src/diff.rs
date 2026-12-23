@@ -5953,6 +5953,7 @@ mod tests {
         use crate::units::{Quantity, Unit};
         let id = |s: &str| crate::doc::id::Id::parse(s, "feature").unwrap();
         let f = Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Sphere,
             params: [("radius".to_owned(), Quantity::parse("1", Unit::Mm).unwrap())].into(),
             placement: Placement::identity(Unit::Mm),

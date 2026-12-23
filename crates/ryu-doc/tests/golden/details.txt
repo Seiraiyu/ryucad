@@ -434,6 +434,15 @@ import_rule_dropped exit 1 "Import rule dropped"
   condition str Its condition as written, when that is what ryueda can't say.
   constraint str Its constraint, when that is what ryueda can't say.
 
+import_via_in_pad exit 1 "Import via in pad"
+  source str The source file, as the import names it.
+  item str `via_in_pad`.
+  board str The board's ID.
+  rule str The rule carried (`forbidden`, `filled`, `allowed`), when the source said one.
+  from str What in the source said it: a rule's name, or the vias' protection.
+  why str Why the source never judged vias in pads, when it didn't.
+  waived num How many vias already in pads were waived, when the source never judged them.
+
 import_symbol_differs exit 1 "Import symbol differs"
   source str The source file, as the import names it.
   item str The library item, as `<library> <name>`.
@@ -2134,6 +2143,10 @@ export_field_unsupported exit 1 "Export field unsupported"
   part str The part exported.
   format str The format asked for.
   fields arr Each field body, with its part and feature.
+
+ensure_empties_part exit 1 "Ensure empties part"
+  part str The part the ensure names.
+  features num How many features it holds, which the ensure would delete.
 
 manufacture_not_sheet exit 1 "Manufacture not sheet"
   part str The part.

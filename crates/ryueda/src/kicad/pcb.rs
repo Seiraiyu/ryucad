@@ -64,6 +64,9 @@ pub struct Via {
     /// `padstack`'s sizes: `Inner` (every inner layer), `B.Cu`, or named
     /// layers (ryueda 22.B).
     pub stack: Vec<(String, i64)>,
+    /// Its own filling and capping, where it says either (KiCad 9's
+    /// IPC-4761 protection; ryueda 23.C): both `yes` is protected.
+    pub protected: Option<bool>,
 }
 
 /// A zone: a copper pour, or a rule area (`keepout`).
@@ -99,6 +102,9 @@ pub struct Pcb {
     pub stackup: Vec<StackItem>,
     pub pad_to_mask: Option<i64>,
     pub pad_to_paste: Option<i64>,
+    /// KiCad 9's setup: every via filled and capped (`filling yes`,
+    /// `capping yes`; ryueda 23.C).
+    pub via_protected: bool,
     pub nets: BTreeMap<u32, String>,
     /// Footprints as read, for the footprint reader.
     pub footprints: Vec<Sexpr>,
@@ -139,6 +145,19 @@ fn mm_of(node: &Sexpr, name: &str, notes: &mut Notes) -> Result<Option<i64>> {
     match node.child(name) {
         Some(c) => Ok(Some(notes.mm_at(c, 0, name)?)),
         None => Ok(None),
+    }
+}
+
+/// A `yes`/`no` child's value (KiCad 9's via protection).
+fn yes_no(node: &Sexpr, head: &str) -> Option<bool> {
+    match node
+        .child(head)
+        .and_then(|c| c.items().first())
+        .and_then(Sexpr::text)
+    {
+        Some("yes") => Some(true),
+        Some("no") => Some(false),
+        _ => None,
     }
 }
 
@@ -366,6 +385,8 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
                 }
                 b.pad_to_mask = mm_of(node, "pad_to_mask_clearance", &mut notes)?;
                 b.pad_to_paste = mm_of(node, "pad_to_paste_clearance", &mut notes)?;
+                b.via_protected =
+                    yes_no(node, "filling") == Some(true) && yes_no(node, "capping") == Some(true);
             }
             "net" => {
                 let n: u32 = node
@@ -436,6 +457,10 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
                 b.vias.push(Via {
                     unused,
                     stack,
+                    protected: match (yes_no(node, "filling"), yes_no(node, "capping")) {
+                        (None, None) => None,
+                        (f, c) => Some(f == Some(true) && c == Some(true)),
+                    },
                     uuid: uuid(node),
                     at: point_of(node, "at", &mut notes)?,
                     size: mm_of(node, "size", &mut notes)?.unwrap_or(0),
@@ -552,5 +577,31 @@ mod tests {
             Code::KicadLegacyUnsupported
         );
         assert_eq!(read("(kicad_sch)").unwrap_err().code, Code::KicadUnreadable);
+    }
+
+    #[test]
+    fn via_protection_is_read_from_the_setup_and_each_via() {
+        // KiCad 9's IPC-4761 protection (ryueda 23.C, #1709): filling and
+        // capping both yes is a protected via.
+        let text = r#"(kicad_pcb (version 20241229) (generator "pcbnew")
+          (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+          (setup (tenting front back) (capping yes) (filling yes))
+          (net 0 "") (net 1 "GND")
+          (via (at 1 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (capping no) (filling yes) (net 1) (uuid "v1"))
+          (via (at 2 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (capping yes) (filling yes) (net 1) (uuid "v2"))
+          (via (at 3 1) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) (uuid "v3")))"#;
+        let b = read(text).unwrap().0;
+        assert!(b.via_protected);
+        assert_eq!(
+            b.vias.iter().map(|v| v.protected).collect::<Vec<_>>(),
+            [Some(false), Some(true), None]
+        );
+        let b = read(&text.replace(
+            "(capping yes) (filling yes))",
+            "(capping no) (filling yes))",
+        ))
+        .unwrap()
+        .0;
+        assert!(!b.via_protected);
     }
 }

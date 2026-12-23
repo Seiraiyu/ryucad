@@ -282,14 +282,21 @@ pub(crate) fn finish(
                                 // blend's rail past its end face's
                                 // footprint, the end face carried on
                                 // (#1758).
-                                let on = run_on(body, cut, v, f, face, spec.kind.reach()).and_then(
-                                    |r| {
+                                // Side 0 only: `finish` takes a run there
+                                // alone (32.C), so side 1 goes straight to
+                                // the capped crossing, as before 32.C
+                                // (#1858); a chain whose run lies on side 1
+                                // is flipped where that fails.
+                                let on = if side == 0 {
+                                    run_on(body, cut, v, f, face, spec.kind.reach()).and_then(|r| {
                                         let next = &body.surfaces[body.faces[r.face].surface];
                                         crossing(body, rl, range, next, r.next, near, meter)
                                             .ok()
                                             .map(|c| (r, c))
-                                    },
-                                );
+                                    })
+                                } else {
+                                    None
+                                };
                                 match on {
                                     Some((r, c)) => {
                                         runs[side] = Some(r);
@@ -679,7 +686,7 @@ fn fillet_partial(
             return Err(BlendError::Uncertain { at: other.name }.into());
         }
     }
-    let rail_side = chain.rail_side(specs, k);
+    let rail_side = chain.rail_side_at(specs, edges[0]);
     let sides = [rail_side, 1 - rail_side];
     let faces = sides.map(|i| spec.faces[i]);
     let surfaces = sides.map(|i| s.supports[i].clone());
