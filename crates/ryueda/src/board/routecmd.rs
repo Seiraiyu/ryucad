@@ -1487,10 +1487,12 @@ fn fixed(
 /// Findings a route, pair, tune, drag or via move doesn't settle by
 /// itself (design 1036: "pairs and length rules aren't legality"): they
 /// show in the answer's delta, and the agent tunes.
-pub(crate) const NOT_LEGALITY: [Code; 9] = [
+pub(crate) const NOT_LEGALITY: [Code; 10] = [
     Code::NetOpen,
     Code::CopperDangling,
     Code::DrcLength,
+    // ryueda 16.F: a delay is a length by another measure.
+    Code::DrcDelay,
     Code::DrcPairSkew,
     Code::DrcPairUncoupled,
     Code::DrcPairGap,

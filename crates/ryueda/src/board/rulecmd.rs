@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 83] = [
+pub const KEYS: [&str; 86] = [
     "clearance",
     "track_width",
     "via",
@@ -38,6 +38,9 @@ pub const KEYS: [&str; 83] = [
     "length.min",
     "length.max",
     "length.match",
+    "length.delay_min",
+    "length.delay_max",
+    "length.delay_match",
     "tune.amplitude",
     "tune.spacing",
     "impedance_tolerance",
@@ -262,11 +265,24 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         }
         (k, v) if k.starts_with("length.") => {
             let mut r = s.length.unwrap_or_default();
-            let x = v.map(len).transpose()?;
+            // ryueda 16.F: delays in whole picoseconds (`120` or `120ps`).
+            let ps = |t: &str| -> Result<i64> {
+                let t = t.trim();
+                t.strip_suffix("ps")
+                    .unwrap_or(t)
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|x| *x >= 0)
+                    .ok_or_else(|| invalid(format!("{k} is whole picoseconds (120 or 120ps)"), k))
+            };
             match &k[7..] {
-                "min" => r.min_nm = x,
-                "max" => r.max_nm = x,
-                "match" => r.match_nm = x,
+                "min" => r.min_nm = v.map(len).transpose()?,
+                "max" => r.max_nm = v.map(len).transpose()?,
+                "match" => r.match_nm = v.map(len).transpose()?,
+                "delay_min" => r.delay_min_ps = v.map(ps).transpose()?,
+                "delay_max" => r.delay_max_ps = v.map(ps).transpose()?,
+                "delay_match" => r.delay_match_ps = v.map(ps).transpose()?,
                 _ => return Err(unknown(k)),
             }
             s.length = (r != LengthRule::default()).then_some(r);
@@ -2364,6 +2380,21 @@ mod tests {
         assert_eq!(s.exposed_max_nm, Some(20_000_000));
         apply(&mut s, "via_stub_max", Some("0.25"), mm).unwrap();
         assert_eq!(s.via_stub_max_nm, Some(250_000));
+    }
+
+    /// ryueda 16.F: a class's delays take whole picoseconds, and clear.
+    #[test]
+    fn length_delays_apply() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "length.delay_max", Some("120ps"), mm).unwrap();
+        apply(&mut s, "length.delay_match", Some("5"), mm).unwrap();
+        let l = s.length.unwrap();
+        assert_eq!((l.delay_max_ps, l.delay_match_ps), (Some(120), Some(5)));
+        assert!(apply(&mut s, "length.delay_min", Some("1.5ns"), mm).is_err());
+        apply(&mut s, "length.delay_max", None, mm).unwrap();
+        apply(&mut s, "length.delay_match", None, mm).unwrap();
+        assert_eq!(s.length, None);
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.

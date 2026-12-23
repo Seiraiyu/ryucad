@@ -1239,6 +1239,17 @@ via_stub exit 1 "Via stub too long"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `via_stub_max_nm`.
 
+drc_delay exit 1 "Net delay out of its bounds"
+  net str The net.
+  delay_ps num Its longest pad-to-pad delay, picoseconds (to the femtosecond).
+  bound str min, max or match: the bound it breaks.
+  min_ps num The rule's delay_min_ps, for min.
+  max_ps num The rule's delay_max_ps, for max.
+  match_ps num The rule's delay_match_ps, for match.
+  uncertain bool True when its copper crosses a layer or dielectric with no εr: no delay is guessed.
+  at str Where, when uncertain: the copper layer or the pair of layers a barrel joins.
+  rule str The rule's source: `class:<id>`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

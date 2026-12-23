@@ -117,6 +117,104 @@ impl Joints {
     }
 }
 
+/// The speed of light in vacuum, metres a second.
+pub const C_M_S: f64 = 299_792_458.0;
+
+/// A net's delay (ryueda 16.F).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delay {
+    /// Its longest pad-to-pad delay, femtoseconds, rounded once.
+    Known(i64),
+    /// Some pads don't meet through its tracks and vias.
+    Unrouted,
+    /// A layer or dielectric its copper crosses has no line (no
+    /// `er_ppm`): never guessed (7.B's rule).
+    Uncertain(String),
+}
+
+/// Femtoseconds a nanometre takes at effective permittivity `eeff`.
+fn fs_per_nm(eeff: f64) -> f64 {
+    ryu_math::sqrt(eeff) * 1e6 / C_M_S
+}
+
+/// `net`'s delay: its graph's links weighted by time, each track's
+/// length over its layer's phase velocity at its width (the stackup's
+/// line, `mask` over the outer layers), each barrel's over the light
+/// speed in the dielectric it crosses; the longest of its pad pairs'
+/// quickest paths, rounded once to whole femtoseconds, as `of_net`'s
+/// length is the longest of their shortest.
+pub fn delay_of_net(
+    s: &BoardShapes,
+    stackup: &Stackup,
+    mask: Option<super::preset::SolderMask>,
+    net: &str,
+) -> Delay {
+    let NetGraph { g, links, pads, .. } = graph_of(s, stackup, net, false);
+    let n = s.n();
+    let names = super::stackup::names(n);
+    // The εr between copper layers l and l+1: the thickness-weighted mean
+    // of the dielectrics there (stackup::line's approximation), None when
+    // one of them has none.
+    let mut ers: Vec<Option<f64>> = Vec::new();
+    let mut gap: Option<(f64, f64, bool)> = None;
+    for x in &stackup.layers {
+        match x {
+            StackLayer::Copper { .. } => {
+                if let Some((sum, th, known)) = gap.take() {
+                    ers.push((known && th > 0.0).then(|| sum / th));
+                }
+                gap = Some((0.0, 0.0, true));
+            }
+            StackLayer::Dielectric {
+                thickness_nm,
+                er_ppm,
+                ..
+            } => {
+                if let Some((sum, th, known)) = gap.as_mut() {
+                    match er_ppm {
+                        Some(e) => {
+                            *sum += *e as f64 / 1e6 * *thickness_nm as f64;
+                            *th += *thickness_nm as f64;
+                        }
+                        None => *known = false,
+                    }
+                }
+            }
+        }
+    }
+    let mut t = Graph::new(g.len());
+    for (&(a, b), (link, len)) in &links {
+        let w = match link {
+            Link::Track {
+                layer, width_nm, ..
+            } => {
+                let Ok(geo) = super::stackup::line(stackup, *layer, mask) else {
+                    return Delay::Uncertain(names[*layer].clone());
+                };
+                let (_, line) = geo.single_line(*width_nm as f64);
+                len * fs_per_nm(line.eeff)
+            }
+            Link::Barrel { from, to, .. } => {
+                let Some(Some(er)) = ers.get((*from).min(*to)) else {
+                    return Delay::Uncertain(format!("{}-{}", names[*from], names[*to]));
+                };
+                len * fs_per_nm(*er)
+            }
+            Link::Joint => 0.0,
+        };
+        t.edge(a, b, w);
+    }
+    let nodes: Vec<usize> = pads.iter().map(|x| x.0).collect();
+    if nodes.len() < 2 {
+        return Delay::Unrouted;
+    }
+    let pairs = t.pad_pairs(&nodes);
+    if pairs.iter().any(|(_, d)| d.is_none()) {
+        return Delay::Unrouted;
+    }
+    Delay::Known(pairs.iter().filter_map(|x| x.1).max().unwrap_or(0))
+}
+
 pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
     let NetGraph {
         g,
@@ -425,6 +523,7 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
             }
         }
     }
+    out.extend(delays(s, stackup, board, rules));
     for (p, q, r) in skews {
         if let (Some(a), Some(b)) = (got(p).reached_nm, got(q).reached_nm)
             && (a - b).abs() > r.value
@@ -441,6 +540,78 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
                 ),
                 json!({"nets": [p, q], "skew_nm": (a - b).abs(), "rule_nm": r.value, "rule": r.source}),
             ));
+        }
+    }
+    out
+}
+
+/// `drc_delay` (ryueda 16.F): each class's length rule's delays, judged
+/// as its lengths are, in whole femtoseconds; a net whose delay is
+/// uncertain is a finding saying so (`uncertain: true`), never guessed.
+fn delays(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> Vec<Finding> {
+    let mut by_class: BTreeMap<crate::id::Id, Vec<String>> = BTreeMap::new();
+    for (net, c) in &rules.class_of {
+        if rules
+            .file
+            .classes
+            .get(c)
+            .and_then(|x| x.length)
+            .is_some_and(|l| l.has_delay())
+        {
+            by_class.entry(c.clone()).or_default().push(net.clone());
+        }
+    }
+    let mask = rules.preset.solder_mask;
+    let mut out = Vec::new();
+    for (class, nets) in by_class {
+        let rule = rules.file.classes[&class].length.expect("a length rule");
+        let source = format!("class:{class}");
+        let mut known: Vec<(String, i64)> = Vec::new();
+        for net in &nets {
+            match delay_of_net(s, stackup, mask, net) {
+                Delay::Known(fs) => known.push((net.clone(), fs)),
+                Delay::Unrouted => {}
+                Delay::Uncertain(at) => out.push(finding(
+                    Code::DrcDelay,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{net}")],
+                    format!("net {net}'s delay is uncertain: {at} has no line (give its dielectric er_ppm)"),
+                    json!({"net": net, "uncertain": true, "at": at, "rule": source}),
+                )),
+            }
+        }
+        let slowest = known.iter().map(|x| x.1).max();
+        let ps = |fs: i64| fs as f64 / 1000.0;
+        for (net, fs) in &known {
+            let mut hit = |bound: &str, key: &str, target_ps: i64| {
+                out.push(finding(
+                    Code::DrcDelay,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{net}")],
+                    format!(
+                        "net {net}'s delay is {:.3} ps, {bound} {target_ps} ps by class {class}",
+                        ps(*fs)
+                    ),
+                    json!({"net": net, "delay_ps": ps(*fs), "bound": bound, key: target_ps, "rule": source}),
+                ));
+            };
+            if let Some(max) = rule.delay_max_ps
+                && *fs > max * 1000
+            {
+                hit("max", "max_ps", max);
+            }
+            if let Some(min) = rule.delay_min_ps
+                && *fs < min * 1000
+            {
+                hit("min", "min_ps", min);
+            }
+            if let (Some(m), Some(top)) = (rule.delay_match_ps, slowest)
+                && top - fs > m * 1000
+            {
+                hit("match", "match_ps", m);
+            }
         }
     }
     out
@@ -668,6 +839,121 @@ pub(crate) mod tests {
         let l = of_net(&s, &st(), "a");
         assert_eq!(l.length_nm, Some(5_000_000 + 1_551_200));
         assert_eq!(l.vias_nm, 1_551_200);
+    }
+
+    /// ryueda 16.F: a net's delay is its tracks' lengths over their
+    /// layers' phase velocities and its barrels' over the dielectric's,
+    /// rounded once to femtoseconds.
+    #[test]
+    fn a_nets_delay_sums_its_layers_and_vias() {
+        let s = shapes(
+            vec![
+                pad_on("b:r1/1", "a", [0, 0], true, false),
+                pad_on("b:r2/1", "a", [5_000_000, 0], false, true),
+            ],
+            vec![
+                track("t1", "a", 0, &[[0, 0], [2_000_000, 0]], 200_000),
+                track("t2", "a", 3, &[[2_000_000, 0], [5_000_000, 0]], 200_000),
+            ],
+            vec![via("v", "a", [2_000_000, 0], 0, 3)],
+        );
+        let mask = crate::board::preset::JLC_4L.solder_mask;
+        let eeff = |l: usize| {
+            crate::board::stackup::line(&st(), l, mask)
+                .unwrap()
+                .single_line(200_000.0)
+                .1
+                .eeff
+        };
+        let z = depths_of(&st());
+        let want = 2_000_000.0 * fs_per_nm(eeff(0))
+            + barrel(&z, 0, 1) * fs_per_nm(4.4)
+            + barrel(&z, 1, 2) * fs_per_nm(4.6)
+            + barrel(&z, 2, 3) * fs_per_nm(4.4)
+            + 3_000_000.0 * fs_per_nm(eeff(3));
+        let Delay::Known(fs) = delay_of_net(&s, &st(), mask, "a") else {
+            panic!("a routed net has a delay")
+        };
+        assert!((fs as f64 - want).abs() <= 1.0, "{fs} against {want}");
+        // About 6 ps a millimetre on FR-4: 6.55 mm of copper.
+        assert!((35_000..45_000).contains(&fs), "{fs}");
+        let open = shapes(
+            vec![
+                pad("b:r1/1", "a", [0, 0]),
+                pad("b:r2/1", "a", [5_000_000, 0]),
+            ],
+            vec![],
+            vec![],
+        );
+        assert_eq!(delay_of_net(&open, &st(), mask, "a"), Delay::Unrouted);
+    }
+
+    /// A class's delay bound, a picosecond either side of a net's delay.
+    #[test]
+    fn a_net_over_its_delay_is_drc_delay() {
+        let lens = [("a", 10_000_000)];
+        let mask = crate::board::preset::JLC_4L.solder_mask;
+        let Delay::Known(fs) = delay_of_net(&nets(&lens), &st(), mask, "a") else {
+            panic!("routed")
+        };
+        let ps = fs / 1000;
+        let judged = |rule| judge(&nets(&lens), &st(), "b", &classed(&lens, rule));
+        let under = judged(crate::board::rules::LengthRule {
+            delay_max_ps: Some(ps - 1),
+            ..Default::default()
+        });
+        assert_eq!(under.len(), 1, "{under:?}");
+        assert_eq!(under[0].code, Code::DrcDelay);
+        assert_eq!(under[0].details["bound"], "max");
+        assert_eq!(under[0].details["max_ps"], ps - 1);
+        assert_eq!(under[0].details["rule"], "class:qspi");
+        assert!(
+            judged(crate::board::rules::LengthRule {
+                delay_max_ps: Some(ps + 1),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+        let short = judged(crate::board::rules::LengthRule {
+            delay_min_ps: Some(ps + 2),
+            ..Default::default()
+        });
+        assert_eq!(short.len(), 1, "{short:?}");
+        assert_eq!(short[0].details["bound"], "min");
+    }
+
+    /// A dielectric without εr leaves the delay uncertain: a finding
+    /// saying so, never a guess.
+    #[test]
+    fn a_layer_without_er_is_uncertain() {
+        let lens = [("a", 10_000_000)];
+        let mut stack = st();
+        for l in &mut stack.layers {
+            if let StackLayer::Dielectric { er_ppm, .. } = l {
+                *er_ppm = None;
+                break;
+            }
+        }
+        assert_eq!(
+            delay_of_net(&nets(&lens), &stack, None, "a"),
+            Delay::Uncertain("copper.top".to_owned())
+        );
+        let f = judge(
+            &nets(&lens),
+            &stack,
+            "b",
+            &classed(
+                &lens,
+                crate::board::rules::LengthRule {
+                    delay_max_ps: Some(1_000),
+                    ..Default::default()
+                },
+            ),
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcDelay);
+        assert_eq!(f[0].details["uncertain"], true);
+        assert_eq!(f[0].details["at"], "copper.top");
     }
 
     #[test]

@@ -1613,6 +1613,10 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a via's plated barrel left past the last
     /// layer its net meets it on, longer than its `via_stub_max_nm` (ryueda 16.F).
     ViaStub,
+    /// ryueda DRC finding (an error): a net of a class whose length rule bounds
+    /// its delay slower, quicker or further from the class's slowest than the
+    /// rule allows, or whose delay is uncertain (a dielectric with no εr; ryueda 16.F).
+    DrcDelay,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2775,6 +2779,7 @@ impl Code {
         Code::RouteExposed,
         Code::RouteParallel,
         Code::ViaStub,
+        Code::DrcDelay,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3534,6 +3539,7 @@ mod tests {
             (Code::RouteExposed, "route_exposed"),
             (Code::RouteParallel, "route_parallel"),
             (Code::ViaStub, "via_stub"),
+            (Code::DrcDelay, "drc_delay"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

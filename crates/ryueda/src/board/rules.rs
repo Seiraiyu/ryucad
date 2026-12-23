@@ -67,6 +67,23 @@ pub struct LengthRule {
     /// Every net of the class within this of the class's longest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_nm: Option<i64>,
+    /// Its longest pad-to-pad delay at least this, picoseconds (ryueda
+    /// 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_min_ps: Option<i64>,
+    /// At most this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_max_ps: Option<i64>,
+    /// Every net of the class within this of the class's slowest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_match_ps: Option<i64>,
+}
+
+impl LengthRule {
+    /// Whether it judges delays (ryueda 16.F).
+    pub fn has_delay(&self) -> bool {
+        self.delay_min_ps.is_some() || self.delay_max_ps.is_some() || self.delay_match_ps.is_some()
+    }
 }
 
 /// Power integrity's rules (design 1144, ryueda 12.E): the pads holding
@@ -3975,6 +3992,11 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.
         Code::DrcLength => Some((get("length_nm")?, details["bound"] == "max")),
+        // ryueda 16.F: picoseconds to the femtosecond, so femtoseconds.
+        Code::DrcDelay => Some((
+            (details.get("delay_ps")?.as_f64()? * 1000.0).round() as i64,
+            details["bound"] == "max",
+        )),
         Code::DrcPairGap => Some((get("gap_nm")?, details["wide"] == true)),
         Code::DrcPairUncoupled => Some((get("uncoupled_nm")?, true)),
         Code::DrcPairSkew => Some((get("skew_nm")?, true)),
