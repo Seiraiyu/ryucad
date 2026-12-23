@@ -2875,6 +2875,7 @@ pub enum Request {
         comments: bool,
         /// light (the default) or dark (plan 2.E).
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<crate::schema::foreign::Theme>")]
         theme: Option<ryusch::style::Theme>,
         /// Draw the working sheet marked against this Git revision: new
         /// and changed items in the diff colours, gone ones ghosted, moved
@@ -2958,6 +2959,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<crate::schema::foreign::Theme>")]
         theme: Option<ryusch::style::Theme>,
         /// The working sheet marked against this Git revision (plan
         /// 13.A): each owner's `mark`, the revision's `ghosts`, moved

@@ -84,6 +84,18 @@ fn message(e: &serde_json::Error) -> String {
     }
 }
 
+/// An unknown field's message names the keys it may be as a list an
+/// agent reads ("it takes at, rotation, size, hidden"), not serde's
+/// backquoted "expected one of"; anything else is as serde said it.
+fn plain(msg: &str, known: &[String]) -> String {
+    match msg.find(", expected ") {
+        Some(i) if msg.starts_with("unknown field ") && !known.is_empty() => {
+            format!("{}; it takes {}", &msg[..i], known.join(", "))
+        }
+        _ => msg.to_owned(),
+    }
+}
+
 /// The names in serde's "expected one of `a`, `b`" or "expected `a` or `b`".
 fn names_after(text: &str, marker: &str) -> Vec<String> {
     let Some(i) = text.find(marker) else {
@@ -127,12 +139,13 @@ fn fault(
     {
         pointer = format!("{pointer}/{field}");
     }
+    let said = plain(&msg, &names_after(&msg, ", expected "));
     let mut err = Error::new(
         code,
         if pointer.is_empty() {
-            msg.clone()
+            said
         } else {
-            format!("{pointer}: {msg}")
+            format!("{pointer}: {said}")
         },
     )
     .with(
@@ -630,6 +643,22 @@ pub fn at_tag(tag: &str) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An unknown field's message lists the keys as an agent reads them
+    /// (main's `ops_merge_a_field_key_by_key`), and `known` still has them.
+    #[test]
+    fn an_unknown_field_names_the_keys_it_takes() {
+        let e = read::<crate::board::asks::FieldPlace>(json!({"height": 1}), "/f").unwrap_err();
+        assert_eq!(
+            e.message,
+            "/f/height: unknown field `height`; it takes at, rotation, size, hidden"
+        );
+        assert_eq!(
+            e.details["known"],
+            json!(["at", "rotation", "size", "hidden"])
+        );
+        assert_eq!(e.details["pointer"], "/f/height");
+    }
 
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
     #[serde(deny_unknown_fields)]

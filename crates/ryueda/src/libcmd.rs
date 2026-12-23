@@ -947,6 +947,7 @@ pub struct CompFields {
     pub mpn: Option<String>,
     /// The whole list: `[{supplier, sku}]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<crate::schema::foreign::Offer>>")]
     pub offers: Option<Vec<crate::libcomp::Offer>>,
     /// One of the categories (`resistor`, `capacitor`, …); `""` puts it
     /// back to the one the prefix gives.

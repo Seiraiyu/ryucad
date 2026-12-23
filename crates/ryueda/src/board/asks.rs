@@ -704,11 +704,11 @@ pub struct FieldPlace {
     /// Degrees as text, millidegrees as an integer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<Angle>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hidden: Option<bool>,
     /// Character width and height.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<Point>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden: Option<bool>,
 }
 
 /// The designator's and value's places.

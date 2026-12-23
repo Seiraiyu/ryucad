@@ -3,6 +3,7 @@
 //! schema and example, and which command sends which method.
 
 pub mod answer;
+pub mod foreign;
 
 use crate::error::Result;
 use schemars::Schema;

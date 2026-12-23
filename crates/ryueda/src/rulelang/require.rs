@@ -95,6 +95,7 @@ pub enum Require {
     /// A part of `category` from the subject's net to ground, a supply
     /// or anywhere, within the bounds given.
     PartOnNet {
+        #[schemars(with = "crate::schema::foreign::Category")]
         category: Category,
         to: To,
         #[serde(default, skip_serializing_if = "Option::is_none")]

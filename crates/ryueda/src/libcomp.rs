@@ -301,6 +301,7 @@ pub struct Alternate {
     pub manufacturer: String,
     pub mpn: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Vec<crate::schema::foreign::Offer>")]
     pub offers: Vec<Offer>,
 }
 
