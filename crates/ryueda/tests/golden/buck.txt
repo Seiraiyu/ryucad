@@ -13,7 +13,7 @@ board.buck.documents.fab.show c0c231eb377bb5c122f39d12a403bb3d
 board.buck.documents.fab.svg d3483982bedb9ef1136b9dfab21f1e1e
 board.buck.documents.lint 04d9eabba8ccf1c4955e355028ee54de
 board.buck.drc 2916c26d1f6db0954163e3dee5328f88
-board.buck.envelope 486c5a4e2f8f420c9612a465764587e6
+board.buck.envelope cf1a5c3ca5067f8a61986692bd105414
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5
 board.buck.export.buck-copper-bottom.gbl e35f50d28f6eeb6089bef173e41cfd21

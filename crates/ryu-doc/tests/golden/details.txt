@@ -1131,6 +1131,8 @@ pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
   wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
   rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+  gap_nm num The connection's thermal gap (ryueda 15.E).
+  spoke_nm num The connection's spoke width (ryueda 15.E).
 
 pour_neck exit 1 "Pour neck"
   net str The pour's net.

@@ -1663,6 +1663,8 @@ details! {
             Str,
             "Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.",
         ),
+        key("gap_nm", Num, "The connection's thermal gap (ryueda 15.E)."),
+        key("spoke_nm", Num, "The connection's spoke width (ryueda 15.E)."),
     ],
     PourNeck => [
         key("net", Str, "The pour's net."),
