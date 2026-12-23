@@ -12168,21 +12168,16 @@ const RP2040_OFF_CENTRE: [&str; 4] = [
     "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
-/// The RP2040 with its Tag-Connect as agent round 17.D routed it
-/// (`support/rp2040_searched.rs`, round `rp2040-searched-2`, design
-/// 1358's gate), replayed both ways: planes reached by `board fanout`,
-/// routes searched or laid through the agent's waypoints, both USB pairs
-/// and the n_r5_2 pair by `board pair` (one USB pair along the bottom to
-/// J6 and up by a via pair), `qspi` matched to 1 mm, J11 where it was
-/// put, no track by hand, no waiver; every net routed, nothing found, and
-/// the package written without `--allow-errors`. Release only, as 8.D's
-/// replay.
+/// The RP2040 with its Tag-Connect as agent round 23.D routed it
+/// (`support/rp2040_searched.rs`, round `rp2040-searched-3`, design
+/// 1358's gate, recorded again per #1725), replayed both ways: planes
+/// reached by `board fanout`, routes searched or laid through the
+/// agent's waypoints and vias, the USB pairs by `board pair`, `qspi`
+/// matched, J11, J2, J3 and J4 where they were put, no track by hand, no
+/// waiver; every net routed, no error, two `smd_neck` warnings (#1997),
+/// and the package written without `--allow-errors`. Release only, as
+/// 8.D's replay.
 #[test]
-// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
-// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
-// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
-// on jlc-4l. Ignored until the round is recorded again (#1725).
-#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725"]
 fn the_rp2040_searched_board_is_routed_clean_and_exports() {
     use ryueda::board::file::CopperLayer;
     let p = Pair::fixture("rp2040-round");
@@ -12239,13 +12234,51 @@ fn the_rp2040_searched_board_is_routed_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // Round 3 (ryueda 23.D) ends with no error and two warnings: the
+    // USB pair's 0.3 mm tracks into U3/46 and U3/47, 0.2 mm pads, are
+    // `smd_neck`, as `board pair` lays them. Necking them to the pad is a
+    // `drc_impedance` error (#1997), so no clean entry exists there yet.
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
+        (&json!(0), &json!(2)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    let mut necks: Vec<(String, String)> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let pad = f["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r.as_str())
+                .find(|r| r.contains(":U3/"))
+                .unwrap_or_default()
+                .rsplit(':')
+                .next()
+                .unwrap()
+                .to_owned();
+            (
+                format!(
+                    "{}/{}",
+                    f["code"].as_str().unwrap(),
+                    f["severity"].as_str().unwrap()
+                ),
+                pad,
+            )
+        })
+        .collect();
+    necks.sort();
+    assert_eq!(
+        necks,
+        [
+            ("smd_neck/warning".to_owned(), "U3/46".to_owned()),
+            ("smd_neck/warning".to_owned(), "U3/47".to_owned())
+        ],
+        "{d}"
+    );
     let l = p.ok(&["board", "length", id, "--class", "qspi"]);
     assert_eq!(l["nets"].as_array().map(Vec::len), Some(6), "{l}");
     for top in [&p.direct, &p.daemon] {
