@@ -9680,27 +9680,20 @@ fn progress_line(print: bool, p: &Value) {
 }
 
 /// A picture's format: as given, else from the file's extension.
-/// Opens `url` in the browser, not waiting for it (ryueda 19.E):
-/// `RYUEDA_BROWSER` names the program when set (tests set it), else the
-/// platform's opener.
+/// Opens `url` in the browser, not waiting for it (ryueda 19.E), once
+/// `ryueda::browse::checked` passes it: an http or https URL, opened
+/// without a shell (#1953 review round 1).
 fn open_url(url: &str) -> Result<()> {
-    let mut c = match std::env::var_os("RYUEDA_BROWSER").filter(|v| !v.is_empty()) {
-        Some(b) => std::process::Command::new(b),
-        None if cfg!(windows) => {
-            let mut c = std::process::Command::new("cmd");
-            c.args(["/C", "start", ""]);
-            c
-        }
-        None if cfg!(target_os = "macos") => std::process::Command::new("open"),
-        None => std::process::Command::new("xdg-open"),
-    };
-    c.arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map(drop)
-        .map_err(|e| Error::new(Code::Io, format!("opening {url}: {e}")).with("url", url))
+    use ryueda::browse::OpenError;
+    ryueda::browse::open(url).map_err(|e| match e {
+        OpenError::Refused(r) => Error::new(
+            Code::InvalidParam,
+            format!("the datasheet {url:?} isn't opened: {r}"),
+        )
+        .with("param", "datasheet")
+        .with("datasheet", url),
+        OpenError::Spawn(e) => Error::new(Code::Io, format!("opening {url}: {e}")).with("url", url),
+    })
 }
 
 fn picture_format(given: Option<&str>, out: &std::path::Path) -> Result<ryueda::schemcmd::Format> {

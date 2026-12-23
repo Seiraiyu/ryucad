@@ -48,27 +48,11 @@ pub fn take_urls(commands: &mut Vec<eframe::egui::OutputCommand>) -> Vec<String>
 }
 
 /// Opens `url` in the browser, not waiting for it, as `ryueda libcomp
-/// datasheet --open` does: `RYUEDA_BROWSER` names the program when set,
-/// else the platform's opener. A failure is said on stderr.
+/// datasheet --open` does (`ryueda::browse`: http and https URLs only,
+/// never through a shell). A refusal or failure is said on stderr.
 pub fn open_url(url: &str) {
-    let mut c = match std::env::var_os("RYUEDA_BROWSER").filter(|v| !v.is_empty()) {
-        Some(b) => std::process::Command::new(b),
-        None if cfg!(windows) => {
-            let mut c = std::process::Command::new("cmd");
-            c.args(["/C", "start", ""]);
-            c
-        }
-        None if cfg!(target_os = "macos") => std::process::Command::new("open"),
-        None => std::process::Command::new("xdg-open"),
-    };
-    let spawned = c
-        .arg(url)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    if let Err(e) = spawned {
-        eprintln!("ryueda-app: opening {url}: {e}");
+    if let Err(e) = ryueda::browse::open(url) {
+        eprintln!("ryueda-app: not opening {url:?}: {e}");
     }
 }
 

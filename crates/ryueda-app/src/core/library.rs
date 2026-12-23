@@ -77,6 +77,8 @@ pub struct Row {
     /// A component's category (`resistor`), empty for the others.
     pub category: String,
     pub mpn: String,
+    /// A component's maker, as `libcomp.list` gives it.
+    pub maker: String,
     pub faults: u64,
     /// Why its file doesn't read.
     pub error: Option<String>,
@@ -106,6 +108,7 @@ pub fn rows(kind: Kind, v: &Value) -> Vec<Row> {
                 title,
                 category: s(&r["category"]),
                 mpn: s(&r["mpn"]),
+                maker: s(&r["manufacturer"]),
                 faults: r["faults"].as_u64().unwrap_or(0),
                 error: r["error"]["message"].as_str().map(str::to_owned),
             }
@@ -411,15 +414,8 @@ impl Library {
     }
 
     /// Library `alias`'s rows of `kind` the filter keeps. `used` are the
-    /// references the open design places; `makers` each component's
-    /// maker by reference, as its page or the search gave it.
-    pub fn shown<'a>(
-        &'a self,
-        alias: &str,
-        kind: Kind,
-        used: &BTreeSet<String>,
-        makers: &BTreeMap<String, String>,
-    ) -> Vec<&'a Row> {
+    /// references the open design places.
+    pub fn shown<'a>(&'a self, alias: &str, kind: Kind, used: &BTreeSet<String>) -> Vec<&'a Row> {
         let f = &self.filter;
         let (_, words) = f.split();
         let narrowed = f.search().is_some();
@@ -445,8 +441,9 @@ impl Library {
                     return false;
                 }
                 if !f.maker.is_empty() {
-                    let m = makers.get(&r.reference).map(|m| m.to_lowercase());
-                    if !component || !m.is_some_and(|m| m.contains(&f.maker.to_lowercase())) {
+                    // Every listed component's maker, not only the open
+                    // page's (review round 1 on #1953).
+                    if !component || !r.maker.to_lowercase().contains(&f.maker.to_lowercase()) {
                         return false;
                     }
                 }
@@ -497,8 +494,8 @@ mod tests {
             {"alias": "self", "revision": "s1", "libcomps": 2, "symbols": 1, "footprints": 1, "faults": []},
         ]}));
         l.rows_of("self", Kind::Libcomp, &json!({"libcomps": [
-            {"id": "c_0_1uf", "reference": "lib/self/libcomp/c_0_1uf", "value": "0.1uF", "category": "capacitor", "mpn": "CL10B104", "faults": 0},
-            {"id": "r_10k", "reference": "lib/self/libcomp/r_10k", "value": "10k", "category": "resistor", "mpn": "", "faults": 1},
+            {"id": "c_0_1uf", "reference": "lib/self/libcomp/c_0_1uf", "value": "0.1uF", "category": "capacitor", "mpn": "CL10B104", "manufacturer": "Samsung", "faults": 0},
+            {"id": "r_10k", "reference": "lib/self/libcomp/r_10k", "value": "10k", "category": "resistor", "mpn": "", "manufacturer": "Yageo", "faults": 1},
         ]}));
         l.rows_of(
             "self",
@@ -537,9 +534,8 @@ mod tests {
     fn the_filter_searches_conditions_and_matches_words() {
         let mut l = listed();
         let none = BTreeSet::new();
-        let makers = BTreeMap::new();
         let titles = |l: &Library, k: Kind| -> Vec<String> {
-            l.shown("self", k, &none, &makers)
+            l.shown("self", k, &none)
                 .iter()
                 .map(|r| r.title.clone())
                 .collect()
@@ -574,11 +570,24 @@ mod tests {
         };
         let used: BTreeSet<String> = ["lib/self/libcomp/r_10k".to_owned()].into();
         assert_eq!(
-            l.shown("self", Kind::Libcomp, &used, &makers)
+            l.shown("self", Kind::Libcomp, &used)
                 .iter()
                 .map(|r| r.id.as_str())
                 .collect::<Vec<_>>(),
             ["r_10k"]
+        );
+        // The maker judges every listed component, ignoring case, not
+        // only the open page's (review round 1 on #1953).
+        l.filter = Filter {
+            maker: "yag".into(),
+            ..Filter::default()
+        };
+        assert_eq!(titles(&l, Kind::Libcomp), ["10k"]);
+        l.filter.maker = "SAMSUNG".into();
+        assert_eq!(titles(&l, Kind::Libcomp), ["0.1uF"]);
+        assert!(
+            titles(&l, Kind::Symbol).is_empty(),
+            "makers are components'"
         );
     }
 

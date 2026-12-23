@@ -12,7 +12,7 @@ use eframe::egui::{self, Color32, Pos2};
 use eframe::egui_wgpu::{RenderState, wgpu};
 use ryu_app::canvas::Camera;
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 /// The previews' height, in points.
 const PREVIEW: f32 = 180.0;
@@ -57,23 +57,10 @@ pub fn show(
             .map(|o| o.2.clone())
             .collect()
     };
-    let makers: BTreeMap<String, String> = w
-        .library
-        .page
-        .show
-        .as_ref()
-        .and_then(|v| {
-            Some((
-                w.library.page.reference.clone(),
-                v["libcomp"]["manufacturer"].as_str()?.to_owned(),
-            ))
-        })
-        .into_iter()
-        .collect();
     ui.columns(2, |c| {
         egui::ScrollArea::vertical()
             .id_salt("library list")
-            .show(&mut c[0], |ui| list(ui, w, &used, &makers));
+            .show(&mut c[0], |ui| list(ui, w, &used));
         egui::ScrollArea::vertical()
             .id_salt("library page")
             .show(&mut c[1], |ui| page(ui, w, gpu, kept, copy));
@@ -111,12 +98,7 @@ fn filter(ui: &mut egui::Ui, w: &mut Window) {
 }
 
 /// Each library, and under it each kind's rows the filter keeps.
-fn list(
-    ui: &mut egui::Ui,
-    w: &mut Window,
-    used: &BTreeSet<String>,
-    makers: &BTreeMap<String, String>,
-) {
+fn list(ui: &mut egui::Ui, w: &mut Window, used: &BTreeSet<String>) {
     let mut chosen: Option<(Kind, String)> = None;
     let searching = w.library.filter.search().is_some() && w.library.found.is_none();
     if searching {
@@ -133,7 +115,7 @@ fn list(
             .default_open(lib.alias == "self")
             .show(ui, |ui| {
                 for kind in Kind::ALL {
-                    let rows = w.library.shown(&lib.alias, kind, used, makers);
+                    let rows = w.library.shown(&lib.alias, kind, used);
                     let listed = lib.rows.contains_key(&kind);
                     let count = lib.counts.get(&kind).copied().unwrap_or(0);
                     let head = if listed {

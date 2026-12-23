@@ -27009,6 +27009,41 @@ fn a_makers_datasheet_is_preferred_both_ways() {
     p.fails(&["libcomp", "datasheet", "nope"], "not_found", 1);
 }
 
+/// `--open` opens only an http or https URL, and no shell reads it
+/// (#1953 review round 1): a datasheet of another scheme or holding a
+/// shell's characters is refused before the browser runs, both ways.
+/// `RYUEDA_BROWSER` names no program, so a URL that got past the check
+/// would fail as `io`, not `invalid_param`.
+#[test]
+fn only_web_datasheets_are_opened() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_BROWSER", "/no/such/browser")]);
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://x.example/a.pdf\"&calc.exe",
+        "https://x.example/a.pdf|calc.exe",
+        "https://x.example/a.pdf calc.exe",
+    ] {
+        p.ok(&["libcomp", "edit", "r_47k", "--maker-datasheet", bad]);
+        let e = p.fails(
+            &["libcomp", "datasheet", "r_47k", "--open"],
+            "invalid_param",
+            1,
+        );
+        assert_eq!(e["details"]["datasheet"], bad, "{e}");
+    }
+    // `&` belongs to a URL's query: past the check, to the (missing)
+    // browser as one argument, never to `cmd /C start`.
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--maker-datasheet",
+        "https://x.example/get?id=1&calc.exe",
+    ]);
+    p.fails(&["libcomp", "datasheet", "r_47k", "--open"], "io", 4);
+}
+
 /// `component show` prints both datasheets of its library component
 /// (ryueda 19.E), and the one `libcomp datasheet` prefers.
 #[test]

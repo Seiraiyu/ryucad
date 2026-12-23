@@ -2224,6 +2224,8 @@ pub fn libcomp_list(p: &Project, library: Option<&str>) -> Result<Value> {
                     v["prefix"] = json!(c.prefix);
                     v["value"] = json!(c.value);
                     v["mpn"] = json!(c.mpn);
+                    // The Library tile filters by maker (ryueda 19.E).
+                    v["manufacturer"] = json!(c.manufacturer);
                     v["footprints"] = json!(c.footprints.len());
                     v["category"] = json!(c.category().0);
                 }
