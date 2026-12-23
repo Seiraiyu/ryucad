@@ -1129,7 +1129,12 @@ pub fn has_openings(f: &RulesFile) -> bool {
     std::iter::once(&f.defaults)
         .chain(f.classes.values())
         .chain(f.scoped.values().map(|r| &r.set))
-        .any(|s| s.mask.is_some() || s.paste.is_some() || s.via_mask.is_some())
+        .any(|s| {
+            s.mask.is_some()
+                || s.paste.is_some()
+                || s.via_mask.is_some()
+                || s.via_styles.iter().flatten().any(|v| v.mask.is_some())
+        })
 }
 
 /// Whether a rules file says anything of pour connections or plane
@@ -1572,7 +1577,7 @@ pub(crate) fn part_query_fault(q: &crate::query::Query, at: &str) -> Vec<Fault> 
 
 /// Via styles' IDs (ryueda 16.F): each is an `id`, once in its list, and
 /// one style wherever it is written.
-fn via_style_faults(r: &RulesFile) -> Vec<Fault> {
+fn via_style_faults(r: &RulesFile, copper: usize) -> Vec<Fault> {
     let mut out = Vec::new();
     let mut first: BTreeMap<&str, (&ViaStyle, String)> = BTreeMap::new();
     let sets = std::iter::once(("/defaults".to_owned(), &r.defaults))
@@ -1587,8 +1592,60 @@ fn via_style_faults(r: &RulesFile) -> Vec<Fault> {
                 .map(|(id, s)| (format!("/scoped/{id}/set"), &s.set)),
         );
     for (at, set) in sets {
+        if set.via.is_some() && set.via_styles.is_some() {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "give via or via_styles, not both: via is the one-style shorthand",
+                )
+                .with("pointer", format!("{at}/via_styles")),
+            );
+        }
+        if set.via_styles.as_ref().is_some_and(Vec::is_empty) {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "name at least one via style, or leave via_styles out",
+                )
+                .with("pointer", format!("{at}/via_styles")),
+            );
+        }
         let mut own = BTreeSet::new();
         for (i, v) in set.via_styles.iter().flatten().enumerate() {
+            let field = |k: &str, m: String| {
+                Fault::error(Code::InvalidDocument, m)
+                    .with("pointer", format!("{at}/via_styles/{i}/{k}"))
+            };
+            if v.drill_nm <= 0 || v.diameter_nm <= v.drill_nm {
+                out.push(field(
+                    "diameter_nm",
+                    format!(
+                        "via style {}: the drill ({} nm) is positive and less than the diameter ({} nm)",
+                        v.id, v.drill_nm, v.diameter_nm
+                    ),
+                ));
+            }
+            let index = |l: &Option<String>| {
+                l.as_ref().map(|t| {
+                    super::file::CopperLayer::parse_short(t, copper).and_then(|c| c.index(copper))
+                })
+            };
+            for (k, l) in [("from", &v.from), ("to", &v.to)] {
+                if index(l) == Some(None) {
+                    out.push(field(
+                        k,
+                        format!(
+                            "the board has no copper layer {}",
+                            l.as_deref().unwrap_or("")
+                        ),
+                    ));
+                }
+            }
+            if let (Some(Some(a)), Some(Some(b))) = (index(&v.from), index(&v.to))
+                && a >= b
+            {
+                out.push(field("to", format!("via style {}: from is above to", v.id)));
+            }
             let ptr = format!("{at}/via_styles/{i}/id");
             let bad =
                 |m: String| Fault::error(Code::InvalidDocument, m).with("pointer", ptr.clone());
@@ -1634,7 +1691,7 @@ fn judge_scoped(
         out.extend(part_query_fault(q, &format!("/part_classes/{id}")));
     }
     let styles = super::facts::styles(r);
-    out.extend(via_style_faults(r));
+    out.extend(via_style_faults(r, copper));
     let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
     for (id, s) in &r.scoped {
         let at = format!("/scoped/{id}");
@@ -2741,13 +2798,24 @@ impl Rules {
 
     /// The size a via of `net` takes when drawn with none.
     pub fn via_default(&self, net: Option<&str>) -> (ViaRule, String) {
+        // A level's styles (ryueda 16.F): its first is the default.
+        let style = |s: &RuleSet| {
+            s.via_styles
+                .as_ref()
+                .and_then(|v| v.first())
+                .map(|v| ViaRule {
+                    drill_nm: v.drill_nm,
+                    diameter_nm: v.diameter_nm,
+                })
+        };
+        let either = |s: &RuleSet| style(s).or(s.via);
         let found = self
-            .scoped_single(&self.subject_net(net), &|s: &RuleSet| s.via)
+            .scoped_single(&self.subject_net(net), &either)
             .or_else(|| {
                 self.class_set(net)
-                    .and_then(|(id, s)| s.via.map(|v| (v, format!("class:{id}"))))
+                    .and_then(|(id, s)| either(s).map(|v| (v, format!("class:{id}"))))
             })
-            .or_else(|| self.file.defaults.via.map(|v| (v, "board".to_owned())));
+            .or_else(|| either(&self.file.defaults).map(|v| (v, "board".to_owned())));
         found.unwrap_or_else(|| {
             (
                 ViaRule {
@@ -3219,6 +3287,11 @@ impl Rules {
     /// level's; `None` is any.
     pub fn layers_allowed_of(&self, s: &crate::query::Subject) -> Option<(Vec<String>, String)> {
         self.level_of(s, |x| x.layers_allowed.clone())
+    }
+
+    /// The via styles `s` may use (ryueda 16.F), and the level's source.
+    pub fn via_styles_of(&self, s: &crate::query::Subject) -> Option<(Vec<ViaStyle>, String)> {
+        self.level_of(s, |x| x.via_styles.clone())
     }
 
     /// The copper layers (of `n`) `s` may be routed on, by index, with
@@ -5914,6 +5987,60 @@ mod tests {
         assert_eq!(
             at,
             ["/defaults/via_styles/1/id", "/scoped/s/set/via_styles/0/id"],
+            "{f:#?}"
+        );
+    }
+
+    /// ryueda 16.F: a level's first via style is its default via; `via`
+    /// stays the shorthand where no level lists styles.
+    #[test]
+    fn via_default_is_the_first_style() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let rules = |f| {
+            Rules::from_parts(
+                std::sync::Arc::new(super::super::preset::JLC_4L.clone()),
+                Some(f),
+                Default::default(),
+            )
+        };
+        let r = rules(file(serde_json::json!({"defaults": {"via_styles": [
+            {"id": "small", "drill_nm": 200000, "diameter_nm": 450000},
+            {"id": "big", "drill_nm": 400000, "diameter_nm": 800000}]}})));
+        let (v, source) = r.via_default(Some("a"));
+        assert_eq!((v.drill_nm, v.diameter_nm), (200000, 450000));
+        assert_eq!(source, "board");
+        let r = rules(file(
+            serde_json::json!({"defaults": {"via": {"drill_nm": 300000, "diameter_nm": 600000}}}),
+        ));
+        assert_eq!(r.via_default(Some("a")).0.drill_nm, 300000);
+    }
+
+    /// ryueda 16.F: one level gives `via` or `via_styles`, not both; a
+    /// style's span names copper layers, and its drill is inside its disc.
+    #[test]
+    fn via_and_via_styles_together_are_refused() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let both = file(serde_json::json!({"defaults": {
+            "via": {"drill_nm": 300000, "diameter_nm": 600000},
+            "via_styles": [{"id": "std", "drill_nm": 300000, "diameter_nm": 600000}]}}));
+        let f = judge(&both, &JLC_2L, &classes(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].error.details["pointer"], "/defaults/via_styles");
+        assert!(
+            f[0].error.message.contains("give via or via_styles"),
+            "{f:#?}"
+        );
+        let bad = file(serde_json::json!({"defaults": {"via_styles": [
+            {"id": "a", "drill_nm": 300000, "diameter_nm": 300000},
+            {"id": "b", "drill_nm": 200000, "diameter_nm": 450000, "from": "top", "to": "in3"}]}}));
+        let f = judge(&bad, &JLC_2L, &classes(), 2);
+        let at: Vec<&serde_json::Value> = f.iter().map(|f| &f.error.details["pointer"]).collect();
+        assert_eq!(
+            at,
+            [
+                "/defaults/via_styles/0/diameter_nm",
+                "/defaults/via_styles/1/to"
+            ],
             "{f:#?}"
         );
     }

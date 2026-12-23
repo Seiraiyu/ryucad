@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 75] = [
+pub const KEYS: [&str; 76] = [
     "clearance",
     "track_width",
     "via",
@@ -96,6 +96,7 @@ pub const KEYS: [&str; 75] = [
     "under_parts",
     // ryueda 16.F.
     "layers_allowed",
+    "via_styles",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -568,6 +569,46 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                     .filter(|l| !l.is_empty())
                     .collect()
             });
+        }
+        // ryueda 16.F: ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons.
+        ("via_styles", v) => {
+            let bad = || {
+                invalid(
+                    "via_styles is ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons (std,0.3,0.6;micro,0.1,0.25,top-in1,filled)",
+                    key,
+                )
+            };
+            s.via_styles = v
+                .map(|t| {
+                    t.split(';')
+                        .filter(|x| !x.trim().is_empty())
+                        .map(|x| {
+                            let f: Vec<&str> = x.split(',').map(str::trim).collect();
+                            let [id, drill, dia, rest @ ..] = f.as_slice() else {
+                                return Err(bad());
+                            };
+                            let mut st = rules::ViaStyle {
+                                id: (*id).to_owned(),
+                                drill_nm: len(drill)?,
+                                diameter_nm: len(dia)?,
+                                from: None,
+                                to: None,
+                                mask: None,
+                            };
+                            for r in rest {
+                                if let Some((a, b)) = r.split_once('-') {
+                                    st.from = Some(a.trim().to_owned());
+                                    st.to = Some(b.trim().to_owned());
+                                } else {
+                                    st.mask =
+                                        Some(serde_json::from_value(json!(r)).map_err(|_| bad())?);
+                                }
+                            }
+                            Ok(st)
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
         }
         ("layer_pairs", v) => {
             s.layer_pairs = v
@@ -1220,7 +1261,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 20] = [
+    let fields: [Explained; 21] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1244,6 +1285,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("under_parts", |s| s.under_parts.is_some()),
         // ryueda 16.F.
         ("layers_allowed", |s| s.layers_allowed.is_some()),
+        ("via_styles", |s| s.via_styles.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2142,5 +2184,35 @@ mod tests {
         );
         apply(&mut s, "layers_allowed", None, mm).unwrap();
         assert_eq!(s.layers_allowed, None);
+    }
+
+    /// ryueda 16.F: `via_styles` takes styles by semicolons, a span and
+    /// a mask optional, and clears.
+    #[test]
+    fn via_styles_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(
+            &mut s,
+            "via_styles",
+            Some("std,0.3,0.6; micro,0.1,0.25,top-in1,filled"),
+            mm,
+        )
+        .unwrap();
+        let v = s.via_styles.as_ref().unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(
+            (v[0].id.as_str(), v[0].drill_nm, v[0].diameter_nm),
+            ("std", 300_000, 600_000)
+        );
+        assert_eq!(
+            (v[1].from.as_deref(), v[1].to.as_deref()),
+            (Some("top"), Some("in1"))
+        );
+        assert_eq!(v[1].mask, Some(rules::ViaMask::Filled));
+        assert!(apply(&mut s, "via_styles", Some("std,0.3"), mm).is_err());
+        assert!(apply(&mut s, "via_styles", Some("std,0.3,0.6,glossy"), mm).is_err());
+        apply(&mut s, "via_styles", None, mm).unwrap();
+        assert_eq!(s.via_styles, None);
     }
 }

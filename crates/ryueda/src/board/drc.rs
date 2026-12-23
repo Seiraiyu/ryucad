@@ -4592,6 +4592,7 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
     Code::RouteLayer,
+    Code::DrcViaStyle,
     Code::RoomOutside,
     Code::RoomIntruder,
     Code::DrcUnderPart,
@@ -5747,6 +5748,62 @@ fn layer_pairs_in(
 /// Tracks on a layer their net's routing layers don't allow (ryueda
 /// 16.F): an error, one per track. Vias aren't judged: a via passes
 /// through layers it isn't routed on.
+/// Vias of no style their net may use (ryueda 16.F): one finding a via,
+/// judged only where some level sets `via_styles`.
+fn via_styles_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    if !rules.sets(|s| s.via_styles.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for v in find.vias() {
+        let r = format!("{board}:via/{}", v.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        let mut subject = rules.subject_net(Some(&v.net));
+        subject.kind = Some(crate::query::Kind::Via);
+        rules.in_rooms(&mut subject, &r);
+        let Some((styles, source)) = rules.via_styles_of(&subject) else {
+            continue;
+        };
+        if styles
+            .iter()
+            .any(|st| st.holds(v.drill_nm, v.diameter_nm, v.from, v.to, n))
+        {
+            continue;
+        }
+        let ids: Vec<&str> = styles.iter().map(|st| st.id.as_str()).collect();
+        let (a, b) = (
+            super::file::CopperLayer::at(v.from, n).short(),
+            super::file::CopperLayer::at(v.to, n).short(),
+        );
+        out.push(finding(
+            Code::DrcViaStyle,
+            Severity::Error,
+            board,
+            vec![r],
+            format!(
+                "via {} of {} ({} nm drill, {} nm across, {a} to {b}) is none of {source}'s styles: {}",
+                v.id,
+                v.net,
+                v.drill_nm,
+                v.diameter_nm,
+                ids.join(", ")
+            ),
+            json!({
+                "drill_nm": v.drill_nm,
+                "diameter_nm": v.diameter_nm,
+                "span": [a, b],
+                "styles": ids,
+                "rule": source,
+                "rule_kind": "via_styles",
+            }),
+        ));
+    }
+    out
+}
+
 fn route_layers_in(
     find: &Find,
     n: usize,
@@ -5833,7 +5890,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 41] = [
+const RULES: [Rule; 42] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5946,6 +6003,10 @@ const RULES: [Rule; 41] = [
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         route_layers_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        via_styles_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
+    },
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -5955,6 +6016,7 @@ const RULES: [Rule; 41] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::RouteLayer,
+    Code::DrcViaStyle,
     Code::BoardEdgeCutOutside,
     Code::BoardFootprintUnsupported,
     Code::BoardLayerEmpty,
@@ -6312,6 +6374,7 @@ pub(crate) fn check_edit(
         "rule.rooms",
         "rule.under",
         "rule.route_layers",
+        "rule.via_styles",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -10896,6 +10959,49 @@ mod tests {
             Some(serde_json::from_value(file).unwrap()),
             Default::default(),
         )
+    }
+
+    /// ryueda 16.F: a via a micron off a style's drill or diameter is
+    /// drc_via_style; one matching is clean; nothing without a style.
+    #[test]
+    fn a_via_matching_no_style_is_drc_via_style() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("ok", "sig", (2 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("drill", "sig", (4 * MM, 2 * MM), 301 * UM, 600 * UM)
+            .via("dia", "sig", (6 * MM, 2 * MM), 300 * UM, 599 * UM);
+        let run = |r: &Rules| via_styles_in(&Find::whole(&s), 4, "b", r, Scope::All);
+        assert!(run(&rules_16f(json!({}))).is_empty(), "off until set");
+        let r = rules_16f(json!({"defaults": {"via_styles": [
+            {"id": "std", "drill_nm": 300_000, "diameter_nm": 600_000}]}}));
+        let f = run(&r);
+        let refs: Vec<&str> = f.iter().map(|f| f.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:via/drill", "b:via/dia"], "{f:#?}");
+        assert_eq!(f[0].code, Code::DrcViaStyle);
+        assert_eq!(f[0].details["styles"], json!(["std"]));
+        assert_eq!(f[0].details["span"], json!(["top", "bottom"]));
+        assert_eq!(f[0].details["rule"], "board");
+    }
+
+    /// ryueda 16.F: a blind via matches only a style with its span; a
+    /// through via only a style without one.
+    #[test]
+    fn a_blind_via_matches_only_a_style_with_its_span() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("blind", "sig", (2 * MM, 2 * MM), 200 * UM, 450 * UM)
+            .via("through", "sig", (6 * MM, 2 * MM), 200 * UM, 450 * UM);
+        s.vias[0].to = 1;
+        let run = |r: &Rules| via_styles_in(&Find::whole(&s), 4, "b", r, Scope::All);
+        let blind = json!({"id": "blind", "drill_nm": 200_000, "diameter_nm": 450_000,
+            "from": "top", "to": "in1"});
+        let r = rules_16f(json!({"defaults": {"via_styles": [blind]}}));
+        let refs: Vec<String> = run(&r).iter().map(|f| f.refs[0].clone()).collect();
+        assert_eq!(refs, ["b:via/through"]);
+        let through = json!({"id": "through", "drill_nm": 200_000, "diameter_nm": 450_000});
+        let r = rules_16f(json!({"defaults": {"via_styles": [through]}}));
+        let refs: Vec<String> = run(&r).iter().map(|f| f.refs[0].clone()).collect();
+        assert_eq!(refs, ["b:via/blind"]);
     }
 
     /// ryueda 16.F: a track on a layer its net's routing layers don't

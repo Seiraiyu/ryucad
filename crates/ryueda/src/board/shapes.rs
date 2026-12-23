@@ -1485,7 +1485,13 @@ fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
     let Some(f) = f.filter(|f| super::rules::has_openings(f)) else {
         return String::new();
     };
-    let pick = |s: &super::rules::RuleSet| serde_json::json!([s.mask, s.paste, s.via_mask]);
+    let pick = |s: &super::rules::RuleSet| {
+        let styles: Option<Vec<_>> = s
+            .via_styles
+            .as_ref()
+            .map(|v| v.iter().filter(|x| x.mask.is_some()).collect());
+        serde_json::json!([s.mask, s.paste, s.via_mask, styles])
+    };
     serde_json::json!({
         "defaults": pick(&f.defaults),
         "classes": f
@@ -1603,10 +1609,18 @@ fn file_entry(
             };
             let (from, to) = via.span(n)?;
             // ryueda 16.B: its tenting, by the rules (tented without any).
+            // ryueda 16.F: a style it matches with a mask sets it first.
             let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
                 let mut s = r.subject_net(Some(&via.net));
                 s.kind = Some(crate::query::Kind::Via);
-                r.via_mask_of(&s).0
+                r.via_styles_of(&s)
+                    .and_then(|(styles, _)| {
+                        styles
+                            .iter()
+                            .find(|st| st.holds(via.drill_nm, via.diameter_nm, from, to, n))
+                            .and_then(|st| st.mask)
+                    })
+                    .unwrap_or_else(|| r.via_mask_of(&s).0)
             });
             // Its tenting is in its hash, so a class change never reuses a
             // stale piece.
@@ -3938,6 +3952,32 @@ pub(crate) mod tests {
         );
         assert!(e.notices.is_empty(), "{:?}", e.notices);
         assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
+    }
+
+    /// ryueda 16.F: a via matching a style with a mask takes the
+    /// style's; one matching none keeps `via_mask`'s (tented here).
+    #[test]
+    fn a_via_styles_mask_sets_its_vias_mask() {
+        let (_d0, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = |d: i64| {
+            (
+                "boards/b/vias/v1.json".to_owned(),
+                format!(
+                    r#"{{"at":[30000000,30000000],"diameter_nm":{d},"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{net}"}}"#
+                ),
+            )
+        };
+        let rules = (
+            "boards/b/rules.json".to_owned(),
+            r#"{"defaults":{"via_styles":[{"diameter_nm":600000,"drill_nm":300000,"id":"open","mask":"untented"}]},"format":3,"kind":"ryueda.board-rules"}"#.to_owned(),
+        );
+        let (_d1, p1, id) = placed_with(&[via(600_000), rules.clone()]);
+        let s = build(&p1, &p1.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Untented);
+        let (_d2, p2, id) = placed_with(&[via(650_000), rules]);
+        let s = build(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Tented);
     }
 
     #[test]

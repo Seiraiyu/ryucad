@@ -1169,6 +1169,14 @@ route_layer exit 1 "Track off its routing layers"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `layers_allowed`.
 
+drc_via_style exit 1 "Via of no allowed style"
+  drill_nm num The via's drill, in nanometres.
+  diameter_nm num The via's diameter, in nanometres.
+  span arr The via's first and last copper layers.
+  styles arr The style IDs its net may use.
+  rule str Where they came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `via_styles`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

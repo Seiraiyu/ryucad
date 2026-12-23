@@ -907,6 +907,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["Min/max routing layer", "Allow etch on subclass"],
         &[],
     ),
+    k(
+        "via_styles",
+        "Via styles",
+        "styles",
+        Single,
+        &["drc_via_style"],
+        PerObject,
+        &["Routing Via Style"],
+        &["Vias list per class", "Blind/buried and micro via rules"],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -953,7 +964,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         Status::Covered(&["layers_allowed"]),
     ),
     ("Routing Corners", "Routing", Status::Planned("16.F")),
-    ("Routing Via Style", "Routing", Status::Planned("16.F")),
+    (
+        "Routing Via Style",
+        "Routing",
+        Status::Covered(&["via", "via_styles"]),
+    ),
     // Its "Under Pads" style is where fanout vias go, a preference: never
     // a via-in-pad allowance (design 1509, 23.C). `Vias Under SMD` is.
     (
@@ -1165,11 +1180,15 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         Status::Covered(&["track_width"]),
     ),
     ("Neck width/length", "Physical", Status::Covered(&["neck"])),
-    ("Vias list per class", "Physical", Status::Planned("16.F")),
+    (
+        "Vias list per class",
+        "Physical",
+        Status::Covered(&["via_styles"]),
+    ),
     (
         "Blind/buried and micro via rules",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["via_styles"]),
     ),
     (
         "Min/max routing layer",
