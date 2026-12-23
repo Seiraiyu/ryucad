@@ -279,9 +279,68 @@ fn release_only() -> Vec<ReleaseOnly> {
     found
 }
 
+/// Timing bars skipped by name in full.yml (`--exact --skip`) and strict
+/// on bars.yml instead, by the owner's ruling A for v0.13.0's gate
+/// (release 13): on GitHub's shared runners they went red on time alone.
+/// Each is its package, its test target, its name and the variable
+/// bars.yml's dispatch sets (`bars`) to make it strict. A release-only
+/// test skipped in full.yml and listed nowhere here still fails below.
+const TIMING_BARS: &[(&str, &str, &str, &str)] = &[
+    (
+        "ryucad-app",
+        "script_burst",
+        "a_window_costs_a_script_little",
+        "RYUCAD_BARS",
+    ),
+    ("ryueda", "bar", "scoped_rules_cost_little", "RYUEDA_BARS"),
+    (
+        "ryueda",
+        "bar",
+        "a_scale_board_is_checked_and_edited_within_its_bars",
+        "RYUEDA_BARS",
+    ),
+    (
+        "ryueda",
+        "bar",
+        "a_buck_write_answers_its_delta_within_its_bar",
+        "RYUEDA_BARS",
+    ),
+    (
+        "ryueda",
+        "bar",
+        "the_rp2040s_pair_and_route_are_within_their_bars",
+        "RYUEDA_BARS",
+    ),
+    (
+        "ryukei",
+        "fuzz_regressions",
+        "offset_past_curvature_stops_soon_after_its_cancel",
+        "RYUKEI_BARS",
+    ),
+];
+
+/// Whether `t` is one of [`TIMING_BARS`].
+fn a_timing_bar(t: &ReleaseOnly) -> bool {
+    TIMING_BARS.iter().any(|(package, target, name, _)| {
+        t.package == *package
+            && t.target == Some(Target::Test(target.to_string()))
+            && t.path == *name
+    })
+}
+
+/// The release-only tests no command of `runs` runs, past the timing
+/// bars strict on bars.yml.
+fn unrun<'a>(tests: &'a [ReleaseOnly], runs: &[Run]) -> Vec<&'a ReleaseOnly> {
+    tests
+        .iter()
+        .filter(|t| !runs.iter().any(|r| r.runs(t)) && !a_timing_bar(t))
+        .collect()
+}
+
 /// Every release-only test is run by some release command of full.yml
 /// (#1774): a test no command names, by itself, its target or its
-/// package, ran nowhere.
+/// package, ran nowhere. The timing bars of [`TIMING_BARS`] alone may be
+/// skipped, and run strict on bars.yml.
 #[test]
 fn every_release_only_test_runs_in_full_yml() {
     let runs = runs(&workflow("full.yml"));
@@ -291,9 +350,8 @@ fn every_release_only_test_runs_in_full_yml() {
         "only {} release-only tests found: is the scan broken?",
         tests.len()
     );
-    let missing: Vec<String> = tests
-        .iter()
-        .filter(|t| !runs.iter().any(|r| r.runs(t)))
+    let missing: Vec<String> = unrun(&tests, &runs)
+        .into_iter()
         .map(|t| match &t.target {
             Some(target) => format!("  {} ({}, {target:?}) in {}", t.path, t.package, t.at),
             None => format!(
@@ -311,6 +369,64 @@ fn every_release_only_test_runs_in_full_yml() {
         missing.join("\n")
     );
 }
+
+/// Each timing bar left out of full.yml is a release-only test that
+/// full.yml really skips (else its line is stale), and bars.yml can run
+/// it strict: its file reads the variable bars.yml's dispatch sets, and
+/// bars.yml takes the crate, the target, the variable and a filter.
+#[test]
+fn every_timing_bar_skipped_in_full_yml_is_strict_on_bars_yml() {
+    let runs = runs(&workflow("full.yml"));
+    let tests = release_only();
+    let bars = workflow("bars.yml");
+    for input in ["crate:", "test:", "bars:", "args:", "workflow_dispatch:"] {
+        assert!(bars.contains(input), "bars.yml takes no {input}");
+    }
+    for (package, target, name, var) in TIMING_BARS {
+        let t = tests
+            .iter()
+            .find(|t| {
+                t.package == *package
+                    && t.target == Some(Target::Test(target.to_string()))
+                    && t.path == *name
+            })
+            .unwrap_or_else(|| panic!("{name} ({package}, {target}) is no release-only test"));
+        assert!(
+            !runs.iter().any(|r| r.runs(t)),
+            "full.yml runs {name}: take it off TIMING_BARS"
+        );
+        let text = std::fs::read_to_string(root().join(&t.at)).unwrap();
+        assert!(text.contains(var), "{} never reads {var}", t.at);
+    }
+}
+
+/// A release-only test full.yml skips by name, and that isn't a timing
+/// bar strict on bars.yml, still counts as run nowhere.
+#[test]
+fn a_skipped_test_listed_nowhere_still_fails() {
+    let runs = runs(
+        "        run: cargo test -p ryueda --release --test bar -- --exact \
+         --skip a_correctness_test --skip scoped_rules_cost_little\n",
+    );
+    let test = |path: &str| ReleaseOnly {
+        at: "crates/ryueda/tests/bar.rs".into(),
+        package: "ryueda".into(),
+        target: Some(Target::Test("bar".into())),
+        path: path.into(),
+        always_ignored: false,
+    };
+    let tests = [
+        test("a_correctness_test"),
+        test("scoped_rules_cost_little"),
+        test("another_test"),
+    ];
+    let unrun: Vec<&str> = unrun(&tests, &runs)
+        .iter()
+        .map(|t| t.path.as_str())
+        .collect();
+    assert_eq!(unrun, ["a_correctness_test"]);
+}
+
 /// The nightly runs the release gate itself on main, files its reds, and
 /// never cancels a slow night for the next (design 1504).
 #[test]
