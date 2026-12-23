@@ -1,0 +1,533 @@
+//! Rooms (ryueda 16.E, design 1360's placement): an area of the board,
+//! the sides it holds, the parts that belong in it, and whether anything
+//! else may enter. A room is also a rule scope, `{"region": ID}`.
+
+use super::file::{Contour, CopperLayer, PlacementSide};
+use super::shapes::{BoardShapes, RoomInfo};
+use crate::fault::Fault;
+use crate::query::Query;
+use ryu_board::geom::{Pen, Rect, Stroke};
+use ryu_board::model::Polarity;
+use ryu_board::shape::{Part, Piece, Shape};
+use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+pub const ROOM_KIND: &str = "ryueda.room";
+pub const ROOM_FORMAT: u64 = 1;
+
+/// `boards/<id>/rooms/<room>.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Room {
+    pub contour: Contour,
+    /// The sides the room holds; empty is both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sides: Vec<PlacementSide>,
+    /// The parts that belong in it (a query over parts).
+    pub parts: Query,
+    /// Nothing else may enter.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub strict: bool,
+}
+
+impl Room {
+    /// Whether it holds a part on `side`.
+    pub fn holds(&self, side: PlacementSide) -> bool {
+        self.sides.is_empty() || self.sides.contains(&side)
+    }
+}
+
+/// A room's own faults: its contour's (as a keepout's), a side listed
+/// twice, and a `parts` query using anything but part terms.
+pub fn judge(r: &Room) -> Vec<Fault> {
+    let mut out: Vec<Fault> = super::keepout::contour_fault(&r.contour, "a room's contour")
+        .into_iter()
+        .collect();
+    if r.sides.len() == 2 && r.sides[0] == r.sides[1] {
+        out.push(
+            Fault::error(
+                crate::error::Code::InvalidDocument,
+                "a room lists each side once",
+            )
+            .with("pointer", "/sides"),
+        );
+    }
+    out.extend(super::rules::part_query_fault(&r.parts, "/parts"));
+    out
+}
+
+/// The rooms one item lies in (ryueda 16.E), by ID: wholly inside, and
+/// touching (which holds the inside ones too).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rooms {
+    pub inside: Vec<String>,
+    pub touching: Vec<String>,
+}
+
+/// The rooms each item of a board lies in, by the item's reference: a
+/// part by its owner (`<board>:<label>`), a pad, track or via by its own
+/// (`<board>:track/<id>`). Built once a check; empty on a board with no
+/// rooms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Membership {
+    pub by: BTreeMap<String, Rooms>,
+}
+
+impl Membership {
+    pub fn is_empty(&self) -> bool {
+        self.by.is_empty()
+    }
+}
+
+/// A room's area as bodies: what it covers and its edge.
+pub(crate) struct Area {
+    body: Body,
+    edge: Body,
+    bounds: Option<Rect>,
+}
+
+impl Area {
+    pub(crate) fn of(shape: &Shape, opts: &BodyOptions) -> Area {
+        let mut edge = Shape::default();
+        for part in &shape.parts {
+            if let Piece::Region(r) = &part.piece {
+                for c in std::iter::once(&r.outer).chain(&r.holes) {
+                    edge.parts.push(Part {
+                        polarity: Polarity::Positive,
+                        piece: Piece::Stroke(Stroke {
+                            path: c.edges().to_vec(),
+                            pen: Pen::Round(0),
+                        }),
+                    });
+                }
+            }
+        }
+        Area {
+            body: Body::of_shape(shape, opts),
+            edge: Body::of_shape(&edge, opts),
+            bounds: shape.bounds(),
+        }
+    }
+
+    /// Whether `b` lies wholly inside, clear of the edge: an uncertain
+    /// verdict is not inside.
+    pub(crate) fn holds(&self, b: &Body) -> bool {
+        !b.solids.is_empty()
+            && b.solids
+                .iter()
+                .all(|x| measure::contains(&self.body, x.probe()).is_yes())
+            && measure::touches(b, &self.edge) == Verdict::No
+    }
+
+    /// Whether `b` touches it at all: an uncertain verdict touches.
+    pub(crate) fn touches(&self, b: &Body) -> bool {
+        measure::touches(&self.body, b) != Verdict::No
+    }
+
+    /// Whether a shape's box meets the room's: when not, it is neither
+    /// in nor touching it.
+    fn near(&self, shape: &Shape) -> bool {
+        match (self.bounds, shape.bounds()) {
+            (Some(a), Some(b)) => {
+                a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Whether a room holds an item on these sides (top, bottom).
+fn holds_sides(r: &RoomInfo, sides: [bool; 2]) -> bool {
+    r.sides.is_empty()
+        || (sides[0] && r.sides.contains(&PlacementSide::Top))
+        || (sides[1] && r.sides.contains(&PlacementSide::Bottom))
+}
+
+/// Each item's rooms (ryueda 16.E): a part's body (its courtyard), a
+/// pad's, track's or via's copper, on the sides it is on (an inner
+/// layer's copper is on both).
+pub fn membership(s: &BoardShapes) -> Membership {
+    let mut out = Membership::default();
+    if s.rooms.is_empty() {
+        return out;
+    }
+    let opts = BodyOptions::default();
+    let areas: Vec<(&RoomInfo, Area)> = s
+        .rooms
+        .iter()
+        .map(|r| (r, Area::of(&r.shape, &opts)))
+        .collect();
+    let board = s.rooms[0]
+        .reference
+        .split_once(":room/")
+        .map_or("", |(b, _)| b)
+        .to_owned();
+    let n = s.n();
+    let mut judge = |reference: String, shape: &Shape, sides: [bool; 2]| {
+        let mut got = Rooms::default();
+        let mut body: Option<Body> = None;
+        for (r, a) in &areas {
+            if !holds_sides(r, sides) || !a.near(shape) {
+                continue;
+            }
+            let b = body.get_or_insert_with(|| Body::of_shape(shape, &opts));
+            if a.holds(b) {
+                got.inside.push(r.id.clone());
+                got.touching.push(r.id.clone());
+            } else if a.touches(b) {
+                got.touching.push(r.id.clone());
+            }
+        }
+        if !got.touching.is_empty() {
+            out.by.insert(reference, got);
+        }
+    };
+    for c in &s.courtyards {
+        judge(c.owner.clone(), &c.shape, [!c.bottom, c.bottom]);
+    }
+    for p in &s.pads {
+        judge(p.reference.clone(), &p.copper, [!p.bottom, p.bottom]);
+    }
+    for t in &s.tracks {
+        let sides = match t.layer {
+            CopperLayer::Top => [true, false],
+            CopperLayer::Bottom => [false, true],
+            CopperLayer::Inner(_) => [true, true],
+        };
+        judge(format!("{board}:track/{}", t.id), &t.shape, sides);
+    }
+    for v in &s.vias {
+        let (top, bottom) = (v.from == 0, v.to + 1 >= n);
+        let sides = if top || bottom {
+            [top, bottom]
+        } else {
+            [true, true]
+        };
+        judge(format!("{board}:via/{}", v.id), &v.shape, sides);
+    }
+    out
+}
+
+/// `room_outside` and `room_intruder` (ryueda 16.E): a part a room's
+/// query names that isn't wholly inside it, and a part it doesn't name
+/// inside a strict room. A room whose sides leave out the part's side
+/// judges it as not belonging. Errors; each names the room and the part,
+/// so an edit of either judges the pair again.
+pub fn findings(
+    s: &BoardShapes,
+    rules: &super::rules::Rules,
+    board: &str,
+    scope: super::drc::Scope,
+) -> Vec<super::drc::Finding> {
+    use crate::error::Code;
+    use crate::fault::Severity;
+    let mut out = Vec::new();
+    if s.rooms.is_empty() {
+        return out;
+    }
+    let opts = BodyOptions::default();
+    let labels = rules.labels();
+    let bodies: Vec<Body> = s
+        .courtyards
+        .iter()
+        .map(|c| Body::of_shape(&c.shape, &opts))
+        .collect();
+    for r in &s.rooms {
+        let area = Area::of(&r.shape, &opts);
+        for (c, body) in s.courtyards.iter().zip(&bodies) {
+            if !scope.reference(&c.owner) && !scope.reference(&r.reference) {
+                continue;
+            }
+            scope.judging();
+            let side = if c.bottom {
+                PlacementSide::Bottom
+            } else {
+                PlacementSide::Top
+            };
+            let named = r.parts.matches(&rules.subject_owner(&c.owner, &labels));
+            let belongs = named && (r.sides.is_empty() || r.sides.contains(&side));
+            let refs = vec![r.reference.clone(), c.owner.clone()];
+            let details = json!({"room": r.reference, "part": c.owner});
+            if belongs && !area.holds(body) {
+                out.push(super::drc::finding(
+                    Code::RoomOutside,
+                    Severity::Error,
+                    board,
+                    refs,
+                    format!(
+                        "{} belongs in room {} and isn't wholly inside it",
+                        c.owner, r.reference
+                    ),
+                    details,
+                ));
+            } else if !belongs && r.strict && area.touches(body) {
+                let why = if named {
+                    format!(
+                        "{} is in strict room {} on a side it doesn't hold",
+                        c.owner, r.reference
+                    )
+                } else {
+                    format!(
+                        "{} is in strict room {}, which it doesn't belong to",
+                        c.owner, r.reference
+                    )
+                };
+                out.push(super::drc::finding(
+                    Code::RoomIntruder,
+                    Severity::Error,
+                    board,
+                    refs,
+                    why,
+                    details,
+                ));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Code;
+    use serde_json::json;
+
+    fn square() -> serde_json::Value {
+        json!({"start": [0, 0], "edges": [
+            {"type": "line", "to": [20000000, 0]},
+            {"type": "line", "to": [20000000, 10000000]},
+            {"type": "line", "to": [0, 10000000]},
+            {"type": "line", "to": [0, 0]}]})
+    }
+
+    #[test]
+    fn a_room_reads_and_writes_canonically() {
+        let v = json!({"kind": ROOM_KIND, "format": 1, "contour": square(),
+            "sides": ["top"], "parts": {"part": "U*"}, "strict": true});
+        let r: Room = crate::doc::from_value(v.clone(), "r.json", ROOM_KIND, 1).unwrap();
+        assert_eq!(r.sides, vec![PlacementSide::Top]);
+        assert!(r.strict && r.holds(PlacementSide::Top) && !r.holds(PlacementSide::Bottom));
+        assert_eq!(crate::doc::to_value(&r, ROOM_KIND, 1), v);
+        assert!(judge(&r).is_empty());
+        let plain = json!({"kind": ROOM_KIND, "format": 1, "contour": square(),
+            "parts": {"part": "U*"}});
+        let r: Room = crate::doc::from_value(plain.clone(), "r.json", ROOM_KIND, 1).unwrap();
+        assert!(!r.strict && r.holds(PlacementSide::Bottom));
+        assert_eq!(crate::doc::to_value(&r, ROOM_KIND, 1), plain);
+    }
+
+    use crate::board::drc::Scope;
+    use crate::board::file::CopperLayer;
+    use crate::board::rules::{PartFacts, Rules};
+    use crate::board::testing::{MM, UM, board};
+
+    fn rules_for(file: serde_json::Value, parts: &[&str]) -> Rules {
+        let f = serde_json::from_value(file).unwrap();
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L),
+            Some(f),
+            Default::default(),
+        );
+        for p in parts {
+            r.parts.insert(
+                p.to_lowercase(),
+                PartFacts {
+                    refdes: Some((*p).into()),
+                    ..PartFacts::default()
+                },
+            );
+        }
+        r
+    }
+
+    #[test]
+    fn a_rooms_part_outside_it_and_a_foreign_part_inside_are_errors() {
+        let mut s = board(30 * MM, 20 * MM);
+        s.room(
+            "power",
+            (0, 0, 10 * MM, 10 * MM),
+            json!({"part": "U*"}),
+            true,
+        )
+        .courtyard("U1", (14 * MM, 5 * MM), (4 * MM, 4 * MM), false)
+        .courtyard("U2", (5 * MM, 5 * MM), (4 * MM, 4 * MM), false)
+        .courtyard("U3", (10 * MM, 5 * MM), (4 * MM, 4 * MM), false)
+        .courtyard("R1", (2 * MM, 2 * MM), (2 * MM, MM), false)
+        .courtyard("R2", (20 * MM, 15 * MM), (2 * MM, MM), false);
+        let rules = rules_for(json!({}), &["U1", "U2", "U3", "R1", "R2"]);
+        let f = findings(&s, &rules, "b", Scope::All);
+        let of = |c: Code| -> Vec<&str> {
+            let mut v: Vec<&str> = f
+                .iter()
+                .filter(|x| x.code == c)
+                .map(|x| x.details["part"].as_str().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        // U3 straddles the room's edge: not wholly inside.
+        assert_eq!(of(Code::RoomOutside), ["b:U1", "b:U3"], "{f:#?}");
+        assert_eq!(of(Code::RoomIntruder), ["b:R1"], "{f:#?}");
+        assert!(
+            f.iter()
+                .all(|x| x.severity == crate::fault::Severity::Error)
+        );
+        assert_eq!(f[0].details["room"], "b:room/power");
+        assert!(f[0].refs.contains(&"b:room/power".to_owned()));
+        // Lenient, the room lets R1 be.
+        s.rooms[0].strict = false;
+        assert!(of_code(&findings(&s, &rules, "b", Scope::All), Code::RoomIntruder).is_empty());
+        // A room for the bottom only judges a top part as not belonging.
+        s.rooms[0].strict = true;
+        s.rooms[0].sides = vec![PlacementSide::Bottom];
+        let f = findings(&s, &rules, "b", Scope::All);
+        assert!(of_code(&f, Code::RoomOutside).is_empty(), "{f:#?}");
+        let mut intruders = of_code(&f, Code::RoomIntruder);
+        intruders.sort();
+        assert_eq!(intruders, ["b:R1", "b:U2", "b:U3"], "{f:#?}");
+    }
+
+    fn of_code(f: &[crate::board::drc::Finding], c: Code) -> Vec<String> {
+        f.iter()
+            .filter(|x| x.code == c)
+            .map(|x| x.details["part"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn membership_is_inside_or_touching_on_the_rooms_sides() {
+        let mut s = board(30 * MM, 20 * MM);
+        s.room(
+            "hv",
+            (0, 0, 10 * MM, 10 * MM),
+            json!({"everything": true}),
+            false,
+        )
+        .courtyard("U1", (5 * MM, 5 * MM), (2 * MM, 2 * MM), false)
+        .courtyard("U2", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false)
+        .courtyard("U3", (20 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let m = membership(&s);
+        let rooms = |r: &str| m.by.get(r).cloned().unwrap_or_default();
+        assert_eq!(rooms("b:U1").inside, ["hv"]);
+        assert_eq!(rooms("b:U1").touching, ["hv"]);
+        assert!(rooms("b:U2").inside.is_empty());
+        assert_eq!(rooms("b:U2").touching, ["hv"]);
+        assert!(!m.by.contains_key("b:U3"));
+        s.rooms[0].sides = vec![PlacementSide::Bottom];
+        assert!(
+            membership(&s).is_empty(),
+            "a top part isn't in a bottom room"
+        );
+        assert!(membership(&board(10 * MM, 10 * MM)).is_empty());
+    }
+
+    #[test]
+    fn a_room_scopes_a_rule() {
+        let mut s = board(30 * MM, 20 * MM);
+        // Two pairs of tracks 400 µm apart edge to edge: one pair in room
+        // hv, the other outside it.
+        s.room(
+            "hv",
+            (0, 0, 10 * MM, 10 * MM),
+            json!({"everything": true}),
+            false,
+        )
+        .track(
+            "ta",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(MM, MM), (9 * MM, MM)],
+        )
+        .track(
+            "tb",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(MM, 1600 * UM), (9 * MM, 1600 * UM)],
+        )
+        .track(
+            "tc",
+            "c",
+            CopperLayer::Top,
+            200 * UM,
+            &[(12 * MM, MM), (20 * MM, MM)],
+        )
+        .track(
+            "td",
+            "d",
+            CopperLayer::Top,
+            200 * UM,
+            &[(12 * MM, 1600 * UM), (20 * MM, 1600 * UM)],
+        );
+        let mut rules = rules_for(
+            json!({"scoped": {"hv": {"priority": 1, "scope": {"region": "hv"},
+                "set": {"clearance_nm": 1000000}}}}),
+            &[],
+        );
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        let conn = crate::board::connect::connect("b", &s);
+        let f = crate::board::drc::clearance(&conn, &rules, Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["rule"], "rule:hv");
+        assert!(f[0].refs.iter().any(|r| r.ends_with("track/ta")), "{f:#?}");
+        // A pair crossing the room's edge isn't in it, but touches it.
+        let mut s = board(30 * MM, 20 * MM);
+        s.room(
+            "hv",
+            (0, 0, 10 * MM, 10 * MM),
+            json!({"everything": true}),
+            false,
+        )
+        .track(
+            "ta",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(8 * MM, MM), (14 * MM, MM)],
+        )
+        .track(
+            "tb",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(8 * MM, 1600 * UM), (14 * MM, 1600 * UM)],
+        );
+        let conn = crate::board::connect::connect("b", &s);
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        let f = crate::board::drc::clearance(&conn, &rules, Scope::All);
+        assert!(f.is_empty(), "region asks for wholly inside: {f:#?}");
+        let mut rules = rules_for(
+            json!({"scoped": {"hv": {"priority": 1, "scope": {"touching": "hv"},
+                "set": {"clearance_nm": 1000000}}}}),
+            &[],
+        );
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        let f = crate::board::drc::clearance(&conn, &rules, Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["rule"], "rule:hv");
+    }
+
+    #[test]
+    fn a_rooms_parts_query_takes_part_terms_only() {
+        let mut r: Room = serde_json::from_value(json!({"contour": square(),
+            "parts": {"net": "GND"}, "sides": ["top", "top"]}))
+        .unwrap();
+        let f = judge(&r);
+        let got: Vec<(Code, &str)> = f
+            .iter()
+            .map(|x| (x.error.code, x.error.details["pointer"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Code::InvalidDocument, "/sides"),
+                (Code::InvalidDocument, "/parts"),
+            ]
+        );
+        r.contour.edges.truncate(1);
+        assert_eq!(judge(&r)[0].error.code, Code::BoardContourInvalid);
+    }
+}

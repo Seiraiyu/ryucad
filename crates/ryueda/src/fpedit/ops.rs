@@ -327,6 +327,9 @@ pub struct AddKeepout {
     pub polygon: Vec<Point>,
     pub keeps: Vec<Keep>,
     pub layers: Vec<String>,
+    /// An access keepout's height (ryueda 16.E): parts taller are kept out.
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub max_height: Nullable<Length>,
 }
 
 /// `set` a keepout's fields.
@@ -340,6 +343,8 @@ pub struct SetKeepout {
     pub keeps: Nullable<Vec<Keep>>,
     #[serde(default, skip_serializing_if = "Nullable::is_absent")]
     pub layers: Nullable<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub max_height: Nullable<Length>,
 }
 
 /// `move` a keepout `by` `[dx, dy]`.
@@ -795,7 +800,11 @@ mod tests {
              "keeps": ["tracks", "vias"], "layers": ["copper.top"]},
             {"op": "add", "keepout": "k1", "polygon": [[1, -1], [2, -1], [2, 2]],
              "keeps": ["copper", "pads", "pours", "placements", "holes"], "layers": ["copper.top"]},
+            {"op": "add", "keepout": "legs", "polygon": [[0, 0], ["1", 0], ["1", "1"]],
+             "keeps": ["placements"], "layers": ["copper.bottom"], "max_height": "0mm"},
             {"op": "set", "keepout": "k1", "keeps": ["tracks"], "layers": null},
+            {"op": "set", "keepout": "legs", "max_height": "1.5mm"},
+            {"op": "set", "keepout": "legs", "max_height": null},
             {"op": "move", "keepout": "k1", "by": [0, "-1"]},
             {"op": "remove", "keepout": "k1"}
         ]));

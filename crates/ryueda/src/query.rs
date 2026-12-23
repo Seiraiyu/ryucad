@@ -226,8 +226,10 @@ pub enum Query {
     Value(String),
     /// A parameter compared as `parts search` compares it.
     Param(Param),
-    /// A library component's category (16.E opens it to rule scopes).
+    /// A library component's category (a rule scope since ryueda 16.E).
     Category(String),
+    /// A part class by ID (`rules.json`'s `part_classes`; ryueda 16.E).
+    PartClass(String),
     /// Within a distance of what `of` matches (boards only).
     Within(Within),
     /// Schematic only (ryueda 18.D): a component's library component,
@@ -245,8 +247,12 @@ pub enum Query {
     Idiom(String),
     /// Schematic only: whether a component is marked do-not-populate.
     Dnp(bool),
-    /// Schematic only: the region a component is drawn in, by its title.
+    /// On a schematic, the region a component is drawn in, by its title (a
+    /// pattern); on a board, a room by its ID (ryueda 16.E).
     Region(String),
+    /// Board only: a room the item touches, by its ID (ryueda 16.E):
+    /// `region` asks for one it lies wholly inside.
+    Touching(String),
     /// Schematic only: comparisons over the subject's attributes
     /// (`voltage > 3.6 V`, `pins >= 8`; [`crate::rulelang::cmp`]).
     Where(String),
@@ -323,6 +329,13 @@ pub struct Subject<'a> {
     pub idiom: Option<&'a [String]>,
     pub dnp: Option<bool>,
     pub region: Option<&'a str>,
+    /// The part classes its part is in (ryueda 16.E).
+    pub part_classes: Option<&'a [String]>,
+    /// The rooms it lies in, by ID (ryueda 16.E): a board subject's
+    /// regions, which `region` matches exactly.
+    pub regions: Option<&'a [String]>,
+    /// The rooms it touches, by ID (ryueda 16.E), the ones it lies in too.
+    pub regions_touching: Option<&'a [String]>,
     pub attrs: Option<&'a Attrs>,
 }
 
@@ -414,7 +427,13 @@ impl Query {
             Query::PinType(t) => s.pin_type.map(|x| x.eq_ignore_ascii_case(t)),
             Query::Idiom(i) => s.idiom.map(|v| v.iter().any(|x| x.eq_ignore_ascii_case(i))),
             Query::Dnp(b) => s.dnp.map(|d| d == *b),
-            Query::Region(p) => s.region.map(|r| whole(p, r)),
+            Query::Region(p) => match (s.regions, s.region) {
+                (Some(rooms), _) => Some(rooms.iter().any(|r| r == p)),
+                (None, Some(r)) => Some(whole(p, r)),
+                (None, None) => None,
+            },
+            Query::Touching(r) => s.regions_touching.map(|v| v.iter().any(|x| x == r)),
+            Query::PartClass(c) => s.part_classes.map(|v| v.iter().any(|x| x == c)),
             Query::Where(w) => {
                 let w = crate::rulelang::cmp::Where::parse(w).ok()?;
                 let attrs = s.attrs?;
@@ -499,6 +518,8 @@ impl Query {
                 }
             }
             Query::PinType(t) | Query::Idiom(t) if t.trim().is_empty() => Some("name one".into()),
+            Query::PartClass(c) if c.trim().is_empty() => Some("name a part class".into()),
+            Query::Touching(r) if r.trim().is_empty() => Some("name a room".into()),
             Query::Where(w) => crate::rulelang::cmp::Where::parse(w).err(),
             _ => None,
         }
@@ -513,7 +534,6 @@ impl Query {
             Query::Tag(_) => Some("tag"),
             Query::Value(_) => Some("value"),
             Query::Param(_) => Some("param"),
-            Query::Category(_) => Some("category"),
             Query::Within(_) => Some("within"),
             Query::Libcomp(_)
             | Query::Name(_)
@@ -521,7 +541,6 @@ impl Query {
             | Query::PinType(_)
             | Query::Idiom(_)
             | Query::Dnp(_)
-            | Query::Region(_)
             | Query::Where(_) => {
                 return Some(format!(
                     "{} is a schematic term; a board rule's scope can't use it",
@@ -568,6 +587,8 @@ impl Query {
             Query::Idiom(_) => "idiom",
             Query::Dnp(_) => "dnp",
             Query::Region(_) => "region",
+            Query::Touching(_) => "touching",
+            Query::PartClass(_) => "part_class",
             Query::Where(_) => "where",
         }
     }
@@ -587,6 +608,7 @@ impl Query {
                 | Query::Footprint(_)
                 | Query::DiffPair(_)
                 | Query::Within(_)
+                | Query::PartClass(_)
                 | Query::Finding(_) => Some(format!(
                     "{} is a board term; a schematic rule can't use it",
                     q.key()
@@ -664,6 +686,39 @@ mod tests {
 
     fn q(v: serde_json::Value) -> Query {
         serde_json::from_value(v).unwrap()
+    }
+
+    /// ryueda 16.E: a part class and a board room match a board subject,
+    /// and both are rule scopes; so is a part's category.
+    #[test]
+    fn part_class_and_region_match_board_subjects() {
+        let classes = vec!["passives".to_owned()];
+        let rooms = vec!["power".to_owned()];
+        let s = Subject {
+            part_classes: Some(&classes),
+            regions: Some(&rooms),
+            ..Subject::default()
+        };
+        assert!(q(json!({"part_class": "passives"})).matches(&s));
+        assert!(!q(json!({"part_class": "ics"})).matches(&s));
+        assert!(q(json!({"region": "power"})).matches(&s));
+        assert!(
+            !q(json!({"region": "pow*"})).matches(&s),
+            "a board region is a room's ID, not a pattern"
+        );
+        assert_eq!(q(json!({"region": "power"})).scope_fault(), None);
+        assert_eq!(q(json!({"part_class": "passives"})).scope_fault(), None);
+        assert_eq!(q(json!({"category": "resistor"})).scope_fault(), None);
+        assert!(q(json!({"part_class": ""})).scope_fault().is_some());
+        // Absent facts give no verdict, as every term's do.
+        assert!(!q(json!({"part_class": "passives"})).matches(&Subject::default()));
+        assert!(!q(json!({"region": "power"})).matches(&Subject::default()));
+        // The schematic's region stays a title pattern.
+        let t = Subject {
+            region: Some("Power supply"),
+            ..Subject::default()
+        };
+        assert!(q(json!({"region": "power*"})).matches(&t));
     }
 
     /// ryueda 16.C: `pour` takes a plane (a whole pour), `plane` only that.
@@ -835,14 +890,21 @@ mod tests {
             json!({"tag": "dnp"}),
             json!({"value": "1k"}),
             json!({"param": {"name": "resistance", "op": "=", "value": "1k"}}),
-            json!({"category": "resistor"}),
             json!({"within": {"distance_nm": 1, "of": {"kind": "via"}}}),
             json!({"kind": "part"}),
             json!({"kind": "label"}),
         ] {
             assert!(q(v.clone()).scope_fault().is_some(), "{v}");
         }
-        for v in [json!({"kind": "via"}), json!({"net": "GND"})] {
+        // ryueda 16.E opens a part's category, its part classes and a
+        // board's rooms to rule scopes (design 1360).
+        for v in [
+            json!({"kind": "via"}),
+            json!({"net": "GND"}),
+            json!({"category": "resistor"}),
+            json!({"part_class": "passives"}),
+            json!({"region": "power"}),
+        ] {
             assert_eq!(q(v.clone()).scope_fault(), None, "{v}");
         }
         // own_fault judges the selection terms' own form.

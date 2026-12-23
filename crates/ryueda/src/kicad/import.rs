@@ -267,6 +267,7 @@ pub(crate) fn component(
         footprints,
         sim: None,
         si: None,
+        jumper: None,
         pin_data: BTreeMap::new(),
         footprint_only: false,
     };
@@ -315,7 +316,71 @@ pub(crate) fn component(
             },
         }
     }
+    if let Some((_, fp)) = props.iter().find(|(k, _)| k == "Footprint") {
+        if jumper_footprint(fp) {
+            c.category = Some(ryueda_parts::category::Category::Jumper);
+        }
+        if let Some((l, name)) = fp.split_once(':')
+            && l == "Jumper"
+        {
+            c.jumper = kicad_jumper(name);
+        }
+    }
     c
+}
+
+/// The jumper a KiCad `Jumper` library symbol or footprint name states
+/// (ryueda 16.E): `SolderJumper…` a solder jumper, `Jumper…` a pin-header
+/// one; `_Bridged`, `_NC` bridged and `_Open`, `_NO` open; `_Bridged12`,
+/// `_Bridged123` the pads bridged. `None` for a name that states no
+/// state.
+pub(crate) fn kicad_jumper(name: &str) -> Option<crate::libcomp::Jumper> {
+    use crate::libcomp::{Jumper, JumperKind, JumperState};
+    let kind = if name.starts_with("SolderJumper") {
+        JumperKind::Solder
+    } else if name.starts_with("Jumper") {
+        JumperKind::Header
+    } else {
+        return None;
+    };
+    name.split(['_', '-']).find_map(|t| {
+        let (default, groups) = match t {
+            "Open" | "NO" => (JumperState::Open, Vec::new()),
+            "NC" => (JumperState::Bridged, Vec::new()),
+            t => {
+                let pads = t.strip_prefix("Bridged")?;
+                if !pads.chars().all(|c| c.is_ascii_digit()) {
+                    return None;
+                }
+                let group: Vec<String> = pads.chars().map(String::from).collect();
+                let groups = if group.len() >= 2 {
+                    vec![group]
+                } else {
+                    Vec::new()
+                };
+                (JumperState::Bridged, groups)
+            }
+        };
+        Some(Jumper {
+            kind,
+            default,
+            groups,
+        })
+    })
+}
+
+/// Whether a KiCad symbol library is KiCad's own `Jumper` one (ryueda 16.E):
+/// its parts are solder, wire and header jumpers.
+pub(crate) fn jumper_symbol_library(library: &str) -> bool {
+    library == "Jumper"
+}
+
+/// Whether a KiCad footprint ID, `<lib>:<name>`, is one of KiCad's solder
+/// jumpers: the `Jumper` library, a name starting `SolderJumper` (ryueda 16.E).
+pub(crate) fn jumper_footprint(lib_id: &str) -> bool {
+    lib_id
+        .split_once(':')
+        .is_some_and(|(l, n)| l == "Jumper" && n.starts_with("SolderJumper"))
 }
 
 /// Where a model was found, or every place tried.
@@ -850,6 +915,13 @@ pub fn plan_with(
             }
         }
         let mut c = component(&props, LibRef::local(sid), uses);
+        if jumper_symbol_library(klib) {
+            c.category = Some(ryueda_parts::category::Category::Jumper);
+            // The symbol's name states the jumper over its footprint's.
+            if let Some(j) = kicad_jumper(n) {
+                c.jumper = Some(j);
+            }
+        }
         let symbol_pins: Vec<String> = drawing
             .as_ref()
             .map(|s| s.pins.keys().cloned().collect())
@@ -963,6 +1035,107 @@ mod vocabulary_tests {
         );
         assert!(!c.parameters.contains_key("Voltage Rating"));
         assert_eq!(crate::libcomp::format_of(&c), 1);
+    }
+
+    #[test]
+    fn kicads_jumper_symbols_and_footprints_give_the_jumper_category() {
+        use ryueda_parts::category::Category;
+        let props = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect()
+        };
+        let sym = || LibRef::local(crate::id::Id::parse("x", "symbol").unwrap());
+        assert!(jumper_symbol_library("Jumper"));
+        assert!(!jumper_symbol_library("Device"));
+        let c = component(
+            &props(&[
+                ("Reference", "X"),
+                (
+                    "Footprint",
+                    "Jumper:SolderJumper-2_P1.3mm_Open_RoundedPad1.0x1.5mm",
+                ),
+            ]),
+            sym(),
+            vec![],
+        );
+        assert_eq!(c.category, Some(Category::Jumper));
+        assert_eq!(
+            c.jumper.as_ref().map(|j| j.default),
+            Some(crate::libcomp::JumperState::Open)
+        );
+        // A header jumper's footprint, or another library's, says nothing.
+        for fp in [
+            "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical",
+            "Jumper:Jumper_2_P2.54mm",
+            "Resistor_SMD:R_0402_1005Metric",
+        ] {
+            let c = component(
+                &props(&[("Reference", "R"), ("Footprint", fp)]),
+                sym(),
+                vec![],
+            );
+            assert_eq!(c.category, None, "{fp}");
+        }
+    }
+
+    #[test]
+    fn kicads_solder_jumper_names_give_the_state() {
+        use crate::libcomp::{Jumper, JumperKind, JumperState};
+        let j = |kind, default, groups: &[&[&str]]| {
+            Some(Jumper {
+                kind,
+                default,
+                groups: groups
+                    .iter()
+                    .map(|g| g.iter().map(|x| (*x).to_owned()).collect())
+                    .collect(),
+            })
+        };
+        use JumperKind::{Header, Solder};
+        use JumperState::{Bridged, Open};
+        for (name, want) in [
+            ("SolderJumper_2_Bridged", j(Solder, Bridged, &[])),
+            ("SolderJumper_2_Open", j(Solder, Open, &[])),
+            ("SolderJumper_3_Open", j(Solder, Open, &[])),
+            (
+                "SolderJumper_3_Bridged12",
+                j(Solder, Bridged, &[&["1", "2"]]),
+            ),
+            (
+                "SolderJumper_3_Bridged123",
+                j(Solder, Bridged, &[&["1", "2", "3"]]),
+            ),
+            (
+                "SolderJumper-2_P1.3mm_Bridged_RoundedPad1.0x1.5mm",
+                j(Solder, Bridged, &[]),
+            ),
+            (
+                "SolderJumper-3_P1.3mm_Bridged12_RoundedPad1.0x1.5mm",
+                j(Solder, Bridged, &[&["1", "2"]]),
+            ),
+            ("Jumper_2_Open", j(Header, Open, &[])),
+            ("Jumper_NC_Small", j(Header, Bridged, &[])),
+            ("Jumper_NO_Small", j(Header, Open, &[])),
+            ("Jumper_2_P2.54mm", None),
+            ("R_0402", None),
+        ] {
+            assert_eq!(kicad_jumper(name), want, "{name}");
+        }
+        let props: Vec<(String, String)> = vec![
+            ("Reference".into(), "JP".into()),
+            (
+                "Footprint".into(),
+                "Jumper:SolderJumper-2_P1.3mm_Bridged_RoundedPad1.0x1.5mm".into(),
+            ),
+        ];
+        let c = component(
+            &props,
+            LibRef::local(crate::id::Id::parse("x", "symbol").unwrap()),
+            vec![],
+        );
+        assert_eq!(c.jumper, j(Solder, Bridged, &[]));
     }
 }
 

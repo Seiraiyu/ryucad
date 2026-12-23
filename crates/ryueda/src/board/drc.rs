@@ -365,7 +365,17 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             }),
         ));
     }
+    let mut mismatched: BTreeSet<usize> = BTreeSet::new();
     for s in &c.report.shorts {
+        // ryueda 16.E: a jumper's or net tie's own copper between its
+        // pads is the tie, not a short; an open jumper's is a mismatch.
+        let nets: BTreeSet<&String> = s.nets.iter().map(|(n, _)| n).collect();
+        if let Some(ts) = own_ties(c, &nets, &s.island) {
+            for t in ts {
+                tie_mismatch(c, t, &mut mismatched, &mut out);
+            }
+            continue;
+        }
         let refs: Vec<String> = s
             .nets
             .iter()
@@ -585,13 +595,129 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
 /// Islands no netlist point landed on whose items claim two nets or more:
 /// the compare has no pad to judge them by, and clearance sees one
 /// island, so they are shorts here, with the touching pairs of items.
+/// The ties whose own copper alone makes a short (ryueda 16.E), by
+/// their indices in the board's ties, or `None` when other copper makes
+/// it. They are the ties whose pads' nets, two or more, are all the
+/// short's and whose part has copper graphics on the island, and their
+/// nets together are exactly the short's. Taking
+/// those graphics out of the island, no piece left joins items of two
+/// nets: the bridges alone join them. Tracks on a jumper's pads keep
+/// their nets apart; any other copper between the nets (a track, another
+/// part's) is a short as ever.
+fn own_ties(
+    c: &Connectivity,
+    nets: &BTreeSet<&String>,
+    island: &IslandId<Key>,
+) -> Option<Vec<usize>> {
+    if nets.len() < 2 || c.built.ties.is_empty() {
+        return None;
+    }
+    let isl = c.copper.island(&Node::Piece(island.0.clone(), island.1))?;
+    let mut parts: BTreeSet<&str> = BTreeSet::new();
+    let ties: Vec<usize> = c
+        .built
+        .ties
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            let tied: BTreeSet<&String> = t.pads.iter().filter_map(|p| p.2.as_ref()).collect();
+            tied.len() >= 2
+                && tied.is_subset(nets)
+                && isl
+                    .items
+                    .iter()
+                    .any(|k| matches!(k, Key::Graphic { occ, .. } if *occ == t.occurrence))
+        })
+        .map(|(i, t)| {
+            parts.insert(t.occurrence.as_str());
+            i
+        })
+        .collect();
+    if ties.is_empty() {
+        return None;
+    }
+    // The ties' nets together must be exactly the short's: a third net
+    // touching a bridge is a short the ties don't excuse (jumpers in
+    // series still cover theirs).
+    let covered: BTreeSet<&String> = ties
+        .iter()
+        .flat_map(|&i| c.built.ties[i].pads.iter().filter_map(|p| p.2.as_ref()))
+        .collect();
+    if &covered != nets {
+        return None;
+    }
+    let bridge = |k: &Key| matches!(k, Key::Graphic { occ, .. } if parts.contains(occ.as_str()));
+    // The island's pieces less the bridges, grouped by touch: no group
+    // may claim two nets.
+    let mut seen: BTreeSet<Node<Key>> = BTreeSet::new();
+    for (k, i) in &isl.pieces {
+        let n = Node::Piece(k.clone(), *i);
+        if bridge(k) || seen.contains(&n) {
+            continue;
+        }
+        let mut claims: BTreeSet<String> = BTreeSet::new();
+        let mut todo = vec![n.clone()];
+        seen.insert(n);
+        while let Some(x) = todo.pop() {
+            if let Node::Piece(k, _) = &x
+                && let Some(net) = c.copper.item(k).and_then(|it| it.net.clone())
+            {
+                claims.insert(net);
+                if claims.len() > 1 {
+                    return None;
+                }
+            }
+            for y in c.copper.contacts(&x) {
+                if matches!(&y, Node::Piece(k, _) if bridge(k)) || seen.contains(&y) {
+                    continue;
+                }
+                seen.insert(y.clone());
+                todo.push(y);
+            }
+        }
+    }
+    Some(ties)
+}
+
+/// An open jumper's copper joining its pads (ryueda 16.E): one
+/// `jumper_state_mismatch` a tie, however many shorts its copper makes.
+/// The tie's pads' nets are always all the short's (see [`own_ties`]).
+/// A bridged one's is its tie, and nothing is said.
+fn tie_mismatch(c: &Connectivity, t: usize, done: &mut BTreeSet<usize>, out: &mut Vec<Finding>) {
+    let tie = &c.built.ties[t];
+    if tie.state != crate::libcomp::JumperState::Open || !done.insert(t) {
+        return;
+    }
+    let pads = tie.numbers();
+    out.push(finding(
+        Code::JumperStateMismatch,
+        Severity::Error,
+        c.built.board.as_str(),
+        vec![tie.owner.clone()],
+        format!(
+            "{} is open, but its copper joins pads {}",
+            tie.owner,
+            pads.join(", ")
+        ),
+        json!({"part": tie.owner, "state": "open", "pads": pads}),
+    ));
+}
+
 fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
     let board = c.built.board.as_str();
     let net_of = |k: &Key| c.copper.item(k).and_then(|it| it.net.clone());
     let mut out = Vec::new();
+    let mut mismatched: BTreeSet<usize> = BTreeSet::new();
     for island in c.view.iter() {
         let claims: BTreeSet<&String> = island.claims.iter().collect();
         if claims.len() < 2 || pointed(c, &island.id) {
+            continue;
+        }
+        // ryueda 16.E: an island of a jumper's own copper alone.
+        if let Some(ts) = own_ties(c, &claims, &island.id) {
+            for t in ts {
+                tie_mismatch(c, t, &mut mismatched, &mut out);
+            }
             continue;
         }
         let mut contacts: BTreeSet<[String; 2]> = BTreeSet::new();
@@ -912,6 +1038,20 @@ pub(crate) fn subject_of<'a>(
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
         s.category = p.category.as_deref();
+        s.part_classes = Some(&p.classes);
+    }
+    // Its rooms (ryueda 16.E), by its own reference: only a board with
+    // rooms asks.
+    if !rules.rooms.is_empty() {
+        let board = c.built.board.as_str();
+        let reference = match k {
+            Key::Pad { occ, pad, .. } => c.built.pads.get(&(occ.clone(), pad.clone())).cloned(),
+            Key::Track(id) => Some(format!("{board}:track/{id}")),
+            Key::Via(id, _) => Some(format!("{board}:via/{id}")),
+            Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
+            _ => None,
+        };
+        rules.in_rooms(&mut s, reference.as_deref().unwrap_or(""));
     }
     s
 }
@@ -1583,8 +1723,82 @@ fn mask_slivers_in(
 /// than the pad (`drc_mask_on_pad`, a warning), paste on a pad its
 /// footprint forbids (`drc_paste_forbidden`, an error), or paste past
 /// the pad (`drc_paste_off_pad`, a warning). Exact: a change of 0 or
-/// more covers a pad's copper on every pad shape.
+/// more covers a pad's copper on every pad shape. And paste of an open
+/// jumper's own joining two or more of its group's pads (ryueda 16.E):
+/// `drc_paste_forbidden`, since it would solder the jumper shut.
 pub fn pad_openings(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
+    let mut out = open_jumper_paste(s, board, &scope);
+    out.extend(pad_openings_alone(s, board, &scope));
+    out
+}
+
+/// An open jumper's paste across its gap (ryueda 16.E): each of its
+/// part's paste shapes on a side touching two or more of a group's pads
+/// there, one finding apiece.
+fn open_jumper_paste(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
+    let opts = BodyOptions::default();
+    let mut out = Vec::new();
+    for t in &s.ties {
+        if t.state != crate::libcomp::JumperState::Open {
+            continue;
+        }
+        let pads: Vec<&super::shapes::PadInfo> = s
+            .pads
+            .iter()
+            .filter(|p| p.occurrence == t.occurrence && t.pads.iter().any(|q| q.0 == p.pad))
+            .collect();
+        if !scope.reference(&t.owner) && !pads.iter().any(|p| scope.reference(&p.reference)) {
+            continue;
+        }
+        scope.judging();
+        for (side, paste) in ["paste.top", "paste.bottom"].into_iter().enumerate() {
+            let on: Vec<(&super::shapes::PadInfo, Body)> = pads
+                .iter()
+                .filter(|p| if side == 0 { p.top } else { p.bottom })
+                .map(|p| (*p, Body::of_shape(&p.copper, &opts)))
+                .collect();
+            if on.len() < 2 {
+                continue;
+            }
+            for (owner, shape) in s.layers.get(paste).into_iter().flatten() {
+                if *owner != t.owner {
+                    continue;
+                }
+                let body = Body::of_shape(shape, &opts);
+                let mut hit: Vec<String> = on
+                    .iter()
+                    .filter(|(_, b)| measure::touches(&body, b) != Verdict::No)
+                    .filter_map(|(p, _)| p.number.clone())
+                    .collect();
+                hit.sort();
+                hit.dedup();
+                if hit.len() < 2 {
+                    continue;
+                }
+                out.push(finding(
+                    Code::DrcPasteForbidden,
+                    Severity::Error,
+                    board,
+                    vec![t.owner.clone()],
+                    format!(
+                        "{} is open, but its paste on {paste} joins pads {}: it would be soldered shut",
+                        t.owner,
+                        hit.join(", ")
+                    ),
+                    json!({
+                        "layer": paste,
+                        "jumper": t.owner,
+                        "pads": hit,
+                        "fix": "take the paste bridge out of the footprint, or set the jumper bridged: `component edit <ref> --jumper-state bridged`",
+                    }),
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn pad_openings_alone(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
     s.pads
         .par_iter()
         .filter(|pd| scope.reference(&pd.reference))
@@ -2335,6 +2549,7 @@ pub(crate) fn pad_subject<'a>(
         s.part = p.refdes.as_deref();
         s.footprint = p.footprint.as_deref();
         s.category = p.category.as_deref();
+        s.part_classes = Some(&p.classes);
     }
     s
 }
@@ -2957,7 +3172,8 @@ fn edge_rule_kind(source: &str) -> (&str, &str) {
     }
 }
 
-/// Courtyards touching, and courtyards judged by their box.
+/// Courtyards touching, courtyards judged by their box, and parts nearer
+/// than their component spacing (ryueda 16.E).
 pub fn courtyards(
     c: &Connectivity,
     s: &BoardShapes,
@@ -2966,6 +3182,25 @@ pub fn courtyards(
     scope: Scope,
 ) -> Vec<Finding> {
     let gap = rules.courtyard_clearance().value;
+    // Pairs are sought as far as the widest component spacing (16.E).
+    let reach = gap.max(rules.spacing_reach());
+    let labels = rules.labels();
+    let pads: HashMap<&str, Vec<ryu_board::geom::Point>> = if reach > gap {
+        let mut m: HashMap<&str, Vec<_>> = HashMap::new();
+        for p in &s.pads {
+            m.entry(p.occurrence.as_str()).or_default().push(p.at);
+        }
+        m
+    } else {
+        HashMap::new()
+    };
+    let frame = |c: &super::shapes::CourtyardInfo| {
+        let at = pads
+            .get(c.occurrence.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        super::dfa::frame_of(&c.frame, at, super::dfa::turn_of(&c.frame))
+    };
     let opts = BodyOptions::default();
     let mut out: Vec<Finding> = s
         .courtyards
@@ -3009,7 +3244,7 @@ pub fn courtyards(
                     .collect(),
                 opts,
             )
-            .pairs(0, gap)
+            .pairs(0, reach)
             .into_iter()
             .map(|p| (p.a, p.b))
             .collect()
@@ -3025,7 +3260,7 @@ pub fn courtyards(
                 let Some(b) = index.body(&keys[i]) else {
                     continue;
                 };
-                for n in index.near_body(usize::from(x.bottom), b, gap) {
+                for n in index.near_body(usize::from(x.bottom), b, reach) {
                     if let Some(&j) = at.get(&n.key)
                         && j != i
                     {
@@ -3035,6 +3270,61 @@ pub fn courtyards(
             }
             pairs.into_iter().collect()
         }
+    };
+    // Two parts' bodies nearer than the spacing they need facing as they
+    // do, unless a height gap clears them (ryueda 16.E).
+    let spacing = |na: &str,
+                   nb: &str,
+                   a: &super::shapes::CourtyardInfo,
+                   b: &super::shapes::CourtyardInfo,
+                   ba: &Body,
+                   bb: &Body| {
+        let (sa, sb) = (
+            rules.subject_owner(&a.owner, &labels),
+            rules.subject_owner(&b.owner, &labels),
+        );
+        let facing = super::dfa::facing(&frame(a), &frame(b));
+        let need = rules.spacing_need(&sa, &sb, facing)?;
+        if need.value <= gap {
+            return None;
+        }
+        let vertical = rules.spacing_vertical(&sa, &sb);
+        if let Some(v) = vertical
+            && super::dfa::height_gap(a.span, b.span).is_some_and(|g| g >= v)
+        {
+            return None;
+        }
+        let d = measure::distance(ba, bb)?;
+        let verdict = under(&d, need.value);
+        if verdict == Verdict::No {
+            return None;
+        }
+        let mut details = json!({
+            "parts": [na, nb],
+            "facing": facing,
+            "distance_nm": d.nm,
+            "rule_nm": need.value,
+            "rule": need.source,
+            "rule_kind": "component_spacing",
+            "uncertain": verdict == Verdict::Uncertain,
+        });
+        if let Some(v) = vertical {
+            details["vertical_nm"] = json!(v);
+        }
+        Some(finding(
+            Code::DrcComponentSpacing,
+            Severity::Error,
+            board,
+            vec![na.to_owned(), nb.to_owned()],
+            format!(
+                "{na} and {nb} are {} nm apart facing {}, under the {} nm spacing ({})",
+                d.nm,
+                facing.as_str(),
+                need.value,
+                need.source
+            ),
+            details,
+        ))
     };
     let found: Vec<Finding> = pairs
         .into_par_iter()
@@ -3073,7 +3363,10 @@ pub fn courtyards(
                 measure::closer(&ba, &bb, gap)
             };
             if v == Verdict::No {
-                return None;
+                if reach <= gap {
+                    return None;
+                }
+                return spacing(&na, &nb, a, b, &ba, &bb);
             }
             Some(finding(
                 Code::DrcCourtyardOverlap,
@@ -3219,6 +3512,7 @@ impl<'a> Find<'a> {
                     Some("hole") => parse("hole").map(Obj::Hole),
                     Some("keepout") => parse("keepout").map(Obj::Keepout),
                     Some("drawing") => parse("drawing").map(Obj::Drawing),
+                    Some("room") => parse("room").map(Obj::Room),
                     _ => None,
                 };
                 if let Some(o) = obj {
@@ -4297,6 +4591,9 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// findings of these codes that name nothing dirty, and judges the rest
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
+    Code::RoomOutside,
+    Code::RoomIntruder,
+    Code::DrcUnderPart,
     Code::DrcTrackWidth,
     Code::CopperAcuteAngle,
     Code::DrcLayerPair,
@@ -4320,6 +4617,7 @@ const SCOPED: &[Code] = &[
     Code::DrcHoleClearance,
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
+    Code::DrcComponentSpacing,
     Code::DrcKeepout,
     Code::SilkOverlap,
     Code::SilkTextSmall,
@@ -5480,7 +5778,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 38] = [
+const RULES: [Rule; 40] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5526,7 +5824,7 @@ const RULES: [Rule; 38] = [
     |c| silk_overlap(c.shapes, c.board, c.rules, c.scope),
     |c| designator_faults_in(c.conn, c.shapes, c.board, c.rules, c.scope),
     |c| silk_edges(c.shapes, c.board, c.rules, c.scope),
-    |c| super::place::constraints(c.board, c.files, c.occs, c.shapes),
+    |c| super::place::constraints(c.board, c.files, c.occs, c.shapes, c.rules),
     |c| super::keepout::check(c.shapes, c.board, c.scope),
     |c| super::keepout::check_heights(c.shapes, c.occs, c.board),
     |c| super::pour::findings(c.shapes, c.board, c.rules),
@@ -5587,6 +5885,8 @@ const RULES: [Rule; 38] = [
         )
     },
     |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
+    |c| super::room::findings(c.shapes, c.rules, c.board, c.scope),
+    |c| super::under::findings(c.shapes, c.rules, c.board, c.scope),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -5614,6 +5914,13 @@ pub const RAISES: &[Code] = &[
     Code::DrcConnectOffCentre,
     Code::DrcCourtyardOpen,
     Code::DrcCourtyardOverlap,
+    Code::DrcComponentSpacing,
+    Code::PlacementOrientation,
+    Code::PlacementSide,
+    Code::RoomOutside,
+    Code::RoomIntruder,
+    Code::DrcUnderPart,
+    Code::JumperStateMismatch,
     Code::DrcDrill,
     Code::DrcEdgeClearance,
     Code::DrcHoleClearance,
@@ -5866,10 +6173,13 @@ pub(crate) fn check_edit(
     let stackup = super::stackup::of(&p.presets, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
-    let (preset, rules) = match held {
+    let (preset, mut rules) = match held {
         Some(h) => h,
         None => rules_of(p, b, &netlist, &occs, &stackup)?,
     };
+    // The rooms each item lies in, from this check's shapes (ryueda
+    // 16.E): never the held rules' last.
+    rules.rooms = Arc::new(super::room::membership(&shapes));
     let board = b.id.to_string();
     let incomplete = shapes
         .notices
@@ -5936,6 +6246,8 @@ pub(crate) fn check_edit(
         "rule.smd_to_plane",
         "rule.length",
         "rule.off_centre",
+        "rule.rooms",
+        "rule.under",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -6437,6 +6749,8 @@ mod tests {
                 refdes: Some("U1".into()),
                 footprint: None,
                 category: None,
+                classes: vec![],
+                pitch_nm: None,
             },
         );
         rules.parts.insert(
@@ -6445,6 +6759,8 @@ mod tests {
                 refdes: Some("R1".into()),
                 footprint: None,
                 category: None,
+                classes: vec![],
+                pitch_nm: None,
             },
         );
         let found = clearance(&conn, &rules, Scope::All);
@@ -7035,6 +7351,8 @@ mod tests {
                 refdes: Some("u2".into()),
                 footprint: None,
                 category: None,
+                classes: vec![],
+                pitch_nm: None,
             },
         );
         let f = mask_slivers(&s, "b", &rules, Scope::All);
@@ -9167,16 +9485,247 @@ mod tests {
         assert_eq!(cl[0].refs, ["b:track/t1", "b:u1#graphic/g1"]);
     }
 
-    /// Net ties aren't modelled (#1381): copper joining two nets' pads is
-    /// a short, a graphic's as any other's.
+    /// A two-pad jumper `j1` on nets `a` and `b` (ryueda 16.E): pads 1 and
+    /// 2 2 mm apart, joined by its own copper graphic when `bridge` is set.
+    fn jumper(state: Option<crate::libcomp::JumperState>, bridge: bool) -> BoardShapes {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("j1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd("j1", "2", (4 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"));
+        if bridge {
+            s.copper_graphic("j1", "g1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
+        }
+        if let Some(state) = state {
+            s.ties.push(super::super::shapes::TieInfo {
+                occurrence: "j1".into(),
+                owner: "b:j1".into(),
+                state,
+                pads: ["1", "2"]
+                    .iter()
+                    .zip(["a", "b"])
+                    .map(|(n, net)| ((*n).into(), Some((*n).into()), Some(net.into())))
+                    .collect(),
+            });
+        }
+        s
+    }
+
+    /// ryueda 16.E (was "net ties aren't modelled", #1381): with no
+    /// jumper, copper joining two nets' pads is a short, a graphic's as
+    /// any other's; an open jumper's own bridge is a mismatch instead.
     #[test]
-    fn a_copper_graphic_between_two_nets_pads_is_a_short() {
+    fn an_open_jumpers_bridge_is_a_mismatch_and_a_plain_parts_is_a_short() {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
             .smd("r2", "1", (4 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"))
             .copper_graphic("u1", "g1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
         let f = copper(&connect::connect("b", &s), false);
         assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+        let s = jumper(Some(crate::libcomp::JumperState::Open), true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
+    }
+
+    /// #1976 review: a third net's copper touching only a bridged
+    /// jumper's bridge makes a short {a, b, c}. The tie names a and b
+    /// only, so it excuses none of it; an open jumper's mismatch doesn't
+    /// hide the short to c either.
+    #[test]
+    fn a_third_net_on_a_jumpers_bridge_is_a_short() {
+        use crate::board::file::CopperLayer;
+        for state in [
+            crate::libcomp::JumperState::Bridged,
+            crate::libcomp::JumperState::Open,
+        ] {
+            let mut s = jumper(Some(state), true);
+            s.smd("r9", "1", (3 * MM, 8 * MM), (600 * UM, 600 * UM), Some("c"))
+                .track(
+                    "tc",
+                    "c",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(3 * MM, 8 * MM), (3 * MM, 5 * MM)],
+                );
+            let f = copper(&connect::connect("b", &s), false);
+            assert!(codes(&f).contains(&Code::NetShort), "{state:?}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn a_bridged_jumpers_own_bridge_is_its_tie_not_a_short() {
+        let s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.is_empty(), "{f:?}");
+        // With a track on each pad, of its pad's net: still the tie.
+        use crate::board::file::CopperLayer;
+        let mut s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
+        s.track(
+            "ta",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (2 * MM, 8 * MM)],
+        )
+        .track(
+            "tb",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(4 * MM, 5 * MM), (4 * MM, 8 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.is_empty(), "{f:?}");
+        let mut s = jumper(Some(crate::libcomp::JumperState::Open), true);
+        s.track(
+            "ta",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM), (2 * MM, 8 * MM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
+        // The same copper on a part with no tie is still a short.
+        let s = jumper(None, true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+    }
+
+    /// ryueda 16.E: two jumpers in series, j1 joining a to b and j2 b to
+    /// c, with a track of b between them: one island of three nets, made
+    /// by their bridges alone.
+    #[test]
+    fn jumpers_in_series_are_their_ties_not_a_short() {
+        use crate::board::file::CopperLayer;
+        use crate::libcomp::JumperState;
+        let two = |s1: JumperState, s2: JumperState| {
+            let mut s = jumper(Some(s1), true);
+            s.smd("j2", "1", (8 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"))
+                .smd(
+                    "j2",
+                    "2",
+                    (10 * MM, 5 * MM),
+                    (600 * UM, 600 * UM),
+                    Some("c"),
+                )
+                .copper_graphic("j2", "g1", 0, (9 * MM, 5 * MM), (1600 * UM, 200 * UM))
+                .track(
+                    "tb",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(4 * MM, 5 * MM), (8 * MM, 5 * MM)],
+                );
+            s.ties.push(super::super::shapes::TieInfo {
+                occurrence: "j2".into(),
+                owner: "b:j2".into(),
+                state: s2,
+                pads: vec![
+                    ("1".into(), Some("1".into()), Some("b".into())),
+                    ("2".into(), Some("2".into()), Some("c".into())),
+                ],
+            });
+            copper(&connect::connect("b", &s), false)
+        };
+        let f = two(JumperState::Bridged, JumperState::Bridged);
+        assert!(f.is_empty(), "{f:?}");
+        let f = two(JumperState::Bridged, JumperState::Open);
+        assert_eq!(codes(&f), [Code::JumperStateMismatch], "{f:?}");
+        assert_eq!(f[0].refs, ["b:j2"]);
+    }
+
+    #[test]
+    fn other_copper_joining_tied_nets_is_still_a_short() {
+        use crate::board::file::CopperLayer;
+        // A track from pad 1 to pad 2 beside the bridge: the short is no
+        // longer the jumper's own copper alone.
+        let mut s = jumper(Some(crate::libcomp::JumperState::Bridged), true);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM + 250 * UM), (4 * MM, 5 * MM + 250 * UM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.iter().any(|x| x.code == Code::NetShort), "{f:?}");
+        // And with no bridge, the track alone is a short as ever.
+        let mut s = jumper(Some(crate::libcomp::JumperState::Bridged), false);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 5 * MM + 250 * UM), (4 * MM, 5 * MM + 250 * UM)],
+        );
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.iter().any(|x| x.code == Code::NetShort), "{f:?}");
+    }
+
+    #[test]
+    fn an_open_jumper_with_its_copper_bridged_is_a_mismatch() {
+        let s = jumper(Some(crate::libcomp::JumperState::Open), true);
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.iter().all(|x| x.code != Code::NetShort), "{f:?}");
+        let m: Vec<_> = f
+            .iter()
+            .filter(|x| x.code == Code::JumperStateMismatch)
+            .collect();
+        assert_eq!(m.len(), 1, "{f:?}");
+        assert_eq!(m[0].refs, ["b:j1"]);
+        assert_eq!(m[0].details["part"], "b:j1");
+        assert_eq!(m[0].details["state"], "open");
+        assert_eq!(m[0].details["pads"], json!(["1", "2"]));
+        // Open with no bridge: nothing joins, so nothing is said.
+        let s = jumper(Some(crate::libcomp::JumperState::Open), false);
+        let f = copper(&connect::connect("b", &s), false);
+        assert!(f.is_empty(), "{f:?}");
+    }
+
+    /// ryueda 16.E: a `paste.top` graphic of the jumper's spanning both
+    /// pads, as KiCad's bridged solder jumpers draw their bridge.
+    #[test]
+    fn paste_across_an_open_jumpers_gap_is_forbidden() {
+        use crate::libcomp::JumperState;
+        let with = |state| {
+            let mut s = jumper(Some(state), false);
+            s.layers.entry("paste.top".into()).or_default().push((
+                "b:j1".into(),
+                std::sync::Arc::new(crate::board::testing::rect(
+                    ryu_board::geom::Point::new(3 * MM, 5 * MM),
+                    2400 * UM,
+                    400 * UM,
+                )),
+            ));
+            pad_openings(&s, "b", Scope::All)
+        };
+        let f: Vec<_> = with(JumperState::Open)
+            .into_iter()
+            .filter(|x| x.code == Code::DrcPasteForbidden)
+            .collect();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].refs, ["b:j1"]);
+        assert_eq!(f[0].details["jumper"], "b:j1");
+        assert_eq!(f[0].details["pads"], json!(["1", "2"]));
+        assert_eq!(f[0].details["layer"], "paste.top");
+        let f = with(JumperState::Bridged);
+        assert!(
+            f.iter().all(|x| x.code != Code::DrcPasteForbidden),
+            "a bridged jumper keeps its paste bridge: {f:?}"
+        );
+        // Each pad's own paste, touching its pad alone, is no bridge.
+        let mut s = jumper(Some(JumperState::Open), false);
+        for x in [2 * MM, 4 * MM] {
+            s.layers.entry("paste.top".into()).or_default().push((
+                "b:j1".into(),
+                std::sync::Arc::new(crate::board::testing::rect(
+                    ryu_board::geom::Point::new(x, 5 * MM),
+                    600 * UM,
+                    600 * UM,
+                )),
+            ));
+        }
+        let f = pad_openings(&s, "b", Scope::All);
+        assert!(f.iter().all(|x| x.code != Code::DrcPasteForbidden), "{f:?}");
     }
 
     #[test]
@@ -9495,6 +10044,93 @@ mod tests {
         );
         assert_eq!(codes(&f), [Code::DrcCourtyardOpen]);
         assert_eq!(f[0].severity, Severity::Warning);
+    }
+
+    /// Two 1.6 × 0.8 mm bodies at `a` and `b`, under `rules`, their
+    /// spacing findings (ryueda 16.E).
+    fn spaced(
+        rules: serde_json::Value,
+        a: (i64, i64),
+        b: (i64, i64),
+        spans: Option<((i64, i64), (i64, i64))>,
+    ) -> Vec<Finding> {
+        let mut s = board(20 * MM, 20 * MM);
+        s.courtyard("r1", a, (1600 * UM, 800 * UM), false);
+        if let Some((x, _)) = spans {
+            s.span(x.0, x.1);
+        }
+        s.courtyard("r2", b, (1600 * UM, 800 * UM), false);
+        if let Some((_, y)) = spans {
+            s.span(y.0, y.1);
+        }
+        let rules = rules_with(serde_json::from_value(rules).unwrap(), &[]);
+        courtyards(&connect::connect("b", &s), &s, "b", &rules, Scope::All)
+    }
+
+    #[test]
+    fn parts_nearer_than_their_spacing_are_found_by_facing() {
+        let rules = json!({"defaults": {"component_spacing":
+            {"side_nm": 300000, "end_nm": 500000, "side_end_nm": 400000}}});
+        // End to end, 450 µm apart: under 500 µm.
+        let f = spaced(rules.clone(), (5 * MM, 5 * MM), (7050 * UM, 5 * MM), None);
+        assert_eq!(codes(&f), [Code::DrcComponentSpacing]);
+        assert_eq!(f[0].refs, ["b:r1", "b:r2"]);
+        assert_eq!(f[0].details["facing"], "end");
+        assert_eq!(f[0].details["rule_nm"], 500000);
+        assert_eq!(f[0].details["distance_nm"], 450000);
+        assert_eq!(f[0].details["rule"], "board");
+        assert_eq!(f[0].details["rule_kind"], "component_spacing");
+        // Side by side 450 µm apart passes: side is 300 µm.
+        let f = spaced(rules.clone(), (5 * MM, 5 * MM), (5 * MM, 6250 * UM), None);
+        assert!(f.is_empty(), "{f:#?}");
+        // Corner to corner, 250 µm apart both ways (354 µm): side to
+        // end, 400 µm.
+        let f = spaced(
+            rules.clone(),
+            (5 * MM, 5 * MM),
+            (6850 * UM, 6050 * UM),
+            None,
+        );
+        assert_eq!(codes(&f), [Code::DrcComponentSpacing]);
+        assert_eq!(f[0].details["facing"], "side_end");
+        // Off until set.
+        let f = spaced(json!({}), (5 * MM, 5 * MM), (7050 * UM, 5 * MM), None);
+        assert!(f.is_empty(), "{f:#?}");
+    }
+
+    #[test]
+    fn touching_bodies_are_courtyard_overlap_alone() {
+        let rules = json!({"defaults": {"component_spacing":
+            {"side_nm": 300000, "end_nm": 300000, "side_end_nm": 300000}}});
+        let f = spaced(rules, (5 * MM, 5 * MM), (6600 * UM, 5 * MM), None);
+        assert_eq!(codes(&f), [Code::DrcCourtyardOverlap]);
+    }
+
+    #[test]
+    fn a_vertical_gap_clears_an_overhang() {
+        let rules = |v: Option<i64>| {
+            let mut c = json!({"side_nm": 1000000, "end_nm": 1000000, "side_end_nm": 1000000});
+            if let Some(v) = v {
+                c["vertical_nm"] = json!(v);
+            }
+            json!({"defaults": {"component_spacing": c}})
+        };
+        // r1 stands 3 mm off the board, r2 is 0.5 mm tall, 500 µm apart.
+        let spans = Some(((3 * MM, 5 * MM), (0, 500 * UM)));
+        let (a, b) = ((5 * MM, 5 * MM), (7100 * UM, 5 * MM));
+        assert!(spaced(rules(Some(MM)), a, b, spans).is_empty());
+        // A gap under vertical_nm, no vertical_nm, or no heights: found.
+        let f = spaced(rules(Some(3 * MM)), a, b, spans);
+        assert_eq!(codes(&f), [Code::DrcComponentSpacing]);
+        assert_eq!(f[0].details["vertical_nm"], 3 * MM);
+        assert_eq!(
+            codes(&spaced(rules(None), a, b, spans)),
+            [Code::DrcComponentSpacing]
+        );
+        assert_eq!(
+            codes(&spaced(rules(Some(MM)), a, b, None)),
+            [Code::DrcComponentSpacing]
+        );
     }
 
     /// #1615: two parts with one label (a merge's) are named by their

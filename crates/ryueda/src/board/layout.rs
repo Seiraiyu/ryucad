@@ -71,6 +71,8 @@ pub struct Built {
     pub net_names: std::sync::Arc<BTreeMap<String, String>>,
     /// The whole pours' IDs: planes to rule scopes (ryueda 16.C).
     pub planes: std::collections::BTreeSet<String>,
+    /// The parts' jumper and net-tie pad groups (ryueda 16.E).
+    pub ties: Vec<super::shapes::TieInfo>,
 }
 
 /// Whether `it` puts copper on a layer of `n`: what [`Built::used`]
@@ -470,6 +472,7 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
             .filter(|f| f.whole)
             .map(|f| f.id.as_str().to_owned())
             .collect(),
+        ties: s.ties.clone(),
     };
     b.used = used_of(&b.layout);
     let keys: Vec<Key> = b

@@ -1466,6 +1466,28 @@ pub enum Code {
     DrcEdgeClearance,
     /// ryueda DRC finding (an error): two placements' courtyards touching.
     DrcCourtyardOverlap,
+    /// ryueda DRC finding (an error, waivable on `distance_nm`): two parts'
+    /// bodies nearer than their component spacing (ryueda 16.E).
+    DrcComponentSpacing,
+    /// ryueda DRC finding (a warning): a part turned to an angle its rules
+    /// don't list, or off its class's one rotation (ryueda 16.E).
+    PlacementOrientation,
+    /// ryueda DRC finding (an error): a part on a side its rules don't
+    /// permit (ryueda 16.E).
+    PlacementSide,
+    /// ryueda DRC finding (an error): a room's part not wholly inside it
+    /// (ryueda 16.E).
+    RoomOutside,
+    /// ryueda DRC finding (an error): a foreign part in a strict room
+    /// (ryueda 16.E).
+    RoomIntruder,
+    /// ryueda DRC finding (a warning or an error by `under_parts`): a track
+    /// or via of a net with no pad on a part, across that part's courtyard
+    /// (ryueda 16.E).
+    DrcUnderPart,
+    /// ryueda DRC finding (an error): an open jumper whose own copper joins
+    /// its pads (ryueda 16.E).
+    JumperStateMismatch,
     /// ryueda DRC finding (a warning): a courtyard whose graphics don't
     /// close, judged by its box.
     DrcCourtyardOpen,
@@ -1493,6 +1515,13 @@ pub enum Code {
     DrcHoleClearance,
     /// A board's rules name a net class the design doesn't have.
     BoardClassNotFound,
+    /// A board room ID that names no room (ryueda 16.E).
+    BoardRoomNotFound,
+    /// A rule scope's `part_class` that the rules don't define (ryueda 16.E).
+    PartClassNotFound,
+    /// ryueda library finding (a warning): a library component with a
+    /// `jumper` whose category isn't `jumper` (ryueda 16.E).
+    LibcompJumperNotJumper,
     /// A board names a preset that is neither built in nor the project's.
     BoardPresetNotFound,
     /// ryueda board edit warning: a board's copper layers aren't its
@@ -2667,6 +2696,13 @@ impl Code {
         Code::DrcHoleSpacing,
         Code::DrcEdgeClearance,
         Code::DrcCourtyardOverlap,
+        Code::DrcComponentSpacing,
+        Code::PlacementOrientation,
+        Code::PlacementSide,
+        Code::RoomOutside,
+        Code::RoomIntruder,
+        Code::DrcUnderPart,
+        Code::JumperStateMismatch,
         Code::DrcCourtyardOpen,
         Code::SilkRefOverlap,
         Code::BoardStackupInvalid,
@@ -2675,6 +2711,9 @@ impl Code {
         Code::DrcConnectOffCentre,
         Code::DrcHoleClearance,
         Code::BoardClassNotFound,
+        Code::BoardRoomNotFound,
+        Code::PartClassNotFound,
+        Code::LibcompJumperNotJumper,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
         Code::BoardStackupUnoffered,
@@ -3723,6 +3762,16 @@ mod tests {
             (Code::PlacementNoRoom, "placement_no_room"),
             (Code::DrcKeepout, "drc_keepout"),
             (Code::BoardContourInvalid, "board_contour_invalid"),
+            (Code::DrcComponentSpacing, "drc_component_spacing"),
+            (Code::PlacementOrientation, "placement_orientation"),
+            (Code::PlacementSide, "placement_side"),
+            (Code::RoomOutside, "room_outside"),
+            (Code::RoomIntruder, "room_intruder"),
+            (Code::DrcUnderPart, "drc_under_part"),
+            (Code::JumperStateMismatch, "jumper_state_mismatch"),
+            (Code::BoardRoomNotFound, "board_room_not_found"),
+            (Code::PartClassNotFound, "part_class_not_found"),
+            (Code::LibcompJumperNotJumper, "libcomp_jumper_not_jumper"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
