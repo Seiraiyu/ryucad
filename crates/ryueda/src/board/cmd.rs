@@ -1567,20 +1567,40 @@ pub fn show(
     pours: bool,
     tracks: bool,
     vias: bool,
-    at: Option<&str>,
+    only: &TrackFilter<'_>,
 ) -> Result<Value> {
     let b = find(p, board)?;
     let mut v = answer(p, &b.id);
     if tracks {
-        v["tracks"] = match at {
+        let mut t = match only.at {
             None => tracks_json(b, None),
             Some(r) => tracks_json(b, Some(&pads_at(p, b, r)?)),
         };
-    } else if at.is_some() {
-        return Err(
-            Error::new(Code::InvalidParam, "--ref filters --tracks: give both")
-                .with("param", "ref"),
-        );
+        if let Some(n) = only.net {
+            let design = board_of(b)?.design.clone();
+            let local = super::route::nets_named(p, &design, &[n.to_owned()])?;
+            keep_tracks(&mut t, |x| local.iter().any(|l| x["net"] == l.as_str()));
+        }
+        if let Some(r) = only.near {
+            let boxes = near_boxes(p, b, r)?;
+            keep_tracks(&mut t, |x| {
+                x["points"].as_array().into_iter().flatten().any(|q| {
+                    let (Some(x), Some(y)) = (q[0].as_i64(), q[1].as_i64()) else {
+                        return false;
+                    };
+                    boxes
+                        .iter()
+                        .any(|b| b.contains(ryu_board::geom::Point::new(x, y)))
+                })
+            });
+        }
+        v["tracks"] = t;
+    } else if let Some(param) = only.given() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("--{param} filters --tracks: give both"),
+        )
+        .with("param", param));
     }
     if vias {
         v["vias"] = vias_json(b);
@@ -1649,6 +1669,68 @@ pub fn show(
 
 /// The pads `board show --tracks --ref` names: a part's (`C4`) or one pad
 /// (`C4/1`), each as its copper's bounds and the copper layers it is on.
+/// What `board show --tracks` keeps (ryueda 11.F, 15.E): tracks with an
+/// end on a part's or pad's copper (`ref`), on a net (`net`, any form the
+/// netlist reads), or with a point within a part's courtyard box or its
+/// pads' copper boxes (`near`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrackFilter<'a> {
+    pub at: Option<&'a str>,
+    pub net: Option<&'a str>,
+    pub near: Option<&'a str>,
+}
+
+impl TrackFilter<'_> {
+    /// The first filter given, by its parameter's name.
+    fn given(&self) -> Option<&'static str> {
+        [("ref", self.at), ("net", self.net), ("near", self.near)]
+            .into_iter()
+            .find_map(|(k, v)| v.map(|_| k))
+    }
+}
+
+fn keep_tracks(t: &mut Value, keep: impl Fn(&Value) -> bool) {
+    if let Some(a) = t.as_array_mut() {
+        a.retain(|x| x.get("error").is_some() || keep(x));
+    }
+}
+
+/// The boxes `--near` judges by: part `r`'s courtyard and its pads'
+/// copper, `r` read as the board reads a part (`R1`, `main:R1`,
+/// `breakout/r1`).
+fn near_boxes(p: &Project, b: &BoardFiles, r: &str) -> Result<Vec<ryu_board::geom::Rect>> {
+    let design = board_of(b)?.design.clone();
+    let id = b.id.as_str();
+    let full = match crate::refs::board_part(p, &design, id, r)? {
+        Some(x) => x,
+        None if r.starts_with(&format!("{id}:")) => r.to_owned(),
+        None => format!("{id}:{r}"),
+    };
+    let s = super::shapes::build(p, b)?;
+    let mut boxes: Vec<_> = s
+        .courtyards
+        .iter()
+        .filter(|c| c.owner == full)
+        .filter_map(|c| c.shape.bounds())
+        .collect();
+    boxes.extend(
+        s.pads
+            .iter()
+            .filter(|pd| pd.reference.starts_with(&format!("{full}/")))
+            .filter_map(|pd| pd.copper.bounds()),
+    );
+    if boxes.is_empty() {
+        return Err(Error::new(
+            Code::NotFound,
+            format!(
+                "board {id} has no placed part {r}; `ryueda board show {id} --pads` lists its pads"
+            ),
+        )
+        .with("ref", r));
+    }
+    Ok(boxes)
+}
+
 pub struct PadsAt {
     n: usize,
     pads: Vec<(ryu_board::geom::Rect, Vec<usize>)>,

@@ -28862,3 +28862,47 @@ fn board_show_tracks_answers_geometry() {
         .unwrap();
     assert_eq!(points[0], pad["at"], "{t} {pad}");
 }
+
+/// ryueda 15.E (#1171): `--tracks --net` and `--near`, each reference
+/// in the forms an agent writes.
+#[test]
+fn board_show_tracks_filters_by_net_and_near() {
+    let p = breakout_with_a_track();
+    p.ok(&[
+        "board", "track", "add", "main", "--net", "sda", "--layer", "top", "--path", "12,16",
+        "16,16", "--id", "t2",
+    ]);
+    let ids = |args: &[&str]| -> Vec<String> {
+        let mut a = vec!["board", "show", "main", "--tracks"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        let mut out: Vec<String> = v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(ids(&[]), ["t1", "t2"]);
+    for net in ["sda", "SDA", "breakout/sda"] {
+        assert_eq!(ids(&["--net", net]), ["t2"], "{net}");
+    }
+    assert_eq!(ids(&["--net", "rail:v3v3"]), ["t1"]);
+    for part in ["R1", "main:R1"] {
+        assert_eq!(ids(&["--near", part]), ["t1"], "{part}");
+    }
+    assert!(ids(&["--net", "sda", "--near", "R1"]).is_empty());
+    p.fails(
+        &["board", "show", "main", "--tracks", "--near", "R99"],
+        "not_found",
+        1,
+    );
+    let (code, _) = p.run_in(
+        &p.direct,
+        "board",
+        &["board", "show", "main", "--net", "sda"],
+    );
+    assert_eq!(code, 2, "--net without --tracks is a usage error");
+}

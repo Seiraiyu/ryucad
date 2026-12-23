@@ -2899,6 +2899,14 @@ enum BoardCmd {
         /// or pad's (C4/1) copper, as you'd delete them to re-route it.
         #[arg(long = "ref", value_name = "REF", requires = "tracks")]
         at: Option<String>,
+        /// With --tracks: only the tracks on this net (SDA, rail:3V3,
+        /// breakout/sda).
+        #[arg(long, value_name = "NET", requires = "tracks")]
+        net: Option<String>,
+        /// With --tracks: only the tracks with a point within this part's
+        /// courtyard or on its pads (R1, main:R1).
+        #[arg(long, value_name = "REF", requires = "tracks")]
+        near: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -8512,6 +8520,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks,
             vias,
             at,
+            net,
+            near,
             rev,
         }) => Request::BoardShow {
             board: board.clone().into(),
@@ -8520,6 +8530,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: *tracks,
             vias: *vias,
             at: at.clone(),
+            net: net.clone(),
+            near: near.clone(),
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
