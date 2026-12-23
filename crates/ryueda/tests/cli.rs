@@ -28584,3 +28584,93 @@ fn a_request_pins_a_library_object_both_ways() {
     );
     assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
 }
+
+/// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,
+/// and the sides and amplitudes that would fit, which a tune then takes.
+#[test]
+fn tune_no_room_names_its_blocker_and_what_fits() {
+    let p = breakout_with_main();
+    // R1 and R2 20 mm apart (R2 turned so its 3V3 pad faces R1), their
+    // 3V3 pads joined by one straight
+    // track, and a via of sda 0.9 mm off it on one side: 0.6 mm
+    // meanders on that side reach the via.
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "sda", "--at", "6,10.9", "--id", "v9",
+    ]);
+    let l = p.ok(&["board", "length", "main", "--net", "rail:v3v3"]);
+    let length = l["nets"][0]["length_nm"].as_i64().unwrap();
+    let target = format!("{}nm", length + 3_000_000);
+    let tune = |side: &str, amplitude: &str| {
+        p.run_in(
+            &p.direct,
+            "board",
+            &[
+                "board",
+                "tune",
+                "rail:v3v3",
+                "--track",
+                "t1",
+                "--target",
+                &target,
+                "--side",
+                side,
+                "--amplitude",
+                amplitude,
+                "--dry-run",
+            ],
+        )
+    };
+    // The via's side refuses, naming it.
+    let blocked: Vec<(String, Value)> = ["left", "right"]
+        .iter()
+        .map(|s| (s.to_string(), tune(s, "0.6mm")))
+        .filter(|(_, (code, _))| *code != 0)
+        .map(|(s, (_, v))| (s, v))
+        .collect();
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    let (side, e) = &blocked[0];
+    assert_eq!(e["error"]["code"], "tune_no_room", "{e}");
+    let d = &e["error"]["details"];
+    assert_eq!(d["by"], "main:via/v9", "{e}");
+    // What fits: the other side at the asked amplitude, and this side
+    // lower; each is taken as offered.
+    let fits = d["fits"].as_array().unwrap();
+    assert!(!fits.is_empty(), "{e}");
+    for f in fits {
+        let amp = format!("{}nm", f["amplitude_nm"].as_i64().unwrap());
+        let (code, v) = tune(f["side"].as_str().unwrap(), &amp);
+        assert_eq!(code, 0, "{f} from {side}: {v}");
+    }
+    assert!(
+        fits.iter().any(|f| f["side"] == side.as_str()),
+        "a lower meander fits beside the via: {e}"
+    );
+}

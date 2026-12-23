@@ -1323,6 +1323,7 @@ tune_no_room exit 1 "Tune no room"
   segment num The segment's index.
   available_nm num The length the legal meanders could add.
   by str What blocked the next meander, by its board reference.
+  fits arr What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).
 
 tune_short exit 1 "Tune short"
   track str The track, by its board reference.

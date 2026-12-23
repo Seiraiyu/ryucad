@@ -1533,6 +1533,11 @@ details! {
         key("segment", Num, "The segment's index."),
         key("available_nm", Num, "The length the legal meanders could add."),
         key("by", Str, "What blocked the next meander, by its board reference."),
+        key(
+            "fits",
+            Arr,
+            "What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).",
+        ),
     ],
     TuneShort => [
         key("track", Str, "The track, by its board reference."),

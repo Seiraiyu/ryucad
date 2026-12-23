@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 
 use ryu_board::geom::{Edge, Point, orient};
 use ryu_route::corner::Op as RouteOp;
-use ryu_route::meander::{Side, Tune, Unfit, fit};
+use ryu_route::meander::{Side, Tune, Unfit, fit_by};
 use serde_json::{Value, json};
 
 use super::file::{Op, TRACK_KIND, TRACKS, Track, route_path};
@@ -297,6 +297,35 @@ fn tune_by_id(
     tune_segment(session, &id, before, job)
 }
 
+/// What a `tune_no_room` offers instead (ryueda 15.E, #1265): per side
+/// (left, right, both), the largest of eight amplitudes from `asked`
+/// down in eighths (none below the track's width) whose meanders are
+/// legal and reach the target. At most 24 fits, each judged as the tune
+/// itself is.
+fn fits<B>(
+    ask_of: &dyn Fn(Side, i64) -> Tune,
+    asked: i64,
+    width: i64,
+    legal: impl Fn(&[Point]) -> std::result::Result<(), B> + Copy,
+) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (side, name) in [
+        (Side::Left, "left"),
+        (Side::Right, "right"),
+        (Side::Both, "both"),
+    ] {
+        let found = (1..=8)
+            .rev()
+            .map(|k| asked * k / 8)
+            .filter(|a| *a >= width)
+            .find(|a| fit_by(&ask_of(side, *a), legal).is_ok());
+        if let Some(a) = found {
+            out.push(json!({"side": name, "amplitude_nm": a}));
+        }
+    }
+    out
+}
+
 /// Meanders on one segment, to the job's target, through the certificate.
 fn tune_segment(session: &mut Session, id: &Id, before: Before, job: Job) -> Result<Value> {
     let check = session.board_check(id)?;
@@ -375,43 +404,55 @@ fn tune_segment(session: &mut Session, id: &Id, before: Before, job: Job) -> Res
     let layer = t.layer.index(n).unwrap_or(0);
     let world = RouteWorld::new(&check).shoving(false);
     let rnet = world.net_or_new(&job.net);
+    // What a bump comes too close to, by its route key (#1265).
     let legal = |pts: &[Point]| {
         let e = ryu_route::corner::edges(pts[0], &ryu_route::corner::lines(pts));
-        ryu_route::route::edges_clear(&e, layer, rnet, t.width_nm, &world, &world)
+        match ryu_route::route::edges_blocker(&e, layer, rnet, t.width_nm, &world, &world) {
+            Some(k) => Err(k),
+            None => Ok(()),
+        }
     };
     let reference = format!("{id}:track/{tid}");
-    let fitted = fit(
-        &Tune {
-            a: seg.a,
-            b: seg.b,
-            width: t.width_nm,
-            amplitude,
-            spacing,
-            side: job.side,
-            extra,
-            corners,
-            radius: t.width_nm,
-        },
-        legal,
-    )
-    .map_err(|u| match u {
-        Unfit::NoRoom { at, available, .. } => Error::new(
-            Code::TuneNoRoom,
-            format!("meander {at} of track {tid} isn't legal where it would go; the ones before it add {available} nm"),
-        )
-        .with("track", reference.as_str())
-        .with("segment", k)
-        .with("available_nm", available)
-        .with("by", ""),
-        Unfit::Short { reached } => Error::new(
-            Code::TuneShort,
-            format!("segment {k} of track {tid} can add at most {reached} nm, short of {extra} nm"),
-        )
-        .with("track", reference.as_str())
-        .with("segment", k)
-        .with("target_nm", job.target)
-        .with("reached_nm", job.now + reached),
-    })?;
+    let ask_of = |side: Side, amplitude: i64| Tune {
+        a: seg.a,
+        b: seg.b,
+        width: t.width_nm,
+        amplitude,
+        spacing,
+        side,
+        extra,
+        corners,
+        radius: t.width_nm,
+    };
+    let fitted = match fit_by(&ask_of(job.side, amplitude), legal) {
+        Ok(f) => f,
+        Err(Unfit::NoRoom { at, available, by }) => {
+            return Err(Error::new(
+                Code::TuneNoRoom,
+                format!(
+                    "meander {at} of track {tid} isn't legal where it would go: it comes too close to {}; the ones before it add {available} nm",
+                    world.reference(&by)
+                ),
+            )
+            .with("track", reference.as_str())
+            .with("segment", k)
+            .with("available_nm", available)
+            .with("by", world.reference(&by))
+            .with("fits", fits(&ask_of, amplitude, t.width_nm, legal)));
+        }
+        Err(Unfit::Short { reached }) => {
+            return Err(Error::new(
+                Code::TuneShort,
+                format!(
+                    "segment {k} of track {tid} can add at most {reached} nm, short of {extra} nm"
+                ),
+            )
+            .with("track", reference.as_str())
+            .with("segment", k)
+            .with("target_nm", job.target)
+            .with("reached_nm", job.now + reached));
+        }
+    };
     // The track again: its steps before k as its file has them, the
     // meanders, its steps after.
     let ops = file_ops(t);
