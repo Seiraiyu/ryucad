@@ -4458,6 +4458,39 @@ fn sketch_drawing_section(golden: &mut Golden) {
     }
 }
 
+/// 55.C: the text sketches as `sketch.get` draws them at each quality
+/// (their `polylines`), and a top render of the plate with them drawn,
+/// the label highlighted.
+fn text_drawing_section(golden: &mut Golden) {
+    let mut s = golden.section("text_drawing");
+    let (dir, mut session) = texted();
+    for sketch in ["label", "tight"] {
+        for q in ["coarse", "normal", "fine"] {
+            let v = ryucad::server::handle(
+                &mut session,
+                ryucad::proto::Request::from_rpc(
+                    "sketch.get",
+                    Some(serde_json::json!({"part": "tx", "sketch": sketch, "quality": q})),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            s.str(&ryucad::doc::canonical::to_string(&v));
+        }
+    }
+    let params = serde_json::json!({"part": "tx", "view": "top", "width": 320, "height": 240,
+                                    "highlight": ["tx/label/t1"], "sketches": true});
+    let req = ryucad::proto::Request::from_rpc("render", Some(params)).unwrap();
+    let a = ryucad::server::handle_safely(&mut Some(session), None, None, dir.path(), req).unwrap();
+    let png = a.binary.unwrap();
+    let mut r = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; r.output_buffer_size().unwrap()];
+    let info = r.next_frame(&mut buf).unwrap();
+    s.str(&format!("{:x}", md(&buf[..info.buffer_size()])));
+}
+
 /// The entities of `kind` of `feature`'s body in `inspect`.
 fn listed(
     s: &mut ryucad::session::Session,
@@ -8919,6 +8952,7 @@ sections! {
     hole_places => hole_places_section(&mut golden),
     hole_exchange => hole_exchange_section(&mut golden),
     sketch_drawing => sketch_drawing_section(&mut golden),
+    text_drawing => text_drawing_section(&mut golden),
     diff => diff_section(&mut golden),
     merge => merge_section(&mut golden),
     pdm => pdm_section(&mut golden),

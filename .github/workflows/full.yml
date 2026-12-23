@@ -439,10 +439,10 @@ jobs:
         run: cargo test -p ryu-route --release --no-fail-fast --test shove_props --test pair_props --test search_props
       - if: ${{ !cancelled() }}
         run: cargo test -p ryucad --release --no-fail-fast --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys
-      # Design 533's and 603's bars, ten times looser without RYUCAD_BARS;
-      # one test at a time, as each times one operation.
+      # Design 533's, 603's and 1529's bars, ten times looser without
+      # RYUCAD_BARS; one test at a time, as each times one operation.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryucad --release --no-fail-fast --test hole_bar --test script_bar -- --nocapture --test-threads 1
+        run: cargo test -p ryucad --release --no-fail-fast --test hole_bar --test script_bar --test text_bar -- --nocapture --test-threads 1
       # #849's bar: a script's writes with a headless window attached.
       - if: ${{ !cancelled() }}
         # Timing bars out of this gate (release 13, the owner's choice A):
