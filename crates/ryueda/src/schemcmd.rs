@@ -726,6 +726,18 @@ fn listing(names: &Names, laid: &Laid) -> Vec<Value> {
                     Some(b) => format!("{why}; {b}"),
                     None => why.to_owned(),
                 });
+                // A net asked for as wires says why the engine gave them up,
+                // and what that names (ryueda 15.E, #1481 item 3).
+                if let Instruction::Net { net, .. } = i
+                    && let Some(n) = laid.outcome.notes.iter().find(|n| {
+                        n.code == "net_style_not_held" && n.details["net"] == net.as_str()
+                    })
+                {
+                    if let Some(w) = n.details["why"].as_str() {
+                        v["why"] = json!(format!("{why}: {w}"));
+                    }
+                    v["wire"] = n.details.clone();
+                }
             }
             v
         })

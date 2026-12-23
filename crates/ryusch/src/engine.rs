@@ -3338,7 +3338,9 @@ fn draw(
     let mut fallbacks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut crowded: BTreeSet<usize> = BTreeSet::new();
     // Nets asked for as wires that are drawn by labels all the same, and why.
-    let mut not_held: BTreeMap<usize, (String, &'static str)> = BTreeMap::new();
+    // Why each net asked for as wires isn't, its reason's code, and what
+    // the reason names (ryueda 15.E: nets, crossings, lengths, blockers).
+    let mut not_held: BTreeMap<usize, (String, &'static str, serde_json::Value)> = BTreeMap::new();
     for (id, s) in &st.sheets {
         layout.sheets.insert(id.clone(), s.clone());
     }
@@ -4299,6 +4301,7 @@ fn draw(
                         "a stacked pin's net is drawn by labels: one label names each layer's net"
                             .into(),
                         "stacked",
+                        serde_json::json!({}),
                     ),
                 );
             } else if instead.contains(n) {
@@ -4314,51 +4317,26 @@ fn draw(
                         })
                         .unwrap_or_else(|| "a pin".into())
                 };
-                let mm = |v: Nm| format!("{:.1} mm", v as f64 / 1e6);
-                let why = match gave_up.get(n) {
-                    _ if spanning(&ends_of(*n)) > long => {
-                        ("its pins are too far apart to wire".into(), "far")
-                    }
-                    Some(GaveUp::NoWay { from }) => (
-                        format!(
-                            "no way from {} to the rest of its wires round the parts, their text and the labels",
-                            pin_at(*from)
-                        ),
-                        "no_way",
-                    ),
-                    Some(GaveUp::Crowded { crossed }) => (
-                        format!(
-                            "its wires would cross {} other nets' ({}), more than {CROWDED}",
-                            crossed.len(),
-                            crossed
-                                .iter()
-                                .map(|o| block.nets[*o].name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                        "crowded",
-                    ),
-                    Some(GaveUp::TooLong { total, long }) => (
-                        format!(
-                            "its wires would run {}, past the {} a net's wires may on this sheet",
-                            mm(*total),
-                            mm(*long)
-                        ),
-                        "too_long",
-                    ),
-                    Some(GaveUp::Clash { at }) => (
-                        format!(
-                            "its wire would touch another net's at ({}, {})",
-                            mm(at[0]),
-                            mm(at[1])
-                        ),
-                        "clash",
-                    ),
-                    None => (
-                        "the previous layout drew it by labels and its pins haven't moved".into(),
-                        "kept",
-                    ),
+                let span = spanning(&ends_of(*n));
+                // What closes a pin in (ryueda 15.E): the parts standing
+                // within a few steps of its end, its own among them.
+                let closing = |from: Point| -> Vec<String> {
+                    let mut by: Vec<String> = (0..block.parts.len())
+                        .filter(|q| st.place[*q].is_some_and(|x| x.0 == s))
+                        .filter(|q| {
+                            st.shape(*q).is_some_and(|sh| {
+                                let e = sh.extent.grow(4 * GRID);
+                                (e.min[0]..=e.max[0]).contains(&from[0])
+                                    && (e.min[1]..=e.max[1]).contains(&from[1])
+                            })
+                        })
+                        .map(|q| crate::lint::who(&block.parts[q]))
+                        .collect();
+                    by.sort();
+                    by.dedup();
+                    by
                 };
+                let why = why_not_wired(block, gave_up.get(n), span, long, &pin_at, &closing);
                 not_held.insert(*n, why);
             }
         }
@@ -4565,14 +4543,19 @@ fn draw(
     let mut notes = st.notes;
     notes.extend(bus_notes);
     notes.extend(label_notes);
-    for (n, (why, reason)) in not_held {
+    for (n, (why, reason, more)) in not_held {
+        let mut details =
+            serde_json::json!({"net": block.nets[n].key, "why": why, "reason": reason});
+        if let (Some(d), Some(m)) = (details.as_object_mut(), more.as_object()) {
+            d.extend(m.clone());
+        }
         notes.push(Note {
             code: "net_style_not_held".into(),
             message: format!(
                 "{} is drawn by labels, not wires: {why}",
                 block.nets[n].name
             ),
-            details: serde_json::json!({"net": block.nets[n].key, "why": why, "reason": reason}),
+            details,
         });
     }
     // Titles the agent gave (plan 3.A): by ID, once the regions are made.
@@ -4919,6 +4902,85 @@ fn spanning(ends: &[(Point, Side)]) -> Nm {
 /// Marks every run, all or none.
 fn mark_all(field: &mut Field, net: usize, runs: &[Vec<Point>]) -> bool {
     field.mark_all(net, runs)
+}
+
+/// A wire ask's `net_style_not_held`: why, its reason's code, and what the
+/// reason names (#1482; ryueda 15.E: the nets crossed and how many, the
+/// length and its limit, the pin and the parts closing it in, the point).
+fn why_not_wired(
+    block: &Block,
+    gave_up: Option<&GaveUp>,
+    span: Nm,
+    long: Nm,
+    pin_at: &dyn Fn(Point) -> String,
+    closing: &dyn Fn(Point) -> Vec<String>,
+) -> (String, &'static str, serde_json::Value) {
+    let mm = |v: Nm| format!("{:.1} mm", v as f64 / 1e6);
+    match gave_up {
+        _ if span > long => (
+            format!(
+                "its pins are too far apart to wire ({} apart, past the {} a net's wires may run on this sheet)",
+                mm(span),
+                mm(long)
+            ),
+            "far",
+            serde_json::json!({"length_nm": span, "limit_nm": long}),
+        ),
+        Some(GaveUp::NoWay { from }) => {
+            let by = closing(*from);
+            (
+                format!(
+                    "no way from {} to the rest of its wires round the parts, their text and the labels{}",
+                    pin_at(*from),
+                    if by.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} close it in)", by.join(", "))
+                    }
+                ),
+                "no_way",
+                serde_json::json!({"from": pin_at(*from), "by": by}),
+            )
+        }
+        Some(GaveUp::Crowded { crossed }) => {
+            let names: Vec<&str> = crossed
+                .iter()
+                .map(|o| block.nets[*o].name.as_str())
+                .collect();
+            (
+                format!(
+                    "its wires would cross {} other nets' ({}), more than {CROWDED}",
+                    crossed.len(),
+                    names.join(", ")
+                ),
+                "crowded",
+                serde_json::json!({"nets": names, "crossings": crossed.len(), "limit": CROWDED}),
+            )
+        }
+        Some(GaveUp::TooLong { total, long }) => (
+            format!(
+                "its wires would run {}, past the {} a net's wires may on this sheet",
+                mm(*total),
+                mm(*long)
+            ),
+            "too_long",
+            serde_json::json!({"length_nm": total, "limit_nm": long}),
+        ),
+        Some(GaveUp::Clash { at }) => (
+            format!(
+                "its wire would touch another net's at ({}, {})",
+                mm(at[0]),
+                mm(at[1])
+            ),
+            "clash",
+            serde_json::json!({"at": at}),
+        ),
+        None => (
+            "the previous layout drew it by labels and its pins haven't moved".into(),
+            "kept",
+            serde_json::json!({}),
+        ),
+    }
 }
 
 /// Why a net's wires were given up (#1482): what its `net_style_not_held`
@@ -8068,6 +8130,61 @@ mod tests {
             },
         );
         b
+    }
+
+    /// ryueda 15.E (#1481 item 3): each reason a wire is given up names
+    /// what to act on, in its words and its details.
+    fn why_of(g: Option<&GaveUp>, span: Nm, long: Nm) -> (String, &'static str, serde_json::Value) {
+        let b = ltc2955_block();
+        why_not_wired(&b, g, span, long, &|_| "U1.ON".into(), &|_| {
+            vec!["J1".into(), "R2".into()]
+        })
+    }
+
+    #[test]
+    fn a_crowded_wire_names_the_nets_it_would_cross() {
+        let crossed: BTreeSet<usize> = [2, 4].into();
+        let (why, code, d) = why_of(Some(&GaveUp::Crowded { crossed }), 0, 100);
+        assert_eq!(code, "crowded");
+        assert!(why.contains("PB#, KILL#"), "{why}");
+        assert_eq!(d["nets"], serde_json::json!(["PB#", "KILL#"]));
+        assert_eq!(d["crossings"], 2);
+        assert_eq!(d["limit"], CROWDED);
+    }
+
+    #[test]
+    fn a_long_wire_names_its_length_and_limit() {
+        let (why, code, d) = why_of(
+            Some(&GaveUp::TooLong {
+                total: 80_000_000,
+                long: 74_250_000,
+            }),
+            10,
+            74_250_000,
+        );
+        assert_eq!(code, "too_long");
+        assert!(why.contains("80.0 mm") && why.contains("74.2 mm"), "{why}");
+        assert_eq!(
+            (d["length_nm"].as_i64(), d["limit_nm"].as_i64()),
+            (Some(80_000_000), Some(74_250_000))
+        );
+        // Pins too far apart say so with the same two numbers.
+        let (why, code, d) = why_of(None, 90_000_000, 74_250_000);
+        assert_eq!(code, "far");
+        assert!(why.contains("90.0 mm apart"), "{why}");
+        assert_eq!(d["length_nm"], 90_000_000);
+    }
+
+    #[test]
+    fn a_wire_with_no_path_names_what_closes_it() {
+        let (why, code, d) = why_of(Some(&GaveUp::NoWay { from: [0, 0] }), 0, 100);
+        assert_eq!(code, "no_way");
+        assert!(
+            why.contains("from U1.ON") && why.contains("J1, R2 close it in"),
+            "{why}"
+        );
+        assert_eq!(d["by"], serde_json::json!(["J1", "R2"]));
+        assert_eq!(d["from"], "U1.ON");
     }
 
     #[test]

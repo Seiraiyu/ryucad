@@ -29453,3 +29453,42 @@ fn releasing_instructions_moves_only_their_parts() {
         assert_eq!(i["state"], "held", "{list}");
     }
 }
+
+/// ryueda 15.E (#1481 item 3): a `net N wire` that isn't held says why in
+/// its own answer, with what that names: here J1 moved ~200 mm off, the
+/// pins too far apart, with the length and the sheet's limit.
+#[test]
+fn net_wire_refusals_name_the_blocker() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let v = p.ok(&["place", "breakout", "--dry-run", "net SDA wire"]);
+    let ins = v["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["text"] == "net SDA wire")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(ins["state"], "not_held", "{ins}");
+    let why = ins["why"].as_str().unwrap();
+    assert!(
+        why.contains("too far apart") && why.contains("mm apart"),
+        "{why}"
+    );
+    let w = &ins["wire"];
+    assert_eq!(w["reason"], "far", "{ins}");
+    assert!(
+        w["length_nm"].as_i64().unwrap() > w["limit_nm"].as_i64().unwrap(),
+        "{ins}"
+    );
+}
