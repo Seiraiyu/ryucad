@@ -572,14 +572,17 @@ fn rail(p: &Project, text: &str) -> Option<String> {
 /// [`any`]'s reading, and the warning it gives.
 fn read(p: &Project, text: &str, want: Want) -> Result<(String, Option<Error>)> {
     // Already a reference path of the wanted kind.
-    if let Ok(r) = resolve(p, text)
-        && fits(r.kind, want)
-    {
-        // A net by its name resolves to its ID's path.
-        return Ok(match r.kind {
-            Kind::Net => (r.owner, None),
-            _ => (text.to_owned(), None),
-        });
+    match resolve(p, text) {
+        Ok(r) if fits(r.kind, want) => {
+            // A net by its name resolves to its ID's path.
+            return Ok(match r.kind {
+                Kind::Net => (r.owner, None),
+                _ => (text.to_owned(), None),
+            });
+        }
+        // Two nets' names alike: named, not lost as `not_found`.
+        Err(e) if e.code == Code::NetAmbiguous => return Err(e),
+        _ => {}
     }
     if want == Want::Any
         && (crate::dreview::record::on_board(p, text)
@@ -652,7 +655,8 @@ fn read(p: &Project, text: &str, want: Want) -> Result<(String, Option<Error>)> 
                 .ok_or_else(|| not_found(p, text, want));
         }
         if matches!(want, Want::Net | Want::Node | Want::Rail | Want::Any) && !rest.contains('/') {
-            // A net's ID in another case, with a warning naming it.
+            // A net's ID in another case, with a warning naming it (a
+            // name in any case is `Block::net`'s, through `resolve`).
             let folded: Vec<&Id> = b
                 .nets
                 .keys()
@@ -858,6 +862,29 @@ mod tests {
             .result;
         assert_eq!(a["resolved"], json!({"top/V_EN": "top/v_en"}));
         assert_eq!(a["warnings"][0]["code"], "ref_spelling", "{a}");
+    }
+
+    #[test]
+    fn a_net_name_in_another_case_resolves() {
+        let net = r#"{"format":1,"kind":"ryueda.net","name":"Enable"}"#;
+        let (_d, p) = breakout(&[("blocks/top/nets/v_en.json", net)]);
+        begin();
+        assert_eq!(any(&p, "top/ENABLE", Want::Net).unwrap(), "top/v_en");
+        let a = answered(Ok(ryu_session::rpc::Answer::json(json!({}))))
+            .unwrap()
+            .result;
+        // A name is matched in any case by `Block::net` (ryueda 18.B),
+        // so it is no spelling to warn of.
+        assert_eq!(a["resolved"], json!({"top/ENABLE": "top/v_en"}));
+        assert!(a.get("warnings").is_none(), "{a}");
+        // Two nets whose names fold alike are named, not guessed.
+        let other = r#"{"format":1,"kind":"ryueda.net","name":"ENABLE"}"#;
+        let (_d, p) = breakout(&[
+            ("blocks/top/nets/v_en.json", net),
+            ("blocks/top/nets/en2.json", other),
+        ]);
+        let e = any(&p, "top/enable", Want::Net).unwrap_err();
+        assert_eq!(e.code, Code::NetAmbiguous, "{e:?}");
     }
 
     #[test]

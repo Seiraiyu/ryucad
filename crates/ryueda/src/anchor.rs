@@ -181,20 +181,45 @@ pub fn stand(p: &Project, anchor: &str) -> Result<Value> {
 /// canonical, kind}`, its canonical form as [`crate::refs::any`] reads
 /// it; anchors answer as they always did, and without `any` such text is
 /// refused as before (the review service relies on it).
+/// Whether `c` is a flattened net's ID, `<design>:<net>`, as the
+/// netlist and ERC name it.
+fn flattened_net(p: &Project, c: &str) -> bool {
+    let Some((d, _)) = c.split_once(':') else {
+        return false;
+    };
+    p.conn
+        .designs
+        .keys()
+        .find(|k| k.as_str() == d)
+        .is_some_and(|d| {
+            crate::netlist::flattened(p, d).is_ok_and(|nl| nl.nets.iter().any(|n| n.id == c))
+        })
+}
+
 pub fn stand_all(p: &Project, anchors: &[String], any: bool) -> Result<Value> {
     let mut read: std::collections::BTreeMap<&str, String> = Default::default();
     for a in anchors {
         if board_split(a)?.is_none()
             && let Err(e) = split(a)
         {
-            if !any {
-                return Err(e);
-            }
             match crate::refs::any(p, a, crate::refs::Want::Any) {
-                Ok(c) => {
+                Ok(c) if any => {
                     read.insert(a.as_str(), c);
                 }
-                Err(_) => return Err(e),
+                // Plain resolve keeps refusing, but says where the
+                // reading is (ryueda 15.D).
+                Ok(c) => {
+                    let m = format!("{}; it reads as {c}: `resolve --any` answers it", e.message);
+                    return Err(Error { message: m, ..e });
+                }
+                Err(_) if any => return Err(e),
+                Err(_) => {
+                    let m = format!(
+                        "{}; for any printed form (a designator, a net or rail by name), `resolve --any`",
+                        e.message
+                    );
+                    return Err(Error { message: m, ..e });
+                }
             }
         }
     }
@@ -203,11 +228,15 @@ pub fn stand_all(p: &Project, anchors: &[String], any: bool) -> Result<Value> {
         .iter()
         .map(|a| {
             if let Some(c) = read.get(a.as_str()) {
+                // What `refs::read` answers besides reference paths, each
+                // by its form; nothing is guessed.
                 let kind = match crate::refs::resolve(p, c) {
                     Ok(r) => json!(r.kind),
                     Err(_) if c.starts_with("lib/") => json!("libcomp"),
                     Err(_) if crate::dreview::record::on_board(p, c) => json!("board"),
-                    Err(_) => json!("net"),
+                    Err(_) if c.starts_with("rail:") || c.contains("/rail:") => json!("rail"),
+                    Err(_) if flattened_net(p, c) => json!("net"),
+                    Err(_) => Value::Null,
                 };
                 return Ok(json!({"ref": a, "stands": true, "canonical": c, "kind": kind}));
             }

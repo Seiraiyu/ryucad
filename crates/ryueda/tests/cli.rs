@@ -27561,6 +27561,15 @@ fn every_printed_ref_resolves() {
             (1, &json!("invalid_param")),
             "{e}"
         );
+        // The refusal says where the reading is, and what it reads as.
+        let m = e["error"]["message"].as_str().unwrap();
+        assert!(
+            m.contains("`resolve --any`") && m.contains("it reads as"),
+            "{e}"
+        );
+        let (_, e) = p.run_in(&p.direct, "board", &["resolve", "nothing-at-all"]);
+        let m = e["error"]["message"].as_str().unwrap();
+        assert!(m.contains("`resolve --any`"), "{e}");
         for chunk in printed.chunks(200) {
             let mut args = vec!["resolve", "--any"];
             args.extend(chunk.iter().map(|(r, _)| r.as_str()));
@@ -27580,6 +27589,10 @@ fn every_printed_ref_resolves() {
                     x["stands"] == true || x.get("removed_in").is_some() || x["gone"] == true,
                     "{r} (printed by {from}): {x}"
                 );
+                // A reading's kind is never guessed.
+                if x.get("canonical").is_some() {
+                    assert!(x["kind"].is_string(), "{r} (printed by {from}): {x}");
+                }
             }
         }
     }

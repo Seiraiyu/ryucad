@@ -67,7 +67,7 @@ ryueda board render main --out board.png
 
 ## Naming things
 
-Every command takes every form ryueda prints for a thing, and answers the one it read in `resolved` (`{"R1": "top/r1"}`). A name two things share is refused `ambiguous_ref`, listing them; a name of nothing is `not_found`, with the closest names and the forms. Each argument's `--help` lists its forms.
+Every command takes every form ryueda prints for a thing, and answers the one it read in `resolved` (`{"R1": "top/r1"}`). A name two things share is refused `ambiguous_ref`, listing them; a name of nothing is `not_found`, with the closest names and the forms. Each argument's `--help` lists its forms. To see what a form reads as without running anything, `ryueda resolve --any <text>…` answers each with its `canonical` form and `kind` (plain `resolve` takes review thread anchors only).
 
 | What | Forms | Example |
 |---|---|---|
