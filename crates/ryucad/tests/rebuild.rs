@@ -38,6 +38,7 @@ fn part(features: Vec<(&str, Feature)>) -> Part {
         imports: Default::default(),
         views: Default::default(),
         appearance: None,
+        manufacture: None,
         explodes: Default::default(),
         explode_uses: Default::default(),
         motions: Default::default(),

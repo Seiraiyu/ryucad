@@ -1032,6 +1032,8 @@ pub fn show(session: &mut Session, id: &str) -> Result<Value> {
                             part,
                             feature: None,
                             entity: Some(reference.clone()),
+                            edges: None,
+                            faces: None,
                             rev: None,
                         };
                         if let Ok(now) = crate::server::dispatch(session, None, None, req) {

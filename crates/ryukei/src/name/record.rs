@@ -33,6 +33,18 @@ pub struct Derived {
 pub struct Derivations {
     pub names: BTreeMap<Name, Derived>,
     pub keys: BTreeMap<OpKey, Vec<u8>>,
+    /// How each name's recipe was written, where the body wrote one: what
+    /// a wrap needs to write it again under another key (ryukei 31.C).
+    pub recipes: BTreeMap<Name, Written>,
+}
+
+/// How a recipe was written: the operation it names (`"blend"`,
+/// `"boolean"`, ...), and for each parent whether the body held a recipe
+/// for it then (inlined if short enough) or not (its name stands in).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Written {
+    pub kind: String,
+    pub held: Vec<bool>,
 }
 
 thread_local! {
@@ -57,6 +69,21 @@ pub(super) fn name(
                 role,
                 parents: parents.to_vec(),
                 sorted: sorted.clone(),
+            });
+        }
+    });
+}
+
+/// Notes how `name`'s recipe was written, while a recording runs on this
+/// thread (ryukei 31.C).
+pub(crate) fn recipe(name: Name, kind: &str, held: impl FnOnce() -> Vec<bool>) {
+    RECORDING.with(|r| {
+        if let Ok(mut r) = r.try_borrow_mut()
+            && let Some(t) = r.last_mut()
+        {
+            t.recipes.entry(name).or_insert_with(|| Written {
+                kind: kind.to_string(),
+                held: held(),
             });
         }
     });
@@ -91,6 +118,9 @@ pub(crate) fn merge(seen: Derivations) {
             }
             for (k, b) in seen.keys {
                 t.keys.entry(k).or_insert(b);
+            }
+            for (n, w) in seen.recipes {
+                t.recipes.entry(n).or_insert(w);
             }
         }
     });

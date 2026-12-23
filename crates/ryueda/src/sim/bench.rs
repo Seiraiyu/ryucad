@@ -280,7 +280,7 @@ pub struct BenchNode {
 }
 
 /// A source's kind: a voltage or a current.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     V,
@@ -325,7 +325,7 @@ pub struct SourceDef {
 /// A transient waveform, as SPICE's independent sources take them. Each
 /// value is text in its unit; trailing values may be left out and take
 /// SPICE's defaults.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Wave {
     /// `[v1, v2, delay, rise, fall, width, period]`: at least `v1` and `v2`.
@@ -341,7 +341,7 @@ pub enum Wave {
 }
 
 /// A load's kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LoadKind {
     R,
@@ -405,7 +405,7 @@ pub struct ModelFile {
 }
 
 /// An analysis's kind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AnalysisKind {
     /// The operating point.
@@ -498,7 +498,9 @@ impl Probe {
 /// run's points are interpolated linearly (in log frequency for `ac`),
 /// and the value is rounded once, to its unit's grid, before its limits
 /// judge it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum What {
     /// The value at `at` (an `op` has one value and takes no `at`).
@@ -542,7 +544,9 @@ pub enum What {
 }
 
 /// Which way a crossing goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Edge {
     Rise,

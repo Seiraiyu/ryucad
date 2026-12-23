@@ -115,6 +115,17 @@ enum Command {
         /// One code, such as not_found.
         code: Option<String>,
     },
+    /// A command's input as JSON Schema 2020-12: its method's params, its
+    /// JSON flags with an example each and, for a write, `batch` and the
+    /// versioned answers, its answer; `--all` for every command, to cache.
+    /// Answered by this build, with no project or daemon.
+    Schema {
+        /// The command's words (`board route`).
+        words: Vec<String>,
+        /// Every command's.
+        #[arg(long, conflicts_with = "words")]
+        all: bool,
+    },
     /// Guides for agents, as Markdown: this build's skills and their
     /// references (`ryueda docs ryueda-board`, `ryueda docs board/routing`),
     /// or the list of them. The same text `ryueda skills install` installs.
@@ -892,8 +903,9 @@ enum SkillsCmd {
 enum ConfigCmd {
     /// A preference's value, or every one's.
     Get { key: Option<String> },
-    /// Set a preference: JSON, or else a string. Set to its default, it is
-    /// removed.
+    /// Set a preference: JSON, or else a string; @FILE reads it from
+    /// FILE, - from stdin (a last line ending dropped). Set to its
+    /// default, it is removed.
     Set { key: String, value: String },
 }
 
@@ -1202,12 +1214,11 @@ enum SymbolCmd {
         id: Option<String>,
         #[arg(long)]
         units: Option<u32>,
-        /// A JSON list of ops: {"op": "add", "pin": "1", "type": "passive",
-        /// "at": ["0", "3.81 mm"], "side": "up"}, {"op": "add", "graphic":
-        /// "rect", "start": [...], "end": [...]}, ...
+        /// A JSON list of ops (add, remove, set, move on pins by number and
+        /// graphics by ID), or one op.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         /// The class of part it draws: resistor, capacitor, inductor,
         /// diode, led, transistor, opamp, connector, regulator, ic (none
         /// takes it off an edit).
@@ -1219,12 +1230,12 @@ enum SymbolCmd {
         /// --units 1 to 4, round --pins); --ops apply after.
         #[arg(long)]
         template: Option<String>,
-        /// A box's or op-amp's pins, as JSON: [{"number": "1", "name":
-        /// "VDD", "type": "power_in"}, ...]; an op-amp's amplifier pins
-        /// name their "unit" when there are several, its supplies none.
+        /// A box's or op-amp's pins, as a JSON list of {number, name,
+        /// type}; an op-amp's amplifier pins name their "unit" when there
+        /// are several, its supplies none.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = pin_specs, default_value = "[]")]
-        pins: PinSpecs,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        pins: String,
         /// Draw it from a pin table (JSON or CSV: number, name, type, and
         /// optional group, side, unit) as a box laid out by the project's
         /// symbol standards, a box per unit when the pins name units;
@@ -1243,8 +1254,8 @@ enum SymbolCmd {
         #[arg(long)]
         units: Option<u32>,
         /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         /// The class of part it draws: resistor, capacitor, inductor,
         /// diode, led, transistor, opamp, connector, regulator, ic (none
         /// takes it off an edit).
@@ -1298,9 +1309,10 @@ enum FootprintCmd {
         /// height keepouts judge.
         #[arg(long)]
         height: Option<String>,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        /// A JSON list of ops on pads, graphics, keepouts, fields and
+        /// models, or one op. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1337,9 +1349,10 @@ enum FootprintCmd {
         /// No flags.
         #[arg(long)]
         no_flags: bool,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        /// A JSON list of ops on pads, graphics, keepouts, fields and
+        /// models, or one op. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1427,10 +1440,9 @@ struct CompArgs {
     /// Replaces the list.
     #[arg(long = "footprint")]
     footprint: Vec<String>,
-    /// The whole footprint list as JSON, with pin maps:
-    /// [{"footprint": "sot23", "pins": {"1": ["3"]}}].
+    /// The whole footprint list as JSON, with pin maps.
     /// @FILE reads it from FILE, - from stdin.
-    #[arg(long, conflicts_with = "footprint")]
+    #[arg(long, value_name = "JSON", conflicts_with = "footprint")]
     footprints: Option<String>,
     /// A pin's I/O data, PIN=FIELD:VALUE,… (domain, tolerant, vih, vil,
     /// voh, role); repeat for more. A field with no value takes it off.
@@ -1503,16 +1515,11 @@ impl CompArgs {
             params.insert(k.clone(), Value::Null);
         }
         let footprints = match (&self.footprints, self.footprint.is_empty()) {
-            (Some(text), _) => {
-                let text = json_text(text)
-                    .map_err(|e| Error::new(Code::Usage, format!("--footprints: {e}")))?;
-                Some(serde_json::from_str(&text).map_err(|e| {
-                    Error::new(
-                        Code::Usage,
-                        format!("--footprints isn't a list of {{footprint, pins}}: {e}"),
-                    )
-                })?)
-            }
+            (Some(text), _) => Some(json_typed::<Vec<ryueda::libcmd::FootprintArg>>(
+                "--footprints",
+                "/footprints",
+                text,
+            )?),
             (None, false) => Some(
                 self.footprint
                     .iter()
@@ -1622,21 +1629,21 @@ enum PdmCmd {
         #[arg(long, value_name = "REGEX")]
         pattern: Option<String>,
         /// Declare a custom property:
-        /// voltage='{"type":"quantity","dim":"voltage"}'. Types: string,
+        /// pitch='{"type":"quantity","dim":"length"}'. Types: string,
         /// text, integer, number, quantity (with "dim"), boolean, enum
         /// (with "values"); "required" (false) and "revising" (true) are
         /// optional.
         /// NAME=@FILE and NAME=- read the JSON from FILE or stdin.
-        #[arg(long = "property", value_name = "NAME=JSON", value_parser = declaration)]
-        properties: Vec<(String, Value)>,
+        #[arg(long = "property", value_name = "NAME=JSON")]
+        properties: Vec<String>,
         /// Remove a custom property's declaration.
         #[arg(long = "remove-property", value_name = "NAME")]
         remove: Vec<String>,
         /// Who must approve releases, as ryupdm.json holds it:
         /// '{"rules":[{"count":1,"from":["alice","bob"],"parts":["*"]}]}'.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", value_parser = json_object, conflicts_with = "no_approvals")]
-        approvals: Option<Value>,
+        #[arg(long, value_name = "JSON", conflicts_with = "no_approvals")]
+        approvals: Option<String>,
         /// Remove the approval rules.
         #[arg(long)]
         no_approvals: bool,
@@ -2063,8 +2070,8 @@ enum SimCmd {
         /// and 0.9 when absent), or both levels with units, absolute
         /// ("0.99 V", "2.31 V": I2C's 30 % and 70 % of a 3.3 V VDD).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2083,8 +2090,8 @@ enum SimCmd {
         /// the window's range from its least to its greatest value, or
         /// both levels with units, absolute ("0.99 V").
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_parser = ops, default_value = "[]")]
-        ops: Ops,
+        #[arg(long, value_name = "JSON", default_value = "[]")]
+        ops: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2417,7 +2424,7 @@ enum PresetCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Set fields of a project preset: KEY=VALUE, *_nm values lengths (mask_bridge_nm among them), blind_vias true or false, via_in_pad none, filled_capped or plain (what the fab makes of a via in a pad), the rest JSON (stackup, assembly).
+    /// Set fields of a project preset: KEY=VALUE, *_nm values lengths (mask_bridge_nm among them), blind_vias true or false, via_in_pad none, filled_capped or plain (what the fab makes of a via in a pad), the rest JSON (stackup, assembly): the text, @FILE (stackup=@stackup.json), or - for stdin.
     Edit {
         name: String,
         #[arg(required = true, value_name = "KEY=VALUE")]
@@ -2473,10 +2480,10 @@ enum RulesCmd {
         board: String,
         id: String,
         /// Where it applies: a JSON query, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope: String,
         /// For a pair rule, the other item's query: JSON, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope2: Option<String>,
         #[arg(long)]
         priority: i64,
@@ -2492,10 +2499,10 @@ enum RulesCmd {
         board: String,
         id: String,
         /// A new scope: a JSON query, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope: Option<String>,
         /// A new pair scope: a JSON query, @FILE, or - for stdin.
-        #[arg(long)]
+        #[arg(long, value_name = "JSON")]
         scope2: Option<String>,
         /// Make it a single-scope rule again.
         #[arg(long)]
@@ -2577,7 +2584,7 @@ enum BoardCmd {
         /// {type: arc, mid: [x, y], to: [x, y]}]}; integers are nanometres, strings
         /// lengths ("10 mm", or "10" in the project's unit).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with = "envelope")]
+        #[arg(long, value_name = "JSON", conflicts_with = "envelope")]
         outline: Option<String>,
         /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
         /// its outline, cutouts, holes and keepouts, MCAD's until detached.
@@ -2603,11 +2610,11 @@ enum BoardCmd {
         name: Option<String>,
         /// The outline as JSON, as `board create --outline` takes it.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "JSON")]
         outline: Option<String>,
         /// A JSON list of contours; [] clears them.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "JSON")]
         cutouts: Option<String>,
         /// Copper layers: N of the preset's copper with equal FR-4 between,
         /// filling its board thickness; 2 drops the board's own stackup.
@@ -2721,7 +2728,7 @@ enum BoardCmd {
         /// ("1.5mm", "90 deg", or "90" in the project's unit and degrees),
         /// as find-site's ops write them.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -2931,10 +2938,11 @@ enum BoardCmd {
         /// writes it.
         #[arg(long, value_name = "K")]
         candidates: Option<u64>,
-        /// JSON: {net, from, to | connection, layer?, steps?, width?, corners?,
+        /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
         /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
+        /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3004,10 +3012,11 @@ enum BoardCmd {
         /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
-        /// JSON: {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
-        /// integers are nanometres, strings lengths.
+        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// integers are nanometres, strings lengths. NET is the pair's net.
+        /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3454,7 +3463,7 @@ enum TrackCmd {
         /// [{type: line, to} | {type: arc, mid, to}]}, id?}]: a path with arcs is
         /// an object; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "layer", "width", "path", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3471,11 +3480,12 @@ enum TrackCmd {
         width: Option<String>,
         #[arg(long, num_args = 2.., value_name = "P")]
         path: Vec<String>,
-        /// JSON: {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
+        /// JSON: one ask {net?, layer?, width?, path?: [["x", "y"] | "R1/1", ...] | {start,
         /// edges: [{type: line, to} | {type: arc, mid, to}]}}, for points with a
         /// negative coordinate or arcs; integers are nanometres, strings lengths.
+        /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "width", "path"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "layer", "width", "path"])]
         ops: Option<String>,
         /// Lock it: a shove never moves it.
         #[arg(long, conflicts_with = "unlock")]
@@ -3560,7 +3570,7 @@ enum ViaCmd {
         /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?}];
         /// integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3644,7 +3654,7 @@ enum HoleCmd {
         id: Option<String>,
         /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3695,19 +3705,23 @@ enum DrawingCmd {
         board: String,
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
-        /// lengths; a text's rotation in degrees as "rotation".
+        /// lengths; a text's rotation in degrees as "rotation". One object
+        /// alone is a list of one.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        #[arg(long, value_name = "JSON")]
         ops: String,
         #[command(flatten)]
         expect: Expect,
     },
-    /// Change a drawing's keys: --ops is a JSON object of them.
+    /// Change a drawing's keys: --ops is one JSON object of them.
     Edit {
         board: String,
         drawing: String,
-        /// A JSON list of ops. @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS")]
+        /// One JSON object of the keys to change ({"text": "REV B"},
+        /// {"start": ["1 mm", "1 mm"]}), as `drawing add` writes them; a
+        /// list of one is read as it, and `ryueda batch` takes several.
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
         ops: String,
         #[command(flatten)]
         expect: Expect,
@@ -4036,13 +4050,15 @@ enum ChannelCmd {
         from_termination: Option<String>,
         #[arg(long)]
         to_termination: Option<String>,
-        /// JSON: {"to": "5 GHz", "points": 2001}.
+        /// JSON: {"to": "5 GHz", "points": 2001}, or none.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         band: Option<String>,
         /// JSON: {"impedance_tolerance_ppm": 100000, "return_loss": [{"to":
         /// "480 MHz", "db": "10"}], "insertion_loss": [{"to": "1 GHz",
-        /// "db": "3"}]}. Return loss must be at least, insertion loss at
-        /// most, its decibels up to its frequency.
+        /// "db": "3"}]}, or none. Return loss must be at least, insertion
+        /// loss at most, its decibels up to its frequency.
+        /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
         #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
@@ -4074,8 +4090,13 @@ enum ChannelCmd {
         from_termination: Option<String>,
         #[arg(long)]
         to_termination: Option<String>,
+        /// The band as JSON ({"to": "5 GHz", "points": 2001}), or none to
+        /// take it off. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         band: Option<String>,
+        /// The whole limits object as JSON, as `channel add --limits` takes
+        /// it, or none to take them off. @FILE reads it from FILE, - from
+        /// stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
         #[command(flatten)]
@@ -4133,9 +4154,10 @@ enum KeepoutCmd {
         side: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..], id?}].
+        /// JSON: [{contour | rect: [x0, y0, x1, y1], layer?: [..], keep: [..],
+        /// max_height?, side?, id?}]; one object alone is a list of one.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["contour", "rect", "layers", "keeps", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["contour", "rect", "layers", "keeps", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -4227,9 +4249,10 @@ enum PourCmd {
         islands: Option<String>,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}].
+        /// JSON: [{net, layer, whole | rect | contour, priority?, clearance?, …, id?}];
+        /// one object alone is a list of one.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "OPS", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "layer", "whole", "rect", "contour", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -4359,8 +4382,8 @@ fn steps_of(
     via: &[String],
     to_layer: &[String],
     order: &[bool],
-    via_at: impl Fn(&str) -> Result<serde_json::Value>,
-) -> Result<Vec<serde_json::Value>> {
+    via_at: impl Fn(&String) -> Result<ryueda::board::asks::Spot>,
+) -> Result<Vec<ryueda::board::asks::Step>> {
     if via.len() != to_layer.len() {
         return Err(
             Error::new(Code::Usage, "give one --to-layer for each --via")
@@ -4381,10 +4404,17 @@ fn steps_of(
         .map(|is_via| {
             if *is_via {
                 let (at, l) = v.next().expect("counted");
-                Ok(serde_json::json!({"via": via_at(at)?, "to_layer": l}))
+                Ok(ryueda::board::asks::Step {
+                    via: Some(via_at(at)?),
+                    to_layer: Some(l.clone()),
+                    ..ryueda::board::asks::Step::default()
+                })
             } else {
                 let p = t.next().expect("counted");
-                point_arg("--through", p).map(|p| serde_json::json!({"through": p}))
+                through_arg(p).map(|p| ryueda::board::asks::Step {
+                    through: Some(p),
+                    ..ryueda::board::asks::Step::default()
+                })
             }
         })
         .collect()
@@ -4427,6 +4457,50 @@ fn point_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
     }
 }
 
+/// `point_arg`'s reading, typed: a bare `X,Y` is a point, anything else
+/// (`R1/1`, `via/<id>`, `track/<id>@X,Y`) a reference.
+fn spot_arg(flag: &str, text: &str) -> Result<ryueda::board::asks::Spot> {
+    use ryueda::board::asks::Spot;
+    use ryueda::input::Length;
+    if text.contains(',') && !text.contains('/') {
+        let [x, y] = pair_arg(flag, text)?;
+        Ok(Spot::At([Length::Text(x), Length::Text(y)]))
+    } else {
+        Ok(Spot::Ref(text.to_owned()))
+    }
+}
+
+fn spots_arg(flag: &str, list: &[String]) -> Result<Vec<ryueda::board::asks::Spot>> {
+    list.iter().map(|p| spot_arg(flag, p)).collect()
+}
+
+/// `--through X,Y`: a waypoint is a point, never a reference.
+fn through_arg(text: &str) -> Result<ryueda::board::asks::Point> {
+    match spot_arg("--through", text)? {
+        ryueda::board::asks::Spot::At(p) => Ok(p),
+        ryueda::board::asks::Spot::Ref(_) => Err(Error::new(
+            Code::InvalidParam,
+            format!("--through is X,Y, not {text}"),
+        )
+        .with("flag", "--through")),
+    }
+}
+
+/// A flag's word read as the enum its JSON field is (`--mode
+/// walkaround`): a fault names the flag and the words known.
+fn word_arg<T: serde::de::DeserializeOwned>(flag: &str, text: &str) -> Result<T> {
+    ryueda::input::read::<T>(Value::String(text.to_owned()), "").map_err(|e| {
+        let mut err =
+            Error::new(Code::InvalidParam, format!("{flag}: {}", e.message)).with("flag", flag);
+        for k in ["known", "wanted"] {
+            if let Some(v) = e.details.get(k) {
+                err = err.with(k, v.clone());
+            }
+        }
+        err
+    })
+}
+
 /// `--lock` and `--unlock` as the request's `lock`.
 fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
     match (lock, unlock) {
@@ -4436,62 +4510,83 @@ fn lock_arg(lock: bool, unlock: bool) -> Option<bool> {
     }
 }
 
-/// What changes from a track edit's `--ops`: its net, layer, width (a
-/// length, as a string) and path (points as `track add --ops` takes them:
-/// strings are lengths, bare integers nanometres).
-type TrackEdit = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<serde_json::Value>,
-);
-
-fn track_edit_ops(v: &serde_json::Value) -> Result<TrackEdit> {
-    let bad = |m: &str| Error::new(Code::InvalidParam, format!("--ops {m}")).with("flag", "--ops");
-    let o = v
-        .as_object()
-        .ok_or_else(|| bad("is a JSON object: {net?, layer?, width?, path?}"))?;
-    if let Some(k) = o
-        .keys()
-        .find(|k| !["net", "layer", "width", "path"].contains(&k.as_str()))
-    {
-        return Err(bad(&format!("has no field {k}")));
-    }
-    let text = |k: &str| -> Result<Option<String>> {
-        match o.get(k) {
-            None | Some(serde_json::Value::Null) => Ok(None),
-            Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-            Some(_) => Err(bad(&format!("{k} is a string"))),
-        }
-    };
-    let path = match o.get("path") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(v @ (serde_json::Value::Array(_) | serde_json::Value::Object(_))) => Some(v.clone()),
-        Some(_) => return Err(bad("path is a list of points or a {start, edges} path")),
-    };
-    Ok((text("net")?, text("layer")?, text("width")?, path))
-}
-
 fn path_arg(list: &[String]) -> Result<Vec<serde_json::Value>> {
     list.iter().map(|p| point_arg("--path", p)).collect()
 }
 
-/// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
-/// or `invalid_param` naming the flag.
-/// A JSON argument, or the word `none` (taking a field off) as itself.
-fn json_or_none(flag: &str, text: &str) -> Result<serde_json::Value> {
+/// A JSON flag that also takes the bare word `none` (taking a field off):
+/// that word, or its JSON (`@FILE`, `-` or inline) read as an object or
+/// `"none"` (ryueda 15.C).
+fn json_typed_or_none<T: serde::de::DeserializeOwned>(
+    flag: &str,
+    at: &str,
+    text: &str,
+) -> Result<ryueda::input::OrNone<T>> {
     if text.trim() == "none" {
-        return Ok(json!("none"));
+        return Ok(ryueda::input::OrNone::None);
     }
-    json_arg(flag, text)
+    json_typed(flag, at, text)
 }
 
+/// A JSON flag read as its type: a fault is `invalid_param` naming the
+/// flag, with the pointer to the field at fault (ryueda 15.C).
+fn json_typed<T: serde::de::DeserializeOwned>(flag: &str, at: &str, text: &str) -> Result<T> {
+    let value = json_arg(flag, text)?;
+    ryueda::input::read(value, at).map_err(|mut e| {
+        e.message = format!("{flag} {}", e.message);
+        e.with("flag", flag)
+    })
+}
+
+/// JSON given on the command line, or in `@FILE` or stdin (`-`, #1196),
+/// or `invalid_param` naming the flag.
 fn json_arg(flag: &str, text: &str) -> Result<serde_json::Value> {
-    let text = json_text(text)
-        .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
+    let text = flag_text(flag, text).map_err(|e| match e.code {
+        Code::InvalidParam => e,
+        _ => Error::new(Code::InvalidParam, format!("{flag}: {}", e.message)).with("flag", flag),
+    })?;
     serde_json::from_str(&text).map_err(|e| {
         Error::new(Code::InvalidParam, format!("{flag} isn't JSON: {e}")).with("flag", flag)
     })
+}
+
+/// A value that is JSON, or else a string (`merge resolve --value`,
+/// `config set`): the text, or `@FILE` or `-` read as [`json_text`] reads
+/// them, a file's last line ending dropped (it isn't part of a string).
+fn loose_json(flag: &str, given: &str) -> Result<Value> {
+    let read = given == "-" || given.starts_with('@');
+    let t = json_text(given)
+        .map_err(|e| Error::new(Code::InvalidParam, format!("{flag}: {e}")).with("flag", flag))?;
+    let t = if read {
+        t.trim_end_matches(['\r', '\n']).to_owned()
+    } else {
+        t
+    };
+    Ok(serde_json::from_str(&t).unwrap_or(Value::String(t)))
+}
+
+/// `preset edit`'s KEY=VALUE pairs with a JSON value given as `@FILE` or
+/// `-` read here (ryueda 15.C), so `stackup=@stackup.json` works; the
+/// wire still carries KEY=VALUE text. Lengths (`*_nm`), `blind_vias`
+/// and `via_in_pad` aren't JSON and stay as given; a JSON value never
+/// starts with `@` or is `-` alone, so no meaning changes.
+fn preset_sets(set: &[String]) -> Result<Vec<String>> {
+    set.iter()
+        .map(|kv| {
+            let Some((k, v)) = kv.split_once('=') else {
+                return Ok(kv.clone());
+            };
+            let json = !(k.ends_with("_nm") || k == "blind_vias" || k == "via_in_pad");
+            if json && (v == "-" || v.starts_with('@')) {
+                let text = json_text(v).map_err(|e| {
+                    Error::new(Code::InvalidParam, format!("{k}: {e}")).with("param", "set")
+                })?;
+                Ok(format!("{k}={text}"))
+            } else {
+                Ok(kv.clone())
+            }
+        })
+        .collect()
 }
 
 thread_local! {
@@ -4501,60 +4596,48 @@ thread_local! {
         const { std::cell::Cell::new((false, false, false)) };
 }
 
+thread_local! {
+    /// The folder the command runs as (`-C`'s, else the current one):
+    /// where `@FILE` is read from (ryueda 15.C, #1196).
+    static HERE: std::cell::RefCell<std::path::PathBuf> =
+        std::cell::RefCell::new(std::path::PathBuf::from("."));
+}
+
 /// Whether a flag of this command has read stdin (`-`): only one may.
 static STDIN_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// A JSON-valued flag's text (#1196): `@FILE` reads FILE, relative to
-/// where ryueda runs (as ryucad's `--marks`); `-` reads stdin, for one
-/// flag a command; anything else is the text itself. So no shell's
-/// quoting matters: Windows PowerShell 5.1 drops a value's inner quotes
-/// and splits it at its spaces.
-fn json_text(given: &str) -> std::result::Result<String, String> {
-    let bytes = if given == "-" {
-        if STDIN_READ.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            return Err("only one flag of a command can read stdin (-)".to_owned());
+/// `-C`'s folder from the raw arguments, for the value parsers clap runs
+/// before `run` knows it.
+fn dash_c(args: &[String]) -> Option<std::path::PathBuf> {
+    let mut dir = None;
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        if a == "--" {
+            break;
         }
-        let mut b = Vec::new();
-        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut b)
-            .map_err(|e| format!("stdin: {e}"))?;
-        b
-    } else if let Some(path) = given.strip_prefix('@') {
-        std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
-    } else {
-        return Ok(given.to_owned());
-    };
-    decode(&bytes)
+        if a == "-C" {
+            dir = it.next().map(std::path::PathBuf::from);
+        } else if let Some(d) = a.strip_prefix("-C") {
+            dir = Some(std::path::PathBuf::from(d.strip_prefix('=').unwrap_or(d)));
+        }
+    }
+    dir
 }
 
-/// A file's or stdin's text: UTF-8, its byte order mark dropped, or
-/// UTF-16 with its byte order mark (Windows PowerShell 5.1's `>` and
-/// `Out-File` write UTF-16LE).
-fn decode(b: &[u8]) -> std::result::Result<String, String> {
-    fn utf16(b: &[u8], le: bool) -> std::result::Result<String, String> {
-        let (pairs, rest) = b.as_chunks::<2>();
-        if !rest.is_empty() {
-            return Err("UTF-16 text with an odd number of bytes".to_owned());
-        }
-        let units = pairs.iter().map(|&c| {
-            if le {
-                u16::from_le_bytes(c)
-            } else {
-                u16::from_be_bytes(c)
-            }
-        });
-        char::decode_utf16(units)
-            .collect::<std::result::Result<String, _>>()
-            .map_err(|e| format!("not UTF-16: {e}"))
-    }
-    match b {
-        [0xEF, 0xBB, 0xBF, rest @ ..] => {
-            String::from_utf8(rest.to_vec()).map_err(|e| format!("not UTF-8: {e}"))
-        }
-        [0xFF, 0xFE, rest @ ..] => utf16(rest, true),
-        [0xFE, 0xFF, rest @ ..] => utf16(rest, false),
-        _ => String::from_utf8(b.to_vec())
-            .map_err(|e| format!("not UTF-8, nor UTF-16 with a byte order mark: {e}")),
-    }
+/// A JSON-valued flag's text (#1196), through ryu-doc's reader: `@FILE`
+/// read relative to the folder the command runs as, `-` from stdin once
+/// a command, else the text itself.
+fn flag_text(flag: &str, given: &str) -> Result<String> {
+    let here = HERE.with(|h| h.borrow().clone());
+    let mut used = STDIN_READ.load(std::sync::atomic::Ordering::SeqCst);
+    let text = ryu_doc::arg::json_text(flag, given, &here, &mut used);
+    STDIN_READ.store(used, std::sync::atomic::Ordering::SeqCst);
+    text
+}
+
+/// A value parser's text: [`flag_text`], its fault as clap's words.
+fn json_text(given: &str) -> std::result::Result<String, String> {
+    flag_text("", given).map_err(|e| e.message)
 }
 
 /// `A,B` split once at the comma.
@@ -4803,7 +4886,9 @@ enum TitleBlockCmd {
     /// --logo-rect after it, on --variant (first by default).
     Put {
         id: String,
-        #[arg(long)]
+        /// The template, as JSON: the text, @FILE reads it from FILE, -
+        /// from stdin.
+        #[arg(long, value_name = "JSON")]
         json: String,
         #[arg(long = "logo", value_name = "FILE")]
         logo: Vec<PathBuf>,
@@ -4961,8 +5046,8 @@ enum StandardsCmd {
     Set {
         /// The merge patch, as JSON.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(value_parser = json_value)]
-        patch: Value,
+        #[arg(value_name = "JSON")]
+        patch: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5039,6 +5124,7 @@ struct RuleBody {
     #[arg(long, value_name = "QUERY")]
     select: Option<String>,
     /// What it requires, as JSON ('{"name":"*_N"}').
+    /// @FILE reads it from FILE, - from stdin.
     #[arg(long, value_name = "JSON")]
     require: Option<String>,
     #[arg(long)]
@@ -5061,15 +5147,12 @@ impl RuleBody {
     /// The fields given, as a rule's JSON object.
     fn value(&self) -> Result<Value> {
         let mut v = match &self.json {
-            Some(t) => json_arg("--json", t)?,
+            Some(t) => Value::Object(json_typed::<serde_json::Map<String, Value>>(
+                "--json", "/rule", t,
+            )?),
             None => json!({}),
         };
-        let Some(o) = v.as_object_mut() else {
-            return Err(
-                Error::new(Code::InvalidParam, "--json is a rule: a JSON object")
-                    .with("flag", "--json"),
-            );
-        };
+        let o = v.as_object_mut().expect("a rule is an object");
         let text = [
             ("id", &self.id),
             ("what", &self.what),
@@ -5096,7 +5179,11 @@ impl RuleBody {
             o.insert("select".into(), serde_json::to_value(q).unwrap_or_default());
         }
         if let Some(r) = &self.require {
-            o.insert("require".into(), json_arg("--require", r)?);
+            let r: ryueda::rulelang::require::Require = json_typed("--require", "/require", r)?;
+            o.insert(
+                "require".into(),
+                serde_json::to_value(r).expect("inputs serialize"),
+            );
         }
         Ok(v)
     }
@@ -5448,7 +5535,8 @@ enum CommentCmd {
     /// (--area <board>:X0,Y0,X1,Y1 or <block>/<sheet>:X0,Y0,X1,Y1, in mm
     /// unless a unit is given). With --request it asks the agent to do
     /// or answer something, and --suggest gives one write it suggests
-    /// (`{"method": …, "params": …}`, or @FILE), checked as a dry run.
+    /// (`{"method": …, "params": …}`: the text, @FILE, or - for stdin),
+    /// checked as a dry run.
     Add {
         refs: Vec<String>,
         #[arg(long)]
@@ -5457,6 +5545,9 @@ enum CommentCmd {
         request: bool,
         #[arg(long, value_name = "WHERE")]
         area: Vec<String>,
+        /// One write the comment suggests, `{"method": …, "params": …}`,
+        /// checked as a dry run: the text, @FILE reads it from FILE, -
+        /// from stdin.
         #[arg(long, value_name = "JSON")]
         suggest: Option<String>,
         #[arg(long)]
@@ -5573,19 +5664,6 @@ fn asked_refs(refs: &[String], field: Option<&String>) -> Vec<ryueda::comment::A
             field: field.cloned(),
         })
         .collect()
-}
-
-/// A JSON flag's value: the text, or `@FILE`'s.
-fn json_flag(text: &str, param: &str) -> Result<Value> {
-    let text = match text.strip_prefix('@') {
-        Some(path) => {
-            std::fs::read_to_string(path).map_err(|e| Error::io(std::path::Path::new(path), &e))?
-        }
-        None => text.to_owned(),
-    };
-    serde_json::from_str(&text).map_err(|e| {
-        Error::new(Code::InvalidParam, format!("--{param} isn't JSON: {e}")).with("param", param)
-    })
 }
 
 #[derive(Subcommand)]
@@ -5760,45 +5838,6 @@ enum DaemonCmd {
         #[arg(long)]
         all: bool,
     },
-}
-
-fn json_value(s: &str) -> std::result::Result<Value, String> {
-    serde_json::from_str(&json_text(s)?).map_err(|e| format!("not JSON: {e}"))
-}
-
-#[derive(Clone)]
-struct PinSpecs(Vec<ryueda::template::PinSpec>);
-
-fn pin_specs(s: &str) -> std::result::Result<PinSpecs, String> {
-    serde_json::from_str(&json_text(s)?)
-        .map(PinSpecs)
-        .map_err(|e| format!("not a list of pins: {e}"))
-}
-
-/// A batch of ops, as JSON.
-#[derive(Clone)]
-struct Ops(Vec<Value>);
-
-fn ops(s: &str) -> core::result::Result<Ops, String> {
-    match serde_json::from_str::<Value>(&json_text(s)?) {
-        Ok(Value::Array(list)) => Ok(Ops(list)),
-        Ok(_) => Err("ops are a JSON list".into()),
-        Err(e) => Err(format!("ops aren't JSON: {e}")),
-    }
-}
-
-/// `NAME=JSON`, the JSON parsed; `NAME=@FILE` and `NAME=-` read it.
-fn declaration(s: &str) -> core::result::Result<(String, Value), String> {
-    let (k, v) = pair(s)?;
-    let v = serde_json::from_str(&json_text(&v)?).map_err(|e| format!("not JSON: {e}"))?;
-    Ok((k, v))
-}
-
-fn json_object(s: &str) -> core::result::Result<Value, String> {
-    match serde_json::from_str::<Value>(&json_text(s)?) {
-        Ok(v @ Value::Object(_)) => Ok(v),
-        _ => Err("expected a JSON object".to_owned()),
-    }
 }
 
 fn pair(s: &str) -> core::result::Result<(String, String), String> {
@@ -6044,10 +6083,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 name: name.clone(),
                 id: id.clone(),
                 units: *units,
-                ops: ops.0.clone(),
+                ops: json_typed("--ops", "/ops", ops)?,
                 class: class.clone(),
                 template: template.clone(),
-                pins: pins.0.clone(),
+                pins: json_typed("--pins", "/pins", pins)?,
                 pin_table,
                 expected_revision: expect.expect.clone(),
             }
@@ -6063,7 +6102,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             symbol: symbol.clone(),
             name: name.clone(),
             units: *units,
-            ops: ops.0.clone(),
+            ops: json_typed("--ops", "/ops", ops)?,
             class: class.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -6123,7 +6162,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     confirm: None,
                     pins,
                     view: None,
-                    suggest: suggest.as_deref().map(|s| json_flag(s, "suggest")).transpose()?,
+                    suggest: suggest
+                        .as_deref()
+                        .map(|s| json_typed("--suggest", "/suggest", s))
+                        .transpose()?,
                     id: id.clone(),
                 }
             }
@@ -6320,7 +6362,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             } else {
                 format!("@{}", here.join(file).display())
             };
-            let text = json_text(&given).map_err(|m| Error::new(Code::Io, m).with("path", file))?;
+            let text = flag_text("batch", &given).map_err(|e| e.with("path", file))?;
             let f = ryueda::batch::read(&text)?;
             let mut params = json!({"ops": f.ops});
             if let Some(e) = expect.expect.clone().or(f.expect) {
@@ -6342,7 +6384,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 id: id.clone(),
                 mount: mount.clone(),
                 height: height.clone(),
-                ops: ops.0.clone(),
+                ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
         }
@@ -6362,7 +6404,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 mount: mount.clone(),
                 flags: list(*no_flags, flags),
                 height: height.clone(),
-                ops: ops.0.clone(),
+                ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
         }
@@ -6519,7 +6561,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ground: ground.clone(),
             scope: scope.clone(),
             id: id.clone(),
-            ops: ops.0.clone(),
+            ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Sim(SimCmd::Edit {
@@ -6530,7 +6572,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }) => Request::SimEdit {
             sim: sim.clone(),
             name: name.clone(),
-            ops: ops.0.clone(),
+            ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Sim(SimCmd::Run {
@@ -6701,13 +6743,27 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pattern: pattern.clone(),
             properties: properties
                 .iter()
-                .cloned()
-                .chain(remove.iter().map(|n| (n.clone(), Value::Null)))
-                .collect(),
+                .map(|kv| {
+                    let (name, json) = kv.split_once('=').ok_or_else(|| {
+                        Error::new(Code::Usage, format!("--property {kv:?} isn't NAME=JSON"))
+                            .with("flag", "--property")
+                    })?;
+                    let at = format!("/properties/{name}");
+                    Ok((name.to_owned(), Some(json_typed("--property", &at, json)?)))
+                })
+                .chain(remove.iter().map(|n| Ok((n.clone(), None))))
+                .collect::<Result<_>>()?,
             approvals: if *no_approvals {
                 Some(Value::Bool(false))
             } else {
-                approvals.clone()
+                // An object, read whole by ryupdm (`approvals_schema`).
+                approvals
+                    .as_deref()
+                    .map(|a| {
+                        json_typed::<serde_json::Map<String, Value>>("--approvals", "/approvals", a)
+                            .map(Value::Object)
+                    })
+                    .transpose()?
             },
             bump: bump.clone(),
             force: *force,
@@ -7243,7 +7299,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
             Request::TitleBlockPut {
                 id: id.clone(),
-                template: json_arg("--json", json)?,
+                template: json_typed("--json", "/template", json)?,
                 logos,
                 expected_revision: expect.expect.clone(),
             }
@@ -7444,7 +7500,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             library: _,
             action: Some(StandardsCmd::Set { patch, expect }),
         } => Request::StandardsSet {
-            patch: patch.clone(),
+            patch: json_typed("PATCH", "/patch", patch)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Erc {
@@ -7875,7 +7931,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Preset(PresetCmd::Edit { name, set, expect }) => Request::PresetEdit {
             name: name.clone(),
-            set: set.clone(),
+            set: preset_sets(set)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Preset(PresetCmd::Delete { name, expect }) => Request::PresetDelete {
@@ -7898,7 +7954,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rect: rect.as_deref().map(|r| pair_arg("--rect", r)).transpose()?,
             outline: outline
                 .as_deref()
-                .map(|o| json_arg("--outline", o))
+                .map(|o| json_typed("--outline", "/outline", o))
                 .transpose()?,
             envelope: envelope.as_ref().map(|e| absolute(here, e)),
             layers: *layers,
@@ -7921,18 +7977,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             name: name.clone(),
             outline: outline
                 .as_deref()
-                .map(|o| json_arg("--outline", o))
+                .map(|o| json_typed("--outline", "/outline", o))
                 .transpose()?,
             cutouts: cutouts
                 .as_deref()
-                .map(|c| json_arg("--cutouts", c))
+                .map(|c| json_typed("--cutouts", "/cutouts", c))
                 .transpose()?,
             layers: *layers,
             stackup: stackup
                 .as_deref()
                 .map(|s| match s.strip_prefix("template:") {
-                    Some(_) => Ok(serde_json::Value::String(s.to_owned())),
-                    None => json_arg("--stackup", s),
+                    Some(_) => Ok(ryueda::board::asks::StackupArg::Template(s.to_owned())),
+                    None => json_typed("--stackup", "/stackup", s).map(ryueda::board::asks::StackupArg::Stack),
                 })
                 .transpose()?,
             expected_revision: expect.expect.clone(),
@@ -7980,7 +8036,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_rotation: ref_rotation.clone(),
             ref_hide: *ref_hide,
             ref_show: *ref_show,
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops
+                .as_deref()
+                .map(|o| json_typed("--ops", "/ops", o))
+                .transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Render {
@@ -8058,24 +8117,29 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Route {
             board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect, order,
         }) => {
+            use ryueda::board::asks;
+            use ryueda::input::{Length, One};
             let ask = match ops {
-                Some(o) => json_arg("--ops", o)?,
+                Some(o) => json_typed::<One<asks::RouteAsk>>("--ops", "/ops", o)?,
                 None => {
                     let steps = steps_of(through, via, to_layer, order, |v| {
-                        if v.starts_with("near:") { Ok(serde_json::json!(v)) } else { point_arg("--via", v) }
+                        if v.starts_with("near:") { Ok(asks::Spot::Ref(v.clone())) } else { spot_arg("--via", v) }
                     })?;
-                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
-                    let end = |x: &Option<String>| -> Result<serde_json::Value> {
-                        match x {
-                            Some(t) => point_arg("--from", t),
-                            None => Ok(serde_json::Value::Null),
-                        }
-                    };
-                    serde_json::json!({
-                        "net": opt(net), "from": end(from)?, "to": end(to)?, "connection": opt(connection),
-                        "layer": opt(layer), "steps": steps, "width": opt(width), "corners": opt(corners),
-                        "radius": opt(radius), "posture": opt(posture), "mode": opt(mode), "id": opt(id),
-                        "search": opt(search), "candidates": candidates,
+                    One(asks::RouteAsk {
+                        net: net.clone(),
+                        from: from.as_deref().map(|t| spot_arg("--from", t)).transpose()?,
+                        to: to.as_deref().map(|t| spot_arg("--to", t)).transpose()?,
+                        connection: connection.clone(),
+                        layer: layer.clone(),
+                        steps: (!steps.is_empty()).then_some(steps),
+                        width: width.clone().map(Length::Text),
+                        corners: corners.as_deref().map(|c| word_arg("--corners", c)).transpose()?,
+                        radius: radius.clone().map(Length::Text),
+                        posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
+                        mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
+                        id: id.clone(),
+                        search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
+                        candidates: *candidates,
                     })
                 }
             };
@@ -8099,20 +8163,28 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Pair {
             board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect, order,
         }) => {
-            let mut ask = match ops {
-                Some(o) => json_arg("--ops", o)?,
+            use ryueda::board::asks;
+            use ryueda::input::{Length, One};
+            let One(mut ask) = match ops {
+                Some(o) => json_typed::<One<asks::PairAsk>>("--ops", "/ops", o)?,
                 None => {
-                    let steps = steps_of(through, via, to_layer, order, |v| point_arg("--via", v))?;
-                    let opt = |x: &Option<String>| x.clone().map(serde_json::Value::String).unwrap_or(serde_json::Value::Null);
-                    serde_json::json!({
-                        "from": opt(from), "to": opt(to), "layer": opt(layer), "steps": steps,
-                        "corners": opt(corners), "radius": opt(radius), "posture": opt(posture),
-                        "mode": opt(mode), "id": opt(id),
+                    let steps = steps_of(through, via, to_layer, order, |v| spot_arg("--via", v))?;
+                    One(asks::PairAsk {
+                        net: None,
+                        from: from.clone(),
+                        to: to.clone(),
+                        layer: layer.clone(),
+                        steps: (!steps.is_empty()).then_some(steps),
+                        corners: corners.as_deref().map(|c| word_arg("--corners", c)).transpose()?,
+                        radius: radius.clone().map(Length::Text),
+                        posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
+                        mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
+                        id: id.clone(),
                     })
                 }
             };
-            ask["net"] = serde_json::json!(net);
-            Request::BoardPair { board: board.clone(), ask, expected_revision: expect.expect.clone() }
+            ask.net = Some(net.clone());
+            Request::BoardPair { board: board.clone(), ask: One(ask), expected_revision: expect.expect.clone() }
         }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
             board: board.clone(),
@@ -8121,34 +8193,36 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             width: width.clone(),
             path: path_arg(path)?,
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => match ops {
-            Some(o) => {
-                let (net, layer, width, path) = track_edit_ops(&json_arg("--ops", o)?)?;
-                Request::BoardTrackEdit {
-                    board: board.clone(),
-                    track: track.clone(),
-                    net,
-                    layer,
-                    width,
-                    path,
-                    lock: lock_arg(*lock, *unlock),
-                    expected_revision: expect.expect.clone(),
+        Command::Board(BoardCmd::Track(TrackCmd::Edit { board, track, net, layer, width, path, ops, lock, unlock, expect })) => {
+            let edit = match ops {
+                Some(o) => {
+                    json_typed::<ryueda::input::One<ryueda::board::asks::TrackEdit>>("--ops", "/ops", o)?.0
                 }
-            }
-            None => Request::BoardTrackEdit {
+                None => ryueda::board::asks::TrackEdit {
+                    net: net.clone(),
+                    layer: layer.clone(),
+                    width: width.clone(),
+                    path: if path.is_empty() {
+                        None
+                    } else {
+                        Some(ryueda::board::asks::Path::Points(spots_arg("--path", path)?))
+                    },
+                },
+            };
+            Request::BoardTrackEdit {
                 board: board.clone(),
                 track: track.clone(),
-                net: net.clone(),
-                layer: layer.clone(),
-                width: width.clone(),
-                path: if path.is_empty() { None } else { Some(serde_json::Value::Array(path_arg(path)?)) },
+                net: edit.net,
+                layer: edit.layer,
+                width: edit.width,
+                path: edit.path,
                 lock: lock_arg(*lock, *unlock),
                 expected_revision: expect.expect.clone(),
-            },
-        },
+            }
+        }
         Command::Board(BoardCmd::Track(TrackCmd::Drag { board, track, segment, by, to, mode, expect })) => Request::BoardTrackDrag {
             board: board.clone(),
             ask: serde_json::json!({
@@ -8181,7 +8255,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             from: from.clone(),
             to: to.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
@@ -8207,7 +8281,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             net: net.clone(),
             unused: unused.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Hole(HoleCmd::Delete { board, holes, expect })) => Request::BoardHoleDelete {
@@ -8283,7 +8357,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone(),
             stackup: match stackup {
                 Some(t) if t.starts_with("template:") => Some(serde_json::Value::String(t.clone())),
-                Some(t) => Some(json_arg("--stackup", t)?),
+                Some(t) => Some(serde_json::to_value(json_typed::<ryueda::board::asks::StackupArg>("--stackup", "/stackup", t)?).expect("inputs serialize")),
                 None => None,
             },
         },
@@ -8626,7 +8700,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Board(BoardCmd::Drawing(DrawingCmd::Add { board, ops, expect })) => {
             Request::BoardDrawingAdd {
                 board: board.clone(),
-                ops: json_arg("--ops", ops)?,
+                ops: json_typed("--ops", "/ops", ops)?,
                 expected_revision: expect.expect.clone(),
             }
         }
@@ -8638,7 +8712,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardDrawingEdit {
             board: board.clone(),
             drawing: drawing.clone(),
-            ops: json_arg("--ops", ops)?,
+            ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Drawing(DrawingCmd::Delete {
@@ -8675,8 +8749,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_model: *to_model,
             from_termination: from_termination.clone(),
             to_termination: to_termination.clone(),
-            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
-            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
             all_controlled: *all_controlled,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
@@ -8706,8 +8780,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_model: *to_model,
             from_termination: from_termination.clone(),
             to_termination: to_termination.clone(),
-            band: band.as_deref().map(|b| json_or_none("--band", b)).transpose()?,
-            limits: limits.as_deref().map(|l| json_or_none("--limits", l)).transpose()?,
+            band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
+            limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {
@@ -8840,12 +8914,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             max_height: max_height.clone(),
             side: side.clone(),
             board: board.clone(),
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
             layer: layers.clone(),
             keep: keeps.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Keepout(KeepoutCmd::Edit {
@@ -8863,7 +8937,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             side: side.clone(),
             board: board.clone(),
             keepout: keepout.clone(),
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
             layer: layers.clone(),
             keep: keeps.clone(),
@@ -8903,7 +8977,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layer: layer.clone(),
             whole: *whole,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
             priority: *priority,
             clearance: clearance.clone(),
             min_width: min_width.clone(),
@@ -8914,7 +8988,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             spoke_angle: spoke_angle.clone(),
             islands: islands.clone(),
             id: id.clone(),
-            ops: ops.as_deref().map(|o| json_arg("--ops", o)).transpose()?,
+            ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pour(PourCmd::Edit {
@@ -8943,8 +9017,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             layer: layer.clone(),
             whole: *whole,
             rect: rect.as_deref().map(|r| quad_arg("--rect", r)).transpose()?,
-            contour: contour.as_deref().map(|c| json_arg("--contour", c)).transpose()?,
-            cutouts: cutouts.as_deref().map(|c| json_arg("--cutouts", c)).transpose()?,
+            contour: contour.as_deref().map(|c| json_typed("--contour", "/contour", c)).transpose()?,
+            cutouts: cutouts.as_deref().map(|c| json_typed("--cutouts", "/cutouts", c)).transpose()?,
             priority: *priority,
             clearance: clearance.clone(),
             min_width: min_width.clone(),
@@ -9058,8 +9132,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardRulesAdd {
             board: board.clone(),
             id: id.clone(),
-            scope: json_arg("--scope", scope)?,
-            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            scope: json_typed("--scope", "/scope", scope)?,
+            scope2: scope2.as_deref().map(|q| json_typed("--scope2", "/scope2", q)).transpose()?,
             priority: *priority,
             label: label.clone(),
             set: set.clone(),
@@ -9079,8 +9153,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         })) => Request::BoardRulesEdit {
             board: board.clone(),
             id: id.clone(),
-            scope: scope.as_deref().map(|q| json_arg("--scope", q)).transpose()?,
-            scope2: scope2.as_deref().map(|q| json_arg("--scope2", q)).transpose()?,
+            scope: scope.as_deref().map(|q| json_typed("--scope", "/scope", q)).transpose()?,
+            scope2: scope2.as_deref().map(|q| json_typed("--scope2", "/scope2", q)).transpose()?,
             no_scope2: *no_scope2,
             priority: *priority,
             label: label.clone(),
@@ -9164,23 +9238,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 (_, _, Some(_)) => "value",
                 _ => "repair",
             };
-            let value = match value.as_deref() {
-                None => None,
-                Some(v) => {
-                    let read = v == "-" || v.starts_with('@');
-                    let t = json_text(v).map_err(|e| {
-                        Error::new(Code::InvalidParam, format!("--value: {e}"))
-                            .with("flag", "--value")
-                    })?;
-                    // A file's last line ending isn't part of a string value.
-                    let t = if read {
-                        t.trim_end_matches(['\r', '\n']).to_owned()
-                    } else {
-                        t
-                    };
-                    Some(serde_json::from_str(&t).unwrap_or(Value::String(t)))
-                }
-            };
+            // Any JSON by nature: text that isn't JSON is a string.
+            let value = value
+                .as_deref()
+                .map(|v| loose_json("--value", v))
+                .transpose()?;
             let scope = ryueda::validate::scope(&conflicts[0]);
             Request::MergeResolve {
                 resolutions: conflicts
@@ -9200,6 +9262,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         },
         Command::Version
         | Command::Errors { .. }
+        | Command::Schema { .. }
         | Command::Docs { .. }
         | Command::Session { .. }
         | Command::Skills(_)
@@ -9268,9 +9331,11 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         Some(d) => d.clone(),
         None => std::env::current_dir().map_err(|e| Error::io(std::path::Path::new("."), &e))?,
     };
+    HERE.with(|h| *h.borrow_mut() = here.clone());
     match &cli.command {
         Command::Version => Ok(json!(VersionInfo::current())),
         Command::Errors { code } => ryueda::error::details::listing(code.as_deref()),
+        Command::Schema { words, all } => ryueda::schema::answer_for(words, *all),
         Command::Docs { .. } => unreachable!("main answers docs"),
         Command::Session { .. } => unreachable!("main runs the session"),
         Command::Skills(cmd) => skills(cmd, &here, warnings),
@@ -9412,10 +9477,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
         // This machine's preferences file, under its lock: never through a
         // daemon or the log.
         Command::Config(ConfigCmd::Get { key }) => ryueda::config::get(key.as_deref()),
-        Command::Config(ConfigCmd::Set { key, value }) => ryueda::config::set(
-            key,
-            serde_json::from_str(value).unwrap_or_else(|_| Value::String(value.clone())),
-        ),
+        Command::Config(ConfigCmd::Set { key, value }) => {
+            ryueda::config::set(key, loose_json("VALUE", value)?)
+        }
         Command::Git(GitCmd::Attributes) => Ok(json!({
             "schema": ryueda::OUTPUT_SCHEMA,
             "lines": ryueda::drivers::LINES,
@@ -10094,8 +10158,166 @@ fn command() -> clap::Command {
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
         .collect();
-    names.iter().fold(root, |root, n| {
+    /// Each JSON flag's long help ends with its example (ryueda 15.C),
+    /// the one `ryueda schema` gives; the short help (`-h`) is untouched.
+    fn examples(c: clap::Command, path: &str) -> clap::Command {
+        let names: Vec<String> = c
+            .get_subcommands()
+            .map(|s| s.get_name().to_owned())
+            .collect();
+        let c = c.mut_args(|a| {
+            let Some(line) = example_line(&a, path) else {
+                return a;
+            };
+            let help = a
+                .get_long_help()
+                .or(a.get_help())
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            a.long_help(format!("{help}\n\n{line}"))
+        });
+        names.iter().fold(c, |c, n| {
+            let p = if path.is_empty() {
+                n.clone()
+            } else {
+                format!("{path} {n}")
+            };
+            c.mut_subcommand(n, |s| examples(s, &p))
+        })
+    }
+    let root = names.iter().fold(root, |root, n| {
         root.mut_subcommand(n, |s| point(s, guide_for(n)))
+    });
+    examples(root, "")
+}
+
+/// The command's words in `args` (the program's name first): every word
+/// that isn't a flag or a global flag's value, as [`guide_of`] skips them.
+fn command_words(args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut words = args.iter().skip(1);
+    while let Some(w) = words.next() {
+        match w.as_str() {
+            "-C" | "--as" | "--assume" | "--confirm" | "--assume-ref" | "--assume-field" => {
+                words.next();
+            }
+            w if w.starts_with('-') => {}
+            w => out.push(w.to_owned()),
+        }
+    }
+    out
+}
+
+/// The command tree below `words` as JSON (ryueda 15.C): each command's
+/// words, summary and method; each flag's name, summary, type (`json`,
+/// `text` or `switch`), defaults, values, whether it repeats and whether
+/// it takes `@FILE` and `-` (`file`), a JSON flag's schema by `$ref`
+/// into `ryueda schema`. Hidden commands and flags are left out, and the
+/// global flags are listed only at the top.
+fn help_json(words: &[String]) -> Result<Value> {
+    fn flag(a: &clap::Arg, path: &str) -> Value {
+        let takes = a.get_action().takes_values();
+        let json = takes
+            && a.get_value_names()
+                .is_some_and(|v| v.iter().any(|n| n.contains("JSON")));
+        let name = match (a.get_long(), a.get_short()) {
+            (Some(l), _) => format!("--{l}"),
+            (None, Some(c)) => format!("-{c}"),
+            (None, None) => a.get_id().to_string(),
+        };
+        let mut f = json!({
+            "name": name,
+            "summary": a.get_help().map(ToString::to_string),
+            "type": if json { "json" } else if takes { "text" } else { "switch" },
+            "default": a
+                .get_default_values()
+                .iter()
+                .map(|v| v.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            "values": a
+                .get_possible_values()
+                .iter()
+                .filter(|v| !v.is_hide_set())
+                .map(|v| v.get_name().to_owned())
+                .collect::<Vec<_>>(),
+            "repeats": matches!(a.get_action(), clap::ArgAction::Append | clap::ArgAction::Count),
+            "file": json,
+        });
+        if json {
+            let name = a
+                .get_long()
+                .map_or_else(|| a.get_id().to_string(), |l| l.to_owned());
+            f["$ref"] = json!(format!("ryueda schema {path}#/flags/--{name}"));
+        }
+        f
+    }
+    fn node(c: &clap::Command, path: &str) -> Value {
+        let ws: Vec<&str> = path.split(' ').filter(|w| !w.is_empty()).collect();
+        json!({
+            "command": path,
+            "summary": c.get_about().map(ToString::to_string),
+            "method": ryueda::schema::method_of(&ws),
+            "flags": c
+                .get_arguments()
+                // The global flags once, at the top.
+                .filter(|a| !a.is_hide_set() && a.get_id() != "help" && a.get_id() != "version")
+                .filter(|a| path.is_empty() || !a.is_global_set())
+                .map(|a| flag(a, path))
+                .collect::<Vec<_>>(),
+            "commands": c
+                .get_subcommands()
+                .filter(|s| !s.is_hide_set() && s.get_name() != "help")
+                .map(|s| {
+                    let p = if path.is_empty() {
+                        s.get_name().to_owned()
+                    } else {
+                        format!("{path} {}", s.get_name())
+                    };
+                    node(s, &p)
+                })
+                .collect::<Vec<_>>(),
+        })
+    }
+    let mut c = command();
+    c.build();
+    for w in words {
+        c = c.find_subcommand(w).cloned().ok_or_else(|| {
+            Error::new(
+                Code::InvalidParam,
+                format!(
+                    "no command `{}`; `ryueda --help --json` lists them",
+                    words.join(" ")
+                ),
+            )
+            .with("param", "words")
+        })?;
+    }
+    Ok(node(&c, &words.join(" ")))
+}
+
+/// A JSON flag's help's example line (ryueda 15.C), from its
+/// `schema::FLAGS` entry: `Example: --ops '[…]'`, `Example: --property
+/// 'NAME={…}'` for a `NAME=JSON` value, `Example: '{…}'` for a
+/// positional. A JSON flag is one whose value name holds `JSON`.
+fn example_line(a: &clap::Arg, path: &str) -> Option<String> {
+    if !a.get_action().takes_values() {
+        return None;
+    }
+    let value_name = a
+        .get_value_names()?
+        .iter()
+        .map(ToString::to_string)
+        .find(|n| n.contains("JSON"))?;
+    let long = a.get_long().unwrap_or(a.get_id().as_str());
+    let f = ryueda::schema::flag(path, long)?;
+    let ex = (f.example)().to_string();
+    let value = match value_name.split_once('=') {
+        Some((name, _)) => format!("{name}={ex}"),
+        None => ex,
+    };
+    Some(match a.get_long() {
+        Some(l) => format!("Example: --{l} '{value}'"),
+        None => format!("Example: '{value}'"),
     })
 }
 
@@ -10209,6 +10431,19 @@ pub fn main() -> ExitCode {
     if version_flag(&args) {
         let pretty = args.iter().any(|a| a == "--pretty");
         return finish(Ok(json!(VersionInfo::current())), Vec::new(), pretty);
+    }
+    // Value parsers read `@FILE` relative to `-C` (ryueda 15.C, #1196).
+    if let Some(d) = dash_c(&args) {
+        HERE.with(|h| *h.borrow_mut() = d);
+    }
+    // `--help --json` (ryueda 15.C): the command tree as JSON. Only the
+    // two together, in this order: `title-block put --json` is a flag.
+    if let Some(i) = args
+        .windows(2)
+        .position(|w| w[0] == "--help" && w[1] == "--json")
+    {
+        let pretty = args.iter().any(|a| a == "--pretty");
+        return finish(help_json(&command_words(&args[..i])), Vec::new(), pretty);
     }
     use clap::FromArgMatches;
     let cli = match command()
@@ -10470,6 +10705,38 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
+    /// ryueda 15.C: a value that is JSON or else a string (`merge resolve
+    /// --value`, `config set`), inline or from a file: its last line ending
+    /// dropped, UTF-16 decoded, a missing file refused naming the flag.
+    #[test]
+    fn loose_values_are_json_or_strings_from_files_too() {
+        assert_eq!(loose_json("--value", "33k").unwrap(), json!("33k"));
+        assert_eq!(
+            loose_json("--value", r#"{"a": 1}"#).unwrap(),
+            json!({"a": 1})
+        );
+        assert_eq!(loose_json("--value", r#""@x""#).unwrap(), json!("@x"));
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("v.txt");
+        let at = format!("@{}", f.display());
+        std::fs::write(&f, "33k\r\n").unwrap();
+        assert_eq!(loose_json("--value", &at).unwrap(), json!("33k"));
+        std::fs::write(&f, "[\"../boards\"]\n").unwrap();
+        assert_eq!(loose_json("VALUE", &at).unwrap(), json!(["../boards"]));
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in "\"10k\"".encode_utf16() {
+            utf16.extend(u.to_le_bytes());
+        }
+        std::fs::write(&f, utf16).unwrap();
+        assert_eq!(loose_json("--value", &at).unwrap(), json!("10k"));
+        let nope = format!("@{}", d.path().join("nope").display());
+        let e = loose_json("--value", &nope).unwrap_err();
+        assert_eq!(
+            (e.code, e.details["flag"].as_str()),
+            (Code::InvalidParam, Some("--value"))
+        );
+    }
+
     /// No subcommand's summary is a flattened group's: a command with no
     /// doc comment of its own takes its first group's (`board via
     /// delete` read "The revision a write is guarded by…", round 5.D).
@@ -10547,25 +10814,22 @@ mod tests {
             &["2,2".into()],
             &["bottom".into()],
             &order,
-            |v| point_arg("--via", v),
+            |v| spot_arg("--via", v),
         )
         .unwrap();
-        assert!(s[0].get("through").is_some(), "{s:?}");
-        assert!(s[1].get("via").is_some(), "{s:?}");
-        assert!(s[2].get("through").is_some(), "{s:?}");
+        assert!(s[0].through.is_some(), "{s:?}");
+        assert!(s[1].via.is_some(), "{s:?}");
+        assert!(s[2].through.is_some(), "{s:?}");
         // No order (a request built without argv): waypoints first.
         let s = steps_of(
             &["1,1".into()],
             &["2,2".into()],
             &["bottom".into()],
             &[],
-            |v| point_arg("--via", v),
+            |v| spot_arg("--via", v),
         )
         .unwrap();
-        assert!(
-            s[0].get("through").is_some() && s[1].get("via").is_some(),
-            "{s:?}"
-        );
+        assert!(s[0].through.is_some() && s[1].via.is_some(), "{s:?}");
     }
 
     /// #1706: `board rules set --help` names every plain key `set` takes.
@@ -10593,28 +10857,6 @@ mod tests {
         }
     }
 
-    /// #1196: a file's text is UTF-8 (its byte order mark dropped) or
-    /// UTF-16 with its byte order mark, as Windows PowerShell 5.1's `>`
-    /// writes it; anything else is refused.
-    #[test]
-    fn a_json_flags_file_is_utf8_or_utf16_with_a_bom() {
-        let text = r#"{"name": "Main board"}"#;
-        assert_eq!(decode(text.as_bytes()).unwrap(), text);
-        let mut bom8 = vec![0xEF, 0xBB, 0xBF];
-        bom8.extend(text.as_bytes());
-        assert_eq!(decode(&bom8).unwrap(), text);
-        let mut le = vec![0xFF, 0xFE];
-        let mut be = vec![0xFE, 0xFF];
-        for u in text.encode_utf16() {
-            le.extend(u.to_le_bytes());
-            be.extend(u.to_be_bytes());
-        }
-        assert_eq!(decode(&le).unwrap(), text);
-        assert_eq!(decode(&be).unwrap(), text);
-        assert!(decode(&[0xFF, 0xFE, 0x41]).unwrap_err().contains("odd"));
-        assert!(decode(&[0xC3, 0x28]).unwrap_err().contains("UTF-8"));
-    }
-
     /// #1196: `@FILE` reads FILE, other text is itself; a missing file is
     /// refused with its path.
     #[test]
@@ -10632,62 +10874,231 @@ mod tests {
         assert!(e.contains("nope.json"), "{e}");
     }
 
-    /// #1196: every JSON-valued flag's help names `@FILE` and `-`.
+    /// ryueda 15.C: route's flags make the ask its `--ops` would (design
+    /// 1366), and `--ops` takes one ask.
     #[test]
-    fn every_json_flags_help_names_a_file_and_stdin() {
-        const LONGS: [&str; 10] = [
-            "scope",
-            "scope2",
-            "ops",
-            "pins",
-            "footprints",
-            "outline",
-            "cutouts",
-            "stackup",
-            "contour",
-            "approvals",
-        ];
-        fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>, seen: &mut usize) {
+    fn a_routes_flags_and_its_ops_make_one_ask() {
+        let flags = request_of(&[
+            "board",
+            "route",
+            "main",
+            "--net",
+            "sda",
+            "--from",
+            "R1/2",
+            "--to",
+            "1,2",
+            "--through",
+            "3,4",
+            "--via",
+            "near:U1/5",
+            "--to-layer",
+            "bottom",
+            "--width",
+            "0.2",
+            "--corners",
+            "arc",
+            "--mode",
+            "walkaround",
+            "--candidates",
+            "2",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board", "route", "main", "--ops",
+            r#"[{"net": "sda", "from": "R1/2", "to": ["1", "2"], "steps": [{"through": ["3", "4"]}, {"via": "near:U1/5", "to_layer": "bottom"}], "width": "0.2", "corners": "arc", "mode": "walkaround", "candidates": 2}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let e = request_of(&[
+            "board",
+            "route",
+            "main",
+            "--ops",
+            r#"[{"net": "a"}, {"net": "b"}]"#,
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+        assert!(e.message.contains("ryueda batch"), "{}", e.message);
+        let e = request_of(&["board", "route", "main", "--from", "R1/1", "--mode", "fast"])
+            .unwrap_err();
+        assert_eq!(e.details["flag"], "--mode");
+        assert_eq!(e.details["known"], json!(["shove", "walkaround", "strict"]));
+    }
+
+    /// ryueda 15.C: pair's flags make the ask its `--ops` would, NET set
+    /// on both; a list of one is taken (it panicked before), a second refused.
+    #[test]
+    fn a_pairs_flags_and_its_ops_make_one_ask() {
+        let flags = request_of(&[
+            "board",
+            "pair",
+            "main",
+            "usb_dp",
+            "--from",
+            "J8/1,J9/1",
+            "--to",
+            "J6",
+            "--layer",
+            "bottom",
+            "--through",
+            "2.9,10.8",
+            "--via",
+            "45.15,10.6",
+            "--to-layer",
+            "top",
+            "--mode",
+            "strict",
+            "--id",
+            "up",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board", "pair", "main", "usb_dp", "--ops",
+            r#"[{"from": "J8/1,J9/1", "to": "J6", "layer": "bottom", "mode": "strict", "id": "up", "steps": [{"through": ["2.9", "10.8"]}, {"via": ["45.15", "10.6"], "to_layer": "top"}]}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let Request::BoardPair { ask, .. } = &ops else {
+            panic!("{ops:?}")
+        };
+        assert_eq!(ask.0.net.as_deref(), Some("usb_dp"));
+        let e = request_of(&[
+            "board",
+            "pair",
+            "main",
+            "usb_dp",
+            "--ops",
+            r#"[{"from": "J8"}, {"from": "J9"}]"#,
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+    }
+
+    /// The request a command line makes, parsed on the CLI's own stack.
+    fn request_of(args: &[&str]) -> Result<Request> {
+        let args: Vec<String> = std::iter::once("ryueda")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect();
+        std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(move || {
+                let cli = Cli::try_parse_from(args).expect("the command line parses");
+                request(&cli.command, std::path::Path::new(".")).map(|r| r.expect("a request"))
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    /// ryueda 15.C: `track edit`'s flags and its `--ops` make one request,
+    /// and `--ops` takes one ask.
+    #[test]
+    fn a_track_edits_flags_and_its_ops_make_one_request() {
+        let flags = request_of(&[
+            "board", "track", "edit", "main", "t1", "--net", "sda", "--width", "0.3", "--path",
+            "R1/1", "3,4",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board",
+            "track",
+            "edit",
+            "main",
+            "t1",
+            "--ops",
+            r#"[{"net": "sda", "width": "0.3", "path": ["R1/1", ["3", "4"]]}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let e = request_of(&[
+            "board",
+            "track",
+            "edit",
+            "main",
+            "t1",
+            "--ops",
+            r#"[{"width": "0.3"}, {"width": "0.4"}]"#,
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/1");
+        assert!(e.message.contains("ryueda batch"), "{}", e.message);
+    }
+
+    /// ryueda 15.C (design 1366; #1196): every flag the help marks JSON
+    /// (its value name holds `JSON`) has a registry entry whose example
+    /// reads as its type, and its help names `@FILE`, `-` (stdin) and the
+    /// example; every registry entry is a JSON flag of its command.
+    #[test]
+    fn every_json_flag_has_a_schema_and_a_valid_example() {
+        fn walk(
+            c: &clap::Command,
+            path: &str,
+            bad: &mut Vec<String>,
+            seen: &mut Vec<(String, String)>,
+        ) {
             for a in c.get_arguments() {
-                let id = a.get_id().as_str();
-                // `import kicad --footprints` is a folder, `libcomp sim set
-                // --pins` a comma list of pin numbers, `libcomp create
-                // --pins` a pin table's file (#1593) and `sim create`, `sim
-                // edit` and `sim nets --scope` a block's instance path, not
-                // JSON.
-                let json = (a.get_long().is_some_and(|l| LONGS.contains(&l))
-                    && !path.ends_with(" import kicad")
-                    && !path.ends_with(" libcomp sim set")
-                    && !path.ends_with(" libcomp create")
-                    && !(path.ends_with(" sim create")
-                        || path.ends_with(" sim edit")
-                        || path.ends_with(" sim nets")))
-                    || (path.ends_with(" pdm configure") && id == "properties")
-                    || (path.ends_with(" standards set") && id == "patch")
-                    || (path.ends_with(" merge resolve") && id == "value");
-                if json {
-                    *seen += 1;
-                    let help = a.get_help().map(ToString::to_string).unwrap_or_default();
-                    if !(help.contains("@FILE") && help.contains("stdin")) {
-                        bad.push(format!("{path} {id}"));
-                    }
+                // A switch named `json` (`query --json`) has clap's value
+                // name `JSON` but takes no value.
+                let json = a.get_action().takes_values()
+                    && a.get_value_names()
+                        .is_some_and(|v| v.iter().any(|n| n.contains("JSON")));
+                if !json {
+                    continue;
+                }
+                let long = a.get_long().unwrap_or(a.get_id().as_str()).to_owned();
+                seen.push((path.to_owned(), long.clone()));
+                let Some(f) = ryueda::schema::flag(path, &long) else {
+                    bad.push(format!("{path} --{long}: no schema::FLAGS entry"));
+                    continue;
+                };
+                if let Err(e) = (f.check)((f.example)()) {
+                    bad.push(format!(
+                        "{path} --{long}: its example doesn't read: {}",
+                        e.message
+                    ));
+                }
+                let help = a
+                    .get_long_help()
+                    .or(a.get_help())
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                if !(help.contains("@FILE") && help.contains("stdin") && help.contains("Example: "))
+                {
+                    bad.push(format!(
+                        "{path} --{long}: its help doesn't name @FILE, - (stdin) and the example"
+                    ));
                 }
             }
             for s in c.get_subcommands() {
-                walk(s, &format!("{path} {}", s.get_name()), bad, seen);
+                let p = if path.is_empty() {
+                    s.get_name().to_owned()
+                } else {
+                    format!("{path} {}", s.get_name())
+                };
+                walk(s, &p, bad, seen);
             }
         }
-        let (bad, seen) = std::thread::Builder::new()
+        let (mut bad, seen) = std::thread::Builder::new()
             .stack_size(crate::STACK)
             .spawn(|| {
-                let (mut bad, mut seen) = (Vec::new(), 0);
-                walk(&Cli::command(), "ryueda", &mut bad, &mut seen);
+                let (mut bad, mut seen) = (Vec::new(), Vec::new());
+                walk(&command(), "", &mut bad, &mut seen);
                 (bad, seen)
             })
             .unwrap()
             .join()
             .unwrap();
-        assert!(seen >= 20, "only {seen} JSON flags found");
+        for f in ryueda::schema::FLAGS {
+            if !seen.iter().any(|(c, l)| c == f.command && l == f.long) {
+                bad.push(format!(
+                    "{} --{}: in schema::FLAGS but no such JSON flag",
+                    f.command, f.long
+                ));
+            }
+        }
+        assert!(seen.len() >= 30, "only {} JSON flags found", seen.len());
         assert!(bad.is_empty(), "{bad:#?}");
     }
 
@@ -10757,6 +11168,31 @@ mod tests {
     /// ryueda 15.F: every command line in every skill parses as this
     /// build's CLI takes it, so a renamed command or flag fails here. `sh`
     /// blocks hold only runnable `ryueda` lines; syntax goes in `text`.
+    /// ryueda 15.C: a JSON flag's long help ends with its registry example.
+    #[test]
+    fn a_json_flags_long_help_ends_with_its_example() {
+        let help = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let mut c = command();
+                let sub = c
+                    .find_subcommand_mut("symbol")
+                    .unwrap()
+                    .find_subcommand_mut("edit")
+                    .unwrap();
+                sub.get_arguments()
+                    .find(|a| a.get_long() == Some("ops"))
+                    .and_then(|a| a.get_long_help().map(ToString::to_string))
+                    .unwrap_or_default()
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let f = ryueda::schema::flag("symbol edit", "ops").unwrap();
+        let want = format!("Example: --ops '{}'", (f.example)());
+        assert!(help.ends_with(&want), "{help}");
+    }
+
     #[test]
     fn skills_match_the_cli() {
         let bad = std::thread::Builder::new()

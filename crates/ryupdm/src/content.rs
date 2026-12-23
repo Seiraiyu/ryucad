@@ -22,7 +22,10 @@
 //!    parameters the project also has ([`shadowed`]: a fault, so the hash
 //!    moves when the project gains or loses one), so a part reading and
 //!    shadowing none hashes as it always has;
-//! 7. if the part has drawings (`drawings/<id>.json`), the tag
+//! 7. if the part has `manufacture.json` (ryucad 50.C), the tag
+//!    `manufacture.json` and then its bytes: how the part is made defines
+//!    it as made, so a part without one hashes as it always has;
+//! 8. if the part has drawings (`drawings/<id>.json`), the tag
 //!    `ryucad.drawings`, then each drawing's ID and bytes in ID order,
 //!    then for each project template the drawings that read name, in ID
 //!    order, the tag `templates`, its ID and its bytes (`missing` when
@@ -98,6 +101,11 @@ pub fn hash(src: &dyn Source, part: &Id) -> Result<String> {
             names.extend(f.parameters.values().flat_map(|e| e.names()));
             own.extend(f.parameters.into_keys());
         }
+    }
+    let made_at = join(&dir, ryucad_doc::doc::manufacture::MANUFACTURE);
+    if let Some(m) = src.read(&made_at).map_err(|e| e.with("path", &made_at))? {
+        piece(ryucad_doc::doc::manufacture::MANUFACTURE.as_bytes());
+        piece(&m);
     }
     let foreign = names.iter().any(|n| !own.contains(n));
     // The project's parameters must be readable to say what it reads; a
@@ -329,6 +337,32 @@ mod tests {
                 .to_vec(),
         );
         assert_ne!(hash(&inch, &id("p")).unwrap(), h);
+    }
+
+    #[test]
+    fn manufacture_counts_only_where_it_is() {
+        let f = files();
+        let h = hash(&f, &id("p")).unwrap();
+        let mut made = f.clone();
+        made.insert(
+            "parts/p/manufacture.json".into(),
+            b"{\n  \"format\": 1,\n  \"kind\": \"ryucad.manufacture\",\n  \"process\": \"cnc\"\n}\n".to_vec(),
+        );
+        let m = hash(&made, &id("p")).unwrap();
+        assert_ne!(m, h);
+        let mut other = made.clone();
+        other.insert(
+            "parts/p/manufacture.json".into(),
+            b"{\n  \"format\": 1,\n  \"kind\": \"ryucad.manufacture\",\n  \"process\": \"print\"\n}\n".to_vec(),
+        );
+        assert_ne!(hash(&other, &id("p")).unwrap(), m);
+        // Another part's file doesn't move this one.
+        let mut beside = f.clone();
+        beside.insert(
+            "parts/q/manufacture.json".into(),
+            b"{\n  \"format\": 1,\n  \"kind\": \"ryucad.manufacture\"\n}\n".to_vec(),
+        );
+        assert_eq!(hash(&beside, &id("p")).unwrap(), h);
     }
 
     #[test]

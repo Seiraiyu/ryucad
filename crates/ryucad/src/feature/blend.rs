@@ -579,7 +579,8 @@ fn blend_error(
         );
     }
     if let ryukei::Error::InvalidBlend(B::RadiusTooLarge { edge }) = &e
-        && let Some(hint) = arc_hint(built, listed, *edge)
+        && let Some(hint) =
+            arc_hint(built, listed, *edge).or_else(|| curve_hint(built, listed, *edge))
     {
         err = err.with("hint", format!("{}/{solid}/{edge}: {hint}", part.id));
     }
@@ -664,6 +665,49 @@ fn arc_hint(
              (a sphere) isn't built yet",
             mm(radius),
             mm(c.radius())
+        )
+    })
+}
+
+/// What to say of a fillet refused as too large on `edge`, a curve that
+/// is neither a line nor a circle, where the fillet's radius is at least
+/// half the edge's least curvature radius (#1835). Past half of it the
+/// fillet's tube folds, and its face is built only where its section
+/// between the faces stays clear of the edge's centres of curvature. The
+/// curvature is read at 65 parameters, so the hint says "about". `None`
+/// for any other edge.
+fn curve_hint(
+    built: &Built,
+    listed: &[(ryukei::blend::EdgeBlend, &str)],
+    edge: Name,
+) -> Option<String> {
+    let Some(EntityId::Edge(x)) = built.body.by_name(edge) else {
+        return None;
+    };
+    let e = built.body.edge(x)?;
+    let curve = built.body.curve(e.curve)?;
+    if matches!(
+        curve,
+        ryukei::geom::Curve::Line(_) | ryukei::geom::Curve::Circle(_)
+    ) {
+        return None;
+    }
+    let (b, _) = listed.iter().find(|(b, _)| b.edge == edge)?;
+    let ryukei::blend::BlendKind::Fillet { radius } = b.kind else {
+        return None;
+    };
+    let [t0, t1] = e.interval;
+    let most = (0..=64)
+        .filter_map(|i| curve.curvature(t0 + (t1 - t0) * f64::from(i) / 64.0))
+        .fold(0.0, f64::max);
+    let least = 1.0 / most;
+    (most > 0.0 && 2.0 * radius >= least).then(|| {
+        format!(
+            "the fillet's radius ({} mm) is past half this edge's least curvature radius \
+             (about {} mm): a fillet along a curved edge builds only while its section \
+             between the edge's faces stays clear of the edge's centres of curvature",
+            mm(radius),
+            mm(least)
         )
     })
 }

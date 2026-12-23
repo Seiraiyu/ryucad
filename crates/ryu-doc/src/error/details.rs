@@ -114,7 +114,7 @@ pub const COMMON: &[Key] = &[
     key(
         "method",
         Kind::Str,
-        "In a batch, the method of the op that failed.",
+        "The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).",
     ),
     key(
         "faults",
@@ -367,6 +367,8 @@ details! {
         key("entity", Str, "The entity at fault."),
         key("reason", Str, "Why, as a word agents branch on (`shadows_builtin`)."),
         key("known", Arr, "The names accepted."),
+        key("wanted", Any, "What would have been accepted, for a request's param read from the wire (ryueda 15.C)."),
+        alias("expected", "wanted"),
         key("line", Num, "The line at fault, from 1 (a batch file's JSON lines, ryueda 15.B)."),
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
@@ -424,6 +426,8 @@ details! {
         key("entity", Str, "The entity it reads."),
         key("solid", Str, "The solid it reads."),
         key("view", Str, "The view it reads."),
+        key("role", Str, "The role that holds the reference, when a reference reads it."),
+        key("reference", Str, "The reference, as <part>/<feature>/<name>."),
     ],
     RebuildFailed => [
         key("feature", Str, "The feature that failed."),
@@ -646,6 +650,28 @@ details! {
         key("joint", Str, "The joint."),
         key("size", Str, "The thread a nut must take."),
         key("series", Arr, "The hex nut series components.json or the cache holds in that size."),
+    ],
+    ManufactureNotSheet => [
+        key("part", Str, "The part."),
+        key("process", Str, "The process asked: `sheet_metal`."),
+        key("reason", Str, "Why `sheet.get` reads no sheet (`not_sheet` and the rest)."),
+    ],
+    ManufactureNeedsDrawing => [
+        key("part", Str, "The part."),
+        key("threads", Num, "Its tapped holes."),
+        key("fits", Num, "Its holes with a fit."),
+    ],
+    ManufactureUnreleased => [
+        key("part", Str, "The part."),
+        key("state", Str, "Its release state (`in_work`, `released`, `modified`, `obsolete`)."),
+    ],
+    ManufactureNoMaterial => [
+        key("part", Str, "The part."),
+    ],
+    ManufactureInsertsDiffer => [
+        key("part", Str, "The part."),
+        key("assembly", Str, "The assembly `--in` named."),
+        key("occurrences", Arr, "Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`."),
     ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
@@ -1933,6 +1959,15 @@ details! {
         key("condition", Str, "Its condition as written, when that is what ryueda can't say."),
         key("constraint", Str, "Its constraint, when that is what ryueda can't say."),
     ],
+    ImportViaInPad => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "`via_in_pad`."),
+        key("board", Str, "The board's ID."),
+        key("rule", Str, "The rule carried (`forbidden`, `filled`, `allowed`), when the source said one."),
+        key("from", Str, "What in the source said it: a rule's name, or the vias' protection."),
+        key("why", Str, "Why the source never judged vias in pads, when it didn't."),
+        key("waived", Num, "How many vias already in pads were waived, when the source never judged them."),
+    ],
     ImportSymbolDiffers => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The library item, as `<library> <name>`."),
@@ -2374,6 +2409,7 @@ details! {
         key("at", Num, "Its byte offset in the text form, when it was text."),
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
+        key("query", Str, "ryucad: the whole query, as given (#1636)."),
     ],
     FieldUnbounded => [
         key("feature", Str, "The field feature; `pointer` is the node with no bound."),
@@ -2393,6 +2429,13 @@ details! {
     EnsureEmptiesPart => [
         key("part", Str, "The part the ensure names."),
         key("features", Num, "How many features it holds, which the ensure would delete."),
+    ],
+    ReferenceQueryEmpty => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+    ],
+    ReferenceQueryAmbiguous => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+        key("matches", Arr, "Every reference it matched, sorted."),
     ],
 }
 
@@ -2726,6 +2769,22 @@ pub fn golden() -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_wire_fault_declares_what_it_wanted() {
+        assert_eq!(alias_of(Code::InvalidDocument, "expected"), Some("wanted"));
+        let keys: Vec<&str> = keys(Code::InvalidDocument)
+            .unwrap()
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        assert!(
+            keys.contains(&"wanted") && keys.contains(&"known"),
+            "{keys:?}"
+        );
+        // `method` is common: a batch's op and a wire request's params alike.
+        assert!(find(Code::InvalidDocument, "method").is_some());
+    }
 
     #[test]
     fn each_kind_admits_its_values() {

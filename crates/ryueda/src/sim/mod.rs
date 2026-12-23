@@ -12,6 +12,7 @@ pub mod files;
 pub mod finding;
 pub mod measure;
 pub mod nets;
+pub mod ops;
 pub mod refusal;
 pub mod resolve;
 pub mod run;

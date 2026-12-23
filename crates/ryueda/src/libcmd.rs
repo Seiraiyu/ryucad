@@ -919,7 +919,7 @@ pub fn footprint_render(
 
 /// What a request gives of a library component: every field may be
 /// left out (an edit keeps what it doesn't give).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CompFields {
     /// A part record (`lcsc:C1525`, `mpn:…`) whose identifiers to take:
@@ -947,6 +947,7 @@ pub struct CompFields {
     pub mpn: Option<String>,
     /// The whole list: `[{supplier, sku}]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<Vec<crate::schema::foreign::Offer>>")]
     pub offers: Option<Vec<crate::libcomp::Offer>>,
     /// One of the categories (`resistor`, `capacitor`, …); `""` puts it
     /// back to the one the prefix gives.
@@ -978,7 +979,7 @@ pub struct CompFields {
     pub footprint_only: Option<bool>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FootprintArg {
     pub footprint: String,
@@ -987,7 +988,7 @@ pub struct FootprintArg {
 }
 
 /// An offer for one of a component's alternates.
-#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AlternateOffer {
     pub mpn: String,
@@ -1503,7 +1504,7 @@ pub fn libcomp_create(
 }
 
 /// What `libcomp create --from` makes besides the component (#1593).
-#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
 pub struct Make {
     #[serde(flatten)]
     pub ask: crate::partmake::Ask,
@@ -2481,7 +2482,9 @@ pub(crate) mod part_data_tests {
 
 /// What `libcomp.sim.set` asks for: exactly one of `builtin`, `model`
 /// (`FILE:NAME`) or `exclude` (ryueda 12.A).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Debug, Default, PartialEq, Eq, Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
 #[serde(deny_unknown_fields)]
 pub struct SimFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]

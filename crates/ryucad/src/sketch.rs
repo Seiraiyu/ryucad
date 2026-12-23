@@ -329,6 +329,53 @@ fn unsolved(id: &Id, report: &Report) -> Error {
     .with("report", report.to_json())
 }
 
+/// A sketch whose constraints are redundant or in conflict (#1665): the
+/// message names the first redundant set (else the first conflicting
+/// one) and the constraint to drop, the one of the set this edit added
+/// last (`added`, in order), else the set's last; `hint` says the same.
+fn overconstrained(id: &Id, report: &Report, added: &[Id]) -> Error {
+    let (set, says) = match (report.redundant.first(), report.conflicting.first()) {
+        (Some(s), _) => (s, "say the same thing"),
+        (None, Some(s)) => (s, "can't all hold"),
+        (None, None) => {
+            return Error::new(
+                Code::SketchOverconstrained,
+                format!("sketch {id}: some constraints are redundant or in conflict"),
+            )
+            .with("feature", id)
+            .with("report", report.to_json());
+        }
+    };
+    let drop = added
+        .iter()
+        .rev()
+        .find(|a| set.contains(a))
+        .or_else(|| set.last())
+        .expect("a set has members");
+    let names: Vec<&str> = set.iter().map(Id::as_str).collect();
+    let why = if added.contains(drop) {
+        "the last of them this edit adds"
+    } else {
+        "the last of them"
+    };
+    Error::new(
+        Code::SketchOverconstrained,
+        format!(
+            "sketch {id}: constraints {} {says}; remove {drop}, {why}",
+            names.join(", ")
+        ),
+    )
+    .with("feature", id)
+    .with("report", report.to_json())
+    .with(
+        "hint",
+        format!(
+            "leave out {drop} (on a written sketch, {{\"op\": \"remove\", \"id\": \"{drop}\"}}): \
+             the rest of the set already holds what it says"
+        ),
+    )
+}
+
 /// What a sketch reads from outside itself: the frame of its plane, and
 /// where its projected entities go.
 #[derive(Clone, Debug, PartialEq)]
@@ -1291,12 +1338,7 @@ pub fn edit(
         return Err(unsolved(&fid, &report));
     }
     if report.state == State::Over {
-        return Err(Error::new(
-            Code::SketchOverconstrained,
-            format!("sketch {fid}: some constraints are redundant or in conflict"),
-        )
-        .with("feature", &fid)
-        .with("report", report.to_json()));
+        return Err(overconstrained(&fid, &report, &applied.added));
     }
     // Whether the solve moved anything.
     let changed = solved != s;
@@ -1347,6 +1389,25 @@ pub fn solve_request(
 /// curve's polyline (arcs and circles to `quality`'s angle) and each
 /// dimension's label ([`crate::sketch_view`]). A sketch that can't be
 /// solved gives its best try, with the report saying so.
+/// A sketch's frame in its part's frame, as `sketch get` reports it:
+/// `origin` (metres, with `origin_value` in the project's unit) and the
+/// unit directions `x`, `y` and `z`. `feature.add` answers it for a new
+/// sketch (#1944), since on a face which way the sketch's x and y run is
+/// the face's choice, not the caller's.
+pub fn frame(session: &mut Session, part: &Id, id: &Id) -> Result<Value> {
+    let stored = sketch_of(session, part, id)?;
+    let f = context_now(session, part, id, &stored)?.frame;
+    let o = f.apply_point(ryukei::geom::Point3::new(0.0, 0.0, 0.0));
+    let axis = |x: f64, y: f64, z: f64| {
+        let v = f.apply_vector(ryukei::geom::Vector3::new(x, y, z));
+        [v.x, v.y, v.z]
+    };
+    let mut v = json!({"origin": [o.x, o.y, o.z], "x": axis(1.0, 0.0, 0.0),
+                       "y": axis(0.0, 1.0, 0.0), "z": axis(0.0, 0.0, 1.0)});
+    crate::measure::with_units(&mut v, session.project().manifest.default_unit, &["origin"]);
+    Ok(v)
+}
+
 pub fn get(
     session: &mut Session,
     part: &str,
@@ -2055,6 +2116,20 @@ pub(crate) mod tests {
             e.details["report"]["redundant"][0],
             json!(["c1", "c2", "c6"])
         );
+        // It names the set and the one to drop (#1665): c6, which this
+        // edit adds.
+        assert!(
+            e.message
+                .contains("constraints c1, c2, c6 say the same thing; remove c6"),
+            "{e}"
+        );
+        assert!(
+            e.details["hint"]
+                .as_str()
+                .unwrap()
+                .starts_with("leave out c6"),
+            "{e}"
+        );
         let e = call(
             &mut s,
             "sketch.edit",
@@ -2185,6 +2260,10 @@ pub(crate) mod tests {
         (dir, s, body)
     }
 
+    fn three(v: &Value) -> [f64; 3] {
+        [0, 1, 2].map(|k| v[k].as_f64().unwrap())
+    }
+
     fn close(v: &Value, want: [f64; 3]) {
         for k in 0..3 {
             assert!(
@@ -2294,6 +2373,75 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::Usage, "{e:?}");
+    }
+
+    #[test]
+    fn a_sketch_on_a_side_face_answers_its_frame_and_a_missed_hole_names_it() {
+        // #1944: on a face, which way the sketch's x and y run is the
+        // face's. feature.add answers the frame, and a hole whose point
+        // misses says where it fell and which way the axes run.
+        let (_dir, mut s, body) = with_box();
+        let side = format!("p/b/{}", face_along(&body, [-1.0, 0.0, 0.0]));
+        let added = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "s", "face": side}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        for k in ["origin", "x", "y", "z"] {
+            close(&added["frame"][k], three(&g["frame"][k]));
+        }
+        assert_eq!(
+            added["frame"]["origin_value"], g["frame"]["origin_value"],
+            "{added}"
+        );
+        close(&added["frame"]["z"], [-1.0, 0.0, 0.0]);
+        // A point well off the face: the hole through it cuts nothing.
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "add", "id": "p1", "type": "point", "at": [100, 100]}]}),
+        )
+        .unwrap();
+        let h = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
+                   "diameter": 2, "depth": "through_all", "targets": ["b"]}),
+        )
+        .unwrap();
+        let w = h["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == "feature_no_effect")
+            .unwrap_or_else(|| panic!("{h}"))
+            .clone();
+        assert_eq!(
+            (&w["sketch"], &w["point"]),
+            (&json!("s"), &json!("p1")),
+            "{w}"
+        );
+        // p1 at (100, 100) mm in the sketch's frame, in the part's.
+        let (o, x, y) = (
+            three(&g["frame"]["origin"]),
+            three(&g["frame"]["x"]),
+            three(&g["frame"]["y"]),
+        );
+        close(
+            &w["at_m"],
+            [0, 1, 2].map(|k| o[k] + 0.1 * x[k] + 0.1 * y[k]),
+        );
+        close(&w["frame"]["x"], three(&g["frame"]["x"]));
+        let hint = w["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("sketch s's x runs") && hint.contains("p1"),
+            "{hint}"
+        );
+        // Lengths in the unit too, as every answer has them (#1637).
+        assert!(w.get("at").is_some(), "{w}");
     }
 
     #[test]

@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 /// Each collection: the key an op names a member by, the file's list,
 /// and the member's own key; in the order an op's member is looked for,
 /// those whose members have fields named like a collection first.
-const COLLECTIONS: [(&str, &str, &str); 7] = [
+pub(super) const COLLECTIONS: [(&str, &str, &str); 7] = [
     ("measure", "measures", "id"),
     ("probe", "probes", "id"),
     ("analysis", "analyses", "id"),

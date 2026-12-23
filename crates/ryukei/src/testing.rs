@@ -61,7 +61,10 @@ pub(crate) fn twisted_loft() -> Body {
 }
 
 /// The twisted loft with every edge filleted at 0.05 under `OpKey(0xb0)`,
-/// built once.
+/// built once. Built by `blend_in` itself, its ties broken by the loft's
+/// names as before ryukei 31.C's neutral key: the general tracer's tests
+/// hold boxes found on this body's faces 16 and 17 as they were
+/// parametrised then.
 pub(crate) fn filleted_loft() -> &'static Body {
     static BODY: OnceLock<Body> = OnceLock::new();
     BODY.get_or_init(|| {
@@ -74,7 +77,11 @@ pub(crate) fn filleted_loft() -> &'static Body {
                 kind: BlendKind::Fillet { radius: 0.05 },
             })
             .collect();
-        blend(OpKey(0xb0), &b, &blends).unwrap().0
+        crate::work::run(&crate::work::Work::unlimited(), |m| {
+            crate::blend::blend_in(OpKey(0xb0), &b, &blends, m)
+        })
+        .unwrap()
+        .0
     })
 }
 

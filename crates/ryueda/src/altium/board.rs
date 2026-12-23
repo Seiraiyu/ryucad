@@ -2548,6 +2548,7 @@ pub fn map(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        via_in_pad_from: None,
     };
     let refs = net_refs(doc, &occ, &design.rails);
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
@@ -3263,6 +3264,7 @@ mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            via_in_pad_from: None,
         }
     }
 

@@ -689,3 +689,76 @@ fn a_banded_pipe_projects_within_its_band() {
     let q = b.project(p);
     assert!(q.param.1 >= band[0] && q.param.1 <= band[1]);
 }
+
+/// A banded pipe's NURBS form is its band of the turn alone, so the turn
+/// past it, which folds, is never written: its `v` domain is the band
+/// under `Reparam::Angle`, and over the band it is within its bound.
+#[test]
+fn a_banded_pipes_form_is_its_band() {
+    let (raw, away) = folding_ring();
+    let band = [away.min(0.0), away.max(0.0)];
+    let b = raw.banded(band).unwrap();
+    let range = [0.0, 1.0];
+    let (n, rp, bound) = b.to_nurbs_within(range, 1e-7).unwrap();
+    let v = n.domain()[1];
+    for k in 0..2 {
+        assert!(
+            (v[k] - rp[1].to_nurbs(band[k])).abs() < 1e-12,
+            "{v:?} {band:?}"
+        );
+    }
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let s = range[0] + (range[1] - range[0]) * f64::from(i) / 8.0;
+            let t = band[0] + (band[1] - band[0]) * f64::from(j) / 8.0;
+            let d = b
+                .point(s, t)
+                .distance(n.point(rp[0].to_nurbs(s), rp[1].to_nurbs(t)));
+            assert!(d <= bound + 1e-12, "({s}, {t}): {d} past {bound}");
+        }
+    }
+}
+
+/// Certification's cost is bounded (ryukei 34.A's review): where cells
+/// decide only once fully halved, 29.A's spine pass visits its whole tree,
+/// `2^13 − 1` cells, and the band pass, which splits a cell four ways and
+/// would visit about `4^12` (16.7 million) cells, stops undecided at
+/// `THETA_CELLS`. A cell the band split decides early still certifies.
+#[test]
+fn certification_is_held_to_its_cells() {
+    use std::cell::Cell;
+    let n = 1u64 << MAX_DEPTH;
+    let leaf = |w: f64, whole: f64| w <= whole / n as f64 * (1.0 + 1e-9);
+    let cells = Cell::new(0u64);
+    let spine_only = certify_cells(vec![[0.0, 1.0]], Some([0.0, 1.0]), false, None, |r, _| {
+        cells.set(cells.get() + 1);
+        leaf(r[1] - r[0], 1.0).then_some(true)
+    });
+    assert_eq!((spine_only, cells.get()), (Verdict::Regular, 2 * n - 1));
+    cells.set(0);
+    let both = certify_cells(
+        vec![[0.0, 1.0]],
+        Some([0.0, 1.0]),
+        true,
+        Some(THETA_CELLS),
+        |r, t| {
+            cells.set(cells.get() + 1);
+            let t = t.expect("a band");
+            (leaf(r[1] - r[0], 1.0) && leaf(t[1] - t[0], 1.0)).then_some(true)
+        },
+    );
+    assert_eq!((both, cells.get()), (Verdict::Undecided, THETA_CELLS));
+    cells.set(0);
+    let early = certify_cells(
+        vec![[0.0, 1.0]],
+        Some([0.0, 1.0]),
+        true,
+        Some(THETA_CELLS),
+        |_, t| {
+            cells.set(cells.get() + 1);
+            let t = t.expect("a band");
+            (t[1] - t[0] <= 0.5).then_some(true)
+        },
+    );
+    assert_eq!((early, cells.get()), (Verdict::Regular, 5));
+}
