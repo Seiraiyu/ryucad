@@ -279,10 +279,20 @@ impl From<&str> for Keep {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FeatureFields {
+    /// A primitive's align, per local axis: `["center","center","min"]`
+    /// (`min`, `center` or `max` of its extent at the origin), or the
+    /// CLI's `"center,center,min"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<Value>,
     /// A sketch's origin plane: `xy`, `yz` or `zx`; a mirror pattern's,
     /// or a planar face as `<part>/<feature>/<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plane: Option<String>,
+    /// A sketch on an origin plane: how far along the plane's normal it
+    /// lies, a quantity or expression (written as the placement it makes,
+    /// #1641).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<Value>,
     /// The body a split cuts with, by its founder: a sheet divides, a
     /// solid's inside is behind. Replaces its plane or faces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1045,7 +1055,8 @@ pub enum Request {
     /// whole parameters file (left out: left alone), its whole ordered
     /// feature list (each with its `id`; a sketch's `sketch.edit` ops as
     /// `ops`; one left out is deleted) and, given, its properties, writing
-    /// only what differs. Usually one op of a `batch`.
+    /// only what differs. Usually one op of a `batch`. An empty `features`
+    /// for a part that has some is refused unless `empty` is true.
     #[serde(rename = "part.ensure")]
     PartEnsure {
         part: String,
@@ -1054,6 +1065,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         params: Option<Map<String, Value>>,
         features: Vec<Value>,
+        /// With an empty `features`, that the part is meant to lose every
+        /// feature it has (#1639); without it such an ensure is refused
+        /// `ensure_empties_part`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        empty: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         props: Option<Map<String, Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3185,7 +3201,8 @@ pub enum Request {
         /// false).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         labels: Option<bool>,
-        /// Draw sketches (default true).
+        /// Which sketches to draw: unset, the ones no feature consumes
+        /// (#1641); true, every one; false, none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sketches: Option<bool>,
         /// Draw the shown part's datums (default true).
@@ -3695,6 +3712,7 @@ mod tests {
             features,
             props,
             expected_revision,
+            ..
         } = &r
         else {
             panic!("{r:?}")

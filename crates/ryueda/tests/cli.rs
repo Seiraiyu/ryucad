@@ -18170,6 +18170,166 @@ fn with_ipc2581_fixture() -> Pair {
     p
 }
 
+/// `allegro-small.xml` with a fourth GND via at the centre of R1's GND
+/// pad (0.530, 1.000): its 0.024 in disc wholly in the 0.030 in pad.
+/// `plating` is its drill's `platingStatus` (ryueda 23.C, #1709).
+fn allegro_with_via_in_pad(plating: &str) -> String {
+    let src = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581/allegro-small.xml"),
+    )
+    .unwrap();
+    let pad = r#"<Set net="GND" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.600" y="0.750"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set>"#;
+    let new_pad = pad.replace(r#"x="0.600" y="0.750""#, r#"x="0.530" y="1.000""#);
+    let hole = r#"<Set net="GND" geometry="VIA"><Hole name="H3" diameter="0.012" platingStatus="VIA" plusTol="0.0" minusTol="0.0" x="0.600" y="0.750"/></Set>"#;
+    let new_hole = format!(
+        r#"<Set net="GND" geometry="VIA"><Hole name="H7" diameter="0.012" platingStatus="{plating}" plusTol="0.0" minusTol="0.0" x="0.530" y="1.000"/></Set>"#
+    );
+    assert_eq!(
+        src.matches(pad).count(),
+        2,
+        "the GND via's pads, top and bottom"
+    );
+    assert_eq!(src.matches(hole).count(), 1);
+    src.replace(pad, &format!("{pad}{new_pad}"))
+        .replace(hole, &format!("{hole}{new_hole}"))
+}
+
+/// A pair at `board` holding `src/via-in-pad.xml` (ryueda 23.C).
+fn with_via_in_pad_fixture(plating: &str) -> Pair {
+    let p = with_ipc2581_fixture();
+    for top in [&p.direct, &p.daemon] {
+        fs::write(
+            top.join("src/via-in-pad.xml"),
+            allegro_with_via_in_pad(plating),
+        )
+        .unwrap();
+    }
+    p
+}
+
+/// A board's rules file as written, in the direct project.
+fn rules_file(p: &Pair, board: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(p.direct.join("board/boards").join(board).join("rules.json"))
+            .unwrap_or_else(|_| "{}".into()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_ipc2581_boards_capped_vias_let_filled_vias_into_pads() {
+    let p = with_via_in_pad_fixture("VIA_CAPPED");
+    let a = p.ok(&["import", "design", "../src/via-in-pad.xml"]);
+    let board = a["boards"][0].as_str().unwrap();
+    let r = rules_file(&p, board);
+    assert_eq!(r["defaults"]["via_in_pad"], "filled", "{r}");
+    let d = p.ok(&["board", "drc", board]);
+    assert!(
+        d["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] != "drc_via_in_pad"),
+        "{d}"
+    );
+}
+
+/// An IPC-2581 board carries no via-in-pad rule (ryueda 23.C, #1709 part
+/// 2, Q2109 and Q2218): its via already in R1's pad is waived at import,
+/// with the reason, marked as the source's; the note says so.
+#[test]
+fn an_import_waives_the_vias_in_pads_its_source_never_judged() {
+    let p = with_via_in_pad_fixture("VIA");
+    let a = p.ok(&["import", "design", "../src/via-in-pad.xml"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let note = a["notes"]["list"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_via_in_pad")
+        .unwrap_or_else(|| panic!("no import_via_in_pad note: {a}"))
+        .clone();
+    assert_eq!(note["details"]["waived"], 1, "{note}");
+    assert_eq!(
+        note["details"]["why"],
+        "an IPC-2581 file carries no via-in-pad rule"
+    );
+    let d = p.ok(&["board", "drc", &board]);
+    let f: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_via_in_pad")
+        .collect();
+    assert_eq!(f.len(), 1, "{d}");
+    assert_eq!(
+        f[0]["waived"]["reason"],
+        "imported from via-in-pad.xml: an IPC-2581 file carries no via-in-pad rule",
+        "{d}"
+    );
+    assert_eq!(f[0]["waived"]["by"], "ryueda import");
+    assert_eq!(f[0]["from_source"], true, "{d}");
+    let name = a["name"].as_str().unwrap();
+    assert_eq!(p.ok(&["import", "check", name])["ok"], true);
+}
+
+/// The import's waivers are its own files' content (ryueda 23.C): an
+/// update from the unchanged source changes nothing, and a via the user
+/// adds in another pad afterwards is judged.
+#[test]
+fn an_update_keeps_the_import_waivers_and_judges_new_vias() {
+    let p = with_via_in_pad_fixture("VIA");
+    let a = p.ok(&["import", "design", "../src/via-in-pad.xml"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let u = p.ok(&["import", "update", &name]);
+    assert!(u["changed"].as_array().unwrap().is_empty(), "{u}");
+    // R1's pad as the waived finding names it, then R2's (its GND pad).
+    let d = p.ok(&["board", "drc", &board]);
+    let waived = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "drc_via_in_pad")
+        .unwrap_or_else(|| panic!("{d}"))
+        .clone();
+    let r1 = waived["refs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|r| r.contains("R1"))
+        .unwrap_or_else(|| panic!("{waived}"))
+        .to_owned();
+    let r2 = r1.replace("R1", "R2");
+    let v = p.ok(&[
+        "board",
+        "via",
+        "add",
+        &board,
+        "--net",
+        "GND",
+        "--at",
+        &r2,
+        "--allow-errors",
+    ]);
+    // An error now, so `board drc` fails with its report.
+    let (code, out) = p.run_in(&p.direct, "board", &["board", "drc", &board]);
+    assert_eq!(code, 1, "{out}");
+    let d = &out["error"]["details"]["report"];
+    let open: Vec<&Value> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "drc_via_in_pad" && f["waived"].is_null())
+        .collect();
+    assert_eq!(open.len(), 1, "{v} {d}");
+    assert!(
+        open[0]["refs"].as_array().unwrap().iter().any(|r| r == &r2),
+        "{d}"
+    );
+}
+
 #[test]
 fn an_ipc2581_board_imports_as_a_board_only_design() {
     let p = with_ipc2581_fixture();

@@ -496,6 +496,10 @@ fn result(r: &Result<Output>) -> Value {
 /// `cannot_check`). Fails with
 /// `check_failed`, the report in its details, when any finding is an
 /// error.
+/// The check's lengths in plain metres, without `_m`: a thin wall's
+/// two points (#1637).
+pub(crate) const CHECK_LENGTHS: &[&str] = &["at"];
+
 pub fn run(
     session: &mut Session,
     part: Option<&str>,
@@ -927,6 +931,13 @@ pub fn run(
     if let Some(c) = changes {
         report["against"] = c;
     }
+    // Lengths in the unit too (#1637), a failed check's report as well:
+    // `answer_live` gives only answers theirs.
+    crate::measure::with_units(
+        &mut report,
+        session.project().manifest.default_unit,
+        CHECK_LENGTHS,
+    );
     if errors > 0 {
         return Err(Error {
             code: Code::CheckFailed,

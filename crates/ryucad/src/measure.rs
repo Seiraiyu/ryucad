@@ -70,6 +70,46 @@ pub fn locate_at(
 ) -> Result<Vec<Located>> {
     let r = EntityRef::parse(reference)?;
     let assembly = crate::part::part_kind(session.project().part(&r.part)?) == PartKind::Assembly;
+    // A part's inserted solid by its key, whole or with a name, at any
+    // depth (#1700): read against the keys its model shows, before the
+    // segment count would read it as something else.
+    if !assembly {
+        let model = session.model(&r.part, rev)?;
+        let keys = shown_keys(&model);
+        if let Some((key, name)) = crate::entity::solid_in_part(reference, &keys) {
+            let mut out = Vec::new();
+            for o in model.occurrences.iter().filter(|o| o.path.is_empty()) {
+                for s in o.solids.iter().filter(|s| s.founder == key) {
+                    let (entity, kind) = match &name {
+                        None => (Entity::Body, "solid"),
+                        Some(n) => match named(&s.built.body, n) {
+                            Some(e @ Entity::Face(_)) => (e, "face"),
+                            Some(e @ Entity::Edge(_)) => (e, "edge"),
+                            Some(e) => (e, "vertex"),
+                            None => continue,
+                        },
+                    };
+                    out.push(Located {
+                        part: o.part.clone(),
+                        solid: s.founder.clone(),
+                        built: s.built.clone(),
+                        entity,
+                        pose: o.pose,
+                        kind,
+                    });
+                }
+            }
+            if out.is_empty() {
+                return Err(Error::new(
+                    Code::NotFound,
+                    format!("{reference}: solid {key} has no such entity"),
+                )
+                .with("entity", reference)
+                .with("solids", &keys));
+            }
+            return Ok(out);
+        }
+    }
     let whole_solid = !assembly && (r.is_occurrence() || !r.path.is_empty());
     // Resolving judges the working files; at another revision the model's
     // own names decide (a sketch entity there reaches no solid).
@@ -130,12 +170,31 @@ pub fn locate_at(
         }
     }
     if out.is_empty() {
-        return Err(
-            Error::new(Code::NotFound, format!("{reference} reaches no solid"))
-                .with("entity", reference),
-        );
+        let mut e = Error::new(Code::NotFound, format!("{reference} reaches no solid"))
+            .with("entity", reference);
+        if !assembly {
+            let keys = shown_keys(&model);
+            let list: Vec<&str> = keys.iter().map(Id::as_str).collect();
+            e.message = format!(
+                "{reference} reaches no solid; the part's solids are {}",
+                list.join(", ")
+            );
+            e = e.with("solids", list);
+        }
+        return Err(e);
     }
     Ok(out)
+}
+
+/// The solid keys a part's model shows: its founders' and its inserted
+/// solids' (`<insert>/<key>`, #1700).
+fn shown_keys(model: &crate::assembly::Model) -> Vec<Id> {
+    model
+        .occurrences
+        .iter()
+        .filter(|o| o.path.is_empty())
+        .flat_map(|o| o.solids.iter().map(|s| s.founder.clone()))
+        .collect()
 }
 
 /// `measure_failed` for a kernel refusal, naming the references.
@@ -234,6 +293,151 @@ pub fn point(p: Point3, unit: Unit) -> Value {
         "m": [p.x, p.y, p.z],
         "value": format!("({} {u}, {} {u}, {} {u})", c(p.x), c(p.y), c(p.z)),
     })
+}
+
+/// Every length of an answer in the project's unit too (#1637), beside
+/// the metres, which stay:
+/// - beside a key `<k>_m` its `<k>`;
+/// - beside `m` its `value`;
+/// - beside each key of `bare` (metres under a plain name) its `<k>_value`.
+///
+/// A number is written `"12 mm"`, a list of numbers `"(1 mm, 2 mm, 3 mm)"`,
+/// a list of such lists a list of those texts. Anything else (`null`,
+/// text, an object) is left alone, and so is a sibling already there.
+/// A file's own content (an object whose `kind` is `ryucad.…`, such as a
+/// view, or a fragment an agent copies into a file, such as a pose) is
+/// written back as read, so it never gets one.
+pub fn with_units(v: &mut Value, unit: Unit, bare: &[&str]) {
+    match v {
+        Value::Array(xs) => xs.iter_mut().for_each(|x| with_units(x, unit, bare)),
+        Value::Object(o) => {
+            if is_file(o) {
+                return;
+            }
+            for x in o.values_mut() {
+                with_units(x, unit, bare);
+            }
+            let adds: Vec<(String, Value)> = o
+                .iter()
+                .filter_map(|(k, x)| {
+                    let sibling = if k == "m" {
+                        "value".to_owned()
+                    } else if let Some(s) = k.strip_suffix("_m") {
+                        s.to_owned()
+                    } else if bare.contains(&k.as_str()) {
+                        format!("{k}_value")
+                    } else {
+                        return None;
+                    };
+                    if o.contains_key(&sibling) {
+                        return None;
+                    }
+                    Some((sibling, length_text(x, unit)?))
+                })
+                .collect();
+            for (k, t) in adds {
+                o.insert(k, t);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `o` is a file's own content, which a strict reader takes back
+/// from an answer and which must keep no sibling: its `kind` is
+/// `ryucad.…`; or it is one of the pieces of a file that answers carry
+/// bare, each read by a reader that refuses any other field:
+/// - a pose (`origin_m`, `z` and `x` alone), which an agent copies from
+///   `assembly.solve` into an instance file;
+/// - a section plane (`origin_m` and `normal` alone), which a window
+///   reads from a participant's `sections` (`section::Plane`) and a view
+///   file holds;
+/// - a mark (`in` and its `xy_m` or `points_m`), which the app reads
+///   from an annotation's listing and a markup (`redline::Marks`);
+/// - a view (`eye_m`, `target_m` and `up`), which an annotation's
+///   listing gives without its file's header (`views::ViewFile`).
+fn is_file(o: &serde_json::Map<String, Value>) -> bool {
+    let only = |keys: &[&str]| o.len() == keys.len() && keys.iter().all(|k| o.contains_key(*k));
+    let pose = only(&["origin_m", "z", "x"]);
+    let plane = only(&["origin_m", "normal"]);
+    let mark = o.contains_key("in") && (o.contains_key("xy_m") || o.contains_key("points_m"));
+    let view = ["eye_m", "target_m", "up"]
+        .iter()
+        .all(|k| o.contains_key(*k));
+    pose || plane
+        || mark
+        || view
+        || o.get("kind")
+            .and_then(Value::as_str)
+            .is_some_and(|k| k.starts_with("ryucad."))
+}
+
+/// The first length [`with_units`] would have given a sibling and that
+/// has none: a `<k>_m` without `<k>`, an `m` without `value`, as its
+/// path. A file's own content is skipped, as `with_units` skips it.
+pub fn check_units(v: &Value) -> std::result::Result<(), String> {
+    fn go(v: &Value, at: &str) -> std::result::Result<(), String> {
+        match v {
+            Value::Object(o) if is_file(o) => Ok(()),
+            Value::Object(o) => {
+                for (k, x) in o {
+                    let want = if k == "m" {
+                        Some("value".to_owned())
+                    } else {
+                        k.strip_suffix("_m").map(str::to_owned)
+                    };
+                    if let Some(w) = want
+                        && length_text(x, Unit::Mm).is_some()
+                        && !o.contains_key(&w)
+                    {
+                        return Err(format!("{at}/{k}"));
+                    }
+                    go(x, &format!("{at}/{k}"))?;
+                }
+                Ok(())
+            }
+            Value::Array(xs) => xs
+                .iter()
+                .enumerate()
+                .try_for_each(|(i, x)| go(x, &format!("{at}/{i}"))),
+            _ => Ok(()),
+        }
+    }
+    go(v, "")
+}
+
+/// A length, a point's lengths, or a list of points, as [`with_units`]
+/// writes them; `None` for anything else.
+pub fn length_text(x: &Value, unit: Unit) -> Option<Value> {
+    if let Value::Array(xs) = x
+        && !xs.is_empty()
+        && xs.iter().all(Value::is_array)
+    {
+        return xs
+            .iter()
+            .map(|p| length_text(p, unit))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Array);
+    }
+    let (f, u) = (unit.factor(), unit.as_str());
+    match x {
+        Value::Number(n) => Some(Value::String(format!("{} {u}", number(n.as_f64()? / f)))),
+        Value::Array(xs) if !xs.is_empty() => {
+            let ns: Vec<f64> = xs.iter().map(Value::as_f64).collect::<Option<_>>()?;
+            // Rounding's dust beside the point's size is written as 0, as
+            // `point` writes it.
+            let size = ns.iter().fold(0.0f64, |a, x| a.max(x.abs()));
+            let c: Vec<String> = ns
+                .iter()
+                .map(|x| {
+                    let x = if x.abs() <= 1e-12 * size { 0.0 } else { x / f };
+                    format!("{} {u}", number(x))
+                })
+                .collect();
+            Some(Value::String(format!("({})", c.join(", "))))
+        }
+        _ => None,
+    }
 }
 
 fn direction(d: UnitVector3) -> Value {
@@ -1340,6 +1544,52 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::number;
+
+    #[test]
+    fn every_length_gets_its_sibling_in_the_unit() {
+        use super::with_units;
+        use crate::units::Unit;
+        let mut v = json!({
+            "radius": 0.03, "length_m": 0.0125, "m": [0.005, 0.007],
+            "bounds": {"min": [0.0, -0.01, 0.0], "max": [0.03, 0.03, 0.04]},
+            "already": {"m": 0.002, "value": "2 mm"},
+            "kept": {"depth_m": 0.004, "depth": "keep me"},
+            "rows": [{"drill": 0.005, "thread": null}],
+            "name": "radius", "interval": [0.0, 1.0],
+            "polyline": [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]],
+            "points_m": [[0.0, 0.0, 0.0], [0.001, 0.0, 0.0]],
+        });
+        with_units(
+            &mut v,
+            Unit::Mm,
+            &["radius", "min", "max", "drill", "thread"],
+        );
+        assert_eq!(v["radius_value"], "30 mm");
+        assert_eq!(v["length"], "12.5 mm");
+        assert_eq!(v["value"], "(5 mm, 7 mm)");
+        assert_eq!(v["bounds"]["min_value"], "(0 mm, -10 mm, 0 mm)");
+        assert_eq!(v["bounds"]["max_value"], "(30 mm, 30 mm, 40 mm)");
+        assert_eq!(v["rows"][0]["drill_value"], "5 mm");
+        // A list of points (a polyline's `points_m`, a mark's `xy_m`) gets
+        // a list of point texts.
+        assert_eq!(
+            v["points"],
+            json!(["(0 mm, 0 mm, 0 mm)", "(1 mm, 0 mm, 0 mm)"])
+        );
+        // Never over a sibling already there, never for null, never for
+        // what isn't listed, never for a plain list of lists.
+        assert_eq!(v["already"]["value"], "2 mm");
+        assert_eq!(v["kept"]["depth"], "keep me");
+        assert!(v["rows"][0].get("thread_value").is_none());
+        assert!(v.get("interval_value").is_none() && v.get("polyline_value").is_none());
+        assert!(v.get("name_value").is_none());
+        // The metres stay.
+        assert_eq!(v["radius"], 0.03);
+        assert_eq!(v["length_m"], 0.0125);
+        let mut inch = json!({"radius": 0.0254});
+        with_units(&mut inch, Unit::In, &["radius"]);
+        assert_eq!(inch["radius_value"], "1 in");
+    }
     use crate::assembly::tests::{place_in, project};
     use crate::error::Code;
     use crate::testing::{call, fresh};

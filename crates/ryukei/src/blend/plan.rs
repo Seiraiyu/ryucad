@@ -282,14 +282,21 @@ pub(crate) fn finish(
                                 // blend's rail past its end face's
                                 // footprint, the end face carried on
                                 // (#1758).
-                                let on = run_on(body, cut, v, f, face, spec.kind.reach()).and_then(
-                                    |r| {
+                                // Side 0 only: `finish` takes a run there
+                                // alone (32.C), so side 1 goes straight to
+                                // the capped crossing, as before 32.C
+                                // (#1858); a chain whose run lies on side 1
+                                // is flipped where that fails.
+                                let on = if side == 0 {
+                                    run_on(body, cut, v, f, face, spec.kind.reach()).and_then(|r| {
                                         let next = &body.surfaces[body.faces[r.face].surface];
                                         crossing(body, rl, range, next, r.next, near, meter)
                                             .ok()
                                             .map(|c| (r, c))
-                                    },
-                                );
+                                    })
+                                } else {
+                                    None
+                                };
                                 match on {
                                     Some((r, c)) => {
                                         runs[side] = Some(r);
@@ -679,7 +686,7 @@ fn fillet_partial(
             return Err(BlendError::Uncertain { at: other.name }.into());
         }
     }
-    let rail_side = chain.rail_side(specs, k);
+    let rail_side = chain.rail_side_at(specs, edges[0]);
     let sides = [rail_side, 1 - rail_side];
     let faces = sides.map(|i| spec.faces[i]);
     let surfaces = sides.map(|i| s.supports[i].clone());
@@ -760,6 +767,15 @@ fn segment(body: &Body, specs: &[Spec], chain: &Chain, part: &Partial) -> Result
     for &p in &part.edges[1..] {
         let v = body.vertices[chain.vertices[p]].point;
         let (t, _) = nearest(&part.carrier, ts[1], v);
+        // The ball passes a plain join's vertex within the other rail,
+        // or the edge before it has no piece of that rail left (#1711).
+        if !within_rail(&part.rails[1], ts[1], t) {
+            return Err(BlendError::Overflow {
+                edge: name,
+                face: body.faces[part.faces[1]].name,
+            }
+            .into());
+        }
         joins.push(part.rails[1].param(t));
     }
     let intervals = [0, 1].map(|side| ts[side].map(|t| part.rails[side].param(t)));
@@ -774,6 +790,19 @@ fn segment(body: &Body, specs: &[Spec], chain: &Chain, part: &Partial) -> Result
         reach: part.reach,
         spine: part.spine.is_some(),
     })
+}
+
+/// Whether the spine's `t`, in `range` (as [`nearest`] clamps it), leaves
+/// a piece of `rail` on both sides: each end of the rail over `range` more
+/// than [`crate::tol::LINEAR_RESOLUTION`] from the rail's point at `t`.
+/// A chord is never longer than its arc, so a piece is never taken for
+/// longer than it is; one within the resolution is no piece (#1711).
+fn within_rail(rail: &Rail, range: [f64; 2], t: f64) -> bool {
+    let at = |t: f64| rail.curve.point(rail.param(t));
+    let p = at(t);
+    range
+        .iter()
+        .all(|&end| at(end).distance(p) > crate::tol::LINEAR_RESOLUTION)
 }
 
 /// A fillet's surface over the spine's parameters `range`.
@@ -1006,6 +1035,45 @@ mod tests {
     use crate::blend::{BlendKind, EdgeBlend};
     use crate::geom::Rigid;
     use crate::name::{FaceRole, OpKey};
+
+    /// A plain join is within the other rail only where a piece of it,
+    /// longer than the resolution, is left on both sides (#1711): never by
+    /// a raw comparison of parameters.
+    #[test]
+    fn a_join_is_within_a_rail_only_past_the_resolution() {
+        use crate::geom::{Curve2, Line, Line2, Point2};
+        use crate::tol::LINEAR_RESOLUTION;
+        // A rail along x, at twice the spine's parameter from 1.
+        let rail = Rail {
+            curve: Curve::Line(
+                Line::through(Point3::new(0.0, 0.0, 0.0), Point3::new(1.0, 0.0, 0.0)).unwrap(),
+            ),
+            map: [1.0, 2.0],
+            pcurve: (
+                Curve2::Line2(
+                    Line2::through(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap(),
+                ),
+                [0.0, 1.0],
+            ),
+            tolerance: LINEAR_RESOLUTION,
+            on_blend: None,
+        };
+        let range = [0.0, 1.0];
+        assert!(within_rail(&rail, range, 0.5));
+        // Clamped to an end: no piece left.
+        assert!(!within_rail(&rail, range, 0.0));
+        assert!(!within_rail(&rail, range, 1.0));
+        // Inside by parameter, but by under the resolution along the rail
+        // (twice the spine's step): a raw test would take it.
+        let near = LINEAR_RESOLUTION / 4.0;
+        assert!(0.0 < near && near < 1.0);
+        assert!(!within_rail(&rail, range, near));
+        assert!(!within_rail(&rail, range, 1.0 - near));
+        // Past the resolution along the rail.
+        let past = LINEAR_RESOLUTION;
+        assert!(within_rail(&rail, range, past));
+        assert!(within_rail(&rail, range, 1.0 - past));
+    }
 
     fn plan_of(b: &Body, edges: &[Name], r: f64) -> Result<Vec<Plan>, Error> {
         let blends: Vec<EdgeBlend> = edges

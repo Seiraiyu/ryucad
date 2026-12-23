@@ -601,7 +601,35 @@ fn inspect_assembly(
     Ok(json!({"part": pid, "occurrences": occurrences}))
 }
 
+/// The keys of `inspect` that hold metres under a plain name (#1637):
+/// surfaces' and curves' radii, frames' and lines' origins, vertices'
+/// points, bounds.
+pub(crate) const INSPECT_LENGTHS: &[&str] = &[
+    "radius",
+    "major_radius",
+    "minor_radius",
+    "major",
+    "minor",
+    "origin",
+    "point",
+    "min",
+    "max",
+];
+
+/// `inspect`, every length in the project's unit too (#1637).
 pub(crate) fn inspect(
+    session: &mut Session,
+    part: &str,
+    only: Option<&str>,
+    entity: Option<&str>,
+) -> Result<Value> {
+    let unit = session.project().manifest.default_unit;
+    let mut v = inspect_raw(session, part, only, entity)?;
+    crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    Ok(v)
+}
+
+fn inspect_raw(
     session: &mut Session,
     part: &str,
     only: Option<&str>,
@@ -713,8 +741,11 @@ pub(crate) fn inspect(
         (Vec::new(), Vec::new())
     };
     let mut bodies = Vec::new();
-    let mut put = |id: &Id, solid: &Id, b: &crate::rebuild::Built| {
-        let mut v = crate::inspect::body(of(id), b);
+    let mut put = |id: &Id, solid: &Id, b: &crate::rebuild::Built, brief: bool| {
+        let mut v = match brief {
+            true => crate::inspect::brief(of(id), b),
+            false => crate::inspect::body(of(id), b),
+        };
         v["feature"] = json!(id);
         v["solid"] = json!(solid);
         bodies.push(v);
@@ -724,23 +755,20 @@ pub(crate) fn inspect(
         Some(f) => {
             if let Some(out) = result.output(f) {
                 for (solid, b) in out.solids() {
-                    put(f, solid, b);
+                    put(f, solid, b, false);
                 }
             }
         }
         // The model: each solid as it shows. An inserted solid nothing
-        // acted on is counted under its insert instead (`inserts`), so a
-        // board of hundreds is one line; asked for an entity, every
-        // solid counts.
+        // acted on is listed briefly by its key (#1700, Q2215), and
+        // counted under its insert (`inserts`), so a board of hundreds
+        // stays small; asked for an entity, every solid counts whole.
         None => {
             for shown in result.shown(&solids) {
                 let untouched =
                     shown.solid.is_path() && shown.tip.as_str() == shown.solid.founder_str();
-                if untouched && entity.is_none() {
-                    continue;
-                }
                 if let Some((f, b)) = shown.state {
-                    put(f, shown.solid, b);
+                    put(f, shown.solid, b, untouched && entity.is_none());
                 }
             }
         }
@@ -749,7 +777,8 @@ pub(crate) fn inspect(
         // A bare name, or a full reference as `selection` and Copy
         // reference give it: then only its own part and feature count.
         let (name, in_feature) = if given.contains('/') {
-            let r = crate::entity::EntityRef::parse(given)?;
+            // An inserted solid's key reads as its solid (#1700).
+            let r = crate::entity::EntityRef::parse(given)?.in_part();
             if r.part != pid {
                 return Err(Error::new(
                     Code::NotFound,

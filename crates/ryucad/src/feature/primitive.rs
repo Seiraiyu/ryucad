@@ -3,7 +3,7 @@
 use super::{BodyUse, FeatureKind, Write, apply_placement, new_placement};
 use super::{Given, placement_report};
 use crate::doc::files::Feature;
-use crate::doc::files::{Primitive, PrimitiveType};
+use crate::doc::files::{Align, Primitive, PrimitiveType};
 use crate::doc::id::Id;
 use crate::doc::project::Part;
 use crate::doc::solid::Combine;
@@ -19,12 +19,26 @@ fn primitive_report(f: &Primitive) -> Value {
         .map(|(k, q)| (k.clone(), q.report()))
         .collect();
     let mut v = json!({"params": params, "placement": placement_report(&f.placement)});
+    if let Some(a) = f.align {
+        v["align"] = json!(a.map(Align::as_str));
+    }
     f.combine.write(&mut v);
     v
 }
 
-/// The fields a primitive, an extrude, a revolve and a boolean take.
-pub(crate) const PRIMITIVE: [&str; 4] = ["params", "placement", "operation", "targets"];
+/// The fields a primitive takes, its align among them (#1641).
+pub(crate) const PRIMITIVES: [&str; 5] = ["params", "placement", "operation", "targets", "align"];
+
+/// A given align, natural ones dropped so the file keeps its format:
+/// `None` when none was given.
+fn given_align(given: &mut Given, ty: PrimitiveType) -> Result<Option<Option<[Align; 3]>>> {
+    match given.fields.align.take() {
+        Some(v) => Ok(Some(
+            Some(Align::three(&v)?).filter(|a| *a != Primitive::natural_align(ty)),
+        )),
+        None => Ok(None),
+    }
+}
 
 /// A primitive's operation and targets: `current`'s, with what was
 /// given laid over them (`new` drops the targets).
@@ -71,7 +85,7 @@ pub(crate) fn radius_param(ty: PrimitiveType, given: &mut Given) -> Result<()> {
 /// Refuses any other field a primitive doesn't take, saying where its
 /// sizes go.
 pub(crate) fn refuse_sizes(ty: PrimitiveType, given: &Given) -> Result<()> {
-    given.only(ty.as_str(), &PRIMITIVE).map_err(|mut e| {
+    given.only(ty.as_str(), &PRIMITIVES).map_err(|mut e| {
         let sizes: Vec<&str> = ty.required().iter().chain(ty.optional()).copied().collect();
         e.message = format!(
             "{}: a {}'s sizes are parameters ({}), given as --param NAME=QUANTITY \
@@ -93,7 +107,7 @@ impl FeatureKind for Primitives {
     }
 
     fn fields(&self, _ty: &str) -> &'static [&'static str] {
-        &PRIMITIVE
+        &PRIMITIVES
     }
 
     fn body(&self, _ty: &str) -> BodyUse {
@@ -119,8 +133,10 @@ impl FeatureKind for Primitives {
             None => {
                 let ty = PrimitiveType::parse(ty)?;
                 let combine = combine_from(&Combine::NEW, &cx.given)?;
+                let align = given_align(&mut cx.given, ty)?.flatten();
                 let params = std::mem::take(&mut cx.given.params);
                 Ok(Feature::Primitive(Primitive {
+                    align,
                     ty,
                     params: Primitive::params_from_json(ty, &Value::Object(params), unit, env)?,
                     placement: new_placement(
@@ -134,6 +150,9 @@ impl FeatureKind for Primitives {
             Some(Feature::Primitive(f)) => {
                 let mut f = f.clone();
                 f.combine = combine_from(&f.combine, &cx.given)?;
+                if let Some(a) = given_align(&mut cx.given, f.ty)? {
+                    f.align = a;
+                }
                 let mut merged: Map<String, Value> = f
                     .params
                     .iter()
@@ -192,9 +211,24 @@ impl FeatureKind for Primitives {
     }
 }
 
+/// A primitive's placement with its align applied: the placement, after
+/// a shift in its own frame that puts the extent's chosen corner, middle
+/// or face at the origin. With no align, the placement as it is, bit for
+/// bit.
+pub(crate) fn placed(f: &Primitive) -> Result<ryukei::geom::Rigid> {
+    let at = placement(&f.placement)?;
+    if f.align.is_none() {
+        return Ok(at);
+    }
+    let [x, y, z] = f.align_shift();
+    Ok(at.then_after(&ryukei::geom::Rigid::translation(
+        ryukei::geom::Vector3::new(x, y, z),
+    )))
+}
+
 pub(crate) fn build_primitive(part: &Id, id: &Id, f: &Primitive) -> Result<Built> {
     let key = op_key(part, id);
-    let at = placement(&f.placement)?;
+    let at = placed(f)?;
     let m = |name| f.meters(name);
     let made = match f.ty {
         PrimitiveType::Box => primitive::block(key, m("x"), m("y"), m("z"), &at),

@@ -22,6 +22,8 @@ pub(crate) struct Ask {
     pub kind: Option<String>,
     pub params: Option<Map<String, Value>>,
     pub features: Vec<Value>,
+    /// An empty `features` is meant to empty the part (#1639).
+    pub empty: bool,
     pub props: Option<Map<String, Value>>,
     pub expected: Option<String>,
 }
@@ -41,6 +43,9 @@ impl Ask {
         }
         if let Some(r) = &self.expected {
             v["expected_revision"] = json!(r);
+        }
+        if self.empty {
+            v["empty"] = json!(true);
         }
         v
     }
@@ -164,6 +169,21 @@ fn apply(
             .with("pointer", "/kind"));
         }
         let list = order(p)?;
+        // An empty list over a part with features is a slip far more often
+        // than a wish (#1639): it has to be said.
+        if ask.features.is_empty() && !list.is_empty() && !ask.empty {
+            return Err(Error::new(
+                Code::EnsureEmptiesPart,
+                format!(
+                    "{pid} has {} features and this ensure lists none, which would delete them all; \
+                     list the features to keep, or say empty: true",
+                    list.len()
+                ),
+            )
+            .with("part", &pid)
+            .with("features", list.len())
+            .with("pointer", "/features"));
+        }
         if let Some(f) = list
             .iter()
             .find(|f| matches!(p.features.get(*f), Some(Ok(Feature::Import(_)))))
@@ -522,6 +542,32 @@ mod tests {
             .part(&crate::part::part_id(part).unwrap())
             .unwrap();
         order(p).unwrap().iter().map(|f| f.to_string()).collect()
+    }
+
+    #[test]
+    fn an_empty_list_never_empties_a_part_unless_it_says_so() {
+        let (_dir, mut s) = twin();
+        let before = listed(&s, "plate");
+        assert!(!before.is_empty());
+        let e = ensure(&mut s, json!({"part": "plate", "features": []})).unwrap_err();
+        assert_eq!(e.code, Code::EnsureEmptiesPart, "{e:?}");
+        assert_eq!(e.details["part"], "plate");
+        assert_eq!(e.details["features"], json!(before.len()));
+        assert_eq!(pointer(&e), "/ops/0/params/features");
+        crate::error::details::check(&e);
+        // Nothing was deleted.
+        assert_eq!(listed(&s, "plate"), before);
+        // Said: emptied.
+        ensure(
+            &mut s,
+            json!({"part": "plate", "features": [], "empty": true}),
+        )
+        .unwrap();
+        assert!(listed(&s, "plate").is_empty());
+        // A part with no features, and a new one, take [] as before.
+        ensure(&mut s, json!({"part": "plate", "features": []})).unwrap();
+        ensure(&mut s, json!({"part": "fresh", "features": []})).unwrap();
+        assert!(listed(&s, "fresh").is_empty());
     }
 
     #[test]

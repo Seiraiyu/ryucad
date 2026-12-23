@@ -1347,6 +1347,25 @@ pub fn solve_request(
 /// curve's polyline (arcs and circles to `quality`'s angle) and each
 /// dimension's label ([`crate::sketch_view`]). A sketch that can't be
 /// solved gives its best try, with the report saying so.
+/// A sketch's frame in its part's frame, as `sketch get` reports it:
+/// `origin` (metres, with `origin_value` in the project's unit) and the
+/// unit directions `x`, `y` and `z`. `feature.add` answers it for a new
+/// sketch (#1944), since on a face which way the sketch's x and y run is
+/// the face's choice, not the caller's.
+pub fn frame(session: &mut Session, part: &Id, id: &Id) -> Result<Value> {
+    let stored = sketch_of(session, part, id)?;
+    let f = context_now(session, part, id, &stored)?.frame;
+    let o = f.apply_point(ryukei::geom::Point3::new(0.0, 0.0, 0.0));
+    let axis = |x: f64, y: f64, z: f64| {
+        let v = f.apply_vector(ryukei::geom::Vector3::new(x, y, z));
+        [v.x, v.y, v.z]
+    };
+    let mut v = json!({"origin": [o.x, o.y, o.z], "x": axis(1.0, 0.0, 0.0),
+                       "y": axis(0.0, 1.0, 0.0), "z": axis(0.0, 0.0, 1.0)});
+    crate::measure::with_units(&mut v, session.project().manifest.default_unit, &["origin"]);
+    Ok(v)
+}
+
 pub fn get(
     session: &mut Session,
     part: &str,
@@ -1441,6 +1460,10 @@ pub fn get(
                 fields["entities"][id.as_str()]["projected"].clone();
         }
     }
+    // Every length in the unit too (#1637): an entity's `m` gets `value`,
+    // an arc's `r_m` `r`, and `at` and the frame's `origin` theirs. Drawn
+    // polylines stay metres, as render's are.
+    crate::measure::with_units(&mut v, unit, &["at", "origin"]);
     Ok(v)
 }
 
@@ -2181,6 +2204,10 @@ pub(crate) mod tests {
         (dir, s, body)
     }
 
+    fn three(v: &Value) -> [f64; 3] {
+        [0, 1, 2].map(|k| v[k].as_f64().unwrap())
+    }
+
     fn close(v: &Value, want: [f64; 3]) {
         for k in 0..3 {
             assert!(
@@ -2248,6 +2275,117 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_sketch_on_an_origin_plane_at_an_offset() {
+        // #1641: an origin plane at an offset, written as the placement
+        // it makes, so the file's format doesn't change.
+        let (_dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        for (id, plane, off, origin, z) in [
+            ("a", "xy", json!("10 mm"), [0.0, 0.0, 0.01], [0.0, 0.0, 1.0]),
+            ("b", "yz", json!(-4), [-0.004, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            (
+                "c",
+                "zx",
+                json!("2.5 mm"),
+                [0.0, 0.0025, 0.0],
+                [0.0, 1.0, 0.0],
+            ),
+        ] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "p", "type": "sketch", "id": id, "plane": plane, "offset": off}),
+            )
+            .unwrap();
+            let v = call(&mut s, "sketch.get", json!({"part": "p", "sketch": id})).unwrap();
+            close(&v["frame"]["origin"], origin);
+            close(&v["frame"]["z"], z);
+            let show = call(&mut s, "feature.show", json!({"part": "p", "id": id})).unwrap();
+            assert!(
+                show.get("placement").is_some() && show.get("plane").is_none(),
+                "{show}"
+            );
+        }
+        // An offset goes with an origin plane only.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "d", "offset": "1 mm"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Usage, "{e:?}");
+    }
+
+    #[test]
+    fn a_sketch_on_a_side_face_answers_its_frame_and_a_missed_hole_names_it() {
+        // #1944: on a face, which way the sketch's x and y run is the
+        // face's. feature.add answers the frame, and a hole whose point
+        // misses says where it fell and which way the axes run.
+        let (_dir, mut s, body) = with_box();
+        let side = format!("p/b/{}", face_along(&body, [-1.0, 0.0, 0.0]));
+        let added = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "s", "face": side}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        for k in ["origin", "x", "y", "z"] {
+            close(&added["frame"][k], three(&g["frame"][k]));
+        }
+        assert_eq!(
+            added["frame"]["origin_value"], g["frame"]["origin_value"],
+            "{added}"
+        );
+        close(&added["frame"]["z"], [-1.0, 0.0, 0.0]);
+        // A point well off the face: the hole through it cuts nothing.
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "p", "sketch": "s",
+                   "ops": [{"op": "add", "id": "p1", "type": "point", "at": [100, 100]}]}),
+        )
+        .unwrap();
+        let h = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
+                   "diameter": 2, "depth": "through_all", "targets": ["b"]}),
+        )
+        .unwrap();
+        let w = h["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == "feature_no_effect")
+            .unwrap_or_else(|| panic!("{h}"))
+            .clone();
+        assert_eq!(
+            (&w["sketch"], &w["point"]),
+            (&json!("s"), &json!("p1")),
+            "{w}"
+        );
+        // p1 at (100, 100) mm in the sketch's frame, in the part's.
+        let (o, x, y) = (
+            three(&g["frame"]["origin"]),
+            three(&g["frame"]["x"]),
+            three(&g["frame"]["y"]),
+        );
+        close(
+            &w["at_m"],
+            [0, 1, 2].map(|k| o[k] + 0.1 * x[k] + 0.1 * y[k]),
+        );
+        close(&w["frame"]["x"], three(&g["frame"]["x"]));
+        let hint = w["hint"].as_str().unwrap();
+        assert!(
+            hint.contains("sketch s's x runs") && hint.contains("p1"),
+            "{hint}"
+        );
+        // Lengths in the unit too, as every answer has them (#1637).
+        assert!(w.get("at").is_some(), "{w}");
     }
 
     #[test]

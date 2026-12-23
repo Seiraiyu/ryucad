@@ -4,8 +4,18 @@
 //! never the source's), and marked on every list of findings after.
 
 use super::record::{Carried, Options};
+use crate::board::shapes::BoardShapes;
 use crate::error::{Code, Result};
 use crate::id::Id;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The planned boards' shapes [`via_in_pad`] built, for [`of_planned`]'s
+/// check (ryueda 23.C). A board's shapes read its rules' clearances and
+/// openings, never its waivers, so the waivers written between the two
+/// leave them as they were; building them once saved limesdr-usb's
+/// import its second pour fill (51 s on cox-worker-1).
+pub type Built = BTreeMap<Id, Arc<BoardShapes>>;
 
 /// The findings of every board `planned` holds for import `name`, as the
 /// import writes them, sorted by ID; `None` for an import with no board.
@@ -15,6 +25,7 @@ pub fn of_planned(
     m: &super::model::Import,
     opts: &Options,
     planned: &super::write::Planned,
+    built: &Built,
 ) -> Result<Option<Vec<Carried>>> {
     if m.boards.is_empty() {
         return Ok(None);
@@ -26,7 +37,11 @@ pub fn of_planned(
         let Some(b) = view.boards.get(&bid) else {
             continue;
         };
-        for f in crate::board::drc::check(&view, b)?.findings {
+        let check = match built.get(&bid) {
+            Some(s) => crate::board::drc::check_shapes(&view, b, s.clone())?,
+            None => crate::board::drc::check(&view, b)?,
+        };
+        for f in check.findings {
             if f.code == Code::WaiverUnused {
                 continue;
             }
@@ -41,6 +56,113 @@ pub fn of_planned(
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
     Ok(Some(out))
+}
+
+/// Each board's via-in-pad note, and its source's unjudged vias waived
+/// (ryueda 23.C, #1709 part 2; Q2109, answered by the coxswain under the
+/// owner's take-the-recommended-option rule). A board whose rule came
+/// from its source is noted with the rule. One whose source's DRC never
+/// judged vias in pads (`ViaInPadFrom::Unchecked`) gets a waiver for
+/// every `drc_via_in_pad` its planned board finds, written into the
+/// planned rules file with the reason `imported from <source>: <why>`,
+/// so a via added after import is judged. Runs before the import hashes
+/// what it writes.
+pub fn via_in_pad(
+    session: &crate::session::Session,
+    name: &Id,
+    m: &super::model::Import,
+    opts: &Options,
+    planned: &mut super::write::Planned,
+) -> Result<Built> {
+    use super::model::{Note, ViaInPadFrom};
+    use crate::board::rules::{RulesFile, Waiver};
+    let mut todo = Vec::new();
+    for (n, (k, b)) in m.boards.iter().enumerate() {
+        let bid = super::write::board_id(name, k, n, opts)?;
+        match &b.via_in_pad_from {
+            Some(ViaInPadFrom::Rule { source, said }) => {
+                planned.notes.push(
+                    Note::warning(
+                        Code::ImportViaInPad,
+                        source,
+                        "via_in_pad",
+                        &format!("the source's via-in-pad rule carried, from {said}"),
+                    )
+                    .with("board", bid.as_str())
+                    .with("rule", b.rules.via_in_pad)
+                    .with("from", said),
+                );
+            }
+            Some(ViaInPadFrom::Unchecked { source, why }) => {
+                todo.push((bid, source.clone(), why.clone()));
+            }
+            None => {}
+        }
+    }
+    let mut built = Built::new();
+    if todo.is_empty() {
+        return Ok(built);
+    }
+    let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
+    for (bid, source, why) in todo {
+        let Some(b) = view.boards.get(&bid) else {
+            continue;
+        };
+        // That rule alone: the whole check doubled a large board's import.
+        let shapes = Arc::new(crate::board::shapes::build(&view, b)?);
+        let found: Vec<crate::board::drc::Finding> =
+            crate::board::drc::via_in_pad_of(&view, b, &shapes)?
+                .into_iter()
+                .filter(|f| f.waived.is_none())
+                .collect();
+        built.insert(bid.clone(), shapes);
+        if !found.is_empty() {
+            let path = crate::source::join(
+                &crate::board::file::board_dir(&bid),
+                crate::board::RULES_FILE,
+            );
+            let mut rules: RulesFile = match planned.writes.0.iter().rev().find(|(p, _)| *p == path)
+            {
+                Some((_, Some(t))) => crate::doc::read(
+                    t.as_bytes(),
+                    &path,
+                    crate::board::RULES_KIND,
+                    crate::board::rules::FORMAT,
+                )?,
+                _ => RulesFile::default(),
+            };
+            let reason = format!("imported from {source}: {why}");
+            for f in &found {
+                rules.waivers.insert(
+                    f.id.clone(),
+                    Waiver {
+                        code: f.code,
+                        refs: f.refs.clone(),
+                        reason: reason.clone(),
+                        by: "ryueda import".to_owned(),
+                        limit: None,
+                    },
+                );
+            }
+            planned.writes.0.retain(|(p, _)| *p != path);
+            planned.writes.put(path, &rules, crate::board::RULES_KIND);
+        }
+        planned.notes.push(
+            Note::warning(
+                Code::ImportViaInPad,
+                &source,
+                "via_in_pad",
+                &format!(
+                    "{why}: {} vias already in pads waived; a via added later is judged",
+                    found.len()
+                ),
+            )
+            .with("board", bid.as_str())
+            .with("why", &why)
+            .with("waived", found.len()),
+        );
+    }
+    Ok(built)
 }
 
 /// What marking one import's findings found.

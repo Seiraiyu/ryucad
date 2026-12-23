@@ -1,8 +1,8 @@
 //! Bodies as agents see them: every face, edge and vertex by stable name,
 //! with its key geometry in meters.
 
-use crate::doc::files::{Feature, PrimitiveType};
-use crate::rebuild::{Built, placement};
+use crate::doc::files::Feature;
+use crate::rebuild::Built;
 use ryukei::geom::{Box3, Curve, Frame, Point2, Point3, Surface, Vector3};
 use ryukei::intersect::Place;
 use ryukei::topo::{Body, FaceId, Sense};
@@ -260,23 +260,8 @@ pub fn loose_extent(body: &Body) -> Option<([f64; 3], [f64; 3])> {
 pub fn extent(f: &Feature) -> Option<([f64; 3], [f64; 3])> {
     // A primitive that acts on other solids leaves them, not itself.
     let f = f.primitive().filter(|p| p.combine.is_new())?;
-    let m = |k| f.meters(k);
-    let (lo, hi) = match f.ty {
-        PrimitiveType::Box => ([0.0; 3], [m("x"), m("y"), m("z")]),
-        PrimitiveType::Cylinder | PrimitiveType::Cone => {
-            let r = m("radius").max(m("top_radius"));
-            ([-r, -r, 0.0], [r, r, m("height")])
-        }
-        PrimitiveType::Sphere => {
-            let r = m("radius");
-            ([-r; 3], [r; 3])
-        }
-        PrimitiveType::Torus => {
-            let (a, b) = (m("major_radius") + m("minor_radius"), m("minor_radius"));
-            ([-a, -a, -b], [a, a, b])
-        }
-    };
-    let at = placement(&f.placement).ok()?;
+    let (lo, hi) = f.local_extent();
+    let at = crate::feature::primitive::placed(f).ok()?;
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
     for i in 0..8 {
@@ -309,16 +294,31 @@ pub fn body(f: &Feature, b: &Built) -> Value {
     v
 }
 
+/// An inserted solid nothing acted on, as the model's `inspect` lists
+/// it (#1700, Q2215): its counts, kind and bounds, without its faces,
+/// edges and vertices, which `inspect <part> <insert>` gives.
+pub fn brief(f: &Feature, b: &Built) -> Value {
+    let c = b.body.counts();
+    json!({
+        "hash": b.hash,
+        "counts": {"faces": c.faces, "edges": c.edges, "vertices": c.vertices},
+        "kind": crate::kind::name(&b.body),
+        "bounds": bounds(f, &b.body),
+        "inserted": true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::files::{Placement, Primitive};
+    use crate::doc::files::{Placement, Primitive, PrimitiveType};
     use crate::doc::id::Id;
     use crate::rebuild::build_feature;
     use crate::units::{Quantity, Unit};
 
     fn feature(ty: PrimitiveType, params: &[(&str, &str)]) -> Feature {
         Feature::Primitive(Primitive {
+            align: None,
             ty,
             params: params
                 .iter()
@@ -327,6 +327,44 @@ mod tests {
             placement: Placement::identity(Unit::M),
             combine: crate::doc::solid::Combine::NEW,
         })
+    }
+
+    #[test]
+    fn an_aligned_primitive_sits_where_it_says() {
+        use crate::doc::files::Align::*;
+        for (ty, params, align, min, max) in [
+            (
+                PrimitiveType::Box,
+                &[("x", "10"), ("y", "20"), ("z", "4")][..],
+                [Center, Center, Min],
+                [-5.0, -10.0, 0.0],
+                [5.0, 10.0, 4.0],
+            ),
+            (
+                PrimitiveType::Cylinder,
+                &[("radius", "2"), ("height", "6")][..],
+                [Min, Max, Center],
+                [0.0, -4.0, -3.0],
+                [4.0, 0.0, 3.0],
+            ),
+        ] {
+            let mut f = feature(ty, params);
+            if let Feature::Primitive(p) = &mut f {
+                p.align = Some(align);
+            }
+            let id = Id::parse("b", "feature").unwrap();
+            let built = build_feature(&id, &id, &f).unwrap();
+            let v = body(&f, &built);
+            assert_eq!(v["bounds"], json!({"min": min, "max": max}), "{ty:?}");
+            // The body itself sits there, not only its reported box.
+            let (lo, hi) = body_extent(&built.body).unwrap();
+            for k in 0..3 {
+                assert!(
+                    (lo[k] - min[k]).abs() < 1e-9 && (hi[k] - max[k]).abs() < 1e-9,
+                    "{ty:?} {lo:?} {hi:?}"
+                );
+            }
+        }
     }
 
     #[test]
