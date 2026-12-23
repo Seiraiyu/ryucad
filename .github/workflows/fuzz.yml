@@ -144,8 +144,9 @@ jobs:
         # and the largest `rss:` of the last 15 runs' green jobs for the
         # rest (boolean 2,215, sheet 1,819, drawing 1,423); unite's 4,096
         # from its first runs, past 2,048 at five minutes with a 35 MB live
-        # heap (ryucad 55.A), went to 6,144 when 55.B's faster union passed
-        # 4,096 (4,109 MB at four minutes, a 37 MB live heap, #1943). The peaks are
+        # heap (ryucad 55.A), went to 6,144 when 55.B's parallel union passed
+        # 4,096 and then 6,144; its harness unites on one thread since, and
+        # peaked at 3,892 MB (about 1.4 MB a run, a 40 MB live heap, #1943). The peaks are
         # in docs/claude/kernel-work.md (Fuzzing memory). -malloc_limit_mb
         # keeps one allocation over 2 GB loud whatever the RSS limit. The
         # feature, sweep, offset, tweak, edit, projection, self_union and
