@@ -117,9 +117,31 @@ fn official(
     Ok((label, o.commit.clone(), bytes))
 }
 
+/// `part`'s official release `label`: its label, official commit and
+/// content hash, as [`official`] finds it (ryucad 50.C).
+pub(crate) fn official_release(
+    session: &mut Session,
+    part: &Id,
+    label: &str,
+) -> Result<(String, String, String)> {
+    let (label, commit, bytes) = official(session, part, Some(label))?;
+    let content = std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|t| crate::doc::canonical::parse(t).ok())
+        .and_then(|v| Record::from_json(&v, Kind::Release).ok())
+        .and_then(|r| r.release().map(|r| r.content.clone()))
+        .ok_or_else(|| {
+            Error::new(
+                Code::InvalidDocument,
+                format!("{part} {label}'s record doesn't read"),
+            )
+        })?;
+    Ok((label, commit, content))
+}
+
 /// A part number as a file name: what isn't a letter, digit, `-`, `_`
 /// or `.` becomes `_`.
-fn file_safe(s: &str) -> String {
+pub(crate) fn file_safe(s: &str) -> String {
     s.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "-_.".contains(c) {
@@ -133,7 +155,7 @@ fn file_safe(s: &str) -> String {
 
 /// Keeps a file's bytes, or its failure; a drawing's error findings fail
 /// it, its uncertain views are warnings.
-fn keep(
+pub(crate) fn keep(
     file: String,
     r: Result<Answer>,
     files: &mut Vec<(String, Vec<u8>)>,
@@ -159,7 +181,7 @@ fn keep(
 }
 
 /// One file that failed, as `package_failed` lists it.
-fn failure(file: &str, e: &Error) -> Value {
+pub(crate) fn failure(file: &str, e: &Error) -> Value {
     json!({"file": file, "code": e.code, "message": e.message, "details": e.details})
 }
 
@@ -531,7 +553,7 @@ pub fn package_stamped(session: &mut Session, ask: Ask, built: &BuiltWith) -> Re
 /// `step/` and the rest) would be left there untracked, beside the
 /// project's own, by a write that is neither logged nor undoable. `dir`
 /// is absolute and its parent exists (`export::out_path`).
-fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
+pub(crate) fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
     let name = dir.file_name().expect("out_path gives a file name");
     let parent = dir.parent().expect("an absolute path has a parent");
     // Folded to ASCII lower case, as `export::out_path` folds: Windows and
