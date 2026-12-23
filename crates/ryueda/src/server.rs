@@ -4259,6 +4259,10 @@ fn dispatch(
         }
         Request::HighlightSet { refs, style, label } => {
             let live = live.ok_or_else(|| live::no_live_session("highlight.set"))?;
+            let refs: Vec<String> = refs
+                .iter()
+                .map(|r| crate::refs::canonical(session.project(), r))
+                .collect();
             crate::refs::resolve_all(session.project(), &refs)?;
             let id = live.caller(me);
             let highlights = live.highlight(&id, style, label, refs)?.to_vec();
@@ -4370,6 +4374,7 @@ fn dispatch(
                 return show_on_board(session, live, &board, &reference, &who, &by);
             }
             let p = session.project();
+            let reference = crate::refs::canonical(p, &reference);
             let r = crate::refs::resolve(p, &reference)?;
             // Where it is for no one in particular: the answer's, and a
             // refusal before anyone's view moves if it is drawn nowhere.
@@ -4489,8 +4494,9 @@ fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
                 out.push(r);
             }
             None => {
-                crate::refs::resolve(session.project(), r)?;
-                out.push(r.clone());
+                let r = crate::refs::canonical(session.project(), r);
+                crate::refs::resolve(session.project(), &r)?;
+                out.push(r);
             }
         }
     }

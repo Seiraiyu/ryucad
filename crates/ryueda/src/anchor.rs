@@ -145,6 +145,7 @@ pub fn stand(p: &Project, anchor: &str) -> Result<Value> {
             None => missing(json!({"gone": true})),
         });
     }
+    let rest = &crate::refs::canonical(p, rest);
     let r = match crate::refs::resolve(p, rest) {
         Ok(r) => r,
         Err(e) if e.code == Code::RefUnresolved => return Ok(missing(json!({"gone": true}))),

@@ -27283,3 +27283,92 @@ fn the_ws2812_case() {
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
     assert!(f.is_empty(), "{f:?}");
 }
+
+/// A result without the `resolved` map ryueda 15.D answers beside it.
+fn unresolved(mut v: Value) -> Value {
+    if let Some(o) = v.as_object_mut() {
+        o.remove("resolved");
+    }
+    v
+}
+
+/// The breakout with its board `main`: design `board`, root block
+/// `breakout` (J1, U2, C2, C3, R1, R2), the sensor placed as `s1`.
+fn breakout_with_main() -> Pair {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p
+}
+
+#[test]
+fn a_non_canonical_ref_is_answered_as_resolved() {
+    let p = breakout_with_main();
+    // The form a command reads is answered without `resolved`.
+    let canonical = p.ok(&["component", "show", "breakout/r1"]);
+    assert!(canonical.get("resolved").is_none(), "{canonical}");
+    // Any other is answered with what it was read as.
+    let v = p.ok(&["component", "show", "R1"]);
+    assert_eq!(v["resolved"], json!({"R1": "breakout/r1"}), "{v}");
+    assert_eq!(unresolved(v), canonical);
+}
+
+#[test]
+fn component_show_takes_every_form() {
+    let p = breakout_with_main();
+    let want = p.ok(&["component", "show", "breakout/r1"]);
+    for given in ["board:r1", "main:R1", "R1", "breakout/R1"] {
+        let v = p.ok(&["component", "show", given]);
+        assert_eq!(v["resolved"][given], "breakout/r1", "{given}: {v}");
+        assert_eq!(unresolved(v), want, "{given}");
+    }
+    // A component of a placed block, by its occurrence.
+    let u1 = p.ok(&["component", "show", "board:s1/u1"]);
+    assert_eq!(u1["resolved"]["board:s1/u1"], "sensor/u1", "{u1}");
+    // A form of nothing names the forms.
+    let e = p.fails(&["component", "show", "R9"], "not_found", 1);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("its designator alone"),
+        "{e}"
+    );
+}
+
+#[test]
+fn connect_takes_a_refdes_pin_and_a_net_by_name() {
+    let p = breakout_with_main();
+    p.ok(&["disconnect", "R1/1"]);
+    p.ok(&["disconnect", "breakout/r1/2"]);
+    let v = p.ok(&["connect", "board:r1/1", "breakout/SDA"]);
+    assert_eq!(v["resolved"]["board:r1/1"], "breakout/r1/1", "{v}");
+    // A rail by its name alone.
+    p.ok(&["connect", "R1/2", "3V3"]);
+    let r1 = p.ok(&["component", "show", "breakout/r1"]);
+    let text = r1.to_string();
+    assert!(text.contains("breakout/sda"), "{r1}");
+    assert!(text.contains("v3v3"), "{r1}");
+}
+
+#[test]
+fn rail_show_takes_rail_by_name() {
+    let p = breakout_with_main();
+    for given in ["3V3", "v3v3", "rail:3V3", "breakout/rail:3V3"] {
+        let v = p.ok(&["rail", "edit", given, "--name", "3V3", "--dry-run"]);
+        assert!(v.to_string().contains("v3v3"), "{given}: {v}");
+    }
+}
+
+#[test]
+fn place_instructions_take_a_refdes() {
+    let p = breakout_with_main();
+    p.ok(&["place", "breakout", "beside board:r1 breakout/J1 right"]);
+    let list = p.ok(&["place", "breakout", "--list"]);
+    assert_eq!(
+        list["instructions"][0]["refs"],
+        json!(["breakout/j1", "breakout/r1"]),
+        "{list}"
+    );
+}

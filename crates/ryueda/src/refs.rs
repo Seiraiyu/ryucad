@@ -156,6 +156,22 @@ pub fn resolve(p: &Project, r: &str) -> Result<Resolved> {
     })
 }
 
+/// `r` as a reference path when it is one already, or when [`any`]
+/// reads it as one (`R1`, `pico:c17`, `mitayi/R1`); else `r` itself, for
+/// its command's own refusal.
+pub fn canonical(p: &Project, r: &str) -> String {
+    if resolve(p, r).is_ok() {
+        return r.to_owned();
+    }
+    match read(p, r, Want::Any) {
+        Ok((c, w)) if resolve(p, &c).is_ok() => {
+            note(r, &c, w);
+            c
+        }
+        _ => r.to_owned(),
+    }
+}
+
 /// Every reference in `refs` resolved, or the first refusal.
 pub fn resolve_all(p: &Project, refs: &[String]) -> Result<Vec<Resolved>> {
     refs.iter().map(|r| resolve(p, r)).collect()
@@ -432,6 +448,17 @@ fn by_refdes(p: &Project, text: &str) -> Vec<String> {
         .keys()
         .flat_map(|d| by_label(p, d, label, pin))
         .collect()
+}
+
+/// The rail `text` names: its ID or name, or any form ryueda prints
+/// (`rail:<name>`, `<block>/rail:<name>`) through [`any`].
+pub fn rail_id<'a>(p: &'a Project, text: &str) -> Option<&'a Id> {
+    if let Some(id) = p.conn.rail(text) {
+        return Some(id);
+    }
+    let c = any(p, text, Want::Rail).ok()?;
+    let r = c.rsplit_once("rail:")?.1;
+    p.conn.rail(r)
 }
 
 /// A rail by ID or name, as `rail:<id>`.
