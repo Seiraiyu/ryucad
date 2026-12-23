@@ -908,3 +908,49 @@ fn the_request_writes_the_zip_out_into_or_as_a_folder() {
     assert_eq!(json!(e.code), json!("invalid_param"));
     assert!(ryucad::daemon::LONG.contains(&"manufacture.package"));
 }
+
+/// Part `two`: two separate 20 mm boxes, 40 mm apart, number 500-0001;
+/// neither founded by a base flange, so `sheet.get` asks for a solid.
+fn two(s: &mut Session) {
+    must(s, "part.create", json!({"part": "two"}));
+    add(
+        s,
+        "two",
+        json!({"type": "box", "id": "a", "params": {"x": 20, "y": 20, "z": 20}}),
+    );
+    add(
+        s,
+        "two",
+        json!({"type": "box", "id": "b", "params": {"x": 20, "y": 20, "z": 20},
+               "placement": {"origin": [40, 0, 0]}, "operation": "new"}),
+    );
+    must(
+        s,
+        "props.set",
+        json!({"part": "two", "properties": {"number": "500-0001"}}),
+    );
+}
+
+#[test]
+fn a_part_of_two_solids_packages_for_print_and_machining() {
+    let (_dir, mut s) = project();
+    two(&mut s);
+    let e = call(&mut s, "sheet.get", json!({"part": "two"})).unwrap_err();
+    assert_eq!(e.details["solids"], json!(["a", "b"]), "two solids: {e:?}");
+    let p = ryucad::manufacture::build(&mut s, &ask("two", "jlc3dp"), "0.0.0").unwrap();
+    assert_eq!(p.summary["process"], json!("print"));
+    let c = ryucad::manufacture::build(&mut s, &ask("two", "jlccnc"), "0.0.0").unwrap();
+    assert_eq!(c.summary["process"], json!("cnc"), "no sheet: the default");
+    let asked = ryucad::manufacture::Ask {
+        process: Some("cnc".into()),
+        ..ask("two", "jlccnc")
+    };
+    ryucad::manufacture::build(&mut s, &asked, "0.0.0").unwrap();
+    let sheet = ryucad::manufacture::Ask {
+        process: Some("sheet_metal".into()),
+        ..ask("two", "jlccnc")
+    };
+    let e = ryucad::manufacture::build(&mut s, &sheet, "0.0.0").unwrap_err();
+    assert_eq!(json!(e.code), json!("manufacture_not_sheet"), "{e:?}");
+    assert_eq!(e.details["reason"], json!("several_solids"));
+}

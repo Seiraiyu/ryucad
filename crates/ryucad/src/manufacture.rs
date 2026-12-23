@@ -350,8 +350,9 @@ pub fn what(session: &mut Session, part: &Id, rev: &Revision) -> Result<Value> {
 }
 
 /// `sheet.get` of `part`: `Ok(Ok(answer))` for a sheet, `Ok(Err(why))`
-/// when the recognizer reads none (`sheet_metal_failed`), and `Err` for
-/// anything else.
+/// when the recognizer reads none (`sheet_metal_failed`, or a part of
+/// several solids none of which, or more than one, a base flange founds:
+/// `reason` `several_solids`), and `Err` for anything else.
 pub fn sheet_read(
     session: &mut Session,
     part: &Id,
@@ -360,6 +361,11 @@ pub fn sheet_read(
     match crate::sheet_metal::report::get(session, part.as_str(), None, rev.rev()) {
         Ok(v) => Ok(Ok(v)),
         Err(e) if e.code == Code::SheetMetalFailed => Ok(Err(e)),
+        Err(e)
+            if e.code == Code::InvalidParam && e.details.get("param") == Some(&json!("solid")) =>
+        {
+            Ok(Err(e.with("reason", "several_solids")))
+        }
         Err(e) => Err(e),
     }
 }
@@ -604,14 +610,19 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
         let (_, s) = session.at(at.as_deref())?;
         current(s, &part)?
     };
-    let read = sheet_read(session, &part, &rev)?;
-    let process = choose(
-        service,
-        part.as_str(),
-        ask.process.as_deref(),
-        &file,
-        &read.as_ref().map(bent).map_err(Clone::clone),
-    )?;
+    // The sheet is read only when the process could be sheet metal: a
+    // print or a machined part of several solids is no sheet question.
+    let named = ask.process.as_deref().or(file.process.as_deref());
+    let could_be_sheet = match named {
+        Some(n) => n == "sheet_metal",
+        None => service.process("sheet_metal").is_ok(),
+    };
+    let read = if could_be_sheet {
+        sheet_read(session, &part, &rev)?.map(|v| bent(&v))
+    } else {
+        Ok(false)
+    };
+    let process = choose(service, part.as_str(), ask.process.as_deref(), &file, &read)?;
     let mut warnings = Vec::new();
     if !rev.released {
         let state = crate::release::state_of(session, &part);
