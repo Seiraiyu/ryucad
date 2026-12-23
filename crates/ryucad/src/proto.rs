@@ -2321,6 +2321,12 @@ pub enum Request {
         feature: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         entity: Option<String>,
+        /// Only the edges a query matches (#1636): `type=circle radius=30mm`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edges: Option<String>,
+        /// Only the faces a query matches (#1636): `type=plane normal=+z z=max`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        faces: Option<String>,
         /// A Git revision to inspect instead of the working files.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,

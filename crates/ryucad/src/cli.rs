@@ -6731,6 +6731,8 @@ fn request(cmd: &Command) -> Option<Request> {
             part: part.clone(),
             feature: feature.clone(),
             entity: entity.clone(),
+            edges: None,
+            faces: None,
             rev: rev.rev.clone(),
         },
         Command::CheckFormat => Request::CheckFormat {},

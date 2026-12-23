@@ -826,8 +826,10 @@ pub(crate) fn dispatch(
             part,
             feature,
             entity,
+            edges,
+            faces,
             rev,
-        } => view::inspect_request(session, part, feature, entity, rev),
+        } => view::inspect_request(session, part, feature, entity, edges, faces, rev),
         Request::CheckFormat {} => check_format(session),
         Request::Check {
             part,

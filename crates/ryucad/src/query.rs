@@ -12,8 +12,13 @@
 use crate::doc::id::Id;
 use crate::error::{Code, Error, Result};
 use crate::expr::Env;
+use crate::rebuild::{Built, PartResult};
+use crate::solid::Solids;
 use crate::units::{Quantity, Unit};
-use ryukei::geom::Vector3;
+use ryukei::geom::{Box3, Curve, Point3, Surface, Vector3};
+use ryukei::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
+use ryukei::topo::Sense;
+use serde_json::{Value, json};
 
 /// The prefix that makes a reference a query.
 pub const PREFIX: &str = "query:";
@@ -241,6 +246,267 @@ impl Query {
     }
 }
 
+/// One entity a query matched.
+#[derive(Clone, Debug)]
+pub struct Match {
+    /// `<part>/<solid>/<name>`, as a feature takes it.
+    pub reference: String,
+    pub solid: Id,
+    /// The entity as `inspect` lists it, with its `centre`.
+    pub entity: Value,
+}
+
+/// The middle of a box.
+fn centre(b: &Box3) -> Point3 {
+    b.min().lerp(b.max(), 0.5)
+}
+
+fn near(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
+}
+
+fn same_way(a: Vector3, b: Vector3) -> bool {
+    a.cross(b).length() <= ANGULAR_RESOLUTION && a.dot(b) > 0.0
+}
+
+fn parallel(a: Vector3, b: Vector3) -> bool {
+    a.cross(b).length() <= ANGULAR_RESOLUTION
+}
+
+/// What a query compares of one entity.
+struct Facts {
+    ty: &'static str,
+    radius: Option<f64>,
+    length: Option<f64>,
+    /// A plane face's outward normal.
+    normal: Option<Vector3>,
+    /// A circle's, cylinder's, cone's, sphere's or torus's axis.
+    axis: Option<Vector3>,
+    /// A line's direction.
+    dir: Option<Vector3>,
+    centre: Point3,
+    tol: f64,
+}
+
+fn curve_type(c: &Curve) -> &'static str {
+    match c {
+        Curve::Line(_) => "line",
+        Curve::Circle(_) => "circle",
+        Curve::Ellipse(_) => "ellipse",
+        Curve::Nurbs(_) => "nurbs",
+        _ => "other",
+    }
+}
+
+fn surface_type(s: &Surface) -> &'static str {
+    match s {
+        Surface::Plane(_) => "plane",
+        Surface::Cylinder(_) => "cylinder",
+        Surface::Cone(_) => "cone",
+        Surface::Sphere(_) => "sphere",
+        Surface::Torus(_) => "torus",
+        Surface::Nurbs(_) => "nurbs",
+        _ => "other",
+    }
+}
+
+impl Query {
+    fn matches(&self, f: &Facts, part: &Box3) -> bool {
+        let tol = f.tol.max(LINEAR_RESOLUTION);
+        let length_ok = |want: Option<f64>, have: Option<f64>| match (want, have) {
+            (None, _) => true,
+            (Some(w), Some(h)) => near(w, h, tol),
+            (Some(_), None) => false,
+        };
+        if self.ty.as_deref().is_some_and(|t| t != f.ty)
+            || !length_ok(self.radius, f.radius)
+            || !length_ok(self.length, f.length)
+        {
+            return false;
+        }
+        if let Some(n) = self.normal
+            && !f.normal.is_some_and(|h| same_way(n, h))
+        {
+            return false;
+        }
+        if let Some(a) = self.axis
+            && !f.axis.is_some_and(|h| parallel(a, h))
+        {
+            return false;
+        }
+        // A line runs along the axis; a plane holds it (its normal is
+        // square to it); an axis-bearing entity's axis runs along it.
+        if let Some(p) = self.parallel {
+            let ok = match (f.dir, f.normal, f.axis) {
+                (Some(d), _, _) => parallel(p, d),
+                (_, Some(n), _) => n.dot(p).abs() <= ANGULAR_RESOLUTION,
+                (_, _, Some(a)) => parallel(p, a),
+                _ => false,
+            };
+            if !ok {
+                return false;
+            }
+        }
+        let c = [f.centre.x, f.centre.y, f.centre.z];
+        let (lo, hi) = (part.min(), part.max());
+        let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+        self.at.iter().enumerate().all(|(i, w)| match w {
+            None => true,
+            Some(Coord::At(v)) => near(c[i], *v, tol),
+            Some(Coord::Min) => near(c[i], lo[i], tol),
+            Some(Coord::Max) => near(c[i], hi[i], tol),
+        })
+    }
+
+    /// The entities of `body` (solid `solid` of part `part`, as `built`
+    /// left it) that match, in array order; `part_box` is the box of
+    /// every solid the query looks at, for `min` and `max`.
+    fn of_body(&self, part: &Id, solid: &Id, built: &Built, part_box: &Box3) -> Vec<Match> {
+        let body = &built.body;
+        let listed = crate::inspect::entities(body);
+        let mut out = Vec::new();
+        let mut keep = |mut e: Value, name: String, c: Point3| {
+            if self.feature.as_ref().is_some_and(|f| {
+                built.origins.get(&name).and_then(|o| o["feature"].as_str()) != Some(f.as_str())
+            }) {
+                return;
+            }
+            e["centre"] = json!([c.x, c.y, c.z]);
+            if let Some(o) = built.origins.get(&name) {
+                e["origin"] = o.clone();
+            }
+            out.push(Match {
+                reference: format!("{part}/{solid}/{name}"),
+                solid: solid.clone(),
+                entity: e,
+            });
+        };
+        match self.kind {
+            Kind::Edge => {
+                for (e, listed) in body.edges().zip(listed["edges"].as_array().expect("edges")) {
+                    let edge = body.edge(e).expect("live edge");
+                    let c = body.curve(edge.curve).expect("live curve");
+                    let start = body.vertex(edge.start).expect("live vertex").point;
+                    let end = body.vertex(edge.end).expect("live vertex").point;
+                    let [t0, t1] = edge.interval;
+                    let (radius, axis, dir, length) = match c {
+                        Curve::Line(l) => (
+                            None,
+                            None,
+                            Some(l.dir().get()),
+                            Some((end - start).length()),
+                        ),
+                        Curve::Circle(k) => (
+                            Some(k.radius()),
+                            Some(k.frame().z().get()),
+                            None,
+                            Some(k.radius() * (t1 - t0)),
+                        ),
+                        Curve::Ellipse(k) => (None, Some(k.frame().z().get()), None, None),
+                        _ => (None, None, None, None),
+                    };
+                    let f = Facts {
+                        ty: curve_type(c),
+                        radius,
+                        length,
+                        normal: None,
+                        axis,
+                        dir,
+                        centre: centre(&crate::inspect::curve_extent(c, edge.interval)),
+                        tol: edge.tolerance.get(),
+                    };
+                    if self.matches(&f, part_box) {
+                        keep(listed.clone(), edge.name.to_string(), f.centre);
+                    }
+                }
+            }
+            Kind::Face => {
+                for (fid, listed) in body.faces().zip(listed["faces"].as_array().expect("faces")) {
+                    let face = body.face(fid).expect("live face");
+                    let s = body.surface(face.surface).expect("live surface");
+                    let z = s.frame().map(|f| f.z().get());
+                    let (radius, normal, axis) = match s {
+                        Surface::Plane(_) => (
+                            None,
+                            z.map(|z| {
+                                if face.sense == Sense::Reversed {
+                                    z * -1.0
+                                } else {
+                                    z
+                                }
+                            }),
+                            None,
+                        ),
+                        Surface::Cylinder(k) => (Some(k.radius()), None, z),
+                        Surface::Sphere(k) => (Some(k.radius()), None, z),
+                        Surface::Cone(_) | Surface::Torus(_) => (None, None, z),
+                        _ => (None, None, None),
+                    };
+                    // A face's tolerance is its edges' largest.
+                    let tol = body
+                        .face_loops(fid)
+                        .flat_map(|l| body.loop_fins(l).collect::<Vec<_>>())
+                        .filter_map(|f| body.edge(body.fin(f)?.edge))
+                        .map(|e| e.tolerance.get())
+                        .fold(0.0, f64::max);
+                    let f = Facts {
+                        ty: surface_type(s),
+                        radius,
+                        length: None,
+                        normal,
+                        axis,
+                        dir: None,
+                        centre: centre(&crate::inspect::face_extent(body, fid)),
+                        tol,
+                    };
+                    if self.matches(&f, part_box) {
+                        keep(listed.clone(), face.name.to_string(), f.centre);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+/// What `q` matches among part `part`'s solids as the features `order`
+/// lists leave them (the features before the one being written), sorted
+/// by reference. A `solid` term looks at that solid alone.
+pub fn find(
+    q: &Query,
+    part: &crate::doc::project::Part,
+    order: &[Id],
+    results: &PartResult,
+) -> Vec<Match> {
+    let solids = Solids::of_order(part, order);
+    let shown: Vec<(Id, std::sync::Arc<Built>)> = results
+        .shown(&solids)
+        .into_iter()
+        .filter(|s| q.solid.as_ref().is_none_or(|w| w == s.solid))
+        .filter_map(|s| Some((s.solid.clone(), s.state?.1.clone())))
+        .collect();
+    let Some(part_box) = shown
+        .iter()
+        .filter_map(|(_, b)| crate::inspect::body_extent(&b.body))
+        .map(|(lo, hi)| {
+            Box3::new(
+                Point3::new(lo[0], lo[1], lo[2]),
+                Point3::new(hi[0], hi[1], hi[2]),
+            )
+        })
+        .reduce(|a, b| a.union(&b))
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<Match> = shown
+        .iter()
+        .flat_map(|(solid, b)| q.of_body(&part.id, solid, b, &part_box))
+        .collect();
+    out.sort_by(|a, b| a.reference.cmp(&b.reference));
+    out.dedup_by(|a, b| a.reference == b.reference);
+    out
+}
+
 #[cfg(test)]
 mod parse_tests {
     use super::*;
@@ -285,3 +551,88 @@ mod parse_tests {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{call, fresh};
+    use serde_json::json;
+
+    /// The bake-off housing of #1636: an 80 mm flange and a 25 mm boss
+    /// 30 mm tall on it.
+    fn housing() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "housing"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "box", "id": "flange",
+                   "params": {"x": "80", "y": "80", "z": "10"},
+                   "placement": {"origin": ["-40", "-40", "0"]}}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "cylinder", "id": "boss", "operation": "join",
+                   "targets": ["flange"], "params": {"radius": "25", "height": "30"},
+                   "placement": {"origin": ["0", "0", "10"]}}),
+        )
+        .unwrap();
+        (dir, s)
+    }
+
+    fn matches(s: &mut crate::session::Session, flag: &str, q: &str) -> Vec<Value> {
+        let v = call(s, "inspect", json!({"part": "housing", flag: q})).unwrap();
+        v["matches"].as_array().unwrap().clone()
+    }
+
+    fn centres(m: &[Value]) -> Vec<String> {
+        m.iter()
+            .map(|e| e["centre_value"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn queries_pick_what_the_bake_off_named() {
+        let (_dir, mut s) = housing();
+        // Where the boss meets the flange, and its top edge.
+        let m = matches(&mut s, "edges", "type=circle radius=25mm z=10mm");
+        assert_eq!(centres(&m), ["(0 mm, 0 mm, 10 mm)"]);
+        let m = matches(&mut s, "edges", "type=circle z=max");
+        assert_eq!(centres(&m), ["(0 mm, 0 mm, 40 mm)"]);
+        // The top faces, and the highest.
+        assert_eq!(matches(&mut s, "faces", "type=plane normal=+z").len(), 2);
+        let m = matches(&mut s, "faces", "type=plane, normal=+z, z=max");
+        assert_eq!(centres(&m), ["(0 mm, 0 mm, 40 mm)"]);
+        // The flange's four vertical edges, sorted by reference.
+        let m = matches(&mut s, "edges", "parallel=z feature=flange");
+        assert_eq!(m.len(), 4);
+        let refs: Vec<&str> = m.iter().map(|e| e["reference"].as_str().unwrap()).collect();
+        let mut sorted = refs.clone();
+        sorted.sort();
+        assert_eq!(refs, sorted);
+        assert!(refs.iter().all(|r| r.starts_with("housing/flange/")));
+        // A cylinder by its axis, a vector direction, a bare word.
+        assert_eq!(
+            matches(&mut s, "faces", "type=cylinder axis=[0,0,-2]").len(),
+            1
+        );
+        assert_eq!(matches(&mut s, "edges", "edge feature=boss").len(), 2);
+        // Nothing matches: an empty list, not an error.
+        assert!(matches(&mut s, "edges", "type=circle radius=99mm").is_empty());
+    }
+
+    #[test]
+    fn a_query_reads_the_parts_parameters() {
+        let (_dir, mut s) = housing();
+        call(
+            &mut s,
+            "param.set",
+            json!({"part": "housing", "parameters": {"t": "10 mm"}}),
+        )
+        .unwrap();
+        let m = matches(&mut s, "edges", "type=circle z=t");
+        assert_eq!(centres(&m), ["(0 mm, 0 mm, 10 mm)"]);
+    }
+
+}
