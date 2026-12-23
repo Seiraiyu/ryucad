@@ -5254,6 +5254,7 @@ dependencies = [
  "ryu-app",
  "ryu-doc",
  "ryu-math",
+ "ryu-mcad",
  "ryu-session",
  "ryueda",
  "ryusch",

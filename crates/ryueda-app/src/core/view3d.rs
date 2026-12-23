@@ -523,6 +523,369 @@ fn normal(a: [f32; 2], b: [f32; 2], right: bool) -> V3 {
     }
 }
 
+/// A mesh as the 3D tile holds it for picking and drawing: every body's
+/// triangles in the mesh's own metres, and their box.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MeshGeom {
+    pub triangles: Vec<[V3; 3]>,
+    pub lo: V3,
+    pub hi: V3,
+}
+
+impl MeshGeom {
+    /// The triangles of `bodies` (a body with no mesh draws nothing).
+    pub fn from_wire(bodies: &[ryu_mcad::mesh::WireBody]) -> MeshGeom {
+        let mut triangles = Vec::new();
+        for b in bodies {
+            let Ok(m) = &b.mesh else { continue };
+            let at = |c: u32| -> V3 {
+                let p = m.positions[m.corners[c as usize].0 as usize];
+                [0, 1, 2].map(|k| (m.origin[k] + f64::from(p[k])) as f32)
+            };
+            triangles.extend(m.triangles.iter().map(|t| t.map(at)));
+        }
+        MeshGeom::of(triangles)
+    }
+
+    /// A mesh of `triangles`, boxed.
+    pub fn of(triangles: Vec<[V3; 3]>) -> MeshGeom {
+        let mut lo = [f32::MAX; 3];
+        let mut hi = [f32::MIN; 3];
+        for p in triangles.iter().flatten() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        MeshGeom { triangles, lo, hi }
+    }
+}
+
+/// A standard view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    Top,
+    Bottom,
+    Iso,
+    Side,
+}
+
+impl View {
+    pub const ALL: [View; 4] = [View::Top, View::Bottom, View::Iso, View::Side];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            View::Top => "Top",
+            View::Bottom => "Bottom",
+            View::Iso => "Iso",
+            View::Side => "Side",
+        }
+    }
+}
+
+/// The 3D tile's vertical field of view: 30°.
+pub const FOV: f64 = std::f64::consts::PI / 6.0;
+
+/// A ray from `origin` along the unit `dir`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ray {
+    pub origin: [f64; 3],
+    pub dir: [f64; 3],
+}
+
+/// The 3D tile's camera, window-only and never sent: it looks at
+/// `target` from `distance` away, turned `yaw` about z and raised
+/// `pitch` (radians; a pitch of a quarter turn looks straight down).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Orbit {
+    pub target: [f64; 3],
+    pub distance: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+}
+
+impl Default for Orbit {
+    fn default() -> Orbit {
+        let mut o = Orbit {
+            target: [0.0; 3],
+            distance: 0.1,
+            yaw: 0.0,
+            pitch: 0.0,
+        };
+        o.view(View::Iso);
+        o
+    }
+}
+
+const QUARTER: f64 = std::f64::consts::FRAC_PI_2;
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn mul(a: [f64; 3], k: f64) -> [f64; 3] {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+impl Orbit {
+    /// Turns to a standard view, keeping the target and distance. Top
+    /// shows +y up; Bottom is mirrored as the Board tile shows it.
+    pub fn view(&mut self, v: View) {
+        let (yaw, pitch) = match v {
+            View::Top => (-QUARTER, QUARTER),
+            View::Bottom => (QUARTER, -QUARTER),
+            View::Iso => (-QUARTER - 0.6, 0.6),
+            View::Side => (-QUARTER, 0.0),
+        };
+        self.yaw = yaw;
+        self.pitch = pitch;
+    }
+
+    /// The unit vector from the target to the eye.
+    fn back(&self) -> [f64; 3] {
+        let (sy, cy) = ryu_math::sin_cos(self.yaw);
+        let (sp, cp) = ryu_math::sin_cos(self.pitch);
+        [cp * cy, cp * sy, sp]
+    }
+
+    pub fn eye(&self) -> [f64; 3] {
+        add(self.target, mul(self.back(), self.distance))
+    }
+
+    /// The camera's right, up and forward, unit vectors.
+    pub fn basis(&self) -> ([f64; 3], [f64; 3], [f64; 3]) {
+        let (sy, cy) = ryu_math::sin_cos(self.yaw);
+        let right = [-sy, cy, 0.0];
+        let forward = mul(self.back(), -1.0);
+        (right, cross(right, forward), forward)
+    }
+
+    /// Fits the box `lo`..`hi` in a view `aspect` wide, from where it
+    /// looks.
+    pub fn fit(&mut self, lo: [f64; 3], hi: [f64; 3], aspect: f64) {
+        self.target = mul(add(lo, hi), 0.5);
+        let r = 0.5 * ryu_math::sqrt(dot(sub(hi, lo), sub(hi, lo))).max(1e-6);
+        let half = (FOV / 2.0).min(ryu_math::atan2(ryu_math::tan(FOV / 2.0) * aspect, 1.0));
+        self.distance = r / ryu_math::sin(half);
+    }
+
+    /// A drag of `dx`, `dy` points turns it.
+    pub fn drag_orbit(&mut self, dx: f64, dy: f64) {
+        self.yaw -= dx * 0.01;
+        self.pitch = (self.pitch + dy * 0.01).clamp(-QUARTER, QUARTER);
+    }
+
+    /// A drag of `dx`, `dy` points on a view `height` points tall moves
+    /// the target with the pointer.
+    pub fn drag_pan(&mut self, dx: f64, dy: f64, height: f64) {
+        let (right, up, _) = self.basis();
+        let per = 2.0 * self.distance * ryu_math::tan(FOV / 2.0) / height.max(1.0);
+        self.target = add(self.target, add(mul(right, -dx * per), mul(up, dy * per)));
+    }
+
+    /// Zooms by `factor` (below 1 nearer) keeping the point under `ndc`
+    /// (x right, y up, each -1 to 1) where it is on the screen.
+    pub fn zoom_at(&mut self, ndc: [f64; 2], aspect: f64, factor: f64) {
+        let (right, up, _) = self.basis();
+        let t = ryu_math::tan(FOV / 2.0) * self.distance;
+        let p = add(
+            self.target,
+            add(mul(right, ndc[0] * t * aspect), mul(up, ndc[1] * t)),
+        );
+        self.target = add(p, mul(sub(self.target, p), factor));
+        self.distance *= factor;
+    }
+
+    /// The view and projection, column-major, for wgpu's depth of 0 to 1.
+    pub fn matrix(&self, aspect: f64) -> [[f32; 4]; 4] {
+        let (r, u, f) = self.basis();
+        let e = self.eye();
+        let near = self.distance * 1e-3;
+        let far = self.distance * 1e3;
+        let fy = 1.0 / ryu_math::tan(FOV / 2.0);
+        let fx = fy / aspect;
+        // Clip = P · V, with V's rows r, u, -f and P a right-handed
+        // perspective onto depth 0..1.
+        let a = far / (near - far);
+        let b = near * far / (near - far);
+        let rows = [
+            [fx * r[0], fx * r[1], fx * r[2], -fx * dot(r, e)],
+            [fy * u[0], fy * u[1], fy * u[2], -fy * dot(u, e)],
+            [-a * f[0], -a * f[1], -a * f[2], a * dot(f, e) + b],
+            [f[0], f[1], f[2], -dot(f, e)],
+        ];
+        let mut m = [[0.0f32; 4]; 4];
+        for (i, row) in rows.iter().enumerate() {
+            for (j, x) in row.iter().enumerate() {
+                m[j][i] = *x as f32;
+            }
+        }
+        m
+    }
+
+    /// The ray through `ndc` (x right, y up, each -1 to 1) in a view
+    /// `aspect` wide.
+    pub fn ray(&self, ndc: [f64; 2], aspect: f64) -> Ray {
+        let (right, up, forward) = self.basis();
+        let t = ryu_math::tan(FOV / 2.0);
+        let d = add(
+            forward,
+            add(mul(right, ndc[0] * t * aspect), mul(up, ndc[1] * t)),
+        );
+        let n = ryu_math::sqrt(dot(d, d));
+        Ray {
+            origin: self.eye(),
+            dir: mul(d, 1.0 / n),
+        }
+    }
+}
+
+/// Where `ray` enters the box `lo`..`hi`, if it does.
+pub fn hit_box(ray: &Ray, lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+    let mut t0 = 0.0f64;
+    let mut t1 = f64::MAX;
+    for k in 0..3 {
+        if ray.dir[k] == 0.0 {
+            if ray.origin[k] < lo[k] || ray.origin[k] > hi[k] {
+                return None;
+            }
+            continue;
+        }
+        let a = (lo[k] - ray.origin[k]) / ray.dir[k];
+        let b = (hi[k] - ray.origin[k]) / ray.dir[k];
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    (t0 <= t1).then_some(t0)
+}
+
+/// Where `ray` meets triangle `t` (Möller–Trumbore), if it does.
+pub fn hit_triangle(ray: &Ray, t: [[f64; 3]; 3]) -> Option<f64> {
+    let e1 = sub(t[1], t[0]);
+    let e2 = sub(t[2], t[0]);
+    let p = cross(ray.dir, e2);
+    let det = dot(e1, p);
+    if det.abs() < 1e-18 {
+        return None;
+    }
+    let s = sub(ray.origin, t[0]);
+    let u = dot(s, p) / det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = cross(s, e1);
+    let v = dot(ray.dir, q) / det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let d = dot(e2, q) / det;
+    (d >= 0.0).then_some(d)
+}
+
+/// `p` through column-major `m`.
+fn apply(m: &[[f32; 4]; 4], p: V3) -> [f64; 3] {
+    [0, 1, 2].map(|i| {
+        f64::from(m[0][i]) * f64::from(p[0])
+            + f64::from(m[1][i]) * f64::from(p[1])
+            + f64::from(m[2][i]) * f64::from(p[2])
+            + f64::from(m[3][i])
+    })
+}
+
+impl Board3d {
+    /// Part `p`'s triangles in the scene: its models' through `meshes`
+    /// (by key), and its placeholder's prism.
+    pub fn triangles_of<'m>(
+        p: &Part3d,
+        meshes: &dyn Fn(&str) -> Option<&'m MeshGeom>,
+    ) -> Vec<[[f64; 3]; 3]> {
+        let mut tris = Vec::new();
+        for i in &p.models {
+            if let Some(g) = meshes(&i.key) {
+                tris.extend(g.triangles.iter().map(|t| t.map(|q| apply(&i.matrix, q))));
+            }
+        }
+        if let Some(h) = &p.placeholder {
+            tris.extend(
+                h.triangles()
+                    .into_iter()
+                    .map(|t| t.map(|q| q.map(f64::from))),
+            );
+        }
+        tris
+    }
+
+    /// The nearest part `ray` meets: by its box first, then its
+    /// triangles. Its reference, `<board>:R1`.
+    pub fn pick<'m>(
+        &self,
+        ray: &Ray,
+        meshes: &dyn Fn(&str) -> Option<&'m MeshGeom>,
+        keep: &dyn Fn(&Part3d) -> bool,
+    ) -> Option<String> {
+        let mut best: Option<(f64, &Part3d)> = None;
+        for p in self.parts.iter().filter(|p| keep(p)) {
+            let tris = Board3d::triangles_of(p, meshes);
+            let mut lo = [f64::MAX; 3];
+            let mut hi = [f64::MIN; 3];
+            for q in tris.iter().flatten() {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(q[k]);
+                    hi[k] = hi[k].max(q[k]);
+                }
+            }
+            let Some(enter) = hit_box(ray, lo, hi) else {
+                continue;
+            };
+            if best.is_some_and(|(d, _)| enter > d) {
+                continue;
+            }
+            if let Some(d) = tris
+                .iter()
+                .filter_map(|t| hit_triangle(ray, *t))
+                .min_by(f64::total_cmp)
+                && best.is_none_or(|(b, _)| d < b)
+            {
+                best = Some((d, p));
+            }
+        }
+        best.map(|(_, p)| p.reference.clone())
+    }
+
+    /// The scene's box: the board and every part's placeholder, through
+    /// `meshes` for its models.
+    pub fn bounds<'m>(
+        &self,
+        meshes: &dyn Fn(&str) -> Option<&'m MeshGeom>,
+    ) -> ([f64; 3], [f64; 3]) {
+        let w = (self.bbox_nm[2] - self.bbox_nm[0]) as f64 * 0.5e-9;
+        let h = (self.bbox_nm[3] - self.bbox_nm[1]) as f64 * 0.5e-9;
+        let mut lo = [-w, -h, -f64::from(self.thickness)];
+        let mut hi = [w, h, 0.0];
+        for p in &self.parts {
+            for q in Board3d::triangles_of(p, meshes).iter().flatten() {
+                for k in 0..3 {
+                    lo[k] = lo[k].min(q[k]);
+                    hi[k] = hi[k].max(q[k]);
+                }
+            }
+        }
+        (lo, hi)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,5 +1031,130 @@ mod tests {
             let r = ryu_math::hypot(p[0] as f64, p[1] as f64);
             assert!((r - 1e6).abs() < 2.0 && p[1] >= 0, "{p:?}");
         }
+    }
+
+    #[test]
+    fn top_looks_down_minus_z_and_bottom_up_mirrored() {
+        let mut o = Orbit::default();
+        o.view(View::Top);
+        let (r, u, f) = o.basis();
+        let near = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-12);
+        assert!(near(f, [0.0, 0.0, -1.0]), "{f:?}");
+        assert!(near(r, [1.0, 0.0, 0.0]) && near(u, [0.0, 1.0, 0.0]));
+        o.view(View::Bottom);
+        let (r, u, f) = o.basis();
+        assert!(near(f, [0.0, 0.0, 1.0]) && near(r, [-1.0, 0.0, 0.0]) && near(u, [0.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn the_centre_ray_of_a_fitted_top_view_hits_the_boards_centre() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        let (lo, hi) = b.bounds(&|_| None);
+        let mut o = Orbit::default();
+        o.view(View::Top);
+        o.fit(lo, hi, 1.5);
+        let ray = o.ray([0.0, 0.0], 1.5);
+        // Down to the top face, z = 0.
+        let t = -ray.origin[2] / ray.dir[2];
+        let at = add(ray.origin, mul(ray.dir, t));
+        assert!(at[0].abs() < 1e-9 && at[1].abs() < 1e-9, "{at:?}");
+        // The board's box projects inside the screen.
+        let m = o.matrix(1.5);
+        for c in [[lo[0], lo[1], 0.0], [hi[0], hi[1], 0.0]] {
+            let p = c.map(|x| x as f32);
+            let clip: Vec<f64> = (0..4)
+                .map(|i| {
+                    (0..3)
+                        .map(|k| f64::from(m[k][i]) * f64::from(p[k]))
+                        .sum::<f64>()
+                        + f64::from(m[3][i])
+                })
+                .collect();
+            let (x, y, z) = (clip[0] / clip[3], clip[1] / clip[3], clip[2] / clip[3]);
+            assert!(
+                x.abs() <= 1.0 && y.abs() <= 1.0 && (0.0..=1.0).contains(&z),
+                "{clip:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn of_two_stacked_boxes_pick_returns_the_nearer() {
+        // Two cubes, a millimetre each: k1 sitting on the board, k2 on it.
+        let cube = |z0: f32| {
+            let (a, b) = (-0.0005f32, 0.0005f32);
+            let (z1, z2) = (z0, z0 + 0.001);
+            MeshGeom::of(vec![
+                [[a, a, z2], [b, a, z2], [b, b, z2]],
+                [[a, a, z2], [b, b, z2], [a, b, z2]],
+                [[a, a, z1], [b, b, z1], [b, a, z1]],
+                [[a, a, z1], [a, b, z1], [b, b, z1]],
+            ])
+        };
+        let (low, high) = (cube(0.0), cube(0.001));
+        let mut v = answer(false);
+        v["parts"][1] = json!({"ref": "b1:R2", "designator": "R2", "side": "top",
+            "at": [15_000_000, 5_000_000], "rotation_mdeg": 0,
+            "models": [{"key": "k2", "pose": {"r": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                                              "t": [0.015, 0.005, 0.0]}}]});
+        let b = Board3d::build(&v).unwrap();
+        let meshes = |k: &str| -> Option<&MeshGeom> {
+            match k {
+                "k1" => Some(&low),
+                "k2" => Some(&high),
+                _ => None,
+            }
+        };
+        let mut o = Orbit::default();
+        o.view(View::Top);
+        o.target = [0.005, 0.0, 0.0];
+        let down = o.ray([0.0, 0.0], 1.0);
+        assert_eq!(b.pick(&down, &meshes, &|_| true).as_deref(), Some("b1:R2"));
+        o.view(View::Bottom);
+        o.target = [0.005, 0.0, -0.01];
+        let up = o.ray([0.0, 0.0], 1.0);
+        assert_eq!(b.pick(&up, &meshes, &|_| true).as_deref(), Some("b1:R1"));
+        // Hidden parts aren't picked.
+        assert_eq!(
+            b.pick(&down, &meshes, &|p| p.reference != "b1:R2")
+                .as_deref(),
+            Some("b1:R1")
+        );
+    }
+
+    #[test]
+    fn a_ray_missing_every_part_picks_nothing() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        let ray = Ray {
+            origin: [1.0, 1.0, 1.0],
+            dir: [0.0, 0.0, -1.0],
+        };
+        assert_eq!(b.pick(&ray, &|_| None, &|_| true), None);
+        // The placeholder's prism is picked from below.
+        let ray = Ray {
+            origin: [-0.006, -0.001, -0.1],
+            dir: [0.0, 0.0, 1.0],
+        };
+        assert_eq!(b.pick(&ray, &|_| None, &|_| true).as_deref(), Some("b1:U1"));
+    }
+
+    #[test]
+    fn zooming_at_a_point_keeps_it_under_the_pointer() {
+        let mut o = Orbit::default();
+        o.view(View::Top);
+        o.distance = 0.1;
+        let at = |o: &Orbit| {
+            let r = o.ray([0.5, -0.25], 1.5);
+            let t = -r.origin[2] / r.dir[2];
+            add(r.origin, mul(r.dir, t))
+        };
+        let before = at(&o);
+        o.zoom_at([0.5, -0.25], 1.5, 0.5);
+        let after = at(&o);
+        assert!(
+            (0..2).all(|k| (before[k] - after[k]).abs() < 1e-9),
+            "{before:?} {after:?}"
+        );
+        assert!((o.distance - 0.05).abs() < 1e-12);
     }
 }

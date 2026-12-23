@@ -21,6 +21,8 @@ rfd = "0.17"
 ryu-app = { path = "../ryu-app" }
 ryu-doc = { path = "../ryu-doc" }
 ryu-math = { path = "../ryu-math" }
+# The 3D tile decodes the meshes ryueda serves (ryueda 19.F).
+ryu-mcad = { path = "../ryu-mcad" }
 ryu-session = { path = "../ryu-session" }
 # proto, client and the Eda marker: the daemon's requests and answers.
 ryueda = { path = "../ryueda" }
