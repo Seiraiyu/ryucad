@@ -288,8 +288,14 @@ pub struct Page {
     pub show: Option<Value>,
     /// The symbol's preview, drawn as the sheet is.
     pub symbol: Option<crate::core::scene::Scene>,
+    /// The symbol `symbol` draws, as `lib/<alias>/symbol/<id>`: what the
+    /// tile keys its cut on, since a scene doesn't name it.
+    pub symbol_of: Option<String>,
     /// The footprint's preview, drawn as the board is.
     pub footprint: Option<crate::core::board::Board>,
+    /// The footprint `footprint` draws: `footprint.scene` names its
+    /// board "", so the tile keys its cut on this (#1966).
+    pub footprint_of: Option<String>,
     /// What `footprint.scene` says of the footprint beside its drawing.
     pub facts: Option<Facts>,
     /// A library project's component's release state, as

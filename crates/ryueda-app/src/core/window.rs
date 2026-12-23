@@ -2365,6 +2365,11 @@ impl Window {
             self.flash.clear();
             self.ask_scene();
             self.ask_other_sheets();
+            // The Library tile's symbol is drawn in the theme's colours
+            // too (#1968).
+            if let Some(s) = self.library.page.symbol_of.clone() {
+                self.ask_library_symbol(&s);
+            }
         }
     }
 
@@ -2785,6 +2790,7 @@ impl Window {
                     || self.library.page.parts().0.as_deref() == Some(r.as_str()) =>
             {
                 self.library.page.symbol = crate::core::scene::Scene::from_json(&v);
+                self.library.page.symbol_of = Some(r);
             }
             Why::LibFootprint(r)
                 if self.library.page.reference == r
@@ -2792,7 +2798,10 @@ impl Window {
             {
                 self.library.page.facts = crate::core::library::Facts::of(&v);
                 match crate::core::board::Board::from_json(&v) {
-                    Ok(b) => self.library.page.footprint = Some(b),
+                    Ok(b) => {
+                        self.library.page.footprint = Some(b);
+                        self.library.page.footprint_of = Some(r);
+                    }
                     Err(m) => {
                         self.library.page.error =
                             Some(ryu_doc::error::Error::new(Code::Internal, m));
@@ -5090,5 +5099,53 @@ pub(crate) mod tests {
             w.note_for_test("board.checked", checked.clone());
             assert_eq!(scenes_sent(&mut w).len(), 1);
         }
+    }
+
+    /// The Library tile's previews say which object they draw (#1966),
+    /// and a theme change asks the symbol again in its colours (#1968).
+    #[test]
+    fn library_previews_follow_the_part_and_the_theme() {
+        use crate::core::library::Kind;
+        let mut w = Window::for_test();
+        let fp = crate::core::board::tests::fixture("full");
+        let mut drawn = Vec::new();
+        for (id, footprint) in [("u", "hsop8"), ("r", "r0402")] {
+            w.library_choose(Kind::Libcomp, &format!("lib/self/libcomp/{id}"));
+            w.answer_for_test(
+                "libcomp.show",
+                json!({"libcomp": {"symbol": {"id": id},
+                                   "footprints": [{"footprint": {"id": footprint}}]}}),
+            );
+            w.answer_for_test("symbol.scene", crate::core::scene::tests::small());
+            w.answer_for_test("footprint.scene", fp.clone());
+            let p = &w.library.page;
+            assert!(p.footprint.is_some());
+            drawn.push((p.symbol_of.clone(), p.footprint_of.clone()));
+        }
+        assert_eq!(
+            drawn,
+            [
+                (
+                    Some("lib/self/symbol/u".to_owned()),
+                    Some("lib/self/footprint/hsop8".to_owned())
+                ),
+                (
+                    Some("lib/self/symbol/r".to_owned()),
+                    Some("lib/self/footprint/r0402".to_owned())
+                ),
+            ]
+        );
+        w.sent_for_test();
+        w.set_dark(true);
+        let asked: Vec<Value> = w
+            .sent_for_test()
+            .into_iter()
+            .filter(|a| a.method == "symbol.scene")
+            .map(|a| a.params)
+            .collect();
+        assert_eq!(
+            asked,
+            [json!({"symbol": "lib/self/symbol/r", "theme": "dark"})]
+        );
     }
 }

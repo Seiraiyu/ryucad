@@ -708,6 +708,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let gpu = frame.wgpu_render_state().cloned();
         self.frame(ui, gpu.as_ref());
+        // Links open here, not in egui-winit: its `links` feature would
+        // add a crate (#1967).
+        let urls = ui
+            .ctx()
+            .output_mut(|o| crate::ui::platform::take_urls(&mut o.commands));
+        for url in urls {
+            crate::ui::platform::open_url(&url);
+        }
     }
 
     fn on_exit(&mut self) {

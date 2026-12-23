@@ -336,7 +336,11 @@ fn symbol(ui: &mut egui::Ui, w: &Window, kept: &mut Kept) {
     let [a, b] = sc.paper.rect;
     let mut cam = Camera::fit([(b[0] - a[0]).abs(), (b[1] - a[1]).abs()], px);
     cam.centre = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-    let key = sc.revision.clone() + &sc.block;
+    let key = format!(
+        "{} {}",
+        sc.revision,
+        w.library.page.symbol_of.as_deref().unwrap_or_default()
+    );
     if kept.lines.as_ref().is_none_or(|(k, _)| *k != key) {
         kept.lines = Some((key, crate::core::geom::Cut::of(sc, cam.zoom)));
     }
@@ -383,7 +387,12 @@ fn footprint(ui: &mut egui::Ui, w: &Window, gpu: Option<&RenderState>, kept: &mu
         }
         return;
     };
-    let key = board.revision.clone() + &board.name;
+    // By the footprint: every footprint.scene names its board "" (#1966).
+    let key = format!(
+        "{} {}",
+        board.revision,
+        w.library.page.footprint_of.as_deref().unwrap_or_default()
+    );
     if kept.cut.as_ref().is_none_or(|(k, _)| *k != key) {
         kept.cut = Some((key, crate::core::board::Cut::of(board)));
     }
