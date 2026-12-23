@@ -193,8 +193,10 @@ impl Names<'_> {
 
     /// The pin `text` (`U3.VDD`, `U3.4`) names: `<part key>/<number>`.
     pub fn pin(&self, text: &str) -> Result<String> {
+        // `U3.VDD`, or the slash form ryueda prints (`J1/3`; ryueda 15.E).
         let (part, pin) = text
             .rsplit_once('.')
+            .or_else(|| text.rsplit_once('/'))
             .ok_or_else(|| not_found("pin", text, self.b))?;
         let key = self.part(part)?;
         // By its name, or one part of a name like RXD0/MODE0: as written
@@ -687,7 +689,7 @@ pub const FORMS: &[&str] = &[
     "sheet rename SHEET NAME",
     "beside X... Y left|right|above|below",
     "near X... P (a pin U1.VDD or a part; several parts and a pin: one network off the pin; port:NAME and a pin: the flag on its row)",
-    "align X... row|column (X a part, or a pin U1.SCL to line pins up)",
+    "align X... row|column (X a part, or a pin U1.SCL or U1/3 to line pins up; the first is the lead and stays)",
     "group X...",
     "edge X... left|right|top|bottom",
     "orient X... 0|90|180|270 [mirror]",
@@ -884,9 +886,11 @@ impl Names<'_> {
                 let (x, t) = last(1)?;
                 // A subject with a pin (`J1.3`, `U2.SCL`) lines up by that
                 // pin: every subject then must be one.
+                // `J1/3` reads as a part too (ryueda 15.D's forms), but
+                // names its pin: a pin it is (ryueda 15.E).
                 let pins = x
                     .iter()
-                    .any(|w| self.pin(w).is_ok() && self.part(w).is_err());
+                    .any(|w| self.pin(w).is_ok() && (self.part(w).is_err() || !w.contains('.')));
                 let subjects = if pins {
                     x.iter().map(|w| self.pin(w)).collect::<Result<Vec<_>>>()?
                 } else {

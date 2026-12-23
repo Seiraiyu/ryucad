@@ -489,7 +489,10 @@ enum Command {
     /// REGION TITLE" reads so), "paper SHEET SIZE [landscape|portrait]".
     /// X is a part by designator (U3), unit (U1:2), instance
     /// (instance:<id>), port (port:SDA) or region (region:r2 or its
-    /// title); pins as U3.VDD or U3.4; nets by name or rail:<name>.
+    /// title); pins as U3.VDD, U3.4 or U3/4; nets by name or
+    /// rail:<name>. align's first part is the lead and stays, the others
+    /// move onto its line: by pins (align U1.5 J1.3 row puts J1.3 level
+    /// with U1.5) or by body middles.
     Place {
         block: String,
         instructions: Vec<String>,

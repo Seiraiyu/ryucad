@@ -1774,11 +1774,42 @@ fn relate(
         lay(st, &list, centre, onto, None);
         moved_sheet(st, p, own);
     }
+    // Each part a pin align has lined up, by axis: the align, as written
+    // (ryueda 15.E, #1481). A later pin align that would move it off that
+    // line conflicts, and is refused naming both.
+    let mut lined: BTreeMap<(usize, bool), String> = BTreeMap::new();
     for (list, axis) in &r.align {
         let text = |(p, k): (usize, Option<usize>)| match k {
             Some(k) => format!("{}/{}", key(p), st.block.parts[p].pins[k].number),
             None => key(p),
         };
+        let shown = {
+            let block = st.block;
+            let words: Vec<String> = list
+                .iter()
+                .map(|&(p, k)| {
+                    let who = crate::lint::who(&block.parts[p]);
+                    match k {
+                        Some(k) => {
+                            let pin = &block.parts[p].pins[k];
+                            let n = if pin.name.is_empty() {
+                                &pin.number
+                            } else {
+                                &pin.name
+                            };
+                            format!("{who}.{n}")
+                        }
+                        None => who,
+                    }
+                })
+                .collect();
+            let a = match axis {
+                crate::layout::Axis::Row => "row",
+                crate::layout::Axis::Column => "column",
+            };
+            format!("align {} {a}", words.join(" "))
+        };
+        let row = *axis == crate::layout::Axis::Row;
         if holds(
             st,
             Instruction::Align {
@@ -1786,6 +1817,11 @@ fn relate(
                 axis: *axis,
             },
         ) {
+            for &(p, k) in &list[1..] {
+                if k.is_some() {
+                    lined.entry((p, row)).or_insert_with(|| shown.clone());
+                }
+            }
             continue;
         }
         // The line: the lead pin's end, else the lead body's middle.
@@ -1815,6 +1851,18 @@ fn relate(
                 crate::layout::Axis::Row => [0, lc[1] - c[1]],
                 crate::layout::Axis::Column => [lc[0] - c[0], 0],
             };
+            if k.is_some() && shift != [0, 0] {
+                if let Some(first) = lined.get(&(p, row)) {
+                    let why = format!(
+                        "it conflicts with {first}, which lines {} up {} away: the two can't both hold; release one, or name pins as far apart on each part",
+                        crate::lint::who(&st.block.parts[p]),
+                        crate::geom::mm(shift[0].abs() + shift[1].abs()),
+                    );
+                    st.blocked.insert(st.block.parts[p].key.clone(), why);
+                    continue;
+                }
+                lined.insert((p, row), shown.clone());
+            }
             let m = mine.center();
             lay(
                 st,
@@ -7349,6 +7397,63 @@ mod tests {
             "U2 moves across the row only"
         );
         assert!(crate::instr::judge(&block, l, &align).is_ok());
+    }
+
+    /// Two pin aligns that would put one part on two lines: the first
+    /// holds, the second is refused naming the first (ryueda 15.E, #1481:
+    /// it said only that the sheet had no free place).
+    #[test]
+    fn conflicting_pin_aligns_are_not_held() {
+        use crate::input::{Net, PinKind};
+        use crate::layout::Axis;
+        use crate::testing::{connector, ic, net};
+        let nets: Vec<Net> = vec![
+            net("rail:v", "3V3", NetKind::Supply),
+            net("rail:gnd", "GND", NetKind::Ground),
+            net("scl", "SCL", NetKind::Signal),
+            net("sda", "SDA", NetKind::Signal),
+            net("int", "INT", NetKind::Signal),
+        ];
+        let mut block = Block {
+            parts: vec![
+                connector("j1", "J1", &[Some(3), Some(4), Some(2)]),
+                ic(
+                    "u2",
+                    "U2",
+                    "SENSOR",
+                    &[
+                        ("VDD", PinKind::PowerIn, Some(0)),
+                        ("SCL", PinKind::Input, Some(2)),
+                        ("SDA", PinKind::Bidirectional, Some(3)),
+                        ("INT", PinKind::Output, Some(4)),
+                        ("GND", PinKind::PowerIn, Some(1)),
+                    ],
+                    &[],
+                ),
+            ],
+            nets,
+            sheet: [400_000_000, 277_000_000],
+            ..Block::default()
+        };
+        block.previous = Some(lay(&block).layout);
+        let one = Instruction::Align {
+            parts: vec!["j1/3".into(), "u2/2".into()],
+            axis: Axis::Row,
+        };
+        let two = Instruction::Align {
+            parts: vec!["j1/3".into(), "u2/4".into()],
+            axis: Axis::Row,
+        };
+        block.instructions.insert("i1".into(), one.clone());
+        block.instructions.insert("i2".into(), two.clone());
+        let out = lay(&block);
+        assert!(crate::instr::judge(&block, &out.layout, &one).is_ok());
+        assert!(crate::instr::judge(&block, &out.layout, &two).is_err());
+        let why = out.blocked.get("u2").expect("a reason for U2");
+        assert!(
+            why.contains("conflicts with align J1.3 U2.SCL row"),
+            "{why}"
+        );
     }
 
     /// `shift` nudges a part by whole grid steps, held there (round 1, F3).

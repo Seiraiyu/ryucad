@@ -28906,3 +28906,40 @@ fn board_show_tracks_filters_by_net_and_near() {
     );
     assert_eq!(code, 2, "--net without --tracks is a usage error");
 }
+
+/// ryueda 15.E (#1481 item 1): `align` by pins, in the slash form too;
+/// the first part is the lead and stays. Two pin aligns that would put
+/// one part on two lines: the first holds, the second names it.
+#[test]
+fn place_align_pin_to_pin() {
+    let p = Pair::breakout();
+    let states = |args: &[&str]| -> Vec<(String, String, String)> {
+        let mut a = vec!["place", "breakout", "--dry-run"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["text"].as_str().unwrap_or("").to_owned(),
+                    i["state"].as_str().unwrap_or("").to_owned(),
+                    i["why"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    };
+    for form in ["align J1.3 U2.2 row", "align J1/3 U2/2 row"] {
+        let s = states(&[form]);
+        assert_eq!(s[0].0, "align J1.3 U2.GND row", "{form}: {s:?}");
+        assert_eq!(s[0].1, "held", "{form}: {s:?}");
+    }
+    let s = states(&["align J1.3 U2.2 row", "align J1.3 U2.5 row"]);
+    assert_eq!(s[0].1, "held", "{s:?}");
+    assert_eq!(s[1].1, "not_held", "{s:?}");
+    assert!(
+        s[1].2.contains("conflicts with align J1.3 U2.GND row"),
+        "{s:?}"
+    );
+}
