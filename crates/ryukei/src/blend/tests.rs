@@ -133,6 +133,31 @@ pub(crate) fn slanted() -> Body {
         .0
 }
 
+/// An elliptic prism, semi-axes 2 along `x` and 1 along `y`, from `z = 0`
+/// to `1`: its rims are ellipses whose least curvature radius is 0.5.
+pub(crate) fn elliptic() -> Body {
+    use crate::geom::{Curve2, Ellipse2, Frame, Frame2, Point2, Point3, Vector2, Vector3};
+    use crate::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let f = Frame2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0), true).unwrap();
+    let curve = Curve2::Ellipse2(Ellipse2::new(f, 2.0, 1.0).unwrap());
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![Segment {
+                key: SegmentKey(10),
+                curve,
+                t0: 0.0,
+                t1: core::f64::consts::TAU,
+            }],
+        }],
+    })
+    .unwrap();
+    extrude(OpKey(1), &profile, z, 0.0, 1.0).unwrap().0
+}
+
 /// A shaft of radius 1 along `x` from `-2` to `2`, and a boss of radius
 /// 0.5 along `z` standing on it to `z = 2`, united: the foot is a closed
 /// curve where two cylinders cross, fitted.
