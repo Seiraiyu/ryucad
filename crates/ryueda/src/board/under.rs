@@ -173,7 +173,9 @@ fn centreline(shape: &Shape) -> Vec<Vec<Point>> {
 pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Vec<Finding> {
     let n = s.n();
     let opts = BodyOptions::default();
-    let labels = rules.labels();
+    // Built only when a pair is judged: an edit's check of the scale
+    // board judges a handful, and these walk every part and pad.
+    let labels = std::cell::OnceCell::new();
     let mut out = Vec::new();
     // Each outer layer's tracks and vias' copper, indexed by place once,
     // so a courtyard asks only the items whose boxes meet its cells, in
@@ -208,16 +210,32 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             Some((boxes, ids("track"), ids("via")))
         }
     };
-    let wanted = |id: &str, b: &ryu_board::geom::Rect, via: bool| match &dirty {
-        None => true,
-        Some((boxes, tracks, vias)) => {
-            (if via { vias } else { tracks }).contains(id)
-                || boxes.iter().any(|c| {
-                    b.min.x <= c.max.x
-                        && c.min.x <= b.max.x
-                        && b.min.y <= c.max.y
-                        && c.min.y <= b.max.y
-                })
+    // Whether an item is worth indexing, its box computed only when the
+    // answer needs it (a track write dirties no part: no box is asked).
+    let wanted = |id: &str,
+                  bounds: &dyn Fn() -> Option<ryu_board::geom::Rect>,
+                  via: bool|
+     -> Option<ryu_board::geom::Rect> {
+        match &dirty {
+            None => bounds(),
+            Some((boxes, tracks, vias)) => {
+                if (if via { vias } else { tracks }).contains(id) {
+                    return bounds();
+                }
+                if boxes.is_empty() {
+                    return None;
+                }
+                let b = bounds()?;
+                boxes
+                    .iter()
+                    .any(|c| {
+                        b.min.x <= c.max.x
+                            && c.min.x <= b.max.x
+                            && b.min.y <= c.max.y
+                            && c.min.y <= b.max.y
+                    })
+                    .then_some(b)
+            }
         }
     };
     let side = |layer: usize| -> Side<'_> {
@@ -227,8 +245,8 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             .enumerate()
             .filter(|(_, t)| t.layer.index(n) == Some(layer))
             .filter_map(|(i, t)| {
-                let b = t.shape.bounds()?;
-                wanted(t.id.as_str(), &b, false).then(|| (i, format!("{board}:track/{}", t.id), b))
+                let b = wanted(t.id.as_str(), &|| t.shape.bounds(), false)?;
+                Some((i, format!("{board}:track/{}", t.id), b))
             })
             .collect();
         let vias: Vec<(usize, &Shape, String, ryu_board::geom::Rect)> = s
@@ -237,8 +255,8 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             .enumerate()
             .filter_map(|(i, v)| {
                 let c = v.copper_on(layer, n)?;
-                let b = c.bounds()?;
-                wanted(v.id.as_str(), &b, true).then(|| (i, c, format!("{board}:via/{}", v.id), b))
+                let b = wanted(v.id.as_str(), &|| c.bounds(), true)?;
+                Some((i, c, format!("{board}:via/{}", v.id), b))
             })
             .collect();
         Side {
@@ -256,22 +274,29 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
         .into_iter()
         .map(|l| (l, side(l)))
         .collect();
-    let mut nets_on: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for p in &s.pads {
-        if let Some(net) = p.net.as_deref() {
-            nets_on
-                .entry(p.occurrence.as_str())
-                .or_default()
-                .insert(net);
-        }
-    }
+    let nets_on = std::cell::OnceCell::new();
+    let nets_on = || {
+        nets_on.get_or_init(|| {
+            let mut m: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+            for p in &s.pads {
+                if let Some(net) = p.net.as_deref() {
+                    m.entry(p.occurrence.as_str()).or_default().insert(net);
+                }
+            }
+            m
+        })
+    };
     for c in &s.courtyards {
         let Some(cb) = c.shape.bounds() else {
             continue;
         };
         let layer = if c.bottom { n - 1 } else { 0 };
         let side = &sides[&layer];
-        let own = nets_on.get(c.occurrence.as_str());
+        let (near_tracks, near_vias) = (side.track_grid.near(&cb), side.via_grid.near(&cb));
+        if near_tracks.is_empty() && near_vias.is_empty() {
+            continue;
+        }
+        let own = nets_on().get(c.occurrence.as_str());
         let foreign = |net: &str| !own.is_some_and(|o| o.contains(net));
         let near = |b: Option<ryu_board::geom::Rect>| {
             b.is_some_and(|b| {
@@ -284,7 +309,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
         let mut ring: Option<Vec<Vec<Point>>> = None;
         let mut area: Option<Body> = None;
         let whole = scope.reference(&c.owner);
-        for k in side.track_grid.near(&cb) {
+        for k in near_tracks {
             let (i, tref) = &side.tracks[k];
             let t = &s.tracks[*i];
             if !whole && !scope.reference(tref) {
@@ -302,8 +327,11 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             if len == 0 {
                 continue;
             }
-            let (level, src) =
-                rules.under_parts_of(&rules.subject_under(&c.owner, &t.net, &labels));
+            let (level, src) = rules.under_parts_of(&rules.subject_under(
+                &c.owner,
+                &t.net,
+                labels.get_or_init(|| rules.labels()),
+            ));
             let Some(sev) = level.severity() else {
                 continue;
             };
@@ -321,7 +349,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
                 json!({"part": c.owner, "net": t.net, "length_nm": len, "rule": src}),
             ));
         }
-        for k in side.via_grid.near(&cb) {
+        for k in near_vias {
             let (i, copper, vref) = &side.vias[k];
             let (v, copper) = (&s.vias[*i], *copper);
             if !whole && !scope.reference(vref) {
@@ -335,8 +363,11 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
             if measure::touches(a, &Body::of_shape(copper, &opts)) == Verdict::No {
                 continue;
             }
-            let (level, src) =
-                rules.under_parts_of(&rules.subject_under(&c.owner, &v.net, &labels));
+            let (level, src) = rules.under_parts_of(&rules.subject_under(
+                &c.owner,
+                &v.net,
+                labels.get_or_init(|| rules.labels()),
+            ));
             let Some(sev) = level.severity() else {
                 continue;
             };
