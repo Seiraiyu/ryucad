@@ -432,6 +432,9 @@ pub fn set(
             "give at least one property: NAME=VALUE, or NAME= to clear it",
         ));
     }
+    if values.get("role").is_some_and(|v| !v.is_null()) {
+        return Err(super::role_unsupported(&id));
+    }
     let mut files = session.snapshot();
     let c = Config::read_in(&files, NAME)?;
     let mut file = ryupdm::props::read_for::<crate::Eda>(&files, &id)?;
@@ -568,6 +571,22 @@ pub(crate) mod tests {
         assert_eq!(
             set(&mut s, "d", bad, None).unwrap_err().code,
             Code::PropertyUnknown
+        );
+        // ryucad's reference role isn't ryueda's yet (#1990): refused,
+        // nothing written.
+        let mut role = Map::new();
+        role.insert("role".into(), json!("reference"));
+        let e = set(&mut s, "d", role, None).unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["property"]),
+            (Code::PropertyInvalid, &json!("role"))
+        );
+        assert!(
+            get(&mut s, "d").unwrap()["properties"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|p| p["name"] != "role" || p["value"].is_null())
         );
         // Clearing every value deletes the file.
         let mut clear = Map::new();
