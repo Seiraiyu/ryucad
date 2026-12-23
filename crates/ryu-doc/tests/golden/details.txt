@@ -267,6 +267,7 @@ profile_invalid exit 1 "Profile invalid"
   points any The points at fault.
   role str The role the profile plays.
   face str The face used as the profile.
+  chars arr The characters at fault, by index in the text (a text's glyphs, ryucad 55.B).
 
 invalid_extent exit 1 "Invalid extent"
   feature str The feature whose extent it is.
@@ -2234,3 +2235,36 @@ manufacture_inserts_differ exit 1 "Manufacture inserts differ"
   part str The part.
   assembly str The assembly `--in` named.
   occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.
+
+font_missing exit 1 "Font missing"
+  font str The font asked for: a bundled name or ID, or a project file's path.
+  bundled arr The bundled font IDs there are.
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+font_mismatch exit 1 "Font mismatch"
+  font str The project font file's path.
+  recorded str The BLAKE3 its text recorded.
+  found str The BLAKE3 of the file as it is.
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+font_unsupported exit 1 "Font unsupported"
+  font str The font: a bundled ID or a project file's path.
+  reason str Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`).
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+glyph_missing exit 1 "Glyph missing"
+  font str The font: a bundled ID or a project file's path.
+  chars arr The characters it has no glyph for, in order of first use.
+  entity str The text at fault.
+  feature str The sketch that holds the text.
+
+text_islands exit 1 "Text islands"
+  part str The part.
+  feature str The cut.
+  target str The solid it cut.
+  entities arr The text entities in its profile.
+  lumps_before num The target's lumps before the cut.
+  lumps_after num Its lumps after it.

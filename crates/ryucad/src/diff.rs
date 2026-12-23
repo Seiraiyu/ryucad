@@ -1485,7 +1485,8 @@ fn flatten(path: &str, v: &Value, out: &mut Vec<String>) {
 }
 
 /// A sketch entity without its position: `line p1 → p2`, `arc p5: p2 → p3`,
-/// `circle p5`, `point`, then its flags.
+/// `circle p5`, `text "MERRY" at p3`, `point`, then its flags and other
+/// fields.
 fn entity(e: &Value) -> String {
     let field = |k: &str| e.get(k).map(scalar).unwrap_or_default();
     let ty = field("type");
@@ -1498,9 +1499,18 @@ fn entity(e: &Value) -> String {
             field("end")
         ),
         "circle" => format!("circle {}", field("center")),
+        "text" => format!(
+            "text {:?} at {}",
+            e.get("text").and_then(Value::as_str).unwrap_or(""),
+            field("at")
+        ),
         t => t.to_owned(),
     };
-    let known = ["type", "start", "end", "center", "m", "r_m"];
+    let known: &[&str] = if ty == "text" {
+        &["type", "text", "at"]
+    } else {
+        &["type", "start", "end", "center", "m", "r_m"]
+    };
     if let Some(o) = e.as_object() {
         for (k, v) in o.iter().filter(|(k, _)| !known.contains(&k.as_str())) {
             match (k.as_str(), v) {
@@ -1509,11 +1519,20 @@ fn entity(e: &Value) -> String {
                     let r = reference(r).unwrap_or_else(|| r.to_string());
                     s.push_str(&format!(" projected from {r}"));
                 }
+                ("font", f) => s.push_str(&format!(" font={}", font_name(f))),
                 (k, v) => s.push_str(&format!(" {k}={}", scalar(v))),
             }
         }
     }
     s
+}
+
+/// A text's font as one word: its bundled ID or its file's path.
+fn font_name(f: &Value) -> String {
+    f.get("bundled")
+        .or_else(|| f.get("file"))
+        .and_then(Value::as_str)
+        .map_or_else(|| f.to_string(), str::to_owned)
 }
 
 /// A sketch entity's solved position: a point's `m`, a circle's `r_m`.
@@ -1668,6 +1687,51 @@ fn moved(a: &Value, b: &Value) -> Vec<Value> {
     out
 }
 
+/// Each field that differs on a text in both versions of a sketch, in ID
+/// then field order, its font by ID or path (ryucad 55.B). A text's
+/// default font is written by leaving it out, so a missing font is the
+/// default's ID.
+fn text_fields(a: &Value, b: &Value) -> Vec<Value> {
+    let mut out = Vec::new();
+    let (Some(x), Some(y)) = (a.as_object(), b.as_object()) else {
+        return out;
+    };
+    let is_text = |e: &Value| e.get("type").and_then(Value::as_str) == Some("text");
+    let font = |e: &Value| {
+        e.get("font").map_or_else(
+            || json!(crate::doc::sketch::DEFAULT_FONT),
+            |f| json!(font_name(f)),
+        )
+    };
+    for (id, e) in x.iter().filter(|(_, e)| is_text(e)) {
+        let Some(f) = y.get(id).filter(|f| is_text(f)) else {
+            continue;
+        };
+        let mut keys: BTreeSet<&str> = e
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.as_str())
+            .collect();
+        keys.extend(f.as_object().into_iter().flatten().map(|(k, _)| k.as_str()));
+        keys.insert("font");
+        for k in keys.into_iter().filter(|k| *k != "type") {
+            let (from, to) = if k == "font" {
+                (font(e), font(f))
+            } else {
+                (
+                    e.get(k).cloned().unwrap_or(Value::Null),
+                    f.get(k).cloned().unwrap_or(Value::Null),
+                )
+            };
+            if from != to {
+                out.push(json!({"entity": id, "field": k, "from": from, "to": to}));
+            }
+        }
+    }
+    out
+}
+
 /// A connector as one line: `base : slab/<name>`, `pin : origin`, then
 /// `offset origin 0 mm, 0 mm, 2 mm rotate 90 deg flip` for what it has;
 /// a list of turns as `rotate 90 deg about y, 45 deg about z`.
@@ -1749,6 +1813,10 @@ fn feature(a: Option<&Value>, b: Option<&Value>, opts: &Options) -> Value {
     if sketch(a) && sketch(b) {
         let (ea, eb) = (&a["entities"], &b["entities"]);
         out["entities"] = members(ea, eb, &["m", "r_m"]);
+        let texts = text_fields(ea, eb);
+        if !texts.is_empty() {
+            out["texts"] = json!(texts);
+        }
         out["constraints"] = members(&a["constraints"], &b["constraints"], &[]);
         let positions = moved(ea, eb);
         out["positions"] = if opts.positions {
@@ -4554,6 +4622,57 @@ mod tests {
             text(p),
             "ryucad.parameters (format 1)\nparameters.hole = wall * 2\nparameters.wall = 3 mm\n"
         );
+    }
+
+    #[test]
+    fn a_text_is_one_line_naming_its_string_and_anchor() {
+        let v = json!({
+            "constraints": {},
+            "entities": {
+                "p3": {"m": [0, 0], "type": "point"},
+                "t1": {"type": "text", "text": "MERRY\nCHRISTMAS", "at": "p3", "height": "7 mm",
+                       "align": "center",
+                       "font": {"file": "fonts/A.ttf", "blake3": "aa".repeat(32)}},
+                "t2": {"type": "text", "text": "x", "at": "p3", "width": "9 mm",
+                       "construction": true},
+            },
+            "format": 39, "kind": "ryucad.feature", "plane": "xy", "type": "sketch",
+        });
+        let t = text(v);
+        assert!(
+            t.contains("entities.t1 = text \"MERRY\\nCHRISTMAS\" at p3 align=center font=fonts/A.ttf height=7 mm\n"),
+            "{t}"
+        );
+        assert!(
+            t.contains("entities.t2 = text \"x\" at p3 (construction) width=9 mm\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_texts_changed_fields_are_listed() {
+        let a = json!({
+            "constraints": {}, "format": 39, "kind": "ryucad.feature", "plane": "xy", "type": "sketch",
+            "entities": {"p3": {"m": [0, 0], "type": "point"},
+                         "t1": {"type": "text", "text": "MERRY", "at": "p3", "height": "7 mm"}},
+        });
+        let mut b = a.clone();
+        b["entities"]["t1"]["text"] = json!("MERRY CHRISTMAS");
+        b["entities"]["t1"]["height"] = json!("8 mm");
+        b["entities"]["t1"]["font"] = json!({"bundled": "inter-4.1-semibold"});
+        let d = feature(Some(&a), Some(&b), &Options::default());
+        assert_eq!(d["entities"]["changed"], json!(["t1"]));
+        assert_eq!(
+            d["texts"],
+            json!([
+                {"entity": "t1", "field": "font", "from": "inter-4.1-regular", "to": "inter-4.1-semibold"},
+                {"entity": "t1", "field": "height", "from": "7 mm", "to": "8 mm"},
+                {"entity": "t1", "field": "text", "from": "MERRY", "to": "MERRY CHRISTMAS"},
+            ])
+        );
+        // A sketch without texts has no texts list.
+        let d = feature(Some(&a), Some(&a), &Options::default());
+        assert!(d.get("texts").is_none() || d["texts"] == json!([]), "{d}");
     }
 
     #[test]

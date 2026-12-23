@@ -168,6 +168,9 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test drafts
       - if: matrix.part != 2
+        name: Text unions (release; the 100 ms bar loose, strict on bars.yml)
+        run: cargo test -p ryukei --release --test unite_glyphs -- --nocapture
+      - if: matrix.part != 2
         name: Tweak properties (release)
         run: cargo test -p ryukei --release --test tweak_props -- --nocapture
       - if: matrix.part != 2

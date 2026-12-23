@@ -1360,6 +1360,35 @@ mod tests {
     }
 
     #[test]
+    fn a_texts_anchor_follows_its_point() {
+        let sketch = json!({
+            "format": 39, "kind": "ryucad.feature", "type": "sketch", "plane": "xy",
+            "constraints": {},
+            "entities": {
+                "p1": {"type": "point", "m": [0, 0]},
+                "t1": {"type": "text", "text": "A", "at": "p1", "height": "5 mm"},
+            },
+        });
+        let f = files(&[("parts/a/features/s.json", sketch)]);
+        let none = BTreeMap::new();
+        let read = |out: &Files, p: &str| serde_json::from_slice::<Value>(&out[p]).unwrap();
+        let out = renumbered(
+            &f,
+            &Rename::Entity {
+                part: "a".into(),
+                sketch: "s".into(),
+                from: "p1".into(),
+                to: "p1-1".into(),
+            },
+            &none,
+        );
+        assert_eq!(
+            read(&out, "parts/a/features/s.json")["entities"]["t1"]["at"],
+            "p1-1"
+        );
+    }
+
+    #[test]
     fn a_form_follows_its_sketch_its_points_and_its_solid() {
         let form = json!({
             "format": 29, "kind": "ryucad.feature", "type": "form", "target": "plate",

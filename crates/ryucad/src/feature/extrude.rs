@@ -375,6 +375,16 @@ fn ref_axis(
 /// The kernel's refusal of a sweep, in the sketch's terms.
 fn sweep_error(id: &Id, ty: &str, e: ryukei::Error, keys: &Keys, axis: Option<&Id>) -> Error {
     let kernel = format!("{e:?}");
+    // A text segment's character, for a fault naming one (ryucad 55.B).
+    let char = match &e {
+        ryukei::Error::InvalidSweep(
+            SweepError::CrossesAxis { segment }
+            | SweepError::TouchesAxisInside { segment }
+            | SweepError::PinchedOnAxis { segment }
+            | SweepError::ChainOnAxis { segment },
+        ) => keys.texts.get(&segment.0).map(|o| o.char),
+        _ => None,
+    };
     let (code, msg, entities) = match e {
         ryukei::Error::InvalidSweep(
             SweepError::CrossesAxis { segment }
@@ -408,6 +418,9 @@ fn sweep_error(id: &Id, ty: &str, e: ryukei::Error, keys: &Keys, axis: Option<&I
         .with("kernel", kernel);
     if !entities.is_empty() {
         err = err.with("entities", entities);
+    }
+    if let Some(c) = char {
+        err = err.with("chars", [c]);
     }
     err
 }

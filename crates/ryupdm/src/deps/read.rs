@@ -564,8 +564,8 @@ impl crate::structure::Others for Through<'_> {
 
 #[cfg(feature = "cad")]
 /// The files reading `part` at `l.commit` needs: its own, the project's
-/// root files, the imported files its import features name, and its
-/// records.
+/// root files, the imported files its import features name, the font
+/// files its texts are set in, and its records.
 fn label_files(
     repo: &gix::Repository,
     l: &LockedLabel,
@@ -578,14 +578,7 @@ fn label_files(
         .find_commit(gix::ObjectId::from_hex(l.commit.as_bytes()).map_err(git_error)?)
         .map_err(git_error)?;
     let tree = commit.tree_id().map_err(git_error)?.detach();
-    let mut wanted: Vec<String> = files
-        .iter()
-        .filter(|(path, _)| path.starts_with("parts/"))
-        .filter_map(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(bytes).ok())
-        .filter(|v| v["type"] == "import")
-        .filter_map(|v| v["file"]["path"].as_str().map(str::to_owned))
-        .filter(|p| p.starts_with(&format!("{IMPORTS}/")))
-        .collect();
+    let mut wanted = read_paths(&files);
     for kind in [Kind::Release, Kind::Obsolete] {
         wanted.push(crate::record::path(part, label, kind));
     }
@@ -596,6 +589,44 @@ fn label_files(
         }
     }
     Ok(files)
+}
+
+#[cfg(feature = "cad")]
+/// The files outside `parts/` a part's features read, by path, sorted and
+/// each once: the `imports/` files its import features name, and the
+/// `fonts/` files its sketches' texts are set in (ryucad 55.B). The
+/// features are read as JSON: a `Feature` needs the project's unit and
+/// parameters, which a text's height may read.
+fn read_paths(files: &BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    use ryucad_doc::doc::project::is_font_path;
+    let mut out = std::collections::BTreeSet::new();
+    for (path, bytes) in files {
+        if !path.starts_with("parts/") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+            continue;
+        };
+        if v["type"] == "import"
+            && let Some(p) = v["file"]["path"].as_str()
+            && p.starts_with(&format!("{IMPORTS}/"))
+        {
+            out.insert(p.to_owned());
+        }
+        if v["type"] == "sketch"
+            && let Some(es) = v["entities"].as_object()
+        {
+            for e in es.values() {
+                if e["type"] == "text"
+                    && let Some(p) = e["font"]["file"].as_str()
+                    && is_font_path(p)
+                {
+                    out.insert(p.to_owned());
+                }
+            }
+        }
+    }
+    out.into_iter().collect()
 }
 
 #[cfg(feature = "cad")]
@@ -637,6 +668,36 @@ pub(crate) mod tests {
     use crate::history::tests::git;
     use crate::state::tests::{PROJECT, add, obsolete, project, release_now};
     use std::path::Path;
+
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_parts_texts_and_imports_name_the_files_it_reads() {
+        let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let j = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+        files.insert(
+            "parts/p/features/i.json".into(),
+            j(serde_json::json!({"type": "import",
+                                 "file": {"path": "imports/box.step", "blake3": "00"}})),
+        );
+        files.insert(
+            "parts/p/features/s.json".into(),
+            j(serde_json::json!({"type": "sketch", "entities": {
+                "p1": {"type": "point", "m": [0, 0]},
+                "t1": {"type": "text", "text": "A", "at": "p1",
+                       "font": {"file": "fonts/a.ttf", "blake3": "00"}},
+                "t2": {"type": "text", "text": "B", "at": "p1",
+                       "font": {"file": "fonts/a.ttf", "blake3": "00"}},
+                "t3": {"type": "text", "text": "C", "at": "p1",
+                       "font": {"bundled": "inter-4.1-regular"}},
+                "t4": {"type": "text", "text": "D", "at": "p1",
+                       "font": {"file": "elsewhere/b.ttf", "blake3": "00"}}}})),
+        );
+        files.insert(
+            "ryucad.json".into(),
+            j(serde_json::json!({"kind": "ryucad.project"})),
+        );
+        assert_eq!(read_paths(&files), ["fonts/a.ttf", "imports/box.step"]);
+    }
 
     /// Writes `files` into the repository at `dir` under `path` and
     /// commits them; returns the commit.

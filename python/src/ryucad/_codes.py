@@ -721,6 +721,11 @@ class Code(str, Enum):
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
     MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
     MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
+    FONT_MISSING = "font_missing"
+    FONT_MISMATCH = "font_mismatch"
+    FONT_UNSUPPORTED = "font_unsupported"
+    GLYPH_MISSING = "glyph_missing"
+    TEXT_ISLANDS = "text_islands"
 
 
 #: Each code's exit class.
@@ -1435,4 +1440,9 @@ EXIT: dict[Code, int] = {
     Code.MANUFACTURE_UNRELEASED: 1,
     Code.MANUFACTURE_NO_MATERIAL: 1,
     Code.MANUFACTURE_INSERTS_DIFFER: 1,
+    Code.FONT_MISSING: 1,
+    Code.FONT_MISMATCH: 1,
+    Code.FONT_UNSUPPORTED: 1,
+    Code.GLYPH_MISSING: 1,
+    Code.TEXT_ISLANDS: 1,
 }
