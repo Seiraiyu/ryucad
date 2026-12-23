@@ -3,10 +3,11 @@
 //! a BOM its parent, quantity and find number.
 
 use super::history::{Legacy, Revision};
-use super::mapping::{Mapping, Numbers, Order, SubstanceForm, Target, target};
+use super::mapping::{Incomplete, Mapping, Numbers, Order, SubstanceForm, Target, target};
 use super::rows::{Record, Refusal, Table};
 use super::transform::Dates;
 use crate::error::{Code, Error, Result};
+use crate::fault::Fault;
 use crate::units::Unit;
 use ryupdm::config::Config;
 use serde_json::{Map, Value, json};
@@ -23,6 +24,10 @@ pub struct Mapped {
     /// A history mapping's revisions of this key (design 935); `None`
     /// for every other mapping.
     pub history: Option<Legacy>,
+    /// The `import_aml_incomplete` warnings of this row (of every row of
+    /// a history's key): the AML groups `aml.incomplete: skip` left out
+    /// (#1445).
+    pub incomplete: Vec<Value>,
 }
 
 pub const AML_STATUSES: [&str; 4] = ["active", "nrnd", "obsolete", "unknown"];
@@ -87,7 +92,7 @@ fn read_group(
                 .fields
                 .get(&format!("{prefix}.{part}"))
                 .or_else(|| m.fields.get(&format!("{prefix}.{lead}")))
-                .map(|f| f.from.clone());
+                .and_then(|f| f.column().map(str::to_owned));
             Err((column, format!("{prefix}: {}", e.message)))
         }
     }
@@ -135,7 +140,7 @@ pub fn map(
     };
     // A history mapping's rows by key, in order of first appearance: the
     // key's first row's record, and its revisions so far.
-    let mut groups: Vec<(Record, Vec<Revision>)> = Vec::new();
+    let mut groups: Vec<(Record, Vec<Revision>, Vec<Value>)> = Vec::new();
     let mut group_of: BTreeMap<String, usize> = BTreeMap::new();
     for row in &table.rows {
         let at = row.at;
@@ -155,10 +160,15 @@ pub fn map(
         let mut cost: Map<String, Value> = Map::new();
         let mut ok = true;
         for (t, f) in &m.fields {
-            let pieces = match super::transform::apply_list(f, cell(&f.from), dates) {
+            // A constant is one piece, as written (#1446).
+            let read = match &f.value {
+                Some(v) => Ok(vec![v.clone()]),
+                None => super::transform::apply_list(f, cell(&f.from), dates),
+            };
+            let pieces = match read {
                 Ok(p) => p,
                 Err(why) => {
-                    refuse(Some(f.from.as_str()), format!("{t}: {why}"));
+                    refuse(f.column(), format!("{t}: {why}"));
                     ok = false;
                     continue;
                 }
@@ -193,7 +203,7 @@ pub fn map(
                 [one] => one.clone(),
                 many => {
                     refuse(
-                        Some(f.from.as_str()),
+                        f.column(),
                         format!("{t}: {} values where one is expected", many.len()),
                     );
                     ok = false;
@@ -203,7 +213,7 @@ pub fn map(
             match tg {
                 Some(Target::Plain("number")) if !crate::item::number_ok(&v) => {
                     refuse(
-                        Some(f.from.as_str()),
+                        f.column(),
                         format!(
                             "{v:?} can't be a part number: 1 to 200 characters, no control characters, no space at either end"
                         ),
@@ -212,14 +222,14 @@ pub fn map(
                 }
                 Some(Target::Plain("unit")) if !crate::item::UNITS.contains(&v.as_str()) => {
                     refuse(
-                        Some(f.from.as_str()),
+                        f.column(),
                         format!("unit {v:?} is none of each, m, m2, m3, kg, l"),
                     );
                     ok = false;
                 }
                 Some(Target::Plain("make_buy")) if v != "make" && v != "buy" => {
                     refuse(
-                        Some(f.from.as_str()),
+                        f.column(),
                         format!("make_buy {v:?} is neither make nor buy; map it with values"),
                     );
                     ok = false;
@@ -237,7 +247,7 @@ pub fn map(
                     };
                     let value = ryupdm::props::coerce(&decl, json!(v));
                     if let Some(why) = ryupdm::props::fits(&decl, &value, unit) {
-                        refuse(Some(f.from.as_str()), format!("{p}: {why}"));
+                        refuse(f.column(), format!("{p}: {why}"));
                         ok = false;
                     } else {
                         values.insert(t.clone(), value);
@@ -292,8 +302,23 @@ pub fn map(
             }
         }
         let mut list = Vec::new();
+        let skip = m.incomplete == Incomplete::Skip;
+        // Groups `aml.incomplete: skip` leaves out: (group, what it lacks).
+        let mut skipped: Vec<(usize, &str)> = Vec::new();
         for (n, e) in &aml {
             let (Some(mf), Some(mpn)) = (e.get("manufacturer"), e.get("mpn")) else {
+                if skip {
+                    aml_decls.remove(n);
+                    skipped.push((
+                        *n,
+                        match (e.contains_key("manufacturer"), e.contains_key("mpn")) {
+                            (true, false) => "mpn",
+                            (false, true) => "manufacturer",
+                            _ => "manufacturer and mpn",
+                        },
+                    ));
+                    continue;
+                }
                 refuse(
                     None,
                     format!("aml.{n} needs both a manufacturer and an mpn"),
@@ -331,12 +356,33 @@ pub fn map(
             list.push(entry);
         }
         for n in aml_decls.keys() {
+            if skip {
+                skipped.push((*n, "manufacturer and mpn"));
+                continue;
+            }
             refuse(
                 None,
                 format!("aml.{n}.compliance needs the entry's manufacturer and mpn"),
             );
             ok = false;
         }
+        skipped.sort();
+        let incomplete: Vec<Value> = skipped
+            .iter()
+            .map(|(n, missing)| {
+                Fault::warning(
+                    Code::ImportAmlIncomplete,
+                    format!(
+                        "row {at}: aml.{n} has no {missing}, so the row is imported without it"
+                    ),
+                )
+                .with("row", at)
+                .with("key", &key)
+                .with("group", n)
+                .with("missing", missing)
+                .to_json()
+            })
+            .collect();
         if !list.is_empty() {
             values.insert("aml".into(), Value::Array(list));
         }
@@ -347,7 +393,7 @@ pub fn map(
             && !values.contains_key("number")
             && let Some(f) = m.fields.get("number")
         {
-            refuse(Some(f.from.as_str()), "the part number is empty".into());
+            refuse(f.column(), "the part number is empty".into());
             ok = false;
         }
         if let Some(r) = m
@@ -472,7 +518,7 @@ pub fn map(
                 Some(&g) => g,
                 None => {
                     group_of.insert(key.clone(), groups.len());
-                    groups.push((record, Vec::new()));
+                    groups.push((record, Vec::new(), Vec::new()));
                     groups.len() - 1
                 }
             };
@@ -485,6 +531,7 @@ pub fn map(
             }
             let released = h.released.iter().all(|(c, v)| cell(c).trim() == v);
             let [date, state, change, author] = parts;
+            groups[g].2.extend(incomplete);
             groups[g].1.push(Revision {
                 label,
                 date,
@@ -523,9 +570,10 @@ pub fn map(
             values,
             extra,
             history: None,
+            incomplete,
         });
     }
-    for (record, mut revisions) in groups {
+    for (record, mut revisions, incomplete) in groups {
         if m.history.as_ref().is_some_and(|h| h.order == Order::Date) {
             // Stable: revisions of one date keep the file's order.
             revisions.sort_by(|a, b| a.date.cmp(&b.date));
@@ -540,6 +588,7 @@ pub fn map(
                 carried: carried.map(|i| revisions[i].label.clone()),
                 revisions,
             }),
+            incomplete,
         });
     }
     Ok((out, refusals))
@@ -905,5 +954,117 @@ pub(crate) mod tests {
         let (rows, _) = map(&t, &hist(), &config(), Unit::Mm).unwrap();
         assert_eq!(rows[0].history.as_ref().unwrap().carried, None);
         assert_eq!(rows[0].extra["Note"], "b");
+    }
+
+    /// #1446: a constant is every row's value, judged as a mapped one,
+    /// and a bad one is refused at its row with no column.
+    #[test]
+    fn a_constant_is_every_rows_value() {
+        let m = mapping(
+            json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "PN",
+            "fields": {"number": {"from": "PN"}, "make_buy": {"value": "buy"},
+                "properties.length": {"value": "8 mm"}},
+            "numbers": "keep"}),
+        );
+        let t = table(&[&["PN"], &["A-1"], &["A-2"]]);
+        let (rows, refusals) = map(&t, &m, &config(), Unit::Mm).unwrap();
+        assert_eq!(refusals, vec![]);
+        for r in &rows {
+            assert_eq!(r.values["make_buy"], "buy");
+            assert_eq!(
+                r.values["properties.length"], "8 mm",
+                "coerced and judged as declared"
+            );
+        }
+        let bad = mapping(
+            json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "PN",
+            "fields": {"number": {"from": "PN"}, "make_buy": {"value": "bought"}}, "numbers": "keep"}),
+        );
+        let (rows, refusals) = map(&t, &bad, &config(), Unit::Mm).unwrap();
+        assert!(rows.is_empty());
+        let at: Vec<(u64, Option<&str>)> = refusals
+            .iter()
+            .map(|x| (x.row, x.column.as_deref()))
+            .collect();
+        assert_eq!(at, [(2, None), (3, None)]);
+        assert!(
+            refusals[0].message.contains("make_buy \"bought\""),
+            "{}",
+            refusals[0].message
+        );
+    }
+
+    /// #1445: with `aml.incomplete: skip` a group with one half, or only a
+    /// status or a declaration, is left out of the row with a warning; the
+    /// default still refuses the row.
+    #[test]
+    fn skip_leaves_incomplete_groups_out_with_a_warning() {
+        let mut v = json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "PN",
+            "fields": {"number": {"from": "PN"},
+                "aml.0.manufacturer": {"from": "Mfr"}, "aml.0.mpn": {"from": "MPN"},
+                "aml.0.status": {"from": "Life", "values": {"Production": "active"}},
+                "aml.1.manufacturer": {"from": "Mfr 2"}, "aml.1.mpn": {"from": "MPN 2"},
+                "aml.1.compliance.rohs.status": {"from": "RoHS 2"}},
+            "numbers": "keep", "aml": {"incomplete": "skip"}});
+        let t = table(&[
+            &["PN", "Mfr", "MPN", "Life", "Mfr 2", "MPN 2", "RoHS 2"],
+            &[
+                "A-1",
+                "Acme",
+                "X-1",
+                "Production",
+                "Brix",
+                "Y-1",
+                "compliant",
+            ],
+            &["A-2", "", "X-2", "Production", "Brix", "", ""],
+            &["A-3", "", "", "Production", "", "", "compliant"],
+            &["A-4", "", "", "", "", "", ""],
+        ]);
+        let (rows, refusals) = map(&t, &mapping(v.clone()), &config(), Unit::Mm).unwrap();
+        assert_eq!(refusals, vec![]);
+        assert_eq!(
+            rows[0].values["aml"],
+            json!([{"manufacturer": "Acme", "mpn": "X-1", "status": "active"},
+                {"manufacturer": "Brix", "mpn": "Y-1", "status": "unknown",
+                 "compliance": {"rohs": {"status": "compliant"}}}])
+        );
+        assert!(rows[0].incomplete.is_empty());
+        let warned: Vec<Vec<(Value, Value, Value)>> = rows
+            .iter()
+            .map(|r| {
+                r.incomplete
+                    .iter()
+                    .map(|w| {
+                        (
+                            w["code"].clone(),
+                            w["details"]["group"].clone(),
+                            w["details"]["missing"].clone(),
+                        )
+                    })
+                    .collect()
+            })
+            .collect();
+        let w = |g: u64, m: &str| (json!("import_aml_incomplete"), json!(g), json!(m));
+        assert_eq!(
+            warned,
+            vec![
+                vec![],
+                vec![w(0, "manufacturer"), w(1, "mpn")],
+                vec![w(0, "manufacturer and mpn"), w(1, "manufacturer and mpn")],
+                vec![],
+            ]
+        );
+        assert!(!rows[1].values.contains_key("aml"));
+        assert!(!rows[2].values.contains_key("aml"));
+        assert_eq!(rows[1].incomplete[0]["details"]["row"], 3);
+        assert_eq!(rows[1].incomplete[0]["details"]["key"], "A-2");
+        assert_eq!(rows[1].incomplete[0]["severity"], "warning");
+        // Refuse, the default: rows 3 and 4 refused as before.
+        v.as_object_mut().unwrap().remove("aml");
+        let (rows, refusals) = map(&t, &mapping(v), &config(), Unit::Mm).unwrap();
+        assert_eq!(rows.len(), 2);
+        let at: Vec<u64> = refusals.iter().map(|x| x.row).collect();
+        assert_eq!(at, [3, 3, 4, 4]);
     }
 }

@@ -127,7 +127,7 @@ board.route.walkaround 09c9b426340ace463e39f3224ae40057
 board.rules.drc a4628265dd7d0234832a989ece992afd
 board.rules.export.manifest.json e55cd100c95fd57b4acf00ce1c6feaa2
 board.rules.measure f8f2bcedabf75b780119da4eb9871a19
-board.rules.show 1608e7d7260f7f6f4cd298496e48672b
+board.rules.show 8c2a8236f82152c54f77cbdc94df0d93
 board.silk.drc ac51b2b43420f1a82df3da7ddbb51f21
 footprint.authored f1edc0506a949fd7364c6b62e676d970
 footprint.authored.lint 446e3b6f00ce554fa35726df0575181f

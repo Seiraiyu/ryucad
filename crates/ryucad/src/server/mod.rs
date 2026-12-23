@@ -480,7 +480,7 @@ pub fn answer_live(
                 highlight,
                 edges: edges.unwrap_or(true),
                 labels: labels.unwrap_or(false),
-                sketches: sketches.unwrap_or(true),
+                sketches: sketches.into(),
                 datums: datums.unwrap_or(true),
                 threads: threads.unwrap_or(true),
                 rev,
@@ -636,6 +636,27 @@ pub fn answer_live(
         }
         r => r,
     };
+    // Every length in the project's unit too, in every answer (#1637,
+    // Q2213): a batch's ops' and rebuild's reports included. Debug builds
+    // check it, so every test's request is a walk.
+    let result = result.map(|mut a| {
+        let unit = session.project().manifest.default_unit;
+        crate::measure::with_units(&mut a.result, unit, &[]);
+        // A raw answer (rebuild's) is judged as its text reads.
+        #[cfg(debug_assertions)]
+        {
+            let text = match &a.raw {
+                Some(crate::proto::Raw::Result(t)) => Some(t),
+                Some(crate::proto::Raw::Error { details, .. }) => Some(details),
+                None => None,
+            };
+            let raw = text.and_then(|t| serde_json::from_str::<Value>(t).ok());
+            if let Err(k) = crate::measure::check_units(raw.as_ref().unwrap_or(&a.result)) {
+                panic!("{method} answers {k} in metres alone (#1637)");
+            }
+        }
+        a
+    });
     // A batch whose write pass failed part way has written what it wrote:
     // that is logged too, so `undo` takes it back (design 603). A refused
     // batch wrote nothing, so logs nothing.
@@ -1239,3 +1260,5 @@ fn noted(r: Result<Value>, commit: Option<String>) -> Result<Value> {
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod units;

@@ -23,7 +23,9 @@ use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
 use crate::conn::{refdes_ok, refdes_placeholder};
 use crate::error::{Code, Error, Result};
 use crate::footprint::{Footprint, Keep, Shape};
-use crate::import::model::{self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To};
+use crate::import::model::{
+    self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To, ViaInPadFrom,
+};
 use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -334,10 +336,13 @@ pub fn map(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        via_in_pad_from: None,
     };
     // Footprints: bodies by key, distinct ones apart.
     let mut bodies: BTreeMap<String, Vec<Footprint>> = BTreeMap::new();
     let mut net_pads: BTreeMap<String, BTreeSet<(Vec<Key>, String)>> = BTreeMap::new();
+    // A plated mounting hole's KiCad net, by its hole's key (#1383).
+    let mut hole_nets: BTreeMap<Key, String> = BTreeMap::new();
     let mut chosen: BTreeMap<Key, String> = BTreeMap::new();
     let mut generated: Vec<(String, Vec<Key>, kfp::OnBoard, Footprint)> = Vec::new();
     for node in &b.footprints {
@@ -388,9 +393,10 @@ pub fn map(
         if attrs.iter().any(|a| a == "board_only") {
             // Mounting holes and logos: holes for their pads' round
             // drills, nothing else (no part, no library footprint). A
-            // plated one's copper ring has no place on a board without a
-            // part (lpddr4-test-board's mounting holes): its hole is kept
-            // and its copper noted; anything else of it is noted too.
+            // plated pad whose copper is a centred ring on every layer
+            // (lpddr4-test-board's mounting holes) is a plated hole with
+            // that ring and its pad's net (#1383); any other pad copper of
+            // it, and anything else, is noted.
             let place = ryu_board::geom::Place {
                 at: ryu_board::geom::Point::new(ob.at[0], ob.at[1]),
                 rot: ryu_board::geom::Mdeg::new(rotation),
@@ -398,28 +404,58 @@ pub fn map(
                 scale: None,
             };
             for (id, p) in &f.pads {
-                let round = match &p.drill {
-                    Some(crate::footprint::Drill::Round { diameter_nm, .. }) => Some(*diameter_nm),
-                    _ => None,
+                let (round, centred) = match &p.drill {
+                    Some(crate::footprint::Drill::Round {
+                        diameter_nm,
+                        offset,
+                    }) => (Some(*diameter_nm), *offset == [0, 0]),
+                    _ => (None, false),
                 };
-                if let Some(d) = round {
-                    let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
-                    board.holes.insert(
-                        Key::new("hole", format!("{}:{id}", ob.uuid)),
-                        Hole {
-                            mcad: None,
-                            at: [at.x, at.y],
-                            drill_nm: d,
-                        },
-                    );
-                }
                 let copper = !crate::board::pad::drilled_away(p)
                     && crate::board::pad::copper_sides(p) != (false, false, false);
-                if round.is_none() || copper {
+                let ring = (p.kind == crate::footprint::PadKind::Through
+                    && centred
+                    && matches!(p.shape, crate::footprint::PadShape::Circle)
+                    && p.size[0] == p.size[1]
+                    && round.is_some_and(|d| p.size[0] > d))
+                .then_some(p.size[0]);
+                if let Some(d) = round {
+                    let at = place.point(ryu_board::geom::Point::new(p.at[0], p.at[1]));
+                    let key = Key::new("hole", format!("{}:{id}", ob.uuid));
+                    if ring.is_some()
+                        && let Some((_, net)) =
+                            ob.pad_nets.iter().find(|(pid, _)| *pid == id.to_string())
+                        && let Some(name) = b.net_name(net)
+                    {
+                        hole_nets.insert(key.clone(), name);
+                    }
+                    board.holes.insert(
+                        key,
+                        (
+                            None,
+                            Hole {
+                                mcad: None,
+                                at: [at.x, at.y],
+                                drill_nm: d,
+                                plated: ring.is_some(),
+                                pad_nm: ring,
+                                net: None,
+                                // KiCad's remove_unused_layers on the pad
+                                // (#1382), its ring's like a via's.
+                                unused: if ring.is_some() {
+                                    p.unused
+                                } else {
+                                    Default::default()
+                                },
+                            },
+                        ),
+                    );
+                }
+                if round.is_none() || copper && ring.is_none() {
                     let what = if round.is_none() {
                         "a pad of a board-only footprint with no round hole: left out"
                     } else {
-                        "a board-only footprint's pad copper: its hole is kept, its copper left out"
+                        "a board-only footprint's pad copper, not a round ring on every layer: its hole is kept, its copper left out"
                     };
                     notes.push(
                         Note::warning(
@@ -673,6 +709,27 @@ pub fn map(
             .contains(name)
             .then(|| NetRef::Rail(name.to_owned()))
     };
+    // Plated mounting holes on a net a pad or rail is on (#1383); one on
+    // any other net keeps its ring, of no net, and says so.
+    for (k, name) in &hole_nets {
+        let r = net_ref(name);
+        if r.is_none() {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    src,
+                    &k.key,
+                    &format!(
+                        "a plated hole on {name}, which no pad or rail is on: its net left out"
+                    ),
+                )
+                .with("reason", "no_net"),
+            );
+        }
+        if let Some(h) = board.holes.get_mut(k) {
+            h.0 = r;
+        }
+    }
     // Each kept track's net, width and UUID, for the rule sets' widths.
     let mut drawn: Vec<(String, i64, String)> = Vec::new();
     for s in &b.segments {
@@ -895,6 +952,16 @@ pub fn map(
             design.classes.entry(c.clone()).or_default();
         }
     }
+    // Via protection (ryueda 23.C, #1709, plan 1561 Decision 4, Q2219):
+    // the setup's, or every via's own, filling and capping lets filled
+    // vias into pads; a `.kicad_dru` rule about vias in pads wins.
+    let every = !b.vias.is_empty()
+        && b.vias
+            .iter()
+            .all(|v| v.protected.unwrap_or(b.via_protected));
+    if defaults.via_in_pad.is_none() && (b.via_protected || every) {
+        defaults.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
+    }
     narrower_tracks(
         design,
         &drawn,
@@ -908,7 +975,7 @@ pub fn map(
     // every footprint pad's.
     written
         .drills
-        .extend(board.holes.values().map(|h| h.drill_nm));
+        .extend(board.holes.values().map(|(_, h)| h.drill_nm));
     for lf in library.footprints.values() {
         for p in lf.footprint.pads.values() {
             match &p.drill {
@@ -930,6 +997,33 @@ pub fn map(
     if let Some(h) = ctx.dru.and_then(|d| d.hole_min) {
         preset.drill_min_nm = preset.drill_min_nm.min(h);
     }
+    // Filled and capped vias (ryueda 23.C): the board's fabricator fills
+    // them, so its preset offers it, as `filled` needs.
+    if defaults.via_in_pad == Some(crate::board::rules::ViaInPad::Filled) {
+        preset.via_in_pad = crate::board::preset::ViaInPadOffer::FilledCapped;
+    }
+    // Where the via-in-pad rule came from (ryueda 23.C, #1709); none
+    // said is KiCad's own default, which never judges a via in a pad of
+    // its net (Q2217, option 0, the coxswain).
+    board.via_in_pad_from = Some(
+        match (
+            ctx.dru.and_then(|d| d.via_in_pad_rule.clone()),
+            defaults.via_in_pad,
+        ) {
+            (Some(rule), _) => ViaInPadFrom::Rule {
+                source: src.to_owned(),
+                said: format!(".kicad_dru rule {rule}"),
+            },
+            (None, Some(_)) => ViaInPadFrom::Rule {
+                source: src.to_owned(),
+                said: "the vias' filling and capping".to_owned(),
+            },
+            (None, None) => ViaInPadFrom::Unchecked {
+                source: src.to_owned(),
+                why: "KiCad doesn't check via-in-pad without a custom rule".to_owned(),
+            },
+        },
+    );
     board.preset = preset;
     board.rules = defaults;
     board.class_rules = classes;
@@ -1504,9 +1598,10 @@ mod tests {
         );
         let (b, design, library, _) = map_items(&one_sheet(), &items).unwrap();
         assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
-        let h = b.holes.values().next().unwrap();
+        let (net, h) = b.holes.values().next().unwrap();
         assert_eq!(h.drill_nm, 3_200_000);
         assert_eq!(h.at, [30_000_000, -10_000_000]);
+        assert!(net.is_none() && !h.plated && h.pad_nm.is_none());
         assert_eq!(b.placements.len(), 1, "R1 alone is placed");
         assert!(!library.footprints.contains_key("Lib Hole"));
         let root = &design.blocks[&design.root];
@@ -1514,25 +1609,47 @@ mod tests {
     }
 
     #[test]
-    fn a_board_only_plated_pad_keeps_its_hole_and_says_its_copper_is_gone() {
-        // lpddr4-test-board's mounting holes: plated, on no net.
+    fn a_board_only_plated_pad_is_a_plated_hole_with_its_ring_and_net() {
+        // lpddr4-test-board's mounting holes (#1383): plated, a 6 mm ring
+        // round a 3.2 mm drill; one on R1/1's net A, one on no net.
         let items = format!(
             r#"{r1}
             (footprint "Lib:Hole" (layer "F.Cu") (uuid "h1") (at 30 10 0)
               (property "Reference" "H1" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
               (attr through_hole board_only exclude_from_bom)
-              (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
+              (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask") (net 1 "A")))
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h2") (at 22 10 0)
+              (property "Reference" "H2" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr through_hole board_only exclude_from_bom)
+              (pad "1" thru_hole circle (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask")))
+            (footprint "Lib:Hole" (layer "F.Cu") (uuid "h3") (at 36 10 0)
+              (property "Reference" "H3" (at 0 -3 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+              (attr through_hole board_only exclude_from_bom)
+              (pad "1" thru_hole rect (at 0 0) (size 6 6) (drill 3.2) (layers "*.Cu" "*.Mask")))"#,
             r1 = fp_on("R1", "(path \"/u1\")", 10.0, 0.0, "F.Cu", "", 0.5)
         );
         let (b, _, _, notes) = map_items(&one_sheet(), &items).unwrap();
-        assert_eq!(b.holes.len(), 1, "{:?}", b.holes);
-        assert_eq!(b.holes.values().next().unwrap().drill_nm, 3_200_000);
+        assert_eq!(b.holes.len(), 3, "{:?}", b.holes);
+        let hole = |uuid: &str| &b.holes[&Key::new("hole", format!("{uuid}:p1"))];
+        let (net, h1) = hole("h1");
+        assert!(h1.plated);
+        assert_eq!((h1.drill_nm, h1.pad_nm), (3_200_000, Some(6_000_000)));
+        assert!(
+            matches!(net, Some(NetRef::Pad(_, n)) if n == "1"),
+            "{net:?}"
+        );
+        let (net, h2) = hole("h2");
+        assert!(h2.plated && net.is_none());
+        // A square pad isn't a ring: its hole kept unplated, its copper
+        // said.
+        let (_, h3) = hole("h3");
+        assert!(!h3.plated && h3.pad_nm.is_none());
         let said: Vec<&str> = notes
             .iter()
             .filter(|n| n.0.error.details["reason"] == "board_only_pad")
             .map(|n| n.0.error.details["item"].as_str().unwrap())
             .collect();
-        assert_eq!(said, ["h1:1"]);
+        assert_eq!(said, ["h3:1"]);
     }
 
     #[test]
@@ -1909,5 +2026,30 @@ mod tests {
         let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
         assert!(b.drawings.is_empty());
         assert_eq!(reasons(&notes, "e0"), ["empty_text"]);
+    }
+
+    #[test]
+    fn filled_and_capped_vias_let_filled_vias_into_pads() {
+        // ryueda 23.C (#1709, plan 1561 Decision 4, Q2219): the setup's
+        // filling and capping, or every via's own, is `filled`.
+        use crate::board::rules::ViaInPad;
+        let edges = r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#;
+        let via = |extra: &str| {
+            format!(
+                r#"(via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") {extra} (net 1) (uuid "v1"))"#
+            )
+        };
+        let setup = r#"(setup (capping yes) (filling yes))"#;
+        let (b, ..) = map_edged(&one_sheet(), edges, &format!("{setup} {}", via(""))).unwrap();
+        assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Filled));
+        assert_eq!(
+            b.preset.via_in_pad,
+            crate::board::preset::ViaInPadOffer::FilledCapped
+        );
+        let (b, ..) = map_edged(&one_sheet(), edges, &via("(capping yes) (filling yes)")).unwrap();
+        assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Filled));
+        let setup = r#"(setup (capping no) (filling yes))"#;
+        let (b, ..) = map_edged(&one_sheet(), edges, &format!("{setup} {}", via(""))).unwrap();
+        assert_eq!(b.rules.via_in_pad, None);
     }
 }

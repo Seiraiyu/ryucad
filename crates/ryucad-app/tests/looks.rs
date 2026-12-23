@@ -24,19 +24,29 @@ const SHARE: f64 = 0.01;
 /// What differs between two runs of the same build, so the exact compare
 /// leaves it out: the Activity tile's newest row, where the annotation
 /// just added shows its age (`1 s ago`) and its file, whose name is a new
-/// random ID every run. `[left, top, right, bottom)` in pixels.
-const VARIES: [(&str, [u32; 4]); 3] = [
+/// random ID every run; and the Drawings picture's rows' ages.
+/// `[left, top, right, bottom)` in pixels.
+const VARIES: [(&str, [u32; 4]); 4] = [
     ("annotate", [282, 882, 720, 908]),
     ("direct", [282, 882, 720, 908]),
     ("redlines", [282, 882, 720, 908]),
+    // The drawing's Activity rows' ages (`9 s ago`), down the tile.
+    ("drawings", [282, 874, 346, 975]),
 ];
 
 /// `RYUCAD_PICTURES_KEEP=<dir>` saves every picture this file draws in
 /// `<dir>`; `RYUCAD_PICTURES_SAME=<dir>` requires each to be the one kept
 /// there, pixel for pixel (ryueda 3.C: moving the shell into `ryu-app`
 /// moves no pixel). Both on one adapter: the kept pictures are its own.
-/// Only [`VARIES`] is left out.
+/// Only [`VARIES`] is left out. `RYUCAD_PICTURES_SAME_ONLY=<a,b>` holds
+/// only the pictures named so (ryueda 20.F: the Drawings tile's, as its
+/// painter moves into `ryu-app`).
 fn same_as_kept(img: &image::RgbaImage, name: &str) {
+    if let Some(only) = std::env::var_os("RYUCAD_PICTURES_SAME_ONLY")
+        && !only.to_string_lossy().split(',').any(|n| n == name)
+    {
+        return;
+    }
     if let Some(dir) = std::env::var_os("RYUCAD_PICTURES_KEEP") {
         let dir = Path::new(&dir);
         std::fs::create_dir_all(dir).unwrap();
@@ -353,4 +363,57 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
         |a| format!("idle {}", a.opened().ws.idle()),
     );
     looks_as_it_did(lavapipe, &h.render().unwrap(), "redlines");
+    // The Drawings tile (ryueda 20.F): a box's drawing, its sheet painted,
+    // its dimension chosen, Drafting light. Pixel for pixel the same
+    // before and after the painter moved into ryu-app
+    // (`RYUCAD_PICTURES_KEEP`, then `RYUCAD_PICTURES_SAME`).
+    let p = Project::new().with_drawing();
+    for (key, value) in [
+        ("ui.style", "drafting"),
+        ("ui.theme", "light"),
+        ("ui.contrast", "normal"),
+        ("ui.layout", "{}"),
+    ] {
+        p.ok(&["config", "set", key, value]);
+    }
+    let root = p.root.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()));
+    frames(&mut h, |a| a.opened().ws.idle(), |_| "loading".into());
+    let row = "d (drawing: Block)";
+    for _ in 0..40 {
+        h.step();
+        if egui_kittest::kittest::Queryable::query_by_label(&h, row).is_some() {
+            break;
+        }
+    }
+    egui_kittest::kittest::Queryable::get_by_label(&h, row).click();
+    frames(
+        &mut h,
+        |a| {
+            a.opened().ws.idle()
+                && a.opened()
+                    .ws
+                    .drawings
+                    .sheet
+                    .as_ref()
+                    .is_some_and(|s| !s.notes.is_empty())
+        },
+        |_| "the drawing never drew".into(),
+    );
+    let d1 = Some(ryucad_app::core::drawings::Pick::Annotation("d1".into()));
+    h.state_mut().opened_mut().ws.drawings.choose(d1);
+    h.event(egui::Event::PointerGone);
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    frames(
+        &mut h,
+        |a| a.opened().ws.idle(),
+        |a| format!("idle {}", a.opened().ws.idle()),
+    );
+    looks_as_it_did(lavapipe, &h.render().unwrap(), "drawings");
 }

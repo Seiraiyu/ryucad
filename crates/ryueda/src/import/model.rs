@@ -234,12 +234,16 @@ pub struct Board {
     /// Rules scoped by query (ryueda 16.C, #1549: Altium's compound
     /// scopes), by ID; the writer turns their nets and classes into IDs.
     pub scoped: BTreeMap<String, ScopedRule>,
+    /// Where its via-in-pad rule came from (ryueda 23.C); `None` for a
+    /// source that doesn't say.
+    pub via_in_pad_from: Option<ViaInPadFrom>,
     /// By occurrence: the model keys of its instances from the root, then
     /// its component.
     pub placements: BTreeMap<Vec<Key>, crate::board::file::Placement>,
     pub tracks: BTreeMap<Key, (NetRef, crate::board::file::Track)>,
     pub vias: BTreeMap<Key, (NetRef, crate::board::file::Via)>,
-    pub holes: BTreeMap<Key, crate::board::file::Hole>,
+    /// Holes, a plated one's net with it (#1383).
+    pub holes: BTreeMap<Key, (Option<NetRef>, crate::board::file::Hole)>,
     pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
     pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
     pub drawings: BTreeMap<Key, crate::footprint::Graphic>,
@@ -252,6 +256,20 @@ pub struct Board {
 pub struct ScopedRule {
     pub rule: crate::board::rules::Scoped,
     pub nets: BTreeMap<String, NetRef>,
+}
+
+/// Where a board's via-in-pad rule came from (ryueda 23.C, #1709): the
+/// import's note says it, and an `Unchecked` board's vias already in
+/// pads are waived (Q2109, answered by the coxswain under the owner's
+/// take-the-recommended-option rule).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ViaInPadFrom {
+    /// The source's own rule: `said` names it (`ViasUnderSMD`, a
+    /// `.kicad_dru` rule, the vias' protection).
+    Rule { source: String, said: String },
+    /// The source's DRC never judged vias in pads; `why` says so for the
+    /// waivers' reason.
+    Unchecked { source: String, why: String },
 }
 
 /// The net a track, via or pour is on: a pad's (by its occurrence and

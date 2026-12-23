@@ -1,7 +1,8 @@
 //! 2D drawings every ryu product writes (design 417): exact curves, text
 //! in Inter, line styles, and the PDF and SVG writers.
 //!
-//! It is product-neutral: no kernel, no `serde`, no project. ryueda's
+//! It is product-neutral: no kernel, no project, and no `serde` but
+//! [`json`]'s, behind its feature. ryueda's
 //! schematic PDFs (design 236) are written through [`pdf`], and ryucad's
 //! drawings are [`Item`]s written by [`pdf`] and [`svg`]. [`plot`] draws
 //! figures of traces on axes (ryueda's testbench waveforms). [`paper`],
@@ -20,6 +21,8 @@ pub mod frame;
 pub mod geom;
 pub mod hatch;
 pub mod item;
+#[cfg(feature = "json")]
+pub mod json;
 pub mod note;
 pub mod paper;
 pub mod pdf;

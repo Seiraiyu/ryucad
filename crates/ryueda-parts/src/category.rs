@@ -12,12 +12,18 @@ pub enum Category {
     Inductor,
     FerriteBead,
     Diode,
+    /// A TVS or ESD protection diode (ryueda 18.E): what
+    /// `sch_connector_unprotected` looks for. Prefix `D`, so set on the
+    /// library component.
+    Tvs,
     Led,
     Transistor,
     Regulator,
     Ic,
     Crystal,
     Connector,
+    /// A test point (ryueda 18.E, prefix `TP`).
+    TestPoint,
     Switch,
     Fuse,
     /// A solder, wire or header jumper (ryueda 16.E).
@@ -25,18 +31,20 @@ pub enum Category {
     Other,
 }
 
-pub const ALL: [Category; 15] = [
+pub const ALL: [Category; 17] = [
     Category::Resistor,
     Category::Capacitor,
     Category::Inductor,
     Category::FerriteBead,
     Category::Diode,
+    Category::Tvs,
     Category::Led,
     Category::Transistor,
     Category::Regulator,
     Category::Ic,
     Category::Crystal,
     Category::Connector,
+    Category::TestPoint,
     Category::Switch,
     Category::Fuse,
     Category::Jumper,
@@ -51,12 +59,14 @@ impl Category {
             Category::Inductor => "inductor",
             Category::FerriteBead => "ferrite_bead",
             Category::Diode => "diode",
+            Category::Tvs => "tvs",
             Category::Led => "led",
             Category::Transistor => "transistor",
             Category::Regulator => "regulator",
             Category::Ic => "ic",
             Category::Crystal => "crystal",
             Category::Connector => "connector",
+            Category::TestPoint => "test_point",
             Category::Switch => "switch",
             Category::Fuse => "fuse",
             Category::Jumper => "jumper",
@@ -74,7 +84,7 @@ impl Category {
     }
 
     /// The category a reference designator's letters imply (design 347):
-    /// `R`, `C`, `L`, `FB`, `D`, `Q`, `Y`, `J`, `F`, `SW`, `U`, and `JP`
+    /// `R`, `C`, `L`, `FB`, `D`, `Q`, `Y`, `J`, `F`, `SW`, `TP`, `U`, and `JP`
     /// and `SJ` for jumpers (ryueda 16.E); anything else is `other`.
     pub fn from_prefix(prefix: &str) -> Category {
         match prefix.to_ascii_uppercase().as_str() {
@@ -89,6 +99,7 @@ impl Category {
             "J" => Category::Connector,
             "F" => Category::Fuse,
             "SW" => Category::Switch,
+            "TP" => Category::TestPoint,
             "U" => Category::Ic,
             _ => Category::Other,
         }
@@ -101,7 +112,7 @@ impl Category {
     pub fn often_generic(self) -> bool {
         matches!(
             self,
-            Category::Connector | Category::Other | Category::Jumper
+            Category::Connector | Category::TestPoint | Category::Other | Category::Jumper
         )
     }
 }
@@ -147,11 +158,25 @@ mod tests {
             ("SW", Category::Switch),
             ("U", Category::Ic),
             ("u", Category::Ic),
-            ("TP", Category::Other),
+            ("TP", Category::TestPoint),
+            ("XX", Category::Other),
         ] {
             assert_eq!(Category::from_prefix(prefix), c, "{prefix}");
         }
         assert!(Category::Connector.often_generic() && Category::Other.often_generic());
         assert!(!Category::Resistor.often_generic());
+    }
+
+    #[test]
+    fn protection_and_test_points_are_categories() {
+        assert_eq!(Category::from_prefix("TP"), Category::TestPoint);
+        assert_eq!(serde_json::to_value(Category::Tvs).unwrap(), "tvs");
+        assert_eq!(
+            serde_json::to_value(Category::TestPoint).unwrap(),
+            "test_point"
+        );
+        assert!(Category::TestPoint.often_generic());
+        assert!(!Category::Tvs.often_generic());
+        assert_eq!(ALL.len(), 16);
     }
 }

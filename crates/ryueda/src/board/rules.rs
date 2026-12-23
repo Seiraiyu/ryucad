@@ -763,6 +763,26 @@ fn below(pointer: String, what: &str, value: i64, floor: i64, preset: &str) -> F
     .with("floor_nm", floor)
 }
 
+/// The least value a preset lets each length rule take, by its key in
+/// a rule set (`clearance_nm`): what `judge_set` refuses under, and what
+/// `rules show` answers as `floors` for the Rules tile (ryueda 19.D).
+pub fn floors(p: &Preset) -> [(&'static str, i64); 7] {
+    [
+        ("clearance_nm", p.clearance_nm),
+        ("track_width_nm", p.track_width_min_nm),
+        (
+            "hole_clearance_nm",
+            p.via_hole_clearance_nm
+                .min(p.pth_hole_clearance_nm)
+                .min(p.npth_hole_clearance_nm),
+        ),
+        ("edge_clearance_nm", p.edge_clearance_nm),
+        ("courtyard_clearance_nm", 0),
+        ("placement_grid_nm", 1),
+        ("mask_sliver_min_nm", p.mask_bridge_nm),
+    ]
+}
+
 /// One rule set's faults, its pointer prefix `at` (`/defaults`,
 /// `/classes/power`).
 fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault>) {
@@ -774,23 +794,18 @@ fn judge_set(s: &RuleSet, p: &Preset, at: &str, class: bool, out: &mut Vec<Fault
             out.push(below(format!("{at}/{field}"), field, v, f, name));
         }
     };
-    floor("clearance_nm", s.clearance_nm, p.clearance_nm);
-    floor("track_width_nm", s.track_width_nm, p.track_width_min_nm);
-    floor(
-        "hole_clearance_nm",
-        s.hole_clearance_nm,
-        p.via_hole_clearance_nm
-            .min(p.pth_hole_clearance_nm)
-            .min(p.npth_hole_clearance_nm),
-    );
-    floor(
-        "edge_clearance_nm",
-        s.edge_clearance_nm,
-        p.edge_clearance_nm,
-    );
-    floor("courtyard_clearance_nm", s.courtyard_clearance_nm, 0);
-    floor("placement_grid_nm", s.placement_grid_nm, 1);
-    floor("mask_sliver_min_nm", s.mask_sliver_min_nm, p.mask_bridge_nm);
+    for (field, f) in floors(p) {
+        let v = match field {
+            "clearance_nm" => s.clearance_nm,
+            "track_width_nm" => s.track_width_nm,
+            "hole_clearance_nm" => s.hole_clearance_nm,
+            "edge_clearance_nm" => s.edge_clearance_nm,
+            "courtyard_clearance_nm" => s.courtyard_clearance_nm,
+            "mask_sliver_min_nm" => s.mask_sliver_min_nm,
+            _ => s.placement_grid_nm,
+        };
+        floor(field, v, f);
+    }
     if let Some(v) = s.via {
         if v.drill_nm < p.drill_min_nm {
             out.push(below(
@@ -5632,5 +5647,22 @@ mod tests {
             (400_000, "pour")
         );
         assert_eq!((x.gap.value, x.spoke.value), (600_000, 350_000));
+    }
+
+    #[test]
+    fn floors_are_what_a_set_is_refused_under() {
+        let p = crate::board::preset::by_name("jlc-4l").unwrap();
+        let f: std::collections::BTreeMap<_, _> = floors(p).into_iter().collect();
+        assert_eq!(f["clearance_nm"], p.clearance_nm);
+        assert_eq!(f["track_width_nm"], p.track_width_min_nm);
+        assert_eq!(f["placement_grid_nm"], 1);
+        let set = RuleSet {
+            clearance_nm: Some(f["clearance_nm"] - 1),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        judge_set(&set, p, "/defaults", false, &mut out);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].error.details["floor_nm"], f["clearance_nm"]);
     }
 }

@@ -62,7 +62,7 @@ pub(crate) fn partial(
         Err(BendFail::Uncertain) => return Err(BlendError::Uncertain { at: name }.into()),
     };
     let _ = convex;
-    let rail_side = chain.rail_side(specs, k);
+    let rail_side = chain.rail_side_at(specs, edges[0]);
     let sides = [rail_side, 1 - rail_side];
     let faces = sides.map(|i| spec.faces[i]);
     // Carried past their domains where the faces reach their edges, so

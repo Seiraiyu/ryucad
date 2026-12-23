@@ -83,6 +83,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
         crate::import::record::KIND if v.get("findings").is_some() => return 3,
         crate::import::record::KIND => v["options"].get("scope").is_some(),
+        crate::board::BOARD_KIND if crate::board::stackup::has_build_data(&v["stackup"]) => {
+            return 6;
+        }
         crate::board::BOARD_KIND if v["mcad"].get("thickness_nm").is_some() => return 5,
         crate::board::BOARD_KIND
             if v["stackup"].get("roughness_nm").is_some()
@@ -132,6 +135,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                     .is_some_and(|c| c.values().any(|x| x.get("pi").is_some()))
         }
         crate::board::BOARD_KIND => v.get("stackup").is_some(),
+        crate::board::HOLE_KIND if v.get("plated").is_some() || v.get("unused").is_some() => {
+            return 3;
+        }
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]
             .iter()
@@ -891,11 +897,76 @@ impl Instance {
     }
 }
 
+/// Whether occurrence `o` is marked do-not-place (ryueda 18.E, the one
+/// answer): its component's `dnp` tag (what `tag --add dnp` and KiCad's
+/// import write), else a `dnp` parameter on the component or its library
+/// component (the component's own first) with any value but `false`,
+/// `no` or `0`. A DNP part is electrically absent.
+pub fn dnp(p: &crate::project::Project, o: &crate::netlist::Occurrence) -> bool {
+    let c = crate::erc::placed_libcomp(p, &o.of).and_then(|l| l.item.as_ref().ok());
+    dnp_of(p, o, c)
+}
+
+/// [`dnp`] with the placed library component already looked up (`None`
+/// when it doesn't load).
+pub fn dnp_of(
+    p: &crate::project::Project,
+    o: &crate::netlist::Occurrence,
+    c: Option<&crate::libcomp::LibComp>,
+) -> bool {
+    let comp = p
+        .conn
+        .blocks
+        .get(&o.block)
+        .and_then(|b| b.components.get(&o.component))
+        .and_then(|c| c.item.as_ref().ok());
+    if comp.is_some_and(|c| c.tags.contains("dnp")) {
+        return true;
+    }
+    [comp.map(|c| &c.parameters), c.map(|c| &c.parameters)]
+        .into_iter()
+        .flatten()
+        .find_map(|params| params.get("dnp"))
+        .is_some_and(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "false" | "no" | "0"))
+}
+
+/// Whether occurrence `o` places a footprint-only library component
+/// (ryueda 18.E): placed for its copper, never bought.
+pub fn footprint_only(p: &crate::project::Project, o: &crate::netlist::Occurrence) -> bool {
+    crate::erc::placed_libcomp(p, &o.of)
+        .and_then(|l| l.item.as_ref().ok())
+        .is_some_and(|c| c.footprint_only)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use crate::doc;
     use serde_json::json;
+
+    /// ryueda 18.E: DNP is the tag or the parameter, through one function;
+    /// footprint-only is its own mark.
+    #[test]
+    fn dnp_is_the_tag_or_the_parameter_and_footprint_only_is_its_own() {
+        let (dir, p) = crate::netlist::tests::project(&[]);
+        let design = p.conn.designs.keys().next().unwrap().clone();
+        let r1 = |p: &crate::project::Project| {
+            let n = crate::netlist::flatten(p, &design).unwrap();
+            n.occurrences
+                .into_iter()
+                .find(|o| o.component.as_str() == "r1")
+                .unwrap()
+        };
+        let o = r1(&p);
+        assert!(!dnp(&p, &o));
+        assert!(!footprint_only(&p, &o));
+        let p = crate::netlist::tests::tag(dir.path(), "r1", "dnp");
+        let o = r1(&p);
+        assert!(dnp(&p, &o), "tagged");
+        let c = crate::erc::placed_libcomp(&p, &o.of).and_then(|l| l.item.as_ref().ok());
+        assert_eq!(dnp_of(&p, &o, c), dnp(&p, &o));
+        assert!(!footprint_only(&p, &o));
+    }
 
     #[test]
     fn bus_and_harness_nodes_round_trip() {

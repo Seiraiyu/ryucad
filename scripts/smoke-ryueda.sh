@@ -213,6 +213,11 @@ run board drc main
 has '"errors":0' "DRC finds no error"
 has '"counts":{"board_layer_empty":1,"silk_over_pad":6}' "DRC's warnings are the empty bottom layer and the resistors' own silk"
 has '"own_art":true' "the silk warnings are the footprints' own art"
+# The stackup as a table and the fab's builds (ryueda 19.D).
+run board stackup main
+has '"copper":2' "board stackup reads the two copper layers"
+run preset stackups jlc-4l
+has 'jlc04161h-7628' "preset stackups lists JLC's 7628 build"
 # One query language for agents and the window (ryueda 19.C): the
 # tracks of a net, and the parts on a sheet.
 run query "kind=track net=out" --board main

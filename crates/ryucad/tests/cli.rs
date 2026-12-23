@@ -284,6 +284,88 @@ fn an_agent_session() {
     assert_eq!(p.ok(&["part", "list"])["parts"][0]["features"], 1);
 }
 
+#[test]
+fn a_centred_box_takes_one_command() {
+    // #1641: a primitive placed by its centre, not only its corner.
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature",
+        "add",
+        "p",
+        "box",
+        "--id",
+        "b",
+        "--param",
+        "x=10",
+        "--param",
+        "y=20",
+        "--param",
+        "z=4",
+        "--align",
+        "center,center,min",
+    ]);
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(-5 mm, -10 mm, 0 mm)",
+        "{v}"
+    );
+    let file = || fs::read_to_string(p.direct.join("parts/p/features/b.json")).unwrap();
+    assert!(file().contains("\"align\""), "{}", file());
+    let shown = p.ok(&["feature", "show", "p", "b"]);
+    assert_eq!(
+        shown["align"],
+        json!(["center", "center", "min"]),
+        "{shown}"
+    );
+    // Edited back to the box's own corner: the field goes.
+    p.ok(&["feature", "edit", "p", "b", "--align", "min,min,min"]);
+    assert!(!file().contains("\"align\""), "{}", file());
+    let v = p.ok(&["inspect", "p", "b"]);
+    assert_eq!(
+        v["bodies"][0]["bounds"]["min_value"], "(0 mm, 0 mm, 0 mm)",
+        "{v}"
+    );
+    // A bad word names the field; a sketch takes no align.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "box",
+            "--id",
+            "c",
+            "--param",
+            "x=1",
+            "--param",
+            "y=1",
+            "--param",
+            "z=1",
+            "--align",
+            "centre,min,min",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/align", "{e}");
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "p",
+            "sketch",
+            "--id",
+            "s",
+            "--align",
+            "min,min,min",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("align"), "{e}");
+}
+
 /// Relative paths mean the folder the command runs as: `-C`'s, as
 /// worktree revisions already did (#447), whichever process writes
 /// the file (design 603, 31.A).
@@ -1655,6 +1737,7 @@ fn every_protocol_method_has_a_command() {
         ("holes.check", &["holes"]),
         ("fasteners.list", &["fasteners"]),
         ("fasteners.check", &["fasteners", "check"]),
+        ("fasteners.place", &["fasteners", "place"]),
         ("mass", &["mass"]),
         ("sheet.get", &["sheet"]),
         ("envelope", &["envelope"]),
@@ -1851,7 +1934,7 @@ fn feature_types_lists_what_each_type_takes() {
     let types = all["types"].as_array().unwrap();
     assert_eq!(
         types[0],
-        json!({"type": "box", "fields": ["params", "placement", "operation", "targets"],
+        json!({"type": "box", "fields": ["params", "placement", "operation", "targets", "align"],
                "body": null, "founds": "when_new"})
     );
     let names: Vec<&str> = types.iter().map(|t| t["type"].as_str().unwrap()).collect();
@@ -7566,6 +7649,7 @@ fn sections_from_the_cli() {
     };
     assert_eq!(
         cut(&["section", "xy", "--offset", "5", "--flip"]),
+        // A plane keeps no unit sibling (#1637): it is read back strictly.
         json!([{"origin_m": [0.0, 0.0, 0.005], "normal": [0.0, 0.0, -1.0]}])
     );
     assert_eq!(
@@ -12531,9 +12615,9 @@ fn the_catalogue_reads_jlcmc_live() {
 }
 
 /// ryucad 46.D: bought parts placed, updated and listed from the CLI.
-#[test]
-fn fastener_joints_and_their_check_from_the_cli() {
-    let p = Pair::new();
+/// `top` (counterbored for an ISO 4762 M3) on `base` (M3 tapped 6
+/// deep), instances `t` and `b` of assembly `frame`, in both projects.
+fn fastener_frame(p: &Pair) {
     p.ok(&["init", "--unit", "mm"]);
     for (id, z, spec) in [
         ("top", "5", "CBORE ISO4762 M3 THRU"),
@@ -12588,6 +12672,12 @@ fn fastener_joints_and_their_check_from_the_cli() {
     p.ok(&[
         "feature", "add", "frame", "instance", "--id", "t", "--of", "top", "--origin", "0,0,10",
     ]);
+}
+
+#[test]
+fn fastener_joints_and_their_check_from_the_cli() {
+    let p = Pair::new();
+    fastener_frame(&p);
     let v = p.ok(&["fasteners", "frame"]);
     assert_eq!(v["count"], 1, "{v}");
     assert_eq!(v["joints"][0]["id"], "frame/t/top/h/a");
@@ -12601,6 +12691,83 @@ fn fastener_joints_and_their_check_from_the_cli() {
         "invalid_param",
         1,
     );
+}
+
+/// ryucad 50.B: what the check finds placed from the CLI, as an agent
+/// would: dry run, place, check, undo, and the check's own fix.
+#[test]
+fn fasteners_placed_from_the_cli() {
+    let p = Pair::new();
+    fastener_frame(&p);
+    p.write(
+        "components.json",
+        r#"{"format":2,"kind":"ryucad.components","series":{"ACME":{"family":"socket_head_screw","sizes":{"M3":{"thread":"iso_metric:M3","lengths":["6 mm","8 mm","10 mm"],"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}}}}"#,
+    );
+    // A placed screw's properties give the project an ID: one for both,
+    // so the two ways answer alike.
+    p.write(
+        "ryucad.json",
+        "{\n  \"default_unit\": \"mm\",\n  \"format\": 2,\n  \"kind\": \"ryucad.project\",\n  \"project\": \"0123456789abcdef0123456789abcdef\"\n}\n",
+    );
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    let found = &v["findings"][0];
+    assert_eq!(found["code"], "hole_unfastened", "{v}");
+    let fix = found["fixes"][0].clone();
+    assert_eq!(fix["method"], "fasteners.place", "{v}");
+    let joint = fix["params"]["joints"][0].as_str().unwrap().to_owned();
+    let files = |root: &Path| -> Vec<(String, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.join("parts")];
+        while let Some(d) = stack.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((rel, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let before = files(&p.direct);
+    let v = p.ok(&[
+        "fasteners",
+        "place",
+        "frame",
+        "--all",
+        "--screw",
+        "ACME",
+        "--dry-run",
+    ]);
+    assert_eq!(v["placed"][0]["pieces"][0]["part"], "acme-m3-l6", "{v}");
+    assert_eq!(files(&p.direct), before, "a dry run writes nothing");
+    let v = p.ok(&["fasteners", "place", "frame", "--all", "--screw", "ACME"]);
+    assert_eq!(v["placed"][0]["pieces"][0]["instance"], "h-screw", "{v}");
+    let placed = files(&p.direct);
+    assert_ne!(placed, before);
+    let v = p.ok(&["fasteners", "check", "frame"]);
+    assert_eq!(v["findings"], serde_json::json!([]), "{v}");
+    // The daemon logged it as one change: one undo takes it all back.
+    let (code, v) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(files(&p.daemon), before);
+    let (_, v) = p.run_in(&p.daemon, "", &["fasteners", "check", "frame"]);
+    assert_eq!(v["result"]["findings"][0]["code"], "hole_unfastened", "{v}");
+    // The check's fix, as its own command, writes what --all did.
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "",
+        &["fasteners", "place", "frame", "--joint", &joint],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(files(&p.daemon), placed);
 }
 
 #[test]
@@ -12676,5 +12843,5 @@ fn components_are_placed_from_the_cli() {
     ]);
     assert_eq!(u["changed"], serde_json::json!(["length"]));
     let f = p.ok(&["components", "families"]);
-    assert_eq!(f["families"].as_array().unwrap().len(), 6);
+    assert_eq!(f["families"].as_array().unwrap().len(), 8);
 }

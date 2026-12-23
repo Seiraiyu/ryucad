@@ -1002,6 +1002,7 @@ mod tests {
             refs: vec![],
             at: Some(at),
             waived,
+            rule: None,
         };
         board.findings = vec![
             finding("error", mm(2.0, 2.0), false),

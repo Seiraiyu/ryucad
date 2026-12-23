@@ -1,6 +1,8 @@
 #!/bin/sh
 # CI's times on main over a week (ryucad 51.F): Windows' build and test
-# jobs, macOS's one job, and the run's wall time.
+# jobs, macOS's test job, the run's start to its last macOS job, how
+# long macOS's jobs waited for a runner (ryucad 53.B), and the run's
+# wall time.
 #
 # usage: sh scripts/ci-times.sh [since YYYY-MM-DD] [until YYYY-MM-DD]
 #
@@ -19,17 +21,19 @@ gh api --paginate "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=p
   --jq '.workflow_runs[].id' |
 while read -r r; do
   gh api --paginate "repos/$repo/actions/runs/$r/jobs?filter=latest&per_page=100" \
-    --jq ".jobs[] | select(.started_at != null and .completed_at != null) | \"$r\t\(.name)\t\(.conclusion)\t\(.started_at)\t\(.completed_at)\""
+    --jq ".jobs[] | select(.started_at != null and .completed_at != null) | \"$r\t\(.name)\t\(.conclusion)\t\(.created_at)\t\(.started_at)\t\(.completed_at)\""
 done | python3 -I -c '
 import sys, datetime as dt
 def t(s): return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 def mins(a, b): return (b - a).total_seconds() / 60
 runs = {}
 for line in sys.stdin:
-    r, name, concl, a, b = line.rstrip("\n").split("\t")
-    runs.setdefault(r, []).append((name, concl, t(a), t(b)))
+    r, name, concl, c, a, b = line.rstrip("\n").split("\t")
+    runs.setdefault(r, []).append((name, concl, t(a), t(b), t(c)))
 rows = {k: [] for k in ("Windows build", "Windows slowest test job",
-        "Windows, its build start to its last job", "macOS job", "run, wall")}
+        "Windows, its build start to its last job", "macOS job",
+        "run start to the last macOS job", "macOS waiting for a runner",
+        "run, wall")}
 cancelled = 0
 for jobs in runs.values():
     win = [j for j in jobs if "windows" in j[0].lower() and not j[0].startswith("clippy")]
@@ -39,7 +43,10 @@ for jobs in runs.values():
     rows["Windows build"] += [mins(j[2], j[3]) for j in builds]
     if tests: rows["Windows slowest test job"].append(max(mins(j[2], j[3]) for j in tests))
     if builds: rows["Windows, its build start to its last job"].append(mins(min(j[2] for j in builds), max(j[3] for j in win)))
-    rows["macOS job"] += [mins(j[2], j[3]) for j in jobs if j[0].startswith("macos") and j[1] == "success"]
+    rows["macOS job"] += [mins(j[2], j[3]) for j in jobs if j[0] == "macos-latest" and j[1] == "success"]
+    mac = [j for j in jobs if "macos" in j[0]]
+    if mac: rows["run start to the last macOS job"].append(mins(min(j[2] for j in jobs), max(j[3] for j in mac)))
+    rows["macOS waiting for a runner"] += [max(0.0, mins(j[4], j[2])) for j in mac]
     rows["run, wall"].append(mins(min(j[2] for j in jobs), max(j[3] for j in jobs)))
 def q(xs, p):
     xs = sorted(xs); return xs[min(len(xs) - 1, int(p * len(xs)))]

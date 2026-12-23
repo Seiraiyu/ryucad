@@ -302,6 +302,11 @@ mod tests {
     use super::*;
 
     fn placed_project() -> (tempfile::TempDir, Project) {
+        placed_project_with(json!({}))
+    }
+
+    /// [`placed_project`], `pc`'s library component given `pc_extra` too.
+    fn placed_project_with(pc_extra: Value) -> (tempfile::TempDir, Project) {
         let lc = |extra: Value| {
             let mut v = json!({"kind": "ryueda.libcomp", "format": 2, "symbol": {"id": "r"}, "prefix": "R",
                                "footprints": [{"footprint": {"id": "r_0402_1005metric"}}]});
@@ -322,10 +327,14 @@ mod tests {
                 "library/components/pb.json",
                 lc(json!({"mpn": "M2", "offers": [{"supplier": "lcsc", "sku": "C3"}]})),
             ),
-            (
-                "library/components/pc.json",
-                lc(json!({"mpn": "PC", "offers": [{"supplier": "DigiKey", "sku": "1-ND"}]})),
-            ),
+            ("library/components/pc.json", {
+                let mut v =
+                    lc(json!({"mpn": "PC", "offers": [{"supplier": "DigiKey", "sku": "1-ND"}]}));
+                for (k, x) in pc_extra.as_object().unwrap() {
+                    v[k] = x.clone();
+                }
+                v
+            }),
             ("library/components/pd.json", lc(json!({"mpn": "PD"}))),
             ("blocks/top/components/p1.json", placed("pa", "R11")),
             ("blocks/top/components/p2.json", placed("pa", "R12")),
@@ -334,6 +343,37 @@ mod tests {
             ("blocks/top/components/p5.json", placed("pd", "R15")),
         ];
         crate::netlist::tests::project(&files)
+    }
+
+    /// The review of #1929: a footprint-only part is never bought, so
+    /// supply says nothing of it (erc's `placed_by_libcomp`): `pc`'s
+    /// no-data finding goes, the others stay.
+    #[test]
+    fn supply_says_nothing_of_a_footprint_only_part() {
+        let cache = tempfile::tempdir().unwrap();
+        ryueda_parts::jlc::testing::catalogue_of(
+            &cache.path().join("jlc"),
+            &[("C1", "PA", 1, false), ("C3", "M2-OTHER", 100, true)],
+            1_000,
+        );
+        let cats = crate::parts::Catalogues::at(cache.path(), 2_000, crate::parts::MAX_AGE);
+        let cfg = crate::sourcing::Config::default();
+        let on_pc = |p: &Project| -> Vec<String> {
+            findings_with(p, &cats, &cfg)
+                .unwrap()
+                .iter()
+                .filter(|f| f["refs"][0] == "lib/self/libcomp/pc")
+                .map(|f| f["code"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let (_dir, p) = placed_project();
+        assert_eq!(on_pc(&p), ["part_no_data"]);
+        let (_dir, p) = placed_project_with(json!({"format": 5, "footprint_only": true}));
+        assert_eq!(on_pc(&p), Vec::<String>::new());
+        assert!(
+            !findings_with(&p, &cats, &cfg).unwrap().is_empty(),
+            "the bought parts' findings stay"
+        );
     }
 
     #[test]

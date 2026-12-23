@@ -1320,6 +1320,60 @@ fn renders_draw_paths_and_helices_unless_told_not_to() {
 }
 
 #[test]
+fn render_leaves_out_the_sketches_features_consume() {
+    // #1641: a check render shows the part, not the profile it was made from.
+    let (_dir, mut s) = fresh();
+    call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "used"}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "used", "ops": [
+            {"op": "add", "type": "point", "at": [0, 0]},
+            {"op": "add", "type": "circle", "center": "p1", "r": "5 mm"}]}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "extrude", "id": "e", "sketch": "used",
+               "extent": {"type": "blind", "length": "4 mm"}}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "sketch", "id": "free", "placement": {"origin": [30, 0, 0]}}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "free", "ops": [{"op": "add", "type": "point", "at": [0, 0]}]}),
+    )
+    .unwrap();
+    let camera = crate::view::Camera {
+        eye: [0.1, -0.1, 0.1],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        projection: crate::view::Projection::Orthographic { height: 0.1 },
+    };
+    let mut drawn = |sketches: Option<bool>| -> Vec<String> {
+        let mut ask = RenderAsk::pick("p", camera.clone(), Vec::new(), Default::default());
+        ask.sketches = crate::scene::Sketches::from(sketches);
+        crate::scene::drawn_sketches(&mut s, &ask).unwrap()
+    };
+    assert_eq!(drawn(None), ["free"]);
+    assert_eq!(drawn(Some(true)), ["used", "free"]);
+    assert!(drawn(Some(false)).is_empty());
+}
+
+#[test]
 fn renders_draw_sketches() {
     use crate::render::{NOTE, SKETCH_WELL};
     let (dir, mut s) = crate::sketch::tests::with_sketch();
@@ -6038,7 +6092,9 @@ fn components_sync_fills_the_machines_cache_never_the_project() {
     assert!(s.synced_mut().is_some());
     // The request takes what was fetched, and fetches nothing under the lock.
     let v = call(&mut s, "components.sync", json!({"from": base})).unwrap();
-    assert_eq!(v["synced"].as_array().unwrap().len(), 3);
+    // EDLA, EMLA, EPDA, HGYG and TPAA: the fixture site's decoded series,
+    // its nut and washer pages among them (ryucad 50.B).
+    assert_eq!(v["synced"].as_array().unwrap().len(), 5);
     assert!(s.synced_mut().is_none());
     let e = call(
         &mut s,
@@ -6400,11 +6456,83 @@ fn a_component_updates_from_components_json_and_families_list_their_dimensions()
             "countersunk_screw",
             "slot_t_nut",
             "press_in_nut",
-            "rubber_mount"
+            "rubber_mount",
+            "hex_nut",
+            "washer"
         ]
     );
     assert_eq!(
         fams["families"][5]["optional"],
         json!(["stud_length", "bore_depth"])
     );
+}
+
+/// Every answer #1637 names, in a millimetre project: no length is in
+/// metres alone, and the plain metre keys have their siblings.
+#[test]
+fn lengths_come_in_the_projects_unit_too() {
+    use crate::testing::{call, fresh};
+    let (_dir, mut s) = fresh();
+    call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+    for mut f in [
+        json!({"type": "box", "id": "pl", "params": {"x": 40, "y": 40, "z": 12}}),
+        json!({"type": "cylinder", "id": "c", "params": {"radius": 3, "height": 4},
+               "placement": {"origin": [60, 0, 0]}}),
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 12]}}),
+    ] {
+        f["part"] = json!("p");
+        call(&mut s, "feature.add", f).unwrap();
+    }
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "type": "point", "at": [20, 20]},
+            {"op": "add", "type": "fix", "a": "p1"}]}),
+    )
+    .unwrap();
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "m6", "sketch": "t",
+               "spec": "M6x1.0-6H 15 DEEP, DRILL 18 DEEP", "targets": ["pl"]}),
+    )
+    .unwrap();
+    let inspect = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
+    let holes = call(&mut s, "holes.list", json!({"part": "p"})).unwrap();
+    let sketch = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "t"})).unwrap();
+    for (name, v) in [
+        ("inspect", &inspect),
+        ("holes", &holes),
+        ("sketch get", &sketch),
+    ] {
+        if let Err(k) = crate::measure::check_units(v) {
+            panic!("{name}: {k} has no sibling in the unit");
+        }
+    }
+    // The bare metres the issue names have their siblings.
+    let cyl = inspect["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["feature"] == "c")
+        .unwrap();
+    let side = cyl["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["surface"]["type"] == "cylinder")
+        .unwrap();
+    assert_eq!(side["surface"]["radius_value"], "3 mm");
+    assert_eq!(cyl["bounds"]["max_value"], "(63 mm, 3 mm, 4 mm)");
+    assert!(cyl["vertices"][0]["point_value"].is_string(), "{cyl}");
+    let row = &holes["holes"][0];
+    assert_eq!(row["depth"]["drill_value"], "18 mm", "{row}");
+    assert_eq!(row["thread"]["pitch_value"], "1 mm", "{row}");
+    assert_eq!(sketch["entities"]["p1"]["value"], "(20 mm, 20 mm)");
+    assert_eq!(
+        sketch["entities"]["p1"]["at_value"],
+        "(20 mm, 20 mm, 12 mm)"
+    );
+    assert_eq!(sketch["frame"]["origin_value"], "(0 mm, 0 mm, 12 mm)");
 }

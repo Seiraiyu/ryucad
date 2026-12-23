@@ -615,10 +615,13 @@ details! {
         key("assembly", Str, "The assembly."),
         key("joint", Str, "The joint."),
         key("fastener", Str, "The screw's occurrence."),
-        key("reason", Str, "`thread`, `clearance` or `head`."),
+        key("reason", Str, "`thread`, `clearance` or `head` (a check finding), or `screw` or `series` (a placing refusal: the screw named isn't the joint's size, or its series has no entry of that size)."),
         key("member", Str, "The member that doesn't take it, where one does."),
+        key("size", Str, "A placing refusal's: the joint's size."),
         key("screw", Any, "The screw's size."),
         key("hole", Any, "The member's size."),
+        key("series", Str, "A `series` refusal's: the series named."),
+        key("sizes", Arr, "A `series` refusal's: the sizes the series has."),
     ],
     FastenerMisaligned => [
         key("assembly", Str, "The assembly."),
@@ -632,6 +635,22 @@ details! {
     FastenerCannotCheck => [
         key("assembly", Str, "The assembly."),
         key("joint", Str, "The joint."),
+    ],
+    FastenerNoLength => [
+        key("assembly", Str, "The assembly."),
+        key("joint", Str, "The joint."),
+        key("series", Str, "The screw series whose lengths were looked at."),
+        key("size", Str, "Its size."),
+        key("min_mm", Num, "The shortest screw the rule asks, with its washers and nut."),
+        key("max_mm", Any, "The longest the free reach allows, or null when nothing limits it."),
+        key("on_sale_mm", Arr, "The lengths on sale in that size."),
+        key("source", Str, "`catalogue`, `components.json` or `part`, where they were read."),
+    ],
+    FastenerNeedsNut => [
+        key("assembly", Str, "The assembly."),
+        key("joint", Str, "The joint."),
+        key("size", Str, "The thread a nut must take."),
+        key("series", Arr, "The hex nut series components.json or the cache holds in that size."),
     ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
@@ -840,6 +859,12 @@ details! {
         key("line", Str, "The BOM line the source no longer has."),
         key("child", Str, "The child item of that line."),
     ],
+    ImportAmlIncomplete => [
+        key("row", Num, "The source's row."),
+        key("key", Str, "The row's key in the source."),
+        key("group", Num, "The AML group, the n of aml.<n>."),
+        key("missing", Str, "What the group lacks: manufacturer, mpn, or manufacturer and mpn."),
+    ],
     ImportMappingInvalid => [
         key("import", Str, "The mapping's name."),
         key("missing", Arr, "The columns the mapping names that the source hasn't."),
@@ -891,6 +916,20 @@ details! {
         key("preset_layers", Num, "Its copper layers."),
         key("layers", Num, "The board's copper layers."),
         key("presets", Arr, "The presets with the board's count: `board edit --preset` takes one."),
+    ],
+    BoardStackupUnoffered => [
+        key("preset", Str, "The board's preset."),
+        key("offered", Arr, "The builds it offers: `board edit --stackup template:<id>` takes one."),
+    ],
+    StackupRole => [
+        key("layer", Str, "The plane layer."),
+        key("nets", Arr, "Its plane's nets."),
+        key("net", Str, "The net whose tracks it carries."),
+        key("tracks", Num, "How many of that net's tracks it carries."),
+    ],
+    StackupPlaneEmpty => [
+        key("layer", Str, "The plane layer."),
+        key("net", Str, "The plane net with no pour on it."),
     ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
@@ -1273,6 +1312,85 @@ details! {
         key("sheet", Str, "The sheet, by its block."),
         key("harness", Str, "The harness, by its name."),
         key("members", Arr, "Its members drawn as separate nets."),
+    ],
+    // ryueda's correctness rules (18.E): `refs` name the part and its pins
+    // by block key; `occurrence` and `block` name where it is flattened.
+    SchInputFloating => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("no_net", Bool, "Whether the input is on no net (lint only: ERC's pin_unconnected says it in check)."),
+    ],
+    SchDecouplingMissing => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("want", Str, "What the part's decoupling asks for (`2x100nF+1x4.7uF`)."),
+        key("found", Str, "The capacitors to ground found near the pin."),
+    ],
+    SchPullMissing => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("net", Str, "The net, by its flattened name."),
+    ],
+    SchLevelMismatch => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("driver", Str, "Where the driver's level comes from (its domain rail)."),
+        key("driver_level", Str, "The driver's level (`3.3 V`)."),
+        key("input_level", Str, "The input's working voltage (`5 V`)."),
+    ],
+    SchInputOvervoltage => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("level", Str, "The net's level."),
+        key("limit", Str, "The most the input takes."),
+        key("limit_from", Str, "Where the limit comes from: its pin data's tolerance, or its working voltage plus 0.3 V."),
+    ],
+    SchCapRating => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("rating", Str, "The capacitor's voltage_rating."),
+        key("across", Str, "The voltage across it."),
+        key("factor", Num, "The margin asked for, times the voltage across it."),
+    ],
+    SchResistorPower => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("dissipates", Str, "What it dissipates between its two rails."),
+        key("rating", Str, "Its power_rating."),
+        key("factor", Num, "The share of its rating it may dissipate."),
+    ],
+    SchRegulatorInput => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("level", Str, "The input rail's level."),
+        key("max", Str, "The regulator's max_input_voltage."),
+    ],
+    SchConnectorUnprotected => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("connector", Str, "The connector, by designator."),
+        key("pin", Str, "The connector's pin the net leaves by."),
+        key("net", Str, "The net, by its flattened name."),
+    ],
+    SchTestpointMissing => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("net", Str, "The net, by its flattened name."),
+    ],
+    SchNameConvention => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("kind", Str, "Which convention: `active_low`, `rail` or `prefix`."),
+        key("name", Str, "The name as written."),
+        key("want", Str, "What the standards ask for."),
+    ],
+    SchPartSourcing => [
+        key("occurrence", Str, "The occurrence the finding is about, by its flattened reference."),
+        key("block", Str, "The block that draws it."),
+        key("libcomp", Str, "The library component, by its reference."),
+        key("kind", Str, "`single_source`, or the supply code carried."),
+        key("mpn", Str, "Its manufacturer part number."),
+        key("supply_code", Str, "The supply finding's code, when one is carried."),
     ],
     SchLabelCrowded => [
         key("distance_nm", Num, "How far apart the two labels stand."),
@@ -1871,6 +1989,15 @@ details! {
         key("condition", Str, "Its condition as written, when that is what ryueda can't say."),
         key("constraint", Str, "Its constraint, when that is what ryueda can't say."),
     ],
+    ImportViaInPad => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "`via_in_pad`."),
+        key("board", Str, "The board's ID."),
+        key("rule", Str, "The rule carried (`forbidden`, `filled`, `allowed`), when the source said one."),
+        key("from", Str, "What in the source said it: a rule's name, or the vias' protection."),
+        key("why", Str, "Why the source never judged vias in pads, when it didn't."),
+        key("waived", Num, "How many vias already in pads were waived, when the source never judged them."),
+    ],
     ImportSymbolDiffers => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The library item, as `<library> <name>`."),
@@ -2315,6 +2442,10 @@ details! {
         key("format", Str, "The format asked for."),
         key("fields", Arr, "Each field body, with its part and feature."),
     ],
+    EnsureEmptiesPart => [
+        key("part", Str, "The part the ensure names."),
+        key("features", Num, "How many features it holds, which the ensure would delete."),
+    ],
 }
 
 /// Words written their own way in titles.
@@ -2323,6 +2454,7 @@ const WORDS: &[(&str, &str)] = &[
     ("id", "ID"),
     ("ids", "IDs"),
     ("bom", "BOM"),
+    ("aml", "AML"),
     ("pdm", "PDM"),
     ("odb", "ODB++"),
     ("kicad", "KiCad"),
@@ -2861,6 +2993,7 @@ mod tests {
             Code::DesignatorUnderPart,
             Code::ImportConflict,
             Code::ImportMissing,
+            Code::ImportAmlIncomplete,
             Code::ImportMappingInvalid,
             Code::ItemHistoryLabelForeign,
             Code::PartNumberTaken,

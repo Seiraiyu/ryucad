@@ -133,7 +133,7 @@ fn track_atom(at: &str) -> bool {
 fn libcomp_atom(at: &str) -> bool {
     matches!(
         segs(at).as_slice(),
-        ["symbol"] | ["category"] | ["jumper"] | ["footprints", _, "footprint"]
+        ["symbol"] | ["category"] | ["jumper"] | ["footprints", _, "footprint"] | ["pin_data", _]
     )
 }
 
@@ -439,9 +439,8 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::board::BOARD_KIND => crate::board::file::BOARD_NEWEST,
         crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND => crate::board::file::NEWEST,
         crate::board::VIA_KIND => crate::board::file::VIA_NEWEST,
-        crate::board::HOLE_KIND | crate::board::file::KEEPOUT_KIND => {
-            crate::board::file::NEWEST_ITEM
-        }
+        crate::board::HOLE_KIND => crate::board::file::HOLE_NEWEST,
+        crate::board::file::KEEPOUT_KIND => crate::board::file::NEWEST_ITEM,
         crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::file::ROOM_KIND => crate::board::room::ROOM_FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
@@ -609,9 +608,10 @@ mod tests {
             newest(crate::board::BOARD_KIND),
             Some(crate::board::file::BOARD_NEWEST)
         );
+        // A plated hole (#1383).
         assert_eq!(
             newest(crate::board::HOLE_KIND),
-            Some(crate::board::file::NEWEST_ITEM)
+            Some(crate::board::file::HOLE_NEWEST)
         );
     }
 

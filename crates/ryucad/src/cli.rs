@@ -962,6 +962,10 @@ enum Command {
         /// Leave out edges and silhouettes.
         #[arg(long)]
         no_edges: bool,
+        /// Draw every sketch, those features consume too (by default only the
+        /// others).
+        #[arg(long, conflicts_with = "no_sketches")]
+        sketches: bool,
         /// Leave out sketches.
         #[arg(long)]
         no_sketches: bool,
@@ -2707,10 +2711,11 @@ enum DrawingCmd {
             long,
             value_name = "X,Y",
             conflicts_with = "offset",
-            required_unless_present = "offset"
+            required_unless_present = "offset",
+            allow_hyphen_values = true
         )]
         at: Option<String>,
-        #[arg(long, value_name = "LENGTH")]
+        #[arg(long, value_name = "LENGTH", allow_hyphen_values = true)]
         offset: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -2907,7 +2912,7 @@ enum DrawingViewCmd {
         /// A straight edge or planar face the auxiliary view looks along.
         #[arg(long, requires = "from")]
         normal_to: Option<String>,
-        #[arg(long, value_name = "X,Y")]
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long, value_name = "SHEET:MODEL")]
         scale: Option<String>,
@@ -3509,6 +3514,51 @@ enum FastenersCmd {
         #[command(flatten)]
         rev: RevArg,
     },
+    /// Place fastener stacks: each joint's screw (the shortest length on sale that fits),
+    /// washers and nut, their parts made the first time, held by fastened mates, and patterned
+    /// once over a hole pattern. One write, one undo.
+    Place {
+        /// The assembly.
+        part: String,
+        /// A joint's ID (`ryucad fasteners <asm>`); give it again for more.
+        #[arg(long = "joint", value_name = "ID")]
+        joints: Vec<String>,
+        /// Every joint with no screw and a head hole.
+        #[arg(long)]
+        all: bool,
+        /// The screw: a series, a product code, a part number or a component part (default: the
+        /// head hole's fastener intent).
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        screw: Option<String>,
+        /// One length instead of the shortest that fits; on a fastened joint, its screw
+        /// re-lengthed.
+        #[arg(long, value_name = "L")]
+        length: Option<String>,
+        /// A washer under the nut (or under the head, into a thread).
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        washer: Option<String>,
+        /// A washer under the head as well.
+        #[arg(long, requires = "washer")]
+        head_washer: bool,
+        /// The nut a through joint needs.
+        #[arg(long, value_name = "SERIES|MPN|PART")]
+        nut: Option<String>,
+        /// Which end of a joint with clearance at both ends the head goes at.
+        #[arg(long, value_parser = ["head", "other"])]
+        from: Option<String>,
+        /// Each joint's stack on its own, never a following pattern.
+        #[arg(long)]
+        no_pattern: bool,
+        /// A thread's least engagement, times its diameter (1.0).
+        #[arg(long, value_name = "K")]
+        min_engagement: Option<f64>,
+        /// How many pitches a screw passes a nut by (2).
+        #[arg(long, value_name = "P")]
+        protrusion: Option<f64>,
+        /// Say what would be placed, and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 #[derive(Args)]
@@ -3588,7 +3638,8 @@ struct FieldArgs {
     /// or a vertex: <part>/<feature>/<name>.
     #[arg(long, value_name = "REFERENCE")]
     up_to: Option<String>,
-    /// How much further than --up-to's target to go (negative stops short).
+    /// How much further than --up-to's target to go (negative stops short); a
+    /// sketch's, how far along its origin plane's normal it lies.
     #[arg(long, value_name = "QUANTITY", allow_hyphen_values = true)]
     offset: Option<String>,
     /// Extrude against the sketch's normal, or a linear pattern against its direction
@@ -3643,6 +3694,11 @@ struct FieldArgs {
     /// A fillet's radius, or a cylinder's, cone's or sphere's (its radius parameter).
     #[arg(long, value_name = "QUANTITY")]
     radius: Option<String>,
+    /// A primitive's align, per local axis x, y, z: min, center or max of its
+    /// extent at the origin (a box defaults to min,min,min, a cylinder or cone to
+    /// center,center,min, a sphere or torus to center,center,center).
+    #[arg(long, value_name = "X,Y,Z", allow_hyphen_values = true)]
+    align: Option<String>,
     /// An edge a fillet or chamfer rounds or bevels: <part>/<solid>/<name>, as inspect
     /// gives it; repeat for several.
     #[arg(long = "edge", value_name = "REFERENCE")]
@@ -4621,7 +4677,11 @@ impl FieldArgs {
             extent.insert("type".into(), json!("up_to"));
             extent.insert("target".into(), json!(t));
         }
-        if let Some(o) = self.offset.as_ref().filter(|_| !drills) {
+        // A sketch's offset is its plane's (#1641): a new sketch's, or an
+        // edit's that names an origin plane with no --up-to.
+        let sketch =
+            ty == Some("sketch") || (ty.is_none() && self.plane.is_some() && self.up_to.is_none());
+        if let Some(o) = self.offset.as_ref().filter(|_| !drills && !sketch) {
             extent.insert("offset".into(), json!(o));
         }
         let depth = self.depth.as_deref().map(|d| match d {
@@ -4673,6 +4733,7 @@ impl FieldArgs {
             thread_depth: self.thread_depth.clone().map(Value::String),
             tap_drill: self.tap_drill.clone(),
             plane: self.plane.clone(),
+            offset: self.offset.as_ref().filter(|_| sketch).map(|o| json!(o)),
             neutral: self.neutral.clone(),
             parting: (!self.parting.is_empty()).then(|| self.parting.clone()),
             pull: self.pull.clone(),
@@ -4769,6 +4830,7 @@ impl FieldArgs {
             chamfer_face: self.chamfer_face.clone(),
             seeds: None,
             radius: self.radius.clone().map(Value::String),
+            align: self.align.clone().map(Value::String),
             edges: (!self.edges.is_empty() && !ordered).then(|| self.edges.clone()),
             form: self.form.clone(),
             d: self.d.clone().map(Value::String),
@@ -5905,6 +5967,39 @@ fn request(cmd: &Command) -> Option<Request> {
             min_engagement: *min_engagement,
             protrusion: *protrusion,
             rev: rev.rev.clone(),
+        },
+        Command::Fasteners {
+            cmd:
+                Some(FastenersCmd::Place {
+                    part,
+                    joints,
+                    all,
+                    screw,
+                    length,
+                    washer,
+                    head_washer,
+                    nut,
+                    from,
+                    no_pattern,
+                    min_engagement,
+                    protrusion,
+                    dry_run,
+                }),
+            ..
+        } => Request::FastenersPlace {
+            part: part.clone(),
+            joints: joints.clone(),
+            all: *all,
+            screw: screw.clone(),
+            length: length.clone(),
+            washer: washer.clone(),
+            head_washer: *head_washer,
+            nut: nut.clone(),
+            from: from.clone(),
+            no_pattern: *no_pattern,
+            min_engagement: *min_engagement,
+            protrusion: *protrusion,
+            dry_run: *dry_run,
         },
         Command::Fasteners { cmd: None, show } => Request::FastenersList {
             part: show.part.clone().unwrap_or_default(),
@@ -7074,6 +7169,7 @@ fn request(cmd: &Command) -> Option<Request> {
             highlight,
             labels,
             no_edges,
+            sketches,
             no_sketches,
             no_datums,
             no_threads,
@@ -7103,7 +7199,13 @@ fn request(cmd: &Command) -> Option<Request> {
             highlight: highlight.clone(),
             edges: Some(!no_edges),
             labels: Some(*labels),
-            sketches: Some(!no_sketches),
+            sketches: if *no_sketches {
+                Some(false)
+            } else if *sketches {
+                Some(true)
+            } else {
+                None
+            },
             datums: Some(!no_datums),
             threads: Some(!no_threads),
             rev: rev.rev.clone(),
@@ -9005,6 +9107,58 @@ mod tests {
         });
     }
 
+    /// #1641: a list or vector whose first number is negative is read
+    /// as the flag's value, never as another flag.
+    #[test]
+    fn every_list_valued_flag_takes_a_leading_minus() {
+        on_cli_stack(|| {
+            use clap::CommandFactory;
+            fn walk(c: &clap::Command, path: &str, bad: &mut Vec<String>) {
+                for a in c.get_arguments() {
+                    // Lists of names (`KIND[,KIND]`, `REFERENCE=FRONT,BACK`, a
+                    // mount's `BOTTOM,TOP` of stud, bore or none) never start
+                    // with a minus.
+                    let words = ["KIND", "ENTITY", "REFERENCE", "BOTTOM,TOP"];
+                    let listy = a.get_value_names().is_some_and(|ns| {
+                        ns.iter().any(|n| {
+                            (n.contains(',') || n.as_str() == "VECTOR")
+                                && !words.iter().any(|w| n.contains(w))
+                        })
+                    });
+                    if listy && a.get_long().is_some() && !a.is_allow_hyphen_values_set() {
+                        bad.push(format!("{path} --{}", a.get_long().unwrap()));
+                    }
+                }
+                for sub in c.get_subcommands() {
+                    walk(sub, &format!("{path} {}", sub.get_name()), bad);
+                }
+            }
+            let mut bad = Vec::new();
+            walk(&Cli::command(), "ryucad", &mut bad);
+            assert!(
+                bad.is_empty(),
+                "flags a negative first number reads as a flag: {bad:?}"
+            );
+            // And the issue's own line parses.
+            Cli::try_parse_from([
+                "ryucad",
+                "feature",
+                "add",
+                "p",
+                "box",
+                "--param",
+                "x=10",
+                "--param",
+                "y=10",
+                "--param",
+                "z=10",
+                "--origin",
+                "-50,-50,0",
+            ])
+            .unwrap();
+        });
+    }
+
     #[test]
     fn every_command_names_its_guide() {
         on_cli_stack(|| {
@@ -9057,6 +9211,39 @@ mod tests {
             ]);
             assert_eq!(r.method(), "fasteners.check");
             assert_eq!(r.params()["min_engagement"], 1.5);
+            let r = of(&[
+                "ryucad",
+                "fasteners",
+                "place",
+                "frame",
+                "--joint",
+                "frame/t/h/a",
+                "--joint",
+                "frame/t/h/b",
+                "--screw",
+                "EDLA-S1",
+                "--length",
+                "8mm",
+                "--washer",
+                "EPDA",
+                "--head-washer",
+                "--nut",
+                "EMLA",
+                "--from",
+                "other",
+                "--no-pattern",
+                "--dry-run",
+            ]);
+            assert_eq!(r.method(), "fasteners.place");
+            assert_eq!(
+                r.params(),
+                json!({"part": "frame", "joints": ["frame/t/h/a", "frame/t/h/b"],
+                       "screw": "EDLA-S1", "length": "8mm", "washer": "EPDA",
+                       "head_washer": true, "nut": "EMLA", "from": "other",
+                       "no_pattern": true, "dry_run": true})
+            );
+            let r = of(&["ryucad", "fasteners", "place", "frame", "--all"]);
+            assert_eq!(r.params(), json!({"part": "frame", "all": true}));
         });
     }
 

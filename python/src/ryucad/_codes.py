@@ -199,6 +199,7 @@ class Code(str, Enum):
     IMPORT_UNSUPPORTED = "import_unsupported"
     IMPORT_DROPPED = "import_dropped"
     IMPORT_RULE_DROPPED = "import_rule_dropped"
+    IMPORT_VIA_IN_PAD = "import_via_in_pad"
     IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
     IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
     IMPORT_PART_MOVED = "import_part_moved"
@@ -411,6 +412,18 @@ class Code(str, Enum):
     TITLE_BLOCK_IMAGE_UNSUPPORTED = "title_block_image_unsupported"
     SCH_CONTRAST = "sch_contrast"
     SCH_OVERRIDE_UNUSED = "sch_override_unused"
+    SCH_INPUT_FLOATING = "sch_input_floating"
+    SCH_DECOUPLING_MISSING = "sch_decoupling_missing"
+    SCH_PULL_MISSING = "sch_pull_missing"
+    SCH_LEVEL_MISMATCH = "sch_level_mismatch"
+    SCH_INPUT_OVERVOLTAGE = "sch_input_overvoltage"
+    SCH_CAP_RATING = "sch_cap_rating"
+    SCH_RESISTOR_POWER = "sch_resistor_power"
+    SCH_REGULATOR_INPUT = "sch_regulator_input"
+    SCH_CONNECTOR_UNPROTECTED = "sch_connector_unprotected"
+    SCH_TESTPOINT_MISSING = "sch_testpoint_missing"
+    SCH_NAME_CONVENTION = "sch_name_convention"
+    SCH_PART_SOURCING = "sch_part_sourcing"
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
@@ -510,6 +523,9 @@ class Code(str, Enum):
     LIBCOMP_JUMPER_NOT_JUMPER = "libcomp_jumper_not_jumper"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
+    BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
+    STACKUP_ROLE = "stackup_role"
+    STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_BELOW_PRESET = "rule_below_preset"
     WAIVER_EXCEEDED = "waiver_exceeded"
     FINDING_NOT_FOUND = "finding_not_found"
@@ -585,12 +601,15 @@ class Code(str, Enum):
     FASTENER_SIZE_MISMATCH = "fastener_size_mismatch"
     FASTENER_MISALIGNED = "fastener_misaligned"
     FASTENER_CANNOT_CHECK = "fastener_cannot_check"
+    FASTENER_NO_LENGTH = "fastener_no_length"
+    FASTENER_NEEDS_NUT = "fastener_needs_nut"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
     BOM_CYCLE = "bom_cycle"
     BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
     IMPORT_MISSING = "import_missing"
+    IMPORT_AML_INCOMPLETE = "import_aml_incomplete"
     IMPORT_MAPPING_INVALID = "import_mapping_invalid"
     DOCUMENT_NOT_FOUND = "document_not_found"
     DOCUMENT_BYTES_MISSING = "document_bytes_missing"
@@ -694,6 +713,7 @@ class Code(str, Enum):
     FIELD_UNBOUNDED = "field_unbounded"
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
+    ENSURE_EMPTIES_PART = "ensure_empties_part"
 
 
 #: Each code's exit class.
@@ -886,6 +906,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_UNSUPPORTED: 1,
     Code.IMPORT_DROPPED: 1,
     Code.IMPORT_RULE_DROPPED: 1,
+    Code.IMPORT_VIA_IN_PAD: 1,
     Code.IMPORT_SYMBOL_DIFFERS: 1,
     Code.IMPORT_SIM_MODEL_DROPPED: 1,
     Code.IMPORT_PART_MOVED: 1,
@@ -1098,6 +1119,18 @@ EXIT: dict[Code, int] = {
     Code.TITLE_BLOCK_IMAGE_UNSUPPORTED: 1,
     Code.SCH_CONTRAST: 1,
     Code.SCH_OVERRIDE_UNUSED: 1,
+    Code.SCH_INPUT_FLOATING: 1,
+    Code.SCH_DECOUPLING_MISSING: 1,
+    Code.SCH_PULL_MISSING: 1,
+    Code.SCH_LEVEL_MISMATCH: 1,
+    Code.SCH_INPUT_OVERVOLTAGE: 1,
+    Code.SCH_CAP_RATING: 1,
+    Code.SCH_RESISTOR_POWER: 1,
+    Code.SCH_REGULATOR_INPUT: 1,
+    Code.SCH_CONNECTOR_UNPROTECTED: 1,
+    Code.SCH_TESTPOINT_MISSING: 1,
+    Code.SCH_NAME_CONVENTION: 1,
+    Code.SCH_PART_SOURCING: 1,
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
@@ -1197,6 +1230,9 @@ EXIT: dict[Code, int] = {
     Code.LIBCOMP_JUMPER_NOT_JUMPER: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
+    Code.BOARD_STACKUP_UNOFFERED: 1,
+    Code.STACKUP_ROLE: 1,
+    Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_BELOW_PRESET: 1,
     Code.WAIVER_EXCEEDED: 1,
     Code.FINDING_NOT_FOUND: 1,
@@ -1272,12 +1308,15 @@ EXIT: dict[Code, int] = {
     Code.FASTENER_SIZE_MISMATCH: 1,
     Code.FASTENER_MISALIGNED: 1,
     Code.FASTENER_CANNOT_CHECK: 1,
+    Code.FASTENER_NO_LENGTH: 1,
+    Code.FASTENER_NEEDS_NUT: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
     Code.BOM_CYCLE: 1,
     Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
     Code.IMPORT_MISSING: 1,
+    Code.IMPORT_AML_INCOMPLETE: 1,
     Code.IMPORT_MAPPING_INVALID: 1,
     Code.DOCUMENT_NOT_FOUND: 1,
     Code.DOCUMENT_BYTES_MISSING: 1,
@@ -1381,4 +1420,5 @@ EXIT: dict[Code, int] = {
     Code.FIELD_UNBOUNDED: 1,
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
+    Code.ENSURE_EMPTIES_PART: 1,
 }

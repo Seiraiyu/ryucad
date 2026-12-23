@@ -187,7 +187,7 @@ pub fn stackup_cells(
         .layers
         .iter()
         .map(|l| match l {
-            StackLayer::Copper { thickness_nm } => {
+            StackLayer::Copper { thickness_nm, .. } => {
                 copper += 1;
                 vec![
                     Cell::Text(names.get(copper - 1).cloned().unwrap_or_default()),
@@ -571,21 +571,18 @@ mod tests {
         use crate::board::stackup::{StackLayer, Stackup};
         let s = Stackup {
             layers: vec![
-                StackLayer::Copper {
-                    thickness_nm: 35_000,
-                },
+                StackLayer::copper(35_000),
                 StackLayer::Dielectric {
                     thickness_nm: 1_530_000,
                     material: Some("FR-4".into()),
                     er_ppm: Some(4_500_000),
                     loss_ppm: None,
                     er_at_hz: None,
+                    form: None,
                 },
-                StackLayer::Copper {
-                    thickness_nm: 17_500,
-                },
+                StackLayer::copper(17_500),
             ],
-            roughness_nm: None,
+            ..Stackup::default()
         };
         let t = stackup_cells(
             &s,

@@ -7,19 +7,16 @@
 //! listed under the sheet, each with Show. Nothing here adds a view or a
 //! dimension: those are an agent's.
 
-use crate::core::drawings::{Anchor, Camera, Item, Pick, outline};
+use crate::core::drawings::{Camera, Pick};
 use crate::core::workspace::Workspace;
 use crate::ui::form;
 use crate::ui::icon::Icon;
 use crate::ui::view::View;
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense};
+use ryu_app::sheet::paint;
 
 /// How far a click reaches, in screen points.
 const REACH: f64 = 6.0;
-
-fn colour([r, g, b]: [u8; 3]) -> Color32 {
-    Color32::from_rgb(r, g, b)
-}
 
 /// The drag under way: what it moves and where it started, in sheet mm.
 #[derive(Clone, Debug)]
@@ -266,79 +263,6 @@ fn items_of(sheet: &crate::core::drawings::Sheet, pick: &Pick) -> Option<std::op
     match pick {
         Pick::View(v) | Pick::Entity { view: v, .. } => sheet.view(v).map(|v| v.items.clone()),
         Pick::Annotation(a) => sheet.note(a).map(|n| n.items.clone()),
-    }
-}
-
-/// Paints one item: a path's outline at `chord`, its stroke at least a
-/// point wide; text as Inter at its size. `over` paints it chosen.
-fn paint(
-    painter: &egui::Painter,
-    it: &Item,
-    chord: f64,
-    zoom: f64,
-    to: &dyn Fn([f64; 2]) -> Pos2,
-    over: Option<Color32>,
-) {
-    match it {
-        Item::Path { stroke, fill, .. } => {
-            let pts: Vec<Pos2> = outline(it, chord).into_iter().map(to).collect();
-            if let Some(f) = fill
-                && pts.len() >= 3
-            {
-                painter.add(egui::Shape::convex_polygon(
-                    pts.clone(),
-                    over.unwrap_or(colour(*f)),
-                    Stroke::NONE,
-                ));
-            }
-            if let Some((c, w, dash)) = stroke {
-                let s = Stroke::new(
-                    ((w * zoom) as f32).max(1.0) + if over.is_some() { 1.5 } else { 0.0 },
-                    over.unwrap_or(colour(*c)),
-                );
-                if dash.len() >= 2 && pts.len() >= 2 {
-                    let d = ((dash[0] * zoom) as f32).max(1.0);
-                    let g = ((dash[1] * zoom) as f32).max(1.0);
-                    painter.extend(egui::Shape::dashed_line(&pts, s, d, g));
-                } else {
-                    painter.add(egui::Shape::line(pts, s));
-                }
-            }
-        }
-        Item::Text {
-            text,
-            at,
-            size,
-            angle,
-            anchor,
-            colour: c,
-        } => {
-            let pt = (size * zoom) as f32;
-            if pt < 2.0 {
-                return;
-            }
-            let colour = over.unwrap_or(colour(*c));
-            let galley =
-                painter.layout_no_wrap(text.clone(), egui::FontId::proportional(pt), colour);
-            // The baseline at `at`: up by the ascent, along by the anchor,
-            // turned about it.
-            let w = galley.size().x;
-            let dx = match anchor {
-                Anchor::Start => 0.0,
-                Anchor::Middle => -w / 2.0,
-                Anchor::End => -w,
-            };
-            let rows = galley
-                .rows
-                .first()
-                .map_or(pt * 0.8, |r| r.row.size.y * 0.78);
-            let a = -*angle as f32;
-            let (s, co) = (a.sin(), a.cos());
-            let o = to(*at);
-            let local = egui::vec2(dx, -rows);
-            let pos = o + egui::vec2(co * local.x - s * local.y, s * local.x + co * local.y);
-            painter.add(egui::epaint::TextShape::new(pos, galley, colour).with_angle(a));
-        }
     }
 }
 

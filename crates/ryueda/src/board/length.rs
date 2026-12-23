@@ -47,7 +47,7 @@ fn depths_of(s: &Stackup) -> Vec<f64> {
     let (mut c, mut d) = (Vec::new(), Vec::new());
     for l in &s.layers {
         match l {
-            StackLayer::Copper { thickness_nm } => c.push(*thickness_nm),
+            StackLayer::Copper { thickness_nm, .. } => c.push(*thickness_nm),
             StackLayer::Dielectric { thickness_nm, .. } => d.push(*thickness_nm),
         }
     }
@@ -482,6 +482,7 @@ pub(crate) mod tests {
             thermal: None,
             layers: Vec::new(),
             unused: Default::default(),
+            hole: None,
         }
     }
 

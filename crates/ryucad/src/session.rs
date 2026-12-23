@@ -2190,6 +2190,7 @@ mod tests {
 
     fn sphere(r: &str) -> serde_json::Value {
         Feature::Primitive(Primitive {
+            align: None,
             ty: PrimitiveType::Sphere,
             params: [("radius".to_owned(), Quantity::parse(r, Unit::Mm).unwrap())].into(),
             placement: Placement::identity(Unit::Mm),

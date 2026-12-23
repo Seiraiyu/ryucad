@@ -70,6 +70,7 @@ pub mod sitecmd;
 pub mod sliver;
 pub mod smd;
 pub mod stackup;
+pub mod stackupcmd;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod text;

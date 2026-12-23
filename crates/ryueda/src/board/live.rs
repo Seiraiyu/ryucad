@@ -72,6 +72,7 @@ impl Live {
             gaps: c.gaps.clone(),
             out: c.out.clone(),
             off: c.off.clone(),
+            truncated: c.truncated.clone(),
             notes: c.notes.clone(),
         };
         Live {
@@ -618,6 +619,42 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    /// #1383 under 21.C: a plated hole's ring is found in its hole's
+    /// piece, so a live edit of the hole judges its ring as a rebuild
+    /// does. Moved, a 50 µm ring is still `drc_annular_ring`.
+    #[test]
+    fn a_plated_hole_moved_keeps_its_rings_finding_as_a_rebuild() {
+        let hole = |x: i64| {
+            format!(
+                r#"{{"format":3,"kind":"ryueda.hole","at":[{x},30000000],"drill_nm":3200000,"plated":true,"pad_nm":3300000}}"#
+            )
+        };
+        let ring = |c: &BoardCheck| -> Vec<Vec<String>> {
+            c.findings
+                .iter()
+                .filter(|f| f.code == crate::error::Code::DrcAnnularRing)
+                .map(|f| f.refs.clone())
+                .collect()
+        };
+        let (_d, p, id) = placed_with(&[("boards/b/holes/m1.json".into(), hole(20_000_000))]);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        assert_eq!(ring(live.check()), [[format!("{id}:hole/m1")]]);
+        for x in [21_000_000, 22_000_000] {
+            let (_d2, p2, _) = placed_with(&[("boards/b/holes/m1.json".into(), hole(x))]);
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let c = live.check();
+            let d = live.dirty.as_ref().expect("an edit's dirty scope");
+            assert!(
+                drc::Find::new(&c.conn.built, &c.shapes, drc::Scope::Dirty(d)).in_pieces(),
+                "the hole's edit read from the pieces"
+            );
+            let fresh = drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(ring(c), ring(&fresh), "m1 at {x}");
+            assert_eq!(ring(c).len(), 1, "m1 at {x}: {:?}", c.findings);
+            assert_eq!(said(c), said(&fresh), "m1 at {x}");
+        }
     }
 
     /// #1615 under 21.C: two parts a merge gave one label, whose

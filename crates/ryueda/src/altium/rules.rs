@@ -11,7 +11,7 @@ use super::records::Props;
 use super::units::{self, Rounding};
 use crate::board::rules::{PairRule, PourRule, RuleSet, ViaInPad, ViaRule};
 use crate::error::Code;
-use crate::import::model::{Board, Design, NetRef, Note};
+use crate::import::model::{Board, Design, NetRef, Note, ViaInPadFrom};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// An Altium query, as far as ryueda's rules can say it.
@@ -297,7 +297,7 @@ pub fn apply(
     let drop = |p: &Props, notes: &mut Vec<Note>, reason: &str| {
         notes.push(rule_note(p, source, reason));
     };
-    const KINDS: [&str; 15] = [
+    const KINDS: [&str; 18] = [
         "Clearance",
         "Width",
         "RoutingVias",
@@ -313,11 +313,23 @@ pub fn apply(
         "PasteMaskExpansion",
         "MinimumAnnularRing",
         "ViasUnderSMD",
+        // ryueda 23.C (#1763).
+        "SilkToSilkClearance",
+        "MinimumSolderMaskSliver",
+        "SilkToSolderMaskClearance",
     ];
+    // Silk to silk and the mask sliver are judged between two objects
+    // too (ryueda 23.C review): a rule scoped on its second is that
+    // scope's, never the board's.
     let two_scopes = |k: &str| {
         matches!(
             k,
-            "Clearance" | "HoleToHoleClearance" | "ComponentClearance" | "PolygonConnect"
+            "Clearance"
+                | "HoleToHoleClearance"
+                | "ComponentClearance"
+                | "PolygonConnect"
+                | "SilkToSilkClearance"
+                | "MinimumSolderMaskSliver"
         )
     };
     for p in &doc.rules {
@@ -333,7 +345,19 @@ pub fn apply(
         };
         // A scope the simple forms can't say: a query, if it says it
         // (ryueda 16.C, #1549), a scoped rule after the rest.
-        let e1 = p.get("SCOPE1EXPRESSION").unwrap_or("All");
+        // Silk to mask (ryueda 23.C, plan 1561 Decision 2): Altium's first
+        // object is the mask opening, every one of which ryueda judges;
+        // the rule is scoped by its silk, the second.
+        let e1 = if *k == "SilkToSolderMaskClearance" {
+            let first = p.get("SCOPE1EXPRESSION").unwrap_or("All").trim();
+            if !first.eq_ignore_ascii_case("All") && !first.eq_ignore_ascii_case("IsPad") {
+                drop(p, notes, "scope");
+                continue;
+            }
+            p.get("SCOPE2EXPRESSION").unwrap_or("All")
+        } else {
+            p.get("SCOPE1EXPRESSION").unwrap_or("All")
+        };
         let e2 = two_scopes(k).then(|| p.get("SCOPE2EXPRESSION").unwrap_or("All"));
         if scope(e1).is_none() || e2.is_some_and(|e| scope(e).is_none()) {
             match (
@@ -584,10 +608,39 @@ pub fn apply(
                     ViaInPad::Forbidden
                 });
             }
+            // Altium's silk and mask-web rules (ryueda 23.C, #1763), at
+            // the rule's scope.
+            "SilkToSilkClearance" => match len(p, "SILKTOSILKCLEARANCE", r) {
+                Some(v) => set.silk_to_silk_nm = Some(v),
+                None => drop(p, notes, "constraint"),
+            },
+            "MinimumSolderMaskSliver" => match len(p, "MINSOLDERMASKWIDTH", r) {
+                Some(v) => set.mask_sliver_min_nm = Some(v),
+                None => drop(p, notes, "constraint"),
+            },
+            "SilkToSolderMaskClearance" => match len(p, "MINSILKSCREENTOMASKGAP", r) {
+                Some(v) => set.silk_to_mask_nm = Some(v),
+                None => drop(p, notes, "constraint"),
+            },
             "PlaneConnect" | "PlaneClearance" => {}
             _ => drop(p, notes, "scope"),
         }
     }
+    // Where the via-in-pad rule came from (ryueda 23.C, #1709): Altium
+    // judges vias in pads only by a ViasUnderSMD rule.
+    let said = chosen.keys().any(|(k, ..)| k == "ViasUnderSMD")
+        || compound.iter().any(|(_, k, ..)| *k == "ViasUnderSMD");
+    b.via_in_pad_from = Some(if said {
+        ViaInPadFrom::Rule {
+            source: source.to_owned(),
+            said: "ViasUnderSMD".to_owned(),
+        }
+    } else {
+        ViaInPadFrom::Unchecked {
+            source: source.to_owned(),
+            why: "Altium Designer doesn't check via-in-pad without a ViasUnderSMD rule".to_owned(),
+        }
+    });
     pours(doc, &chosen, b, refs, source, notes, r);
     scoped(doc, compound, b, refs, source, notes, r);
     preset(b, r);
@@ -709,6 +762,13 @@ fn scoped_set(kind: &str, p: &Props, r: &mut Rounding) -> Option<RuleSet> {
             } else {
                 ViaInPad::Forbidden
             });
+        }
+        "SilkToSilkClearance" => set.silk_to_silk_nm = Some(len(p, "SILKTOSILKCLEARANCE", r)?),
+        "MinimumSolderMaskSliver" => {
+            set.mask_sliver_min_nm = Some(len(p, "MINSOLDERMASKWIDTH", r)?);
+        }
+        "SilkToSolderMaskClearance" => {
+            set.silk_to_mask_nm = Some(len(p, "MINSILKSCREENTOMASKGAP", r)?);
         }
         _ => return None,
     }
@@ -963,6 +1023,10 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
         }
         if let Some(e) = s.edge_clearance_nm {
             p.edge_clearance_nm = p.edge_clearance_nm.min(e);
+        }
+        // The source's mask sliver rule (ryueda 23.C, #1763): gbpp's is 0.
+        if let Some(m) = s.mask_sliver_min_nm {
+            p.mask_bridge_nm = p.mask_bridge_nm.min(m);
         }
     }
     for (_, t) in b.tracks.values() {
@@ -1291,6 +1355,7 @@ mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            via_in_pad_from: None,
         }
     }
 
@@ -1495,6 +1560,14 @@ mod tests {
             &mut Rounding::default(),
         );
         assert_eq!(b.rules.via_in_pad, Some(ViaInPad::Forbidden));
+        // ryueda 23.C (#1709): where the rule came from.
+        assert_eq!(
+            b.via_in_pad_from,
+            Some(crate::import::model::ViaInPadFrom::Rule {
+                source: "b".into(),
+                said: "ViasUnderSMD".into(),
+            })
+        );
         assert_eq!(b.class_rules["PWR"].via_in_pad, Some(ViaInPad::Allowed));
         assert!(notes.is_empty(), "{notes:?}");
         // A disabled one is skipped, the preset's default kept.
@@ -1515,5 +1588,201 @@ mod tests {
             &mut Rounding::default(),
         );
         assert_eq!(b.rules.via_in_pad, None);
+        // ryueda 23.C (#1709): no rule, and Altium never judges them.
+        assert_eq!(
+            b.via_in_pad_from,
+            Some(crate::import::model::ViaInPadFrom::Unchecked {
+                source: "b".into(),
+                why: "Altium Designer doesn't check via-in-pad without a ViasUnderSMD rule".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn silk_and_sliver_rules_are_carried_at_their_scope() {
+        // ryueda 23.C (#1763): the owner's minimal-clean's two rules, a
+        // class's too, and a compound scope as a scoped rule.
+        let doc = PcbDoc {
+            classes: vec![props("|KIND=0|NAME=PWR|M0=VCC|M1=GND")],
+            rules: vec![
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SS|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|SILKTOSILKCLEARANCE=10mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MS|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|MINSOLDERMASKWIDTH=10mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MSP|PRIORITY=1|SCOPE1EXPRESSION=InNetClass('PWR')|MINSOLDERMASKWIDTH=4mil",
+                ),
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SSV|PRIORITY=1|SCOPE1EXPRESSION=IsVia or IsPad|SILKTOSILKCLEARANCE=6mil",
+                ),
+                props("|RULEKIND=MinimumSolderMaskSliver|NAME=MSX|PRIORITY=2|SCOPE1EXPRESSION=All"),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut d = design();
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut d,
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.silk_to_silk_nm, Some(254_000));
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
+        assert_eq!(b.class_rules["PWR"].mask_sliver_min_nm, Some(101_600));
+        let ssv = &b.scoped["altium-ssv"].rule;
+        assert_eq!(ssv.set.silk_to_silk_nm, Some(152_400));
+        // No value and a lower priority: MS wins, MSX is said.
+        let reasons: Vec<(&str, &str)> = notes
+            .iter()
+            .map(|n| {
+                (
+                    n.0.error.details["item"].as_str().unwrap_or(""),
+                    n.0.error.details["reason"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(reasons, [("MSX", "lower_priority")], "{notes:?}");
+    }
+
+    #[test]
+    fn silk_and_sliver_rules_keep_their_second_scope() {
+        // ryueda 23.C review: Altium judges both between two objects, so
+        // a rule scoped `All`/`InComponent('J1')` is J1's, never the
+        // board's, and doesn't beat the board-wide rule on priority.
+        let doc = PcbDoc {
+            rules: vec![
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SSA|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|SILKTOSILKCLEARANCE=10mil",
+                ),
+                props(
+                    "|RULEKIND=SilkToSilkClearance|NAME=SSJ|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=InComponent('J1')|SILKTOSILKCLEARANCE=2mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MSA|PRIORITY=2|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|MINSOLDERMASKWIDTH=10mil",
+                ),
+                props(
+                    "|RULEKIND=MinimumSolderMaskSliver|NAME=MSJ|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=InComponent('J1')|MINSOLDERMASKWIDTH=2mil",
+                ),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(b.rules.silk_to_silk_nm, Some(254_000));
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
+        let ssj = &b.scoped["altium-ssj"].rule;
+        assert_eq!(ssj.scope, crate::query::Query::Part("J1".into()));
+        assert_eq!(ssj.scope2, None);
+        assert_eq!(ssj.set.silk_to_silk_nm, Some(50_800));
+        let msj = &b.scoped["altium-msj"].rule;
+        assert_eq!(msj.scope, crate::query::Query::Part("J1".into()));
+        assert_eq!(msj.set.mask_sliver_min_nm, Some(50_800));
+    }
+
+    #[test]
+    fn silk_to_mask_is_scoped_by_its_silk_side() {
+        // ryueda 23.C (#1763, plan 1561 Decision 2): the first object is
+        // the mask opening; `IsPad` or `All` there is every opening, and
+        // the second scope is the silk's.
+        let rule = |name: &str, s1: &str, s2: &str, gap: &str| {
+            props(&format!(
+                "|RULEKIND=SilkToSolderMaskClearance|NAME={name}|PRIORITY=1|SCOPE1EXPRESSION={s1}|SCOPE2EXPRESSION={s2}|MINSILKSCREENTOMASKGAP={gap}|CLEARANCETOEXPOSEDCOPPER=TRUE"
+            ))
+        };
+        let doc = PcbDoc {
+            rules: vec![
+                rule("SM", "IsPad", "All", "10mil"),
+                rule("SMU", "IsPad", "InComponent('U1')", "4mil"),
+                rule("SMV", "IsVia", "All", "2mil"),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        let mut notes = Vec::new();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.silk_to_mask_nm, Some(254_000));
+        let u1 = &b.scoped["altium-smu"].rule;
+        assert_eq!(u1.set.silk_to_mask_nm, Some(101_600));
+        assert_eq!(u1.scope, crate::query::Query::Part("U1".into()));
+        let dropped: Vec<&str> = notes
+            .iter()
+            .map(|n| n.0.error.details["item"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(dropped, ["SMV"], "{notes:?}");
+    }
+
+    #[test]
+    fn fanout_under_pads_is_no_via_in_pad_rule() {
+        // Design 1509 (23.C): Fanout Control's "Under Pads" is a fanout
+        // preference, not a rule that vias may sit in pads.
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=FanoutControl|NAME=FU|PRIORITY=1|SCOPE1EXPRESSION=All|FANOUTSTYLE=UnderPads|FANOUTDIRECTION=Alternating",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.via_in_pad, None);
+        assert!(b.scoped.values().all(|s| s.rule.set.via_in_pad.is_none()));
+    }
+
+    #[test]
+    fn the_preset_is_no_stricter_than_the_sources_sliver_rule() {
+        // ryueda 23.C (#1763): gbpp states a 0 mil sliver; the board's
+        // own preset's floor comes down to it, as for clearances, so the
+        // rule isn't a fault under the preset.
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=MinimumSolderMaskSliver|NAME=MS|PRIORITY=1|SCOPE1EXPRESSION=All|MINSOLDERMASKWIDTH=0mil",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
+        assert!(b.preset.mask_bridge_nm > 0);
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(0));
+        assert_eq!(b.preset.mask_bridge_nm, 0);
     }
 }

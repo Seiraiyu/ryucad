@@ -161,7 +161,7 @@ impl Held {
                 footprint_ref: o.footprint.clone(),
                 footprint_error: fp.and_then(|i| errors[i].clone()),
                 nets,
-                dnp: crate::erc::occurrence_dnp(p, o),
+                dnp: crate::conn::dnp(p, o),
                 // Its library component's pin groups, as its pads: none
                 // listed, every pin is one group.
                 jumper: o.jumper.as_ref().map(|(state, j)| {

@@ -851,7 +851,8 @@ pub fn show(p: &Project, board: &str, builtin: bool) -> Result<Value> {
             serde_json::to_value(l.item.as_ref().map_err(Clone::clone)?).expect("serialises")
         }
     };
-    let mut out = json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json()});
+    let mut out = json!({"board": format!("board/{}", b.id), "revision": b.revision, "path": path(&b.id), "file": file, "rules": r.to_json(),
+           "floors": rules::floors(&r.preset).into_iter().map(|(k, v)| (k.to_owned(), json!(v))).collect::<serde_json::Map<String, Value>>()});
     if builtin {
         out["builtin"] = json!([rules::builtin_rule()]);
     }

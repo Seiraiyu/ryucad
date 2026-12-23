@@ -518,7 +518,9 @@ fn read_route<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     .contains(&kind)
     {
         FORMAT
-    } else if [HOLE_KIND, KEEPOUT_KIND].contains(&kind) {
+    } else if kind == HOLE_KIND {
+        super::file::HOLE_NEWEST
+    } else if kind == KEEPOUT_KIND {
         super::file::NEWEST_ITEM
     } else if kind == VIA_KIND {
         super::file::VIA_NEWEST
@@ -811,6 +813,23 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
     if h.drill_nm <= 0 {
         out.push(invalid("a hole's drill is positive", "/drill_nm"));
     }
+    // #1383: a ring and a net are a plated hole's; its ring is wider than
+    // its drill.
+    match (h.plated, h.pad_nm) {
+        (true, None) => out.push(invalid(
+            "a plated hole has a pad (its ring's diameter)",
+            "/pad_nm",
+        )),
+        (false, Some(_)) => out.push(invalid("only a plated hole has a pad", "/pad_nm")),
+        (true, Some(d)) if d <= h.drill_nm => out.push(invalid(
+            "a plated hole's pad is wider than its drill",
+            "/pad_nm",
+        )),
+        _ => {}
+    }
+    if h.net.is_some() && !h.plated {
+        out.push(invalid("only a plated hole has a net", "/net"));
+    }
     if out_of_range(&h.at) {
         out.push(range("/at"));
     }
@@ -942,6 +961,33 @@ impl BoardFiles {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1383: a ring and a net are a plated hole's, and its ring is wider
+    /// than its drill.
+    #[test]
+    fn a_plated_holes_ring_and_net_are_checked() {
+        let h = |plated: bool, pad: Option<i64>, net: Option<&str>| Hole {
+            at: [0, 0],
+            drill_nm: 3_200_000,
+            plated,
+            pad_nm: pad,
+            net: net.map(Into::into),
+            unused: Default::default(),
+            mcad: None,
+        };
+        let pointers = |x: Hole| -> Vec<String> {
+            hole_faults(&x)
+                .iter()
+                .map(|f| f.error.details["pointer"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+        assert!(pointers(h(true, Some(6_000_000), Some("rail:gnd"))).is_empty());
+        assert!(pointers(h(false, None, None)).is_empty());
+        assert_eq!(pointers(h(true, None, None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(true, Some(3_200_000), None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(false, Some(6_000_000), None)), ["/pad_nm"]);
+        assert_eq!(pointers(h(false, None, Some("rail:gnd"))), ["/net"]);
+    }
 
     #[test]
     fn a_via_layer_outside_its_span_or_a_bad_diameter_is_a_fault() {

@@ -4907,6 +4907,7 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "pdf-writer",
  "ryu-math",
+ "serde_json",
  "subsetter",
  "ttf-parser",
 ]
@@ -5293,6 +5294,7 @@ dependencies = [
  "num-bigint",
  "proptest",
  "rayon",
+ "ryu-draw",
  "ryu-math",
  "ryu-name",
  "ryukei-testkit",

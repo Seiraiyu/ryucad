@@ -728,19 +728,28 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(one["insert"]["solids"].as_array().unwrap().len(), 2);
-        // The part's inspect counts them under the insert, not one by one.
+        // The part's inspect counts them under the insert, and lists each
+        // briefly by its key, without its entities (#1700, Q2215).
         let all = call(&mut s, "inspect", json!({"part": "enclosure"})).unwrap();
         assert_eq!(
             all["inserts"],
             json!([{"feature": "pcb", "of": "pcb", "rev": "working", "solids": 2}])
         );
-        assert!(
-            all["bodies"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .all(|b| !b["feature"].as_str().unwrap().contains('/'))
-        );
+        let brief: Vec<&serde_json::Value> = all["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["inserted"] == true)
+            .collect();
+        assert_eq!(brief.len(), 2, "{all}");
+        for b in brief {
+            assert_eq!(b["feature"], "pcb", "{b}");
+            assert!(b["solid"].as_str().unwrap().starts_with("pcb/"), "{b}");
+            assert!(
+                b.get("faces").is_none() && b["counts"]["faces"].as_u64() > Some(0),
+                "{b}"
+            );
+        }
     }
 
     /// [`boarded`] in a Git repository: pcb released at A, then changed by

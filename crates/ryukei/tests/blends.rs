@@ -1341,6 +1341,62 @@ fn a_triangular_gussets_edges_are_capped() {
         );
     }
 }
+/// #1885: each side of the gusset is one sharp edge that both of its
+/// capped trims split; after the loop that edge's name is on exactly one
+/// edge of the result. And the loop at tips larger than the long fillets
+/// (0.5/2, 1/2, 1/1.5 and 2/2.5 mm), with the 2/2 and 2/0.5 mm cases,
+/// encloses [`loop_volume`].
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_gussets_loop_keeps_each_sharp_edge_once_and_takes_larger_tips() {
+    let g = gusset(40.0, 35.0);
+    let b = &g.body;
+    // The slope's edges on the gusset's two sides, y = 17 and y = 23,
+    // from (45, y, 5) to (5, y, 40).
+    let sharp = edges_where(b, |p, q| {
+        let side = |y: f64| at(y, 17.0) || at(y, 23.0);
+        let ends = |p: [f64; 3], q: [f64; 3]| {
+            at(p[0], 45.0) && at(p[2], 5.0) && at(q[0], 5.0) && at(q[2], 40.0)
+        };
+        side(p[1]) && at(p[1], q[1]) && (ends(p, q) || ends(q, p))
+    });
+    assert_eq!(sharp.len(), 2, "{sharp:?}");
+    let tips: Vec<Name> = g.foot_tip.iter().chain(&g.up_tip).copied().collect();
+    for (r, rt) in [
+        (2.0, 2.0),
+        (2.0, 0.5),
+        (0.5, 2.0),
+        (1.0, 2.0),
+        (1.0, 1.5),
+        (2.0, 2.5),
+    ] {
+        let all: Vec<EdgeBlend> = g
+            .foot
+            .iter()
+            .chain(&g.up)
+            .map(|&e| mm_fillet(e, r))
+            .chain(tips.iter().map(|&e| mm_fillet(e, rt)))
+            .collect();
+        let (out, _) = blend(K, b, &all).unwrap();
+        assert_eq!(check_intersections(&out), [], "r {r} rt {rt}");
+        for &n in &sharp {
+            let on = out
+                .edges()
+                .filter(|&e| out.edge(e).unwrap().name == n)
+                .count();
+            assert_eq!(on, 1, "r {r} rt {rt}: {n:?} on {on} edges");
+        }
+        near(
+            volume(&out, 1e-6) / (MM * MM * MM),
+            loop_volume(&g, r, rt),
+            loop_bound(&g, r, rt),
+        );
+    }
+}
+
 /// Seeded gussets (#1816): legs `40 cos α` and `40 sin α` mm for a tip
 /// angle α from 20° to 70°, the long edges at 0.5 to 2 mm and the tips at
 /// 0.25 to 2.5 mm. Every closed loop builds, checks clean and encloses

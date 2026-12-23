@@ -12,10 +12,12 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "ryuplm.import";
-/// The newest mapping format: 3 since design 1028's compliance and cost
-/// targets, `split` and `substance` (2 since design 935's tree readers); a
-/// mapping is written at the lowest format that holds what it uses.
-pub const FORMAT: u64 = 3;
+/// The newest mapping format: 4 since ryuplm 10.C's constants and
+/// `aml.incomplete` (#1445, #1446), 3 since design 1028's compliance and
+/// cost targets, `split` and `substance`, 2 since design 935's tree
+/// readers; a mapping is written at the lowest format that holds what it
+/// uses.
+pub const FORMAT: u64 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReaderKind {
@@ -65,10 +67,13 @@ pub enum Case {
 }
 
 /// One target's source column and transforms, applied in the order the
-/// fields are declared here.
+/// fields are declared here; or a constant (#1446), which has neither.
 #[derive(Clone, Debug)]
 pub struct Field {
+    /// The column; empty for a constant.
     pub from: String,
+    /// A constant: every row's value, judged as a mapped one.
+    pub value: Option<String>,
     pub trim: bool,
     pub regex: Option<regex_lite::Regex>,
     pub values: BTreeMap<String, String>,
@@ -84,6 +89,7 @@ pub struct Field {
 impl PartialEq for Field {
     fn eq(&self, o: &Field) -> bool {
         self.from == o.from
+            && self.value == o.value
             && self.trim == o.trim
             && self.regex.as_ref().map(regex_lite::Regex::as_str)
                 == o.regex.as_ref().map(regex_lite::Regex::as_str)
@@ -100,6 +106,7 @@ impl Field {
     pub fn from(column: &str) -> Field {
         Field {
             from: column.to_owned(),
+            value: None,
             trim: false,
             regex: None,
             values: BTreeMap::new(),
@@ -110,6 +117,29 @@ impl Field {
             substance: None,
         }
     }
+
+    /// A constant field: `value` on every row.
+    pub fn constant(value: &str) -> Field {
+        Field {
+            value: Some(value.to_owned()),
+            ..Field::from("")
+        }
+    }
+
+    /// The column the field reads; `None` for a constant.
+    pub fn column(&self) -> Option<&str> {
+        self.value.is_none().then_some(self.from.as_str())
+    }
+}
+
+/// What a row whose AML group has one half, or only a status or a
+/// declaration, does (#1445): refused at its row (the default), or the
+/// entry left out with an `import_aml_incomplete` warning.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Incomplete {
+    #[default]
+    Refuse,
+    Skip,
 }
 
 /// A class rule: when every named column's trimmed cell equals its value
@@ -172,6 +202,8 @@ pub struct Mapping {
     pub bom: Option<Bom>,
     pub history: Option<History>,
     pub numbers: Numbers,
+    /// `aml.incomplete` (#1445).
+    pub incomplete: Incomplete,
 }
 
 /// Whether `n` may name a mapping: 1 to 63 of a-z, 0-9, `_` and `-`.
@@ -273,10 +305,32 @@ fn dates(v: Value, at: &str) -> Result<Vec<DatePattern>> {
         .collect()
 }
 
-/// A field object at `at`: its column and transforms.
+/// A field object at `at`: its column and transforms, or a constant
+/// (`value`, #1446), which takes neither.
 fn field(body: &Value, at: &str) -> Result<Field> {
     let mut fo = Obj::new(body, at)?;
-    let mut field = Field::from(&column(fo.take("from")?, &format!("{at}/from"))?);
+    let mut field = match (fo.take_opt("from"), fo.take_opt("value")) {
+        (Some(_), Some(_)) => {
+            return Err(invalid(
+                &format!("{at}/value"),
+                "a field takes from, a column, or value, a constant, not both",
+            ));
+        }
+        (Some(c), None) => Field::from(&column(c, &format!("{at}/from"))?),
+        (None, Some(v)) => {
+            let v = text(v, &format!("{at}/value"))?;
+            if v.is_empty() {
+                return Err(invalid(&format!("{at}/value"), "a constant isn't empty"));
+            }
+            Field::constant(&v)
+        }
+        (None, None) => {
+            return Err(invalid(
+                &format!("{at}/from"),
+                "a field takes from, a column, or value, a constant",
+            ));
+        }
+    };
     if let Some(x) = fo.take_opt("trim") {
         field.trim = x
             .as_bool()
@@ -338,6 +392,12 @@ fn field(body: &Value, at: &str) -> Result<Field> {
         });
     }
     fo.finish()?;
+    if field.value.is_some() && field != Field::constant(field.value.as_deref().unwrap_or("")) {
+        return Err(invalid(
+            &format!("{at}/value"),
+            "a constant takes no transform: write the value as it should be",
+        ));
+    }
     if field.date.is_some() && field.unit.is_some() {
         return Err(invalid(at, "a field takes date or unit, not both"));
     }
@@ -346,6 +406,9 @@ fn field(body: &Value, at: &str) -> Result<Field> {
 
 /// A field as a mapping writes it.
 fn field_json(f: &Field) -> Value {
+    if let Some(v) = &f.value {
+        return json!({"value": v});
+    }
     let mut o = json!({"from": f.from});
     if f.trim {
         o["trim"] = json!(true);
@@ -656,7 +719,13 @@ impl Mapping {
                         .map(|x| match x {
                             Value::String(c) if !c.trim().is_empty() => Ok(Field::from(&c)),
                             Value::String(_) => Err(invalid(&at, "a column's name")),
-                            Value::Object(_) => field(&x, &at),
+                            Value::Object(_) => match field(&x, &at)? {
+                                f if f.value.is_some() => Err(invalid(
+                                    &format!("{at}/value"),
+                                    "a history part is read from a column",
+                                )),
+                                f => Ok(f),
+                            },
                             _ => Err(invalid(&at, "a column's name, or a field")),
                         })
                         .transpose()
@@ -709,6 +778,21 @@ impl Mapping {
                 "a history mapping has no bom: revisions of structure aren't imported",
             ));
         }
+        let incomplete = match o.take_opt("aml") {
+            None => Incomplete::Refuse,
+            Some(a) => {
+                let mut ao = Obj::new(&a, "/aml")?;
+                let i = match ao.take("incomplete")?.as_str() {
+                    Some("refuse") => Incomplete::Refuse,
+                    Some("skip") => Incomplete::Skip,
+                    _ => {
+                        return Err(invalid("/aml/incomplete", "incomplete is refuse or skip"));
+                    }
+                };
+                ao.finish()?;
+                i
+            }
+        };
         let numbers = match o.take_opt("numbers").as_ref().map(Value::as_str) {
             None | Some(Some("keep")) => Numbers::Keep,
             Some(Some("assign")) => Numbers::Assign(None),
@@ -732,6 +816,12 @@ impl Mapping {
                 ));
             }
             _ => {}
+        }
+        if fields.get("number").is_some_and(|f| f.value.is_some()) {
+            return Err(invalid(
+                "/fields/number/value",
+                "a constant number would give every row one number: map it from a column",
+            ));
         }
         for (t, f) in &fields {
             if f.substance.is_some() && !t.ends_with(".substances") {
@@ -763,6 +853,14 @@ impl Mapping {
                     .flatten()
                     .any(|f| f.split.is_some())
             });
+        if format < 4
+            && (incomplete == Incomplete::Skip || fields.values().any(|f| f.value.is_some()))
+        {
+            return Err(invalid(
+                "/format",
+                "constants and aml.incomplete need format 4",
+            ));
+        }
         if format < 3 && newer {
             return Err(invalid(
                 "/format",
@@ -792,6 +890,7 @@ impl Mapping {
             bom,
             history,
             numbers,
+            incomplete,
         })
     }
 
@@ -822,7 +921,9 @@ impl Mapping {
         if r.lines {
             reader["lines"] = json!(true);
         }
-        let format = if self.needs_format_3() {
+        let format = if self.needs_format_4() {
+            4
+        } else if self.needs_format_3() {
             3
         } else if self.needs_format_2() {
             2
@@ -896,6 +997,9 @@ impl Mapping {
             }
             v["history"] = o;
         }
+        if self.incomplete == Incomplete::Skip {
+            v["aml"] = json!({"incomplete": "skip"});
+        }
         match &self.numbers {
             Numbers::Keep => v["numbers"] = json!("keep"),
             Numbers::Assign(s) => {
@@ -910,6 +1014,12 @@ impl Mapping {
 
     pub fn to_text(&self) -> String {
         crate::canonical::to_string(&self.to_json())
+    }
+
+    /// Whether this mapping is written at format 4 (ryuplm 10.C): a
+    /// constant, or `aml.incomplete: skip`.
+    pub fn needs_format_4(&self) -> bool {
+        self.incomplete == Incomplete::Skip || self.fields.values().any(|f| f.value.is_some())
     }
 
     /// Whether this mapping is written at format 3 (design 1028): a
@@ -961,7 +1071,7 @@ impl Mapping {
     /// rule's and the BOM's.
     pub fn columns(&self) -> BTreeSet<&str> {
         let mut c: BTreeSet<&str> = BTreeSet::from([self.key.as_str()]);
-        c.extend(self.fields.values().map(|f| f.from.as_str()));
+        c.extend(self.fields.values().filter_map(Field::column));
         c.extend(
             self.class
                 .iter()
@@ -1362,6 +1472,50 @@ pub(crate) mod tests {
                 json!({"format": 1, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n", "date": ["serial"]}}}),
                 "/format",
             ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}, "make_buy": {"from": "s", "value": "buy"}}}),
+                "/fields/make_buy/value",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}, "make_buy": {"value": "buy", "trim": true}}}),
+                "/fields/make_buy/value",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}, "make_buy": {"value": ""}}}),
+                "/fields/make_buy/value",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}, "make_buy": {"value": 3}}}),
+                "/fields/make_buy/value",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}, "make_buy": {"trim": true}}}),
+                "/fields/make_buy/from",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"value": "N-1"}}}),
+                "/fields/number/value",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}}, "history": {"revision": "r", "state": {"value": "Released"}}}),
+                "/history/state/value",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}}, "aml": {"incomplete": "warn"}}),
+                "/aml/incomplete",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}}, "aml": {}}),
+                "/aml/incomplete",
+            ),
+            (
+                json!({"format": 4, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}}, "aml": {"incomplete": "skip", "when": {}}}),
+                "/aml/when",
+            ),
+            (
+                json!({"format": 3, "kind": "ryuplm.import", "reader": {"type": "csv"}, "key": "k", "fields": {"number": {"from": "n"}, "unit": {"value": "each"}}}),
+                "/format",
+            ),
         ];
         for (v, at) in cases {
             let e = Mapping::read("m", crate::canonical::to_string(&v).as_bytes()).unwrap_err();
@@ -1414,5 +1568,51 @@ pub(crate) mod tests {
         assert!(file_matches("items*.csv", "items-2026.csv"));
         assert!(file_matches("bom?.csv", "bom1.csv"));
         assert!(!file_matches("*.csv", "items.xlsx"));
+    }
+
+    #[test]
+    fn constants_and_aml_incomplete_need_format_4() {
+        let mut v = erp();
+        v["fields"]["make_buy"] = json!({"value": "buy"});
+        v["aml"] = json!({"incomplete": "skip"});
+        assert_eq!(
+            Mapping::from_json("erp", &v).unwrap_err().details["pointer"],
+            "/format"
+        );
+        v["format"] = json!(4);
+        let m = Mapping::from_json("erp", &v).unwrap();
+        assert_eq!(m.fields["make_buy"], Field::constant("buy"));
+        assert_eq!(m.fields["make_buy"].column(), None);
+        assert_eq!(m.incomplete, Incomplete::Skip);
+        assert_eq!(m.to_json(), v);
+        assert_eq!(Mapping::read("erp", m.to_text().as_bytes()).unwrap(), m);
+        assert!(!m.columns().contains(""), "a constant reads no column");
+        assert!(!m.columns().contains("Source"), "nor the one it replaced");
+        // Either alone is format 4.
+        let mut c = erp();
+        c["format"] = json!(4);
+        c["fields"]["unit"] = json!({"value": "each"});
+        assert_eq!(
+            Mapping::from_json("erp", &c).unwrap().to_json()["format"],
+            4
+        );
+        let mut a = erp();
+        a["format"] = json!(4);
+        a["aml"] = json!({"incomplete": "skip"});
+        assert_eq!(
+            Mapping::from_json("erp", &a).unwrap().to_json()["format"],
+            4
+        );
+        // refuse is the default, written as nothing: erp stays format 1.
+        let mut r = erp();
+        r["aml"] = json!({"incomplete": "refuse"});
+        assert_eq!(Mapping::from_json("erp", &r).unwrap().to_json(), erp());
+        // A newer format than this ryuplm reads asks for an upgrade, as
+        // this one at format 4 does of a ryuplm reading up to 3.
+        let mut n = v.clone();
+        n["format"] = json!(5);
+        let e = Mapping::read("erp", crate::canonical::to_string(&n).as_bytes()).unwrap_err();
+        assert_eq!(e.code, Code::ImportMappingInvalid);
+        assert!(e.message.contains("reads up to 4. Upgrade ryuplm"), "{e}");
     }
 }
