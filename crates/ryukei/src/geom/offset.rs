@@ -26,6 +26,14 @@ const MAX_CELLS: usize = 1 << 14;
 /// spline ellipsoid's in 802.
 const MIXED_CELLS: usize = 1 << 12;
 
+/// The most cells a fold's survey ([`Want::Survey`]) or a part's
+/// certificate ([`Want::Part`]) reads. Neither polls a cancel, so this is
+/// their bound. The most read by any that builds is 19,456, a spline
+/// ellipsoid's, both ways; `global_offsets` 10,592, the fold census 378
+/// (ryukei 31.D). Out of cells, a face's folds aren't traced and it is
+/// left whole, and a part fails `Degenerate`.
+const FOLD_CELLS: usize = 1 << 15;
+
 /// Which certificate [`Offset::certify`] runs (design 1448). `Plain` is
 /// 17.A's, but for cells touching a pole. `Centred` runs only where
 /// `Plain` ran out of cells or depth, so that every offset `Plain`
@@ -660,6 +668,7 @@ impl Offset {
         let cap = match (want, pass) {
             (Want::One { .. }, Pass::Plain) => MAX_CELLS,
             (Want::Mixed, _) => MIXED_CELLS,
+            (Want::Survey | Want::Part { .. }, _) => FOLD_CELLS,
             _ => CENTRED_CELLS,
         };
         let mut unsettled: Vec<Cell> = Vec::new();
