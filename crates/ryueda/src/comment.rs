@@ -312,19 +312,6 @@ pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, Loaded<Comment>>, Vec<Faul
     Ok((out, faults))
 }
 
-/// A board reference's board, by ID, and the reference with the board's
-/// ID; `None` for a sheet's reference.
-pub fn board_of(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
-    let Some((prefix, rest)) = reference.split_once(':') else {
-        return Ok(None);
-    };
-    match crate::board::cmd::find(p, prefix) {
-        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
-        Err(e) if e.code == Code::BoardNotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// Each board's scene owners, asked once: `None` for a board that doesn't
 /// build.
 #[derive(Default)]
@@ -377,7 +364,7 @@ fn boards_pinned<'a>(
     for c in comments {
         for pin in &c.pins {
             if let Some(r) = &pin.reference
-                && let Ok(Some((b, _))) = board_of(p, r)
+                && let Ok(Some((b, _))) = crate::refs::board_reference(p, r)
             {
                 out.insert(b);
             }
@@ -502,7 +489,7 @@ fn place_of(p: &Project, owners: &Owners, pin: &Pin) -> Value {
             Err(_) => gone("library_gone"),
         };
     }
-    match board_of(p, r) {
+    match crate::refs::board_reference(p, r) {
         Ok(Some((board, reference))) => {
             match on_board(p, owners, &board, &reference, pin.occurrence.as_deref()) {
                 Some((now, at)) => {
@@ -609,7 +596,7 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
             field: asked.field.clone(),
         });
     }
-    let (reference, occurrence, board) = match board_of(p, r)? {
+    let (reference, occurrence, board) = match crate::refs::board_reference(p, r)? {
         Some((board, reference)) => {
             let occurrence = occurrence_of(p, &board, &reference);
             (reference, occurrence, Some(board))
@@ -641,11 +628,9 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
     // Where a board item is drawn is kept, so a moved one is told apart
     // from a gone one; a sheet's boxes move with every relayout (a value
     // written longer), so a sheet's pin keeps none.
-    if pin
-        .reference
-        .as_deref()
-        .is_some_and(|r| r.contains(':') && board_of(p, r).ok().flatten().is_some())
-    {
+    if pin.reference.as_deref().is_some_and(|r| {
+        r.contains(':') && crate::refs::board_reference(p, r).ok().flatten().is_some()
+    }) {
         pin.was = serde_json::from_value(at["box"].clone()).ok();
     }
     Ok(pin)

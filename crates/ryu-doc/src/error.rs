@@ -2223,6 +2223,14 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
+    /// ryueda: a reference that names more than one object (ryueda 15.D,
+    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// ryueda warning: a reference read in another spelling than the
+    /// object's own (a net's ID in another case, ryueda 15.D);
+    /// `details.given` and `details.canonical`.
+    RefSpelling,
 }
 
 impl Code {
@@ -2947,6 +2955,8 @@ impl Code {
         Code::FontUnsupported,
         Code::GlyphMissing,
         Code::TextIslands,
+        Code::AmbiguousRef,
+        Code::RefSpelling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -4354,6 +4364,8 @@ mod tests {
             (Code::LintMandatory, "lint_mandatory"),
             (Code::RuleInvalid, "rule_invalid"),
             (Code::RuleOverridden, "rule_overridden"),
+            (Code::AmbiguousRef, "ambiguous_ref"),
+            (Code::RefSpelling, "ref_spelling"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

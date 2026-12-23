@@ -825,48 +825,49 @@ pub fn method_of(words: &[&str]) -> Option<&'static str> {
 
 /// Every method's params schema: `Request`'s `oneOf` arm for it, its
 /// `params` with the `$defs` it refers to.
-static PARAMS: LazyLock<std::collections::BTreeMap<String, Value>> = LazyLock::new(|| {
-    let root = schema_of::<crate::proto::Request>().to_value();
-    let mut defs = root.get("$defs").cloned().unwrap_or(Value::Null);
-    // Each arm is a `$ref` to its method's definition (`Request` derives
-    // with ref variants); those definitions are the arms, not types a
-    // method's params refer to, so they leave `$defs`.
-    let arms: Vec<Value> = root["oneOf"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|arm| {
-            match arm["$ref"]
-                .as_str()
-                .and_then(|r| r.strip_prefix("#/$defs/"))
-            {
-                Some(name) => defs[name].clone(),
-                None => arm.clone(),
-            }
-        })
-        .collect();
-    if let Some(d) = defs.as_object_mut() {
-        for arm in &arms {
-            if let Some(m) = arm["properties"]["method"]["const"].as_str() {
-                d.remove(m);
+pub(crate) static PARAMS: LazyLock<std::collections::BTreeMap<String, Value>> =
+    LazyLock::new(|| {
+        let root = schema_of::<crate::proto::Request>().to_value();
+        let mut defs = root.get("$defs").cloned().unwrap_or(Value::Null);
+        // Each arm is a `$ref` to its method's definition (`Request` derives
+        // with ref variants); those definitions are the arms, not types a
+        // method's params refer to, so they leave `$defs`.
+        let arms: Vec<Value> = root["oneOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|arm| {
+                match arm["$ref"]
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("#/$defs/"))
+                {
+                    Some(name) => defs[name].clone(),
+                    None => arm.clone(),
+                }
+            })
+            .collect();
+        if let Some(d) = defs.as_object_mut() {
+            for arm in &arms {
+                if let Some(m) = arm["properties"]["method"]["const"].as_str() {
+                    d.remove(m);
+                }
             }
         }
-    }
-    arms.iter()
-        .filter_map(|arm| {
-            let method = arm["properties"]["method"]["const"].as_str()?.to_owned();
-            let mut params = arm["properties"]["params"].clone();
-            if let Some(o) = params.as_object_mut() {
-                o.insert(
-                    "$schema".into(),
-                    "https://json-schema.org/draft/2020-12/schema".into(),
-                );
-                o.insert("$defs".into(), defs.clone());
-            }
-            Some((method, params))
-        })
-        .collect()
-});
+        arms.iter()
+            .filter_map(|arm| {
+                let method = arm["properties"]["method"]["const"].as_str()?.to_owned();
+                let mut params = arm["properties"]["params"].clone();
+                if let Some(o) = params.as_object_mut() {
+                    o.insert(
+                        "$schema".into(),
+                        "https://json-schema.org/draft/2020-12/schema".into(),
+                    );
+                    o.insert("$defs".into(), defs.clone());
+                }
+                Some((method, params))
+            })
+            .collect()
+    });
 
 /// `method`'s params schema.
 pub fn params(method: &str) -> Option<Value> {
