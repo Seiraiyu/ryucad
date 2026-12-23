@@ -2159,6 +2159,14 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryueda: a reference that names more than one object (ryueda 15.D,
+    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// ryueda warning: a reference read in another spelling than the
+    /// object's own (a net's ID in another case, ryueda 15.D);
+    /// `details.given` and `details.canonical`.
+    RefSpelling,
 }
 
 impl Code {
@@ -2865,6 +2873,8 @@ impl Code {
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::AmbiguousRef,
+        Code::RefSpelling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -4218,6 +4228,8 @@ mod tests {
             (Code::LintMandatory, "lint_mandatory"),
             (Code::RuleInvalid, "rule_invalid"),
             (Code::RuleOverridden, "rule_overridden"),
+            (Code::AmbiguousRef, "ambiguous_ref"),
+            (Code::RefSpelling, "ref_spelling"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

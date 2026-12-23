@@ -321,6 +321,8 @@ pub fn answer(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     let Call { req, preview } = call;
+    // What the request's references were read as (ryueda 15.D).
+    crate::refs::begin();
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
@@ -550,7 +552,7 @@ pub fn answer(
         publish_boards(l, session);
         publish_comments(l, session);
     }
-    result
+    crate::refs::answered(result)
 }
 
 /// A batch's answer with the project's revision after it (ryueda 15.B),
