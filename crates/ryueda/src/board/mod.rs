@@ -39,6 +39,8 @@ pub mod live;
 pub mod load;
 pub mod mcad;
 pub mod measure;
+pub mod meshcache;
+pub mod model3d;
 pub mod near;
 pub mod occ;
 pub mod opening;

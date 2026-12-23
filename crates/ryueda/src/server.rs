@@ -549,6 +549,7 @@ pub fn answer(
         publish_pdm(l, session);
         publish_boards(l, session);
         publish_comments(l, session);
+        publish_models(l, session);
     }
     result
 }
@@ -712,6 +713,7 @@ pub(crate) fn working(
             &format,
             sheet.as_deref(),
         ),
+        Request::BoardModelMesh { key } => crate::board::model3d::mesh_answer(session, &key),
         Request::BoardScene {
             board,
             layers,
@@ -3651,6 +3653,9 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardModel3d { board, since, wait } => {
+            crate::board::model3d::run(session, &board, since.as_deref(), wait)
+        }
         Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
             session,
             &board,
@@ -4165,6 +4170,7 @@ fn dispatch(
         | Request::BoardDocumentExport { .. }
         | Request::BoardExport { .. }
         | Request::BoardScene { .. }
+        | Request::BoardModelMesh { .. }
         | Request::FootprintRender { .. }
         | Request::SymbolRender { .. }
         | Request::CommentAdd { .. }
@@ -4986,6 +4992,15 @@ pub fn publish_pdm(live: &mut Live<Eda>, session: &mut Session) {
 /// were last told (ryueda 7.E): its revision, what the change added and
 /// removed, and its counts. A board first seen while watched is told
 /// whole. Nothing is checked while nobody watches `boards`.
+/// `model3d.meshed` for each footprint model meshed (or failed) since
+/// last told (ryueda 19.F): `{key, ok, error?}`, to the 3D board's
+/// watchers, which then ask `board.model_mesh`.
+pub fn publish_models(live: &mut Live<Eda>, session: &mut Session) {
+    for told in session.models().take_told() {
+        live.hub.send(Topic::Models, "model3d.meshed", &told);
+    }
+}
+
 pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
     if !live.hub.watches_topic(Topic::Boards) {
         live.seen.boards.clear();
@@ -5065,6 +5080,7 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
         publish_merge(live, s);
         publish_pdm(live, s);
         publish_boards(live, s);
+        publish_models(live, s);
         Ok(())
     });
 }

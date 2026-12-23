@@ -3453,6 +3453,30 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "out")]
         check: Option<PathBuf>,
     },
+    /// What the 3D board draws (ryueda 19.F): the stackup's heights,
+    /// each part's models (their keys and poses) or its placeholder and
+    /// why (no_model, scaled, no_mesher, mesh_failed), and each mesh's
+    /// state. Models not yet meshed are meshed by ryucad (RYUCAD_EXE,
+    /// beside ryueda, or on PATH) in the background; ask again, or watch
+    /// for model3d.meshed. With --out, model3d.json and each meshed
+    /// model as <key>.mesh (ryucad.mesh.1) and <key>.looks.json.
+    Model3d {
+        board: String,
+        /// A folder to write the answer and the meshes into.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// The token of an earlier answer: an unchanged board answers its
+        /// meshes alone.
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// One model's mesh into --out as ryucad.mesh.1, by the key board
+    /// model3d gives; its colours in the answer's looks (ryueda 19.F).
+    ModelMesh {
+        key: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
     /// drills, the BOM and pick and place, each of the board's documents
     /// as a PDF, and manifest.json. Refused
@@ -9390,6 +9414,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 expected_revision: expect.expect.clone(),
             }
         }
+        Command::Board(BoardCmd::Model3d { board, since, out }) => Request::BoardModel3d {
+            board: board.clone(),
+            since: since.clone(),
+            wait: out.is_some(),
+        },
+        Command::Board(BoardCmd::ModelMesh { key, .. }) => {
+            Request::BoardModelMesh { key: key.clone() }
+        }
         Command::Board(BoardCmd::Mcad {
             board, vias, check, ..
         }) => Request::BoardMcad {
@@ -9956,6 +9988,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["opened"] = json!(true);
         return Ok(result);
     }
+    if let Command::Board(BoardCmd::Model3d { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        write_model3d(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
         let mut result = a.result;
         write_mcad(&here.join(out), &mut result)?;
@@ -10064,6 +10102,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     | Command::Board(BoardCmd::Document(DocumentCmd::Render { out, .. }))
     | Command::Board(BoardCmd::Document(DocumentCmd::Export { out, .. }))
     | Command::Board(BoardCmd::Scene { out: Some(out), .. })
+    | Command::Board(BoardCmd::ModelMesh { out, .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Symbol(SymbolCmd::Render { out, .. })
     | Command::Output { out, .. }
@@ -10125,6 +10164,31 @@ fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
         .with("param", "out")
         .with("path", dir.to_string_lossy()));
     }
+    Ok(())
+}
+
+/// `board model3d`'s answer into `dir` (ryueda 19.F): `model3d.json`,
+/// and each cached mesh copied from its `path` to `<key>.mesh`, its
+/// colours beside it as `<key>.looks.json`. A mesh not yet made is
+/// left out; the answer still says it is pending.
+fn write_model3d(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+    for m in result["meshes"].as_array_mut().into_iter().flatten() {
+        let Some(path) = m.as_object_mut().and_then(|o| o.remove("path")) else {
+            continue;
+        };
+        let (Some(src), Some(key)) = (path.as_str(), m["key"].as_str()) else {
+            continue;
+        };
+        let src = std::path::Path::new(src);
+        let bytes = std::fs::read(src).map_err(|e| Error::io(src, &e))?;
+        ryueda::source::write_atomic(&dir.join(format!("{key}.mesh")), &bytes)?;
+        let looks = src.with_extension("looks.json");
+        let bytes = std::fs::read(&looks).map_err(|e| Error::io(&looks, &e))?;
+        ryueda::source::write_atomic(&dir.join(format!("{key}.looks.json")), &bytes)?;
+    }
+    let text = serde_json::to_string_pretty(result).expect("JSON");
+    ryueda::source::write_atomic(&dir.join("model3d.json"), text.as_bytes())?;
     Ok(())
 }
 

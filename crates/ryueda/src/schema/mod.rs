@@ -682,6 +682,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("board.group.move", &["board", "group", "move"]),
     ("board.group.flip", &["board", "group", "flip"]),
     ("board.mcad", &["board", "mcad"]),
+    ("board.model3d", &["board", "model3d"]),
+    ("board.model_mesh", &["board", "model-mesh"]),
     ("board.envelope.apply", &["board", "envelope", "apply"]),
     ("board.envelope.detach", &["board", "envelope", "detach"]),
     ("board.export", &["board", "export"]),
