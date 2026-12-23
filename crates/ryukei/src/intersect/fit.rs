@@ -379,7 +379,9 @@ fn pcurve_bound(
             meter,
         ))
     }
-    go(s, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    crate::timing::timed(crate::timing::Phase::LiftBound, || {
+        go(s, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    })
 }
 
 /// The box of a polynomial piece's `k`-th derivative's control points
@@ -538,7 +540,9 @@ fn sheet_pcurve_bound(
         ))
     }
     let sheet = Sheet::of(s);
-    go(s, &sheet, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    crate::timing::timed(crate::timing::Phase::LiftBound, || {
+        go(s, &sheet, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    })
 }
 
 /// The value and first two derivatives of a polynomial piece at `x`, by

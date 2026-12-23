@@ -31,6 +31,7 @@ pub(crate) mod split;
 pub mod sweep;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod timing;
 pub mod tol;
 pub mod topo;
 pub mod tweak;

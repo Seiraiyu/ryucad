@@ -143,11 +143,15 @@ impl Span<'_> {
     ) -> Result<(), Failure> {
         let (pc, h) = piece(a, b)?;
         let curve = Curve2::Nurbs2(Arc::new(pc.clone()));
-        let lifted = fit_along_from(self.surface, &curve, [0.0, h], 1, self.m)?;
-        let worst = bounds(self.field, &lifted.pcurve, self.anchors, self.m)?
-            .iter()
-            .map(|s| s.1)
-            .fold(0.0, f64::max);
+        let lifted = crate::timing::timed(crate::timing::Phase::Lift, || {
+            fit_along_from(self.surface, &curve, [0.0, h], 1, self.m)
+        })?;
+        let worst = crate::timing::timed(crate::timing::Phase::FBound, || {
+            bounds(self.field, &lifted.pcurve, self.anchors, self.m)
+        })?
+        .iter()
+        .map(|s| s.1)
+        .fold(0.0, f64::max);
         let short = h <= 1e-12 * (1.0 + a.at.x.abs() + a.at.y.abs());
         if worst <= LINEAR_RESOLUTION || halvings == 0 || short || *count + 1 >= MAX_POINTS {
             out.push(SpanFit { lifted, worst });
