@@ -1176,8 +1176,10 @@ impl View {
             }
         }
         for r in sheet.1 {
-            if let Some(p @ Place::Edge(_)) = picker.place(&r) {
-                lines.push((p, style::CHOSEN));
+            for p in picker.places(&r) {
+                if let Place::Edge(_) = p {
+                    lines.push((p, style::CHOSEN));
+                }
             }
         }
         // A sketch chosen in the tree: all of it.
@@ -1203,7 +1205,8 @@ impl View {
         for (e, c) in wanted {
             match picker.place(&e) {
                 Some(Place::Face(k, i)) => faces.push((k, i, linear(c))),
-                Some(p) => lines.push((p, c)),
+                // Every contour of a text, else the one place.
+                Some(_) => lines.extend(picker.places(&e).into_iter().map(|p| (p, c))),
                 // An occurrence: every face of what it places.
                 None => {
                     for key in ws.model.occurrence_bodies(&e) {
