@@ -1343,3 +1343,84 @@ fn the_openings_corners_on_its_curved_wall_take_a_uniform_pass() {
         assert!(m.faults.is_empty(), "{label}: {:?}", m.faults);
     }
 }
+
+/// The pedestal's flat-wall twin: a 91 × 91 × 38 mm block, a 77 × 77 mm
+/// bore 35 mm deep from below, and the same `w` mm opening, so the
+/// opening's walls are 7 mm planes where the pedestal's are R200 and R193.
+fn flat_pedestal_body(w: f64) -> Body {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let at_corner = |half: f64| Rigid::translation(Vector3::new(-half * MM, -half * MM, 0.0));
+    let outer = primitive::block(OpKey(1), 91.0 * MM, 91.0 * MM, 38.0 * MM, &at_corner(45.5))
+        .unwrap()
+        .0;
+    let bore = primitive::block(OpKey(2), 77.0 * MM, 77.0 * MM, 35.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let opening = primitive::block(OpKey(3), w * MM, 30.0 * MM, 23.0 * MM, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place: Rigid::translation(Vector3::new(-38.5 * MM, -38.5 * MM, -MM)),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &opening,
+            place: Rigid::translation(Vector3::new(-w / 2.0 * MM, 30.0 * MM, -MM)),
+        },
+    ];
+    boolean(OpKey(4), BooleanOp::Subtract, &outer, &tools)
+        .unwrap()
+        .0
+}
+
+/// What the opening's six edges at 1 mm take together, less what they take
+/// one at a time, in mm³: the four corners' share, where each corner's two
+/// fillets trim each other instead of each ending capped. Also checks every
+/// single fillet of a flat body against (1 − π/4) r² L.
+fn corners_share(b: &Body, flat: bool) -> f64 {
+    use ryukei::measure::{MassOptions, mass};
+    let mm3 = MM * MM * MM;
+    let vol = |x: &Body| {
+        mass(x, 1.0, &MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let whole = vol(b);
+    let opening = opening_edges(b, 50.0);
+    let mut singles = 0.0;
+    for &e in &opening {
+        let (f, _) = blend(K, b, &[fillet(e, MM)]).unwrap_or_else(|x| panic!("{e}: {x:?}"));
+        let taken = (whole - vol(&f)) / mm3;
+        if flat {
+            // An upright is 22 mm long, a top edge 50.
+            let len = if taken < 7.0 { 22.0 } else { 50.0 };
+            near(taken, (1.0 - PI / 4.0) * len, 1e-4);
+        }
+        singles += taken;
+    }
+    let blends: Vec<_> = opening.iter().map(|&e| fillet(e, MM)).collect();
+    let (f, _) = blend(K, b, &blends).unwrap();
+    (whole - vol(&f)) / mm3 - singles
+}
+
+/// #1844's corners on the R200 and R193 walls take what the flat-wall
+/// twin's take, within 0.02 mm³: the twin's corners share 0.3835 mm³ and
+/// the pedestal's 0.3896, the wall's curvature (r/R = 1/200 of terms of
+/// order r³). `mass`'s values agree to about 1e-9 of the volume, far
+/// inside that; its certified bounds on a 91 mm curved body are hundreds
+/// of mm³, so they can't carry the check and only the values are compared.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_curved_corners_take_what_flat_ones_do() {
+    let flat = corners_share(&flat_pedestal_body(50.0), true);
+    let curved = corners_share(&pedestal_body(50.0), false);
+    assert!(flat > 0.3 && flat < 0.5, "{flat}");
+    near(curved, flat, 0.02);
+}
