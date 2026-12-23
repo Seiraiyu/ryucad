@@ -349,6 +349,16 @@ enum Command {
         /// Only this entity: its name, or a full reference <part>/<feature>/<name>.
         #[arg(long)]
         entity: Option<String>,
+        /// Only the edges this query matches, with their references: terms
+        /// type, radius, length, axis, parallel, x, y, z (a value, min or
+        /// max), feature, solid ('type=circle radius=30mm z=max'). The same
+        /// query, as query:<query>, is taken wherever a reference is.
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["faces", "entity", "feature"])]
+        edges: Option<String>,
+        /// Only the faces this query matches: terms type, radius, normal,
+        /// axis, parallel, x, y, z, feature, solid ('type=plane normal=+z z=max').
+        #[arg(long, value_name = "QUERY", conflicts_with_all = ["entity", "feature"])]
+        faces: Option<String>,
         #[command(flatten)]
         rev: RevArg,
     },
@@ -6934,11 +6944,15 @@ fn request(cmd: &Command) -> Option<Request> {
             part,
             feature,
             entity,
+            edges,
+            faces,
             rev,
         } => Request::Inspect {
             part: part.clone(),
             feature: feature.clone(),
             entity: entity.clone(),
+            edges: edges.clone(),
+            faces: faces.clone(),
             rev: rev.rev.clone(),
         },
         Command::CheckFormat => Request::CheckFormat {},

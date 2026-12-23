@@ -77,3 +77,12 @@ The design is document 1404 in the Coxswain planning project `ryucad-ryukei`; th
   - `tests/cli.rs`'s `coordinate_systems_from_the_cli`;
   - the `coordinate_systems` golden section;
   - the `feature` fuzz target's four seeds and the `merge` target's `0xe1` mode.
+
+## Queries by geometry (decided in ryucad phase 52.D)
+
+- **One query, two places (#1636, design 1524).** `inspect --edges/--faces '<query>'` lists matches. `query:<query>`, wherever a reference is taken, is resolved when written to the names it matches (`query::resolve_given`, at the top of `server::feature::built` and `feature_edit`, before any kind reads its fields). Files keep names, never queries, so the format is unchanged.
+- **What it sees.** The shown solids that the features before the one being written leave (`Solids::of_order(part, &list[..at])`). So within a `batch` or `part.ensure`, a query reads what the earlier ops built.
+- **Terms.** `edge`/`face`, `type` (inspect's names, `nurbs` not `bspline`), `radius`, `length`, `normal` (signed, outward), `axis` and `parallel` (either way), `x`/`y`/`z` (the entity's tight box centre, or `min`/`max` of the shown solids' box), `feature` (`origin.feature`), `solid`. Lengths are in the project unit or say their own, and expressions read the part's parameters. Comparisons are within `max(LINEAR_RESOLUTION, the entity's tolerance)` (a face's is its edges' largest), and directions by the sine within `ANGULAR_RESOLUTION`.
+- **Kind.** From the query (`edge`, `face`, `type`, `normal`, `length`), else from the field's name (`edges`, `face`…), else refused `query_invalid`.
+- **Refusals.** In an array a query stands for every match; elsewhere it must match one: `reference_query_empty`, or `reference_query_ambiguous` with `matches`. A query that doesn't read is `query_invalid` with `term` and `keys`. No sorting or "last": `z=max` covers it.
+- **Redundant sketch constraints (#1665).** `sketch_overconstrained` names the first redundant set (else the first conflicting one) and the constraint to drop: the last of the set that the edit adds, else the set's last, since a sketch file keeps no order of additions. Its `hint` says the same.

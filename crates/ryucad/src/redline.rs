@@ -363,6 +363,8 @@ pub fn words(
                         part,
                         feature: None,
                         entity: Some(t.reference.clone()),
+                        edges: None,
+                        faces: None,
                         rev: None,
                     };
                     if let Ok(now) = crate::server::dispatch(session, None, None, req) {

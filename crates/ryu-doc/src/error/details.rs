@@ -426,6 +426,8 @@ details! {
         key("entity", Str, "The entity it reads."),
         key("solid", Str, "The solid it reads."),
         key("view", Str, "The view it reads."),
+        key("role", Str, "The role that holds the reference, when a reference reads it."),
+        key("reference", Str, "The reference, as <part>/<feature>/<name>."),
     ],
     RebuildFailed => [
         key("feature", Str, "The feature that failed."),
@@ -2394,6 +2396,7 @@ details! {
         key("at", Num, "Its byte offset in the text form, when it was text."),
         key("keys", Arr, "The keys a query takes, when the key was unknown."),
         key("kinds", Arr, "The kinds `kind` takes, when the kind was unknown."),
+        key("query", Str, "ryucad: the whole query, as given (#1636)."),
     ],
     FieldUnbounded => [
         key("feature", Str, "The field feature; `pointer` is the node with no bound."),
@@ -2413,6 +2416,13 @@ details! {
     EnsureEmptiesPart => [
         key("part", Str, "The part the ensure names."),
         key("features", Num, "How many features it holds, which the ensure would delete."),
+    ],
+    ReferenceQueryEmpty => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+    ],
+    ReferenceQueryAmbiguous => [
+        key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
+        key("matches", Arr, "Every reference it matched, sorted."),
     ],
 }
 
