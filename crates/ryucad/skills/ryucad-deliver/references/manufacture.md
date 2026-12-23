@@ -30,6 +30,9 @@ ryucad manufacture package housing --for jlc3dp --quantity 5
   (`manufacture_unreleased`).
 - `--in <asm>` lists the press-in hardware seated in the part's holes there,
   by MPN, through the joints (`ryucad fasteners list`).
+- The bought hardware is ordered from JLCMC with the BOM's workbook:
+  `ryucad bom <asm> --prices --out <asm>.xlsx` has a `JLCMC` sheet for its
+  Upload BOM (`ryucad docs components`).
 - `summary.json` and `summary.txt` give the service, process, quantity,
   number, revision, material, finish, box, volume and mass (`ryucad mass`),
   a sheet's thickness, bends and flat, and the threads and fits by spec.

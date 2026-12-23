@@ -1478,6 +1478,31 @@ fn build_body(
             ..Made::new(solids)
         }
     });
+    // A cut whose profile holds text may leave the letters' counters as
+    // islands: say so (ryucad 55.B, Q2331), and build it anyway.
+    let made = match (operation, made) {
+        (Operation::Cut, Ok(mut m)) => {
+            let texts = crate::text::profile_texts(part, f);
+            for (t, was) in targets.iter().filter(|_| !texts.is_empty()) {
+                let Some((_, now)) = m.solids.iter().find(|(s, _)| s == *t) else {
+                    continue;
+                };
+                let (b, a) = (crate::body::lumps(&was.body), crate::body::lumps(&now.body));
+                if a > b {
+                    let named: Vec<&str> = texts.iter().map(Id::as_str).collect();
+                    m.warnings.push(json!({
+                        "code": Code::TextIslands, "part": part.id, "feature": id,
+                        "target": t, "entities": texts, "lumps_before": b, "lumps_after": a,
+                        "message": format!(
+                            "{id} cut {t} into {a} lumps where it had {b}: the counters of {} are islands; engrave blind, or use a stencil font, to keep one",
+                            named.join(", ")),
+                    }));
+                }
+            }
+            Ok(m)
+        }
+        (_, made) => made,
+    };
     // An exit-dependent hole's tools are as many as its exits, and a hole
     // at places' depend on its references: none goes to the tool cache.
     (made, (!exit_dependent && !at_places).then_some(own))
@@ -2224,6 +2249,22 @@ pub(crate) fn input_hash(
         }
         let now = part.imports.get(&i.file.path);
         x.update(now.map_or("missing", |f| f.blake3.as_str()).as_bytes());
+        h = x.finalize();
+    }
+    // A sketch's texts read their project fonts as they are, which the
+    // file names only by the hash each was written against (plan 55.B).
+    // A sketch reading none hashes as before.
+    let fonts = f.fonts_read();
+    if !fonts.is_empty() {
+        let mut x = blake3::Hasher::new();
+        x.update(h.as_bytes());
+        for path in fonts {
+            x.update(b"ryucad.font\0");
+            x.update(path.as_bytes());
+            x.update(&[0]);
+            let now = part.fonts.get(path);
+            x.update(now.map_or("missing", |f| f.blake3.as_str()).as_bytes());
+        }
         h = x.finalize();
     }
     // A flange takes its founder's radius and relief, and an unfold its

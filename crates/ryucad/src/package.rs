@@ -1062,6 +1062,81 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reference_part_releases_unnumbered_and_stays_out_of_the_bom() {
+        let (dir, mut s) = released_project();
+        let root = dir.path().to_owned();
+        call(&mut s, "release.propose", json!({"part": "p"})).unwrap();
+        call(&mut s, "part.create", json!({"part": "can"})).unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "can", "type": "cylinder", "id": "c",
+            "params": {"radius": 33, "height": 120}}),
+        )
+        .unwrap();
+        // No number, off any pattern: a reference needs none to release.
+        call(&mut s, "pdm.configure", json!({"pattern": "\\d{3}"})).unwrap();
+        call(
+            &mut s,
+            "props.set",
+            json!({"part": "can", "properties": {"role": "reference"}}),
+        )
+        .unwrap();
+        call(&mut s, "release.propose", json!({"part": "can"})).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "p A, can A"]);
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "asm", "kind": "assembly"}),
+        )
+        .unwrap();
+        for (id, of) in [("p1", "p"), ("c1", "can"), ("c2", "can")] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "asm", "type": "instance", "id": id, "of": of, "rev": "A"}),
+            )
+            .unwrap();
+        }
+        call(
+            &mut s,
+            "props.set",
+            json!({"part": "asm", "properties": {"number": "200"}}),
+        )
+        .unwrap();
+        call(&mut s, "release.propose", json!({"part": "asm"})).unwrap();
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "asm A"]);
+        let b = build(&mut s, &id("asm"), None, None, &stamp()).unwrap();
+        // Its geometry is the assembly's: a child of the package.
+        let kids: Vec<&str> = b
+            .manifest
+            .children
+            .iter()
+            .map(|c| c.part.as_str())
+            .collect();
+        assert_eq!(kids, ["can", "p"]);
+        let file = |name: &str| {
+            String::from_utf8_lossy(&b.files.iter().find(|(p, _)| p == name).unwrap().1)
+                .into_owned()
+        };
+        assert!(
+            !file("bom/flat.csv").contains("can"),
+            "{}",
+            file("bom/flat.csv")
+        );
+        assert!(
+            !file("bom/indented.csv").contains("can"),
+            "{}",
+            file("bom/indented.csv")
+        );
+        let bom: Value = serde_json::from_str(&file("bom/bom.json")).unwrap();
+        assert_eq!(bom["flat"]["references"][0]["part"], "can");
+        assert_eq!(bom["flat"]["references"][0]["count"], 2);
+    }
+
+    #[test]
     fn an_assemblys_package_lists_its_children_and_its_bom() {
         let (dir, mut s) = released_project();
         let root = dir.path().to_owned();

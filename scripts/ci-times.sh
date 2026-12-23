@@ -2,11 +2,14 @@
 # CI's times on main over a week (ryucad 51.F): Windows' build and test
 # jobs, macOS's test job, the run's start to its last macOS job, how
 # long macOS's jobs waited for a runner (ryucad 53.B), and the run's
-# wall time.
+# wall time. ci.yml runs no macOS since 2026-12-23 (full.yml does), so
+# the macOS rows are empty, and left out, for any week after that; they
+# stay for comparing the weeks before.
 #
 # usage: sh scripts/ci-times.sh [since YYYY-MM-DD] [until YYYY-MM-DD]
 #
-# Reads ci.yml's completed runs on pushes to main (one paged call), then
+# Reads ci.yml's completed runs on pushes to main (one paged call; runs a
+# newer push cancelled are left out, as they measure nothing), then
 # each run's jobs (one call a run, 100 jobs a page), and prints the median,
 # p90 and maximum minutes of each measure, with the count of Windows jobs
 # cancelled. A week of main is about 80 runs, so about 81 calls of the
@@ -18,7 +21,7 @@ since=${1:-$(date -u -d '7 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-7d +%Y-
 until=${2:-$(date -u +%Y-%m-%d)}
 repo=${GITHUB_REPOSITORY:-Seiraiyu/ryucad}
 gh api --paginate "repos/$repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=100&created=$since..$until" \
-  --jq '.workflow_runs[].id' |
+  --jq '.workflow_runs[] | select(.conclusion != "cancelled") | .id' |
 while read -r r; do
   gh api --paginate "repos/$repo/actions/runs/$r/jobs?filter=latest&per_page=100" \
     --jq ".jobs[] | select(.started_at != null and .completed_at != null) | \"$r\t\(.name)\t\(.conclusion)\t\(.created_at)\t\(.started_at)\t\(.completed_at)\""

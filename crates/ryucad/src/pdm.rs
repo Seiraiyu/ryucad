@@ -593,6 +593,7 @@ mod tests {
                 "uom",
                 "make_buy",
                 "amount",
+                "role",
                 "coated",
                 "count"
             ]

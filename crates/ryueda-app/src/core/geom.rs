@@ -177,7 +177,12 @@ impl Cut {
 /// egui fills convex polygons only. A polygon that isn't simple gives
 /// what it can (plan 18.A).
 pub fn triangulate(pts: &[P]) -> Vec<[usize; 3]> {
-    let n = pts.len();
+    // A closed line repeats its first point: the copy would sit on every
+    // ear beside it and block it, so it is left out (plan 19.E).
+    let mut n = pts.len();
+    if n > 3 && pts[0] == pts[n - 1] {
+        n -= 1;
+    }
     if n < 3 {
         return Vec::new();
     }
@@ -232,6 +237,23 @@ pub fn triangulate(pts: &[P]) -> Vec<[usize; 3]> {
 mod tests {
     use super::*;
     use crate::core::scene::{Scene, tests::small};
+
+    #[test]
+    fn a_closed_rectangle_is_two_triangles_covering_its_area() {
+        // A symbol's body closes on its first point: the copy blocked
+        // every ear but one, filling half the body (plan 19.E's picture).
+        let r = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0], [0.0, 0.0]];
+        let t = triangulate(&r);
+        assert_eq!(t.len(), 2);
+        let area: f64 = t
+            .iter()
+            .map(|&[a, b, c]| {
+                let (a, b, c) = (r[a], r[b], r[c]);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() / 2.0
+            })
+            .sum();
+        assert_eq!(area, 2.0);
+    }
 
     #[test]
     fn an_l_shape_is_four_triangles_covering_its_area() {

@@ -24823,6 +24823,10 @@ fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
         "--format",
         "ipc2581",
         "--allow-errors",
+        // An uncommitted board's file time is now: fixed, so the
+        // in-process and daemon answers can't straddle a second (#1995).
+        "--time-stamp",
+        "2026-12-23T00:00:00Z",
     ]);
     for top in [&p.direct, &p.daemon] {
         let xml = fs::read_to_string(top.join("board/ipc/main.ipc2581.xml")).unwrap();
@@ -27891,4 +27895,269 @@ fn board_show_and_scene_name_the_nets() {
         s["nets"].as_object().unwrap().values().any(|n| n == "0V"),
         "{s}"
     );
+}
+
+/// The buck with both datasheets on its 47k resistor (R1), written
+/// both ways by `libcomp edit --datasheet` and `--maker-datasheet`.
+fn buck_with_datasheets(env: &[(&str, &str)]) -> Pair {
+    let p = Pair::buck_board_with_env(env);
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--datasheet",
+        "https://dist.example/r.pdf",
+        "--maker-datasheet",
+        "https://maker.example/r.pdf",
+    ]);
+    p
+}
+
+/// A maker's datasheet (ryueda 19.E), alike both ways: written by
+/// `libcomp edit --maker-datasheet` at format 6, printed by `libcomp
+/// show` beside the distributor's, and taken off again by `""`.
+#[test]
+fn a_makers_datasheet_is_written_both_ways() {
+    let p = buck_with_datasheets(&[]);
+    for top in [&p.direct, &p.daemon] {
+        let file: Value = serde_json::from_str(
+            &fs::read_to_string(top.join("board/library/components/r_47k.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(file["format"], 6, "{file}");
+        assert_eq!(file["maker_datasheet"], "https://maker.example/r.pdf");
+    }
+    let show = p.ok(&["libcomp", "show", "r_47k"]);
+    assert_eq!(
+        show["libcomp"]["maker_datasheet"], "https://maker.example/r.pdf",
+        "{show}"
+    );
+    assert_eq!(show["libcomp"]["datasheet"], "https://dist.example/r.pdf");
+    p.ok(&["libcomp", "edit", "r_47k", "--maker-datasheet", ""]);
+    let show = p.ok(&["libcomp", "show", "r_47k"]);
+    assert_eq!(show["libcomp"].get("maker_datasheet"), None, "{show}");
+}
+
+/// `libcomp datasheet` (ryueda 19.E), alike both ways: nothing for a
+/// component with neither, the distributor's when it is the only one,
+/// the maker's when given, for a library component and for a placed one;
+/// `--open` hands the URL to `RYUEDA_BROWSER` (here this test's own
+/// binary, which ignores it).
+#[test]
+fn a_makers_datasheet_is_preferred_both_ways() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_BROWSER", env!("CARGO_BIN_EXE_ryueda"))]);
+    let none = p.ok(&["libcomp", "datasheet", "r_47k"]);
+    assert_eq!(
+        (&none["url"], &none["source"]),
+        (&Value::Null, &Value::Null)
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--datasheet",
+        "https://dist.example/r.pdf",
+    ]);
+    let dist = p.ok(&["libcomp", "datasheet", "r_47k"]);
+    assert_eq!(
+        (&dist["url"], &dist["source"]),
+        (&json!("https://dist.example/r.pdf"), &json!("distributor")),
+        "{dist}"
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--maker-datasheet",
+        "https://maker.example/r.pdf",
+    ]);
+    for target in ["r_47k", "lib/self/libcomp/r_47k", "buck/r1"] {
+        let d = p.ok(&["libcomp", "datasheet", target]);
+        assert_eq!(d["libcomp"], "lib/self/libcomp/r_47k", "{target}: {d}");
+        assert_eq!(d["url"], "https://maker.example/r.pdf", "{target}: {d}");
+        assert_eq!(d["source"], "maker");
+        assert_eq!(d["datasheet"], "https://dist.example/r.pdf");
+    }
+    let opened = p.ok(&["libcomp", "datasheet", "r_47k", "--open"]);
+    assert_eq!(opened["opened"], true, "{opened}");
+    p.fails(&["libcomp", "datasheet", "nope"], "not_found", 1);
+}
+
+/// `--open` opens only an http or https URL, and no shell reads it
+/// (#1953 review round 1): a datasheet of another scheme or holding a
+/// shell's characters is refused before the browser runs, both ways.
+/// `RYUEDA_BROWSER` names no program, so a URL that got past the check
+/// would fail as `io`, not `invalid_param`.
+#[test]
+fn only_web_datasheets_are_opened() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_BROWSER", "/no/such/browser")]);
+    for bad in [
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://x.example/a.pdf\"&calc.exe",
+        "https://x.example/a.pdf|calc.exe",
+        "https://x.example/a.pdf calc.exe",
+    ] {
+        p.ok(&["libcomp", "edit", "r_47k", "--maker-datasheet", bad]);
+        let e = p.fails(
+            &["libcomp", "datasheet", "r_47k", "--open"],
+            "invalid_param",
+            1,
+        );
+        assert_eq!(e["details"]["datasheet"], bad, "{e}");
+    }
+    // `&` belongs to a URL's query: past the check, to the (missing)
+    // browser as one argument, never to `cmd /C start`.
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_47k",
+        "--maker-datasheet",
+        "https://x.example/get?id=1&calc.exe",
+    ]);
+    p.fails(&["libcomp", "datasheet", "r_47k", "--open"], "io", 4);
+}
+
+/// `component show` prints both datasheets of its library component
+/// (ryueda 19.E), and the one `libcomp datasheet` prefers.
+#[test]
+fn component_show_gives_both_datasheets() {
+    let p = buck_with_datasheets(&[]);
+    let c = p.ok(&["component", "show", "buck/r1"]);
+    assert_eq!(
+        c["datasheets"],
+        json!({"maker": "https://maker.example/r.pdf",
+               "distributor": "https://dist.example/r.pdf",
+               "url": "https://maker.example/r.pdf", "source": "maker"}),
+        "{c}"
+    );
+}
+
+/// `--open` with no datasheet to open is refused (ryueda 19.E).
+#[test]
+fn opening_no_datasheet_is_not_found() {
+    let p = Pair::buck_board();
+    let e = p.fails(&["libcomp", "datasheet", "r_47k", "--open"], "not_found", 1);
+    assert_eq!(e["details"]["reference"], "lib/self/libcomp/r_47k", "{e}");
+}
+
+/// `footprint scene` (ryueda 19.E), alike both ways: a footprint alone
+/// in `board scene`'s shapes with its facts; one whose model file has
+/// gone still drawn, the model said to be missing.
+#[test]
+fn a_footprint_scene_both_ways() {
+    let p = Pair::buck_board();
+    let fp = p.ok(&["footprint", "scene", "r_0603"]);
+    assert_eq!(fp["footprint"], "lib/self/footprint/r_0603", "{fp}");
+    assert_eq!(fp["schema"], ryueda::OUTPUT_SCHEMA, "{fp}");
+    assert!(!fp["owners"].as_array().unwrap().is_empty(), "{fp}");
+    assert_eq!(
+        fp["facts"],
+        json!({"pads": 2, "courtyard": true, "height_nm": null, "models": []}),
+        "{fp}"
+    );
+    p.write("board/library/models/gone.step", STEP);
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0603",
+        "--ops",
+        r#"[{"op":"add","model":null,"path":"library/models/gone.step"}]"#,
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        fs::remove_file(top.join("board/library/models/gone.step")).unwrap();
+    }
+    let gone = p.ok(&["footprint", "scene", "r_0603"]);
+    assert_eq!(
+        gone["facts"]["models"],
+        json!([{"kind": "step", "path": "library/models/gone.step",
+                "present": false, "fault": "model_file_missing"}]),
+        "{gone}"
+    );
+    p.fails(&["footprint", "scene", "nope"], "not_found", 1);
+}
+
+/// `symbol scene` (ryueda 19.E), alike both ways: a symbol's units laid
+/// out alone in `scene`'s items and owners, in either theme.
+#[test]
+fn a_symbol_scene_both_ways() {
+    let p = Pair::buck_board();
+    let sym = p.ok(&["symbol", "scene", "tps54331"]);
+    assert_eq!(sym["symbol"], "lib/self/symbol/tps54331", "{sym}");
+    assert_eq!(sym["units"], 1, "{sym}");
+    assert!(!sym["items"].as_array().unwrap().is_empty(), "{sym}");
+    assert!(
+        sym["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["ref"] == "tps54331/u1"),
+        "{sym}"
+    );
+    let dark = p.ok(&["symbol", "scene", "tps54331", "--theme", "dark"]);
+    assert_ne!(dark["paper"]["colour"], sym["paper"]["colour"]);
+    p.fails(&["symbol", "scene", "nope"], "not_found", 1);
+}
+
+/// `symbol render` (ryueda 19.E), alike both ways: SVG with its pins'
+/// names, and PNG, the same bytes in process and through the daemon.
+#[test]
+fn a_symbol_render_both_ways() {
+    let p = Pair::buck_board();
+    p.ok(&["symbol", "render", "tps54331", "--out", "u.svg"]);
+    p.ok(&[
+        "symbol", "render", "tps54331", "--out", "u.png", "--scale", "8",
+    ]);
+    for top in [&p.direct, &p.daemon] {
+        let svg = fs::read_to_string(top.join("board/u.svg")).unwrap();
+        assert!(svg.starts_with("<svg") || svg.starts_with("<?xml"), "{svg}");
+        assert!(svg.contains(">VIN<"), "the symbol's pin names aren't drawn");
+        let png = fs::read(top.join("board/u.png")).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
+    assert_eq!(
+        fs::read(p.direct.join("board/u.png")).unwrap(),
+        fs::read(p.daemon.join("board/u.png")).unwrap()
+    );
+}
+
+/// A request pinned to a library object (ryueda 19.E: the Library
+/// tile's Request…), alike both ways: it stands while its library holds
+/// the object, says which library, and a pin to an object the library
+/// hasn't is refused.
+#[test]
+fn a_request_pins_a_library_object_both_ways() {
+    let p = Pair::buck_board_with_env(&[("RYUEDA_NOW", "1765800000"), ("RYUEDA_ID_SEED", "19e")]);
+    p.ok(&[
+        "comment",
+        "add",
+        "lib/self/libcomp/r_47k",
+        "--request",
+        "--text",
+        "is this the 1% part?",
+        "--id",
+        "q1",
+    ]);
+    let l = p.ok(&["comments"]);
+    let first = &l["comments"][0];
+    assert_eq!(first["pins"][0]["ref"], "lib/self/libcomp/r_47k", "{l}");
+    assert_eq!(
+        first["at_now"][0],
+        json!({"ref": "lib/self/libcomp/r_47k", "stands": true, "kind": "libcomp",
+               "library": "self", "block": null, "sheet": null, "box": null}),
+        "{l}"
+    );
+    let e = p.fails(
+        &[
+            "comment",
+            "add",
+            "lib/self/libcomp/nope",
+            "--request",
+            "--text",
+            "x",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
 }

@@ -1548,10 +1548,14 @@ fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
     );
 }
 
-/// A square end after an arc is refused as the form's length, its hint
-/// to end the path in a line (ryucad 45.B, question 2034).
+/// A square or ramp end after an arc is led out straight along the arc's
+/// tangent and warned `bead_end_led_out` (ryucad 52.F, #1715): here a
+/// square end, led out the sheet's thickness, said in the project's unit.
+/// (The kernel's tests cover a ramp's longer lead-out; this sketch's
+/// 8 mm arc is too tight for a flat bead deep enough to ramp.)
 #[test]
-fn a_square_end_after_an_arc_is_refused_with_a_line_to_end_in() {
+#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
+fn a_square_end_after_an_arc_is_led_out_and_warned() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
     edge_chains(&mut s);
@@ -1565,21 +1569,33 @@ fn a_square_end_after_an_arc_is_refused_with_a_line_to_end_in() {
     let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
     let r = s.rebuilt(&part).unwrap();
     let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "b").unwrap();
-    let e = out.as_ref().unwrap_err();
-    assert_eq!(e.details["reason"], "bad_form_size", "{e:?}");
-    assert_eq!(e.details["what"], "length", "{e:?}");
+    assert!(out.is_ok(), "{out:?}");
+    let led = |v: &Value| -> Vec<Value> {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "bead_end_led_out")
+            .cloned()
+            .collect()
+    };
+    let v = must(&mut s, "rebuild", json!({"part": "p"}));
+    let w = led(&v);
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(w[0]["feature"], "b", "{v}");
+    assert_eq!(w[0]["end"], "end", "{v}");
+    // The plate's 2 mm.
     assert!(
-        e.details["hint"]
-            .as_str()
-            .unwrap()
-            .contains("end the path in a line"),
-        "{e:?}"
+        (w[0]["length_m"].as_f64().unwrap() - 0.002).abs() < 1e-12,
+        "{v}"
     );
+    assert_eq!(w[0]["length"], "2 mm", "{v}");
 }
 
-/// Only a bead's square or ramp end after an arc is told to end its path
-/// in a line: other forms' `length` refusals, and a bead's ramp on a line
-/// too short for it, don't carry that hint (review of PR #1719).
+/// No `length` refusal tells a path to end in a line now that a bead's
+/// square or ramp end after an arc is led out (ryucad 52.F): other forms'
+/// `length` refusals, and a bead's ramp on a line too short for it, are
+/// still refused, with no such hint (review of PR #1719).
 #[test]
 fn a_length_refusal_away_from_an_arc_has_no_line_hint() {
     let (_dir, mut s) = project();

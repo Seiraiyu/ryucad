@@ -181,10 +181,20 @@ pub fn blend_with(
         let faults = crate::check::check(body);
         assert!(faults.is_empty(), "a blend's input is invalid: {faults:?}");
     }
-    // Under the neutral key, on names that depend on the body's arrays
-    // alone, named as `key` names it (ryukei 31.C, #1711): every tie the
-    // blend breaks by name (a chain's rail face, the order specs, chains,
-    // corners, trims, mitres and rolls are taken in) is broken by slot.
+    crate::work::run(work, |m| neutral_in(key, body, blends, m))
+}
+
+/// [`blend_in`] under the neutral key, on names that depend on the body's
+/// arrays alone, named as `key` names it (ryukei 31.C, #1711): every tie
+/// the blend breaks by name (a chain's rail face, the order specs,
+/// chains, corners, trims, mitres and rolls are taken in) is broken by
+/// slot. [`blend_with`] and a blend edit's re-blend (#1927) both run it.
+pub(crate) fn neutral_in(
+    key: OpKey,
+    body: &Body,
+    blends: &[EdgeBlend],
+    m: &Meter,
+) -> Result<(Body, Journal), Error> {
     use crate::name::neutral;
     let to = neutral::index_names(body);
     let at = |n: Name| to.get(&n).copied().unwrap_or(n);
@@ -199,7 +209,7 @@ pub fn blend_with(
         nk,
         &from,
         &[&nb],
-        || crate::work::run(work, |m| blend_in(nk, &nb, &nblends, m)).map(|(b, j)| (b, j, ())),
+        || blend_in(nk, &nb, &nblends, m).map(|(b, j)| (b, j, ())),
         |(), _| (),
     )
     .map(|(b, j, ())| (b, names::in_name_order(&j)))
@@ -334,6 +344,15 @@ pub(crate) fn blend_in(
     Ok((out, stage::compose(&before, &journals, &aliases)))
 }
 
+/// What a flip whose chain can't be partialled answers (#1858 item 2):
+/// the meter's own stop (a cancel or the budget) answers for itself;
+/// any other refusal of the flip is `None`, so the chain's first
+/// refusal stands.
+fn flip_failed(e: Error, meter: &Meter) -> Option<Error> {
+    let stopped = meter.halted() || matches!(e, Error::Cancelled | Error::BudgetExceeded { .. });
+    stopped.then_some(e)
+}
+
 /// The end edges a stage made, by the names of the vertices taken away
 /// there.
 type Ends = Vec<(Name, Name)>;
@@ -397,7 +416,13 @@ fn once(
         let Some(flipped) = chains[ci].flipped(specs) else {
             continue;
         };
-        let parts = plan::partials(body, specs, &flipped, meter)?;
+        let parts = match plan::partials(body, specs, &flipped, meter) {
+            Ok(parts) => parts,
+            Err(e) => match flip_failed(e, meter) {
+                Some(e) => return Err(e),
+                None => continue,
+            },
+        };
         if let Ok(q) = plan::finish(body, specs, &flipped, ci, parts, &near, meter) {
             *p = Ok(q);
             chains[ci] = flipped;

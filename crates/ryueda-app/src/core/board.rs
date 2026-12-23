@@ -1833,7 +1833,7 @@ pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
-    fn fixture(name: &str) -> Value {
+    pub(crate) fn fixture(name: &str) -> Value {
         assert_eq!(name, "full");
         let square = json!([[[0, 0], [1000, 0], [1000, 1000], [0, 1000]]]);
         json!({

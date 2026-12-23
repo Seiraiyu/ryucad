@@ -59,7 +59,7 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
 ## Capped ends (decided in ryukei 31.B, #1758)
 
 - **Why.** A concave fillet ending at a free end (a rib's root edge where it meets the rib's end face, no other blended edge there) has its rail on the face it rolls on running past the end face's footprint: it never crosses the cut, and the blend refused `Overflow`. Other kernels cap it with the end face carried on.
-- **The rule.** Where `end::crossing` finds no crossing (`EndFail::Overflow`), `end::capped_crossing` meets the rail with the end face's surface on the cut's line carried on past the vertex, the hit nearest the vertex. Only a cut on a line carries on, and only onto an analytic end face (plane, cylinder, cone, sphere, torus); otherwise `Overflow` stands. The build splits the cut inside and carries its far piece on to the crossing (`move_end`), so an end's topology is unchanged. The overflow check takes the carried-on stretch as one more curve on the rail's face, which it may meet only at its own cut: a face standing across the end face's extension refuses `Overflow`. The intersection is charged to `Work`.
+- **The rule.** Where `end::crossing` finds no crossing (`EndFail::Overflow`), `end::capped_crossing` meets the rail with the end face's surface on the cut's line carried on past the vertex, the hit nearest the vertex. Only a cut on a line or, since 34.B, a circle (taken the nearer way round from the vertex) carries on, and only onto an analytic end face (plane, cylinder, cone, sphere, torus); otherwise `Overflow` stands. The build splits the cut inside and carries its far piece on to the crossing (`move_end`), so an end's topology is unchanged. The overflow check takes the carried-on stretch as one more curve on the rail's face, which it may meet only at its own cut: a face standing across the end face's extension refuses `Overflow`. The intersection is charged to `Work`.
 - **Volumes.** A capped end square to its edge adds nothing to `r² (1 − π/4) × length`; an oblique one (a pointed rib, a sloped gusset face) adds its slant times the section's first moment about the edge, `r³ (10 − 3π) / 12`, as the fillet runs on past the vertex.
 - **Testing and limits.** `tests/blends.rs` (the issue's rib against SOLIDWORKS's 13825.752 mm³, its three-box gusset and twins, a pointed rib, a triangular gusset's six edges, a block across the cap refused), `tests/blend_props.rs`'s `capped_ends_of_ribs_on_plates` (32 seeded ribs). Two fillets trimming at a vertex where the trim runs out past the sharp edge (a capped trim: the triangular gusset's closed loop) build since ryukei 32.D (**Capped trims** below). Goldens didn't move.
 
@@ -152,6 +152,28 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
 
   No golden moved.
 
+## The opening's corners on a curved wall (decided in ryukei 34.B, #1844)
+
+- **Why.** On #1786's pedestal at W = 50, 1 mm on the opening's six corner edges was refused on the R200 and R193 walls, though the flat-walled twin builds. The six edges are the four uprights and the two top arcs; the top corners' concave lines stay sharp. 33.B's double-point start settled the corners' trims, and two refusals were left:
+  - **A single upright.** Its rail on the wall crosses the opening's top plane past the top arc's end. So its end is capped (31.B) by the arc carried on, and `capped_crossing` carried only lines.
+  - **The six together.** The strip check (`overflow::in_strip`) found the upright's rail in the top arc's strip. `nearest_to` shifts a periodic edge's parameter up a period when it falls before the interval's start, and then clamped it into the interval. So a point just before the arc's start was measured from the arc's far end, and the section ran 51 mm across the strip.
+- **The rule.**
+  - `capped_crossing` carries a circle cut on as it does a line. The hit's parameter is taken the nearer way round from the vertex, and the carried-on cut is checked inside its face as before.
+  - `in_strip` measures a point outside an edge's interval from the edge's nearer end. For a line that is the clamp, and for a periodic edge it is the end the point is beside.
+  - Both change only answers that were `Overflow`, so nothing that built moved. No golden moved.
+- **Testing.**
+  - `tests/fillet_fixes.rs` (release only):
+    - each of the six edges alone;
+    - the six together, with and without the top rim;
+    - 0.5/1, 1/0.5 and 0.5/0.5 mm (uprights/arcs);
+    - the corners' share of the volume (the six together less the six alone) against the flat-wall twin's, within 0.02 mm³ (0.3896 against 0.3835 mm³). The twin's single fillets are held to (1 − π/4) r² L.
+
+    These replace the exact section integral the design asked for: `mass`'s certified bounds on the 91 mm curved body are hundreds of mm³, so only its values are compared.
+  - ryucad's `the_pedestals_sharp_opening_corners_take_a_uniform_pass` covers #1844 itself: the R3-flared opening, with 1 mm on its 44 convex edges.
+- **Limits.**
+  - 2 mm uprights under 1 mm top arcs are still `Overflow`.
+  - #1948 (deleting or resizing the feet past the outer wall's tangent vertex) is the re-trim's walk, not the blend's, and is ryukei 35's.
+
 ## Tangency within the resolution (decided in release 0.8.1)
 
 Issues #265 and #379, from the NIST corpus.
@@ -170,4 +192,5 @@ The design is document 1512 in the Coxswain planning project `ryucad-ryukei`; th
 - **The retry.** A chain whose rail face was free (no smooth join) is tried once on its other face where its first refuses `Overflow`; the first refusal stands if both do. `plan::segment` refuses `Overflow` where a plain join's vertex doesn't lie strictly inside the other rail, rather than build an empty piece (`Degenerate`). It is what makes `ramp_ramp` build: under the wrap it refused on the slot's face under every key.
 - **Booleans** run under `neutral::boolean_key()` too, each operand on names carrying its index (`index_names_of`). No name dependence was found in them (0 of 144 renames of fixed operands). The wrap guards the orders they keep by name, and moved no golden. The wrapped journal lists a split's children sorted by name again, as the boolean makes them (`boolean_names.rs`' `a_splits_children_are_in_name_order`).
 - **What moved.** 15 ryukei golden sections, each traced by breaking the named ties by slot in the unwrapped blend until it equalled the wrapped one: every result has main's counts, the same check and self-intersection results (0 faults), vertices within 5.7e-14 m of main's, and the same surfaces up to their parametrisation, volumes within 1.2e-10 relative. The ties: a chain's free rail face (the lower name, now the lower slot), a ball corner's first edge and face, a chain's vertex order (which open edge `OpenTangentChain` names), the specs' order, and the order corners, trims, mitres and rolls are built in. By section: `blend_booleans`, `codec`, `heal`, `mirror`, `reference`, `sheet_blends`, `spline_blends` and `tolerant_blends` hold fillets rolled from the other face; `corners` also ball corners split from another first edge; `blend_recognition`, `blends`, `global_offsets`, `near_boxes`, `slit_seeds` and `tweaks` entity order only. Downstream: ryustep's `write_m` and `write_mm`; ryucad's `blends`, `blend_edits`, `exports`, `formats`, `paths`, `shells` and `topology_tweaks`; the corpus's gearbox, corner-bracket and crankcase hashes, with the gearbox's wheel-2 view v2 losing its one uncertain piece by entity order alone (its `drawing_view_uncertain` goes, the gearbox's warnings 6 to 5). 31.C's #1759 rules moved the rest (see `kernel-booleans.md`, Ends known to their own tolerance).
-- **Limits.** Blend edits (`tweak/blends/remake.rs`' `reblend_plain`) call `blend_in` directly and still break ties by name.
+- **Blend edits** (ryukei 33.C, #1927). `blend::neutral_in` is the wrap, and both `blend_with` and a blend edit's re-blend (`tweak/blends/remake.rs`' `reblend_plain`) run it, so a resize, a delete's re-blend and a tweak's `Blends::Rebuild` break their ties by slot too. `key_props`' `blend-edit-bead` names #1711's beads under eight keys and remakes every blend at its size: 3 of 3 rows followed the key before, none after. One golden moved, ryucad's `blend_edits`: `rebevel`'s lid has the same names, counts, vertices and origins, and only its arrays' layout differs (a chamfer's rail face by slot). No ryukei section moved.
+- **A failed flip** (ryukei 33.C, #1858 item 2). Where a flipped chain can't be partialled, the chain's first refusal stands. Only the meter's stop (a cancel or the budget) answers for itself (`blend::flip_failed`). No body in ryukei's blend suites or 6,000 seeded blends reaches it, so the rule is tested alone (`blend::tests::a_failed_flip_keeps_the_first_refusal`).

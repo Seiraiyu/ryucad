@@ -70,6 +70,7 @@ class Code(str, Enum):
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
     FEATURE_NO_EFFECT = "feature_no_effect"
+    BEAD_END_LED_OUT = "bead_end_led_out"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -724,6 +725,11 @@ class Code(str, Enum):
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
     MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
     MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
+    FONT_MISSING = "font_missing"
+    FONT_MISMATCH = "font_mismatch"
+    FONT_UNSUPPORTED = "font_unsupported"
+    GLYPH_MISSING = "glyph_missing"
+    TEXT_ISLANDS = "text_islands"
 
 
 #: Each code's exit class.
@@ -787,6 +793,7 @@ EXIT: dict[Code, int] = {
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
     Code.FEATURE_NO_EFFECT: 1,
+    Code.BEAD_END_LED_OUT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,
@@ -1441,4 +1448,9 @@ EXIT: dict[Code, int] = {
     Code.MANUFACTURE_UNRELEASED: 1,
     Code.MANUFACTURE_NO_MATERIAL: 1,
     Code.MANUFACTURE_INSERTS_DIFFER: 1,
+    Code.FONT_MISSING: 1,
+    Code.FONT_MISMATCH: 1,
+    Code.FONT_UNSUPPORTED: 1,
+    Code.GLYPH_MISSING: 1,
+    Code.TEXT_ISLANDS: 1,
 }

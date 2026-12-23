@@ -36,6 +36,7 @@ fn part(features: Vec<(&str, Feature)>) -> Part {
         uses: Default::default(),
         acts: Default::default(),
         imports: Default::default(),
+        fonts: Default::default(),
         views: Default::default(),
         appearance: None,
         manufacture: None,

@@ -26,6 +26,105 @@ pub const PAGES: &str = "/api/overseasFaPlatform/product/serial/attr/option/list
 /// Models a page lists.
 pub const PAGE_SIZE: u64 = 100;
 
+/// The columns of JLCMC's own BOM upload template, in its order: the
+/// "BOM Template" its quote page (`https://jlcmc.com/quote`) links,
+/// `https://jlcmc.com/JLCMC_BOM_Template.xlsx`, read by hand once on
+/// 2026-12-23 (SHA-256 `cf7202691e98a877114eabfa6418c43e77f9354bde4af9019ca9d61f1a6ed10b`;
+/// design 1500, question 2387). Its asterisks mark the required columns.
+/// Nothing fetches it.
+pub const BOM_COLUMNS: [&str; 5] = [
+    "*Customer Part #",
+    "JLCMC Part #",
+    "*Product Description",
+    "*Quantity",
+    "Remark",
+];
+
+/// The workbook's sheet for JLCMC's BOM upload (ryucad 50.D): one line per
+/// JLCMC part number among the flat `rows`, in the order first met, in
+/// [`BOM_COLUMNS`]: the parts' numbers (else their IDs, several joined by
+/// `;`), the MPN, the first part's name (else its description, else the
+/// MPN), the total, no remark. `None` when no line is JLCMC's. A line not
+/// counted in `each` has no count to order, so it is left out and named
+/// in the second list, as a warning.
+pub fn bom_sheet(rows: &[ryupdm::bom::Flat]) -> (Option<ryupdm::bom::xlsx::Sheet>, Vec<Value>) {
+    use ryupdm::bom::{self, xlsx};
+    struct Line {
+        mpn: String,
+        parts: Vec<String>,
+        description: String,
+        total: u64,
+    }
+    let mut lines: Vec<Line> = Vec::new();
+    let mut skipped = Vec::new();
+    for f in rows {
+        let Some((supplier, mpn)) = bom::sourced(&f.row) else {
+            continue;
+        };
+        if supplier != CONNECTOR.supplier {
+            continue;
+        }
+        if f.row.uom() != "each" {
+            skipped.push(serde_json::json!({
+                "part": f.row.part.to_string(),
+                "mpn": mpn,
+                "why": "not counted in each",
+            }));
+            continue;
+        }
+        let number = match bom::text_of(&f.row, "number") {
+            n if n.is_empty() => f.row.part.to_string(),
+            n => n,
+        };
+        match lines.iter_mut().find(|l| l.mpn == mpn) {
+            Some(l) => {
+                if !l.parts.contains(&number) {
+                    l.parts.push(number);
+                }
+                l.total += f.total;
+            }
+            None => {
+                let description = [
+                    bom::text_of(&f.row, "name"),
+                    bom::text_of(&f.row, "description"),
+                ]
+                .into_iter()
+                .find(|t| !t.is_empty())
+                .unwrap_or_else(|| mpn.clone());
+                lines.push(Line {
+                    mpn,
+                    parts: vec![number],
+                    description,
+                    total: f.total,
+                });
+            }
+        }
+    }
+    if lines.is_empty() {
+        return (None, skipped);
+    }
+    let sheet = xlsx::Sheet {
+        name: "JLCMC".into(),
+        header: BOM_COLUMNS.iter().map(|c| (*c).to_owned()).collect(),
+        lines: lines
+            .into_iter()
+            .map(|l| xlsx::Line {
+                outline: 0,
+                bold: false,
+                cells: vec![
+                    xlsx::Cell::typed(&l.parts.join(";"), false),
+                    xlsx::Cell::typed(&l.mpn, false),
+                    xlsx::Cell::typed(&l.description, false),
+                    xlsx::Cell::Number(l.total.to_string()),
+                    xlsx::Cell::Empty,
+                ],
+            })
+            .collect(),
+        price_columns: vec![],
+    };
+    (Some(sheet), skipped)
+}
+
 /// A series page as read: what the series says of itself, its first
 /// page of models, and how many pages there are.
 #[derive(Debug)]

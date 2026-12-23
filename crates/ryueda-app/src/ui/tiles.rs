@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 15] = [
+const TILES: [(&str, &str); 16] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -27,11 +27,13 @@ const TILES: [(&str, &str); 15] = [
     ("documents", "Documents"),
     // Apart from a board's rules: the schematic lint's (ryueda 18.D).
     ("lint_rules", "Lint rules"),
+    // The project's libraries, a tab beside the Navigator (ryueda 19.E).
+    ("library", "Library"),
 ];
 
 fn home(id: &str) -> Home {
     match id {
-        "navigator" => Home::Left,
+        "navigator" | "library" => Home::Left,
         "canvas" | "board" | "documents" => Home::Centre,
         "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
@@ -75,6 +77,7 @@ pub const SPEC: Spec = Spec {
 pub struct Local {
     pub kept: Kept,
     pub board: board_tile::Kept,
+    pub library: crate::ui::library::Kept,
     pub component_filter: String,
     pub net_filter: String,
     /// A layout area's pick in its group's Apply.
@@ -111,6 +114,13 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "stackup" => crate::ui::stackup::show(ui, self.w),
                 "documents" => crate::ui::documents::show(ui, self.w),
                 "lint_rules" => crate::ui::lintrules::show(ui, self.w, self.copy),
+                "library" => crate::ui::library::show(
+                    ui,
+                    self.w,
+                    self.gpu,
+                    &mut self.local.library,
+                    self.copy,
+                ),
                 _ => {}
             });
         egui_tiles::UiResponse::None
@@ -462,6 +472,11 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             ui.end_row();
         }
     });
+    // A component's datasheets (ryueda 19.E): the maker's first, opened
+    // in the browser.
+    for (title, url) in &p.links {
+        ui.hyperlink_to(title, url);
+    }
     if !p.pins.is_empty() {
         ui.separator();
         for (pin, net) in &p.pins {

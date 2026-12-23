@@ -16,6 +16,8 @@
 //! revision, and carry the project and the name the reading project's
 //! manifest (else the first other project's) gives it.
 
+pub mod xlsx;
+
 use crate::config::Scheme;
 use crate::label;
 use crate::lines::{custom, field};
@@ -54,6 +56,9 @@ pub struct Row {
     pub bought: bool,
     /// What it places, when it is an assembly.
     pub children: Vec<Row>,
+    /// The reference parts it places (`role: reference`, ryucad 52.E):
+    /// set aside from `children`, never expanded, in no BOM's lines.
+    pub references: Vec<Row>,
     /// Its children were left out below the depth asked for.
     pub truncated: bool,
     /// Its own features that place nothing that can be read.
@@ -78,6 +83,14 @@ impl Row {
         self.node
             .as_ref()
             .is_ok_and(|n| n.text("make_buy") == Some("buy"))
+    }
+
+    /// It is reference geometry (`role: reference`): placed for fit,
+    /// in no BOM.
+    pub fn reference(&self) -> bool {
+        self.node
+            .as_ref()
+            .is_ok_and(|n| n.text("role") == Some("reference"))
     }
 
     pub fn is_assembly(&self) -> bool {
@@ -131,6 +144,7 @@ pub fn tree(reader: &mut Reader, part: &Id, rev: &Rev, depth: Option<usize>) -> 
         node: Ok(node),
         bought: false,
         children: Vec::new(),
+        references: Vec::new(),
         truncated: false,
         problems: Vec::new(),
     };
@@ -220,9 +234,14 @@ fn expand(
             node,
             bought,
             children: Vec::new(),
+            references: Vec::new(),
             truncated: false,
             problems: Vec::new(),
         };
+        if child.reference() {
+            row.references.push(child);
+            continue;
+        }
         stack.push((part, rev.clone()));
         expand(
             reader,
@@ -316,6 +335,7 @@ pub fn flat(root: &Row, config: &crate::config::Config) -> Vec<Flat> {
                     out.push(Flat {
                         row: Row {
                             children: Vec::new(),
+                            references: Vec::new(),
                             ..row.clone()
                         },
                         total,
@@ -367,6 +387,53 @@ pub fn flat(root: &Row, config: &crate::config::Config) -> Vec<Flat> {
         ))
     });
     out
+}
+
+/// The reference parts under `root` (`role: reference`), which no BOM
+/// lists: each by project, part and revision, with how many occurrences
+/// every path from the root makes, in the order the walk meets them.
+pub fn references(root: &Row) -> Vec<Flat> {
+    fn walk(row: &Row, times: u64, out: &mut Vec<Flat>) {
+        let times = times * row.count;
+        for r in &row.references {
+            let total = times * r.count;
+            match out
+                .iter_mut()
+                .find(|f| f.row.part == r.part && f.row.rev == r.rev)
+            {
+                Some(f) => f.total += total,
+                None => out.push(Flat {
+                    row: r.clone(),
+                    total,
+                    items: Vec::new(),
+                }),
+            }
+        }
+        for c in &row.children {
+            walk(c, times, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, 1, &mut out);
+    out
+}
+
+/// [`references`] as `bom.get` answers them: `[{part, rev, count,
+/// project?, dependency?}]`.
+pub fn references_json(root: &Row) -> Value {
+    references(root)
+        .iter()
+        .map(|f| {
+            let mut v = json!({"part": f.row.part, "rev": f.row.rev.to_json(), "count": f.total});
+            if let Some(p) = f.row.project() {
+                v["project"] = json!(p);
+            }
+            if let Some(d) = &f.row.dependency {
+                v["dependency"] = json!(d);
+            }
+            v
+        })
+        .collect()
 }
 
 /// A quantity as output gives it: the count, and for a part counted in
@@ -630,8 +697,26 @@ pub fn has_components(root: &Row) -> bool {
     component(root) || root.children.iter().any(has_components)
 }
 
+/// A row's property `name` as a cell's text: a string as it is, any other
+/// value as its JSON, nothing when the row has no such property (or its
+/// properties don't read).
+pub fn text_of(row: &Row, name: &str) -> String {
+    let props = row
+        .node
+        .as_ref()
+        .ok()
+        .and_then(|n| n.properties.as_ref().ok());
+    match props.and_then(|p| p.values.get(name)) {
+        None => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(v) => v.to_string(),
+    }
+}
+
+/// One row's cells in the CSV's columns ([`columns_with`]), the text every
+/// format writes: CSV joins them, XLSX types them ([`xlsx`]).
 #[allow(clippy::too_many_arguments)]
-fn csv_line(
+pub(crate) fn cells(
     level: &str,
     item: &str,
     row: &Row,
@@ -640,17 +725,8 @@ fn csv_line(
     with_source: bool,
     extra: Option<&Extra>,
     foreign: bool,
-) -> String {
-    let props = row
-        .node
-        .as_ref()
-        .ok()
-        .and_then(|n| n.properties.as_ref().ok());
-    let text = |name: &str| match props.and_then(|p| p.values.get(name)) {
-        None => String::new(),
-        Some(Value::String(s)) => s.clone(),
-        Some(v) => v.to_string(),
-    };
+) -> Vec<String> {
+    let text = |name: &str| text_of(row, name);
     let quantity = match quantity(row, count) {
         q if row.uom() == "each" => q["count"].to_string(),
         q => q.get("value").map(Value::to_string).unwrap_or_default(),
@@ -692,11 +768,12 @@ fn csv_line(
                 .unwrap_or_else(|| row.project().map(ProjectId::to_string).unwrap_or_default()),
         );
     }
-    let mut out = fields
-        .iter()
-        .map(|f| field(f))
-        .collect::<Vec<_>>()
-        .join(",");
+    fields
+}
+
+/// `cells` as one CSV line.
+fn csv_line(cells: &[String]) -> String {
+    let mut out = cells.iter().map(|f| field(f)).collect::<Vec<_>>().join(",");
     out.push('\n');
     out
 }
@@ -713,8 +790,17 @@ pub fn columns_with(
     sourced: bool,
     extra: &[String],
 ) -> Vec<String> {
+    header(&custom(config), sourced, extra, foreign)
+}
+
+/// [`columns_with`] with no caller's columns.
+pub fn columns(config: &crate::config::Config, foreign: bool, sourced: bool) -> Vec<String> {
+    columns_with(config, foreign, sourced, &[])
+}
+
+fn header(custom: &[String], sourced: bool, extra: &[String], foreign: bool) -> Vec<String> {
     let mut h: Vec<String> = CSV_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
-    h.extend(custom(config));
+    h.extend(custom.iter().cloned());
     if sourced {
         h.extend(SOURCE_COLUMNS.iter().map(|c| (*c).to_owned()));
     }
@@ -725,23 +811,101 @@ pub fn columns_with(
     h
 }
 
-/// [`columns_with`] with no caller's columns.
-pub fn columns(config: &crate::config::Config, foreign: bool, sourced: bool) -> Vec<String> {
-    columns_with(config, foreign, sourced, &[])
+/// The indented BOM under `root` as a table: the CSV's header, then every
+/// row below the root in order with its depth (1 for the root's children)
+/// and its cells ([`csv_tree_with`] joins them).
+pub(crate) fn tree_table(
+    root: &Row,
+    config: &crate::config::Config,
+    extra: Option<&Extra>,
+) -> (Vec<String>, Vec<(usize, Vec<String>)>) {
+    let custom = custom(config);
+    let foreign = has_foreign(root);
+    let src = has_components(root);
+    let head = header(
+        &custom,
+        src,
+        extra.map_or(&[][..], |e| &e.columns[..]),
+        foreign,
+    );
+    #[allow(clippy::too_many_arguments)]
+    fn walk(
+        row: &Row,
+        at: &str,
+        depth: usize,
+        custom: &[String],
+        src: bool,
+        extra: Option<&Extra>,
+        foreign: bool,
+        out: &mut Vec<(usize, Vec<String>)>,
+    ) {
+        for (i, c) in row.children.iter().enumerate() {
+            let step = c.item.map_or(i as u64 + 1, u64::from);
+            let level = if at.is_empty() {
+                format!("{step}")
+            } else {
+                format!("{at}.{step}")
+            };
+            let item = c.item.map(|n| n.to_string()).unwrap_or_default();
+            out.push((
+                depth,
+                cells(&level, &item, c, c.count, custom, src, extra, foreign),
+            ));
+            walk(c, &level, depth + 1, custom, src, extra, foreign, out);
+        }
+    }
+    let mut lines = Vec::new();
+    walk(root, "", 1, &custom, src, extra, foreign, &mut lines);
+    (head, lines)
 }
 
-fn csv_header(custom: &[String], sourced: bool, extra: &[String], foreign: bool) -> String {
-    let mut h: Vec<String> = CSV_COLUMNS.iter().map(|c| (*c).to_owned()).collect();
-    h.extend(custom.iter().cloned());
-    if sourced {
-        h.extend(SOURCE_COLUMNS.iter().map(|c| (*c).to_owned()));
+/// The flat BOM as a table: the CSV's header, then each row's cells
+/// ([`csv_flat_with`] joins them).
+pub(crate) fn flat_table(
+    rows: &[Flat],
+    config: &crate::config::Config,
+    extra: Option<&Extra>,
+) -> (Vec<String>, Vec<Vec<String>>) {
+    let custom = custom(config);
+    let foreign = rows.iter().any(|f| f.row.project().is_some());
+    let src = rows.iter().any(|f| component(&f.row));
+    let head = header(
+        &custom,
+        src,
+        extra.map_or(&[][..], |e| &e.columns[..]),
+        foreign,
+    );
+    let lines = rows
+        .iter()
+        .map(|f| {
+            let mut items: Vec<String> = Vec::new();
+            for i in &f.items {
+                let n = i.item.to_string();
+                if !items.contains(&n) {
+                    items.push(n);
+                }
+            }
+            cells(
+                "",
+                &items.join(";"),
+                &f.row,
+                f.total,
+                &custom,
+                src,
+                extra,
+                foreign,
+            )
+        })
+        .collect();
+    (head, lines)
+}
+
+/// A table as CSV: its header, then each line.
+fn csv_of<'a>(head: &[String], lines: impl Iterator<Item = &'a Vec<String>>) -> String {
+    let mut out = csv_line(head);
+    for l in lines {
+        out.push_str(&csv_line(l));
     }
-    h.extend(extra.iter().cloned());
-    if foreign {
-        h.push(PROJECT_COLUMN.to_owned());
-    }
-    let mut out = h.iter().map(|f| field(f)).collect::<Vec<_>>().join(",");
-    out.push('\n');
     out
 }
 
@@ -755,40 +919,8 @@ pub fn csv_tree(root: &Row, config: &crate::config::Config) -> String {
 
 /// [`csv_tree`] with a caller's columns after the source ones.
 pub fn csv_tree_with(root: &Row, config: &crate::config::Config, extra: Option<&Extra>) -> String {
-    let custom = custom(config);
-    let foreign = has_foreign(root);
-    let src = has_components(root);
-    let mut out = csv_header(
-        &custom,
-        src,
-        extra.map_or(&[][..], |e| &e.columns[..]),
-        foreign,
-    );
-    fn walk(
-        row: &Row,
-        at: &str,
-        custom: &[String],
-        src: bool,
-        extra: Option<&Extra>,
-        foreign: bool,
-        out: &mut String,
-    ) {
-        for (i, c) in row.children.iter().enumerate() {
-            let step = c.item.map_or(i as u64 + 1, u64::from);
-            let level = if at.is_empty() {
-                format!("{step}")
-            } else {
-                format!("{at}.{step}")
-            };
-            let item = c.item.map(|n| n.to_string()).unwrap_or_default();
-            out.push_str(&csv_line(
-                &level, &item, c, c.count, custom, src, extra, foreign,
-            ));
-            walk(c, &level, custom, src, extra, foreign, out);
-        }
-    }
-    walk(root, "", &custom, src, extra, foreign, &mut out);
-    out
+    let (head, lines) = tree_table(root, config, extra);
+    csv_of(&head, lines.iter().map(|(_, c)| c))
 }
 
 /// The flat BOM as CSV: a header, then each row, `level` left empty and
@@ -804,35 +936,8 @@ pub fn csv_flat_with(
     config: &crate::config::Config,
     extra: Option<&Extra>,
 ) -> String {
-    let custom = custom(config);
-    let foreign = rows.iter().any(|f| f.row.project().is_some());
-    let src = rows.iter().any(|f| component(&f.row));
-    let mut out = csv_header(
-        &custom,
-        src,
-        extra.map_or(&[][..], |e| &e.columns[..]),
-        foreign,
-    );
-    for f in rows {
-        let mut items: Vec<String> = Vec::new();
-        for i in &f.items {
-            let n = i.item.to_string();
-            if !items.contains(&n) {
-                items.push(n);
-            }
-        }
-        out.push_str(&csv_line(
-            "",
-            &items.join(";"),
-            &f.row,
-            f.total,
-            &custom,
-            src,
-            extra,
-            foreign,
-        ));
-    }
-    out
+    let (head, lines) = flat_table(rows, config, extra);
+    csv_of(&head, lines.iter())
 }
 
 /// One side of a comparison: a row with the count it is compared by, and
@@ -1364,6 +1469,59 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn references_are_set_aside_with_their_totals() {
+        let w = || json!("working");
+        let mut f = files(&[
+            ("can", &[("b", block())]),
+            ("plate", &[("b", block())]),
+            (
+                "sub",
+                &[("p", instance("plate", w())), ("c", instance("can", w()))],
+            ),
+            (
+                "top",
+                &[
+                    ("s1", instance("sub", w())),
+                    ("s2", instance("sub", w())),
+                    ("c1", instance("can", w())),
+                    ("c2", instance("can", w())),
+                ],
+            ),
+        ]);
+        f.insert(
+            "parts/can/properties.json".into(),
+            canonical::to_string(&json!({"format": 3, "kind": "ryupdm.properties",
+                                         "role": "reference"}))
+            .into_bytes(),
+        );
+        with_items(&mut f, "top", json!({"sub": 1, "can": 2}));
+        with_items(&mut f, "sub", json!({"plate": 1, "can": 2}));
+        let root = read(&f, "top", None);
+        let kids =
+            |r: &Row| -> Vec<String> { r.children.iter().map(|c| c.part.to_string()).collect() };
+        assert_eq!(kids(&root), ["sub"]);
+        assert_eq!(kids(&root.children[0]), ["plate"]);
+        let totals = |l: Vec<Flat>| -> Vec<String> {
+            l.iter()
+                .map(|f| format!("{} {}", f.row.part, f.total))
+                .collect()
+        };
+        assert_eq!(totals(references(&root)), ["can 4"]);
+        assert_eq!(
+            totals(flat(&root, &crate::config::Config::default())),
+            ["plate 2"]
+        );
+        assert_eq!(
+            references_json(&root),
+            json!([{"part": "can", "rev": "working", "count": 4}])
+        );
+        assert!(findings(&root).is_empty());
+        assert!(problems(&root).is_empty());
+        // A reference's own BOM is itself.
+        assert_eq!(read(&f, "can", None).part.as_str(), "can");
+    }
+
+    #[test]
     fn the_flat_bom_totals_leaves_and_stops_at_bought_assemblies() {
         let root = read(&frame(), "frame", None);
         let rows: Vec<String> = flat(&root, &crate::config::Config::default())
@@ -1599,6 +1757,14 @@ pub(crate) mod tests {
             Some(",1,100,Bolt,bolt,working,4,each,buy,,,")
         );
         assert!(csv.ends_with('\n') && !csv.contains('\r'));
+        // tree_lines_depths_follow_the_level_path: a line's depth is its
+        // level's count of dots plus one.
+        let (_, lines) = tree_table(&root, &config, None);
+        assert_eq!(lines.len(), 6);
+        for (depth, cells) in &lines {
+            assert_eq!(*depth, cells[0].matches('.').count() + 1, "{cells:?}");
+        }
+        assert_eq!(lines[2].0, 2);
     }
 
     #[test]

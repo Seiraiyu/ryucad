@@ -33,7 +33,7 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 40] = [
+pub const CODES: [(&str, &str); 41] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
@@ -48,6 +48,7 @@ pub const CODES: [(&str, &str); 40] = [
     ("insert_obsolete", "warning"),
     ("insert_source_failed", "warning"),
     ("feature_no_effect", "warning"),
+    ("text_islands", "warning"),
     ("component_unsourced", "warning"),
     ("fastener_part_changed", "warning"),
     ("instances_interfere", "warning"),
@@ -779,6 +780,21 @@ pub fn run(
                 let message = w["message"].as_str().unwrap_or_default().to_owned();
                 let mut f = finding("feature_no_effect", id, &fid, message);
                 for k in ["target", "operation", "tool", "point", "seed", "instance"] {
+                    if let Some(x) = w.get(k) {
+                        f[k] = x.clone();
+                    }
+                }
+                findings.push(f);
+            }
+            // A cut's text counters left as islands (ryucad 55.B).
+            if w["code"] == "text_islands"
+                && let Some(fid) = w["feature"]
+                    .as_str()
+                    .and_then(|f| Id::parse(f, "feature").ok())
+            {
+                let message = w["message"].as_str().unwrap_or_default().to_owned();
+                let mut f = finding("text_islands", id, &fid, message);
+                for k in ["target", "entities", "lumps_before", "lumps_after"] {
                     if let Some(x) = w.get(k) {
                         f[k] = x.clone();
                     }

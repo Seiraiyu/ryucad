@@ -1399,6 +1399,45 @@ fn renders_draw_sketches() {
     drop(s);
 }
 
+/// 55.C: a sketch's text is drawn in its anchor's state colour, in the
+/// highlight's when chosen, and dashed (fewer pixels) when construction.
+#[test]
+fn renders_draw_sketch_text() {
+    use crate::render::{NOTE, SKETCH_WELL};
+    let (dir, mut s) = crate::sketch::tests::with_sketch();
+    crate::sketch::tests::edit(
+        &mut s,
+        json!([{"op": "add", "type": "text", "text": "HI", "height": "8 mm", "at": [0, 0]},
+               {"op": "add", "type": "fix", "a": "p1"}]),
+    )
+    .unwrap();
+    let px = |c: crate::render::Rgb| c.map(|x| (x * 255.0 + 0.5) as u8);
+    let count = |params: Value, c: [u8; 3]| {
+        let s = Session::open(dir.path()).unwrap();
+        render_pixels(dir.path(), s, params)
+            .into_iter()
+            .filter(|p| *p == c)
+            .count()
+    };
+    let base = json!({"view": "top", "width": 120, "height": 90});
+    let solid = count(base.clone(), px(SKETCH_WELL));
+    assert!(solid > 50, "{solid}");
+    let mut off = base.clone();
+    off["sketches"] = json!(false);
+    assert_eq!(count(off, px(SKETCH_WELL)), 0);
+    let mut lit = base.clone();
+    lit["highlight"] = json!(["p/s/t1"]);
+    assert!(count(lit, px(NOTE)) > 20);
+    crate::sketch::tests::edit(
+        &mut s,
+        json!([{"op": "set", "id": "t1", "construction": true}]),
+    )
+    .unwrap();
+    let dashed = count(base, px(SKETCH_WELL));
+    assert!(0 < dashed && dashed < solid, "{dashed} of {solid}");
+    drop(s);
+}
+
 #[test]
 fn init_once() {
     let dir = tempfile::tempdir().unwrap();
@@ -6192,6 +6231,273 @@ fn a_decoded_part_number_is_placed_and_records_its_catalogue() {
         "{v}"
     );
     assert!(v["feature"]["catalogue"].get("fetched_at").is_none());
+}
+
+/// A frame with two HGYG mounts (one part) and an EDLA screw placed from
+/// a fake JLCMC site's cache, `components.json` giving their dimensions:
+/// the session, and the cache folder it reads.
+fn priced_frame() -> (tempfile::TempDir, Session, tempfile::TempDir) {
+    let (d, mut s) = fresh();
+    let cache = tempfile::tempdir().unwrap();
+    s.set_components_root(cache.path().join("components"));
+    std::fs::write(
+        s.root().join("components.json"),
+        r#"{"format":1,"kind":"ryucad.components","series":{
+            "EDLA":{"family":"socket_head_screw","sizes":{"M3":{"head_diameter":"5.5 mm","head_height":"3 mm","socket_across_flats":"2.5 mm","socket_depth":"1.3 mm"}}},
+            "HGYG":{"family":"rubber_mount","sizes":{"2015-M6":{"bore_depth":"6 mm"}}}}}"#,
+    )
+    .unwrap();
+    s.reload().unwrap();
+    call(
+        &mut s,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    )
+    .unwrap();
+    let base = crate::testing::serve_site(crate::components::jlcmc::fixture_site());
+    call(&mut s, "components.sync", json!({"from": base})).unwrap();
+    for (mpn, id) in [
+        ("HGYG-Z-2015-M6-L18", "m1"),
+        ("HGYG-Z-2015-M6-L18", "m2"),
+        ("EDLA-S1-M3-L8", "s1"),
+    ] {
+        call(
+            &mut s,
+            "components.place",
+            json!({"source": mpn, "into": "frame", "id": id}),
+        )
+        .unwrap();
+    }
+    (d, s, cache)
+}
+
+/// ryucad 50.D: the JLCMC sheet lists each JLCMC part number once with its
+/// total, in JLCMC's template's columns; a line not in `each` is left out
+/// and named; no JLCMC line, no sheet.
+#[test]
+fn the_jlcmc_sheet_sums_each_mpn() {
+    use ryupdm::bom::xlsx::Cell;
+    let (_d, mut s, _c) = priced_frame();
+    let rows = crate::bom::flat_of(&mut s, "frame");
+    let (sheet, skipped) = crate::components::jlcmc::bom_sheet(&rows);
+    let sheet = sheet.unwrap();
+    assert!(skipped.is_empty());
+    assert_eq!(sheet.name, "JLCMC");
+    assert_eq!(sheet.header, crate::components::jlcmc::BOM_COLUMNS);
+    assert_eq!(
+        sheet.header,
+        [
+            "*Customer Part #",
+            "JLCMC Part #",
+            "*Product Description",
+            "*Quantity",
+            "Remark"
+        ]
+    );
+    let line = |mpn: &str| {
+        sheet
+            .lines
+            .iter()
+            .find(|l| l.cells[1] == Cell::Text(mpn.into()))
+            .unwrap_or_else(|| panic!("{mpn}: {:?}", sheet.lines))
+            .clone()
+    };
+    let m = line("HGYG-Z-2015-M6-L18");
+    assert_eq!(m.cells[0], Cell::Text("hgyg-z-2015-m6-l18".into()));
+    assert_eq!(m.cells[3], Cell::Number("2".into()));
+    assert_eq!(m.cells[4], Cell::Empty);
+    assert!(matches!(m.cells[2], Cell::Text(_)));
+    assert_eq!(line("EDLA-S1-M3-L8").cells[3], Cell::Number("1".into()));
+    assert_eq!(sheet.lines.len(), 2);
+    // A part number is the customer's number, where the part has one.
+    call(
+        &mut s,
+        "props.set",
+        json!({"part": "edla-s1-m3-l8", "properties": {"number": "SCR-8", "name": "Screw M3x8"}}),
+    )
+    .unwrap();
+    let rows = crate::bom::flat_of(&mut s, "frame");
+    let sheet = crate::components::jlcmc::bom_sheet(&rows).0.unwrap();
+    let e = sheet
+        .lines
+        .iter()
+        .find(|l| l.cells[1] == Cell::Text("EDLA-S1-M3-L8".into()))
+        .unwrap();
+    assert_eq!(e.cells[0], Cell::Text("SCR-8".into()));
+    assert_eq!(e.cells[2], Cell::Text("Screw M3x8".into()));
+    // Counted in metres: no count to order, so left out and named.
+    call(
+        &mut s,
+        "props.set",
+        json!({"part": "edla-s1-m3-l8", "properties": {"uom": "m", "amount": "8 mm"}}),
+    )
+    .unwrap();
+    let rows = crate::bom::flat_of(&mut s, "frame");
+    let (sheet, skipped) = crate::components::jlcmc::bom_sheet(&rows);
+    assert_eq!(sheet.unwrap().lines.len(), 1);
+    assert_eq!(skipped[0]["mpn"], "EDLA-S1-M3-L8", "{skipped:?}");
+    // No JLCMC line, no sheet.
+    let (none, _) = crate::components::jlcmc::bom_sheet(&[]);
+    assert!(none.is_none());
+}
+
+/// A workbook's parts by name, as text.
+fn book_parts(bytes: &[u8]) -> std::collections::BTreeMap<String, String> {
+    ryupdm::package::zip::read(bytes, 1 << 24, &[])
+        .unwrap()
+        .into_iter()
+        .map(|(n, d)| (n, String::from_utf8(d).unwrap()))
+        .collect()
+}
+
+/// ryucad 50.D: a priced workbook's prices are numbers in the price format,
+/// the Flat sheet ends with a bold total per currency, and the JLCMC
+/// sheet follows; unpriced, there are no price columns.
+#[test]
+fn a_priced_workbook_has_numeric_prices_and_totals() {
+    let (_d, mut s, _c) = priced_frame();
+    let ask = |prices: bool| crate::bom::Ask {
+        part: Some("frame"),
+        rev: None,
+        flat: false,
+        depth: None,
+        format: Some("xlsx"),
+        prices,
+    };
+    let (v, book) = crate::bom::read(&mut s, &ask(true)).unwrap();
+    assert_eq!(v["prices"]["total"], json!({"USD": "0.6349"}));
+    let parts = book_parts(&book.unwrap());
+    let wb = &parts["xl/workbook.xml"];
+    assert!(
+        wb.contains("name=\"Indented\"")
+            && wb.contains("name=\"Flat\"")
+            && wb.contains("name=\"JLCMC\""),
+        "{wb}"
+    );
+    let flat = &parts["xl/worksheets/sheet2.xml"];
+    // HGYG at 2: unit 0.3122, extended 0.6244, price-formatted numbers.
+    assert!(flat.contains("s=\"2\"><v>0.3122</v>"), "{flat}");
+    assert!(flat.contains("s=\"2\"><v>0.6244</v>"), "{flat}");
+    // The total: bold, `total` and USD as text, the sum a bold price.
+    assert!(
+        flat.contains("<t>total</t>") && flat.contains("<t>USD</t>"),
+        "{flat}"
+    );
+    assert!(flat.contains("s=\"3\"><v>0.6349</v>"), "{flat}");
+    let jlcmc = &parts["xl/worksheets/sheet3.xml"];
+    assert!(
+        jlcmc.contains("<t>JLCMC Part #</t>") && jlcmc.contains("<t>HGYG-Z-2015-M6-L18</t>"),
+        "{jlcmc}"
+    );
+    // Unpriced: no price columns, no totals; JLCMC still there.
+    let (v, book) = crate::bom::read(&mut s, &ask(false)).unwrap();
+    assert!(v.get("prices").is_none());
+    let parts = book_parts(&book.unwrap());
+    let flat = &parts["xl/worksheets/sheet2.xml"];
+    assert!(
+        !flat.contains("unit_price") && !flat.contains("<t>total</t>"),
+        "{flat}"
+    );
+    assert!(parts.contains_key("xl/worksheets/sheet3.xml"));
+    // The same call, the same bytes.
+    let a = crate::bom::read(&mut s, &ask(true)).unwrap().1;
+    let b = crate::bom::read(&mut s, &ask(true)).unwrap().1;
+    assert_eq!(a, b);
+}
+
+/// ryucad 50.D: `bom.get` with `format: xlsx` answers the workbook's bytes
+/// as the request router gives them (the same as in process), or writes
+/// them to `out` as `export` does; `flat` and a CSV `out` are refused, and
+/// a project file is never written over.
+#[test]
+fn bom_xlsx_answers_its_bytes_or_writes_them_to_out() {
+    let (_d, mut s, _c) = priced_frame();
+    fn ask(s: &mut Session, p: Value) -> crate::error::Result<crate::proto::Answer> {
+        answer_live(
+            s,
+            None,
+            None,
+            Request::from_rpc("bom.get", Some(p)).unwrap(),
+        )
+    }
+    let a = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "prices": true}),
+    )
+    .unwrap();
+    let bytes = a.binary.clone().unwrap();
+    assert_eq!(a.result["prices"]["total"], json!({"USD": "0.6349"}));
+    assert!(a.result.get("tree").is_none(), "{}", a.result);
+    let (_, in_process) = crate::bom::read(
+        &mut s,
+        &crate::bom::Ask {
+            part: Some("frame"),
+            rev: None,
+            flat: false,
+            depth: None,
+            format: Some("xlsx"),
+            prices: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(Some(bytes.clone()), in_process);
+    // Written to out: the same bytes, said where and how many.
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("bom.xlsx");
+    let a = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "prices": true, "out": out}),
+    )
+    .unwrap();
+    assert!(a.binary.is_none());
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    assert_eq!(a.result["bytes"], bytes.len());
+    assert!(a.result["blake3"].is_string());
+    // Twice, the same bytes.
+    ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "prices": true, "out": out}),
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&out).unwrap(), bytes);
+    // Both views are always there: flat is refused.
+    let e = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "flat": true}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["param"].as_str()),
+        (Code::InvalidParam, Some("flat"))
+    );
+    // out is the workbook's only.
+    let e = ask(
+        &mut s,
+        json!({"part": "frame", "format": "csv", "out": out}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, e.details["param"].as_str()),
+        (Code::InvalidParam, Some("out"))
+    );
+    // Never over a project file.
+    let part_json = s.root().join("parts/frame/part.json");
+    let before = std::fs::read(&part_json).unwrap();
+    let e = ask(
+        &mut s,
+        json!({"part": "frame", "format": "xlsx", "out": part_json}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam, "{e}");
+    assert_eq!(std::fs::read(&part_json).unwrap(), before);
+    // A depth limits the Indented sheet only.
+    let mut book = |p: Value| ask(&mut s, p).unwrap().binary.unwrap();
+    let whole = book(json!({"part": "frame", "format": "xlsx"}));
+    let shallow = book(json!({"part": "frame", "format": "xlsx", "depth": 1}));
+    assert_eq!(
+        book_parts(&shallow)["xl/worksheets/sheet2.xml"],
+        book_parts(&whole)["xl/worksheets/sheet2.xml"]
+    );
 }
 
 /// ryucad 46.E: bom --prices prices component lines from the machine's

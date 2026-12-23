@@ -1,4 +1,4 @@
-//! Sketch features: points, lines, arcs and circles on a plane, the
+//! Sketch features: points, lines, arcs, circles and texts on a plane, the
 //! constraints and dimensions between them, and their solved positions.
 //!
 //! Entities and constraints are keyed by ID, never held in arrays, so two
@@ -158,6 +158,9 @@ pub enum Geometry {
         center: Id,
         r_m: f64,
     },
+    /// Lettering anchored at a point (ryucad 55.B). Boxed: it is far
+    /// larger than the curves.
+    Text(Box<Text>),
 }
 
 impl Geometry {
@@ -167,6 +170,7 @@ impl Geometry {
             Geometry::Line { .. } => "line",
             Geometry::Arc { .. } => "arc",
             Geometry::Circle { .. } => "circle",
+            Geometry::Text(_) => "text",
         }
     }
 
@@ -179,6 +183,7 @@ impl Geometry {
                 vec![("center", center), ("start", start), ("end", end)]
             }
             Geometry::Circle { center, .. } => vec![("center", center)],
+            Geometry::Text(t) => vec![("at", &t.at)],
         }
     }
 }
@@ -227,6 +232,173 @@ pub const ENTITY_FIELDS: [&str; 3] = ["a", "b", "about"];
 /// The longest dimension a sketch may hold (metres): the width of the size
 /// box, as the solver takes it (`ryusketch::MAX_LENGTH`).
 const MAX_LENGTH: f64 = 2.0 * SIZE_BOX_HALF;
+
+/// The font a text uses when it names none: Inter 4.1 Regular, the
+/// drawings' face (design 1529).
+pub const DEFAULT_FONT: &str = "inter-4.1-regular";
+
+/// The feature format that holds a sketch's text (ryucad 55.B). Every
+/// sketch without one stays at 2. Taken in the order stages merge: if
+/// another stage holds a number when this merges, move this to the next free
+/// number; nothing else names it.
+pub const TEXT_FORMAT: u64 = 39;
+
+/// A text's font: a bundled face by its versioned ID, or a font file in
+/// the project's `fonts/` folder with the BLAKE3 recorded when it was
+/// named (ryucad 55.B). Whether the ID is known, and whether the file is
+/// there with that hash, is ryucad's to check, since it holds the faces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FontRef {
+    Bundled(String),
+    File { path: String, blake3: String },
+}
+
+impl FontRef {
+    /// Its JSON: `{"bundled": id}` or `{"file": path, "blake3": hex}`.
+    pub fn to_json(&self) -> Value {
+        match self {
+            FontRef::Bundled(id) => json!({"bundled": id}),
+            FontRef::File { path, blake3 } => json!({"file": path, "blake3": blake3}),
+        }
+    }
+
+    /// Reads one, at `at`. A file is `fonts/<name>.ttf` or `.otf`, directly
+    /// in `fonts/` ([`super::project::is_font_path`]), and its hash is 64
+    /// lowercase hex digits.
+    pub fn from_json(v: &Value, at: &str) -> Result<FontRef> {
+        let bad =
+            |why: &str| Error::new(Code::InvalidParam, format!("{at}: {why}")).with("pointer", at);
+        let Some(o) = v.as_object() else {
+            return Err(bad(
+                "font is {\"bundled\": id} or {\"file\": \"fonts/<name>.ttf\", \"blake3\": hex}",
+            ));
+        };
+        match (o.get("bundled"), o.get("file"), o.get("blake3"), o.len()) {
+            (Some(Value::String(id)), None, None, 1) if !id.is_empty() => {
+                Ok(FontRef::Bundled(id.clone()))
+            }
+            (None, Some(Value::String(path)), Some(Value::String(hash)), 2) => {
+                // The one rule for a project font's path, as the project
+                // loads fonts (#1972's review).
+                if !super::project::is_font_path(path) {
+                    return Err(bad(
+                        "a project font is fonts/<name>.ttf or fonts/<name>.otf, directly in fonts/",
+                    ));
+                }
+                if hash.len() != 64
+                    || !hash
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err(bad("blake3 is 64 lowercase hex digits"));
+                }
+                Ok(FontRef::File {
+                    path: path.clone(),
+                    blake3: hash.clone(),
+                })
+            }
+            _ => Err(bad(
+                "font is {\"bundled\": id} or {\"file\": \"fonts/<name>.ttf\", \"blake3\": hex}",
+            )),
+        }
+    }
+}
+
+/// Where each line's advance box sits along its baseline, about the
+/// anchor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAlign {
+    Start,
+    Center,
+    End,
+}
+
+/// Which line height the anchor is at: the first line's baseline, halfway
+/// between the first line's cap top and the last line's baseline, the
+/// first line's cap top, or the last line's baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextVAlign {
+    Baseline,
+    Middle,
+    Top,
+    Bottom,
+}
+
+impl TextAlign {
+    pub const ALL: [TextAlign; 3] = [TextAlign::Start, TextAlign::Center, TextAlign::End];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextAlign::Start => "start",
+            TextAlign::Center => "center",
+            TextAlign::End => "end",
+        }
+    }
+}
+
+impl TextVAlign {
+    pub const ALL: [TextVAlign; 4] = [
+        TextVAlign::Baseline,
+        TextVAlign::Middle,
+        TextVAlign::Top,
+        TextVAlign::Bottom,
+    ];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TextVAlign::Baseline => "baseline",
+            TextVAlign::Middle => "middle",
+            TextVAlign::Top => "top",
+            TextVAlign::Bottom => "bottom",
+        }
+    }
+}
+
+/// A text entity (design 1529): lettering hung rigidly on the point `at`,
+/// its glyphs closed loops a profile takes. Not solver geometry: only its
+/// anchor is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    /// One or more characters; `\n` separates lines.
+    pub text: String,
+    pub font: FontRef,
+    /// The cap height, a length. A text has this, `width`, or both.
+    pub height: Option<Quantity>,
+    /// The anchor: a point of this sketch.
+    pub at: Id,
+    pub align: TextAlign,
+    pub valign: TextVAlign,
+    /// Counterclockwise from the sketch's x axis; none is 0.
+    pub angle: Option<Quantity>,
+    /// Extra tracking after every glyph but a line's last; none is 0.
+    pub spacing: Option<Quantity>,
+    /// Baseline to baseline; none is the font's line height, scaled.
+    pub line_spacing: Option<Quantity>,
+    /// The widest line's advance: the text scales to it, or, with a
+    /// height too, shrinks until it fits.
+    pub width: Option<Quantity>,
+}
+
+/// A text's quantity fields, in the order they're read and written, and
+/// whether each is a length (else an angle).
+pub const TEXT_QUANTITIES: [(&str, bool); 5] = [
+    ("height", true),
+    ("angle", false),
+    ("spacing", true),
+    ("line_spacing", true),
+    ("width", true),
+];
+
+impl Text {
+    /// Its quantity fields by name, as [`TEXT_QUANTITIES`] orders them.
+    pub fn quantities(&self) -> [(&'static str, Option<&Quantity>); 5] {
+        [
+            ("height", self.height.as_ref()),
+            ("angle", self.angle.as_ref()),
+            ("spacing", self.spacing.as_ref()),
+            ("line_spacing", self.line_spacing.as_ref()),
+            ("width", self.width.as_ref()),
+        ]
+    }
+}
 
 impl ConstraintType {
     pub const ALL: [ConstraintType; 19] = [
@@ -380,6 +552,14 @@ pub fn entity_fault(id: &Id, why: &str) -> Error {
         .with("pointer", format!("/entities/{id}"))
 }
 
+/// The fault of text `id`'s `field`, `why` being one of the text rules'
+/// reasons: `invalid_param` at the field (ryucad 55.B).
+pub fn text_fault(id: &Id, field: &str, why: &str) -> Error {
+    Error::new(Code::InvalidParam, format!("entity {id}: {why}"))
+        .with("entity", id)
+        .with("pointer", format!("/entities/{id}/{field}"))
+}
+
 /// The fault of constraint `id`. It is about its value (`invalid_param` at
 /// `/value`) when the reason speaks of a value or of a negative number, and
 /// about the constraint otherwise.
@@ -506,7 +686,8 @@ impl Sketch {
         for (k, v) in entities {
             let at = format!("/entities/{k}");
             let id = Id::parse(k, "entity").map_err(|e| e.with("pointer", &at))?;
-            s.entities.insert(id, entity_from_json(v, &at)?);
+            s.entities
+                .insert(id, entity_from_json(v, &at, default, env)?);
         }
         for (k, v) in constraints {
             let at = format!("/constraints/{k}");
@@ -562,7 +743,9 @@ impl Sketch {
     /// takes, and that every number is in range. These are the rules
     /// `ryusketch::Sketch::validate` applies, with the errors ryucad has
     /// always given, in the same order: every ID first (entities, then
-    /// constraints), then each entity, then each constraint. They are
+    /// constraints), then each entity, then each constraint, then each
+    /// text ([`Sketch::check_texts`], which the solver never sees and the
+    /// bridge calls after it). They are
     /// checked here on the file's own types, so readers of projects need
     /// no solver (ryucad 48). ryucad's `sketch::Bridge` checks again
     /// through the solver, and a seeded test there holds the two to the
@@ -580,6 +763,7 @@ impl Sketch {
                 if !self.entities.contains_key(e) {
                     return Err(no_entity(e, format!("/constraints/{id}/{f}")));
                 }
+                self.on_text(id, e, f)?;
             }
         }
         for (id, e) in &self.entities {
@@ -589,6 +773,7 @@ impl Sketch {
             self.check_constraint(c)
                 .map_err(|why| constraint_fault(id, why))?;
         }
+        self.check_texts()?;
         Ok(())
     }
 
@@ -600,6 +785,9 @@ impl Sketch {
     }
 
     fn check_entity(&self, e: &Entity) -> std::result::Result<(), &'static str> {
+        if matches!(e.geometry, Geometry::Text(_)) {
+            return Ok(()); // the solver never sees it: see check_texts
+        }
         let pts: Vec<&Id> = e.geometry.points().into_iter().map(|(_, p)| p).collect();
         if pts.iter().any(|p| !self.is(p, &["point"])) {
             return Err("refers to an entity that isn't a point");
@@ -677,6 +865,90 @@ impl Sketch {
         }
     }
 
+    /// Refuses constraint `cid`'s field `f` naming `e` when `e` is a text:
+    /// only its anchor is solver geometry. Checked where an ID is, by the
+    /// file and the solver bridge alike.
+    pub fn on_text(&self, cid: &Id, e: &Id, f: &str) -> Result<()> {
+        let Some(Entity {
+            geometry: Geometry::Text(t),
+            ..
+        }) = self.entities.get(e)
+        else {
+            return Ok(());
+        };
+        Err(Error::new(
+            Code::InvalidParam,
+            format!("constraint {cid}: names a text; constrain its anchor point instead"),
+        )
+        .with("constraint", cid)
+        .with("entity", e)
+        .with("pointer", format!("/constraints/{cid}/{f}"))
+        .with("hint", format!("constrain {e}'s anchor point {}", t.at)))
+    }
+
+    /// Each text's rules, in ID order: its anchor a point, not projected,
+    /// characters and no control character but `\n`, a height or a width,
+    /// and its lengths in range. Last of the file's checks, and the
+    /// bridge's after the solver's own (ryucad 55.B).
+    pub fn check_texts(&self) -> Result<()> {
+        for (id, e) in &self.entities {
+            let Geometry::Text(t) = &e.geometry else {
+                continue;
+            };
+            let fault = |f: &str, why: &str| Err(text_fault(id, f, why));
+            if !self.is(&t.at, &["point"]) {
+                return fault("at", "refers to an entity that isn't a point");
+            }
+            if e.projected.is_some() {
+                return fault("projected", "text can't be projected");
+            }
+            if t.text.trim().is_empty() {
+                return fault("text", "text is empty or only spaces");
+            }
+            if t.text.chars().any(|c| c.is_control() && c != '\n') {
+                return fault(
+                    "text",
+                    "text holds a control character other than a line break",
+                );
+            }
+            if t.height.is_none() && t.width.is_none() {
+                return fault("height", "text needs a height or a width");
+            }
+            let positive = |q: &Option<Quantity>| {
+                q.as_ref().is_none_or(|q| {
+                    let v = si(q);
+                    v.is_finite() && v > 0.0 && v <= MAX_LENGTH
+                })
+            };
+            for (f, name, q) in [
+                ("height", "height", &t.height),
+                ("width", "width", &t.width),
+                ("line_spacing", "line spacing", &t.line_spacing),
+            ] {
+                if !positive(q) {
+                    return Err(text_fault(
+                        id,
+                        f,
+                        &format!("{name} must be positive and within the size box (1000 m)"),
+                    ));
+                }
+            }
+            if t.spacing
+                .as_ref()
+                .is_some_and(|q| !si(q).is_finite() || si(q).abs() > MAX_LENGTH)
+            {
+                return fault(
+                    "spacing",
+                    "spacing is longer than the size box allows (1000 m)",
+                );
+            }
+            if t.angle.as_ref().is_some_and(|q| !si(q).is_finite()) {
+                return fault("angle", "angle is not finite");
+            }
+        }
+        Ok(())
+    }
+
     /// The expression strings of its dimensions, from a feature file's
     /// `constraints` object.
     pub(crate) fn expression_strings(constraints: &mut Value) -> Vec<&mut String> {
@@ -708,6 +980,24 @@ fn entity_json(e: &Entity) -> Value {
             json!({"center": center, "start": start, "end": end})
         }
         Geometry::Circle { center, r_m } => json!({"center": center, "r_m": number(*r_m)}),
+        Geometry::Text(t) => {
+            let mut v = json!({"text": t.text, "at": t.at});
+            if t.font != FontRef::Bundled(DEFAULT_FONT.to_owned()) {
+                v["font"] = t.font.to_json();
+            }
+            if t.align != TextAlign::Start {
+                v["align"] = json!(t.align.as_str());
+            }
+            if t.valign != TextVAlign::Baseline {
+                v["valign"] = json!(t.valign.as_str());
+            }
+            for (k, q) in t.quantities() {
+                if let Some(q) = q {
+                    v[k] = json!(q.text());
+                }
+            }
+            v
+        }
     };
     v["type"] = json!(e.geometry.type_name());
     if e.construction {
@@ -730,7 +1020,7 @@ fn constraint_json(c: &Constraint) -> Value {
     v
 }
 
-fn entity_from_json(v: &Value, at: &str) -> Result<Entity> {
+fn entity_from_json(v: &Value, at: &str, default: Unit, env: &Env) -> Result<Entity> {
     let mut o = Obj::new(v, at)?;
     let ty = o.take("type")?;
     let point = |o: &mut Obj, f: &str| -> Result<Id> {
@@ -771,10 +1061,84 @@ fn entity_from_json(v: &Value, at: &str) -> Result<Entity> {
             center: point(&mut o, "center")?,
             r_m: clean(number_at(&o.take("r_m")?, "r_m")?),
         },
+        Some("text") => {
+            let text = o.take("text")?;
+            let text = text
+                .as_str()
+                .ok_or_else(|| {
+                    Error::new(Code::InvalidParam, format!("{at}/text: text is a string"))
+                        .with("pointer", format!("{at}/text"))
+                })?
+                .to_owned();
+            let font = match o.take_opt("font") {
+                Some(f) => FontRef::from_json(&f, &format!("{at}/font"))?,
+                None => FontRef::Bundled(DEFAULT_FONT.to_owned()),
+            };
+            let anchor = point(&mut o, "at")?;
+            let word =
+                |o: &mut Obj, f: &str, known: &[&'static str]| -> Result<Option<&'static str>> {
+                    let Some(v) = o.take_opt(f) else {
+                        return Ok(None);
+                    };
+                    v.as_str()
+                        .and_then(|s| known.iter().find(|k| **k == s).copied())
+                        .map(Some)
+                        .ok_or_else(|| {
+                            Error::new(
+                                Code::InvalidParam,
+                                format!("{at}/{f}: {f} is one of {}", known.join(", ")),
+                            )
+                            .with("pointer", format!("{at}/{f}"))
+                            .with("known", known)
+                        })
+                };
+            let aligns = TextAlign::ALL.map(TextAlign::as_str);
+            let align = match word(&mut o, "align", &aligns)? {
+                Some(w) => TextAlign::ALL[aligns.iter().position(|a| *a == w).expect("listed")],
+                None => TextAlign::Start,
+            };
+            let valigns = TextVAlign::ALL.map(TextVAlign::as_str);
+            let valign = match word(&mut o, "valign", &valigns)? {
+                Some(w) => TextVAlign::ALL[valigns.iter().position(|a| *a == w).expect("listed")],
+                None => TextVAlign::Baseline,
+            };
+            let q = |o: &mut Obj, f: &str, length: bool| -> Result<Option<Quantity>> {
+                let Some(v) = o.take_opt(f) else {
+                    return Ok(None);
+                };
+                let field = if length {
+                    Field::Length(default)
+                } else {
+                    Field::Angle
+                };
+                Quantity::from_json_as(&v, field, &|n| env.get(n))
+                    .map(Some)
+                    .map_err(|e| e.with("pointer", format!("{at}/{f}")))
+            };
+            // A zero angle or spacing written literally is the default.
+            let zero = |q: Option<Quantity>| q.filter(|q| !(q.is_literal() && q.si() == 0.0));
+            let height = q(&mut o, "height", true)?;
+            let angle = zero(q(&mut o, "angle", false)?);
+            let spacing = zero(q(&mut o, "spacing", true)?);
+            let line_spacing = q(&mut o, "line_spacing", true)?;
+            let width = q(&mut o, "width", true)?;
+            Geometry::Text(Box::new(Text {
+                text,
+                font,
+                height,
+                at: anchor,
+                align,
+                valign,
+                angle,
+                spacing,
+                line_spacing,
+                width,
+            }))
+        }
         _ => {
             return Err(Error::new(
                 Code::InvalidParam,
-                format!("unknown entity type {ty}; known: point, line, arc, circle"),
+                format!("unknown entity type {ty}; known: point, line, arc, circle, text"),
             )
             .with("pointer", format!("{at}/type")));
         }
@@ -862,6 +1226,7 @@ impl Sketch {
                 Geometry::Line { start, end } => vec![start, end],
                 Geometry::Arc { center, start, end } => vec![center, start, end],
                 Geometry::Circle { center, .. } => vec![center],
+                Geometry::Text(t) => vec![&t.at],
             })
             .collect();
         let mut free: Vec<&Id> = self
@@ -872,6 +1237,41 @@ impl Sketch {
             .collect();
         free.sort_by(|a, b| natural(a).cmp(&natural(b)));
         free
+    }
+
+    /// Its texts, in ID order.
+    pub fn texts(&self) -> impl Iterator<Item = (&Id, &Text)> {
+        self.entities
+            .iter()
+            .filter_map(|(id, e)| match &e.geometry {
+                Geometry::Text(t) => Some((id, &**t)),
+                _ => None,
+            })
+    }
+
+    /// Whether it holds a text: what makes it format 39 (`TEXT_FORMAT`).
+    pub fn has_text(&self) -> bool {
+        self.texts().next().is_some()
+    }
+
+    /// The expression strings of its texts' quantities, from a feature
+    /// file's `entities` object: what a parameter's rename rewrites.
+    pub(crate) fn text_expression_strings(entities: &mut Value) -> Vec<&mut String> {
+        let Value::Object(es) = entities else {
+            return Vec::new();
+        };
+        es.values_mut()
+            .filter(|e| e.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(Value::as_object_mut)
+            .flat_map(|o| {
+                o.iter_mut()
+                    .filter(|(k, _)| TEXT_QUANTITIES.iter().any(|(q, _)| q == k))
+                    .filter_map(|(_, v)| match v {
+                        Value::String(s) => Some(s),
+                        _ => None,
+                    })
+            })
+            .collect()
     }
 }
 
@@ -915,6 +1315,284 @@ pub(crate) mod tests {
             Feature::Sketch(s) => Ok(s),
             f => panic!("not a sketch: {f:?}"),
         }
+    }
+
+    /// The rectangle with a text `t1` anchored at `p1`.
+    fn with_text(text: Value) -> Value {
+        let mut v = rectangle();
+        v["entities"]["t1"] = text;
+        v
+    }
+
+    #[test]
+    fn a_texts_rules_are_checked_at_its_fields() {
+        let fault = |t: Value| {
+            let e = read(&with_text(t)).unwrap_err();
+            (
+                e.code,
+                e.details["pointer"].as_str().unwrap_or("").to_owned(),
+                e.message,
+            )
+        };
+        let ok = json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm"});
+        assert!(read(&with_text(ok.clone())).is_ok());
+        let with = |k: &str, v: Value| {
+            let mut t = ok.clone();
+            t[k] = v;
+            t
+        };
+        let cases = [
+            (
+                with("text", json!("")),
+                "/entities/t1/text",
+                "text is empty or only spaces",
+            ),
+            (
+                with("text", json!(" \n ")),
+                "/entities/t1/text",
+                "text is empty or only spaces",
+            ),
+            (
+                with("text", json!("A\tB")),
+                "/entities/t1/text",
+                "text holds a control character other than a line break",
+            ),
+            (
+                with("at", json!("l1")),
+                "/entities/t1/at",
+                "refers to an entity that isn't a point",
+            ),
+            (
+                with("height", json!("0 mm")),
+                "/entities/t1/height",
+                "height must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("height", json!("-2 mm")),
+                "/entities/t1/height",
+                "height must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("height", json!("2000 m")),
+                "/entities/t1/height",
+                "height must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("width", json!("0 mm")),
+                "/entities/t1/width",
+                "width must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("line_spacing", json!("-1 mm")),
+                "/entities/t1/line_spacing",
+                "line spacing must be positive and within the size box (1000 m)",
+            ),
+            (
+                with("spacing", json!("2000 m")),
+                "/entities/t1/spacing",
+                "spacing is longer than the size box allows (1000 m)",
+            ),
+            (
+                with(
+                    "projected",
+                    json!({"feature": "box1", "name": "0123456789abcdef0123456789abcdef"}),
+                ),
+                "/entities/t1/projected",
+                "text can't be projected",
+            ),
+        ];
+        for (t, pointer, why) in cases {
+            let (code, at, msg) = fault(t.clone());
+            assert_eq!((code, at.as_str()), (Code::InvalidParam, pointer), "{t}");
+            assert_eq!(msg, format!("entity t1: {why}"), "{t}");
+        }
+        // A height or a width: either will do, and one is needed.
+        let mut t = ok.clone();
+        t.as_object_mut().unwrap().remove("height");
+        assert_eq!(
+            fault(t.clone()).2,
+            "entity t1: text needs a height or a width"
+        );
+        assert_eq!(fault(t.clone()).1, "/entities/t1/height");
+        t["width"] = json!("90 mm");
+        assert!(read(&with_text(t)).is_ok());
+        // A missing anchor is no_entity, as any missing point is.
+        let e = read(&with_text(with("at", json!("p9")))).unwrap_err();
+        assert_eq!(
+            (e.code, e.details["pointer"].as_str()),
+            (Code::InvalidDocument, Some("/entities/t1/at"))
+        );
+    }
+
+    #[test]
+    fn a_constraint_naming_a_text_says_to_constrain_its_anchor() {
+        let mut v = with_text(json!({"type": "text", "text": "A", "at": "p4", "height": "5 mm"}));
+        for (ty, extra) in [
+            ("fix", json!({})),
+            ("coincident", json!({"b": "p1"})),
+            ("horizontal", json!({})),
+        ] {
+            let mut c = json!({"type": ty, "a": "t1"});
+            for (k, x) in extra.as_object().unwrap() {
+                c[k] = x.clone();
+            }
+            v["constraints"]["c9"] = c;
+            let e = read(&v).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{ty}");
+            assert_eq!(e.details["pointer"], "/constraints/c9/a", "{ty}");
+            assert_eq!(e.details["entity"], "t1");
+            assert_eq!(
+                e.message,
+                "constraint c9: names a text; constrain its anchor point instead"
+            );
+            assert_eq!(e.details["hint"], "constrain t1's anchor point p4");
+        }
+    }
+
+    #[test]
+    fn a_texts_anchor_isnt_a_free_point() {
+        let mut v = with_text(json!({"type": "text", "text": "A", "at": "p9", "height": "5 mm"}));
+        v["entities"]["p9"] = json!({"m": [0.04, 0], "type": "point"});
+        v["entities"]["p10"] = json!({"m": [0.05, 0], "type": "point"});
+        let s = read(&v).unwrap();
+        let free: Vec<&str> = s.free_points().into_iter().map(Id::as_str).collect();
+        assert_eq!(free, ["p10"]);
+    }
+
+    #[test]
+    fn a_text_round_trips_with_its_defaults_left_out() {
+        let v = with_text(json!({"type": "text", "text": "MERRY\nCHRISTMAS",
+                                 "at": "p1", "height": "7 mm"}));
+        let s = read(&v).unwrap();
+        let t1 = Id::parse("t1", "entity").unwrap();
+        let Geometry::Text(t) = &s.entities[&t1].geometry else {
+            panic!("not a text: {:?}", s.entities[&t1]);
+        };
+        assert_eq!(t.text, "MERRY\nCHRISTMAS");
+        assert_eq!(t.font, FontRef::Bundled(DEFAULT_FONT.to_owned()));
+        assert_eq!(t.at.as_str(), "p1");
+        assert_eq!(t.height.as_ref().unwrap().meters(), 0.007);
+        assert_eq!(
+            (t.align, t.valign),
+            (TextAlign::Start, TextVAlign::Baseline)
+        );
+        assert!(t.angle.is_none() && t.spacing.is_none() && t.width.is_none());
+        assert!(s.has_text());
+        assert_eq!(
+            s.texts().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+            ["t1"]
+        );
+        let out = Feature::Sketch(s.clone()).to_json();
+        // Defaults aren't written.
+        assert_eq!(
+            out["entities"]["t1"],
+            json!({"type": "text", "text": "MERRY\nCHRISTMAS", "at": "p1", "height": "7 mm"})
+        );
+        let text = canonical::to_string(&out);
+        let back = read(&canonical::parse(&text).unwrap()).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn every_text_field_is_read_and_written_as_given() {
+        let blake = "ab".repeat(32);
+        let v = with_text(json!({"type": "text", "text": "A", "at": "p1",
+            "font": {"file": "fonts/Stencil.otf", "blake3": blake},
+            "height": "width / 4", "align": "center", "valign": "middle",
+            "angle": "30 deg", "spacing": "-0.5 mm", "line_spacing": "10 mm",
+            "width": "90 mm", "construction": true}));
+        let s = read(&v).unwrap();
+        let (_, t) = s.texts().next().unwrap();
+        assert_eq!(
+            t.font,
+            FontRef::File {
+                path: "fonts/Stencil.otf".into(),
+                blake3: "ab".repeat(32)
+            }
+        );
+        // An expression reads the part's parameters: width is 20 mm.
+        assert_eq!(t.height.as_ref().unwrap().meters(), 0.005);
+        assert_eq!(t.angle.as_ref().unwrap().text(), "30 deg");
+        assert_eq!((t.align, t.valign), (TextAlign::Center, TextVAlign::Middle));
+        let out = Feature::Sketch(s).to_json();
+        let e = &out["entities"]["t1"];
+        assert_eq!(
+            e["font"],
+            json!({"file": "fonts/Stencil.otf", "blake3": "ab".repeat(32)})
+        );
+        assert_eq!(e["height"], "width / 4");
+        assert_eq!(e["spacing"], "-0.5 mm");
+        assert_eq!(e["construction"], true);
+        // A bundled font other than the default is written.
+        let v = with_text(
+            json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm",
+                                 "font": {"bundled": "inter-4.1-semibold"}}),
+        );
+        let out = Feature::Sketch(read(&v).unwrap()).to_json();
+        assert_eq!(
+            out["entities"]["t1"]["font"],
+            json!({"bundled": "inter-4.1-semibold"})
+        );
+        // A zero angle or spacing is the default, so it isn't written.
+        let v = with_text(
+            json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm",
+                                 "angle": "0 deg", "spacing": "0 mm"}),
+        );
+        let out = Feature::Sketch(read(&v).unwrap()).to_json();
+        assert!(out["entities"]["t1"].get("angle").is_none());
+        assert!(out["entities"]["t1"].get("spacing").is_none());
+    }
+
+    #[test]
+    fn a_texts_fields_are_refused_at_their_pointers() {
+        let bad = |extra: Value| {
+            let mut t = json!({"type": "text", "text": "A", "at": "p1", "height": "5 mm"});
+            for (k, x) in extra.as_object().unwrap() {
+                t[k] = x.clone();
+            }
+            let e = read(&with_text(t)).unwrap_err();
+            (
+                e.code,
+                e.details["pointer"].as_str().unwrap_or("").to_owned(),
+            )
+        };
+        assert_eq!(bad(json!({"align": "left"})).1, "/entities/t1/align");
+        assert_eq!(bad(json!({"valign": "up"})).1, "/entities/t1/valign");
+        assert_eq!(bad(json!({"height": "5 deg"})).1, "/entities/t1/height");
+        assert_eq!(bad(json!({"angle": "5 mm"})).1, "/entities/t1/angle");
+        assert_eq!(bad(json!({"text": 5})).1, "/entities/t1/text");
+        assert_eq!(bad(json!({"font": "Inter"})).1, "/entities/t1/font");
+        assert_eq!(
+            bad(json!({"font": {"file": "../x.ttf", "blake3": "ab".repeat(32)}})).1,
+            "/entities/t1/font"
+        );
+        assert_eq!(
+            bad(json!({"font": {"file": "fonts/x.woff", "blake3": "ab".repeat(32)}})).1,
+            "/entities/t1/font"
+        );
+        assert_eq!(
+            bad(json!({"font": {"file": "fonts/x.ttf", "blake3": "AB"}})).1,
+            "/entities/t1/font"
+        );
+        assert_eq!(bad(json!({"size": "5 mm"})).0, Code::InvalidDocument);
+        // An unknown type names text among the kinds.
+        let e = read(&with_text(json!({"type": "spline"}))).unwrap_err();
+        assert!(
+            e.message.contains("point, line, arc, circle, text"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[test]
+    fn renaming_a_parameter_rewrites_a_texts_quantities() {
+        use crate::doc::files::{feature_names, rename_in_feature};
+        let mut v = with_text(json!({"type": "text", "text": "A", "at": "p1",
+                                     "height": "width / 4", "width": "width"}));
+        assert!(feature_names(&v).contains("width"));
+        assert!(rename_in_feature(&mut v, "width", "w"));
+        assert_eq!(v["entities"]["t1"]["height"], "w / 4");
+        assert_eq!(v["entities"]["t1"]["width"], "w");
     }
 
     #[test]

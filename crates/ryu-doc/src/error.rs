@@ -154,6 +154,12 @@ pub enum Code {
     /// through unchanged. `feature`, `target`, `operation`, `tool`, and
     /// `point`, `seed` or `instance` for one of several tools.
     FeatureNoEffect,
+    /// A warning (ryucad 52.F, #1715): a bead's square or ramp end after
+    /// an arc, built with a straight lead-out along the arc's end tangent
+    /// (a sheet's thickness, and a ramp's back besides), so the bead
+    /// reaches past the drawn path there. `part`, `feature`, `form`,
+    /// `end` (`start` or `end`), `length` and `length_m`.
+    BeadEndLedOut,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -2209,6 +2215,27 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
+    /// doesn't know, or a project font file that doesn't exist. The IDs
+    /// that exist are in the details, and the hint says to copy the file
+    /// into the project's `fonts/` and name its path (ryucad 55.B).
+    FontMissing,
+    /// ryucad: a project font file whose BLAKE3 differs from the one its
+    /// text recorded (`details.recorded`, `details.found`): it changed
+    /// behind the text. `sketch edit` `set font` or `doctor --repair`
+    /// records it again (ryucad 55.B).
+    FontMismatch,
+    /// ryucad: a font ryucad can't lay out: a collection, CFF2, bitmap
+    /// only, unreadable, or with no cap height (`details.reason`, ryucad
+    /// 55.B).
+    FontUnsupported,
+    /// ryucad: characters of a text its font has no glyph for, every one
+    /// in order of first use (`details.chars`, ryucad 55.B).
+    GlyphMissing,
+    /// ryucad: a cut whose profile holds text left more lumps of a target
+    /// than it had: the letters' counters are islands. A warning, never an
+    /// error: the cut builds as asked (ryucad 55.B, Q2331).
+    TextIslands,
 }
 
 impl Code {
@@ -2276,6 +2303,7 @@ impl Code {
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
         Code::FeatureNoEffect,
+        Code::BeadEndLedOut,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -2930,6 +2958,11 @@ impl Code {
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::FontMissing,
+        Code::FontMismatch,
+        Code::FontUnsupported,
+        Code::GlyphMissing,
+        Code::TextIslands,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3057,6 +3090,22 @@ mod tests {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
             assert!(Code::ALL.contains(&c));
+        }
+    }
+
+    #[test]
+    fn font_codes_are_declared() {
+        for (c, name) in [
+            (Code::FontMissing, "font_missing"),
+            (Code::FontMismatch, "font_mismatch"),
+            (Code::FontUnsupported, "font_unsupported"),
+            (Code::GlyphMissing, "glyph_missing"),
+            (Code::TextIslands, "text_islands"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
         }
     }
 
@@ -4080,6 +4129,22 @@ mod tests {
     fn wrong_body_kind_code() {
         assert_eq!(json!(Code::WrongBodyKind), json!("wrong_body_kind"));
         assert_eq!(Code::WrongBodyKind.exit_code(), 1);
+    }
+
+    #[test]
+    fn bead_end_led_out_is_a_declared_warning_code() {
+        // ryucad 52.F (#1715): a bead end led out past an arc.
+        assert_eq!(json!(Code::BeadEndLedOut), json!("bead_end_led_out"));
+        assert_eq!(Code::BeadEndLedOut.exit_code(), 1);
+        let keys: Vec<&str> = Code::BeadEndLedOut
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["part", "feature", "end", "length"] {
+            assert!(keys.contains(&k), "{k}");
+        }
     }
 
     #[test]
