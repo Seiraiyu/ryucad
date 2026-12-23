@@ -105,6 +105,19 @@ fn oit(c: vec4<f32>, z: f32) -> Oit {
     return oit(vec4<f32>(shade(i), a), i.clip.z);
 }
 
+// The selection's outline: lines over everything, each drawn at a few
+// offsets of a pixel so it is two pixels wide.
+struct LOut { @builtin(position) clip: vec4<f32>, @location(0) c: vec4<f32> };
+@vertex fn vs_outline(@location(0) p: vec3<f32>, @location(1) c: vec4<f32>,
+                      @location(2) offset: vec2<f32>) -> LOut {
+    var o: LOut;
+    let clip = u.m * vec4<f32>(p, 1.0);
+    o.clip = vec4<f32>(clip.xy + offset * clip.w, clip.zw);
+    o.c = c;
+    return o;
+}
+@fragment fn fs_outline(i: LOut) -> @location(0) vec4<f32> { return i.c; }
+
 // The stencil's fans: no colour.
 @vertex fn vs_fan(@location(0) p: vec3<f32>) -> @builtin(position) vec4<f32> {
     return u.m * vec4<f32>(p, 1.0);
@@ -168,6 +181,14 @@ struct Uniforms {
 struct Vertex {
     pos: [f32; 3],
     normal: [f32; 3],
+    colour: [f32; 4],
+}
+
+/// A point of the selection's outline, and its colour.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LineVertex {
+    pos: [f32; 3],
     colour: [f32; 4],
 }
 
@@ -305,6 +326,7 @@ pub struct Gpu3d {
     fan_oit: wgpu::RenderPipeline,
     face: wgpu::RenderPipeline,
     face_glass: wgpu::RenderPipeline,
+    outline: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     board: Option<BoardBuffers>,
     meshes: BTreeMap<String, (Arc<MeshDraw>, wgpu::Buffer)>,
@@ -635,6 +657,45 @@ impl Gpu3d {
             false,
             face_stencil,
         );
+        let outline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ryueda 3d outline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_outline"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<LineVertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+                    }),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<[f32; 2]>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![2 => Float32x2],
+                    }),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::LineList,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_outline"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let composite = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("ryueda 3d composite"),
             layout: Some(&comp_layout),
@@ -676,6 +737,7 @@ impl Gpu3d {
             fan_oit,
             face,
             face_glass,
+            outline,
             composite,
             board: None,
             meshes: BTreeMap::new(),
@@ -964,10 +1026,19 @@ impl Gpu3d {
         let mut opaque: BTreeMap<&str, Vec<Instance>> = BTreeMap::new();
         let mut ghosts: BTreeMap<&str, Vec<Instance>> = BTreeMap::new();
         let mut placeholders: Vec<Vertex> = Vec::new();
+        let mut lines: Vec<LineVertex> = Vec::new();
         for s in &frame.shown {
             let Some(p) = b.parts.get(s.part) else {
                 continue;
             };
+            if let Some(c) = s.marked {
+                let colour = linear(c, 255);
+                let geom = |k: &str| self.meshes.get(k).map(|m| &m.0.geom);
+                for [a, b] in p.outline(geom) {
+                    lines.push(LineVertex { pos: a, colour });
+                    lines.push(LineVertex { pos: b, colour });
+                }
+            }
             let opacity = if s.ghost { GHOST_ALPHA } else { 1.0 };
             for i in &p.models {
                 if !self.meshes.contains_key(&i.key) {
@@ -1172,6 +1243,44 @@ impl Gpu3d {
             pass.set_pipeline(&self.composite);
             pass.set_bind_group(0, &t.composite, &[]);
             pass.draw(0..3, 0..1);
+        }
+        // The selection's outline, last, over everything: a part behind
+        // the board or inside a ghost is still seen to be selected.
+        if !lines.is_empty() {
+            let [w, h] = t.size;
+            let (dx, dy) = (2.0 / w.max(1) as f32, 2.0 / h.max(1) as f32);
+            let offsets: [[f32; 2]; 4] = [[0.0, 0.0], [dx, 0.0], [0.0, dy], [dx, dy]];
+            let line_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ryueda 3d outline"),
+                contents: bytemuck::cast_slice(&lines),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let offset_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ryueda 3d outline offsets"),
+                contents: bytemuck::cast_slice(&offsets),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ryueda 3d outline"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.outline);
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_vertex_buffer(0, line_buffer.slice(..));
+            pass.set_vertex_buffer(1, offset_buffer.slice(..));
+            pass.draw(0..lines.len() as u32, 0..offsets.len() as u32);
         }
         queue.submit([enc.finish()]);
         &self.target.as_ref().expect("just made").shown

@@ -103,6 +103,41 @@ impl Placeholder {
     }
 }
 
+impl Placeholder {
+    /// Its prism's edges: the courtyard at both heights and the walls'
+    /// corners between them.
+    pub fn edges(&self) -> Vec<[V3; 2]> {
+        let [lo, hi] = self.z;
+        let n = self.ring.len();
+        let mut out = Vec::with_capacity(3 * n);
+        for i in 0..n {
+            let [ax, ay] = self.ring[i];
+            let [bx, by] = self.ring[(i + 1) % n];
+            out.push([[ax, ay, lo], [bx, by, lo]]);
+            out.push([[ax, ay, hi], [bx, by, hi]]);
+            out.push([[ax, ay, lo], [ax, ay, hi]]);
+        }
+        out
+    }
+}
+
+/// The twelve edges of the box `lo`..`hi` carried by `m` (column-major).
+pub fn box_edges(lo: V3, hi: V3, m: &[[f32; 4]; 4]) -> Vec<[V3; 2]> {
+    let corner = |i: usize| {
+        let c = [0, 1, 2].map(|k| if i >> k & 1 == 1 { hi[k] } else { lo[k] });
+        [0, 1, 2].map(|r| (0..3).map(|k| m[k][r] * c[k]).sum::<f32>() + m[3][r])
+    };
+    let mut out = Vec::with_capacity(12);
+    for i in 0..8 {
+        for k in 0..3 {
+            if i >> k & 1 == 0 {
+                out.push([corner(i), corner(i | 1 << k)]);
+            }
+        }
+    }
+    out
+}
+
 /// A placed part as the 3D tile holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part3d {
@@ -113,6 +148,23 @@ pub struct Part3d {
     pub dnp: bool,
     pub models: Vec<Instance>,
     pub placeholder: Option<Placeholder>,
+}
+
+impl Part3d {
+    /// What the selection outline draws round it (ryueda 19.F): each
+    /// held model's box and its placeholder's prism.
+    pub fn outline<'m>(&self, mesh: impl Fn(&str) -> Option<&'m MeshGeom>) -> Vec<[V3; 2]> {
+        let mut out = Vec::new();
+        for i in &self.models {
+            if let Some(g) = mesh(&i.key) {
+                out.extend(box_edges(g.lo, g.hi, &i.matrix));
+            }
+        }
+        if let Some(h) = &self.placeholder {
+            out.extend(h.edges());
+        }
+        out
+    }
 }
 
 /// The board in 3D.
@@ -1692,5 +1744,51 @@ pub(crate) mod tests {
         assert_eq!(names, ["copper.top", "mask.top"]);
         c.set_layer("silk.top", true);
         assert_eq!(skin(&b, false, &|l| c.layer_hidden(l)).layers.len(), 3);
+    }
+
+    #[test]
+    fn a_selected_part_is_outlined_round_its_model_and_its_placeholder() {
+        // A unit box moved 2 along x and turned a quarter about z.
+        let m = [
+            [0.0, 1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0, 1.0],
+        ];
+        let e = box_edges([0.0; 3], [1.0; 3], &m);
+        assert_eq!(e.len(), 12);
+        // Every edge is one long, and the corners are the turned box's.
+        for [a, b] in &e {
+            let d: f32 = (0..3).map(|k| (a[k] - b[k]).powi(2)).sum();
+            assert!((d - 1.0).abs() < 1e-6, "{a:?} {b:?}");
+        }
+        assert!(e.iter().any(|[a, _]| *a == [2.0, 0.0, 0.0]));
+        assert!(e.iter().flatten().any(|p| *p == [1.0, 1.0, 1.0]));
+        let h = Placeholder {
+            reason: "no_model".into(),
+            error: None,
+            ring: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            z: [0.0, 0.5],
+        };
+        assert_eq!(h.edges().len(), 12);
+        let geom = MeshGeom {
+            triangles: Vec::new(),
+            lo: [0.0; 3],
+            hi: [1.0; 3],
+        };
+        let p = Part3d {
+            reference: "b:U1".into(),
+            designator: "U1".into(),
+            bottom: false,
+            dnp: false,
+            models: vec![Instance {
+                key: "k".into(),
+                matrix: m,
+            }],
+            placeholder: Some(h),
+        };
+        assert_eq!(p.outline(|k| (k == "k").then_some(&geom)).len(), 24);
+        // A model not yet held outlines nothing.
+        assert_eq!(p.outline(|_| None).len(), 12);
     }
 }
