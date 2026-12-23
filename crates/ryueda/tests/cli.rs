@@ -27597,7 +27597,10 @@ fn board_requests_default_to_the_only_board_over_the_wire() {
     let show = p.ok(&["board", "show", "main", "--vias"]);
     let s = show.to_string();
     assert!(s.contains("v10") && !s.contains("\"v9\""), "{show}");
-    assert!(s.contains("\"placement\":{\"at\":[10000000,10000000]"), "{show}");
+    assert!(
+        s.contains("\"placement\":{\"at\":[10000000,10000000]"),
+        "{show}"
+    );
     // A second board: the request must name one.
     p.ok(&[
         "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
@@ -27614,4 +27617,163 @@ fn board_requests_default_to_the_only_board_over_the_wire() {
         e["message"].as_str().unwrap().contains("main (Main)"),
         "{e}"
     );
+}
+
+/// The breakout's board `main` with R1 placed and tracks `ids` (`main`
+/// a track whose ID is the board's, for the ID rule).
+fn breakout_with_tracks(ids: &[&str]) -> Pair {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    for id in ids {
+        p.ok(&[
+            "board", "track", "add", "main", "--net", "rail:gnd", "--layer", "bottom", "--path",
+            "2,2", "4,2", "--id", id,
+        ]);
+    }
+    p
+}
+
+/// ryueda 15.D (#1551): with one board, every shape of board command
+/// answers the same with its board left out.
+#[test]
+fn board_commands_default_to_the_only_board() {
+    let p = breakout_with_tracks(&["t1"]);
+    let same = |with: &[&str], without: &[&str]| {
+        let a = p.ok(with);
+        let b = p.ok(without);
+        assert_eq!(unresolved(a), unresolved(b), "{without:?}");
+    };
+    same(&["board", "status", "main"], &["board", "status"]);
+    same(
+        &[
+            "board",
+            "track",
+            "edit",
+            "main",
+            "t1",
+            "--width",
+            "0.3mm",
+            "--dry-run",
+        ],
+        &[
+            "board",
+            "track",
+            "edit",
+            "t1",
+            "--width",
+            "0.3mm",
+            "--dry-run",
+        ],
+    );
+    same(
+        &["board", "track", "delete", "main", "t1", "--dry-run"],
+        &["board", "track", "delete", "t1", "--dry-run"],
+    );
+    same(
+        &[
+            "board",
+            "rules",
+            "set",
+            "main",
+            "clearance=0.2mm",
+            "--dry-run",
+        ],
+        &["board", "rules", "set", "clearance=0.2mm", "--dry-run"],
+    );
+    same(
+        &["board", "measure", "main", "R1/1", "R1/2"],
+        &["board", "measure", "R1/1", "R1/2"],
+    );
+    let scope = r#"{"part":"R1"}"#;
+    same(
+        &[
+            "board",
+            "rules",
+            "add",
+            "main",
+            "r1",
+            "--scope",
+            scope,
+            "--priority",
+            "10",
+            "clearance=0.15mm",
+            "--dry-run",
+        ],
+        &[
+            "board",
+            "rules",
+            "add",
+            "r1",
+            "--scope",
+            scope,
+            "--priority",
+            "10",
+            "clearance=0.15mm",
+            "--dry-run",
+        ],
+    );
+    same(
+        &["board", "place", "main", "R1", "--at", "12,10", "--dry-run"],
+        &["board", "place", "R1", "--at", "12,10", "--dry-run"],
+    );
+    same(
+        &["board", "describe", "main", "R1"],
+        &["board", "describe", "R1"],
+    );
+    // A wrong count is a usage error naming the form.
+    let e = p.fails(&["board", "measure", "a", "b", "c", "d"], "usage", 2);
+    assert!(
+        e["message"].as_str().unwrap().contains("[BOARD]")
+            || e["message"].as_str().unwrap().contains("BOARD"),
+        "{e}"
+    );
+}
+
+#[test]
+fn two_boards_refuse_and_name_them() {
+    let p = breakout_with_main();
+    p.ok(&[
+        "board", "create", "Two", "--design", "board", "--rect", "30,20", "--id", "two",
+    ]);
+    let e = p.fails(&["board", "status"], "invalid_param", 1);
+    let m = e["message"].as_str().unwrap();
+    assert!(m.contains("main (Main)") && m.contains("two (Two)"), "{e}");
+    assert_eq!(e["details"]["boards"], json!(["main", "two"]), "{e}");
+    // Named, each is used.
+    p.ok(&["board", "status", "two"]);
+}
+
+#[test]
+fn no_board_says_how_to_make_one() {
+    let p = Pair::breakout();
+    let e = p.fails(&["board", "status"], "not_found", 1);
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("`ryueda board create`"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_list_item_that_is_a_board_id_is_ambiguous() {
+    let p = breakout_with_tracks(&["t1", "main"]);
+    // `main` is the board and a track: which it is can't be told
+    // (question 2374).
+    let e = p.fails(
+        &["board", "track", "delete", "main", "t1", "--dry-run"],
+        "ambiguous_ref",
+        1,
+    );
+    assert_eq!(e["details"]["given"], "main", "{e}");
+    // Alone too.
+    p.fails(
+        &["board", "track", "delete", "main", "--dry-run"],
+        "ambiguous_ref",
+        1,
+    );
+    // A first value naming no board is the list's first item.
+    let v = p.ok(&["board", "track", "delete", "t1", "main", "--dry-run"]);
+    assert_eq!(v["dry_run"], true, "{v}");
 }

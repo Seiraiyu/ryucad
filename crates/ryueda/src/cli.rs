@@ -2423,10 +2423,15 @@ enum PresetCmd {
 #[derive(Subcommand)]
 enum RulesCmd {
     /// The rules as written and as resolved, each value with where it came from.
-    Show { board: String },
+    Show {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+    },
     /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). length.* and layer.* are a class's: give --class. With --class, that net class's.
+    #[command(allow_missing_positional = true)]
     Set {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         class: Option<String>,
         #[arg(required = true, value_name = "KEY=VALUE")]
@@ -2435,8 +2440,10 @@ enum RulesCmd {
         expect: Expect,
     },
     /// Remove rules by KEY, from the defaults or --class.
+    #[command(allow_missing_positional = true)]
     Unset {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         class: Option<String>,
         #[arg(required = true, value_name = "KEY")]
@@ -2445,8 +2452,10 @@ enum RulesCmd {
         expect: Expect,
     },
     /// The rules that apply to one item (a pad, track, via or net:NAME) or a pair, and where each came from.
+    #[command(allow_missing_positional = true)]
     Explain {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
     },
@@ -2457,7 +2466,9 @@ enum RulesCmd {
     },
     /// Add a scoped rule: KEY=VALUE as `set` takes them, applying where --scope (a JSON query: {"net":"GND"}, {"class":"power"}, {"kind":"via"}, {"layer":["top"]}, {"part":"U1"}, {"footprint":"*0603*"}, {"all":[…]}, {"any":[…]}, {"not":…}, {"everything":true}) matches; with --scope2, a pair rule between items matching each (clearance, clearance_by.*, same_net.* only). The highest --priority wins, field by field, over classes and the defaults.
     Add {
-        board: String,
+        #[arg(skip)]
+        board: Option<String>,
+        #[arg(skip)]
         id: String,
         /// Where it applies: a JSON query, @FILE, or - for stdin.
         #[arg(long, value_name = "JSON")]
@@ -2469,14 +2480,20 @@ enum RulesCmd {
         priority: i64,
         #[arg(long)]
         label: Option<String>,
-        #[arg(required = true, value_name = "KEY=VALUE")]
+        /// [BOARD] ID KEY=VALUE...: the board's ID, the project's only
+        /// board when left out, the rule's ID, and its keys.
+        #[arg(required = true, value_names = ["BOARD", "ID", "KEY=VALUE"], num_args = 1..)]
+        words: Vec<String>,
+        #[arg(skip)]
         set: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
     /// Change a scoped rule: its scope, scope2 (or --no-scope2), priority, label, keys set or --unset.
     Edit {
-        board: String,
+        #[arg(skip)]
+        board: Option<String>,
+        #[arg(skip)]
         id: String,
         /// A new scope: a JSON query, @FILE, or - for stdin.
         #[arg(long, value_name = "JSON")]
@@ -2491,7 +2508,11 @@ enum RulesCmd {
         priority: Option<i64>,
         #[arg(long)]
         label: Option<String>,
-        #[arg(value_name = "KEY=VALUE")]
+        /// [BOARD] ID [KEY=VALUE]...: the board's ID, the project's only
+        /// board when left out, the rule's ID, and keys to set.
+        #[arg(required = true, value_names = ["BOARD", "ID", "KEY=VALUE"], num_args = 1..)]
+        words: Vec<String>,
+        #[arg(skip)]
         set: Vec<String>,
         #[arg(long, value_name = "KEY")]
         unset: Vec<String>,
@@ -2499,16 +2520,20 @@ enum RulesCmd {
         expect: Expect,
     },
     /// Remove scoped rules by ID.
+    #[command(allow_missing_positional = true)]
     Remove {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         ids: Vec<String>,
         #[command(flatten)]
         expect: Expect,
     },
     /// A DRC code's severity on this board: CODE=error|warning|off, or CODE=default (net_short, net_open, net_claim_mismatch and board_footprint_unsupported can't change).
+    #[command(allow_missing_positional = true)]
     Severity {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true, value_name = "CODE=LEVEL")]
         set: Vec<String>,
         #[command(flatten)]
@@ -2585,7 +2610,8 @@ enum BoardCmd {
     },
     /// Change a board's name, outline, cutouts or stackup.
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         name: Option<String>,
         /// The outline as JSON, as `board create --outline` takes it.
@@ -2624,7 +2650,8 @@ enum BoardCmd {
     },
     /// Delete a board and its placements.
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -2634,9 +2661,11 @@ enum BoardCmd {
     /// lower left corner at 0,0). A placement puts the footprint's origin at
     /// X,Y and turns it counterclockwise about it, as seen from the top.
     Place {
-        board: String,
-        /// An occurrence reference (s1/u1) or a designator.
-        #[arg(value_name = "REF", required_unless_present = "ops")]
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// An occurrence reference (s1/u1) or a designator; required
+        /// unless --ops.
+        #[arg(value_name = "REF")]
         r#ref: Option<String>,
         /// X,Y (lengths; bare numbers in the project's unit). Re-placing a
         /// part keeps its constraints, group and designator place unless the
@@ -2715,7 +2744,8 @@ enum BoardCmd {
     },
     /// The board as PNG or SVG (by --out's extension, or --format).
     Render {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         out: PathBuf,
         /// Layers bottom first: copper.top, mask.top, paste.top, silk.top, fab.top,
@@ -2766,8 +2796,10 @@ enum BoardCmd {
         rev: Rev,
     },
     /// Remove a part's placement.
+    #[command(allow_missing_positional = true)]
     Unplace {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// An occurrence reference (s1/u1) or a designator.
         #[arg(value_name = "REF")]
         r#ref: String,
@@ -2783,7 +2815,8 @@ enum BoardCmd {
     /// pad, with --pours every pour as filled, with --tracks every track
     /// (with its ends) and with --vias every via.
     Show {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         pads: bool,
         #[arg(long)]
@@ -2802,7 +2835,8 @@ enum BoardCmd {
     /// A board's layers as polygons by owner, as ryueda-app draws them,
     /// with the ratsnest and findings.
     Scene {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// Only these layers (`copper.top`, `mask.bottom`); every layer by
         /// default.
         #[arg(long = "layer")]
@@ -2859,7 +2893,8 @@ enum BoardCmd {
     /// (#1707); --ops takes them as "steps":
     /// [{"through": [x, y]}, {"via": [x, y] | "near:R1/1", "to_layer": "bottom"}].
     Route {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// The net: sda, s1/<net>, rail:gnd (a rail by its name or ID). Left
         /// out, the net the ends are on.
         #[arg(long)]
@@ -2954,8 +2989,10 @@ enum BoardCmd {
     /// route`). Skew, uncoupled length, gap and impedance aren't refusals:
     /// they show in the answer's drc delta, and `board tune --pair --skew`
     /// evens the halves.
+    #[command(allow_missing_positional = true)]
     Pair {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// Either half: usb_dp, s1/<net>.
         net: String,
         /// A part (C7), or a pad per half (J2/A6,J2/A7; R5/1,R6/1).
@@ -3020,8 +3057,10 @@ enum BoardCmd {
     /// reach is tune_short, and tuning only adds length. --pair --skew
     /// tunes a pair's shorter half, on the side away from its partner, to
     /// its partner's length.
+    #[command(allow_missing_positional = true)]
     Tune {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// The net; with --pair, either half.
         net: String,
         #[arg(long)]
@@ -3063,7 +3102,8 @@ enum BoardCmd {
     /// `silk_ref_overlap`, its old name, still selects it);
     /// `board place BOARD REF --ref-at X,Y` moves a designator.
     Drc {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// Only findings of this code; repeat for more.
         #[arg(long = "code")]
         codes: Vec<String>,
@@ -3123,7 +3163,8 @@ enum BoardCmd {
     /// none either (see net_open). --net for one net, --class for a class
     /// (with the class's longest), else every routed net.
     Length {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long, conflicts_with = "class")]
         net: Option<String>,
         #[arg(long)]
@@ -3137,7 +3178,8 @@ enum BoardCmd {
     /// stackup's warnings. With --stackup JSON|template:ID, the same for
     /// that stackup in the board's place, written nowhere.
     Stackup {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// A stackup to show in the board's place, or template:ID for one
         /// of the preset's builds. @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON|template:ID")]
@@ -3156,7 +3198,8 @@ enum BoardCmd {
     /// mil, εr 3.8), by closed-form models cited in the answer with their
     /// ranges and accuracy (about 1 % to 3 %).
     Impedance {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long, conflicts_with = "calc")]
         net: Option<String>,
         #[arg(long)]
@@ -3172,8 +3215,15 @@ enum BoardCmd {
     /// hole/h1, R1/1#hole, R1 by its courtyard, net:NAME) on each copper
     /// layer they share, with the clearance the rules ask of them.
     Measure {
-        board: String,
+        /// [BOARD] A B: the board's ID, the project's only board when left
+        /// out, then the two items.
+        #[arg(value_names = ["BOARD", "A", "B"], num_args = 2..=3, required = true)]
+        words: Vec<String>,
+        #[arg(skip)]
+        board: Option<String>,
+        #[arg(skip)]
         a: String,
+        #[arg(skip)]
         b: String,
         #[arg(long)]
         layer: Option<String>,
@@ -3185,8 +3235,10 @@ enum BoardCmd {
     /// each with its exact distance, nearest first. --kind (pad, track,
     /// via, pour, graphic, hole, courtyard, designator, silk, keepout,
     /// mask), --layer and --net narrow it, each repeatable.
+    #[command(allow_missing_positional = true)]
     Near {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         at: String,
         #[arg(long)]
         within: String,
@@ -3203,7 +3255,8 @@ enum BoardCmd {
     /// for), via-pad (a via's disc on a pad), track-split (a track partly
     /// over a void in a neighbouring plane). --layer for one copper layer.
     Overlaps {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         kind: String,
         #[arg(long)]
@@ -3219,7 +3272,8 @@ enum BoardCmd {
     /// turn, shortest routing to its nets' other pads first. --count K
     /// (1 to 8, 3 by default).
     FindSite {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long, conflicts_with_all = ["designator", "part"])]
         via: bool,
         #[arg(long, value_name = "REF", conflicts_with = "part")]
@@ -3248,7 +3302,8 @@ enum BoardCmd {
     /// narrow it, each repeatable; a REF may also follow the board
     /// (`board describe B U2`).
     Describe {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// Parts or pads, as --ref names them.
         #[arg(value_name = "REF")]
         items: Vec<String>,
@@ -3266,8 +3321,10 @@ enum BoardCmd {
     /// lists what stayed and went, the pads whose net changed, and every
     /// connection left open, as `board route --connection` takes it. One
     /// change: `undo` puts both the component and the copper back.
+    #[command(allow_missing_positional = true)]
     Swap {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(value_name = "REF")]
         reference: String,
         #[arg(long)]
@@ -3287,7 +3344,8 @@ enum BoardCmd {
     /// `board route --connection` takes them. One change: `undo` puts it
     /// back.
     Unroute {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         what: Vec<String>,
         #[arg(long = "net")]
         nets: Vec<String>,
@@ -3306,7 +3364,8 @@ enum BoardCmd {
     /// passes is written as one change; the rest is listed under `left`
     /// with why. --id P names the pad's copper P-<pad>-….
     Fanout {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(value_name = "REF")]
         parts: Vec<String>,
         #[arg(long = "net")]
@@ -3329,7 +3388,8 @@ enum BoardCmd {
     /// nearest link joining two of its islands, with each end's reference,
     /// layer and point. --net for one net, --ref for a part's.
     Ratsnest {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// Only these nets' connections; repeatable.
         #[arg(long)]
         net: Vec<String>,
@@ -3342,8 +3402,9 @@ enum BoardCmd {
     /// carried, each limited by its recorded measurement. Shorts can't be
     /// waived.
     Waive {
-        board: String,
-        #[arg(required_unless_present = "from_import")]
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// The finding's ID; required unless --from-import.
         finding: Option<String>,
         #[arg(long)]
         reason: Option<String>,
@@ -3366,7 +3427,10 @@ enum BoardCmd {
         expect: Expect,
     },
     /// Parts placed, nets routed and open, findings by code.
-    Status { board: String },
+    Status {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+    },
     /// The board's mechanical description into --out (ryueda 9.B): its
     /// PCBA document `<board>.pcba.json`, for `ryucad import`, and the
     /// STEP models it names as `models/<blake3>.step`. The outline is the
@@ -3374,7 +3438,8 @@ enum BoardCmd {
     /// --vias. With --check FILE nothing is written: it answers whether
     /// FILE is what would be written now (mcad_stale names what differs).
     Mcad {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// The folder to write into; required unless --check.
         #[arg(long, required_unless_present = "check")]
         out: Option<PathBuf>,
@@ -3396,7 +3461,8 @@ enum BoardCmd {
     /// bottom part's row says bottom; X and Y are as seen from the top and
     /// its rotation is the placement's.
     Export {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// A new or empty folder, or one an earlier export wrote (its
         /// files are replaced).
         #[arg(long)]
@@ -3422,7 +3488,8 @@ enum BoardCmd {
 enum TrackCmd {
     /// A track: --net, --layer and --path, or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// The net: sda, s1/<net>, rail:gnd (`board show --pads` gives each pad's).
         #[arg(long)]
         net: Option<String>,
@@ -3449,8 +3516,10 @@ enum TrackCmd {
         expect: Expect,
     },
     /// Change a track's net, layer, width or path; refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         track: String,
         #[arg(long)]
         net: Option<String>,
@@ -3477,8 +3546,10 @@ enum TrackCmd {
         expect: Expect,
     },
     /// Delete tracks by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         tracks: Vec<String>,
         #[command(flatten)]
@@ -3494,8 +3565,10 @@ enum TrackCmd {
     /// shoved), or refuses (--mode walkaround or strict). A locked track
     /// is refused (unlock it first). Legal by DRC or refused; --dry-run
     /// answers without writing.
+    #[command(allow_missing_positional = true)]
     Drag {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         track: String,
         /// Which segment, from 0 (the first by default).
         #[arg(long)]
@@ -3523,7 +3596,8 @@ enum TrackCmd {
 enum ViaCmd {
     /// A via: --net and --at (through the board unless --from or --to), or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         net: Option<String>,
         /// X,Y (lengths), or a pad's reference for its centre.
@@ -3563,8 +3637,10 @@ enum ViaCmd {
     /// shoved), or refuses (--mode walkaround or strict). A locked via,
     /// or one a locked track ends on, is refused. Legal by DRC or
     /// refused; --dry-run answers without writing.
+    #[command(allow_missing_positional = true)]
     Move {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         via: String,
         /// X,Y: where it goes (lengths).
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
@@ -3577,8 +3653,10 @@ enum ViaCmd {
     },
     /// Lock a via against shoves (--lock), or unlock it (--unlock); set its
     /// per-layer diameters (--diameter-on) or unused rule (--unused).
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         via: String,
         /// Lock it: a shove never moves it.
         #[arg(long, conflicts_with = "unlock")]
@@ -3600,8 +3678,10 @@ enum ViaCmd {
         expect: Expect,
     },
     /// Delete vias by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         vias: Vec<String>,
         #[command(flatten)]
@@ -3613,7 +3693,8 @@ enum ViaCmd {
 enum HoleCmd {
     /// A hole of no part: --at and --drill, unplated, or --plated with --pad (its ring) and an optional --net (a stitched mounting hole); or --ops for several (all or nothing); refused, as route is, when it adds a DRC error (--allow-errors writes anyway).
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
         at: Option<String>,
         #[arg(long)]
@@ -3640,8 +3721,10 @@ enum HoleCmd {
         expect: Expect,
     },
     /// Delete holes by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         holes: Vec<String>,
         #[command(flatten)]
@@ -3655,7 +3738,8 @@ enum TextCmd {
     /// drawings, comments, eco.1, eco.2, user.N); on a bottom layer it reads
     /// from below. Copper layers are refused: copper is tracks and pours.
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         layer: String,
         #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
@@ -3682,7 +3766,8 @@ enum TextCmd {
 enum DrawingCmd {
     /// Drawings from --ops, all or nothing.
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
         /// lengths; a text's rotation in degrees as "rotation". One object
@@ -3694,8 +3779,10 @@ enum DrawingCmd {
         expect: Expect,
     },
     /// Change a drawing's keys: --ops is one JSON object of them.
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         drawing: String,
         /// One JSON object of the keys to change ({"text": "REV B"},
         /// {"start": ["1 mm", "1 mm"]}), as `drawing add` writes them; a
@@ -3707,8 +3794,10 @@ enum DrawingCmd {
         expect: Expect,
     },
     /// Delete drawings by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         drawings: Vec<String>,
         #[command(flatten)]
@@ -3723,7 +3812,8 @@ enum DocumentCmd {
     /// assembly (top and bottom views of the parts, BOM and DNP tables,
     /// notes) or custom (a sheet).
     Create {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long = "type", default_value = "fabrication", value_parser = ["fabrication", "assembly", "custom"])]
         kind: String,
         #[arg(long)]
@@ -3741,22 +3831,34 @@ enum DocumentCmd {
         expect: Expect,
     },
     /// The board's documents: ID, name, type and sheets.
-    List { board: String },
+    List {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+    },
     /// The document, its tables' rows, places, and fields its notes lack;
     /// with --items, every sheet's drawn items and who drew them.
+    #[command(allow_missing_positional = true)]
     Show {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[arg(long)]
         items: bool,
     },
     /// Each sheet in words.
-    Describe { board: String, document: String },
+    #[command(allow_missing_positional = true)]
+    Describe {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        document: String,
+    },
     /// Ops, all or nothing: [{"op":"add","kind":"annotation","value":{…}},
     /// {"op":"set","id":"v1","fields":{…}}, {"op":"move","id":"t1","at":["300mm","200mm"]},
     /// {"op":"remove","id":"d2"}].
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         /// JSON, @FILE or - for stdin.
         #[arg(long)]
@@ -3765,15 +3867,19 @@ enum DocumentCmd {
         expect: Expect,
     },
     /// Every place and scale chosen again.
+    #[command(allow_missing_positional = true)]
     Layout {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[command(flatten)]
         expect: Expect,
     },
     /// One sheet as PNG or SVG (by --out's extension, or --format).
+    #[command(allow_missing_positional = true)]
     Render {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[arg(long)]
         out: PathBuf,
@@ -3787,8 +3893,10 @@ enum DocumentCmd {
     },
     /// The document as PDF, or one sheet as SVG or DXF (by --out's
     /// extension, or --format).
+    #[command(allow_missing_positional = true)]
     Export {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[arg(long)]
         out: PathBuf,
@@ -3802,15 +3910,18 @@ enum DocumentCmd {
     /// less its findings' points; --explain CODE for one rule. Weights and
     /// severities are lint.json's (`ryueda lint configure`).
     Lint {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// One document; every one of the board's without it.
         document: Option<String>,
         #[arg(long)]
         explain: Option<String>,
     },
     /// Delete documents by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         documents: Vec<String>,
         #[command(flatten)]
@@ -3818,8 +3929,15 @@ enum DocumentCmd {
     },
     /// Give a document a new ID.
     Rename {
-        board: String,
+        /// [BOARD] DOCUMENT TO: the board's ID, the project's only board
+        /// when left out, the document and its new ID.
+        #[arg(value_names = ["BOARD", "DOCUMENT", "TO"], num_args = 2..=3, required = true)]
+        words: Vec<String>,
+        #[arg(skip)]
+        board: Option<String>,
+        #[arg(skip)]
         document: String,
+        #[arg(skip)]
         to: String,
         #[command(flatten)]
         expect: Expect,
@@ -3839,8 +3957,10 @@ enum DocumentCmd {
 enum DocumentDimCmd {
     /// A dimension on a view: linear (--a and --b, or --a outline
     /// --extent x|y), ordinate (--of), radius or diameter (--of).
+    #[command(allow_missing_positional = true)]
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[arg(long, value_parser = ["linear", "ordinate", "radius", "diameter"])]
         r#type: String,
@@ -3870,8 +3990,10 @@ enum DocumentDimCmd {
 #[derive(Subcommand)]
 enum DocumentNoteCmd {
     /// A note on a sheet: --text with {field}s, or --template fab-notes.
+    #[command(allow_missing_positional = true)]
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[arg(
             long,
@@ -3897,8 +4019,10 @@ enum DocumentNoteCmd {
 #[derive(Subcommand)]
 enum DocumentTableCmd {
     /// A table read from the board: drill, stackup, impedance or layers.
+    #[command(allow_missing_positional = true)]
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         document: String,
         #[arg(long, value_parser = ["drill", "stackup", "impedance", "layers"])]
         table: String,
@@ -3919,8 +4043,10 @@ enum EnvelopeCmd {
     /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
     /// its keepouts. Applied again, it replaces what the last one wrote and
     /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    #[command(allow_missing_positional = true)]
     Apply {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// The envelope's file.
         file: PathBuf,
         #[arg(long)]
@@ -3931,7 +4057,8 @@ enum EnvelopeCmd {
     /// Take the envelope's marks off: the shapes stay, and ryueda's commands
     /// edit them again.
     Detach {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3952,7 +4079,8 @@ enum SiCmd {
     /// with the board's waivers; `passed` is false when one is an error
     /// not waived.
     Run {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         channel: Option<String>,
         /// Write each channel's <id>.sNp, .tdr.csv, .s.csv and their plots
@@ -3978,7 +4106,8 @@ enum PiCmd {
     /// the board's waivers; `passed` is false when one is an error not
     /// waived.
     Run {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         rail: Option<String>,
         /// Write each rail's pi-<rail>.csv and its drop map per layer
@@ -4013,7 +4142,8 @@ enum ChannelCmd {
     /// and pair that has none, between the pads its routed length runs
     /// between.
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long, conflicts_with = "pair")]
         net: Option<String>,
         #[arg(long)]
@@ -4051,8 +4181,10 @@ enum ChannelCmd {
     /// Replace a channel's fields: each given one. --from-termination none
     /// takes a termination off; --band none and --limits none take those
     /// off.
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         channel: String,
         #[arg(long, conflicts_with = "pair")]
         net: Option<String>,
@@ -4083,8 +4215,10 @@ enum ChannelCmd {
         expect: Expect,
     },
     /// Delete channels by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         channels: Vec<String>,
         #[command(flatten)]
@@ -4092,13 +4226,16 @@ enum ChannelCmd {
     },
     /// A board's channels: each's kind, net, ends and faults.
     List {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
     /// A channel's document and faults.
+    #[command(allow_missing_positional = true)]
     Show {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         channel: String,
         #[command(flatten)]
         rev: Rev,
@@ -4113,7 +4250,8 @@ enum KeepoutCmd {
     /// default). Placements are kept off the side whose outer layer it
     /// names. --ops for several, all or nothing.
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// JSON: {start: [x, y], edges: [{type: line, to} | {type: arc, mid, to}]}.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with = "rect")]
@@ -4143,8 +4281,10 @@ enum KeepoutCmd {
         expect: Expect,
     },
     /// Replace a keepout's contour (--rect or --contour), layers or kinds.
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         keepout: String,
         /// The keepout's contour as JSON, as `keepout add --contour` takes it.
         /// @FILE reads it from FILE, - from stdin.
@@ -4166,8 +4306,10 @@ enum KeepoutCmd {
         expect: Expect,
     },
     /// Delete keepouts by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         keepouts: Vec<String>,
         #[command(flatten)]
@@ -4181,7 +4323,8 @@ enum PourCmd {
     /// A pour of --net on --layer over --whole board, --rect X0,Y0,X1,Y1
     /// or --contour JSON. --ops for several, all or nothing.
     Add {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(long)]
         net: Option<String>,
         #[arg(long)]
@@ -4239,8 +4382,10 @@ enum PourCmd {
     },
     /// Replace a pour's fields: its layer, boundary (--whole, --rect or
     /// --contour), --cutouts JSON list of contours, or settings.
+    #[command(allow_missing_positional = true)]
     Edit {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         pour: String,
         /// Move it to another net (a net, rail:<name> or an instance
         /// path's net), judged by DRC.
@@ -4297,8 +4442,10 @@ enum PourCmd {
         expect: Expect,
     },
     /// Delete pours by ID.
+    #[command(allow_missing_positional = true)]
     Delete {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         #[arg(required = true)]
         pours: Vec<String>,
         #[command(flatten)]
@@ -4322,12 +4469,17 @@ fn quad_arg(flag: &str, text: &str) -> Result<Vec<String>> {
 #[derive(Subcommand)]
 enum GroupCmd {
     /// Each group and its members.
-    List { board: String },
+    List {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+    },
     /// Move every member --by DX,DY, or turn them --rotate A degrees about
     /// --about X,Y (the members' places' box centre by default). Tracks
     /// don't follow: the DRC delta says what moved under them.
+    #[command(allow_missing_positional = true)]
     Move {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         group: String,
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         by: Option<String>,
@@ -4345,8 +4497,10 @@ enum GroupCmd {
     },
     /// Turn every member over to the other side, mirrored about the
     /// members' box's vertical centre line.
+    #[command(allow_missing_positional = true)]
     Flip {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         group: String,
         #[command(flatten)]
         expect: Expect,
@@ -4424,6 +4578,116 @@ fn with_step_order(mut cli: Cli, m: &clap::ArgMatches) -> Cli {
         *order = step_order(r);
     }
     cli
+}
+
+/// The command line read: clap's parse, the route's step order, and the
+/// board commands whose board may be left out before more than one
+/// positional (ryueda 15.D: `board measure [BOARD] A B`, `board document
+/// rename`, `board rules add` and `edit`) split.
+fn parse_cli(args: &[String]) -> std::result::Result<Cli, clap::Error> {
+    use clap::FromArgMatches;
+    let mut cmd = command();
+    let m = cmd.try_get_matches_from_mut(args)?;
+    let cli = with_step_order(Cli::from_arg_matches(&m)?, &m);
+    split_board_words(cli).map_err(|e| cmd.error(clap::error::ErrorKind::WrongNumberOfValues, e))
+}
+
+/// [`parse_cli`]'s split: the leading words, the board first when there
+/// is one more than the command takes.
+fn split_board_words(mut cli: Cli) -> std::result::Result<Cli, String> {
+    type Lead = (Option<String>, Vec<String>);
+    fn lead(words: &[String], n: usize, usage: &str) -> std::result::Result<Lead, String> {
+        match words.len() {
+            k if k == n => Ok((None, words.to_vec())),
+            k if k == n + 1 => Ok((Some(words[0].clone()), words[1..].to_vec())),
+            _ => Err(format!("usage: {usage}")),
+        }
+    }
+    /// A rule's words: the ones before the first KEY=VALUE are [BOARD]
+    /// ID.
+    fn rule_words(
+        words: &[String],
+        usage: &str,
+    ) -> std::result::Result<(Option<String>, String, Vec<String>), String> {
+        let k = words
+            .iter()
+            .position(|w| w.contains('='))
+            .unwrap_or(words.len());
+        let (bd, v) = lead(&words[..k], 1, usage)?;
+        Ok((bd, v[0].clone(), words[k..].to_vec()))
+    }
+    match &mut cli.command {
+        Command::Board(BoardCmd::Measure {
+            words, board, a, b, ..
+        }) => {
+            let (bd, v) = lead(words, 2, "ryueda board measure [BOARD] <A> <B>")?;
+            (*board, *a, *b) = (bd, v[0].clone(), v[1].clone());
+        }
+        Command::Board(BoardCmd::Document(DocumentCmd::Rename {
+            words,
+            board,
+            document,
+            to,
+            ..
+        })) => {
+            let usage = "ryueda board document rename [BOARD] <DOCUMENT> <TO>";
+            let (bd, v) = lead(words, 2, usage)?;
+            (*board, *document, *to) = (bd, v[0].clone(), v[1].clone());
+        }
+        Command::Board(BoardCmd::Rules(RulesCmd::Add {
+            words,
+            board,
+            id,
+            set,
+            ..
+        })) => {
+            let usage = "ryueda board rules add [BOARD] <ID> <KEY=VALUE>...";
+            (*board, *id, *set) = rule_words(words, usage)?;
+            if set.is_empty() {
+                return Err(format!("usage: {usage}"));
+            }
+        }
+        Command::Board(BoardCmd::Rules(RulesCmd::Edit {
+            words,
+            board,
+            id,
+            set,
+            ..
+        })) => {
+            let usage = "ryueda board rules edit [BOARD] <ID> [KEY=VALUE]...";
+            (*board, *id, *set) = rule_words(words, usage)?;
+        }
+        // `board place R1`: one word is the part, the board left out.
+        Command::Board(BoardCmd::Place {
+            board, r#ref, ops, ..
+        }) => {
+            if r#ref.is_none() && ops.is_none() {
+                *r#ref = board.take();
+                if r#ref.is_none() {
+                    return Err("usage: ryueda board place [BOARD] <REF> (or --ops)".into());
+                }
+            }
+        }
+        // `board waive F1`: one word is the finding, the board left out.
+        Command::Board(BoardCmd::Waive {
+            board,
+            finding,
+            from_import,
+            ..
+        }) => {
+            if finding.is_none() && from_import.is_none() {
+                *finding = board.take();
+                if finding.is_none() {
+                    return Err(
+                        "usage: ryueda board waive [BOARD] <FINDING> --reason <R> (or --from-import <IMPORT>)"
+                            .into(),
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(cli)
 }
 
 /// A point on the command line: `X,Y` as two lengths, else a reference.
@@ -8334,7 +8598,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone().into(),
             ask: serde_json::json!({"net": net, "layer": layer, "calc": calc, "width": width, "gap": gap}),
         },
-        Command::Board(BoardCmd::Measure { board, a, b, layer }) => Request::BoardMeasure {
+        Command::Board(BoardCmd::Measure { board, a, b, layer, .. }) => Request::BoardMeasure {
             board: board.clone().into(),
             a: a.clone(),
             b: b.clone(),
@@ -8660,6 +8924,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             document,
             to,
             expect,
+            ..
         })) => Request::BoardDocumentRename {
             board: board.clone().into(),
             document: document.clone(),
@@ -9056,7 +9321,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ..
         }) => Request::BoardWaive {
             board: board.clone().into(),
-            finding: finding.clone().expect("clap requires a finding without --from-import"),
+            finding: finding.clone().expect("parse_cli requires a finding without --from-import"),
             reason: reason.clone(),
             remove: *remove,
             expected_revision: expect.expect.clone(),
@@ -9098,6 +9363,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             label,
             set,
             expect,
+            ..
         })) => Request::BoardRulesAdd {
             board: board.clone().into(),
             id: id.clone(),
@@ -9119,6 +9385,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             set,
             unset,
             expect,
+            ..
         })) => Request::BoardRulesEdit {
             board: board.clone().into(),
             id: id.clone(),
@@ -10469,11 +10736,7 @@ pub fn main() -> ExitCode {
         let pretty = args.iter().any(|a| a == "--pretty");
         return finish(help_json(&command_words(&args[..i])), Vec::new(), pretty);
     }
-    use clap::FromArgMatches;
-    let cli = match command()
-        .try_get_matches_from(&args)
-        .and_then(|m| Cli::from_arg_matches(&m).map(|c| with_step_order(c, &m)))
-    {
+    let cli = match parse_cli(&args) {
         Ok(cli) => cli,
         Err(e) => {
             use clap::error::ErrorKind;
@@ -11064,7 +11327,7 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(crate::STACK)
             .spawn(move || {
-                let cli = Cli::try_parse_from(args).expect("the command line parses");
+                let cli = parse_cli(&args).expect("the command line parses");
                 request(&cli.command, std::path::Path::new(".")).map(|r| r.expect("a request"))
             })
             .unwrap()
@@ -11271,6 +11534,112 @@ mod tests {
         let f = ryueda::schema::flag("symbol edit", "ops").unwrap();
         let want = format!("Example: --ops '{}'", (f.example)());
         assert!(help.ends_with(&want), "{help}");
+    }
+
+    /// ryueda 15.D (#1551): every `board …` command parses with its
+    /// board left out, its other required arguments given, and sends no
+    /// board (the server's fill gives it the only one).
+    #[test]
+    fn every_board_command_parses_without_its_board() {
+        fn leaves(
+            c: &clap::Command,
+            path: Vec<String>,
+            out: &mut Vec<(Vec<String>, clap::Command)>,
+        ) {
+            if c.get_subcommands().next().is_none() {
+                out.push((path, c.clone()));
+                return;
+            }
+            for s in c.get_subcommands() {
+                let mut p = path.clone();
+                p.push(s.get_name().to_owned());
+                leaves(s, p, out);
+            }
+        }
+        /// A value `a` takes: its first possible value, else a number
+        /// where it reads one, else a word.
+        fn value(a: &clap::Arg, n: usize) -> String {
+            if let Some(v) = a.get_possible_values().first() {
+                return v.get_name().to_owned();
+            }
+            match a.get_id().as_str() {
+                "priority" | "count" | "layers" => "1".into(),
+                "set" | "words" if n > 0 => "clearance=0.2mm".into(),
+                "file" => "x.json".into(),
+                _ => format!("v{n}"),
+            }
+        }
+        let bad = std::thread::Builder::new()
+            .stack_size(crate::STACK)
+            .spawn(|| {
+                let mut root = command();
+                root.build();
+                let board = root.find_subcommand("board").unwrap().clone();
+                let mut all = Vec::new();
+                leaves(&board, vec!["board".into()], &mut all);
+                let mut bad = Vec::new();
+                let mut seen = 0;
+                for (path, leaf) in &all {
+                    if !leaf.get_arguments().any(|a| a.get_id() == "board") {
+                        continue;
+                    }
+                    seen += 1;
+                    let mut argv: Vec<String> = std::iter::once("ryueda".to_owned())
+                        .chain(path.iter().cloned())
+                        .collect();
+                    let mut n = 0;
+                    for a in leaf.get_arguments() {
+                        if a.get_id() == "board" || !a.is_required_set() || a.is_global_set() {
+                            continue;
+                        }
+                        let k = a.get_num_args().map_or(1, |r| r.min_values().max(1));
+                        match a.get_long() {
+                            Some(l) => {
+                                argv.push(format!("--{l}"));
+                                argv.push(value(a, n));
+                            }
+                            None => {
+                                for i in 0..k {
+                                    argv.push(value(a, n + i));
+                                }
+                            }
+                        }
+                        n += k;
+                    }
+                    // Commands asking one of a group, the group's first.
+                    let extra: &[&str] = match path.join(" ").as_str() {
+                        "board place" => &["R1", "--at", "1,1"],
+                        "board document note add" => &["--text", "x"],
+                        "board waive" => &["F1"],
+                        "board mcad" => &["--check", "x"],
+                        _ => &[],
+                    };
+                    argv.extend(extra.iter().map(|x| (*x).to_owned()));
+                    match parse_cli(&argv) {
+                        Err(e) => bad.push(format!(
+                            "{}: {}",
+                            argv.join(" "),
+                            e.render().to_string().lines().next().unwrap_or_default()
+                        )),
+                        Ok(cli) => match request(&cli.command, std::path::Path::new(".")) {
+                            Ok(Some(mut r)) => {
+                                if r.board_arg_mut().is_some_and(|b| !b.is_none()) {
+                                    bad.push(format!("{}: sent a board", argv.join(" ")));
+                                }
+                            }
+                            // A command reading a file or JSON it was given
+                            // as a word refuses it after parsing: parsed.
+                            Ok(None) | Err(_) => {}
+                        },
+                    }
+                }
+                (bad, seen)
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(bad.1 >= 75, "only {} board commands", bad.1);
+        assert!(bad.0.is_empty(), "{:#?}", bad.0);
     }
 
     #[test]

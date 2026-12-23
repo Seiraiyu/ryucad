@@ -118,7 +118,11 @@ pub fn run(
     let ran = || -> Result<()> {
         for (i, (op, call)) in ops.iter().zip(calls).enumerate() {
             job.check().map_err(|e| at_op(e, i, &op.method))?;
-            let a = crate::server::working(session, live.as_deref_mut(), me, call.req, job)
+            // Each op's board, the only one when it names none (ryueda 15.D).
+            let mut req = call.req;
+            crate::board::cmd::fill(&mut req, session.project())
+                .map_err(|e| at_op(e, i, &op.method))?;
+            let a = crate::server::working(session, live.as_deref_mut(), me, req, job)
                 .map_err(|e| at_op(e, i, &op.method))?;
             let mut result = a.result;
             if let Some(o) = result.as_object_mut() {

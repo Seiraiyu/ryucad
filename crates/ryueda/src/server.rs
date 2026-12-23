@@ -640,10 +640,6 @@ pub(crate) fn working(
     req: Request,
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
-    // A batch's ops come here without `answer` (ryueda 15.D): their
-    // boards filled too; filling twice changes nothing.
-    let mut req = req;
-    crate::board::cmd::fill(&mut req, session.project())?;
     match req {
         Request::FootprintRender {
             footprint,
@@ -1082,7 +1078,8 @@ pub(crate) fn working(
                 .with("comment", cid.as_str())
                 .with("revisions", json!(moved)));
             }
-            let inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
+            let mut inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
+            crate::board::cmd::fill(&mut inner, session.project())?;
             let note = format!("applied its suggestion ({})", s.method);
             let settle = || crate::comment::Settle {
                 note: Some(&note),
@@ -1213,7 +1210,8 @@ fn suggestion(
     v: &Value,
     job: &ryu_session::job::Job,
 ) -> Result<crate::comment::Suggest> {
-    let inner = inner_request(v)?;
+    let mut inner = inner_request(v)?;
+    crate::board::cmd::fill(&mut inner, session.project())?;
     if !inner.mutates() {
         return Err(Error::new(
             Code::InvalidParam,

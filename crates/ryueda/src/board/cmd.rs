@@ -101,6 +101,17 @@ pub fn fill(req: &mut crate::proto::Request, p: &Project) -> Result<()> {
     ) -> Result<()> {
         if let Some(t) = shift(p, board, is_item)? {
             v.insert(0, t);
+        } else if board.is_none()
+            && let Some(first) = v.first()
+            && find(p, first).is_ok()
+        {
+            // The other way round (`rules set main --class c k=v`: a flag
+            // between them, clap reads both as the list's): a first item
+            // naming a board, and no board given, is the board.
+            if is_item(first) {
+                return Err(crate::refs::ambiguous_board(first));
+            }
+            board.0 = Some(v.remove(0));
         }
         Ok(())
     }
