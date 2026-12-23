@@ -110,8 +110,8 @@ pub fn heights(s: &Stackup) -> Vec<Value> {
 
 /// The answer for board `b`: its stackup's heights and colours, its
 /// parts, and the meshes they want with `state`'s word for each. A part
-/// a model draws carries its models' keys and poses; one none draws, a
-/// placeholder with its reason (`no_model`, `scaled`, `no_mesher`,
+/// carries its models' keys and poses; one no model draws, a placeholder
+/// as well, with its reason (`no_model`, `scaled`, `no_mesher`,
 /// `mesh_failed`). DNP parts are flagged, never left out: the window
 /// shows them as ghosts or hides them.
 pub fn answer(
@@ -134,6 +134,7 @@ pub fn answer(
     let mut parts = Vec::new();
     for (occ, part) in &doc.parts {
         let mut models = Vec::new();
+        let mut drawn = false;
         let mut reason = None;
         let mut error = None;
         for m in &part.models {
@@ -147,6 +148,8 @@ pub fn answer(
                 .or_insert_with(|| (w.clone(), state(&w)))
                 .1
                 .clone();
+            // A model that can't be drawn is still listed, with its pose,
+            // beside the placeholder: what an agent needs to know of it.
             match s {
                 MeshState::NoMesher => {
                     reason = Some("no_mesher");
@@ -155,10 +158,9 @@ pub fn answer(
                     reason = Some("mesh_failed");
                     error = Some(e);
                 }
-                MeshState::Cached | MeshState::Pending => {
-                    models.push(json!({"key": w.key, "pose": {"r": pose.r, "t": pose.t}}));
-                }
+                MeshState::Cached | MeshState::Pending => drawn = true,
             }
+            models.push(json!({"key": w.key, "pose": {"r": pose.r, "t": pose.t}}));
         }
         let mut v = json!({
             "ref": format!("{}:{}", b.id, part.designator),
@@ -172,7 +174,7 @@ pub fn answer(
         if part.dnp {
             v["dnp"] = json!(true);
         }
-        if models.is_empty() {
+        if !drawn {
             let c = courtyards.get(occ.as_str());
             let height = c.and_then(|c| c.span).map_or(DEFAULT_HEIGHT_NM, |(_, h)| h);
             let outline: Vec<[i64; 2]> = c

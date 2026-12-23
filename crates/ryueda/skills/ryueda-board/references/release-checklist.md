@@ -26,5 +26,6 @@ Work through it in order, and tell the person what you found at each step.
    - `export` writes Gerber X2 and Excellon with a job file, and refuses a board with DRC errors unless `--allow-errors`.
    - `--format ipc2581` writes IPC-2581, for fabs that take it.
    - `board mcad` writes the PCBA for ryucad (the enclosure).
+   - `ryueda board model3d main` says what the 3D view draws: each part's models and poses, or a `placeholder` and why (`no_model`: give the footprint a model; `scaled`: ryucad places models rigidly; `no_mesher`: install ryucad; `mesh_failed`: `error` is ryucad's). `--out DIR` waits for the meshes and writes them as `<key>.mesh` with their colours.
 7. **Review.** `ryueda review brief --board main --out brief` gathers everything for a reviewer (see `ryueda-review`).
 8. **Commit, then release.** `ryueda check` passes, commit, then `ryueda release propose` (see `ryueda-start`'s project and Git).

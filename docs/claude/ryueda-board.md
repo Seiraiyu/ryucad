@@ -1101,3 +1101,31 @@ Design 1360's phases 9-10 (#1571, #1566, #1556). Plan 1584 decides where parts m
   - The RP2040's `v3led` is now a 0.45 mm via at 15.65, clear of J6, a fine-pitch part.
   - The RP2040 keeps its `drc_under_part` warnings as the expected list `RP2040_UNDER_PART`, and its corners rise to 29 (r40 and r207).
   - The review round's seeded fault tracks r168 and r169 run under U3, so they now also raise fine-pitch `drc_under_part` errors, left on purpose.
+
+## The 3D board (decided in ryueda 19.F)
+
+Design 1361 phases 11 and 12, #1581.
+
+- **Meshes come from ryucad, run as a program.** ryueda never depends on the kernel. `ryueda::mesher` finds `ryucad` as `ryueda open` finds the app: `RYUCAD_EXE` if it names a file (one that names nothing turns meshing off), else beside ryueda, else on `PATH`.
+  - A STEP model is meshed by `ryucad mesh --step FILE --out F` (ryucad-formats.md), which answers its colours as `looks`.
+  - A ryucad model is meshed by `ryucad -C <project> mesh <part> --rev <rev> --out F`, and its colours are read by `ryucad -C <project> appearance <part> --rev <rev>`. Both run with `RYUCAD_NO_DAEMON=1`.
+  - Each run is killed past `mesher::CAP` (60 s).
+  - Codes: `mesher_not_installed` (exit 4, `model`) and `mesher_failed` (`model`, and ryucad's own `error` or `reason` `timeout`, `spawn` or `output`).
+- **The mesh format is ryu-mcad's.** `ryucad.mesh.1` and `.2`'s constants, writer and checked decoder live in `ryu_mcad::mesh` and are re-exported by `ryucad::mesh`, byte for byte. Colours travel beside the bytes, never in them (Q2407).
+- **The cache.** `board::meshcache::Cache` is `meshes/v1/<key>.mesh` and `<key>.looks.json` under ryueda's cache folder (`RYUEDA_CACHE_DIR`).
+  - Entries are written atomically and kept to 1 GiB, least recently used first; a read touches the entry.
+  - An entry that doesn't decode is a miss, and is removed.
+  - A STEP model's key is its BLAKE3; a ryucad part's is `mesher::ryucad_key` over its project, revision and part.
+- **The pool.** A session's `Models` (made on first use) queues each model once. At most four threads (`WORKERS`) mesh off the request thread. Each mesh finished or failed is told as `model3d.meshed {key, ok, error?}` on the `models` topic at the next publish (after a request, or the daemon's settle while someone watches).
+- **`board model3d <board> [--out DIR] [--since TOKEN]`** (`board.model3d`) is built on `board mcad`'s document, so the two say the same of a part. It answers:
+  - `token` (the board's revision);
+  - `thickness_nm`;
+  - `stackup`: each layer's `z_top_nm` and `z_bottom_nm`, from 0 at the top face down to minus the thickness, with copper names and roles;
+  - `finish`, `mask_colour` and `silk_colour` when set;
+  - `meshes`: each key's `state` (`cached`, with its `path`; `pending`; `failed`; `no_mesher`);
+  - `parts`: each with `ref` `<board>:<designator>`, `side`, `at`, `rotation_mdeg`, `dnp` when DNP, and `models` (keys and poses in metres through `ryu_mcad::model_pose`).
+  - A part no model draws also has a `placeholder`: its courtyard's box placed (`outline`), its height (the footprint's, else 1 mm), and `reason`: `no_model`, `scaled` (ryucad places rigidly), `no_mesher`, or `mesh_failed` with `error`. Its models stay listed with their poses.
+  - With `since` equal to the token, it answers `{board, token, since, meshes}` alone.
+  - `--out` sets `wait`: the request waits for its queued meshes, since a CLI run has no daemon to finish them. It then writes `model3d.json` and each cached mesh and its looks.
+- **`board model-mesh KEY --out F`** (`board.model_mesh {key}`) answers the bytes with `looks`, or `state: pending`. A failed mesh is refused with its error, and with no ryucad it is `mesher_not_installed`. A key no board asked for is `invalid_param`.
+- **Tests.** Unit tests cover the mesher (fake ryucads: an error, a hang, a copy), the cache (round trip, corrupt, LRU), the pool (meshed once, told) and the answer (posed, placeholders, scaled, heights). `tests/cli.rs`'s `the_buck_in_3d_with_its_models_meshed_by_ryucad` and `without_ryucad_every_model_is_a_placeholder` run both ways. They use a built ryucad: beside ryueda in CI's archive (`RYUCAD_TEST_PREBUILT`), else `cargo build -p ryucad` once a run. The golden key `board.buck.model3d` is the buck's answer with no ryucad (so no mesh bytes), on one thread and eight.

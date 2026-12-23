@@ -273,6 +273,9 @@ impl Models {
         if let Some(v) = i.cache.get(key) {
             return Ok(v);
         }
+        if i.exe.is_none() && !i.states.contains_key(key) {
+            return Err(Some(MeshState::NoMesher));
+        }
         if i.states.get(key) == Some(&MeshState::Cached) {
             // Dropped from the disk since: meshed again when next asked.
             i.states.remove(key);

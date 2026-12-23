@@ -20,6 +20,8 @@ mod buck;
 mod buck_board;
 #[path = "support/buck_bodies.rs"]
 mod buck_bodies;
+#[path = "support/buck_models.rs"]
+mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -28026,4 +28028,183 @@ fn a_request_pins_a_library_object_both_ways() {
         1,
     );
     assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
+}
+
+/// The `ryucad` beside this test's `ryueda` (ryueda 19.F): CI's archive
+/// holds it (`RYUCAD_TEST_PREBUILT`); otherwise it is built once a run.
+/// ryueda never depends on ryucad, so it is a program here, as it is
+/// installed beside ryueda.
+fn ryucad_exe() -> PathBuf {
+    static BUILT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let exe = Path::new(env!("CARGO_BIN_EXE_ryueda"))
+                .with_file_name(format!("ryucad{}", std::env::consts::EXE_SUFFIX));
+            if std::env::var("RYUCAD_TEST_PREBUILT").is_ok_and(|v| !v.is_empty()) {
+                assert!(
+                    exe.is_file(),
+                    "RYUCAD_TEST_PREBUILT, but no {}",
+                    exe.display()
+                );
+                return exe;
+            }
+            let profile = exe.parent().unwrap();
+            let mut cmd = std::process::Command::new(env!("CARGO"));
+            cmd.args(["build", "-p", "ryucad", "--bin", "ryucad"]);
+            match profile.file_name().and_then(|n| n.to_str()) {
+                Some("debug") | None => {}
+                Some("release") => {
+                    cmd.arg("--release");
+                }
+                Some(other) => {
+                    cmd.args(["--profile", other]);
+                }
+            }
+            for (k, _) in std::env::vars() {
+                if k.starts_with("CARGO_PKG_")
+                    || k.starts_with("CARGO_MANIFEST_")
+                    || k.starts_with("CARGO_BIN_EXE_")
+                    || [
+                        "CARGO_CRATE_NAME",
+                        "CARGO_PRIMARY_PACKAGE",
+                        "CARGO_TARGET_TMPDIR",
+                    ]
+                    .contains(&k.as_str())
+                {
+                    cmd.env_remove(k);
+                }
+            }
+            assert!(cmd.status().unwrap().success(), "cargo build -p ryucad");
+            exe
+        })
+        .clone()
+}
+
+impl Pair {
+    /// The buck with its footprints' STEP models (`buck_models`), meshed
+    /// by the ryucad `RYUCAD_EXE` names.
+    fn buck_modelled(ryucad: &Path) -> Pair {
+        let p = Pair::projects_in(Pair::with_env(&[("RYUCAD_EXE", ryucad.to_str().unwrap())]));
+        for (path, text) in buck_models::footprints() {
+            p.write(&format!("board/{path}"), &text);
+        }
+        for (path, bytes) in buck_models::models() {
+            for top in [&p.direct, &p.daemon] {
+                let f = top.join("board").join(&path);
+                fs::create_dir_all(f.parent().unwrap()).unwrap();
+                fs::write(f, &bytes).unwrap();
+            }
+        }
+        for args in buck::script()
+            .into_iter()
+            .chain(buck_parts::script())
+            .chain(buck_board::script())
+        {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            p.ok(&args);
+        }
+        p
+    }
+}
+
+/// ryueda 19.F: the buck in 3D, alike in process and through the daemon.
+/// With a built ryucad, `board model3d --out` waits for its models'
+/// meshes, poses every modelled part, and writes each mesh, which
+/// decodes, with its colours; `board model-mesh` answers one. With no
+/// ryucad, every modelled part is a placeholder `no_mesher` and
+/// `model-mesh` is refused `mesher_not_installed`.
+#[test]
+fn the_buck_in_3d_with_its_models_meshed_by_ryucad() {
+    let p = Pair::buck_modelled(&ryucad_exe());
+    let a = p.ok(&["board", "model3d", buck_board::BOARD, "--out", "m3"]);
+    let meshes = a["meshes"].as_array().unwrap();
+    assert_eq!(meshes.len(), 3, "three distinct models: {a}");
+    assert!(meshes.iter().all(|m| m["state"] == "cached"), "{a}");
+    let parts = a["parts"].as_array().unwrap();
+    let modelled: Vec<&Value> = parts
+        .iter()
+        .filter(|x| x.get("placeholder").is_none())
+        .collect();
+    assert!(modelled.len() >= 3, "{a}");
+    for x in &modelled {
+        let t = x["models"][0]["pose"]["t"].as_array().unwrap();
+        assert_eq!(t.len(), 3);
+        assert!(
+            x["ref"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{}:", buck_board::BOARD)),
+            "{x}"
+        );
+    }
+    assert!(
+        parts
+            .iter()
+            .filter_map(|x| x.get("placeholder"))
+            .all(|h| h["reason"] == "no_model")
+    );
+    assert_eq!(a["stackup"][0]["z_top_nm"], 0);
+    let key = meshes[0]["key"].as_str().unwrap().to_owned();
+    for top in [&p.direct, &p.daemon] {
+        let dir = top.join("board/m3");
+        let bytes = fs::read(dir.join(format!("{key}.mesh"))).unwrap();
+        let bodies = ryu_mcad::mesh::decode(&bytes).unwrap();
+        assert!(!bodies.is_empty() && bodies.iter().all(|b| b.mesh.is_ok()));
+        let looks: Value =
+            serde_json::from_slice(&fs::read(dir.join(format!("{key}.looks.json"))).unwrap())
+                .unwrap();
+        assert!(looks.is_array(), "{looks}");
+        let written: Value =
+            serde_json::from_slice(&fs::read(dir.join("model3d.json")).unwrap()).unwrap();
+        assert_eq!(written["parts"], a["parts"]);
+    }
+    let m = p.ok(&["board", "model-mesh", &key, "--out", "one.mesh"]);
+    assert_eq!(m["binary"]["encoding"], "ryucad.mesh.1", "{m}");
+    assert!(m["looks"].is_array());
+    // An unchanged board answers its meshes alone.
+    let token = a["token"].as_str().unwrap().to_owned();
+    let again = p.ok(&["board", "model3d", buck_board::BOARD, "--since", &token]);
+    assert!(again.get("parts").is_none(), "{again}");
+    assert_eq!(again["meshes"].as_array().unwrap().len(), 3);
+    // A key no board asked for.
+    p.fails(
+        &["board", "model-mesh", &"0".repeat(64), "--out", "x.mesh"],
+        "invalid_param",
+        1,
+    );
+}
+
+#[test]
+fn without_ryucad_every_model_is_a_placeholder() {
+    let p = Pair::buck_modelled(Path::new("/no/such/ryucad"));
+    let a = p.ok(&["board", "model3d", buck_board::BOARD]);
+    assert!(
+        a["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m["state"] == "no_mesher"),
+        "{a}"
+    );
+    let parts = a["parts"].as_array().unwrap();
+    assert!(
+        parts
+            .iter()
+            .any(|x| x["placeholder"]["reason"] == "no_mesher"),
+        "{a}"
+    );
+    // Their models are still listed, posed, beside the placeholders.
+    assert!(
+        parts
+            .iter()
+            .filter(|x| x["placeholder"]["reason"] == "no_mesher")
+            .all(|x| x["models"][0]["pose"]["t"].is_array())
+    );
+    let key = a["meshes"][0]["key"].as_str().unwrap().to_owned();
+    let e = p.fails(
+        &["board", "model-mesh", &key, "--out", "x.mesh"],
+        "mesher_not_installed",
+        4,
+    );
+    assert_eq!(e["details"]["model"], key);
 }
