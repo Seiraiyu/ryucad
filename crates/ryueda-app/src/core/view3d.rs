@@ -127,6 +127,10 @@ pub struct Board3d {
     pub thickness: f32,
     pub walls: Vec<(Wall, Quad)>,
     pub bands: Vec<Quad>,
+    /// The faces' boundary in the scene's metres: the outline counter-
+    /// clockwise, then the cutouts and holes clockwise, so a point's
+    /// winding is nonzero exactly on the board (the Board pass's rule).
+    pub rings: Vec<Vec<[f32; 2]>>,
     pub top: Option<Face>,
     pub bottom: Option<Face>,
     pub parts: Vec<Part3d>,
@@ -215,14 +219,25 @@ impl Board3d {
                 }
             }
         };
+        let mut rings = Vec::new();
+        let mut ring_of = |r: &[[i64; 2]], ccw: bool| {
+            let mut out: Vec<[f32; 2]> = r.iter().map(|p| at(*p)).collect();
+            if (signed_area(r) > 0.0) != ccw {
+                out.reverse();
+            }
+            rings.push(out);
+        };
         edge(&outline, Wall::Outline, &mut walls);
+        ring_of(&outline, true);
         for c in &cutouts {
             edge(c, Wall::Cutout, &mut walls);
+            ring_of(c, false);
         }
         for h in v["holes"].as_array().into_iter().flatten() {
             let ring = hole_ring(h).ok_or_else(|| format!("a hole that isn't one: {h}"))?;
             let plated = h["plated"].as_bool().unwrap_or(false);
             edge(&ring, Wall::Hole { plated }, &mut walls);
+            ring_of(&ring, false);
         }
         let [x0, y0] = at([bbox_nm[0], bbox_nm[1]]);
         let [x1, y1] = at([bbox_nm[2], bbox_nm[3]]);
@@ -251,6 +266,7 @@ impl Board3d {
             thickness,
             walls,
             bands,
+            rings,
             top: Some(top),
             bottom: Some(bottom),
             parts,
@@ -522,6 +538,229 @@ fn normal(a: [f32; 2], b: [f32; 2], right: bool) -> V3 {
         [-nx, -ny, 0.0]
     }
 }
+
+impl Board3d {
+    /// The faces' fans at height `z`: each ring fanned from its first
+    /// point, for the stencil (front faces add, back faces take away).
+    pub fn fans(&self, z: f32) -> Vec<V3> {
+        let mut out = Vec::new();
+        for r in &self.rings {
+            for i in 1..r.len().saturating_sub(1) {
+                for p in [r[0], r[i], r[i + 1]] {
+                    out.push([p[0], p[1], z]);
+                }
+            }
+        }
+        out
+    }
+
+    /// The box's size in metres, x and y.
+    pub fn size(&self) -> [f64; 2] {
+        [
+            (self.bbox_nm[2] - self.bbox_nm[0]) as f64 * 1e-9,
+            (self.bbox_nm[3] - self.bbox_nm[1]) as f64 * 1e-9,
+        ]
+    }
+}
+
+/// A mask's or silkscreen's colour by its word (ryueda 19.D's).
+pub fn colour_word(word: &str) -> Option<[u8; 3]> {
+    Some(match word {
+        "green" => [20, 95, 45],
+        "red" => [150, 25, 25],
+        "yellow" => [200, 170, 30],
+        "blue" => [20, 55, 130],
+        "white" => [235, 235, 230],
+        "black" => [22, 22, 24],
+        "purple" => [80, 40, 110],
+        _ => return None,
+    })
+}
+
+/// Exposed copper's colour under finish `word`: gold, tin-silver, or
+/// copper under OSP; tin-silver when the board says none.
+pub fn finish_colour(word: Option<&str>) -> [u8; 3] {
+    match word {
+        Some("enig" | "enepig" | "hard_gold") => [212, 175, 90],
+        Some("osp") => [205, 125, 80],
+        _ => [200, 200, 200],
+    }
+}
+
+/// How a face's texture is drawn by the Board pass: the mask's colour
+/// under everything, then the side's copper under the mask, its mask
+/// openings in the finish's colour, and its silk; layers `hidden` are
+/// left out (the copper's leaves the bare mask).
+pub struct Skin {
+    pub background: [u8; 3],
+    /// As the Board pass takes them: name, colour, alpha, cut.
+    pub layers: Vec<(String, [u8; 3], u8, bool)>,
+}
+
+pub fn skin(b: &Board3d, bottom: bool, hidden: &dyn Fn(&str) -> bool) -> Skin {
+    let side = if bottom { "bottom" } else { "top" };
+    let mask = b
+        .mask_colour
+        .as_deref()
+        .and_then(colour_word)
+        .unwrap_or([20, 95, 45]);
+    let silk = b
+        .silk_colour
+        .as_deref()
+        .and_then(colour_word)
+        .unwrap_or([235, 235, 230]);
+    // Copper under the mask: the mask a third of the way to copper.
+    let under = [0, 1, 2].map(|k| ((u16::from(mask[k]) * 2 + u16::from(COPPER[k])) / 3) as u8);
+    let layers = [
+        (format!("copper.{side}"), under),
+        (format!("mask.{side}"), finish_colour(b.finish.as_deref())),
+        (format!("silk.{side}"), silk),
+    ]
+    .into_iter()
+    .filter(|(name, _)| !hidden(name))
+    .map(|(name, colour)| (name, colour, 255, false))
+    .collect();
+    Skin {
+        background: mask,
+        layers,
+    }
+}
+
+/// The longer side of a face's texture, in pixels: twice what the board
+/// covers of a view `height` pixels tall, rounded up to a power of two
+/// (its zoom octave), from 512 to 8192 or `max`.
+pub fn texture_side(orbit: &Orbit, board: [f64; 2], height: f64, max: u32) -> u32 {
+    let long = board[0].max(board[1]);
+    let seen = height * long / (2.0 * orbit.distance * ryu_math::tan(FOV / 2.0));
+    let want = (2.0 * seen).clamp(512.0, 8192.0) as u32;
+    want.next_power_of_two().min(8192).min(max.max(1))
+}
+
+/// A body without a look: grey.
+pub const GREY: [u8; 3] = [170, 170, 170];
+
+/// One corner of a drawn mesh: where, its normal, its colour (sRGB) and
+/// opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshVertex {
+    pub pos: V3,
+    pub normal: V3,
+    pub colour: [u8; 4],
+}
+
+/// `#rrggbb` as bytes.
+pub fn hex_colour(s: &str) -> Option<[u8; 3]> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let b = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+    Some([b(0)?, b(2)?, b(4)?])
+}
+
+/// A look's colour and opacity, over `under`.
+fn look_of(v: &Value, under: [u8; 4]) -> [u8; 4] {
+    let mut c = under;
+    if let Some(rgb) = v["colour"].as_str().and_then(hex_colour) {
+        c[..3].copy_from_slice(&rgb);
+    }
+    if let Some(o) = v["opacity"].as_f64() {
+        c[3] = (o.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+    c
+}
+
+/// Every triangle of `bodies` as three corners, coloured by `looks`
+/// (`appearance.get`'s `solids`: the body's look by its feature, or in
+/// order when none names it, then each face's by its name); a body
+/// without one is grey.
+pub fn mesh_vertices(bodies: &[ryu_mcad::mesh::WireBody], looks: &Value) -> Vec<MeshVertex> {
+    let looks: Vec<&Value> = looks
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for (i, b) in bodies.iter().enumerate() {
+        let Ok(m) = &b.mesh else { continue };
+        let look = looks
+            .iter()
+            .find(|l| l["solid"].as_str() == Some(b.feature.as_str()))
+            .or_else(|| (looks.len() == bodies.len()).then(|| &looks[i]))
+            .copied();
+        let base = look.map_or([GREY[0], GREY[1], GREY[2], 255], |l| {
+            look_of(l, [GREY[0], GREY[1], GREY[2], 255])
+        });
+        let mut colours = vec![base; m.triangles.len()];
+        if let Some(faces) = look.and_then(|l| l["faces"].as_object()) {
+            for f in &m.faces {
+                if let Some(fl) = faces.get(&ryu_mcad::mesh::name_hex(&f.name)) {
+                    let c = look_of(fl, base);
+                    let (a, z) = (f.triangles.0 as usize, f.triangles.1 as usize);
+                    for x in colours.iter_mut().take(z.min(m.triangles.len())).skip(a) {
+                        *x = c;
+                    }
+                }
+            }
+        }
+        for (t, colour) in m.triangles.iter().zip(colours) {
+            for c in t {
+                let (p, normal) = m.corners[*c as usize];
+                let q = m.positions[p as usize];
+                out.push(MeshVertex {
+                    pos: [0, 1, 2].map(|k| (m.origin[k] + f64::from(q[k])) as f32),
+                    normal,
+                    colour,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// A mesh ready to draw: its triangles for picking, and its corners,
+/// the opaque ones first.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct MeshDraw {
+    pub geom: MeshGeom,
+    pub vertices: Vec<MeshVertex>,
+    /// How many of `vertices` are opaque; the rest are translucent.
+    pub opaque: usize,
+}
+
+impl MeshDraw {
+    /// `board.model_mesh`'s bodies and looks.
+    pub fn new(bodies: &[ryu_mcad::mesh::WireBody], looks: &Value) -> MeshDraw {
+        let all = mesh_vertices(bodies, looks);
+        let mut vertices = Vec::with_capacity(all.len());
+        // A triangle's corners share its colour: split whole triangles.
+        let (opaque, glass): (Vec<_>, Vec<_>) = all.chunks(3).partition(|t| t[0].colour[3] == 255);
+        vertices.extend(opaque.iter().flat_map(|t| t.iter().copied()));
+        let n = vertices.len();
+        vertices.extend(glass.iter().flat_map(|t| t.iter().copied()));
+        MeshDraw {
+            geom: MeshGeom::from_wire(bodies),
+            vertices,
+            opaque: n,
+        }
+    }
+}
+
+/// How a part is drawn this frame: the part (by its index in
+/// [`Board3d::parts`]), whether as a ghost, and the colour it is marked
+/// in when selected or hovered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shown3d {
+    pub part: usize,
+    pub ghost: bool,
+    pub marked: Option<[u8; 3]>,
+}
+
+/// A placeholder's colour: amber, translucent and hatched.
+pub const PLACEHOLDER: [u8; 3] = [230, 160, 40];
+/// A placeholder's opacity.
+pub const PLACEHOLDER_ALPHA: u8 = 90;
+/// A ghost's opacity: a DNP part shown as a ghost.
+pub const GHOST_ALPHA: f32 = 0.25;
 
 /// A mesh as the 3D tile holds it for picking and drawing: every body's
 /// triangles in the mesh's own metres, and their box.
@@ -887,7 +1126,7 @@ impl Board3d {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use serde_json::json;
 
@@ -1156,5 +1395,103 @@ mod tests {
             "{before:?} {after:?}"
         );
         assert!((o.distance - 0.05).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_faces_fans_wind_to_one_on_the_board_and_zero_in_its_hole() {
+        let b = Board3d::build(&answer(false)).unwrap();
+        assert_eq!(b.rings.len(), 2);
+        let fans = b.fans(0.0);
+        // Winding at a point: +1 for each counter-clockwise triangle over
+        // it, -1 for each clockwise one.
+        let winding = |q: [f32; 2]| -> i32 {
+            fans.chunks(3)
+                .map(|t| {
+                    let area = (t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                        - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]);
+                    let side = |a: V3, b: V3| {
+                        (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+                    };
+                    let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+                    let inside = s.iter().all(|x| *x > 0.0) || s.iter().all(|x| *x < 0.0);
+                    if inside { area.signum() as i32 } else { 0 }
+                })
+                .sum()
+        };
+        assert_eq!(winding([0.007, 0.002]), 1);
+        // The hole is at (-5, 0) mm from the centre.
+        assert_eq!(winding([-0.005, 0.0001]), 0);
+    }
+
+    #[test]
+    fn a_skin_is_the_mask_under_copper_openings_and_silk() {
+        let mut b = Board3d::build(&answer(false)).unwrap();
+        b.mask_colour = Some("black".into());
+        b.finish = Some("enig".into());
+        let s = skin(&b, true, &|l| l == "silk.bottom");
+        assert_eq!(s.background, [22, 22, 24]);
+        let names: Vec<&str> = s.layers.iter().map(|l| l.0.as_str()).collect();
+        assert_eq!(names, ["copper.bottom", "mask.bottom"]);
+        assert_eq!(s.layers[1].1, [212, 175, 90]);
+    }
+
+    #[test]
+    fn a_faces_texture_grows_by_octaves_as_the_board_nears() {
+        let mut o = Orbit::default();
+        o.view(View::Top);
+        o.distance = 1.0;
+        let far = texture_side(&o, [0.02, 0.01], 800.0, 16384);
+        o.distance = 0.05;
+        let near = texture_side(&o, [0.02, 0.01], 800.0, 16384);
+        assert_eq!(far, 512);
+        assert!(
+            near > far && near.is_power_of_two() && near <= 8192,
+            "{near}"
+        );
+        assert_eq!(texture_side(&o, [0.2, 0.1], 800.0, 16384), 8192);
+        assert_eq!(texture_side(&o, [0.2, 0.1], 800.0, 2048), 2048);
+    }
+
+    #[test]
+    fn a_meshs_colours_come_from_its_looks_and_grey_without() {
+        use ryu_mcad::mesh::{WireBody, WireFace, WireMesh};
+        let body = |feature: &str| WireBody {
+            feature: feature.into(),
+            hash: "h".into(),
+            mesh: Ok(WireMesh {
+                origin: [0.0, 0.0, 1.0],
+                chord: 0.0,
+                angle: 0.0,
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                corners: vec![
+                    (0, [0.0, 0.0, 1.0]),
+                    (1, [0.0, 0.0, 1.0]),
+                    (2, [0.0, 0.0, 1.0]),
+                ],
+                triangles: vec![[0, 1, 2], [0, 2, 1]],
+                faces: vec![WireFace {
+                    name: [1; 16],
+                    corners: (0, 3),
+                    triangles: (1, 2),
+                }],
+                edges: vec![],
+                vertices: vec![],
+                faults: vec![],
+            }),
+        };
+        let bodies = [body("a"), body("b")];
+        let face = ryu_mcad::mesh::name_hex(&[1; 16]);
+        let looks = json!([
+            {"solid": "b", "colour": "#ff0000", "opacity": 0.5,
+             "faces": {face: {"colour": "#0000ff"}}}
+        ]);
+        let v = mesh_vertices(&bodies, &looks);
+        assert_eq!(v.len(), 12);
+        assert_eq!(v[0].colour, [170, 170, 170, 255]);
+        assert_eq!(v[0].pos, [0.0, 0.0, 1.0]);
+        assert_eq!(v[6].colour, [255, 0, 0, 128]);
+        assert_eq!(v[9].colour, [0, 0, 255, 128]);
+        assert_eq!(hex_colour("#0a0B0c"), Some([10, 11, 12]));
+        assert_eq!(hex_colour("red"), None);
     }
 }

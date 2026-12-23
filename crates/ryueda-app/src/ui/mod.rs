@@ -16,3 +16,4 @@ pub mod rules;
 pub mod smoke;
 pub mod stackup;
 pub mod tiles;
+pub mod view3d;
