@@ -972,10 +972,54 @@ fn queries_pick_edges_and_faces_from_the_cli() {
         "type=plane normal=+z z=max",
     ]);
     assert_eq!(v["count"], 1, "{v}");
+    let f = p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "fillet",
+        "--id",
+        "root",
+        "--radius",
+        "3",
+        "--edge",
+        "query:type=circle radius=25mm z=10mm",
+    ]);
+    assert_eq!(
+        f["feature"]["groups"][0]["edges"],
+        serde_json::json!([root])
+    );
+    // One face where two match: refused with both, never guessed.
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "housing",
+            "sketch",
+            "--face",
+            "query:type=plane normal=+z",
+        ],
+        "reference_query_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["matches"].as_array().unwrap().len(), 2);
     p.fails(
         &["inspect", "housing", "--edges", "colour=red"],
         "query_invalid",
         1,
+    );
+    // Edited to a query: written as the names it matches.
+    let e = p.ok(&[
+        "feature",
+        "edit",
+        "housing",
+        "root",
+        "--edge",
+        "query:type=circle radius=25mm z=max",
+    ]);
+    assert_eq!(
+        e["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
+        1,
+        "{e}"
     );
 }
 

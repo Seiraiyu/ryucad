@@ -507,6 +507,137 @@ pub fn find(
     out
 }
 
+/// A query that matched nothing.
+pub fn empty(q: &Query, pointer: &str) -> Error {
+    Error::new(
+        Code::ReferenceQueryEmpty,
+        format!(
+            "query {:?} matches no {}; `ryucad inspect <part> --{}s '{}'` shows what it sees",
+            q.text,
+            q.kind.as_str(),
+            q.kind.as_str(),
+            q.text
+        ),
+    )
+    .with("query", &q.text)
+    .with("pointer", pointer)
+}
+
+/// A query that matched more than the field takes.
+pub fn ambiguous(q: &Query, pointer: &str, found: &[Match]) -> Error {
+    let refs: Vec<&str> = found.iter().map(|m| m.reference.as_str()).collect();
+    Error::new(
+        Code::ReferenceQueryAmbiguous,
+        format!(
+            "query {:?} matches {} {}s where one is taken; add a term (x, y, z, feature, solid) until one is left",
+            q.text,
+            found.len(),
+            q.kind.as_str()
+        ),
+    )
+    .with("query", &q.text)
+    .with("pointer", pointer)
+    .with("matches", refs)
+}
+
+/// What [`expand`] asks of a query's text at a pointer.
+pub type Look<'a> = dyn FnMut(&str, &str) -> Result<(Query, Vec<Match>)> + 'a;
+
+/// Replaces every `query:` string in `v` (a request's fields, pointer
+/// `at`) by what it matches: inside an array, by every match in its
+/// place; anywhere else, by its one match. `look` finds the matches.
+pub fn expand(v: &mut Value, at: &str, look: &mut Look<'_>) -> Result<()> {
+    match v {
+        Value::String(s) if s.starts_with(PREFIX) => {
+            let (q, found) = look(&s[PREFIX.len()..], at)?;
+            match found.as_slice() {
+                [] => return Err(empty(&q, at)),
+                [one] => *s = one.reference.clone(),
+                many => return Err(ambiguous(&q, at, many)),
+            }
+        }
+        Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for (i, mut item) in std::mem::take(items).into_iter().enumerate() {
+                let here = format!("{at}/{i}");
+                match &item {
+                    Value::String(s) if s.starts_with(PREFIX) => {
+                        let (q, found) = look(&s[PREFIX.len()..], &here)?;
+                        if found.is_empty() {
+                            return Err(empty(&q, &here));
+                        }
+                        out.extend(found.into_iter().map(|m| Value::String(m.reference)));
+                    }
+                    _ => {
+                        expand(&mut item, &here, look)?;
+                        out.push(item);
+                    }
+                }
+            }
+            *items = out;
+        }
+        Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                expand(x, &format!("{at}/{k}"), look)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Whether `v` holds a `query:` string anywhere.
+pub fn has_query(v: &Value) -> bool {
+    match v {
+        Value::String(s) => s.starts_with(PREFIX),
+        Value::Array(a) => a.iter().any(has_query),
+        Value::Object(m) => m.values().any(has_query),
+        _ => false,
+    }
+}
+
+/// The kind a field's name says, from `at`, its pointer: the last key
+/// that isn't an index, when it names edges (`edges`, `edge`) or faces
+/// (`face`, `faces`); a query in any other field says which itself.
+fn field_kind(at: &str) -> Option<Kind> {
+    let key = at
+        .rsplit('/')
+        .find(|k| !k.is_empty() && !k.bytes().all(|b| b.is_ascii_digit()))?;
+    match key {
+        "edge" | "edges" => Some(Kind::Edge),
+        "face" | "faces" => Some(Kind::Face),
+        _ => None,
+    }
+}
+
+/// Resolves every `query:` in a `feature.add` or `feature.edit`'s fields
+/// against part `pid` as the features `before` leave it (#1636): the
+/// fields then hold the names it matched, which the file keeps. Nothing
+/// is rebuilt when no field holds a query.
+pub(crate) fn resolve_given(
+    session: &mut crate::session::Session,
+    pid: &Id,
+    before: &[Id],
+    given: &mut crate::feature::Given,
+) -> Result<()> {
+    let mut v = Value::Object(given.fields.given());
+    if !has_query(&v) {
+        return Ok(());
+    }
+    let unit = session.project().manifest.default_unit;
+    let part = session.project().part(pid)?.clone();
+    let results = session.rebuilt(pid)?;
+    let mut look = |text: &str, at: &str| -> Result<(Query, Vec<Match>)> {
+        let q = Query::parse(text, field_kind(at), unit, &part.env)?;
+        let found = find(&q, &part, before, results);
+        Ok((q, found))
+    };
+    expand(&mut v, "", &mut look)?;
+    given.fields = serde_json::from_value(v)
+        .map_err(|e| Error::new(Code::InvalidParam, format!("a resolved query: {e}")))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod parse_tests {
     use super::*;
@@ -633,5 +764,108 @@ mod tests {
         .unwrap();
         let m = matches(&mut s, "edges", "type=circle z=t");
         assert_eq!(centres(&m), ["(0 mm, 0 mm, 10 mm)"]);
+    }
+
+    #[test]
+    fn a_query_reference_is_written_as_names() {
+        let (dir, mut s) = housing();
+        let v = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "fillet", "id": "root", "radius": "3",
+                   "edges": ["query:type=circle radius=25mm z=10mm"]}),
+        )
+        .unwrap();
+        let want = matches_before(&mut s);
+        assert_eq!(v["feature"]["groups"][0]["edges"], json!([want]));
+        let file =
+            std::fs::read_to_string(dir.path().join("parts/housing/features/root.json")).unwrap();
+        assert!(!file.contains("query:"), "{file}");
+        // One query in a list stands for every match.
+        let v = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "fillet", "id": "corners", "radius": "2",
+                   "edges": ["query:parallel=z feature=flange"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            v["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
+            4
+        );
+    }
+
+    /// The root circle's reference, as inspect gives it before the fillet.
+    fn matches_before(s: &mut crate::session::Session) -> String {
+        let v = call(s, "inspect", json!({"part": "housing", "feature": "boss"})).unwrap();
+        let name = v["bodies"][0]["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["curve"]["type"] == "circle" && e["curve"]["frame"]["origin"][2] == 0.01)
+            .unwrap()["name"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        format!("housing/flange/{name}")
+    }
+
+    #[test]
+    fn queries_that_fail_say_why() {
+        let (_dir, mut s) = housing();
+        let add = |s: &mut crate::session::Session, fields: Value| {
+            let mut p = json!({"part": "housing", "type": "sketch", "id": "on"});
+            p.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            call(s, "feature.add", p).unwrap_err()
+        };
+        // Nothing, more than one where one is taken, and a query that
+        // doesn't read.
+        let e = add(&mut s, json!({"face": "query:type=plane z=99mm"}));
+        assert_eq!(e.code, Code::ReferenceQueryEmpty);
+        assert_eq!(e.details["pointer"], "/face");
+        let e = add(&mut s, json!({"face": "query:type=plane normal=+z"}));
+        assert_eq!(e.code, Code::ReferenceQueryAmbiguous);
+        assert_eq!(e.details["matches"].as_array().unwrap().len(), 2);
+        for (q, term) in [
+            ("type=bogus", "type=bogus"),
+            ("colour=red", "colour=red"),
+            // The field says faces; the type says an edge.
+            ("type=circle", "type=circle"),
+            ("face z=tall", "z=tall"),
+            ("face normal=[1,0]", "[1,0]"),
+            ("", ""),
+        ] {
+            let e = add(&mut s, json!({"face": format!("query:{q}")}));
+            assert_eq!(e.code, Code::QueryInvalid, "{q}: {e}");
+            assert_eq!(e.details["term"], term, "{q}: {e}");
+        }
+        // A field whose name doesn't say edges or faces needs the query
+        // to say: the sketch's `plane`.
+        let e = add(&mut s, json!({"plane": "query:parallel=z z=max"}));
+        assert_eq!(e.code, Code::QueryInvalid, "{e}");
+        let v = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "sketch", "id": "top", "plane": "query:face normal=+z z=max"}),
+        )
+        .unwrap();
+        // A sketch keeps a face it was put on as its `face`.
+        assert!(
+            v["feature"]["face"]
+                .as_str()
+                .unwrap()
+                .starts_with("housing/flange/"),
+            "{v}"
+        );
+        // Inspect refuses both kinds at once.
+        let e = call(
+            &mut s,
+            "inspect",
+            json!({"part": "housing", "edges": "edge", "faces": "face"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Usage);
     }
 }
