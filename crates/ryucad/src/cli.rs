@@ -7797,13 +7797,14 @@ fn bom_format(show: &BomShow) -> Option<String> {
 /// The request a command sends, before paths are made absolute and the
 /// author and marks are added; None for a command that sends none.
 fn built_request(cli: &Cli, cmd: &Command, here: &Path) -> Result<Option<Request>> {
-    if let Command::Bom { cmd: None, show } = cmd {
-        if bom_format(show).as_deref() == Some("xlsx") && show.out.is_none() {
-            return Err(Error::new(
-                Code::Usage,
-                "--format xlsx writes a workbook: give --out FILE.xlsx",
-            ));
-        }
+    if let Command::Bom { cmd: None, show } = cmd
+        && bom_format(show).as_deref() == Some("xlsx")
+        && show.out.is_none()
+    {
+        return Err(Error::new(
+            Code::Usage,
+            "--format xlsx writes a workbook: give --out FILE.xlsx",
+        ));
     }
     Ok(match cmd {
         Command::Assume { pins, comment } => Some(assume_request(cli, pins, comment)?),

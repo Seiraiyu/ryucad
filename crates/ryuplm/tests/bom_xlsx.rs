@@ -118,7 +118,7 @@ fn any_allowed_text_round_trips() {
         }
         let book = one_cell(&text).unwrap();
         let rows = read::read(&book, Some("S")).unwrap();
-        assert_eq!(rows[1].1, [text.clone()], "{text:?}");
+        assert_eq!(rows[1].1, std::slice::from_ref(&text), "{text:?}");
     }
 }
 
