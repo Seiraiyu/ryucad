@@ -709,6 +709,8 @@ class Code(str, Enum):
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
     MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
     MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
+    AMBIGUOUS_REF = "ambiguous_ref"
+    REF_SPELLING = "ref_spelling"
 
 
 #: Each code's exit class.
@@ -1411,4 +1413,6 @@ EXIT: dict[Code, int] = {
     Code.MANUFACTURE_UNRELEASED: 1,
     Code.MANUFACTURE_NO_MATERIAL: 1,
     Code.MANUFACTURE_INSERTS_DIFFER: 1,
+    Code.AMBIGUOUS_REF: 1,
+    Code.REF_SPELLING: 1,
 }
