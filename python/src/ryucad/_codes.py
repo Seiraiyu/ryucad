@@ -672,6 +672,8 @@ class Code(str, Enum):
     SIM_FAILED = "sim_failed"
     SIM_MODEL_MISSING = "sim_model_missing"
     SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SIM_NET_TIED = "sim_net_tied"
+    SIM_UNSETTLED = "sim_unsettled"
     SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
     SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
     SI_NETWORK_INVALID = "si_network_invalid"
@@ -730,6 +732,8 @@ class Code(str, Enum):
     FONT_UNSUPPORTED = "font_unsupported"
     GLYPH_MISSING = "glyph_missing"
     TEXT_ISLANDS = "text_islands"
+    AMBIGUOUS_REF = "ambiguous_ref"
+    REF_SPELLING = "ref_spelling"
 
 
 #: Each code's exit class.
@@ -1395,6 +1399,8 @@ EXIT: dict[Code, int] = {
     Code.SIM_FAILED: 1,
     Code.SIM_MODEL_MISSING: 1,
     Code.SIM_NET_NOT_FOUND: 1,
+    Code.SIM_NET_TIED: 1,
+    Code.SIM_UNSETTLED: 1,
     Code.SI_TOUCHSTONE_PARSE: 1,
     Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
     Code.SI_NETWORK_INVALID: 1,
@@ -1453,4 +1459,6 @@ EXIT: dict[Code, int] = {
     Code.FONT_UNSUPPORTED: 1,
     Code.GLYPH_MISSING: 1,
     Code.TEXT_ISLANDS: 1,
+    Code.AMBIGUOUS_REF: 1,
+    Code.REF_SPELLING: 1,
 }

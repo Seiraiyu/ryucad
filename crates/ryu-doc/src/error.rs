@@ -2016,6 +2016,15 @@ pub enum Code {
     /// A testbench's net reference names no net of its design
     /// (`details.net`, `details.sim`).
     SimNetNotFound,
+    /// ryueda warning (22.E): a net with no DC path to ground that a
+    /// part left out of a testbench's circuit touched, tied to ground
+    /// through a large resistor so the run has a solution
+    /// (`details.net`, `details.left_out`, `details.ohms`).
+    SimNetTied,
+    /// ryueda warning (22.E): a transient with an automatic stop that
+    /// reached its `max` before its probes settled and its measures had
+    /// values (`details.analysis`, `details.max`).
+    SimUnsettled,
     /// A Touchstone file that doesn't read (ryueda 12.D): `details.line`,
     /// `details.file`.
     SiTouchstoneParse,
@@ -2236,6 +2245,14 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
+    /// ryueda: a reference that names more than one object (ryueda 15.D,
+    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// ryueda warning: a reference read in another spelling than the
+    /// object's own (a net's ID in another case, ryueda 15.D);
+    /// `details.given` and `details.canonical`.
+    RefSpelling,
 }
 
 impl Code {
@@ -2905,6 +2922,8 @@ impl Code {
         Code::SimFailed,
         Code::SimModelMissing,
         Code::SimNetNotFound,
+        Code::SimNetTied,
+        Code::SimUnsettled,
         Code::SiTouchstoneParse,
         Code::SiTouchstoneUnsupported,
         Code::SiNetworkInvalid,
@@ -2963,6 +2982,8 @@ impl Code {
         Code::FontUnsupported,
         Code::GlyphMissing,
         Code::TextIslands,
+        Code::AmbiguousRef,
+        Code::RefSpelling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3770,6 +3791,8 @@ mod tests {
             (Code::SimFailed, "sim_failed"),
             (Code::SimModelMissing, "sim_model_missing"),
             (Code::SimNetNotFound, "sim_net_not_found"),
+            (Code::SimNetTied, "sim_net_tied"),
+            (Code::SimUnsettled, "sim_unsettled"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3792,6 +3815,14 @@ mod tests {
             );
         }
         assert!(has(Code::SimNetNotFound, "net"));
+        assert!(has(Code::SimNetNotFound, "closest"));
+        assert!(has(Code::SimNetNotFound, "forms"));
+        for k in ["net", "left_out", "ohms", "sim"] {
+            assert!(has(Code::SimNetTied, k), "sim_net_tied declares {k}");
+        }
+        for k in ["analysis", "max", "sim"] {
+            assert!(has(Code::SimUnsettled, k), "sim_unsettled declares {k}");
+        }
         // A refusal inside an included model file names it.
         for c in [
             Code::SimParse,
@@ -4385,6 +4416,8 @@ mod tests {
             (Code::LintMandatory, "lint_mandatory"),
             (Code::RuleInvalid, "rule_invalid"),
             (Code::RuleOverridden, "rule_overridden"),
+            (Code::AmbiguousRef, "ambiguous_ref"),
+            (Code::RefSpelling, "ref_spelling"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

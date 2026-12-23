@@ -160,6 +160,8 @@ not_found exit 1 "Not found"
   solids any The solids there are.
   reference str The reference that resolved to nothing, as text.
   ref str An older spelling of `reference`, carried beside it.
+  closest arr The reference paths nearest it, nearest first (ryueda 15.D).
+  forms str The forms the argument takes (ryueda 15.D).
   entity str The entity reference asked for.
   param str The parameter asked for, or the request parameter that named it.
   parameter str An older spelling of `param`, carried beside it.
@@ -1978,6 +1980,19 @@ sim_net_not_found exit 1 "Sim net not found"
   net str The reference as written.
   sim str The testbench.
   design str The design it was looked for in.
+  closest arr Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E).
+  forms arr For a `node:` reference, the testbench's own nodes (`node:drv`).
+
+sim_net_tied exit 1 "Sim net tied"
+  sim str The testbench.
+  net str The net tied, as a testbench writes it (`rail:vin`).
+  left_out arr The parts left out that touched it: `{component, refdes, how}`.
+  ohms num The tie's resistance to ground.
+
+sim_unsettled exit 1 "Sim unsettled"
+  sim str The testbench.
+  analysis str The transient.
+  max num Where it stopped, its `max`, in seconds.
 
 si_touchstone_parse exit 1 "Si touchstone parse"
   line num The line at fault.
@@ -2299,3 +2314,12 @@ text_islands exit 1 "Text islands"
   entities arr The text entities in its profile.
   lumps_before num The target's lumps before the cut.
   lumps_after num Its lumps after it.
+
+ambiguous_ref exit 1 "Ambiguous ref"
+  given str The reference as given.
+  candidates arr Each object it names, in the form the command reads.
+  param str The parameter it was given for, when one: `board` for a value that names a board and an item.
+
+ref_spelling exit 1 "Ref spelling"
+  given str The reference as given.
+  canonical str The object's own spelling, which it was read as.

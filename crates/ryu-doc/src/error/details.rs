@@ -292,6 +292,8 @@ details! {
         key("solids", Any, "The solids there are."),
         key("reference", Str, "The reference that resolved to nothing, as text."),
         alias("ref", "reference"),
+        key("closest", Arr, "The reference paths nearest it, nearest first (ryueda 15.D)."),
+        key("forms", Str, "The forms the argument takes (ryueda 15.D)."),
         key("entity", Str, "The entity reference asked for."),
         key("param", Str, "The parameter asked for, or the request parameter that named it."),
         alias("parameter", "param"),
@@ -1319,6 +1321,15 @@ details! {
     RuleInvalid => [
         key("rule", Str, "The rule's full layered ID, when its file names one."),
     ],
+    AmbiguousRef => [
+        key("given", Str, "The reference as given."),
+        key("candidates", Arr, "Each object it names, in the form the command reads."),
+        key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
+    ],
+    RefSpelling => [
+        key("given", Str, "The reference as given."),
+        key("canonical", Str, "The object's own spelling, which it was read as."),
+    ],
     RuleOverridden => [
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),
@@ -2259,6 +2270,19 @@ details! {
         key("net", Str, "The reference as written."),
         key("sim", Str, "The testbench."),
         key("design", Str, "The design it was looked for in."),
+        key("closest", Arr, "Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E)."),
+        key("forms", Arr, "For a `node:` reference, the testbench's own nodes (`node:drv`)."),
+    ],
+    SimNetTied => [
+        key("sim", Str, "The testbench."),
+        key("net", Str, "The net tied, as a testbench writes it (`rail:vin`)."),
+        key("left_out", Arr, "The parts left out that touched it: `{component, refdes, how}`."),
+        key("ohms", Num, "The tie's resistance to ground."),
+    ],
+    SimUnsettled => [
+        key("sim", Str, "The testbench."),
+        key("analysis", Str, "The transient."),
+        key("max", Num, "Where it stopped, its `max`, in seconds."),
     ],
     // Signal integrity (ryueda 12.D, design 1144): Touchstone files,
     // channels from the routed board, and their findings.

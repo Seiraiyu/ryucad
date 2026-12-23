@@ -432,6 +432,20 @@ pub(super) fn extended(s: &Surface, part: f64) -> Option<Surface> {
         // line or arc of profile, the offset over the box grown to match
         // (#223: neighbouring sides' offsets end together at the path's
         // ends, where neither the trace nor `beside` settles them).
+        // An offset of an extrusion carried on along its rulings, which
+        // never end: two sides of a prism shrunk past its ends (a fold's
+        // regular parts, ryukei 31.D) cross along rulings that end on
+        // both their boxes' sides together, where no crossing certifies.
+        Surface::Offset(o) if matches!(o.base(), Surface::Extrusion(_)) => {
+            let [ru, rv] = o.domain();
+            let w = (rv[1] - rv[0]) / part;
+            if !w.is_finite() {
+                return None;
+            }
+            let domain = [ru, [rv[0] - w, rv[1] + w]];
+            let out = crate::geom::Offset::new(o.base().clone(), o.distance(), domain).ok()?;
+            return Some(Surface::Offset(Arc::new(out)));
+        }
         Surface::Offset(o) => {
             let Surface::Sweep(w) = o.base() else {
                 return None;

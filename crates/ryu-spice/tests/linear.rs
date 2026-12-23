@@ -678,3 +678,41 @@ fn too_many_elements_pass_the_cap() {
         }
     );
 }
+
+fn flat_of(text: &str) -> ryu_spice::circuit::Flat {
+    let no_files = |_: &str, _: Option<&str>| None;
+    let c = ryu_spice::netlist::parse(
+        text.as_bytes(),
+        &ryu_spice::netlist::ParseOptions {
+            title: true,
+            include: &no_files,
+        },
+    )
+    .unwrap();
+    ryu_spice::flatten::flatten(&c, &ryu_spice::flatten::Overrides::default()).unwrap()
+}
+
+/// Nodes with no DC path to ground (ryueda 22.E): a capacitor and a
+/// current source don't conduct; resistors, inductors, voltage sources,
+/// switches and junctions do; a subcircuit's inner node counts too.
+#[test]
+fn floating_nodes_are_those_no_dc_path_reaches() {
+    let f = flat_of(
+        "t\n\
+         v1 a 0 1\n\
+         r1 a b 1k\n\
+         c1 b c 1n\n\
+         i1 d 0 1m\n\
+         c2 d 0 1n\n\
+         l1 c e 1u\n\
+         d1 f 0 dm\n\
+         .model dm d\n\
+         x1 g sub\n\
+         .subckt sub p\n\
+         c3 p q 1n\n\
+         r3 q 0 1k\n\
+         .ends\n",
+    );
+    let names: Vec<&str> = f.floating().iter().map(|n| f.nodes[*n].as_str()).collect();
+    assert_eq!(names, ["c", "d", "e", "g"]);
+}

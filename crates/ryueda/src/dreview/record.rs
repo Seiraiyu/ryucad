@@ -155,6 +155,7 @@ pub fn unresolved<'a>(p: &Project, design: &Id, refs: &'a [String]) -> Vec<&'a S
             if crate::refs::resolve(p, r).is_ok()
                 || on_board(p, r)
                 || crate::erc::placed_libcomp(p, r).is_some()
+                || crate::refs::reads(p, r)
             {
                 return false;
             }

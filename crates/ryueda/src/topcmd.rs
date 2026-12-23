@@ -226,7 +226,7 @@ pub fn rail_edit(
 
 /// The rail `text` names (an ID or a name), as read.
 pub fn rail_named(p: &Project, text: &str) -> Result<(Id, Rail)> {
-    top_get(&p.conn.rails, p.conn.rail(text), "rail", text)
+    top_get(&p.conn.rails, crate::refs::rail_id(p, text), "rail", text)
 }
 
 /// A rail's file.
@@ -245,7 +245,7 @@ pub fn rail_delete(
 ) -> Result<Value> {
     let p = session.project();
     check_revision("the project", &p.revision, expected)?;
-    let (id, _) = top_get(&p.conn.rails, p.conn.rail(rail), "rail", rail)?;
+    let (id, _) = top_get(&p.conn.rails, crate::refs::rail_id(p, rail), "rail", rail)?;
     let mut touched = Vec::new();
     let mut dropped = Vec::new();
     match reassign {

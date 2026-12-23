@@ -141,6 +141,25 @@ fn offsets_past_their_focal_surface_round_trip() {
     assert_eq!(dump.matches(" inverted ").count(), 1);
 }
 
+/// Offsets whose box crosses a fold (ryukei 31.D), either way: tag 15,
+/// rebuilt up to their folds with their way.
+#[test]
+fn offsets_up_to_their_folds_round_trip() {
+    use crate::geom::offset::Turn;
+    let tube = crate::geom::offset::fold::tests::elliptic_tube();
+    let cell = [[0.0, core::f64::consts::TAU], [0.0, 1.0]];
+    let mut b = tetrahedron();
+    for way in [Turn::Regular, Turn::Turned] {
+        let o = crate::geom::Offset::part_new(tube.clone(), -0.45, cell, way).unwrap();
+        assert!(o.has_folds());
+        b.add_surface(Surface::Offset(Arc::new(o)));
+    }
+    // The dump writes each offset's way and folds, so decoding kept them.
+    let dump = round_trip(&b).dump();
+    assert_eq!(dump.matches(" folds ").count(), 2);
+    assert_eq!(dump.matches(" turned folds ").count(), 1);
+}
+
 #[test]
 fn shared_geometry_stays_shared() {
     let b = every_kind();

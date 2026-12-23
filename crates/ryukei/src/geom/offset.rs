@@ -18,6 +18,14 @@ const MAX_DEPTH: u32 = 16;
 /// The most cells certifying an offset looks at before it gives up.
 const MAX_CELLS: usize = 1 << 14;
 
+/// The most cells [`Offset::folds_over`] reads before it calls a box
+/// one way: it asks of every face whose offset isn't one way certified,
+/// so a spline face it can't settle mustn't cost a full survey (a
+/// seeded body's took 131,072 cells and 229 s, ryukei 31.D). The faces
+/// that fold show it within a thousand: an elliptic prism's in 30, a
+/// spline ellipsoid's in 802.
+const MIXED_CELLS: usize = 1 << 12;
+
 /// Which certificate [`Offset::certify`] runs (design 1448). `Plain` is
 /// 17.A's, but for cells touching a pole. `Centred` runs only where
 /// `Plain` ran out of cells or depth, so that every offset `Plain`
@@ -38,6 +46,35 @@ enum Stop {
     Fold,
     /// Out of cells or depth, at the cell given, or no cell certified.
     Unsettled(Option<Cell>),
+}
+
+/// What [`Offset::certify`] asks of the cells.
+#[derive(Clone, Copy)]
+enum Want<'a> {
+    /// One way over every cell; regular only unless `any`.
+    One { any: bool },
+    /// The way `way` up to the folds: a cell certified another way lies
+    /// past a fold, outside every face the offset carries, and is
+    /// skipped; one unsettled at the last depth is taken where it meets
+    /// a fold's tube.
+    Part { way: Turn, folds: &'a [fold::Fold] },
+    /// Every cell read, the ones unsettled at the last depth gathered:
+    /// the seeds of [`fold::trace`].
+    Survey,
+    /// Whether any two cells are certified two ways: [`Stop::Fold`] at
+    /// the first that is, read as [`Want::Survey`] up to there, at most
+    /// [`MIXED_CELLS`] cells ([`Offset::folds_over`]).
+    Mixed,
+}
+
+/// What [`Offset::certify`] found.
+struct Read {
+    bounds: Box3,
+    way: Turn,
+    /// Cells unsettled at the last depth ([`Want::Survey`] only).
+    unsettled: Vec<Cell>,
+    /// Whether cells were certified two ways ([`Want::Survey`] only).
+    mixed: bool,
 }
 
 /// The most cells the second pass looks at: near the focal surface the
@@ -86,6 +123,10 @@ pub struct Offset {
     /// their cells are read by the pole form.
     poles: Arc<[pole::Pole]>,
     bounds: Box3,
+    /// The folds its box crosses, where its way holds only on one side
+    /// of them ([`Offset::part_new`], ryukei 31.D); empty for every other
+    /// offset.
+    folds: Arc<[fold::Fold]>,
 }
 
 impl PartialEq for Offset {
@@ -363,6 +404,29 @@ impl Offset {
             }
             return Ok(out);
         }
+        let s = Self::cut_to(base, distance, domain)?;
+        let want = Want::One { any };
+        let read = match s.certify(want, Pass::Plain, None) {
+            Ok(x) => x,
+            // The second pass reads first the way down to the cell where
+            // the first stopped: where it can't settle that either, it
+            // stops there at once. A certificate doesn't depend on the
+            // order its cells are read in (one way, bounds by min and
+            // max), and the first pass's order is its own.
+            Err(Stop::Unsettled(at)) => s
+                .certify(want, Pass::Centred, at)
+                .map_err(|_| Error::Degenerate)?,
+            Err(Stop::Fold) => return Err(Error::Degenerate),
+        };
+        if !any && read.way != Turn::Regular {
+            return Err(Error::Degenerate);
+        }
+        Ok(s.finished(read))
+    }
+
+    /// The base's cells cut to `domain`, its poles, no way yet:
+    /// [`Offset::build`] before it certifies.
+    fn cut_to(base: Surface, distance: f64, domain: Cell) -> Result<Self, Error> {
         if !matches!(
             base,
             Surface::Nurbs(_)
@@ -417,7 +481,7 @@ impl Offset {
             return Err(Error::Degenerate);
         }
         let poles = poles_within(&base, domain);
-        let mut s = Self {
+        Ok(Self {
             base,
             distance,
             domain,
@@ -425,23 +489,15 @@ impl Offset {
             cells,
             poles,
             bounds: crate::tol::size_box(),
-        };
-        let (bounds, turn) = match s.certify(any, Pass::Plain, None) {
-            Ok(x) => x,
-            // The second pass reads first the way down to the cell where
-            // the first stopped: where it can't settle that either, it
-            // stops there at once. A certificate doesn't depend on the
-            // order its cells are read in (one way, bounds by min and
-            // max), and the first pass's order is its own.
-            Err(Stop::Unsettled(at)) => s
-                .certify(any, Pass::Centred, at)
-                .map_err(|_| Error::Degenerate)?,
-            Err(Stop::Fold) => return Err(Error::Degenerate),
-        };
-        if !any && turn != Turn::Regular {
-            return Err(Error::Degenerate);
-        }
-        s.turn = turn;
+            folds: Arc::from([]),
+        })
+    }
+
+    /// The offset with its way and bounds as certified.
+    fn finished(self, read: Read) -> Self {
+        let (bounds, distance) = (read.bounds, self.distance);
+        let mut s = self;
+        s.turn = read.way;
         // The cells' enclosures, each cut to its base's grown by `|d|`
         // ([`Offset::jet_box`]); the certificate's where one can't be had.
         let b = match s.cells_box() {
@@ -450,7 +506,111 @@ impl Offset {
         };
         // Within its base's box grown by `|d|`, by definition (#599).
         s.bounds = clip(&b, &s.base.bounds().grow(distance.abs() * (1.0 + 1e-12)));
-        Ok(s)
+        s
+    }
+
+    /// The offset over `domain`, unchecked: the base's cells cut to the
+    /// box, its poles, no way yet. `Degenerate` where [`Offset::build`]
+    /// would refuse before certifying.
+    fn prepared(base: Surface, distance: f64, domain: Cell) -> Result<Self, Error> {
+        // `build` with a certificate that can't fail reads the same
+        // cells: a survey, kept for its box.
+        if !distance.is_finite() || domain.iter().flatten().any(|x| x.is_nan()) {
+            return Err(Error::NonFinite);
+        }
+        Self::cut_to(base, distance, domain)
+    }
+
+    /// The offset of `base` by `distance` over `domain` with the way
+    /// `way` up to its folds (ryukei 31.D, #1720): where the box crosses
+    /// the focal surface, the cells past a fold are another way, and the
+    /// faces this offset carries lie on `way`'s side. The folds are
+    /// traced from the cells the certificate leaves unsettled
+    /// ([`fold::trace`]); every cell is then certified `way` or another
+    /// way, or meets a fold's tube at the last depth. Where the box
+    /// doesn't fold, it is [`Offset::inverted_new`] and must be `way`.
+    /// `Degenerate` where it can't be certified so, or a base an
+    /// offset's offset (whose sum [`Offset::inverted_new`] reads).
+    pub(crate) fn part_new(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        way: Turn,
+    ) -> Result<Self, Error> {
+        match Self::build(base.clone(), distance, domain, true) {
+            Ok(o) if o.turn == way => return Ok(o),
+            Ok(_) => return Err(Error::Degenerate),
+            Err(Error::NonFinite) => return Err(Error::NonFinite),
+            Err(_) => {}
+        }
+        if matches!(base, Surface::Offset(_)) {
+            return Err(Error::Degenerate);
+        }
+        let mut s = Self::prepared(base, distance, domain)?;
+        let survey = s
+            .certify(Want::Survey, Pass::Centred, None)
+            .map_err(|_| Error::Degenerate)?;
+        if !survey.mixed && survey.unsettled.is_empty() {
+            return Err(Error::Degenerate);
+        }
+        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
+        if folds.is_empty() {
+            return Err(Error::Degenerate);
+        }
+        let want = Want::Part { way, folds: &folds };
+        let read = s
+            .certify(want, Pass::Centred, None)
+            .map_err(|_| Error::Degenerate)?;
+        s.folds = folds.into();
+        Ok(s.finished(read))
+    }
+
+    /// The folds of `base` offset by `distance` over `domain`, as
+    /// [`Offset::part_new`] traces them (none where the box doesn't
+    /// fold), and the curves beside them on their regular side where the
+    /// least principal factor is `level` ([`fold::trace_beside`]).
+    pub(crate) fn trace_folds_beside(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        level: f64,
+    ) -> Result<(Vec<fold::Fold>, Vec<fold::Fold>), Error> {
+        let s = Self::prepared(base, distance, domain)?;
+        let survey = s
+            .certify(Want::Survey, Pass::Centred, None)
+            .map_err(|_| Error::Degenerate)?;
+        if !survey.mixed && survey.unsettled.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
+        let beside = fold::trace_beside(&s.base, s.distance, s.domain, &survey.unsettled, level)?;
+        Ok((folds, beside))
+    }
+
+    /// The folds the offset's box crosses, past which its way doesn't
+    /// hold (only [`Offset::part_new`] makes offsets with any).
+    #[cfg(test)]
+    pub(crate) fn folds(&self) -> &[fold::Fold] {
+        &self.folds
+    }
+
+    /// Whether the offset's box crosses a fold ([`Offset::folds`]).
+    pub fn has_folds(&self) -> bool {
+        !self.folds.is_empty()
+    }
+
+    /// Whether `base` offset by `distance` over `domain` folds in part:
+    /// certified two ways over its cells, within [`MIXED_CELLS`]. Ask only
+    /// where [`Offset::inverted_new`] failed.
+    pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell) -> bool {
+        let Ok(s) = Self::prepared(base.clone(), distance, domain) else {
+            return false;
+        };
+        // Cells read up to the second way: a cell left unsettled where the
+        // ways change would stop a one-way certificate before it saw it.
+        // Out of cells, the box is called one way, and its face is left
+        // whole (refused as before 31.D).
+        matches!(s.certify(Want::Mixed, Pass::Centred, None), Err(Stop::Fold))
     }
 
     pub fn base(&self) -> &Surface {
@@ -496,10 +656,17 @@ impl Offset {
     /// cells or depth, or with no cell certified, it is
     /// [`Stop::Unsettled`], and [`Offset::build`] runs the second pass.
     /// The cells holding `first`, if any, are read first.
-    fn certify(&self, any: bool, pass: Pass, first: Option<Cell>) -> Result<(Box3, Turn), Stop> {
-        let cap = match pass {
-            Pass::Plain => MAX_CELLS,
-            Pass::Centred => CENTRED_CELLS,
+    fn certify(&self, want: Want, pass: Pass, first: Option<Cell>) -> Result<Read, Stop> {
+        let cap = match (want, pass) {
+            (Want::One { .. }, Pass::Plain) => MAX_CELLS,
+            (Want::Mixed, _) => MIXED_CELLS,
+            _ => CENTRED_CELLS,
+        };
+        let mut unsettled: Vec<Cell> = Vec::new();
+        let mut mixed = false;
+        let periods = {
+            let (pu, pv) = self.base.periods();
+            [pu, pv]
         };
         let sheet = Sheet::of(&self.base);
         let mut stack: Vec<(Cell, u32)> = self.cells.iter().map(|&c| (c, 0)).collect();
@@ -554,24 +721,68 @@ impl Offset {
                     }
                 }
             };
+            let jets = |by: Option<&pole::Pole>| match by {
+                Some(p) => self.pole_jets_over(p, cell),
+                None => d.and_then(|d| offset_jets(d, self.distance)),
+            };
             if let Some(Over::Is(t)) = read {
-                // A fold, or (for [`Offset::new`]) not regular.
-                if way.is_some_and(|w| w != t) || (!any && t != Turn::Regular) {
-                    return Err(Stop::Fold);
-                }
-                let q = match by {
-                    Some(p) => self.pole_jets_over(p, cell),
-                    None => d.and_then(|d| offset_jets(d, self.distance)),
+                // Whether the cell's way is the one sought (a part's
+                // skipped cells still bound the offset over its box).
+                let take = match want {
+                    // A fold, or (for [`Offset::new`]) not regular.
+                    Want::One { any } => {
+                        if way.is_some_and(|w| w != t) || (!any && t != Turn::Regular) {
+                            return Err(Stop::Fold);
+                        }
+                        true
+                    }
+                    Want::Part { way: w, .. } => t == w,
+                    Want::Survey => {
+                        mixed |= way.is_some_and(|w| w != t);
+                        way.is_none()
+                    }
+                    Want::Mixed => {
+                        if way.is_some_and(|w| w != t) {
+                            return Err(Stop::Fold);
+                        }
+                        way.is_none()
+                    }
                 };
-                if let Some(q) = q {
-                    way = Some(t);
+                if let Some(q) = jets(by) {
+                    if take {
+                        way = Some(t);
+                    }
                     let b = point_box(&q);
                     bounds = Some(bounds.map_or(b, |o| o.union(&b)));
                     continue;
                 }
             }
             if depth == MAX_DEPTH {
-                return Err(Stop::Unsettled(Some(cell)));
+                let fold_cell = match want {
+                    Want::One { .. } => false,
+                    Want::Part { folds, .. } => {
+                        fold::near(folds, cell, &periods)
+                            || fold::settles(&self.base, self.distance, self.domain, folds, cell)
+                    }
+                    Want::Survey => {
+                        unsettled.push(cell);
+                        true
+                    }
+                    Want::Mixed => true,
+                };
+                if !fold_cell {
+                    return Err(Stop::Unsettled(Some(cell)));
+                }
+                // On a fold the way isn't one: the point is still bounded.
+                match jets(pole) {
+                    Some(q) => {
+                        let b = point_box(&q);
+                        bounds = Some(bounds.map_or(b, |o| o.union(&b)));
+                    }
+                    None if matches!(want, Want::Survey | Want::Mixed) => {}
+                    None => return Err(Stop::Unsettled(Some(cell))),
+                }
+                continue;
             }
             // Halve across the longer side in model space; never along a
             // direction the curvatures don't depend on.
@@ -605,8 +816,17 @@ impl Offset {
             }
         }
         let b = bounds.ok_or(Stop::Unsettled(None))?;
-        let way = way.ok_or(Stop::Unsettled(None))?;
-        Ok((b.grow(1e-12 * (1.0 + b.max().to_vector().length())), way))
+        let way = match want {
+            Want::Part { way: w, .. } => w,
+            Want::Survey | Want::Mixed => way.unwrap_or(Turn::Regular),
+            Want::One { .. } => way.ok_or(Stop::Unsettled(None))?,
+        };
+        Ok(Read {
+            bounds: b.grow(1e-12 * (1.0 + b.max().to_vector().length())),
+            way,
+            unsettled,
+            mixed,
+        })
     }
 
     /// `H`'s derivative enclosures over a cell of a pole, in the frame of
@@ -948,6 +1168,7 @@ impl Offset {
             cells: self.cells.clone(),
             poles: poles_within(&self.base.transformed(r), self.domain),
             bounds: moved_box(&self.bounds, |p| r.apply_point(p)),
+            folds: self.folds.clone(),
         }
     }
 
@@ -981,6 +1202,13 @@ impl Offset {
                 cells,
                 poles,
                 bounds: moved_box(&self.bounds, |p| m.apply_point(p)),
+                folds: self
+                    .folds
+                    .iter()
+                    .map(|g| g.flipped(flip))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or(Error::Degenerate)?
+                    .into(),
             },
             flip,
         ))
@@ -1102,6 +1330,7 @@ pub(super) fn moved_box(b: &Box3, f: impl Fn(Point3) -> Point3) -> Box3 {
 }
 
 pub(crate) mod fit;
+pub(crate) mod fold;
 pub(crate) mod pole;
 
 #[cfg(test)]
