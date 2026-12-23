@@ -1252,3 +1252,39 @@ fn a_tilted_elliptic_rim_is_certified_across_its_band() {
         assert!((got - want).abs() <= 1e-4 * want, "{got} against {want}");
     }
 }
+
+/// The units [`a_squircles_rim_written_short_refuses_within_a_budget`]
+/// gives the rim: it refuses in about 14.1M with each trim's start from
+/// its double point capped, and spent 42.9M (41 s in release) without
+/// the cap, one start alone taking 10.65M and finding nothing.
+const SHORT_RIM_BUDGET: u64 = 24_000_000;
+
+/// ryucad's `a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is`
+/// in the kernel: a squircle (9.1 mm half-width, R40 sides, R3.85
+/// corners) written to two decimals, so its joints kink about 1e-3 rad,
+/// extruded 2 mm and its rim filleted 1 mm. It is refused `Uncertain`,
+/// within [`SHORT_RIM_BUDGET`]: every trim's meet is uncertain, and its
+/// start from the double point is capped, so the refusal costs what it
+/// did before 33.B rather than timing out ryucad's test.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_squircles_rim_written_short_refuses_within_a_budget() {
+    let h = 2.0;
+    let b = arc_prism(&squircle(9.1, 40.0, 3.85, Some(2)), h);
+    let top = edges_where(&b, &Rigid::IDENTITY, |p, q| {
+        at(p[2], h * MM) && at(q[2], h * MM)
+    });
+    assert_eq!(top.len(), 8);
+    let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, MM)).collect();
+    let w = ryukei::work::Work::unlimited().with_budget(SHORT_RIM_BUDGET);
+    let got = ryukei::blend::blend_with(K, &b, &blends, &w);
+    assert!(
+        matches!(got, Err(Error::InvalidBlend(BlendError::Uncertain { .. }))),
+        "{:?} after {} units",
+        got.err(),
+        w.spent()
+    );
+}
