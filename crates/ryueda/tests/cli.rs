@@ -25201,6 +25201,10 @@ fn a_plated_hole_has_a_ring_a_net_and_a_plated_drill() {
         "--format",
         "ipc2581",
         "--allow-errors",
+        // An uncommitted board's file time is now: fixed, so the
+        // in-process and daemon answers can't straddle a second (#1995).
+        "--time-stamp",
+        "2026-12-23T00:00:00Z",
     ]);
     for top in [&p.direct, &p.daemon] {
         let xml = fs::read_to_string(top.join("board/ipc/main.ipc2581.xml")).unwrap();
