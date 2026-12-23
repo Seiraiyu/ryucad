@@ -1284,3 +1284,35 @@ fn a_tilted_elliptic_rim_is_certified_across_its_band() {
         assert!((got - want).abs() <= 1e-4 * want, "{got} against {want}");
     }
 }
+
+/// The pedestal's six convex edges round its opening's top corners: the
+/// four uprights at x = ±w/2 from the underside to z = 22 mm, two on the
+/// R200 outer wall and two on the R193 bore, and the two top arcs at
+/// z = 22 mm on each wall (#1844). The lines along y at the top corners
+/// are concave and stay sharp.
+fn opening_edges(b: &Body, w: f64) -> Vec<Name> {
+    let on = |p: [f64; 3]| at(p[0].abs(), w / 2.0 * MM) && (at(p[2], 0.0) || at(p[2], 22.0 * MM));
+    let along_y = |p: [f64; 3], q: [f64; 3]| at(p[0], q[0]) && at(p[2], q[2]);
+    let e = edges_where(b, &Rigid::IDENTITY, |p, q| on(p) && on(q) && !along_y(p, q));
+    assert_eq!(e.len(), 6, "{e:?}");
+    e
+}
+
+/// Each of the opening's six edges filleted 1 mm alone (#1844). An
+/// upright's rail on its wall crosses the opening's top plane past the top
+/// arc's end, so its end is capped by the arc's circle carried on; before
+/// 34.B only a line carried on, and the four uprights were `Overflow`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn each_of_the_openings_corner_edges_is_filleted_alone_on_its_curved_wall() {
+    let b = pedestal_body(50.0);
+    for e in opening_edges(&b, 50.0) {
+        let (f, _) = blend(K, &b, &[fillet(e, MM)]).unwrap_or_else(|x| panic!("{e}: {x:?}"));
+        assert_eq!(check(&f), [], "{e}");
+        assert_eq!(check_intersections(&f), [], "{e}");
+    }
+}
+
