@@ -636,6 +636,7 @@ impl<'a> Tracer<'a> {
                 sheet: Sheet::of(surface),
                 form,
                 table: meter.enclosures(),
+                memo: None,
             },
             region: region.grow(LINEAR_RESOLUTION),
             s_wrap: su.wrap,
