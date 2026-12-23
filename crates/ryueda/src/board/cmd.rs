@@ -1707,6 +1707,27 @@ fn track_ends(t: &Track) -> Option<[[i64; 2]; 2]> {
     Some([c.start, z])
 }
 
+/// A track's corner points, in order (a polyline's, or a path's start and
+/// each edge's end), and its arcs: `{"edge": i, "mid": [x, y]}`, the arc
+/// from `points[i]` to `points[i + 1]` through `mid`.
+fn track_points(t: &Track) -> (Vec<[i64; 2]>, Vec<Value>) {
+    let Some(c) = t.path.as_ref() else {
+        return (t.points.clone(), Vec::new());
+    };
+    let mut points = vec![c.start];
+    let mut arcs = Vec::new();
+    for (i, e) in c.edges.iter().enumerate() {
+        match e {
+            Op::Line { to } => points.push(*to),
+            Op::Arc { mid, to } => {
+                arcs.push(json!({"edge": i, "mid": mid}));
+                points.push(*to);
+            }
+        }
+    }
+    (points, arcs)
+}
+
 /// `board show --tracks`' list: each track's reference, net, layer,
 /// width, points and ends; a track file that doesn't read, its error.
 /// With `at`, only the tracks with an end on one of its pads' copper (by
@@ -1741,7 +1762,14 @@ pub fn tracks_json(b: &BoardFiles, at: Option<&PadsAt>) -> Value {
                         v["net"] = json!(x.net);
                         v["layer"] = json!(x.layer.name());
                         v["width_nm"] = json!(x.width_nm);
-                        v["points"] = json!(x.points.len());
+                        // ryueda 15.E (#1171): the corners themselves,
+                        // in nm; a path's arcs by their mids beside them.
+                        let (points, arcs) = track_points(x);
+                        v["point_count"] = json!(points.len());
+                        v["points"] = json!(points);
+                        if !arcs.is_empty() {
+                            v["arcs"] = json!(arcs);
+                        }
                         if let Some(e) = track_ends(x) {
                             v["ends"] = json!(e);
                         }

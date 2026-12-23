@@ -2881,7 +2881,9 @@ enum BoardCmd {
     },
     /// A board: its file, each occurrence's placement, with --pads every
     /// pad, with --pours every pour as filled, with --tracks every track
-    /// (with its ends) and with --vias every via.
+    /// (its corners in nm as `points`, their count as `point_count`, a
+    /// path's arcs by their mids as `arcs`, and its ends) and with --vias
+    /// every via.
     Show {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
