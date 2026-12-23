@@ -565,13 +565,16 @@ impl Offset {
     }
 
     /// Whether `base` offset by `distance` over `domain` folds in part:
-    /// certified two ways over its cells.
+    /// certified two ways over its cells. As costly as a certificate:
+    /// ask only where [`Offset::inverted_new`] failed.
     pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell) -> bool {
         let Ok(s) = Self::prepared(base.clone(), distance, domain) else {
             return false;
         };
-        s.certify(Want::One { any: true }, Pass::Plain, None)
-            .is_err_and(|e| e == Stop::Fold)
+        // Every cell read: a cell left unsettled where the ways change
+        // would stop a one-way certificate before it saw the second way.
+        s.certify(Want::Survey, Pass::Centred, None)
+            .is_ok_and(|r| r.mixed)
     }
 
     pub fn base(&self) -> &Surface {
