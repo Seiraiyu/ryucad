@@ -95,6 +95,9 @@ pub struct Built {
     pub missing: Vec<Value>,
     /// What building it found that doesn't stop a run.
     pub warnings: Vec<Fault>,
+    /// Nets with no DC path to ground that a part left out touched, each
+    /// tied to ground by [`TIE_OHMS`] (22.E): `{net, left_out, ohms}`.
+    pub ties: Vec<Value>,
 }
 
 impl Built {
@@ -186,6 +189,10 @@ fn number(text: &str, dim: Dim, pointer: &str) -> Result<String> {
 /// The time a switch's control takes to change: short beside any step a
 /// testbench takes, so the switch flips at its time.
 const SWITCH_EDGE: f64 = 1e-12;
+
+/// A tie's resistance to ground: 1 GΩ, far above any part a bench
+/// holds, so it fixes a floating net's level without loading it.
+pub const TIE_OHMS: f64 = 1e9;
 
 /// A switch load's cards (`LoadKind::S`): SPICE's voltage-controlled
 /// switch between `a` and `z`, its `.model` (`vt` 0.5 V, no hysteresis,
@@ -292,6 +299,11 @@ struct Builder<'a> {
     /// The netlist's nets as every command names them, read once a
     /// circuit (#1757).
     index: crate::netref::Index,
+    /// The testbench's own nodes' SPICE names, by node ID (22.E).
+    bench_nodes: BTreeMap<String, String>,
+    /// Built-in parts' values overridden, by flat reference: what
+    /// `--suggest` tries (22.E).
+    values: &'a BTreeMap<String, String>,
 }
 
 impl Builder<'_> {
@@ -313,6 +325,19 @@ impl Builder<'_> {
 
     /// The node of net reference `text` (judged to resolve already).
     fn net(&mut self, n: &Netlist, text: &str) -> Result<String> {
+        if let Some(id) = super::bench::bench_node(text) {
+            let x = self.bench_nodes.get(id).cloned().ok_or_else(|| {
+                Error::new(
+                    Code::SimNetNotFound,
+                    format!("testbench {} has no node {id}", self.sim),
+                )
+                .with("net", text)
+                .with("sim", self.sim)
+                .with("design", self.design)
+            })?;
+            self.used.insert(x.clone(), text.to_owned());
+            return Ok(x);
+        }
         // By ID, else by name as every command reads a net (ryueda 18.B).
         let local = match self.index.find(text)? {
             Some(r) => r.local.clone(),
@@ -323,16 +348,22 @@ impl Builder<'_> {
             .iter()
             .position(|x| crate::board::occ::local(self.design, &x.id) == local)
             .ok_or_else(|| {
+                let locals: Vec<String> = n
+                    .nets
+                    .iter()
+                    .map(|x| crate::board::occ::local(self.design, &x.id))
+                    .collect();
                 Error::new(
                     Code::SimNetNotFound,
                     format!(
-                        "design {} has no net {text}; `ryueda netlist` lists its nets",
+                        "design {} has no net {text}; `ryueda sim nets` lists them as a testbench writes them",
                         self.design
                     ),
                 )
                 .with("net", text)
                 .with("sim", self.sim)
                 .with("design", self.design)
+                .with("closest", super::bench::closest(locals.iter(), text))
             })?;
         Ok(self.node(n, i))
     }
@@ -404,9 +435,82 @@ enum Model<'a> {
     File(&'a Library, &'a str, Def<'a>),
 }
 
+/// The ties of `me`'s circuit as it stands: each node the flattened
+/// text leaves with no DC path to ground (`Flat::floating`) that a part
+/// left out touched, tied to `0` by [`TIE_OHMS`], with its warning. A
+/// text that doesn't parse or flatten here ties nothing: the run refuses
+/// it with the engine's own words.
+fn ties(me: &mut Builder, id: &Id) -> Vec<String> {
+    let text = me.out.text();
+    let files = &me.out.includes;
+    let include = |path: &str, _: Option<&str>| files.get(path).map(|f| f.bytes.to_vec());
+    let Ok(c) = ryu_spice::netlist::parse(
+        text.as_bytes(),
+        &ryu_spice::netlist::ParseOptions {
+            title: true,
+            include: &include,
+        },
+    ) else {
+        return Vec::new();
+    };
+    let Ok(flat) = ryu_spice::flatten::flatten(&c, &ryu_spice::flatten::Overrides::default())
+    else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for node in flat.floating() {
+        let name = flat.nodes[node].clone();
+        let Some(at) = me.out.names.left_out.get(&name).cloned() else {
+            continue;
+        };
+        let element = me.elements.take(format!("rtie_{name}"));
+        me.out
+            .names
+            .elements
+            .insert(element.clone(), format!("sim/{id}/tie/{name}"));
+        lines.push(format!("{element} {name} 0 1e9"));
+        let parts: Vec<Value> = at.parts.iter().map(LeftOut::json).collect();
+        let who = at
+            .parts
+            .iter()
+            .map(|p| p.refdes.clone().unwrap_or_else(|| p.component.clone()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        me.out.warnings.push(
+            Fault::warning(
+                Code::SimNetTied,
+                format!(
+                    "testbench {id}: net {} has no DC path to ground but through parts left out ({who}); it is tied to ground by 1 GΩ",
+                    at.net
+                ),
+            )
+            .with("sim", id)
+            .with("net", &at.net)
+            .with("left_out", &parts)
+            .with("ohms", TIE_OHMS),
+        );
+        me.out
+            .ties
+            .push(json!({"net": at.net, "left_out": parts, "ohms": TIE_OHMS}));
+    }
+    lines
+}
+
 /// Builds testbench `id`'s circuit from `n`, its design's netlist.
 /// The testbench is judged already (`benchcmd::judged`).
 pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
+    build_with(p, n, id, b, &BTreeMap::new())
+}
+
+/// [`build`], each built-in part `values` names (by flat reference)
+/// running with that value text instead of its own (22.E's `--suggest`).
+pub fn build_with(
+    p: &Project,
+    n: &Netlist,
+    id: &Id,
+    b: &Bench,
+    values: &BTreeMap<String, String>,
+) -> Result<Built> {
     let mut me = Builder {
         p,
         design: &b.design,
@@ -426,7 +530,34 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
             let _s = crate::profile::stage("sim.net_index");
             crate::netref::Index::of(n)
         },
+        bench_nodes: BTreeMap::new(),
+        values,
     };
+    // The testbench's own nodes (22.E), `bench_<id>`: refused, not
+    // renamed, when a design net's node is that name.
+    for (i, bn) in b.nodes.iter().enumerate() {
+        let want = format!("bench_{}", word(bn.id.as_str()));
+        if let Some(x) = n
+            .nets
+            .iter()
+            .map(|x| crate::board::occ::local(&b.design, &x.id))
+            .find(|local| word(local) == want)
+        {
+            return Err(Error::new(
+                Code::InvalidDocument,
+                format!(
+                    "testbench {id}: node {} would be SPICE's node {want}, which is design {}'s net {x}; give the node another ID",
+                    bn.id, b.design
+                ),
+            )
+            .with("pointer", format!("/nodes/{i}"))
+            .with("reason", "node_taken")
+            .with("entity", x)
+            .with("design", &b.design));
+        }
+        let x = me.nodes.take(want);
+        me.bench_nodes.insert(bn.id.to_string(), x);
+    }
     let ground = crate::board::occ::local(&b.design, &b.ground);
     me.ground = n
         .nets
@@ -516,9 +647,17 @@ pub fn build(p: &Project, n: &Netlist, id: &Id, b: &Bench) -> Result<Built> {
         body.push_str(l);
         body.push('\n');
     }
-    body.push_str(".end\n");
     me.out.head = head;
-    me.out.body = body;
+    me.out.body = format!("{body}.end\n");
+    // Ties (22.E): only when a part was left out, so a circuit without
+    // one costs nothing more.
+    if !me.out.names.left_out.is_empty() {
+        for line in ties(&mut me, id) {
+            body.push_str(&line);
+            body.push('\n');
+        }
+        me.out.body = format!("{body}.end\n");
+    }
     for pr in &b.probes {
         let v = if let Some(net) = &pr.net {
             let node = me.net(n, net)?;
@@ -666,9 +805,11 @@ fn part(me: &mut Builder, n: &Netlist, o: &Occurrence) -> Result<()> {
             let nodes = nodes.join(" ");
             match super::check::value_key(b) {
                 Some((key, dim, unit)) => {
-                    let text = params
-                        .get(key)
+                    let text = me
+                        .values
+                        .get(&o.reference)
                         .map(String::as_str)
+                        .or(params.get(key).map(String::as_str))
                         .or(o.value.as_deref())
                         .unwrap_or("");
                     let Some(v) = super::value::read(text, dim) else {
@@ -830,6 +971,65 @@ fn infer(lc: &LibComp, o: &Occurrence) -> Option<(Builtin, String)> {
     let (_, dim, _) = super::check::value_key(b)?;
     let value = o.value.as_deref()?;
     (o.pins.len() == 2 && super::value::read(value, dim).is_some()).then(|| (b, value.to_owned()))
+}
+
+/// The parts a testbench of design `d` (cut to `scope`) would leave
+/// out, by the net index each touches, sorted by reference: `sim nets`'
+/// `left_out`. A part whose binding is at fault is listed as left out
+/// with `how: "fault"`, since a run would refuse it.
+pub fn left_out_by_net(
+    p: &Project,
+    n: &Netlist,
+    d: &Id,
+    scope: Option<&str>,
+) -> BTreeMap<usize, Vec<LeftOut>> {
+    let no_values = BTreeMap::new();
+    let mut me = Builder {
+        p,
+        design: d,
+        sim: "",
+        nodes: Taken(["0".to_owned(), "gnd".to_owned()].into()),
+        node_of: BTreeMap::new(),
+        ground: None,
+        elements: Taken::default(),
+        used: BTreeMap::new(),
+        out: Built::default(),
+        models: Vec::new(),
+        parts: Vec::new(),
+        pin_probes: BTreeMap::new(),
+        probed: BTreeMap::new(),
+        left_out: Vec::new(),
+        index: crate::netref::Index::of(n),
+        bench_nodes: BTreeMap::new(),
+        values: &no_values,
+    };
+    let prefix = scope.map(|s| format!("{s}/"));
+    let mut occs: Vec<&Occurrence> = n
+        .occurrences
+        .iter()
+        .filter(|o| {
+            prefix
+                .as_ref()
+                .is_none_or(|s| crate::board::occ::local(d, &o.reference).starts_with(s.as_str()))
+        })
+        .collect();
+    occs.sort_by(|a, z| a.reference.cmp(&z.reference));
+    for o in occs {
+        if part(&mut me, n, o).is_err() {
+            leave_out(&mut me, o, "fault");
+        }
+    }
+    let mut out: BTreeMap<usize, Vec<LeftOut>> = BTreeMap::new();
+    for (i, part) in me.left_out {
+        let list = out.entry(i).or_default();
+        if !list.contains(&part) {
+            list.push(part);
+        }
+    }
+    for list in out.values_mut() {
+        list.sort_by(|a, z| a.component.cmp(&z.component));
+    }
+    out
 }
 
 /// Notes the nets `o`, left out of the circuit (`how`), touches.
@@ -999,7 +1199,18 @@ fn bench_elements(me: &mut Builder, n: &Netlist, b: &Bench) -> Result<Vec<String
                 number(&text("to", &a.to)?, Dim::FREQUENCY, &at("to"))?
             ),
             AnalysisKind::Tran => {
-                let stop = number(&text("stop", &a.stop)?, Dim::TIME, &at("stop"))?;
+                // `stop: "auto"` writes `max` as its stop (22.E): the
+                // engine stops it early, ngspice runs it to `max`.
+                let auto = a.stop.as_deref() == Some(super::bench::AUTO);
+                let stop = if auto {
+                    out.push(format!(
+                        "* analysis {} stops when settled (stop \"auto\"); ngspice runs it to max",
+                        a.id
+                    ));
+                    number(&text("max", &a.max)?, Dim::TIME, &at("max"))?
+                } else {
+                    number(&text("stop", &a.stop)?, Dim::TIME, &at("stop"))?
+                };
                 let start = match &a.start {
                     Some(s) => number(s, Dim::TIME, &at("start"))?,
                     None => "0".to_owned(),

@@ -2090,6 +2090,18 @@ enum SimCmd {
         #[command(flatten)]
         rev: Rev,
     },
+    /// The design's nets as a testbench writes them (sda, rail:gnd): each
+    /// with its name, whether it is a rail and its voltage, whether it is
+    /// ground, and the parts a testbench leaves out that touch it.
+    Nets {
+        /// The design, by ID or name; the only one when left out.
+        design: Option<String>,
+        /// A block occurrence's instance path (s1): only its nets.
+        #[arg(long)]
+        scope: Option<String>,
+        #[command(flatten)]
+        rev: Rev,
+    },
     /// A testbench of a design: sources, loads, model files, analyses
     /// (op, dc, ac, tran), probes and measures with limits, given as ops.
     /// Net references are the netlist's (sda, rail:gnd, s1/port:sda);
@@ -2161,13 +2173,21 @@ enum SimCmd {
     /// or model it runs with, the parts inferred, excluded and left out
     /// apart too, and the warnings. --brief answers only each measure's
     /// value and verdict, the findings and whether it passed: no vectors,
-    /// no parts lists, no warnings.
+    /// no parts lists, no warnings. Still answered when brief, since each
+    /// says what was run: an automatic stop's `stopped` and `stopped_at`,
+    /// the `ties`, and a measure's `suggest`.
     Run {
         sim: String,
         /// Write each analysis's <analysis>.csv, .json, .svg and .png
         /// into DIR (made when missing), and list them.
         #[arg(long, value_name = "DIR")]
         out: Option<PathBuf>,
+        /// For each failing rise_time, fall_time, delay or settling
+        /// measure, the one resistor (else capacitor) on its net and the
+        /// nearest E24 value that passes, verified by re-running (at most
+        /// eight runs each).
+        #[arg(long)]
+        suggest: bool,
         #[command(flatten)]
         long: LongArgs,
     },
@@ -6956,6 +6976,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             sim: sim.clone(),
             rev: rev.rev.clone(),
         },
+        Command::Sim(SimCmd::Nets { design, scope, rev }) => Request::SimNets {
+            design: design.clone(),
+            scope: scope.clone(),
+            rev: rev.rev.clone(),
+        },
         Command::Sim(SimCmd::Create {
             name,
             design,
@@ -6984,10 +7009,16 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: json_typed("--ops", "/ops", ops)?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Sim(SimCmd::Run { sim, out, long: _ }) => Request::SimRun {
+        Command::Sim(SimCmd::Run {
+            sim,
+            out,
+            suggest,
+            long: _,
+        }) => Request::SimRun {
             sim: sim.clone(),
             brief: false,
             files: out.is_some(),
+            suggest: *suggest,
         },
         Command::Sim(SimCmd::Netlist { sim, out: _, rev }) => Request::SimNetlist {
             sim: sim.clone(),

@@ -139,6 +139,7 @@ pub fn create(session: &mut Session, c: &Create, expected: Option<&str>) -> Resu
         design,
         ground: c.ground.to_owned(),
         scope: c.scope.map(str::to_owned),
+        nodes: Vec::new(),
         sources: Vec::new(),
         loads: Vec::new(),
         models: Vec::new(),

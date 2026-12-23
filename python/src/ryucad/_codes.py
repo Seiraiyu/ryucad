@@ -672,6 +672,8 @@ class Code(str, Enum):
     SIM_FAILED = "sim_failed"
     SIM_MODEL_MISSING = "sim_model_missing"
     SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SIM_NET_TIED = "sim_net_tied"
+    SIM_UNSETTLED = "sim_unsettled"
     SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
     SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
     SI_NETWORK_INVALID = "si_network_invalid"
@@ -1394,6 +1396,8 @@ EXIT: dict[Code, int] = {
     Code.SIM_FAILED: 1,
     Code.SIM_MODEL_MISSING: 1,
     Code.SIM_NET_NOT_FOUND: 1,
+    Code.SIM_NET_TIED: 1,
+    Code.SIM_UNSETTLED: 1,
     Code.SI_TOUCHSTONE_PARSE: 1,
     Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
     Code.SI_NETWORK_INVALID: 1,

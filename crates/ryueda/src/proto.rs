@@ -681,6 +681,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A design's nets as a testbench writes them (22.E).
+    #[serde(rename = "sim.nets")]
+    SimNets {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// A testbench of a design (`sims/<id>.json`), filled by ops.
     #[serde(rename = "sim.create")]
     SimCreate {
@@ -733,6 +743,11 @@ pub enum Request {
         /// for the CLI's `--out` to write.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
+        /// For each failing timing measure, the one resistor (else
+        /// capacitor) on its net and the nearest E24 value that passes,
+        /// verified by re-running (22.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggest: bool,
     },
     /// The SPICE text a testbench's run runs, its includes absolute.
     #[serde(rename = "sim.netlist")]
@@ -3674,6 +3689,7 @@ impl Request {
             | Request::SimModelCheck { rev, .. }
             | Request::SimList { rev }
             | Request::SimShow { rev, .. }
+            | Request::SimNets { rev, .. }
             | Request::SimNetlist { rev, .. }
             | Request::BoardSiChannelList { rev, .. }
             | Request::BoardSiChannelShow { rev, .. }
