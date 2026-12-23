@@ -106,6 +106,16 @@ impl Listing {
     /// The rows whose `hay` holds `needle` (already lower-cased): one
     /// scan of every row's text, whatever the sort (#1178).
     pub fn matching(&mut self, needle: &str) -> Matches {
+        let n = self.rows.len();
+        if needle.is_empty() {
+            // Every row holds "": no filter, and no scan matching at
+            // every byte (nor at byte 0 of an empty catalogue's text).
+            let mut m = vec![u64::MAX; n / 64];
+            if !n.is_multiple_of(64) {
+                m.push((1u64 << (n % 64)) - 1);
+            }
+            return m;
+        }
         let (buf, starts) = self.text.get_or_insert_with(|| {
             let mut buf = String::with_capacity(self.rows.iter().map(|r| r.hay.len() + 1).sum());
             let mut starts = Vec::with_capacity(self.rows.len());
@@ -600,6 +610,52 @@ mod tests {
             l.matching("item").iter().any(|w| *w != 0),
             "something matches"
         );
+    }
+
+    /// PR #1964's review: an empty text filter is no filter. On a
+    /// catalogue with no items it once indexed an empty bitmap (`""`
+    /// matches at byte 0 of an empty text) and panicked; on one with
+    /// items it lists every item, as main did.
+    #[test]
+    fn an_empty_text_filter_lists_everything() {
+        let list = |root: &std::path::Path| {
+            ask(
+                root,
+                Request::ItemList {
+                    number: None,
+                    class: None,
+                    text: Some(String::new()),
+                    state: None,
+                    make_buy: None,
+                    faults: None,
+                    source: None,
+                    compliance: None,
+                    counts: false,
+                    sort: None,
+                    offset: None,
+                    limit: None,
+                },
+            )
+            .unwrap()
+        };
+        let (_d, root) = catalogue();
+        let v = list(&root);
+        assert_eq!(v["total"], 0);
+        assert_eq!(v["items"], json!([]));
+        let mut s = Session::open(&root).unwrap();
+        assert!(of(&mut s).matching("").is_empty());
+        make(&root, "A-1", json!({"name": "Bracket"}));
+        make(&root, "B-2", json!({}));
+        let v = list(&root);
+        assert_eq!(v["total"], 2);
+        let numbers: Vec<&str> = v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["number"].as_str().unwrap())
+            .collect();
+        assert_eq!(numbers.len(), 2);
+        assert!(numbers.contains(&"A-1") && numbers.contains(&"B-2"));
     }
 
     /// #1310: a listing kept through 60 seeded writes, each write's rows
