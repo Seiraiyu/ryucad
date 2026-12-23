@@ -10,6 +10,7 @@ pub mod brief;
 pub mod checklist;
 pub mod checks;
 pub mod model;
+pub mod near;
 pub mod record;
 
 use crate::erc::Finding;

@@ -575,7 +575,7 @@ fn divider_ratio(o: &mut Out, m: &Model) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::model::{Comp, Net};
     use super::*;
     use crate::netlist::{FlatNet, Netlist, Occurrence, PinOcc};
@@ -584,7 +584,7 @@ mod tests {
     /// A part: refdes, category, value, parameters, and its pins as
     /// (name, type, net; "" for no net, "NC" for no-connect).
     #[derive(Clone)]
-    struct Part {
+    pub(crate) struct Part {
         refdes: &'static str,
         cat: Category,
         value: Option<&'static str>,
@@ -592,7 +592,7 @@ mod tests {
         pins: Vec<(&'static str, PinType, &'static str)>,
     }
 
-    fn part(
+    pub(crate) fn part(
         refdes: &'static str,
         cat: Category,
         params: &[(&'static str, &'static str)],
@@ -620,7 +620,7 @@ mod tests {
     }
 
     /// A capacitor from `a` to ground.
-    fn c(refdes: &'static str, value: &'static str, a: &'static str) -> Part {
+    pub(crate) fn c(refdes: &'static str, value: &'static str, a: &'static str) -> Part {
         Part {
             value: Some(value),
             ..part(
@@ -652,6 +652,13 @@ mod tests {
 
     /// Every built-in check run over `parts`, nets in `ties` tied.
     fn ran_tied(parts: &[Part], ties: &[(&str, &str)]) -> Ran {
+        let nl = netlist_of(parts);
+        let m = model_of(&nl, parts, ties);
+        run(&nl.design, &m)
+    }
+
+    /// The nets `parts` name, in order of first use.
+    fn names_of(parts: &[Part]) -> Vec<&'static str> {
         let mut names: Vec<&str> = Vec::new();
         for p in parts {
             for (_, _, n) in &p.pins {
@@ -660,8 +667,14 @@ mod tests {
                 }
             }
         }
+        names
+    }
+
+    /// `parts` flattened: each pin's pad named by its number.
+    pub(crate) fn netlist_of(parts: &[Part]) -> Netlist {
+        let names = names_of(parts);
         let block = Id::parse("top", "block").unwrap();
-        let nl = Netlist {
+        Netlist {
             design: Id::parse("main", "design").unwrap(),
             root: block.clone(),
             occurrences: parts
@@ -684,7 +697,7 @@ mod tests {
                             name: Some((*name).to_owned()),
                             text: None,
                             ty: Some(*ty),
-                            pads: Vec::new(),
+                            pads: vec![(k + 1).to_string()],
                             net: names.iter().position(|x| x == net),
                             nc: *net == "NC",
                             in_symbol: true,
@@ -715,7 +728,17 @@ mod tests {
                 })
                 .collect(),
             ties: Vec::new(),
-        };
+        }
+    }
+
+    /// The review model of `parts` over their netlist, nets in `ties`
+    /// tied.
+    pub(crate) fn model_of<'a>(
+        nl: &'a Netlist,
+        parts: &[Part],
+        ties: &[(&str, &str)],
+    ) -> Model<'a> {
+        let names = names_of(parts);
         let mut on = vec![Vec::new(); names.len()];
         for (k, o) in nl.occurrences.iter().enumerate() {
             for (i, pin) in o.pins.iter().enumerate() {
@@ -724,8 +747,8 @@ mod tests {
                 }
             }
         }
-        let m = Model {
-            nl: &nl,
+        Model {
+            nl,
             comps: parts
                 .iter()
                 .map(|p| Comp {
@@ -770,8 +793,8 @@ mod tests {
             groups: Default::default(),
             index: (0..names.len()).collect(),
             on,
-        };
-        run(&nl.design, &m)
+            board: None,
+        }
     }
 
     /// Each check's coverage adds up (ryueda 22.F): what it judged is

@@ -110,6 +110,20 @@ pub enum Require {
     /// A resistor from the subject's net to the rail named `rail`. Pins
     /// and nets.
     PulledTo { rail: String },
+    /// A part of `category` (its value within the bounds) within
+    /// `within_mm` of the subject on the board, among the parts `on`
+    /// selects, measured `by` its pads' edges or its loop (ryueda 22.F).
+    /// Pins and components; judged with a board.
+    Near {
+        category: Category,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<String>,
+        on: crate::rulelang::require::NearOn,
+        within_mm: String,
+        by: crate::rulelang::require::NearBy,
+    },
 }
 
 /// The dimension a category's value is in.
@@ -189,9 +203,39 @@ pub fn judge(c: &Checklist) -> Vec<Fault> {
                 }
                 None
             }
+            Require::Near {
+                category,
+                within_mm,
+                ..
+            } => {
+                if nets {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!("check {}: near needs components or pins, not nets", ch.id),
+                        )
+                        .with("pointer", at("select")),
+                    );
+                }
+                if crate::rulelang::require::near_nm(within_mm).is_none() {
+                    out.push(
+                        Fault::error(
+                            Code::InvalidDocument,
+                            format!(
+                                "check {}: within_mm {within_mm:?} isn't a positive length (3, 3mm, 120mil)",
+                                ch.id
+                            ),
+                        )
+                        .with("pointer", at("require/within_mm")),
+                    );
+                }
+                value_dim(Some(*category))
+            }
         };
         let bounds = match &ch.require {
-            Require::PartOnNet { min, max, .. } | Require::Value { min, max, .. } => {
+            Require::PartOnNet { min, max, .. }
+            | Require::Value { min, max, .. }
+            | Require::Near { min, max, .. } => {
                 vec![("min", min), ("max", max)]
             }
             Require::PulledTo { .. } => Vec::new(),
@@ -319,22 +363,30 @@ pub(crate) fn part_on_net(
     min: Option<&String>,
     max: Option<&String>,
 ) -> bool {
-    let dim = value_dim(Some(category));
     m.across(n, category).iter().any(|(x, other)| {
         let place = match to {
             To::Ground => m.nets[*other].ground,
             To::Supply => m.supply(*other),
             To::Any => true,
         };
-        let value = match (dim, min.is_some() || max.is_some()) {
-            (_, false) => true,
-            (Some(d), true) => m
-                .quantity(*x, d, "")
-                .is_some_and(|v| within(v, min, max, d)),
-            (None, true) => false,
-        };
-        place && value
+        place && value_of(m, *x, category, min, max)
     })
+}
+
+/// Whether component `x`, of `category`, has a value within the bounds
+/// (any value when none are given).
+pub(crate) fn value_of(
+    m: &Model,
+    x: usize,
+    category: Category,
+    min: Option<&String>,
+    max: Option<&String>,
+) -> bool {
+    match (value_dim(Some(category)), min.is_some() || max.is_some()) {
+        (_, false) => true,
+        (Some(d), true) => m.quantity(x, d, "").is_some_and(|v| within(v, min, max, d)),
+        (None, true) => false,
+    }
 }
 
 /// Whether component `c`'s `param` (`value` for its value) is within the
@@ -417,6 +469,9 @@ pub fn run(
                     }
                 }
                 Require::PulledTo { rail } => net.is_some_and(|n| pulled_to(m, n, rail)),
+                // Judged as a review rule, with a board
+                // (`rulelang::review`).
+                Require::Near { .. } => continue,
             };
             if holds {
                 cov.judged(subject_ref, true);

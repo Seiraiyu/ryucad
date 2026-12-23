@@ -42,6 +42,9 @@ pub struct Model<'a> {
     pub groups: std::sync::OnceLock<std::collections::BTreeMap<usize, Vec<usize>>>,
     /// `0..nets`, so an untied net's group is a slice of itself.
     pub index: Vec<usize>,
+    /// The board `near` requirements measure on, when review was given
+    /// one (ryueda 22.F).
+    pub board: Option<&'a super::near::BoardView>,
 }
 
 /// A name normalised for matching: letters and digits, upper case
@@ -127,6 +130,7 @@ impl<'a> Model<'a> {
             tie_of: nl.tied(),
             groups: Default::default(),
             index: (0..nl.nets.len()).collect(),
+            board: None,
         }
     }
 
