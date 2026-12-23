@@ -68,7 +68,24 @@ fn meet(
     if (footed(a) && analytic(b)) || (footed(b) && analytic(a)) {
         return crate::intersect::pipe_surface_in(a, b, region, meter);
     }
-    crate::intersect::surface_surface_in(a, b, region, meter)
+    // The general tracer may certify a tangent crossing from one surface
+    // and not from the other: two fillets' cylinders at a trim, each
+    // touching the shared face where the rails cross, certify in one
+    // order only. Which blend comes first is a tie of slot order (#1711),
+    // so the other order is tried where the first is uncertain, and its
+    // pcurves put back in the order given. Either answer is certified.
+    match crate::intersect::surface_surface_in(a, b, region, meter) {
+        Err(crate::intersect::Failure::Uncertain) => {
+            let mut hit = crate::intersect::surface_surface_in(b, a, region, meter)?;
+            if let crate::intersect::SurfaceHit::Meet { branches, .. } = &mut hit {
+                for br in branches {
+                    br.pcurves.swap(0, 1);
+                }
+            }
+            Ok(hit)
+        }
+        other => other,
+    }
 }
 
 /// What a blend does to one edge.
@@ -164,7 +181,59 @@ pub fn blend_with(
         let faults = crate::check::check(body);
         assert!(faults.is_empty(), "a blend's input is invalid: {faults:?}");
     }
-    crate::work::run(work, |meter| blend_in(key, body, blends, meter))
+    // Under the neutral key, on names that depend on the body's arrays
+    // alone, named as `key` names it (ryukei 31.C, #1711): every tie the
+    // blend breaks by name (a chain's rail face, the order specs, chains,
+    // corners, trims, mitres and rolls are taken in) is broken by slot.
+    use crate::name::neutral;
+    let to = neutral::index_names(body);
+    let at = |n: Name| to.get(&n).copied().unwrap_or(n);
+    let nb = body
+        .renamed(at)
+        .ok_or(Error::Topology(TopologyError::Inconsistent))?;
+    let nblends: Vec<EdgeBlend> = blends.iter().map(|b| b.renamed(&at)).collect();
+    let nk = neutral::blend_key();
+    let from: BTreeMap<Name, Name> = to.iter().map(|(o, n)| (*n, *o)).collect();
+    neutral::wrapped_with_recipes(
+        key,
+        nk,
+        &from,
+        &[&nb],
+        || crate::work::run(work, |m| blend_in(nk, &nb, &nblends, m)).map(|(b, j)| (b, j, ())),
+        |(), _| (),
+    )
+    .map(|(b, j, ())| (b, names::in_name_order(&j)))
+}
+
+impl EdgeBlend {
+    /// The blend with every name it holds mapped by `f`.
+    pub(crate) fn renamed(&self, f: &dyn Fn(Name) -> Name) -> EdgeBlend {
+        let kind = match self.kind {
+            BlendKind::Chamfer(Chamfer::Distances {
+                first,
+                second,
+                first_face,
+            }) => BlendKind::Chamfer(Chamfer::Distances {
+                first,
+                second,
+                first_face: f(first_face),
+            }),
+            BlendKind::Chamfer(Chamfer::DistanceAngle {
+                distance,
+                angle,
+                face,
+            }) => BlendKind::Chamfer(Chamfer::DistanceAngle {
+                distance,
+                angle,
+                face: f(face),
+            }),
+            k => k,
+        };
+        EdgeBlend {
+            edge: f(self.edge),
+            kind,
+        }
+    }
 }
 
 pub(crate) fn blend_in(
@@ -174,11 +243,46 @@ pub(crate) fn blend_in(
     meter: &Meter,
 ) -> Result<(Body, Journal), Error> {
     let specs = spec::resolve(body, blends)?;
-    let chains = chain::chains(body, &specs)?;
+    let mut chains = chain::chains(body, &specs)?;
     let (stages, rolled) = stage::stages(body, &specs, &chains)?;
     if rolled.is_empty() {
-        let (out, journal, _) = once(key, body, &specs, &chains, meter)?;
-        return Ok((out, journal));
+        // A chain whose rail face was a free choice (no smooth join) is
+        // tried on its other face where its first overflows (#1711).
+        let mut flipped: BTreeSet<usize> = BTreeSet::new();
+        let mut first: Option<Error> = None;
+        loop {
+            match once(key, body, &specs, &chains, meter) {
+                Ok((out, journal, _)) => return Ok((out, journal)),
+                Err(Error::InvalidBlend(BlendError::Overflow { edge, face })) => {
+                    let e = Error::InvalidBlend(BlendError::Overflow { edge, face });
+                    let first = first.get_or_insert(e.clone());
+                    let Some(ci) = chains.iter().position(|c| {
+                        c.edges.iter().any(|&(k, _)| specs[k].name == edge)
+                            && !c
+                                .classes
+                                .iter()
+                                .any(|x| matches!(x, chain::Class::SmoothJoin { .. }))
+                    }) else {
+                        return Err(first.clone());
+                    };
+                    if !flipped.insert(ci) {
+                        return Err(first.clone());
+                    }
+                    // With no smooth join the chain has one rail face
+                    // (#1786's switches happen only at smooth joins);
+                    // every edge moves to its other face.
+                    let c = &chains[ci];
+                    let other: Vec<_> = c
+                        .edges
+                        .iter()
+                        .enumerate()
+                        .map(|(p, &(k, _))| specs[k].faces[1 - c.rail_side_at(&specs, p)])
+                        .collect();
+                    chains[ci].rail_faces = other;
+                }
+                Err(e) => return Err(first.unwrap_or(e)),
+            }
+        }
     }
     // Stage by stage, each blending the body the one before left, with
     // the end curves at rolled corners joining the edges rolling over
