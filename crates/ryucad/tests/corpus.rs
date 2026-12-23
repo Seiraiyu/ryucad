@@ -32,12 +32,13 @@ fn corpus() -> PathBuf {
 }
 
 /// The committed projects, by folder.
-const PROJECTS: [&str; 5] = [
+const PROJECTS: [&str; 6] = [
     "radial-engine",
     "gearbox",
     "printer-frame",
     "enclosure",
     "infill-bracket",
+    "flat-pack-card",
 ];
 
 fn call(s: &mut Session, method: &str, params: Value) -> ryucad::error::Result<Value> {

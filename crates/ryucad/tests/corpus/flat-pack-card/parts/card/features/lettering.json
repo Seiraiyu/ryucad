@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "0.8 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "join",
+  "sketch": "greeting",
+  "targets": [
+    "card"
+  ],
+  "type": "extrude"
+}
