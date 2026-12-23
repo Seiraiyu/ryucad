@@ -2,6 +2,10 @@
 //! the race bodies of `projection.rs`' race, ryukei only, on one thread,
 //! each phase's seconds and calls (`ryukei::timing`, inclusive: `Lift`
 //! holds `LiftBound`, `Events` holds `Meet`) and the slowest bodies.
+//! Each drawn body's image lengths (visible, hidden, uncertain) are summed
+//! and, with `RACE_PROFILE_OUT=<file>`, written one line a body, so two
+//! commits' views can be compared (31.E's goldens rule: bits may move,
+//! kinds and certificates not).
 //! A measuring tool: it asserts nothing. Run with
 //! `cargo test -p ryukei-bench --features view-times --release --test
 //! race_profile -- --ignored --nocapture`.
@@ -9,7 +13,7 @@
 use ryukei::geom::{Rigid, Vector3};
 use ryukei::project::{Placed, ViewOptions, view};
 use ryukei::timing;
-use ryukei_testkit::projection::look;
+use ryukei_testkit::projection::{lengths, look};
 
 #[test]
 #[ignore = "minutes: a measuring tool"]
@@ -25,6 +29,8 @@ fn the_race_profiled() {
     let mut calls = [0u64; 7];
     let mut rows = Vec::new();
     let (mut drawn, mut refused, mut all) = (0, Vec::new(), 0.0);
+    let (mut visible, mut hidden, mut uncertain) = (0.0, 0.0, 0.0);
+    let mut lines = String::new();
     for (i, body) in bodies.iter().enumerate() {
         let placed = [Placed {
             body,
@@ -39,15 +45,29 @@ fn the_race_profiled() {
             calls[k] += n;
         }
         match got {
-            Ok(_) => {
+            Ok(p) => {
                 drawn += 1;
                 all += s;
+                let l = lengths(&p);
+                let (vi, hi) = (l.visible.iter().sum::<f64>(), l.hidden.iter().sum::<f64>());
+                visible += vi;
+                hidden += hi;
+                uncertain += l.uncertain;
+                lines.push_str(&format!(
+                    "{i} {} {vi:.9e} {hi:.9e} {:.9e}\n",
+                    p.pieces.len(),
+                    l.uncertain
+                ));
             }
             Err(e) => refused.push((i, format!("{e:?}"), s)),
         }
         rows.push((s, i, phases));
     }
     println!("race profile: {drawn} drawn in {all:.3} s, refused {refused:?}");
+    println!("lengths: visible {visible:.6}, hidden {hidden:.6}, uncertain {uncertain:.6e}");
+    if let Ok(path) = std::env::var("RACE_PROFILE_OUT") {
+        std::fs::write(path, lines).unwrap();
+    }
     for (k, p) in timing::PHASES.iter().enumerate() {
         println!(
             "  {:<10} {:>10.3} s {:>10} calls",
