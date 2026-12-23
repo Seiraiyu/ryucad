@@ -553,6 +553,23 @@ impl Offset {
         Ok(s.finished(read))
     }
 
+    /// The folds of `base` offset by `distance` over `domain`, as
+    /// [`Offset::part_new`] traces them: none where the box doesn't fold.
+    pub(crate) fn trace_folds(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+    ) -> Result<Vec<fold::Fold>, Error> {
+        let s = Self::prepared(base, distance, domain)?;
+        let survey = s
+            .certify(Want::Survey, Pass::Centred, None)
+            .map_err(|_| Error::Degenerate)?;
+        if !survey.mixed && survey.unsettled.is_empty() {
+            return Ok(Vec::new());
+        }
+        fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)
+    }
+
     /// The folds the offset's box crosses, past which its way doesn't
     /// hold (only [`Offset::part_new`] makes offsets with any).
     pub(crate) fn folds(&self) -> &[fold::Fold] {
