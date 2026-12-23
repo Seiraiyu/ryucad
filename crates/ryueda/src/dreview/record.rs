@@ -395,41 +395,129 @@ pub fn add(
 
 /// What `review.record.finding` records.
 pub struct New<'a> {
-    pub code: &'a str,
+    /// The code; with `from`, none (the found finding's).
+    pub code: Option<&'a str>,
     pub severity: Option<&'a str>,
+    /// What it is about; with `from`, empty (the found finding's).
     pub refs: &'a [String],
-    pub message: &'a str,
+    /// What was found; with `from`, the found finding's unless given.
+    pub message: Option<&'a str>,
     pub id: Option<&'a str>,
+    /// A check finding's ID to adopt (ryueda 22.F).
+    pub from: Option<&'a str>,
+    /// The board whose findings `from` is looked for in: the review's
+    /// board, or the project's one board, unless given.
+    pub board: Option<&'a str>,
+}
+
+/// The board a review reads: `given`, else the one it was opened on,
+/// else the project's one board.
+fn review_board(p: &Project, r: &Review, given: Option<&str>) -> Result<Option<Id>> {
+    if given.is_none()
+        && let Some(b) = r.revisions.keys().find_map(|k| k.strip_prefix("board:"))
+        && let Ok(id) = Id::parse(b, "board")
+        && p.boards.contains_key(&id)
+    {
+        return Ok(Some(id));
+    }
+    super::adopt::board_of(p, given)
+}
+
+/// What a finding adopts with `--from`: the check finding found, or
+/// `invalid_param` saying where its IDs are.
+fn adopted(
+    session: &mut Session,
+    r: &Review,
+    from: &str,
+    board: Option<&str>,
+) -> Result<super::adopt::Found> {
+    let b = review_board(session.project(), r, board)?;
+    super::adopt::lookup(session, &r.design, b.as_ref(), from, false)?.ok_or_else(|| {
+        Error::new(
+            Code::InvalidParam,
+            format!("no check reports a finding {from} now"),
+        )
+        .with("param", "from")
+        .with("from", from)
+        .with(
+            "hint",
+            "a check finding's ID is in `ryueda check` or `ryueda review brief` (with --board for a board's); a testbench's after `ryueda sim run`",
+        )
+    })
 }
 
 /// `review.record.finding`: a finding recorded in a review, open. Its
 /// references must resolve now; its ID, unless given, is ERC's form over
 /// its code, design and references, so the same finding twice is refused.
 pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
+    let (rid, before) = find(session.project(), review).map(|(i, r)| (i, r.clone()))?;
+    let found = match n.from {
+        Some(from) => {
+            if n.code.is_some() || !n.refs.is_empty() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "an adopted finding takes its code and refs from the check's: give --from without --code or --ref",
+                )
+                .with("param", if n.code.is_some() { "code" } else { "ref" }));
+            }
+            let f = adopted(session, &before, from, n.board)?;
+            if let Some((id, _)) = before
+                .findings
+                .iter()
+                .find(|(_, x)| x.from.as_ref().is_some_and(|a| a.id == f.id))
+            {
+                return Err(Error::new(
+                    Code::DuplicateId,
+                    format!("review {rid} already adopted finding {from}, as {id}"),
+                )
+                .with("id", id)
+                .with("from", from));
+            }
+            Some(f)
+        }
+        None => None,
+    };
     let p = session.project();
-    let (rid, before) = find(p, review)?;
-    let code = serde_json::from_value::<Code>(json!(n.code))
-        .ok()
-        .filter(|c| takes(*c))
-        .ok_or_else(|| {
-            Error::new(
-                Code::InvalidParam,
-                format!("{} isn't a review finding's code: it takes {TAKES}", n.code),
-            )
-            .with("param", "code")
-        })?;
-    let severity = match n.severity.unwrap_or("warning") {
-        "error" => Severity::Error,
-        "warning" => Severity::Warning,
-        other => {
-            return Err(Error::new(
-                Code::InvalidParam,
-                format!("a finding's severity is error or warning, not {other}"),
-            )
-            .with("param", "severity"));
+    let code = match &found {
+        Some(f) => f.code,
+        None => {
+            let text = n.code.unwrap_or_default();
+            serde_json::from_value::<Code>(json!(text))
+                .ok()
+                .filter(|c| takes(*c))
+                .ok_or_else(|| {
+                    Error::new(
+                        Code::InvalidParam,
+                        format!("{text} isn't a review finding's code: it takes {TAKES}"),
+                    )
+                    .with("param", "code")
+                })?
         }
     };
-    if n.refs.is_empty() {
+    let severity = match (n.severity, &found) {
+        (None, Some(f)) => f.severity,
+        (s, _) => match s.unwrap_or("warning") {
+            "error" => Severity::Error,
+            "warning" => Severity::Warning,
+            other => {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("a finding's severity is error or warning, not {other}"),
+                )
+                .with("param", "severity"));
+            }
+        },
+    };
+    let given = match &found {
+        Some(f) => f.refs.clone(),
+        None => n.refs.to_vec(),
+    };
+    let message = match (n.message, &found) {
+        (Some(m), _) => m,
+        (None, Some(f)) => f.message.as_str(),
+        (None, None) => "",
+    };
+    if given.is_empty() {
         return Err(Error::new(
             Code::InvalidParam,
             "a finding names what it is about: give --ref",
@@ -438,13 +526,13 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
     }
     // A net named by its name is recorded by its flattened ID (ryueda
     // 18.B), so the finding keeps naming it after a rename.
-    let refs = normalised(p, &before.design, n.refs)?;
+    let refs = normalised(p, &before.design, &given)?;
     let refs = refs.as_slice();
     if let Some(r) = unresolved(p, &before.design, refs).first() {
         // Refused as `ryueda resolve` refuses it, with its closest names.
         crate::refs::resolve(p, r)?;
     }
-    if n.message.trim().is_empty() {
+    if message.trim().is_empty() {
         return Err(Error::new(
             Code::InvalidParam,
             "a finding says what it found: give --message",
@@ -469,10 +557,13 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
             code,
             severity,
             refs: refs.to_vec(),
-            message: n.message.trim().to_owned(),
+            message: message.trim().to_owned(),
             status: Status::Open,
             reason: None,
-            from: None,
+            from: found.map(|f| Adopted {
+                check: f.check.to_owned(),
+                id: f.id,
+            }),
         },
     );
     let mut v = write(session, &rid, &r, &format!("finding {fid}"))?;
@@ -548,16 +639,21 @@ pub fn show(p: &Project, review: &str) -> Result<Value> {
             let stale = unresolved(p, &r.design, &f.refs);
             let mut v = json!({"id": fid, "code": f.code, "severity": f.severity, "refs": f.refs,
                                "message": f.message, "status": f.status, "reason": f.reason});
+            if let Some(from) = &f.from {
+                v["from"] = json!(from);
+            }
             if !stale.is_empty() {
                 v["stale"] = json!(stale);
             }
             v
         })
         .collect();
-    Ok(
-        json!({"review": id, "path": path_of(&id), "author": r.author, "design": r.design,
-              "revisions": r.revisions, "findings": findings, "counts": counts(r)}),
-    )
+    let mut out = json!({"review": id, "path": path_of(&id), "author": r.author, "design": r.design,
+              "revisions": r.revisions, "findings": findings, "counts": counts(r)});
+    if let Some(v) = &r.verdict {
+        out["verdict"] = json!(v);
+    }
+    Ok(out)
 }
 
 /// What `check` lists of recorded reviews (of `design`, or every one):

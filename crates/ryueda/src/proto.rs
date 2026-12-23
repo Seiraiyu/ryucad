@@ -2117,13 +2117,26 @@ pub enum Request {
     #[serde(rename = "review.record.finding")]
     ReviewRecordFinding {
         review: String,
-        code: String,
+        /// The code; none with `from` (the adopted finding's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         severity: Option<String>,
+        /// What it is about; none with `from` (the adopted finding's).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refs: Vec<String>,
-        message: String,
+        /// What was found; with `from`, the adopted finding's unless given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// A check finding's ID to adopt, its code, severity, refs and
+        /// message with it (ryueda 22.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// The board whose findings `from` is looked for in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

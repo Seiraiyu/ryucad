@@ -21844,6 +21844,167 @@ fn the_bucks_rails_are_solved_and_their_faults_found() {
     );
 }
 
+/// A check's finding adopted into a review (ryueda 22.F, #1554): its
+/// code, severity, refs and message with it and where it came from, the
+/// file then format 2; the same finding twice is refused, a severity and
+/// a message override, an unknown ID says where IDs are, and the adoption
+/// undoes.
+#[test]
+fn a_check_finding_is_adopted_with_its_code_and_refs() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let f = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap_or_else(|| panic!("an unconnected pin: {erc}"))
+        .clone();
+    let from = f["id"].as_str().unwrap();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let before = fs::read(p.direct.join("board/review/r1.json")).unwrap();
+    let a = p.ok(&["review", "record", "finding", "r1", "--from", from]);
+    let fid = a["finding"].as_str().unwrap().to_owned();
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    let rec = shown["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == fid.as_str())
+        .unwrap_or_else(|| panic!("{shown}"))
+        .clone();
+    assert_eq!(rec["code"], "pin_unconnected", "{rec}");
+    assert_eq!(rec["severity"], f["severity"], "{rec}");
+    assert_eq!(rec["refs"], f["refs"], "{rec}");
+    assert_eq!(rec["message"], f["message"], "{rec}");
+    assert_eq!(rec["from"], json!({"check": "erc", "id": from}), "{rec}");
+    let text = fs::read_to_string(p.direct.join("board/review/r1.json")).unwrap();
+    assert!(text.contains("\"format\": 2"), "{text}");
+    // The same finding twice: refused, naming the recorded one.
+    let e = p.fails(
+        &["review", "record", "finding", "r1", "--from", from],
+        "duplicate_id",
+        1,
+    );
+    assert_eq!(e["details"]["id"], json!(fid), "{e}");
+    assert_eq!(e["details"]["from"], json!(from), "{e}");
+    // --from with --code or --ref: refused by the CLI.
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--from",
+            from,
+            "--code",
+            "review_note",
+        ],
+    );
+    assert_eq!(code, 2);
+    // Undone (through the daemon: undo is its), the review is as it was.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(
+        fs::read(p.daemon.join("board/review/r1.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn an_adopted_finding_takes_a_severity_override() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let from = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--from",
+        &from,
+        "--severity",
+        "warning",
+        "--message",
+        "left open on purpose until the next spin",
+    ]);
+    let fid = a["finding"].as_str().unwrap();
+    let rec = &a["record"]["findings"][fid];
+    assert_eq!(rec["severity"], "warning", "{a}");
+    assert_eq!(
+        rec["message"], "left open on purpose until the next spin",
+        "{a}"
+    );
+    assert_eq!(rec["code"], "pin_unconnected", "{a}");
+}
+
+#[test]
+fn an_unknown_finding_id_is_refused_with_where_to_look() {
+    let p = Pair::breakout();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let e = p.fails(
+        &[
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--from",
+            "0123456789abcdef",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["from"], "0123456789abcdef", "{e}");
+    assert_eq!(e["details"]["param"], "from", "{e}");
+    let hint = e["details"]["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("review brief") && hint.contains("check"),
+        "{e}"
+    );
+}
+
+/// A board's DRC finding adopted with --board.
+#[test]
+fn a_board_finding_is_adopted_with_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "clearance=0.3mm"]);
+    let d = p.both_in("board", &["board", "drc", id]).1;
+    let gap = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("errors under 0.3 mm: {d}"))
+        .iter()
+        .find(|f| f["code"] == "drc_clearance")
+        .unwrap_or_else(|| panic!("a gap under 0.3 mm: {d}"))
+        .clone();
+    let from = gap["id"].as_str().unwrap();
+    p.ok(&["review", "record", "add", "--id", "r1", "--board", id]);
+    let a = p.ok(&[
+        "review", "record", "finding", "r1", "--from", from, "--board", id,
+    ]);
+    let fid = a["finding"].as_str().unwrap();
+    let rec = &a["record"]["findings"][fid];
+    assert_eq!(rec["code"], "drc_clearance", "{a}");
+    assert_eq!(rec["refs"], gap["refs"], "{a}");
+    assert_eq!(rec["from"], json!({"check": "drc", "id": from}), "{a}");
+}
+
 /// A recorded finding takes the code of any check (ryueda 22.F): ERC's,
 /// a part's, DRC's, PI's, a built-in rule's, a testbench measure's; a
 /// code no check reports is refused.

@@ -172,6 +172,7 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("from", Str, "The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F)."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
         key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
@@ -415,6 +416,7 @@ details! {
         key("rule", Str, "The user rule's full layered ID taken (ryueda 18.D)."),
         key("project", Str, "The project ID taken."),
         key("view", Str, "The view taken."),
+        key("from", Str, "The check finding's ID a review already adopted, under `id` (ryueda 22.F)."),
     ],
     Internal => [
         key("kernel", Str, "What ryukei said, as text."),

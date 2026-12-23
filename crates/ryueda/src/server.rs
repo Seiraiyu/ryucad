@@ -2288,6 +2288,8 @@ fn dispatch(
             refs,
             message,
             id,
+            from,
+            board,
             expected_revision,
         } => {
             check_revision(
@@ -2299,11 +2301,13 @@ fn dispatch(
                 session,
                 &review,
                 &crate::dreview::record::New {
-                    code: &code,
+                    code: code.as_deref(),
                     severity: severity.as_deref(),
                     refs: &refs,
-                    message: &message,
+                    message: message.as_deref(),
                     id: id.as_deref(),
+                    from: from.as_deref(),
+                    board: board.as_deref(),
                 },
             )
         }

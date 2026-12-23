@@ -6096,19 +6096,33 @@ enum ReviewRecordCmd {
     /// <design>:<path> or <design>:<path>/<pin>, or a board's object as
     /// its findings name it: <board>:<refdes>, <board>:<refdes>/<pad>,
     /// <board>:track/<id>, <board>:via/<id>, …), --message what you found.
+    /// Or --from a check finding's ID (as `check` or `review brief`
+    /// lists it) to adopt it: its code, severity, refs and message come
+    /// with it (--severity and --message override), and the record says
+    /// where it came from; --board names the board whose findings it is
+    /// in (the review's, or the project's one board, by default).
     /// --dry-run judges it without recording it.
     Finding {
         review: String,
-        #[arg(long)]
-        code: String,
+        #[arg(long, required_unless_present = "from", conflicts_with = "from")]
+        code: Option<String>,
         #[arg(long)]
         severity: Option<String>,
-        #[arg(long = "ref", required = true, value_name = "REF")]
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            required_unless_present = "from",
+            conflicts_with = "from"
+        )]
         refs: Vec<String>,
-        #[arg(long)]
-        message: String,
+        #[arg(long, required_unless_present = "from")]
+        message: Option<String>,
         #[arg(long)]
         id: Option<String>,
+        #[arg(long, value_name = "FINDING")]
+        from: Option<String>,
+        #[arg(long)]
+        board: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -9286,6 +9300,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs,
                 message,
                 id,
+                from,
+                board,
                 expect,
             } => Request::ReviewRecordFinding {
                 review: review.clone(),
@@ -9294,6 +9310,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: refs.clone(),
                 message: message.clone(),
                 id: id.clone(),
+                from: from.clone(),
+                board: board.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::Resolve {

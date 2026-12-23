@@ -23,6 +23,7 @@ invalid_document exit 1 "Invalid document"
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
+  from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
   series str A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
@@ -151,6 +152,7 @@ duplicate_id exit 1 "Duplicate ID"
   rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
+  from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
   part str The part asked for.
