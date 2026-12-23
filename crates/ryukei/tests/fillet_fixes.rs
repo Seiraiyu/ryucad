@@ -1424,3 +1424,34 @@ fn the_openings_curved_corners_take_what_flat_ones_do() {
     assert!(flat > 0.3 && flat < 0.5, "{flat}");
     near(curved, flat, 0.02);
 }
+
+/// #1844's corners with the uprights and the top arcs at unequal sizes, as
+/// the design asks of the bore side too: 0.5 and 1 mm each way, and 0.5 mm
+/// on all six. 2 mm uprights under 1 mm arcs are still `Overflow` (the
+/// docs' limit).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_openings_corners_take_unequal_sizes() {
+    let b = pedestal_body(50.0);
+    let opening = opening_edges(&b, 50.0);
+    let upright = |n: Name| {
+        let e = b.edges().find(|&e| b.edge(e).unwrap().name == n).unwrap();
+        let x = b.edge(e).unwrap();
+        !at(
+            b.vertex(x.start).unwrap().point.z,
+            b.vertex(x.end).unwrap().point.z,
+        )
+    };
+    for (up, top) in [(0.5, 1.0), (1.0, 0.5), (0.5, 0.5)] {
+        let blends: Vec<_> = opening
+            .iter()
+            .map(|&e| fillet(e, if upright(e) { up } else { top } * MM))
+            .collect();
+        let (f, _) = blend(K, &b, &blends).unwrap_or_else(|e| panic!("{up}/{top}: {e:?}"));
+        assert_eq!(check(&f), [], "{up}/{top}");
+        assert_eq!(check_intersections(&f), [], "{up}/{top}");
+    }
+}
