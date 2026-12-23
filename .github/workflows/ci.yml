@@ -1,15 +1,19 @@
 name: CI
 
 # The checks every pull request must pass: fmt, clippy, the unit tests
-# and the golden hashes on every platform, every test that isn't ignored
+# and the golden hashes on Linux and Windows (macOS: below), every test that isn't ignored
 # on Linux x64, the doctests, and the Python client. Linux x64 and
 # Windows build once each (build-linux-x64, build-windows) and pack the
 # build with `cargo nextest archive`; their test jobs run slices of the
-# archive and build nothing (ryucad 51.A, design 1504). arm and macOS
-# build and run in one job each. The rest (debug builds of every test on
-# every platform, the release suites, CPU levels, the devcontainer, the
-# installers) is full.yml's. Pushes to main run these checks too, and
-# only main saves the caches pull requests start from.
+# archive and build nothing (ryucad 51.A, design 1504). arm builds and
+# runs in one job. macOS runs only in full.yml, before every release and
+# nightly, never here (the owner's choice on 2026-12-23, for pull
+# requests' wall time: macOS runners queued for one to two hours): its
+# clippy, its unit tests and golden hashes, and the rest. The rest
+# (debug builds of every test on every platform, the release suites,
+# CPU levels, the devcontainer, the installers) is full.yml's as well.
+# Pushes to main run these checks too, and only main saves the caches
+# pull requests start from.
 #
 # main's merge queue runs the same jobs on each merge group (its commit
 # is the pull request merged onto the queue's main), so a pull request
@@ -17,6 +21,12 @@ name: CI
 # is skipped by event: a merge group runs every job a pull request
 # does. Merge groups read main's caches and never save their own
 # (their ref is gh-readonly-queue/main/..., not main).
+#
+# A push to main cancels main's older run still in progress, so a burst
+# of merges runs the newest commit, not a queue of runs, one a commit.
+# Each pull request's own run tested it before it merged, and a
+# cancelled main run's commits are covered by the newer run, which
+# includes them.
 on:
   push:
     branches: [main]
@@ -24,11 +34,12 @@ on:
   merge_group:
 
 concurrency:
-  # A new push to a pull request cancels its run in progress. A merge
-  # group has no pull request number, so its group is its own commit;
-  # the event keeps it apart from main's push of that same commit after
-  # the queue lands it.
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  # A new push to a pull request cancels its run in progress, and a push
+  # to main cancels main's (one group per branch). A merge group has no
+  # pull request number, so its group is its own commit; the event keeps
+  # it apart from main's push of that same commit after the queue lands
+  # it.
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -57,11 +68,12 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
+    # Not macOS: full.yml runs its clippy (see the header).
     name: clippy on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -346,18 +358,17 @@ jobs:
           if-no-files-found: error
 
   test:
-    # arm and macOS build and run in one job each: nothing there is
-    # built twice, so an archive would only add a transfer. Their unit
-    # tests and golden hashes, as before.
+    # arm builds and runs in one job: nothing there is built twice, so
+    # an archive would only add a transfer. Its unit tests and golden
+    # hashes, as before. macOS's are full.yml's (see the header).
     name: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    # macOS builds the workspace in 38 min on its three cores (report
-    # 1499), so it gets an hour; arm takes about 22.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
+    # arm takes about 22 min.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install

@@ -15,6 +15,7 @@ pub mod geom;
 pub mod help;
 pub mod history;
 pub mod keys;
+pub mod library;
 pub mod link;
 pub mod lintrules;
 pub mod lists;

@@ -385,6 +385,37 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// A footprint of any library alone as `board.scene` answers a board
+    /// (ryueda 19.E): its owners' polygons on every layer, the layers'
+    /// inks and the bounds, for a preview drawn as the board is.
+    #[serde(rename = "footprint.scene")]
+    FootprintScene { footprint: String },
+    /// A symbol of any library alone as `scene` answers a sheet (ryueda
+    /// 19.E): its units laid out on one sheet, their items and owners.
+    #[serde(rename = "symbol.scene")]
+    SymbolScene {
+        symbol: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<crate::schema::foreign::Theme>")]
+        theme: Option<ryusch::style::Theme>,
+    },
+    /// A symbol of any library alone as SVG or PNG (ryueda 19.E), cropped
+    /// to what it draws.
+    #[serde(rename = "symbol.render")]
+    SymbolRender {
+        symbol: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(with = "Option<crate::schema::foreign::Theme>")]
+        theme: Option<ryusch::style::Theme>,
+        /// PNG's pixels a millimetre (4 by default).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scale: Option<f32>,
+        format: crate::schemcmd::Format,
+    },
+    /// The datasheet to read for a library or placed component (ryueda
+    /// 19.E): the maker's where given, else the distributor's.
+    #[serde(rename = "libcomp.datasheet")]
+    LibcompDatasheet { libcomp: String },
     /// A footprint alone as PNG or SVG, drawn as a board draws it.
     #[serde(rename = "footprint.render")]
     FootprintRender {

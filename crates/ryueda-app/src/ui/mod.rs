@@ -9,6 +9,7 @@ pub mod comments;
 pub mod documents;
 pub mod filter;
 pub mod find;
+pub mod library;
 pub mod lintrules;
 pub mod platform;
 pub mod rules;

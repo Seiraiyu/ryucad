@@ -825,17 +825,14 @@ fn the_pedestals_feet_end_across_its_walls_smooth_runs() {
 /// main at df6b7f725 every case was refused `HealAmbiguous` there (the
 /// walk's `Ambiguous`). The sharp pedestal comes back whole; resized, it
 /// takes what `pedestal_feet` takes at the new size. Each foot here ends
-/// on the outer wall's side arc; a foot past its tangent vertex (W 50 at
-/// 2.2 mm and more) is a later stage's.
+/// on the outer wall's side arc; a foot past its tangent vertex is
+/// #1948's, below.
 #[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "slow in a debug build: full.yml runs it in release"
 )]
 fn the_pedestals_feet_are_deleted_and_resized() {
-    use ryukei::tweak::{DeleteBlends, delete_blends, resize_blends};
-    use std::collections::BTreeSet;
-    let mm3 = 1e-9;
     for (w, r, to) in [
         (50.0, 1.0, 1.5),
         (50.0, 2.1, 1.0),
@@ -843,42 +840,76 @@ fn the_pedestals_feet_are_deleted_and_resized() {
         (46.0, 2.0, 3.0),
         (46.0, 3.0, 2.0),
     ] {
-        let (b, f) = pedestal_feet(w, r);
-        let before: BTreeSet<Name> = b.faces().map(|x| b.face(x).unwrap().name).collect();
-        let feet: Vec<Name> = f
-            .faces()
-            .map(|x| f.face(x).unwrap().name)
-            .filter(|n| !before.contains(n))
-            .collect();
-        assert_eq!(feet.len(), 2, "W {w} r {r}: {feet:?}");
-        let spec = DeleteBlends {
-            max_size: None,
-            faces: feet.clone(),
-            options: Default::default(),
-        };
-        let (d, _) = delete_blends(OpKey(0x33), &f, &spec)
-            .unwrap_or_else(|e| panic!("W {w} r {r}: delete {e:?}"));
-        assert_eq!(check(&d), [], "W {w} r {r}");
-        assert_eq!(check_intersections(&d), [], "W {w} r {r}");
-        near(
-            volume(&d, 2e-7) / mm3,
-            volume(&b, 2e-7) / mm3,
-            2.0 * chord_bound(r, 2.0 * 8.0),
-        );
-        let sizes: Vec<(Name, BlendKind)> = feet
-            .iter()
-            .map(|&n| (n, BlendKind::Fillet { radius: to * MM }))
-            .collect();
-        let (z, _) = resize_blends(OpKey(0x33), &f, &sizes)
-            .unwrap_or_else(|e| panic!("W {w} r {r} to {to}: resize {e:?}"));
-        assert_eq!(check(&z), [], "W {w} r {r} to {to}");
-        assert_eq!(check_intersections(&z), [], "W {w} r {r} to {to}");
-        near(
-            (volume(&b, 2e-7) - volume(&z, 2e-7)) / mm3,
-            pedestal_feet_taken(w, to),
-            2.0 * chord_bound(to, 2.0 * 8.0),
-        );
+        delete_and_resize_feet(w, r, to);
     }
+}
+
+/// #1948: the pedestal's feet deleted and resized where each foot runs
+/// past the outer wall's tangent vertex (x = 27.19 mm) onto its corner
+/// arc: W 50 at 2.2 mm and more. The outer corner cylinder is then a
+/// working face, and on main at dd86b8790 every case was refused
+/// `HealAmbiguous`. W 46 at the same sizes stays on the side arc: the
+/// controls.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_pedestals_feet_past_the_outer_tangent_are_deleted_and_resized() {
+    for (w, r, to) in [
+        (50.0, 2.2, 1.5),
+        (50.0, 2.5, 1.5),
+        (50.0, 3.0, 1.5),
+        (50.0, 4.0, 1.5),
+        (46.0, 2.5, 1.5),
+        (46.0, 4.0, 1.5),
+    ] {
+        delete_and_resize_feet(w, r, to);
+    }
+}
+
+/// The pedestal's feet of `r` mm at `w` deleted, checked against the
+/// sharp pedestal's volume, then resized to `to` mm and checked against
+/// what `pedestal_feet` takes at that size.
+fn delete_and_resize_feet(w: f64, r: f64, to: f64) {
+    use ryukei::tweak::{DeleteBlends, delete_blends, resize_blends};
+    use std::collections::BTreeSet;
+    let mm3 = 1e-9;
+    let (b, f) = pedestal_feet(w, r);
+    let before: BTreeSet<Name> = b.faces().map(|x| b.face(x).unwrap().name).collect();
+    let feet: Vec<Name> = f
+        .faces()
+        .map(|x| f.face(x).unwrap().name)
+        .filter(|n| !before.contains(n))
+        .collect();
+    assert_eq!(feet.len(), 2, "W {w} r {r}: {feet:?}");
+    let spec = DeleteBlends {
+        max_size: None,
+        faces: feet.clone(),
+        options: Default::default(),
+    };
+    let (d, _) = delete_blends(OpKey(0x33), &f, &spec)
+        .unwrap_or_else(|e| panic!("W {w} r {r}: delete {e:?}"));
+    assert_eq!(check(&d), [], "W {w} r {r}");
+    assert_eq!(check_intersections(&d), [], "W {w} r {r}");
+    near(
+        volume(&d, 2e-7) / mm3,
+        volume(&b, 2e-7) / mm3,
+        2.0 * chord_bound(r, 2.0 * 8.0),
+    );
+    let sizes: Vec<(Name, BlendKind)> = feet
+        .iter()
+        .map(|&n| (n, BlendKind::Fillet { radius: to * MM }))
+        .collect();
+    let (z, _) = resize_blends(OpKey(0x33), &f, &sizes)
+        .unwrap_or_else(|e| panic!("W {w} r {r} to {to}: resize {e:?}"));
+    assert_eq!(check(&z), [], "W {w} r {r} to {to}");
+    assert_eq!(check_intersections(&z), [], "W {w} r {r} to {to}");
+    near(
+        (volume(&b, 2e-7) - volume(&z, 2e-7)) / mm3,
+        pedestal_feet_taken(w, to),
+        2.0 * chord_bound(to, 2.0 * 8.0),
+    );
 }
 
 /// The fuzz target's runs (`blend_bytes::run_case`), every corner, notch

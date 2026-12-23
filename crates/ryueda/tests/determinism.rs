@@ -1444,6 +1444,54 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
     }
 }
 
+/// The buck's library alone (ryueda 19.E): `symbol scene` of the
+/// TPS54331 in both themes and `footprint scene` of its HSOP-8 and of
+/// the 0603, each its canonical answer's hash, alike on one thread and
+/// eight; and `symbol render`'s SVG.
+fn buck_library(golden: &mut Golden, at: &Path) {
+    let hash = |b: &[u8]| blake3::hash(b).to_hex()[..32].to_owned();
+    let mut first: Option<BTreeMap<String, String>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("library{threads}")).join("board");
+        make_buck(&board, 1);
+        let mut got = BTreeMap::new();
+        for theme in ["light", "dark"] {
+            let v = ryueda(
+                &board,
+                threads,
+                &["symbol", "scene", "tps54331", "--theme", theme],
+            );
+            got.insert(
+                format!("symbol.scene.tps54331.{theme}"),
+                hash(ryueda::canonical::to_string(&v).as_bytes()),
+            );
+        }
+        for fp in ["hsop8_ep", "r_0603"] {
+            let v = ryueda(&board, threads, &["footprint", "scene", fp]);
+            got.insert(
+                format!("footprint.scene.{fp}"),
+                hash(ryueda::canonical::to_string(&v).as_bytes()),
+            );
+        }
+        ryueda(
+            &board,
+            threads,
+            &["symbol", "render", "tps54331", "--out", "u.svg"],
+        );
+        got.insert(
+            "symbol.render.tps54331.svg".to_owned(),
+            hash(&std::fs::read(board.join("u.svg")).unwrap()),
+        );
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(f, &got, "one thread and eight differ"),
+        }
+    }
+    for (name, h) in first.unwrap() {
+        golden.got.insert(format!("library.buck.{name}"), h);
+    }
+}
+
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
 /// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
@@ -4432,6 +4480,7 @@ fn the_buck_board_is_bit_exact() {
     buck_queries(&mut golden, &dir.path().join("buck"));
     buck_search(&mut golden, &dir.path().join("buck"));
     buck_documents(&mut golden, &dir.path().join("buck"));
+    buck_library(&mut golden, &dir.path().join("buck"));
     golden.finish();
 }
 

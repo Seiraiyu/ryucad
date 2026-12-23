@@ -72,6 +72,33 @@
         }
       }
     },
+    "flat-pack-card": {
+      "check": {
+        "codes": {},
+        "errors": 0,
+        "warnings": 0
+      },
+      "drawings": {},
+      "parts": {
+        "card": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 6,
+          "kind": "part",
+          "solids": {
+            "card": {
+              "counts": {
+                "edges": 843,
+                "faces": 317,
+                "vertices": 562
+              },
+              "hash": "9b68f963c820aa4532ed2617522a6de1",
+              "shown": "engraving"
+            }
+          }
+        }
+      }
+    },
     "gearbox": {
       "check": {
         "codes": {
