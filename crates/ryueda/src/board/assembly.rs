@@ -101,7 +101,7 @@ fn csv_line(out: &mut String, cells: &[String]) {
 
 /// Millidegrees as degrees with as few decimals as hold them: `90`,
 /// `45.5`.
-fn degrees(mdeg: i64) -> String {
+pub(crate) fn degrees(mdeg: i64) -> String {
     let (d, m) = (mdeg / 1000, (mdeg % 1000).abs());
     if m == 0 {
         d.to_string()

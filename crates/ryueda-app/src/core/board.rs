@@ -239,6 +239,8 @@ pub struct Board {
     pub ratsnest: Vec<Link>,
     pub findings: Vec<Finding>,
     pub unplaced: Vec<String>,
+    /// Each net's name by its ID (#1587): what the window shows of a net.
+    pub nets: BTreeMap<String, String>,
     /// What the board is compared against, when the answer is a compare
     /// (plan 14.B).
     pub compare: Option<BoardCompare>,
@@ -350,12 +352,18 @@ impl Board {
             ratsnest: each(&v["ratsnest"], parse_link),
             findings: each(&v["findings"], parse_finding),
             unplaced: strings(&v["unplaced"]),
+            nets: names(&v["nets"]),
             compare: v
                 .get("against")
                 .filter(|a| a.is_object())
                 .map(|a| parse_compare(a, v))
                 .transpose()?,
         })
+    }
+
+    /// A net's name (#1587), or its ID when the answer names none.
+    pub fn net_name<'a>(&'a self, id: &'a str) -> &'a str {
+        self.nets.get(id).map_or(id, String::as_str)
     }
 
     /// The hashes the window holds, for `have`.
@@ -1273,6 +1281,25 @@ pub fn alt_pick(board: &Board, reference: String) -> String {
             _ => reference,
         },
         _ => reference,
+    }
+}
+
+/// A `nets` map of IDs to names (#1587): empty when absent, as from a
+/// daemon that sends none.
+pub fn names(v: &Value) -> BTreeMap<String, String> {
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(k, n)| Some((k.clone(), n.as_str()?.to_owned())))
+        .collect()
+}
+
+/// A net as the window labels it (#1587): its name, and its ID beside it
+/// when the two differ.
+pub fn net_label(nets: &BTreeMap<String, String>, id: &str) -> String {
+    match nets.get(id) {
+        Some(n) if n != id => format!("{n} ({id})"),
+        _ => id.to_owned(),
     }
 }
 

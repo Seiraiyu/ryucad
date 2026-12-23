@@ -940,10 +940,12 @@ impl Footprint {
         out
     }
 
-    /// The pad numbers, each once, in order.
+    /// The pad numbers, each once, in order. An NPTH hole numbered `""`
+    /// has none: it is a hole, with no pin to want (#1573).
     pub fn numbers(&self) -> std::collections::BTreeSet<&str> {
         self.pads
             .values()
+            .filter(|p| !(p.kind == PadKind::Npth && p.number.as_deref() == Some("")))
             .filter_map(|p| p.number.as_deref())
             .collect()
     }

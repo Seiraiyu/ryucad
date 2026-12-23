@@ -1058,6 +1058,29 @@ fn dispatch(
             label,
             latest,
             working,
+            style: true,
+            expected_revision,
+        } => {
+            let [alias] = components.as_slice() else {
+                return Err(Error::new(
+                    Code::Usage,
+                    "lib pin --style takes one library alias",
+                ));
+            };
+            if label.is_some() || latest || working {
+                return Err(Error::new(
+                    Code::Usage,
+                    "lib pin --style takes none of --label, --latest or --working",
+                ));
+            }
+            crate::libdeps::pin_style(session, alias, expected_revision.as_deref())
+        }
+        Request::LibPin {
+            components,
+            label,
+            latest,
+            working,
+            style: false,
             expected_revision,
         } => {
             use crate::libdeps::Choice;
@@ -1293,6 +1316,7 @@ fn dispatch(
         Request::FootprintCreate {
             name,
             id,
+            from,
             mount,
             height,
             ops,
@@ -1301,6 +1325,7 @@ fn dispatch(
             session,
             &name,
             id.as_deref(),
+            from.as_deref(),
             mount.as_deref(),
             height.as_deref(),
             &ops,
@@ -1749,6 +1774,7 @@ fn dispatch(
             group,
             ungroup,
             ref_at,
+            ref_at_board,
             ref_rotation,
             ref_hide,
             ref_show,
@@ -1759,7 +1785,7 @@ fn dispatch(
                 "ref": r#ref, "at": at, "rotation": rotation, "side": side,
                 "near": near, "edge": edge, "within": within, "hold_side": hold_side,
                 "unconstrain": unconstrain, "group": group, "ungroup": ungroup,
-                "ref_at": ref_at, "ref_rotation": ref_rotation,
+                "ref_at": ref_at, "ref_at_board": ref_at_board, "ref_rotation": ref_rotation,
                 "ref_hide": ref_hide, "ref_show": ref_show,
             });
             let asks = if ops.is_none() && r#ref.is_none() {

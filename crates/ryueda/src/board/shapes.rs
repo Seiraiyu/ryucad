@@ -97,6 +97,15 @@ pub struct DesignatorInfo {
     pub layer: String,
     /// Its strokes, placed.
     pub shape: Shape,
+    /// Its field's offset from the part, in the part's frame
+    /// (`--ref-at`), nanometres.
+    pub field_at: [i64; 2],
+    /// Its part's place and rotation: where `--ref-at` is measured from
+    /// and what it turns with (#1488).
+    pub part_at: [i64; 2],
+    pub part_mdeg: i64,
+    /// On the bottom side (the part's frame mirrored).
+    pub bottom: bool,
 }
 
 /// A keepout as placed: the board's own, or a part's.
@@ -401,6 +410,9 @@ pub struct BoardShapes {
     /// The board's id, as references start (`<id>:outline`); empty in
     /// shapes made by hand.
     pub id: String,
+    /// Each net's flattened name by its local ID, for the scene and the
+    /// app (#1587); read fresh with every build, in no hash.
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 impl BoardShapes {
@@ -716,6 +728,9 @@ pub struct Pieces {
     pub base: [u8; 32],
     pub order: Vec<Obj>,
     pub by: BTreeMap<Obj, ([u8; 32], std::sync::Arc<ObjShapes>)>,
+    /// Each net's flattened name by its local ID (#1587): read with the
+    /// occurrences, never hashed (names draw nothing).
+    pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
 fn unsupported(o: &Occ, why: &str) -> Fault {
@@ -959,6 +974,10 @@ fn one(
                     refdes: refdes.clone(),
                     layer: layer.clone(),
                     shape: s.placed(&place, Polarity::Positive),
+                    field_at: fl.at,
+                    part_at: [place.at.x, place.at.y],
+                    part_mdeg: i64::from(place.rot.get()),
+                    bottom: flipped,
                 });
             }
             put(&mut out, &layer, s);
@@ -1021,6 +1040,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
         value: Some(f.name.clone()),
         footprint_ref: None,
         footprint: Some(f),
+        home: None,
         footprint_error: None,
         nets: BTreeMap::new(),
         dnp: false,
@@ -1127,7 +1147,8 @@ fn fine(faults: &[Fault]) -> bool {
 /// as they did in `prev` keep `prev`'s pieces (Task 4 of ryueda 7.E).
 pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Pieces> {
     let (file, preset, n) = base_of(p, b)?;
-    let (_, occs) = occ::occurrences(p, &file.design)?;
+    let (nl, occs) = occ::occurrences(p, &file.design)?;
+    let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let board = b.id.to_string();
     let json = |v: &dyn erased::Json| v.json();
     let base = hash_of(&[
@@ -1167,6 +1188,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
         .collect();
     let mut out = Pieces {
         base,
+        net_names,
         ..Pieces::default()
     };
     // Each object: its key, its hash, and its piece (kept or built).
@@ -1537,6 +1559,7 @@ pub fn assemble(
         copper_layers: n,
         name: file.name.clone(),
         id: board.clone(),
+        net_names: ps.net_names.clone(),
         ..BoardShapes::default()
     };
     let mut notices = Vec::new();
@@ -2659,6 +2682,7 @@ pub(crate) mod tests {
                 value: None,
                 footprint_ref: None,
                 footprint: Some(&f),
+                home: None,
                 footprint_error: None,
                 nets: BTreeMap::new(),
                 dnp: false,

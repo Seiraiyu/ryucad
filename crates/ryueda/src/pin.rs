@@ -329,6 +329,15 @@ fn from_reader(
         }
     }
     let mut lib = library::load(&out, alias.as_str(), base)?;
+    // A snapshot has no working tree to read its models from again: they
+    // are kept (#1477), for `board mcad`.
+    for (file, m) in &mut lib.models {
+        let at = join(
+            base,
+            &format!("{}/{}/{file}", library::DIR, library::MODELS),
+        );
+        m.bytes = out.get(&at).map(|b| std::sync::Arc::from(b.as_slice()));
+    }
     library::judge_own(&mut lib);
     Ok(lib)
 }

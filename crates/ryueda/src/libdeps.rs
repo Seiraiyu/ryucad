@@ -62,6 +62,44 @@ pub fn wanted_labels(m: &Manifest) -> BTreeSet<Wanted> {
         .collect()
 }
 
+/// The alias the organisation style comes from, when its library is in
+/// another repository (#1472): its style is read at a commit the lock
+/// pins, as its components are.
+pub fn styled(m: &Manifest) -> Option<(&Id, &Alias)> {
+    let alias = m.schematic.style_from.as_ref()?;
+    let a = m.libraries.get(alias)?;
+    (a.url.is_some() && a.project.is_some()).then_some((alias, a))
+}
+
+/// The newest commit of `locked`'s release branch, as fetched: where a
+/// style pin is made or moved (#1472).
+fn style_tip(
+    reader: &mut ryupdm::deps::read::Reader,
+    project: &ProjectId,
+    alias: &Id,
+    locked: &Locked,
+) -> Result<String> {
+    let repo = reader.repo(&locked.url)?.ok_or_else(|| {
+        ryupdm::deps::read::not_fetched_with(
+            project,
+            &locked.url,
+            &format!("library {alias}"),
+            &EDA,
+        )
+    })?;
+    ryupdm::deps::tip(&repo, &locked.release_branch)?.ok_or_else(|| {
+        Error::new(
+            Code::StyleInvalid,
+            format!(
+                "{alias}'s release branch {} isn't in its repository, so its style can't be pinned",
+                locked.release_branch
+            ),
+        )
+        .with("path", MANIFEST)
+        .with("pointer", "/schematic/style_from")
+    })
+}
+
 /// What the lock lacks, and what it holds that nothing pins.
 pub fn judge(m: &Manifest, lock: &Lock) -> (Vec<Wanted>, Vec<Wanted>) {
     let wanted = wanted_labels(m);
@@ -95,7 +133,8 @@ pub fn relock(
         let (Some(url), Some(project)) = (&a.url, &a.project) else {
             continue;
         };
-        if a.labels.is_empty() {
+        let style = styled(m).is_some_and(|(s, _)| s == alias);
+        if a.labels.is_empty() && !style {
             continue;
         }
         let kept = old
@@ -121,6 +160,7 @@ pub fn relock(
             release_branch: branch,
             via: Vec::new(),
             labels: Default::default(),
+            style: None,
         };
         for (c, label) in &a.labels {
             let key = (c.clone(), label.clone());
@@ -129,6 +169,14 @@ pub fn relock(
                 _ => ryupdm::deps::read::official_with(reader, project, &locked, c, label, &EDA)?,
             };
             locked.labels.insert(key, l);
+        }
+        // The organisation style's commit (#1472): kept from `old` unless
+        // `renew` names its project, else its release branch's tip.
+        if style {
+            locked.style = match kept.and_then(|k| k.style.clone()) {
+                Some(c) if !renew.contains(project) => Some(c),
+                _ => Some(style_tip(reader, project, alias, &locked)?),
+            };
         }
         out.projects.insert(project.clone(), locked);
     }
@@ -531,12 +579,12 @@ pub fn update(
         .filter(|(alias, a)| chosen(alias) && a.url.is_some())
         .filter_map(|(_, a)| a.project.clone())
         .collect();
-    let lock = if wanted_labels(&next).is_empty() {
+    let lock = if wanted_labels(&next).is_empty() && styled(&next).is_none() {
         Lock::default()
     } else {
         crate::pin::with_reader(&*session.pins, |r| relock(r, &next, old.as_ref(), &renew))?
     };
-    let relocked: Vec<Value> = lock
+    let mut relocked: Vec<Value> = lock
         .projects
         .iter()
         .flat_map(|(p, l)| {
@@ -549,6 +597,18 @@ pub fn update(
             })
         })
         .collect();
+    // The organisation style's pin, moved to its branch's tip (#1472).
+    for (p, l) in &lock.projects {
+        let was = old
+            .as_ref()
+            .and_then(|o| o.projects.get(p))
+            .and_then(|o| o.style.clone());
+        if let Some(now) = &l.style
+            && was.as_ref() != Some(now)
+        {
+            relocked.push(json!({"project": p, "style": true, "from": was, "to": now}));
+        }
+    }
     let text = lock_text(&lock);
     let before = session
         .files()
@@ -798,6 +858,84 @@ pub fn pin(
     Ok(json!({"pinned": pinned, "revision": session.project().revision}))
 }
 
+/// `lib.pin --style` (#1472): the organisation style's `style.json`
+/// pinned at the newest commit of its library's release branch, in the
+/// lock, as a component's label is. Only a library in another repository
+/// is pinned (one in this repository is read from its working tree), and
+/// only the one the project's style comes from (`project edit
+/// --style-from`, which pins it when it isn't yet).
+pub fn pin_style(session: &mut Session, alias: &str, expected: Option<&str>) -> Result<Value> {
+    let p = session.project();
+    crate::server::check_revision("the project", &p.revision, expected)?;
+    let alias = Id::parse(alias, "library alias")?;
+    let m = p.manifest.clone();
+    let a = m.libraries.get(&alias).cloned().ok_or_else(|| {
+        Error::new(
+            Code::LibraryMissing,
+            format!("the project names no library {alias}"),
+        )
+        .with("alias", &alias)
+    })?;
+    if a.url.is_none() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "{alias} is in this repository: its style is read from its working tree, never pinned"
+            ),
+        )
+        .with("param", "style")
+        .with("alias", &alias));
+    }
+    let Some((_, a)) = styled(&m).filter(|(s, _)| **s == alias) else {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "the project's style doesn't come from {alias}: `ryueda project edit --style-from {alias}` takes it, pinned"
+            ),
+        )
+        .with("param", "style")
+        .with("alias", &alias));
+    };
+    let project = a.project.clone().expect("styled names a project");
+    let old = session.lock();
+    let lock = crate::pin::with_reader(&*session.pins, |r| {
+        let mut l = relock(r, &m, old.as_ref(), &Default::default())?;
+        let locked = l
+            .projects
+            .get_mut(&project)
+            .expect("relock locks the style");
+        locked.style = Some(style_tip(r, &project, &alias, locked)?);
+        Ok(l)
+    })?;
+    let from = old
+        .as_ref()
+        .and_then(|o| o.projects.get(&project))
+        .and_then(|l| l.style.clone());
+    let to = lock.projects[&project].style.clone();
+    crate::write::commit(
+        session,
+        "lib pin",
+        crate::write::Writes(vec![(LOCK.to_owned(), lock_text(&lock))]),
+    )?;
+    Ok(json!({
+        "pinned": [{"alias": alias, "style": true, "from": from, "to": to}],
+        "revision": session.project().revision,
+    }))
+}
+
+/// The organisation style's pin when its release branch has moved past
+/// it (#1472), for `lib outdated`.
+fn style_outdated(session: &mut Session) -> Option<Value> {
+    let m = session.project().manifest.clone();
+    let (alias, a) = styled(&m)?;
+    let project = a.project.clone()?;
+    let lock = session.lock()?;
+    let l = lock.projects.get(&project)?;
+    let pinned = l.style.clone()?;
+    let tip = crate::pin::with_reader(&*session.pins, |r| style_tip(r, &project, alias, l)).ok()?;
+    (tip != pinned).then(|| json!({"alias": alias, "style": true, "pinned": pinned, "latest": tip}))
+}
+
 /// The lock a pin of `alias/c` at `label` would read through: the
 /// session's, with that label locked for a library in another
 /// repository.
@@ -834,10 +972,11 @@ pub(crate) fn relock_writes(
         .files()
         .get(LOCK)
         .map(|b| String::from_utf8_lossy(b).into_owned());
-    if wanted_labels(m).is_empty() && before.is_none() {
+    let wanted = !wanted_labels(m).is_empty() || styled(m).is_some();
+    if !wanted && before.is_none() {
         return Ok(Vec::new());
     }
-    let lock = if wanted_labels(m).is_empty() {
+    let lock = if !wanted {
         Lock::default()
     } else {
         crate::pin::with_reader(&*session.pins, |r| {
@@ -962,6 +1101,7 @@ pub fn outdated(session: &mut Session) -> Result<Value> {
         .into_iter()
         .filter(|f| f["code"] == "component_outdated")
         .map(|f| f["details"].clone())
+        .chain(style_outdated(session))
         .collect();
     Ok(json!({"outdated": list}))
 }

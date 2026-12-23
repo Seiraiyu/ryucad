@@ -406,6 +406,62 @@ fn components_release_with_all_become_official_tag_and_go_modified() {
     }
 }
 
+/// #1473: records on a branch that isn't the release branch. `release
+/// list`, `check` and `sync` warn `release_branch_missing`, naming the
+/// branch checked out, ryueda's own settings command and the branches the
+/// repository has; naming the branch there is quiets them.
+#[test]
+fn a_missing_release_branch_is_a_warning() {
+    for daemon in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (top, run) = (d.path().join("repo"), d.path().join("run"));
+        std::fs::create_dir_all(&top).unwrap();
+        let (lib, _) = library(&top, &run, daemon);
+        ok(&lib, &run, daemon, &["release", "propose", "--all"]);
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-q", "-m", "release A"]);
+        git(&top, &["branch", "-m", "master"]);
+        for args in [
+            &["release", "list"][..],
+            &["release", "check"],
+            &["release", "sync"],
+        ] {
+            let v = ok(&lib, &run, daemon, args);
+            let f = &v["findings"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{args:?}: {v}"))[0];
+            assert_eq!(f["code"], "release_branch_missing", "{args:?}: {v}");
+            assert_eq!(f["severity"], "warning", "{v}");
+            assert_eq!(f["details"]["release_branch"], "main", "{v}");
+            assert_eq!(f["details"]["current"], "master", "{v}");
+            assert_eq!(f["details"]["branches"], json!(["master"]), "{v}");
+            let m = f["message"].as_str().unwrap();
+            assert!(
+                m.contains("`ryueda pdm configure --release-branch master`"),
+                "{m}"
+            );
+        }
+        ok(
+            &lib,
+            &run,
+            daemon,
+            &["pdm", "configure", "--release-branch", "master"],
+        );
+        let v = ok(&lib, &run, daemon, &["release", "check"]);
+        assert!(
+            v["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f["code"] != "release_branch_missing"),
+            "{v}"
+        );
+        if daemon {
+            ok(&lib, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
 #[test]
 fn approvals_are_verified_offline_from_the_services_tags() {
     use ryupdm::attest::{TEST_SEED, hex, public_key, test_key_id};
@@ -1100,6 +1156,389 @@ fn a_library_in_another_repository_is_fetched_pinned_updated_and_refused_when_re
             ok(&board, &run, true, &["daemon", "stop"]);
         }
     }
+}
+
+/// #1472 (#1486): the organisation style from a library in another
+/// repository. `project edit --style-from` pins its `style.json` in the
+/// lock at its release branch's tip; its locks hold; `lib outdated` and
+/// `lib update` move it as they move a component's label.
+#[test]
+fn an_organisation_style_from_another_repository_is_pinned() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, _) = library(&libs, &run, false);
+    let style = |title: &str| {
+        format!(
+            r#"{{"kind": "ryueda.style", "format": 1, "locks": ["title_block"], "title_block": {{"title": "{title}"}}}}"#
+        )
+    };
+    std::fs::write(lib.join("style.json"), style("{title}")).unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style"]);
+    let first = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let url = format!("file://{}", libs.display());
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "--url", &url, "--path", "lib"],
+    );
+    // The organisation's title reads {title}, locked: the project sets
+    // the property first, as the write guard refuses an error it brings.
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--property", "title=Breakout"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--style-from", "passives"],
+    );
+    let lock: Value =
+        serde_json::from_slice(&std::fs::read(board.join("ryueda.lock")).unwrap()).unwrap();
+    let pinned = lock["projects"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()["style"]
+        .clone();
+    assert_eq!(pinned, json!(first), "{lock}");
+    // The style is read at the pin: unsetting the property it locks is
+    // refused, naming the pinned file.
+    let (code, v) = ryueda(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--unset-property", "title"],
+    );
+    assert_ne!(code, 0, "{v}");
+    let text = v.to_string();
+    assert!(text.contains("title_block_property_unset"), "{v}");
+    assert!(text.contains("@passives/style.json"), "{v}");
+    let (_, v) = ryueda(&board, &run, false, &["check"]);
+    assert!(!v.to_string().contains("title_block_property_unset"), "{v}");
+    // The project's own style may not set a locked field.
+    std::fs::write(
+        board.join("style.json"),
+        r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "Mine"}}"#,
+    )
+    .unwrap();
+    let (_, v) = ryueda(&board, &run, false, &["check"]);
+    assert!(v.to_string().contains("style_locked"), "{v}");
+    std::fs::remove_file(board.join("style.json")).unwrap();
+    // The library's style moves on: outdated, then updated.
+    std::fs::write(lib.join("style.json"), style("{design}")).unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style again"]);
+    let second = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    ok(&board, &run, false, &["lib", "fetch"]);
+    let o = ok(&board, &run, false, &["lib", "outdated"]);
+    let entry = o["outdated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["style"] == true)
+        .unwrap_or_else(|| panic!("{o}"))
+        .clone();
+    assert_eq!(
+        (entry["pinned"].clone(), entry["latest"].clone()),
+        (json!(first), json!(second)),
+        "{o}"
+    );
+    let u = ok(&board, &run, false, &["lib", "update"]);
+    assert!(u.to_string().contains(&second), "{u}");
+    let o = ok(&board, &run, false, &["lib", "outdated"]);
+    assert!(
+        o["outdated"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["style"] != true),
+        "{o}"
+    );
+    // `lib pin --style` refuses an alias the style doesn't come from.
+    let (code, v) = ryueda(&board, &run, false, &["lib", "pin", "self", "--style"]);
+    assert_ne!(code, 0, "{v}");
+}
+
+/// #1472, review: doctor's lock repair keeps the organisation style's
+/// pin, and a lock that lacks it is an issue repaired like a label's.
+#[test]
+fn doctor_keeps_and_restores_the_style_pin() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, _) = library(&libs, &run, false);
+    std::fs::write(
+        lib.join("style.json"),
+        r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "{title}"}}"#,
+    )
+    .unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style"]);
+    let tip = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let url = format!("file://{}", libs.display());
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "--url", &url, "--path", "lib"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--style-from", "passives"],
+    );
+    let lock_path = board.join("ryueda.lock");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&lock_path).unwrap()).unwrap() };
+    let project = read()["projects"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    let repaired = |code: &str| -> Value {
+        let (_, v) = ryueda(&board, &run, false, &["doctor"]);
+        let issue = v["result"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["code"] == code)
+            .unwrap_or_else(|| panic!("doctor reports {code}: {v}"))
+            .clone();
+        let id = issue["repairs"][0]["id"].as_str().unwrap().to_owned();
+        let (c, r) = ryueda(&board, &run, false, &["doctor", "--repair", &id]);
+        assert_eq!(c, 0, "{r}");
+        read()
+    };
+    // A stale label nothing pins: the repair drops it, keeping the style.
+    let mut l = read();
+    l["projects"][&project]["labels"]["r_stale/A1"] =
+        json!({"commit": tip, "content": "0".repeat(64)});
+    std::fs::write(
+        &lock_path,
+        format!("{}\n", serde_json::to_string_pretty(&l).unwrap()),
+    )
+    .unwrap();
+    let after = repaired("lock_unused");
+    assert_eq!(after["projects"][&project]["style"], json!(tip), "{after}");
+    assert_eq!(after["projects"][&project]["labels"], json!({}), "{after}");
+    // The style's pin lost by hand: reported, and written again.
+    let mut l = read();
+    l["projects"][&project]
+        .as_object_mut()
+        .unwrap()
+        .remove("style");
+    std::fs::write(
+        &lock_path,
+        format!("{}\n", serde_json::to_string_pretty(&l).unwrap()),
+    )
+    .unwrap();
+    let after = repaired("dependency_unlocked");
+    assert_eq!(after["projects"][&project]["style"], json!(tip), "{after}");
+}
+
+/// #1477: a footprint pinned from another repository keeps its model's
+/// bytes, and `board mcad` writes them; the design project has no copy.
+#[test]
+fn a_pinned_librarys_models_go_into_the_pcba() {
+    let model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    pinned_models_go_into_the_pcba(model);
+}
+
+/// Review of #1477: a pinned model whose bytes aren't UTF-8 (real STEP
+/// files carry Latin-1 names) is written byte for byte, not dropped.
+#[test]
+fn a_pinned_latin_1_model_goes_into_the_pcba() {
+    let mut model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    let at = model.windows(10).position(|w| w == b"FILE_NAME(").unwrap() + 11;
+    model.splice(at..at, *b"caf\xe9 ");
+    assert!(std::str::from_utf8(&model).is_err());
+    pinned_models_go_into_the_pcba(model);
+}
+
+fn pinned_models_go_into_the_pcba(model: Vec<u8>) {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, parts) = library(&libs, &run, false);
+    let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
+    std::fs::create_dir_all(lib.join("library/models")).unwrap();
+    std::fs::write(lib.join("library/models/box_1x2x3.step"), &model).unwrap();
+    let c: Value = serde_json::from_slice(
+        &std::fs::read(lib.join(format!("library/components/{comp}.json"))).unwrap(),
+    )
+    .unwrap();
+    let fp = c["footprints"][0]["footprint"]["id"].as_str().unwrap();
+    ok(
+        &lib,
+        &run,
+        false,
+        &[
+            "footprint",
+            "edit",
+            fp,
+            "--ops",
+            r#"[{"op": "add", "model": null, "path": "library/models/box_1x2x3.step"}]"#,
+        ],
+    );
+    ok(&lib, &run, false, &["release", "propose", "--all"]);
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "library A"]);
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let url = format!("file://{}", libs.display());
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "--url", &url, "--path", "lib"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "pin", &format!("passives/{comp}"), "--latest"],
+    );
+    place_from_passives(&board, &comp);
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    assert!(
+        !board.join("library/models").exists(),
+        "no copy in the design"
+    );
+    let a = ok(
+        &board,
+        &run,
+        false,
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+    );
+    assert_eq!(a["counts"]["models"], 1, "{a}");
+    assert_eq!(a["findings"], json!([]), "{a}");
+    assert!(
+        a["models"][0].get("text").is_none(),
+        "the text goes to the file: {a}"
+    );
+    let b3 = blake3::hash(&model).to_hex().to_string();
+    assert_eq!(
+        std::fs::read(board.join(format!("m/models/{b3}.step"))).unwrap(),
+        model
+    );
+}
+
+/// #1477, review: a design library's component whose footprint is in
+/// another library (unpinned, its working tree) has its models looked up
+/// where the footprint was read, not in the component's library.
+#[test]
+fn a_footprint_from_another_library_brings_its_models() {
+    let d = tempfile::tempdir().unwrap();
+    let run = d.path().join("run");
+    let libs = d.path().join("libs");
+    std::fs::create_dir_all(&libs).unwrap();
+    let (lib, parts) = library(&libs, &run, false);
+    let comp = parts.iter().find(|p| p.starts_with("r_")).unwrap().clone();
+    let model = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(lib.join("library/models")).unwrap();
+    std::fs::write(lib.join("library/models/box_1x2x3.step"), &model).unwrap();
+    let c: Value = serde_json::from_slice(
+        &std::fs::read(lib.join(format!("library/components/{comp}.json"))).unwrap(),
+    )
+    .unwrap();
+    let fp = c["footprints"][0]["footprint"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(
+        &lib,
+        &run,
+        false,
+        &[
+            "footprint",
+            "edit",
+            &fp,
+            "--ops",
+            r#"[{"op": "add", "model": null, "path": "library/models/box_1x2x3.step"}]"#,
+        ],
+    );
+    let top = d.path().join("boards");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    // A library beside the design in its repository, by its path: its
+    // working tree.
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                copy(&e.path(), &to.join(e.file_name()));
+            } else {
+                std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+            }
+        }
+    }
+    copy(&lib, &top.join("passives"));
+    ok(
+        &board,
+        &run,
+        false,
+        &["lib", "add", "passives", "../passives"],
+    );
+    // The design's own component names the other library's footprint.
+    let own = board.join(format!("library/components/{comp}.json"));
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&own).unwrap()).unwrap();
+    for u in v["footprints"].as_array_mut().unwrap() {
+        u["footprint"]["library"] = json!("passives");
+    }
+    std::fs::write(
+        &own,
+        format!("{}\n", serde_json::to_string_pretty(&v).unwrap()),
+    )
+    .unwrap();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ok(&board, &run, false, &args);
+    }
+    let a = ok(
+        &board,
+        &run,
+        false,
+        &["board", "mcad", breakout_board::BOARD, "--out", "m"],
+    );
+    assert_eq!(a["findings"], json!([]), "{a}");
+    assert_eq!(a["counts"]["models"], 1, "{a}");
+    let b3 = blake3::hash(&model).to_hex().to_string();
+    assert_eq!(
+        std::fs::read(board.join(format!("m/models/{b3}.step"))).unwrap(),
+        model
+    );
 }
 
 /// The buck with its board laid out (ryueda 7.G's fixture), committed in

@@ -388,6 +388,35 @@ pub(crate) mod tests {
         assert!(codes(&c, &resistor(), &r0402()).is_empty());
     }
 
+    /// #1573: an NPTH hole with an empty number has no pin to want; an
+    /// unnumbered SMD pad, or a numbered NPTH pad, still does.
+    #[test]
+    fn an_unnumbered_npth_hole_wants_no_pin() {
+        let hole = |number: &str, kind: &str| -> crate::footprint::Pad {
+            serde_json::from_value(json!({
+                "number": number, "kind": kind, "shape": {"type": "circle"},
+                "at": [0, 1_000_000], "size": [990_000, 990_000],
+                "drill": {"shape": "round", "diameter_nm": 990_000},
+                "layers": ["mask.top", "mask.bottom"]
+            }))
+            .unwrap()
+        };
+        let with = |p: crate::footprint::Pad| {
+            let mut f = r0402();
+            f.pads.insert(Id::parse("h1", "pad").unwrap(), p);
+            codes(&r_100k(), &resistor(), &f)
+        };
+        assert!(with(hole("", "npth")).is_empty());
+        assert_eq!(
+            with(hole("3", "npth")),
+            [(Code::PadWithoutPin, "/footprints/0/pins".to_owned())]
+        );
+        assert_eq!(
+            with(hole("", "smd")),
+            [(Code::PadWithoutPin, "/footprints/0/pins".to_owned())]
+        );
+    }
+
     #[test]
     fn checks_find_pins_without_pads_and_pads_mapped_twice() {
         let (s, f) = (resistor(), r0402());

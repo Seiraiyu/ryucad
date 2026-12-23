@@ -1683,10 +1683,26 @@ pub fn designators(s: &BoardShapes, board: &str, scope: Scope) -> Vec<Finding> {
                 vec![a.owner.clone(), b.owner.clone()],
                 format!(
                     "{} and {}'s designators overlap on {} of {}; move one with \
-                     `ryueda board place {board} {} --ref-at X,Y`",
-                    a.refdes, b.refdes, a.layer, s.name, b.refdes
+                     `ryueda board place {board} {} --ref-at DX,DY` (from the part, \
+                     in its frame: turned {}° and {}with it), or give the board \
+                     position with `--ref-at-board X,Y`",
+                    a.refdes,
+                    b.refdes,
+                    a.layer,
+                    s.name,
+                    b.refdes,
+                    super::assembly::degrees(b.part_mdeg),
+                    if b.bottom { "mirrored " } else { "" },
                 ),
-                json!({"layer": a.layer, "uncertain": v == Verdict::Uncertain}),
+                json!({
+                    "layer": a.layer,
+                    "uncertain": v == Verdict::Uncertain,
+                    "moved": b.refdes,
+                    "ref_at_nm": b.field_at,
+                    "part_at_nm": b.part_at,
+                    "part_rotation_mdeg": b.part_mdeg,
+                    "bottom": b.bottom,
+                }),
             ))
         })
         .collect()
@@ -2749,6 +2765,12 @@ mod tests {
         assert_eq!(f[0].severity, Severity::Warning);
         assert_eq!(f[0].refs, ["b:R1", "b:R2"]);
         assert!(f[0].message.contains("board place b R2 --ref-at"), "{f:?}");
+        // #1488: the advice says which frame, and offers the board's.
+        assert!(f[0].message.contains("in its frame: turned 0°"), "{f:?}");
+        assert!(f[0].message.contains("--ref-at-board X,Y"), "{f:?}");
+        assert_eq!(f[0].details["moved"], "R2");
+        assert_eq!(f[0].details["part_rotation_mdeg"], 0);
+        assert_eq!(f[0].details["ref_at_nm"], serde_json::json!([0, 0]));
     }
 
     #[test]

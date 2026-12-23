@@ -317,6 +317,12 @@ label_not_found exit 1 "Label not found"
   component str The library component whose label is missing (ryueda).
   param str The request parameter that named the label.
 
+net_ambiguous exit 1 "Net ambiguous"
+  reference str The net as written.
+  nets arr Each net it names: `{id, name}`, by ID.
+  design str The design whose nets were searched, for a design's net.
+  block str The block whose nets were searched, for a block's net.
+
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
 
@@ -454,6 +460,8 @@ pcba_format_too_new exit 1 "Pcba format too new"
 pcba_model_missing exit 1 "Pcba model missing"
   occurrence str The part whose model it is.
   file str The file the document names.
+  footprint str The footprint whose model it is, as the design names it (ryueda's `board mcad`).
+  model str The model's path in its library (ryueda's `board mcad`).
 
 pcba_model_changed exit 1 "Pcba model changed"
   occurrence str The part whose model it is.
@@ -1046,3 +1054,19 @@ copper_dangling exit 1 "Copper dangling"
   at arr Where it lies, [x, y] nm: a via's centre, else a track's first point.
   layers arr The copper layers it lies on.
   connections arr The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`.
+
+note_too_long exit 1 "Note too long"
+  limit num The most characters a note holds.
+  length num The note's characters.
+  instruction str The instruction as written.
+
+title_block_property_unset exit 1 "Title block property unset"
+  field str The title-block field: `title`, `number`, `revision`, `date` or `organisation`.
+  property str The `{property}` its template names that nothing sets.
+  layer str The style that set the field: `project` or `organisation`.
+  template str The field's template as the style writes it.
+
+release_branch_missing exit 1 "Release branch missing"
+  release_branch str The release branch the PDM settings name.
+  current str The branch checked out, if any.
+  branches arr The local and remote branches the repository has.

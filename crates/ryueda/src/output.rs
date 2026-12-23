@@ -655,6 +655,97 @@ pub(crate) fn title_block(
     }
 }
 
+/// The built-in names a title block reads (plan 2.E): never unset.
+const TITLE_BUILT_INS: [&str; 4] = ["design", "block", "sheet", "sheets"];
+
+/// Title-block properties nothing sets (#1468): for each field a style
+/// sets (the project's or the organisation's, never the built-in
+/// defaults, which are blank by design until set), each `{property}` its
+/// template names that no level of some block defines. One fault a field
+/// and property: a warning, or an error when the organisation's style
+/// locks the field.
+pub(crate) fn title_block_faults(
+    p: &Project,
+    style: &crate::cascade::Layers,
+) -> Vec<crate::fault::Fault> {
+    let fields: Vec<(crate::style::TitleField, String, &'static str, bool)> =
+        crate::style::TitleField::ALL
+            .into_iter()
+            .filter_map(|f| {
+                let (t, layer, locked) = style.title_field_from(f);
+                (layer != "builtin").then_some((f, t, layer, locked))
+            })
+            .collect();
+    let mut unset: BTreeMap<(usize, String), usize> = BTreeMap::new();
+    for (i, (_, t, _, _)) in fields.iter().enumerate() {
+        let Ok(t) = crate::props::Template::parse(t) else {
+            continue;
+        };
+        let names: Vec<String> = t
+            .names()
+            .into_iter()
+            .filter(|n| !TITLE_BUILT_INS.contains(&n.as_str()))
+            .collect();
+        if names.is_empty() {
+            continue;
+        }
+        for b in p.conn.blocks.values() {
+            let lv = schem::levels(p, b, BTreeMap::new());
+            for n in &names {
+                if lv.get(n).is_none() {
+                    *unset.entry((i, n.clone())).or_default() += 1;
+                }
+            }
+        }
+    }
+    unset
+        .into_iter()
+        .map(|((i, n), blocks)| {
+            let (f, t, layer, locked) = &fields[i];
+            let path = match *layer {
+                "organisation" => style.org_path().unwrap_or_default().to_owned(),
+                _ => crate::project::STYLE.to_owned(),
+            };
+            // A name no property can have (`{TITLE}`) can never be set:
+            // say so, and what it could read instead.
+            let fix = if crate::props::name_ok(&n) {
+                format!("set it with `ryueda project edit --property {n}=…`")
+            } else {
+                format!(
+                    "no property can be named {n} (lowercase letters, digits and _): \
+                     the template could read {{{}}}",
+                    n.to_ascii_lowercase()
+                )
+            };
+            let message = format!(
+                "the {layer} style's title block {} reads {{{n}}}, which no property sets \
+                 ({blocks} block{} print it blank); {fix}{}",
+                f.as_str(),
+                if blocks == 1 { "" } else { "s" },
+                if *locked {
+                    "; the organisation's style locks the field"
+                } else {
+                    ""
+                },
+            );
+            let e = Error::new(Code::TitleBlockPropertyUnset, message)
+                .with("field", f.as_str())
+                .with("property", &n)
+                .with("layer", *layer)
+                .with("path", &path)
+                .with("template", t);
+            crate::fault::Fault {
+                severity: if *locked {
+                    crate::fault::Severity::Error
+                } else {
+                    crate::fault::Severity::Warning
+                },
+                error: e,
+            }
+        })
+        .collect()
+}
+
 /// The layout key of what a pin's connection names.
 fn net_key(n: &crate::conn::Node) -> Option<String> {
     match n {
@@ -761,6 +852,112 @@ mod tests {
         assert_eq!(t.date, "", "no date property: empty, never a time stamp");
         assert!(t.sheet.starts_with("1/"));
         assert!(!t.title.is_empty(), "the design's name by default");
+    }
+
+    #[test]
+    fn a_title_field_naming_an_unset_property_is_a_warning() {
+        // #1468: the project's style sets `title` to `{TITLE}`, which no
+        // property sets; `revision` reads `{rev}`, which one does, and the
+        // built-in defaults (`{doc_number}`, `{date}`) are blank by design.
+        let (dir, _) = crate::netlist::tests::project_with_properties(&[("rev", "C")]);
+        let root = dir.path().join("board");
+        std::fs::write(
+            root.join(crate::style::FILE),
+            r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "{TITLE}", "revision": "{rev}"}}"#,
+        )
+        .unwrap();
+        let p = Project::load(&root).unwrap();
+        let f: Vec<crate::fault::Fault> = p
+            .faults()
+            .into_iter()
+            .filter(|f| f.error.code == Code::TitleBlockPropertyUnset)
+            .collect();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].severity, crate::fault::Severity::Warning);
+        let d = &f[0].error.details;
+        assert_eq!(
+            (
+                &d["field"],
+                &d["property"],
+                &d["layer"],
+                &d["path"],
+                &d["template"]
+            ),
+            (
+                &json!("title"),
+                &json!("TITLE"),
+                &json!("project"),
+                &json!("style.json"),
+                &json!("{TITLE}")
+            )
+        );
+        assert!(f[0].error.message.contains("could read {title}"), "{f:?}");
+        crate::error::details::check(&f[0].error);
+        // Set, it goes.
+        let (dir, _) = crate::netlist::tests::project_with_properties(&[]);
+        let root = dir.path().join("board");
+        std::fs::write(
+            root.join(crate::style::FILE),
+            r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "{title}"}}"#,
+        )
+        .unwrap();
+        let p = Project::load(&root).unwrap();
+        let f: Vec<crate::fault::Fault> = p
+            .faults()
+            .into_iter()
+            .filter(|f| f.error.code == Code::TitleBlockPropertyUnset)
+            .collect();
+        assert!(
+            f[0].error
+                .message
+                .contains("project edit --property title="),
+            "{f:?}"
+        );
+        let (dir, _) = crate::netlist::tests::project_with_properties(&[("title", "Buck")]);
+        let root = dir.path().join("board");
+        std::fs::write(
+            root.join(crate::style::FILE),
+            r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "{title}"}}"#,
+        )
+        .unwrap();
+        let p = Project::load(&root).unwrap();
+        assert!(
+            p.faults()
+                .iter()
+                .all(|f| f.error.code != Code::TitleBlockPropertyUnset)
+        );
+        let (_, _, pages, _) = output_pages(&p, None, Layers::All, None).unwrap();
+        assert_eq!(pages[0].title.title, "Buck");
+        // The organisation's style sets it and locks it: an error, naming
+        // the organisation's file.
+        let (dir, _) = crate::netlist::tests::project_with_properties(&[]);
+        let org = dir.path().join("org");
+        std::fs::create_dir_all(&org).unwrap();
+        crate::project::tests::manifest(&org, crate::project::ProjectKind::Library, &[]);
+        std::fs::write(
+            org.join(crate::style::FILE),
+            r#"{"kind": "ryueda.style", "format": 1, "title_block": {"title": "{TITLE}"}, "locks": ["title_block"]}"#,
+        )
+        .unwrap();
+        let root = dir.path().join("board");
+        let path = root.join(crate::project::MANIFEST);
+        let mut m = crate::project::Manifest::read(&std::fs::read(&path).unwrap()).unwrap();
+        m.libraries.insert(
+            Id::parse("org", "alias").unwrap(),
+            crate::project::Alias::local("../org"),
+        );
+        m.schematic.style_from = Some(Id::parse("org", "alias").unwrap());
+        std::fs::write(&path, m.to_text()).unwrap();
+        let p = Project::load(&root).unwrap();
+        let f: Vec<crate::fault::Fault> = p
+            .faults()
+            .into_iter()
+            .filter(|f| f.error.code == Code::TitleBlockPropertyUnset)
+            .collect();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].is_error(), "{f:?}");
+        assert_eq!(f[0].error.details["layer"], "organisation");
+        assert_eq!(f[0].error.details["path"], "../org/style.json");
     }
 
     #[test]
