@@ -23,6 +23,9 @@ usd = []
 # DXF's reference: ezdxf from Python, which the devcontainer installs in
 # /opt/usd beside OpenUSD. No C++ to build.
 dxf = []
+# BOM workbooks' reference (ryucad 50.D): openpyxl from Python, which the
+# devcontainer installs in /opt/usd beside ezdxf. No C++ to build.
+xlsx = []
 
 [dependencies]
 cxx = { version = "1", optional = true }
@@ -39,6 +42,10 @@ rayon = "1"
 # Projects exported by ryucad, for OCCT to read (the `step` test).
 ryucad = { path = "../ryucad" }
 ryukei-testkit = { path = "../ryukei-testkit" }
+# BOM workbooks and the seeded structures they're written from (the
+# `xlsx` test).
+ryucad-doc = { path = "../ryucad-doc", features = ["test-support"] }
+ryupdm = { path = "../ryupdm" }
 # Field bodies' meshes for the references (the `fields` test).
 ryufield = { path = "../ryufield", features = ["testing"] }
 ryuformats = { path = "../ryuformats" }
@@ -200,6 +207,11 @@ required-features = ["usd"]
 [[test]]
 name = "dxf"
 required-features = ["dxf"]
+
+# BOM workbooks read by openpyxl (design 1500, plan 50.D).
+[[test]]
+name = "xlsx"
+required-features = ["xlsx"]
 
 # Every surface against OCCT and SMLib (design 94, plan 8.F): the NURBS
 # race, lofts, sweeps, offsets, shells and intersections.

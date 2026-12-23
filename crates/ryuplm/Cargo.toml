@@ -57,6 +57,8 @@ num-bigint = "0.4"
 # The ledger's stand-in (`ryu_review::testing::Ledger`).
 ryu-review = { path = "../ryu-review", features = ["testing"] }
 ryuplm = { path = ".", default-features = false, features = ["testing"] }
+# Seeded structures for the BOM workbook read-back (ryucad 50.D, `cad` only).
+ryucad-doc = { path = "../ryucad-doc", features = ["test-support"] }
 # Signed attestations for the ECO approval scenarios (`attest::sign`).
 ryupdm = { path = "../ryupdm", default-features = false, features = ["testing"] }
 tempfile = "3"
