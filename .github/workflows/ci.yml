@@ -6,10 +6,13 @@ name: CI
 # Windows build once each (build-linux-x64, build-windows) and pack the
 # build with `cargo nextest archive`; their test jobs run slices of the
 # archive and build nothing (ryucad 51.A, design 1504). arm and macOS
-# build and run in one job each. The rest (debug builds of every test on
-# every platform, the release suites, CPU levels, the devcontainer, the
-# installers) is full.yml's. Pushes to main run these checks too, and
-# only main saves the caches pull requests start from.
+# build and run in one job each; macOS's also runs clippy first, so a
+# run takes one macOS runner, not two (macOS runners queue for an hour
+# or more, and a second job queued again after the first). The rest
+# (debug builds of every test on every platform, the release suites,
+# CPU levels, the devcontainer, the installers) is full.yml's. Pushes
+# to main run these checks too, and only main saves the caches pull
+# requests start from.
 #
 # main's merge queue runs the same jobs on each merge group (its commit
 # is the pull request merged onto the queue's main), so a pull request
@@ -17,6 +20,10 @@ name: CI
 # is skipped by event: a merge group runs every job a pull request
 # does. Merge groups read main's caches and never save their own
 # (their ref is gh-readonly-queue/main/..., not main).
+#
+# A push to main cancels main's older run still in progress, so a burst
+# of merges runs the newest commit, not a queue of macOS jobs one a
+# commit; the merge queue has already tested each group before it lands.
 on:
   push:
     branches: [main]
@@ -24,11 +31,12 @@ on:
   merge_group:
 
 concurrency:
-  # A new push to a pull request cancels its run in progress. A merge
-  # group has no pull request number, so its group is its own commit;
-  # the event keeps it apart from main's push of that same commit after
-  # the queue lands it.
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  # A new push to a pull request cancels its run in progress, and a push
+  # to main cancels main's (one group per branch). A merge group has no
+  # pull request number, so its group is its own commit; the event keeps
+  # it apart from main's push of that same commit after the queue lands
+  # it.
+  group: ci-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref || github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -57,11 +65,12 @@ jobs:
       - run: cargo fmt --all --check
 
   clippy:
+    # macOS's clippy runs in its test job (below), on the same runner.
     name: clippy on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
@@ -356,8 +365,9 @@ jobs:
         os: [ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     # macOS builds the workspace in 38 min on its three cores (report
-    # 1499), so it gets an hour; arm takes about 22.
-    timeout-minutes: ${{ matrix.os == 'macos-latest' && 60 || 45 }}
+    # 1499), and runs clippy first (clippy's own job had 20 min), so it
+    # gets 80; arm takes about 22.
+    timeout-minutes: ${{ matrix.os == 'macos-latest' && 80 || 45 }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
@@ -370,6 +380,11 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.154
+      # macOS's clippy, the clippy job's two steps, before its tests.
+      - if: runner.os == 'macOS'
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: runner.os == 'macOS'
+        run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
       # The ci profile (Cargo.toml): optimized a little, no debug info.
       - run: cargo nextest run --cargo-profile ci --profile ci --workspace --lib --bins --test determinism
       - if: success() || failure()
