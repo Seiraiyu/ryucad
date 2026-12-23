@@ -120,6 +120,9 @@ pub struct DesignatorInfo {
     pub reading_mdeg: i64,
     /// Its field's rotation in the part's frame (`--ref-rotation`).
     pub field_mdeg: i64,
+    /// Its field's offset from the part, in the part's frame
+    /// (`--ref-at`), nanometres.
+    pub field_at: [i64; 2],
     /// Its character width and height, and stroke.
     pub width_nm: i64,
     pub height_nm: i64,
@@ -467,8 +470,8 @@ pub struct BoardShapes {
     /// The board's id, as references start (`<id>:outline`); empty in
     /// shapes made by hand.
     pub id: String,
-    /// Each net's flattened name by its local ID, for messages (ryueda
-    /// 18.B); read fresh with every build, in no hash.
+    /// Each net's flattened name by its local ID, for the scene and the
+    /// app (#1587); read fresh with every build, in no hash.
     pub net_names: std::sync::Arc<BTreeMap<String, String>>,
 }
 
@@ -1103,6 +1106,7 @@ fn one(
                     shape: s.placed(&place, Polarity::Positive),
                     reading_mdeg: reading(fl.rotation_mdeg, i64::from(place.rot.get()), flipped),
                     field_mdeg: fl.rotation_mdeg,
+                    field_at: fl.at,
                     width_nm: fl.size_nm[0],
                     height_nm: fl.size_nm[1],
                     stroke_nm: fl.thickness_nm,

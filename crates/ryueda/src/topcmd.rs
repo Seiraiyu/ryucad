@@ -938,6 +938,11 @@ pub fn project_edit(
     }
     let mut w = Writes::default();
     w.0.push((crate::project::MANIFEST.to_owned(), Some(m.to_text())));
+    // An organisation style from another repository is pinned in the
+    // lock when it isn't yet, and let go when nothing takes it (#1472).
+    if m.schematic.style_from != p.manifest.schematic.style_from {
+        w.0.extend(crate::libdeps::relock_writes(session, &m)?);
+    }
     commit(session, "the project", w)?;
     let p = session.project();
     let (width, height) = p.manifest.schematic.sheet.size_nm();

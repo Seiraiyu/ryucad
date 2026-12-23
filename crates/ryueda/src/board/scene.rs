@@ -801,6 +801,8 @@ pub(crate) fn assemble(
         "layers": layers,
         "owners": sent,
         "ratsnest": super::cmd::connections(c),
+        // Each net's name by its ID (#1587): what the app shows of a net.
+        "nets": *s.net_names,
         "findings": findings,
         "unplaced": super::cmd::unplaced_refs(c),
         "errors": c.errors(),

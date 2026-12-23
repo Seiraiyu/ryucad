@@ -3468,6 +3468,25 @@ pub(crate) fn silk_items(s: &BoardShapes) -> Vec<SilkItem<'_>> {
     v
 }
 
+/// A silk finding's details with the designator it advises moving, as its
+/// part places it (#1488).
+trait WithMoved {
+    fn with_moved(self, d: Option<&super::shapes::DesignatorInfo>) -> Value;
+}
+
+impl WithMoved for Value {
+    fn with_moved(mut self, d: Option<&super::shapes::DesignatorInfo>) -> Value {
+        if let (Some(d), Some(m)) = (d, self.as_object_mut()) {
+            m.insert("moved".into(), json!(d.refdes));
+            m.insert("ref_at_nm".into(), json!(d.field_at));
+            m.insert("part_at_nm".into(), json!(d.part_at));
+            m.insert("part_rotation_mdeg".into(), json!(d.part_mdeg));
+            m.insert("bottom".into(), json!(d.bottom));
+        }
+        self
+    }
+}
+
 /// Whether two bodies are within `need` of each other, touching
 /// included (ryueda 16.B's silk rules; a need of 0 is touching alone).
 pub(crate) fn near_rule(a: &Body, b: &Body, need: i64) -> Verdict {
@@ -3695,13 +3714,27 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                 let d = measure::distance(&bodies[p.a], &bodies[p.b]).map_or(0, |d| d.nm);
                 let (a, b) = if a.owner <= b.owner { (a, b) } else { (b, a) };
                 let label = |o: &str| o.split_once(':').map_or(o, |x| x.1).to_owned();
-                let fix = if b.designator {
-                    format!(
-                        "; move one with `ryueda board place {board} {} --ref-at X,Y`",
-                        label(b.owner)
-                    )
-                } else {
-                    String::new()
+                // The designator moved, as its part places it: `--ref-at` is
+                // in the part's frame, so the advice names the turn and the
+                // mirror, and offers the board's frame too (#1488).
+                let moved = b
+                    .designator
+                    .then(|| {
+                        s.designators
+                            .iter()
+                            .find(|d| d.owner == b.owner && d.layer == layer)
+                    })
+                    .flatten();
+                let fix = match moved {
+                    Some(d) => format!(
+                        "; move one with `ryueda board place {board} {} --ref-at DX,DY` \
+                         (from the part, in its frame: turned {}° and {}with it), or give \
+                         the board position with `--ref-at-board X,Y`",
+                        label(b.owner),
+                        crate::coord::degrees(d.part_mdeg),
+                        if d.bottom { "mirrored " } else { "" },
+                    ),
+                    None => String::new(),
                 };
                 Some((
                     (a.owner.to_owned(), b.owner.to_owned(), layer),
@@ -3734,7 +3767,8 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                                 "rule_kind": "silk_to_silk",
                                 "designators": [a.designator, b.designator],
                                 "uncertain": v == Verdict::Uncertain,
-                            }),
+                            })
+                            .with_moved(moved),
                         ),
                     ),
                 ))
@@ -8141,6 +8175,12 @@ mod tests {
         assert_eq!(f[0].severity, Severity::Warning);
         assert_eq!(f[0].refs, ["b:R1", "b:R2"]);
         assert!(f[0].message.contains("board place b R2 --ref-at"), "{f:?}");
+        // #1488: the advice says which frame, and offers the board's.
+        assert!(f[0].message.contains("in its frame: turned 0°"), "{f:?}");
+        assert!(f[0].message.contains("--ref-at-board X,Y"), "{f:?}");
+        assert_eq!(f[0].details["moved"], "R2");
+        assert_eq!(f[0].details["part_rotation_mdeg"], 0);
+        assert_eq!(f[0].details["ref_at_nm"], serde_json::json!([5 * MM, 5 * MM]));
     }
 
     #[test]

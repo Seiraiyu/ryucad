@@ -991,6 +991,42 @@ impl Project {
             }
         }
         let org_style = manifest.schematic.style_from.as_ref().map(|alias| {
+            // A library in another repository has no working tree: its
+            // style is read at the commit the lock pins (#1472).
+            if let Some(a) = manifest.libraries.get(alias).filter(|a| a.is_foreign()) {
+                let path = format!("@{alias}/{STYLE}");
+                let commit = a
+                    .project
+                    .as_ref()
+                    .and_then(|p| lock.as_ref()?.projects.get(p)?.style.clone());
+                let item = match commit {
+                    None => Err(Error::new(
+                        Code::StyleInvalid,
+                        format!(
+                            "{alias} is in another repository and its style isn't pinned; `ryueda lib pin {alias} --style` pins it"
+                        ),
+                    )
+                    .with("path", MANIFEST)
+                    .with("pointer", "/schematic/style_from")),
+                    Some(c) => match pins.file_at(root, a, &c, STYLE) {
+                        Ok(Some(b)) => read_style(&b, &path),
+                        Ok(None) => Err(Error::new(
+                            Code::StyleInvalid,
+                            format!("{alias}'s project has no {STYLE} at {c}"),
+                        )
+                        .with("path", &path)),
+                        Err(e) => Err(e),
+                    },
+                };
+                return OrgStyle {
+                    alias: alias.to_string(),
+                    path,
+                    style: Loaded {
+                        item,
+                        faults: Vec::new(),
+                    },
+                };
+            }
             let base = libraries
                 .get(alias.as_str())
                 .and_then(|l| l.as_ref().ok())
@@ -1093,7 +1129,7 @@ impl Project {
                 .into_iter()
                 .map(|f| f.with("path", STYLE))
                 .collect();
-        }
+        };
         p.judge_components();
         conn.judge(&|r| p.libcomp(SELF, r).map(drop));
         if p.manifest.project_kind == ProjectKind::Library {
@@ -1595,13 +1631,21 @@ impl Project {
 
     /// A footprint placed component `of` lists (`r`, from its library).
     pub fn placed_footprint(&self, of: &LibRef, r: &LibRef) -> Result<&Footprint> {
-        match self.pinned_library(of) {
-            Some(lib) => {
-                let lib = lib?;
-                self.object(lib, &lib.footprints, ObjKind::Footprint, &r.id)
-            }
-            None => self.footprint(of.library.as_ref().map_or(SELF, Id::as_str), r),
-        }
+        self.placed_footprint_in(of, r).map(|(f, _)| f)
+    }
+
+    /// [`Project::placed_footprint`], with the library the footprint was
+    /// read from: a pinned component's snapshot, else the library `r`
+    /// names, which needn't be the component's (#1477).
+    pub fn placed_footprint_in(&self, of: &LibRef, r: &LibRef) -> Result<(&Footprint, &Library)> {
+        let lib = match self.pinned_library(of) {
+            Some(lib) => lib?,
+            None => self.reached(of.library.as_ref().map_or(SELF, Id::as_str), r)?,
+        };
+        Ok((
+            self.object(lib, &lib.footprints, ObjKind::Footprint, &r.id)?,
+            lib,
+        ))
     }
 
     /// The footprint a file in library `from` names.
@@ -1776,6 +1820,7 @@ impl Project {
                 .with("organisation", layers.org_path().unwrap_or_default()),
             );
         }
+        out.extend(crate::output::title_block_faults(self, &layers));
         out.extend(self.conn.faults());
         for b in self.boards.values() {
             out.extend(b.faults());
