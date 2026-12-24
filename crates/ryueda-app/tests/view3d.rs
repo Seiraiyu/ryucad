@@ -207,7 +207,10 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
     let u1 = format!("{}:U1", common::buck_board::BOARD);
     // The middle of U1's model as the tile's camera shows it, checked
     // with the tile's own pick; else the nearest point of the view that
-    // picks U1.
+    // picks U1. From the top, U1's middle is under C7: the fixture gives
+    // every capacitor `cyl_5x10`, a cylinder 5 mm across and 10 mm tall,
+    // over U1's 1 × 2 × 3 mm box, so that point rightly picks C7 (seen on
+    // lavapipe, and why the click there selected nothing U1-wise).
     let (at, how) = {
         let w = h.state().opened().unwrap();
         let v = &w.view3d;
@@ -264,6 +267,7 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
             }
         }
     };
+    eprintln!("clicking U1 at {how}");
     h.event(egui::Event::PointerMoved(at));
     h.step();
     for pressed in [true, false] {
