@@ -163,6 +163,10 @@ pub struct Occurrence {
     /// component's default.
     #[serde(skip)]
     pub jumper_from: Option<crate::conn::JumperFrom>,
+    /// Its library component's assembly corrections, by form (ryueda
+    /// 23.F, #1608): they override its footprint's.
+    #[serde(skip)]
+    pub assembly: BTreeMap<String, i64>,
 }
 
 /// Nets a bridged jumper joins (ryueda 16.E): one net for ERC, review
@@ -1060,6 +1064,9 @@ fn component(
         file: crate::design::part_path(&occ.files.id, crate::design::Part::Component, cid),
         jumper: jumper.as_ref().map(|(s, _, j)| (*s, j.clone())),
         jumper_from: jumper.map(|(_, f, _)| f),
+        assembly: lc
+            .map(|l| l.assembly.rotation_mdeg.clone())
+            .unwrap_or_default(),
     };
     (occurrence, keys)
 }

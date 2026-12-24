@@ -1,7 +1,9 @@
 //! The package's assembly files (design 732): the design's BOM as `bom`
 //! writes it, pick and place, and both in the preset's assembly form.
 //! The position is the footprint's origin (the placement's `at`) and the
-//! rotation the placement's, counterclockwise; no per-package offsets.
+//! rotation the placement's, counterclockwise; a form's file adds the
+//! part's measured correction for that form (ryueda 23.F, #1608), and
+//! ryueda's own file never does.
 
 use super::load::BoardFiles;
 use super::occ::Occ;
@@ -15,6 +17,7 @@ use crate::session::Session;
 use ryu_gerber::mm;
 use ryupdm::lines::Line;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// One placed, populated occurrence.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +29,48 @@ pub struct Row {
     pub rotation_mdeg: i64,
     /// The part is on the bottom.
     pub bottom: bool,
+    /// Its assembly corrections by form: its footprint's, overridden by
+    /// its library component's (ryueda 23.F, #1608).
+    pub corrections: BTreeMap<String, i64>,
+}
+
+/// Corrections measured in a fabricator's own viewer (ryueda 23.F,
+/// #1608): `(form, KiCad footprint, mdeg, probe, date)`, each probe a
+/// path under `crates/ryueda/tests/data/jlc/`. Nothing applies them: a
+/// footprint carries one only when written (`footprint edit … {"op":
+/// "set", "assembly": "jlc", "rotation": "270deg"}`), as the test
+/// fixtures' do, and the ryueda-board skill lists them (question 2436).
+pub const MEASURED: &[(&str, &str, i64, &str, &str)] = &[
+    (
+        "jlc",
+        "Package_TO_SOT_SMD:SOT-23-5",
+        270_000,
+        "viewer-2026-12-15/RESULT.md",
+        "2026-12-15",
+    ),
+    (
+        "jlc",
+        "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+        270_000,
+        "viewer-2026-12-15/RESULT.md",
+        "2026-12-15",
+    ),
+    (
+        "jlc",
+        "LED_SMD:LED_0603_1608Metric",
+        0,
+        "viewer-2026-12-15/RESULT.md",
+        "2026-12-15",
+    ),
+];
+
+/// The measured correction of KiCad footprint `kicad` (`Lib:Name`) for
+/// `form`, if one was measured.
+pub fn measured(form: &str, kicad: &str) -> Option<i64> {
+    MEASURED
+        .iter()
+        .find(|(f, k, ..)| *f == form && *k == kicad)
+        .map(|(_, _, mdeg, ..)| *mdeg)
 }
 
 /// The footprint's ID, as the BOM's `footprint` column writes it.
@@ -76,6 +121,11 @@ pub fn rows(occs: &[Occ], b: &BoardFiles) -> (Vec<Row>, Vec<Value>) {
         {
             None => leave(o, "unplaced"),
             Some(p) => rows.push(Row {
+                corrections: {
+                    let mut c = f.assembly.rotation_mdeg.clone();
+                    c.extend(o.assembly.iter().map(|(k, v)| (k.clone(), *v)));
+                    c
+                },
                 designator: o.label().to_owned(),
                 value: o.value.clone().unwrap_or_default(),
                 footprint: footprint_id(o),
@@ -125,6 +175,20 @@ pub fn pos_csv(rows: &[Row]) -> String {
     out
 }
 
+/// The rotation form `f` writes for `r`: the placement's, through the
+/// form's bottom rule on the bottom, plus the part's correction for the
+/// form, modulo a turn (#1608's two measured rules: `placed + c` on top,
+/// `c - placed` on JLC's mirrored bottom).
+pub fn form_rotation(r: &Row, f: &AssemblyForm) -> i64 {
+    let placed = if r.bottom {
+        f.bottom_rotation.apply(r.rotation_mdeg)
+    } else {
+        r.rotation_mdeg
+    };
+    let c = r.corrections.get(f.name.as_ref()).copied().unwrap_or(0);
+    (placed + c).rem_euclid(360_000)
+}
+
 /// The pick and place file in the preset's assembly form.
 pub fn pos_form(rows: &[Row], f: &AssemblyForm) -> String {
     let mut out = String::new();
@@ -140,11 +204,7 @@ pub fn pos_form(rows: &[Row], f: &AssemblyForm) -> String {
                 format!("{}{}", mm(r.at[0]), f.length_suffix),
                 format!("{}{}", mm(r.at[1]), f.length_suffix),
                 if r.bottom { &f.bottom } else { &f.top }.to_string(),
-                degrees(if r.bottom {
-                    f.bottom_rotation.apply(r.rotation_mdeg)
-                } else {
-                    r.rotation_mdeg
-                }),
+                degrees(form_rotation(r, f)),
             ],
         );
     }
@@ -210,6 +270,75 @@ mod tests {
             at: [0, 0],
             rotation_mdeg: r,
             bottom: true,
+            corrections: BTreeMap::new(),
+        }
+    }
+
+    /// #1608's table (crates/ryueda/tests/data/jlc/viewer-2026-12-15/
+    /// RESULT.md): the SOT-23-5 regulators U1-U4 on top and U5-U8 on the
+    /// bottom at 0, 90, 180 and 270, each written as JLC's viewer needed
+    /// it once the footprint carries its 270 correction.
+    #[test]
+    fn jlcs_cpl_takes_the_sot23_5_correction_on_both_sides() {
+        let f = crate::board::preset::JLC_ASSEMBLY;
+        let rows: Vec<Row> = (0..8)
+            .map(|i| Row {
+                designator: format!("U{}", i + 1),
+                bottom: i >= 4,
+                corrections: BTreeMap::from([("jlc".to_owned(), 270_000)]),
+                ..bottom_row((i % 4) * 90_000)
+            })
+            .collect();
+        let t = pos_form(&rows, &f);
+        let written: Vec<&str> = t
+            .lines()
+            .skip(1)
+            .map(|l| l.rsplit(',').next().unwrap())
+            .collect();
+        assert_eq!(
+            written,
+            ["270", "0", "90", "180", "270", "180", "90", "0"],
+            "{t}"
+        );
+        // Another form's correction isn't this one's.
+        let other = Row {
+            corrections: BTreeMap::from([("pnp".to_owned(), 90_000)]),
+            bottom: false,
+            ..bottom_row(90_000)
+        };
+        assert!(pos_form(&[other.clone()], &f).ends_with(",Top,90\n"));
+        // ryueda's own file never takes one.
+        assert!(pos_csv(&rows).lines().nth(1).unwrap().ends_with(",0,top"));
+    }
+
+    #[test]
+    fn a_footprint_without_a_correction_exports_as_before() {
+        let f = crate::board::preset::JLC_ASSEMBLY;
+        for (r, bottom, want) in [(90_000, false, "90"), (90_000, true, "270")] {
+            let row = Row {
+                bottom,
+                ..bottom_row(r)
+            };
+            assert!(pos_form(&[row], &f).ends_with(&format!(",{want}\n")));
+        }
+    }
+
+    /// Every measured correction is a quarter turn of a known form, its
+    /// probe is in the repository, and its date is the probe's.
+    #[test]
+    fn every_measured_correction_has_its_probe() {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/jlc");
+        for (form, kicad, mdeg, probe, date) in MEASURED {
+            assert!(
+                crate::board::preset::ALL
+                    .iter()
+                    .any(|p| p.assembly.as_ref().is_some_and(|a| a.name == *form)),
+                "{form}"
+            );
+            assert!(mdeg % 90_000 == 0 && (0..360_000).contains(mdeg), "{kicad}");
+            assert!(data.join(probe).exists(), "{probe}");
+            assert_eq!(Some(*date), crate::board::preset::bottom_verified(form));
+            assert_eq!(measured(form, kicad), Some(*mdeg));
         }
     }
 
@@ -288,6 +417,7 @@ mod tests {
             at: [x, -2_500_000],
             rotation_mdeg: rot,
             bottom: false,
+            corrections: BTreeMap::new(),
         }
     }
 
