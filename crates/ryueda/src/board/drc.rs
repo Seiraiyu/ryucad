@@ -5244,14 +5244,16 @@ impl BoardCheck {
         if self.truncated.is_empty() {
             return all;
         }
+        // The truncated codes as codes, so each raw finding costs a
+        // compare, not its code's name.
+        let cut: Vec<Code> = self
+            .truncated
+            .keys()
+            .filter_map(|c| serde_json::from_value(json!(c)).ok())
+            .collect();
         let mut seen: BTreeSet<&str> = self.out.iter().map(|f| f.id.as_str()).collect();
         for f in &self.raw {
-            let code = json!(f.code);
-            if code
-                .as_str()
-                .is_some_and(|c| self.truncated.contains_key(c))
-                && seen.insert(f.id.as_str())
-            {
+            if cut.contains(&f.code) && seen.insert(f.id.as_str()) {
                 all.push(f.clone());
             }
         }
