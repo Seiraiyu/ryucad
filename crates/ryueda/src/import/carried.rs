@@ -20,7 +20,7 @@ pub type Built = BTreeMap<Id, Arc<BoardShapes>>;
 /// The findings of every board `planned` holds for import `name`, as the
 /// import writes them, sorted by ID; `None` for an import with no board.
 pub fn of_planned(
-    session: &crate::session::Session,
+    session: &mut crate::session::Session,
     name: &Id,
     m: &super::model::Import,
     opts: &Options,
@@ -37,25 +37,61 @@ pub fn of_planned(
         let Some(b) = view.boards.get(&bid) else {
             continue;
         };
-        let check = match built.get(&bid) {
-            Some(s) => crate::board::drc::check_shapes(&view, b, s.clone())?,
-            None => crate::board::drc::check(&view, b)?,
-        };
-        for f in check.findings {
-            if f.code == Code::WaiverUnused {
-                continue;
-            }
-            out.push(Carried {
-                measured: crate::board::rules::measurement(f.code, &f.details).map(|(v, _)| v),
-                id: f.id,
-                code: f.code,
-                refs: f.refs,
-            });
+        match planned_check(session, &view, b, built.get(&bid))? {
+            Planned::Carried(live) => out.extend(carried_of(&live.check().findings)),
+            Planned::Whole(check) => out.extend(carried_of(&check.findings)),
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
     Ok(Some(out))
+}
+
+/// What a record keeps of `findings`: every one but `waiver_unused`, in
+/// their order.
+pub(crate) fn carried_of(findings: &[crate::board::drc::Finding]) -> Vec<Carried> {
+    findings
+        .iter()
+        .filter(|f| f.code != Code::WaiverUnused)
+        .map(|f| Carried {
+            measured: crate::board::rules::measurement(f.code, &f.details).map(|(v, _)| v),
+            id: f.id.clone(),
+            code: f.code,
+            refs: f.refs.clone(),
+        })
+        .collect()
+}
+
+/// A planned board's check, and how it was made.
+enum Planned {
+    /// The session's kept check of the board, forked and carried to the
+    /// planned view (ryueda 23.E, #1769): it judges again only what the
+    /// plan changed.
+    Carried(crate::board::live::Live),
+    /// A check from nothing: a board the project doesn't have yet, or one
+    /// it can't check now.
+    Whole(crate::board::drc::BoardCheck),
+}
+
+/// Board `b` as `view` plans it, checked: carried from the session's kept
+/// check where the project has the board and it checks, else whole (over
+/// `shapes` when built already). The same findings either way.
+fn planned_check(
+    session: &mut crate::session::Session,
+    view: &crate::project::Project,
+    b: &crate::board::load::BoardFiles,
+    shapes: Option<&Arc<BoardShapes>>,
+) -> Result<Planned> {
+    if session.project().boards.contains_key(&b.id)
+        && let Ok(mut live) = session.board_fork(&b.id)
+    {
+        live.update(view, b)?;
+        return Ok(Planned::Carried(live));
+    }
+    Ok(Planned::Whole(match shapes {
+        Some(s) => crate::board::drc::check_shapes(view, b, s.clone())?,
+        None => crate::board::drc::check(view, b)?,
+    }))
 }
 
 /// Each board's via-in-pad note, and its source's unjudged vias waived

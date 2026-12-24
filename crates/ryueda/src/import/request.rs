@@ -1209,6 +1209,131 @@ mod tests {
         );
     }
 
+    fn reader_board(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        Ok((
+            crate::import::write::tests::with_board(),
+            vec![path.to_path_buf()],
+        ))
+    }
+
+    /// [`reader_board`] with R2's value changed.
+    fn reader_board_moved(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        let mut m = crate::import::write::tests::with_board();
+        let d = m.design.as_mut().unwrap();
+        let c = d
+            .blocks
+            .values_mut()
+            .flat_map(|b| b.components.values_mut())
+            .find(|c| c.refdes == "R2")
+            .unwrap();
+        c.value = Some("22k".into());
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// An import with a board, its board checked once as a session keeps
+    /// it, and the board's ID.
+    fn imported_board() -> (tempfile::TempDir, Session, crate::id::Id) {
+        let (dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src,
+            ..Ask::default()
+        };
+        design_with(&mut s, &ask, None, &Job::default(), reader_board).unwrap();
+        let b = s.project().boards.keys().next().unwrap().clone();
+        s.board_check(&b).unwrap();
+        (dir, s, b)
+    }
+
+    /// ryueda 23.E (#1769): an update judges the planned board by carrying
+    /// the session's kept check, never by a check from nothing.
+    #[test]
+    fn an_import_update_builds_no_fresh_check() {
+        let (_dir, mut s, b) = imported_board();
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let fresh = crate::board::drc::FRESH.with(|c| c.get());
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_board_moved).unwrap();
+        assert!(!a["changed"].as_array().unwrap().is_empty(), "{a}");
+        s.board_check(&b).unwrap();
+        assert_eq!(
+            crate::board::drc::FRESH.with(|c| c.get()) - fresh,
+            0,
+            "no board check built from nothing"
+        );
+    }
+
+    thread_local! {
+        /// Which edit [`reader_edited`] makes to the board's source.
+        static EDIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// [`reader_board`] with one edit, by [`EDIT`]: none, R2's value, R2
+    /// moved, track t1 gone, the pour's rail renamed, the Power class's
+    /// track width.
+    fn reader_edited(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        let mut m = crate::import::write::tests::with_board();
+        let b = m.boards.values_mut().next().unwrap();
+        match EDIT.with(|e| e.get()) {
+            1 => {
+                return reader_board_moved(path, &Job::default());
+            }
+            2 => {
+                for p in b.placements.values_mut() {
+                    if p.rotation_mdeg == 90_000 {
+                        p.at[0] += 3_000_000;
+                    }
+                }
+            }
+            3 => {
+                b.tracks
+                    .retain(|_, (_, t)| t.width_nm != 250_000 || t.points[0] == [0, 0]);
+            }
+            4 => {
+                for (r, _) in b.pours.values_mut() {
+                    *r = crate::import::model::NetRef::Rail("VIN".into());
+                }
+            }
+            5 => {
+                for r in b.class_rules.values_mut() {
+                    r.track_width_nm = Some(600_000);
+                }
+            }
+            _ => {}
+        }
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// ryueda 23.E: the findings an update records, judged by carrying the
+    /// kept check, are those a whole check of the board as it was written
+    /// finds, for each kind of edit the source makes.
+    #[test]
+    fn the_carried_check_equals_a_fresh_one() {
+        for edit in 1..=5 {
+            let (_dir, mut s, b) = imported_board();
+            EDIT.with(|e| e.set(edit));
+            let up = UpdateAsk {
+                name: "demo".into(),
+                ..UpdateAsk::default()
+            };
+            let a = update_with(&mut s, &up, None, &Job::default(), reader_edited).unwrap();
+            EDIT.with(|e| e.set(0));
+            assert_eq!(a["conflicts"], json!([]), "edit {edit}: {a}");
+            let rec = record::read(
+                &std::fs::read(s.root().join("imports/demo.json")).unwrap(),
+                "x",
+            )
+            .unwrap();
+            let p = s.project();
+            let whole = crate::board::drc::check(p, &p.boards[&b]).unwrap();
+            let mut want = super::super::carried::carried_of(&whole.findings);
+            want.sort_by(|a, b| a.id.cmp(&b.id));
+            want.dedup_by(|a, b| a.id == b.id);
+            assert_eq!(rec.findings.unwrap(), want, "edit {edit}");
+        }
+    }
+
     #[test]
     fn a_dry_run_writes_nothing_and_answers_the_same() {
         let (_dir, mut s, src) = empty();
