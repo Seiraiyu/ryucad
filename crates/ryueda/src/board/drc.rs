@@ -54,6 +54,10 @@ pub struct Finding {
 thread_local! {
     /// How many findings this thread cloned (a test's count, ryueda 21.D).
     pub(crate) static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many board checks this thread built from nothing (ryueda
+    /// 23.E): every whole check, a kept one's first build included, goes
+    /// through [`check_shapes`].
+    pub(crate) static FRESH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Clone for Finding {
@@ -3830,8 +3834,59 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
         if ops.is_empty() && vias.is_empty() {
             continue;
         }
+        // An edit's check judges a silk item against a target only where
+        // it names one of them (ryueda 23.E): an item it doesn't name is
+        // sought only when some target is named.
+        // And then only near a named target: within the reach of its
+        // bounds, and a millimetre over for the bodies' arcs.
+        let whole = matches!(scope, Scope::All);
+        let named: Vec<ryu_board::geom::Rect> = if whole {
+            Vec::new()
+        } else {
+            ops.iter()
+                .filter(|o| scope.reference(&o.reference))
+                .filter_map(|o| o.shape.bounds())
+                .chain(
+                    vias.iter()
+                        .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
+                        .filter_map(|v| v.shape.bounds()),
+                )
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect()
+        };
+        let mine: Vec<&SilkItem> = items
+            .iter()
+            .filter(|i| i.side == side)
+            .filter(|i| {
+                whole
+                    || scope.reference(i.owner)
+                    || i.shape
+                        .bounds()
+                        .is_none_or(|b| named.iter().any(|n| meets(n, &b)))
+            })
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        // The targets any of those could meet: in an edit's check, within
+        // the reach of one's bounds, and a millimetre over.
+        let near_mine: Vec<ryu_board::geom::Rect> = if whole {
+            Vec::new()
+        } else {
+            mine.iter()
+                .filter_map(|i| i.shape.bounds())
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect()
+        };
+        let wanted = |sh: &ryu_board::shape::Shape| {
+            whole
+                || sh
+                    .bounds()
+                    .is_none_or(|b| near_mine.iter().any(|n| meets(n, &b)))
+        };
         let mut targets: Vec<(Code, String, Body)> = ops
             .iter()
+            .filter(|o| wanted(&o.shape))
             .map(|o| {
                 (
                     Code::SilkOverPad,
@@ -3840,7 +3895,7 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 )
             })
             .collect();
-        targets.extend(vias.iter().map(|v| {
+        targets.extend(vias.iter().filter(|v| wanted(&v.shape)).map(|v| {
             (
                 Code::SilkOverVia,
                 format!("{board}:via/{}", v.id),
@@ -3856,7 +3911,6 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 .collect(),
             opts,
         );
-        let mine: Vec<&SilkItem> = items.iter().filter(|i| i.side == side).collect();
         let found: Vec<(Code, String, String, bool, Finding)> = mine
             .into_par_iter()
             .flat_map_iter(|it| {
@@ -3945,6 +3999,23 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
     out.into_values().collect()
 }
 
+/// How far past a rule's reach an edit's check seeks silk near what it
+/// names (ryueda 23.E): far more than a body's arcs stray from its shape.
+const SOUGHT_SLACK_NM: i64 = 1_000_000;
+
+/// `r` grown by `by` every way.
+fn grown_by(r: ryu_board::geom::Rect, by: i64) -> ryu_board::geom::Rect {
+    ryu_board::geom::Rect {
+        min: ryu_board::geom::Point::new(r.min.x.saturating_sub(by), r.min.y.saturating_sub(by)),
+        max: ryu_board::geom::Point::new(r.max.x.saturating_add(by), r.max.y.saturating_add(by)),
+    }
+}
+
+/// Whether two boxes share a point.
+fn meets(a: &ryu_board::geom::Rect, b: &ryu_board::geom::Rect) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+}
+
 /// Silk of two owners on one layer touching, or nearer than the larger of
 /// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
 /// widened from designators to all silk). An owner's own art and fields
@@ -3955,26 +4026,70 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     if items.len() < 2 {
         return Vec::new();
     }
+    // An edit's check judges only pairs with an end it names (ryueda
+    // 23.E): with none, nothing; else only those ends' pairs are sought,
+    // the same pairs a whole search keeps after its filter.
+    let hot: Option<BTreeSet<usize>> = match scope {
+        Scope::All => None,
+        Scope::Dirty(_) => {
+            let h: BTreeSet<usize> = (0..items.len())
+                .filter(|&i| scope.reference(items[i].owner))
+                .collect();
+            if h.is_empty() {
+                return Vec::new();
+            }
+            Some(h)
+        }
+    };
+    let reach = rules.widest_silk();
+    // And of the rest, only those that could pair with a named one: within
+    // its reach of one's bounds, and a millimetre over for the bodies'
+    // arcs, so every pair a whole search finds with a named end is found.
+    let sought: Vec<bool> = match &hot {
+        None => vec![true; items.len()],
+        Some(h) => {
+            let near: Vec<ryu_board::geom::Rect> = h
+                .iter()
+                .filter_map(|&i| items[i].shape.bounds())
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect();
+            items
+                .par_iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    h.contains(&i)
+                        || it
+                            .shape
+                            .bounds()
+                            .is_none_or(|b| near.iter().any(|n| meets(n, &b)))
+                })
+                .collect()
+        }
+    };
     let opts = BodyOptions::default();
-    let bodies: Vec<Body> = items
+    let bodies: Vec<Option<Body>> = items
         .par_iter()
-        .map(|i| Body::of_shape(i.shape, &opts))
+        .zip(sought.par_iter())
+        .map(|(i, &w)| w.then(|| Body::of_shape(i.shape, &opts)))
         .collect();
     let index = ryu_copper::index::Index::from_bodies(
         2,
         bodies
             .iter()
             .enumerate()
-            .map(|(i, b)| (i, items[i].side, b.clone()))
+            .filter_map(|(i, b)| Some((i, items[i].side, b.clone()?)))
             .collect(),
         opts,
     );
-    let reach = rules.widest_silk();
+    let body = |i: usize| bodies[i].as_ref().expect("a paired item was sought");
     let labels = rules.labels();
     let mut best: BTreeMap<SilkKey, (i64, Finding)> = BTreeMap::new();
     for side in 0..2 {
-        let got: Vec<(SilkKey, (i64, Finding))> = index
-            .pairs(side, reach)
+        let pairs = match &hot {
+            None => index.pairs(side, reach),
+            Some(h) => index.pairs_with(side, reach, h),
+        };
+        let got: Vec<(SilkKey, (i64, Finding))> = pairs
             .into_par_iter()
             .filter_map(|p| {
                 let (a, b) = (&items[p.a], &items[p.b]);
@@ -4001,11 +4116,11 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     )),
                 );
                 let need = if y.value > x.value { y } else { x };
-                let v = near_rule(&bodies[p.a], &bodies[p.b], need.value);
+                let v = near_rule(body(p.a), body(p.b), need.value);
                 if v == Verdict::No {
                     return None;
                 }
-                let d = measure::distance(&bodies[p.a], &bodies[p.b]).map_or(0, |d| d.nm);
+                let d = measure::distance(body(p.a), body(p.b)).map_or(0, |d| d.nm);
                 let (a, b) = if a.owner <= b.owner { (a, b) } else { (b, a) };
                 let label = |o: &str| o.split_once(':').map_or(o, |x| x.1).to_owned();
                 // The designator moved, as its part places it: `--ref-at` is
@@ -6240,6 +6355,8 @@ pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<F
 /// A board checked from shapes already built. A design that doesn't
 /// flatten refuses with its faults.
 pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Result<BoardCheck> {
+    #[cfg(test)]
+    FRESH.with(|c| c.set(c.get() + 1));
     let board = b.id.to_string();
     let conn = Arc::new(connect::connect(&board, &shapes));
     check_with(p, b, shapes, conn, None, None, None)
@@ -6376,7 +6493,9 @@ pub(crate) fn check_edit(
     RULES_RAN.set(ran);
     debug_assert_eq!(ran, RULES.len(), "a rule left unrun");
     let merge = crate::profile::stage("check.merge");
+    let sorting = crate::profile::stage("check.sort");
     sort(&mut raw);
+    drop(sorting);
     let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
     let index: Vec<Kept> = raw.iter().map(|f| Kept::of(f)).collect();
     let (raw, index): (Vec<Arc<Finding>>, Vec<Kept>) = match (prev, dirty_set) {
@@ -6418,33 +6537,12 @@ pub(crate) fn check_edit(
         }
         _ => (raw, index),
     };
-    let mut out = unique_arcs(&raw);
-    // The board's severities (ryueda 16.A), before the waivers. A code's
-    // order doesn't turn on its severity, so `out` stays sorted; without
-    // severities every finding stays the same one.
-    let off = if rules.file.severity.is_empty() {
-        Vec::new()
-    } else {
-        let mut v: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
-        let off = super::rules::apply_severity(&mut v, &rules.file.severity);
-        out = v.into_iter().map(Arc::new).collect();
-        off
-    };
-    // Waivers judge only the findings they name: those are made again,
-    // every other one stays the same finding.
-    let named: Vec<usize> = (0..out.len())
-        .filter(|&i| rules.file.waivers.contains_key(&out[i].id))
-        .collect();
-    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
-    let mut unused = super::rules::apply_waivers(&mut waived, &rules.file.waivers, &board);
-    for (i, f) in named.into_iter().zip(waived) {
-        out[i] = Arc::new(f);
-    }
-    sort(&mut unused);
-    let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
-    // Capped last (#1358): `findings` and `out` stay one list.
-    let truncated = cap(&mut out);
-    let findings = public(&out, given);
+    let Merged {
+        out,
+        off,
+        truncated,
+        findings,
+    } = merged(&raw, &rules.file, &board, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
     let mut notes = Vec::new();
@@ -6475,6 +6573,75 @@ pub(crate) fn check_edit(
         truncated,
         notes,
     })
+}
+
+/// A check's findings from its raw ones, as one rules file judges them.
+struct Merged {
+    out: Vec<Arc<Finding>>,
+    off: Vec<String>,
+    truncated: BTreeMap<String, Truncated>,
+    findings: Vec<Finding>,
+}
+
+/// The raw findings (sorted) folded, given `file`'s severities and
+/// waivers, and capped: the tail of every check, and of
+/// [`findings_with`].
+fn merged(
+    raw: &[Arc<Finding>],
+    file: &super::rules::RulesFile,
+    board: &str,
+    given: Option<Given>,
+) -> Merged {
+    let uniq = crate::profile::stage("check.unique");
+    let mut out = unique_arcs(raw);
+    drop(uniq);
+    let severing = crate::profile::stage("check.severity");
+    // The board's severities (ryueda 16.A), before the waivers. A code's
+    // order doesn't turn on its severity, so `out` stays sorted; without
+    // severities every finding stays the same one.
+    let off = if file.severity.is_empty() {
+        Vec::new()
+    } else {
+        let mut v: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
+        let off = super::rules::apply_severity(&mut v, &file.severity);
+        out = v.into_iter().map(Arc::new).collect();
+        off
+    };
+    drop(severing);
+    let waiving = crate::profile::stage("check.waivers");
+    // Waivers judge only the findings they name: those are made again,
+    // every other one stays the same finding.
+    let named: Vec<usize> = (0..out.len())
+        .filter(|&i| file.waivers.contains_key(&out[i].id))
+        .collect();
+    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
+    let mut unused = super::rules::apply_waivers(&mut waived, &file.waivers, board);
+    for (i, f) in named.into_iter().zip(waived) {
+        out[i] = Arc::new(f);
+    }
+    sort(&mut unused);
+    let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
+    drop(waiving);
+    let publishing = crate::profile::stage("check.public");
+    // Capped last (#1358): `findings` and `out` stay one list.
+    let truncated = cap(&mut out);
+    let findings = public(&out, given);
+    drop(publishing);
+    Merged {
+        out,
+        off,
+        truncated,
+        findings,
+    }
+}
+
+/// `c`'s findings as rules `file` judges them on board `board`: `c`'s raw
+/// findings with `file`'s severities and waivers (ryueda 23.E: an import update's
+/// fork is carried to the plan with the project's waivers, which no rule
+/// reads, and the record wants the plan's). The same findings as a check
+/// under `file` when `c`'s rules differ from it only in their waivers.
+pub fn findings_with(c: &BoardCheck, file: &super::rules::RulesFile, board: &str) -> Vec<Finding> {
+    merged(&c.raw, file, board, None).findings
 }
 
 /// The findings `out` points at, by value: the last check's, moved, for
@@ -6558,6 +6725,20 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     let _unused = super::rules::apply_waivers(&mut out, &rules.file.waivers, b.id.as_str());
     out.retain(|f| f.code == Code::DrcViaInPad);
     Ok(out)
+}
+
+/// [`via_in_pad_of`] from a check of the same shapes, which holds their
+/// connectivity and rules already (ryueda 23.E: an import update's
+/// carried check), with `file`'s severities and waivers: the check's
+/// rules may hold other waivers, which no shape reads.
+pub fn via_in_pad_in(c: &BoardCheck, file: &super::rules::RulesFile, board: &str) -> Vec<Finding> {
+    let mut out = via_in_pad(&c.conn, &c.shapes, &c.rules, Scope::All);
+    sort(&mut out);
+    let mut out = unique(out);
+    super::rules::apply_severity(&mut out, &file.severity);
+    let _unused = super::rules::apply_waivers(&mut out, &file.waivers, board);
+    out.retain(|f| f.code == Code::DrcViaInPad);
+    out
 }
 
 /// The board's findings now, if it checks (its design flattens): those
@@ -7972,6 +8153,10 @@ mod tests {
             let s = seeded_pads_and_vias(0x5eed_0000 + seed);
             let c = connect::connect("b", &s);
             let rules = Rules::plain(&preset::JLC_2L);
+            let wide = rules_with(
+                serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":2000000}}"#).unwrap(),
+                &[],
+            );
             let judged: Vec<(&str, Judge)> = vec![
                 ("same_net", Box::new(|sc| same_net(&c, &rules, sc))),
                 (
@@ -7990,6 +8175,12 @@ mod tests {
                 // another part's designator is judged by its pads' dirty
                 // references.
                 ("silk_over", Box::new(|sc| silk_over(&s, "b", &rules, sc))),
+                // ryueda 23.E: sought only from the dirty ends; a 2 mm
+                // silk_to_silk so the seeds' silk meets often.
+                (
+                    "silk_overlap",
+                    Box::new(|sc| silk_overlap(&s, "b", &wide, sc)),
+                ),
             ];
             // A pad with no copper is named only by its placement, as
             // `dirty_of` names it: never picked alone.
