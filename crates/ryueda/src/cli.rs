@@ -41,7 +41,9 @@ struct Cli {
     #[arg(long = "dry-run", global = true)]
     dry_run: bool,
     /// For any write, `board drc` or `sim run`: counts of findings by
-    /// code and the first five added and removed, not every finding.
+    /// code and the first five added and removed, not every finding. For
+    /// `check`: each section's counts by code, with its first three
+    /// references.
     #[arg(long, global = true)]
     brief: bool,
     /// For any write: write it even if it adds DRC errors; without it, a
@@ -6144,27 +6146,83 @@ enum ReviewRecordCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Record a finding in a review, open: --code a checklist's
-    /// (review_bus_pullup, …, review_checklist) or review_note,
+    /// Record a finding in a review, open: --code any check's (ERC's,
+    /// the built-in checks', DRC's, SI's, PI's, sim_measure), a
+    /// checklist's (review_bus_pullup, …, review_checklist) or review_note,
     /// --severity error or warning (warning by default), --ref what it is
     /// about (repeat; each must resolve: <block>/<component>,
     /// <block>/<component>/<pin>, <block>/<net>, a check finding's
     /// <design>:<path> or <design>:<path>/<pin>, or a board's object as
     /// its findings name it: <board>:<refdes>, <board>:<refdes>/<pad>,
     /// <board>:track/<id>, <board>:via/<id>, …), --message what you found.
+    /// Or --from a check finding's ID (as `check` or `review brief`
+    /// lists it) to adopt it: its code, severity, refs and message come
+    /// with it (--severity and --message override), and the record says
+    /// where it came from; --board names the board whose findings it is
+    /// in (the review's, or the project's one board, by default).
     /// --dry-run judges it without recording it.
     Finding {
         review: String,
-        #[arg(long)]
-        code: String,
+        #[arg(long, required_unless_present = "from", conflicts_with = "from")]
+        code: Option<String>,
         #[arg(long)]
         severity: Option<String>,
-        #[arg(long = "ref", required = true, value_name = "REF")]
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            required_unless_present = "from",
+            conflicts_with = "from"
+        )]
         refs: Vec<String>,
-        #[arg(long)]
-        message: String,
+        #[arg(long, required_unless_present = "from")]
+        message: Option<String>,
         #[arg(long)]
         id: Option<String>,
+        #[arg(long, value_name = "FINDING")]
+        from: Option<String>,
+        #[arg(long)]
+        board: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Edit a recorded finding in place, its ID kept: --code, --severity,
+    /// --message, --ref (repeat; replaces its refs), --add-ref and
+    /// --remove-ref. Its refs must resolve as `finding`'s do. An adopted
+    /// finding (`--from`) whose code or refs change is unlinked: your
+    /// own finding from then on. --dry-run judges it without writing.
+    Edit {
+        review: String,
+        finding: String,
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long)]
+        message: Option<String>,
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            conflicts_with_all = ["add_refs", "remove_refs"]
+        )]
+        refs: Vec<String>,
+        #[arg(long = "add-ref", value_name = "REF")]
+        add_refs: Vec<String>,
+        #[arg(long = "remove-ref", value_name = "REF")]
+        remove_refs: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Give a review's verdict: ready, ready_with_changes or not_ready,
+    /// with --summary why, at the files' revisions now (given again, it
+    /// replaces the last). The design's newest not_ready verdict is an
+    /// error in `check` and stops a release until a new verdict is given;
+    /// a verdict reads stale once the files move.
+    Verdict {
+        review: String,
+        #[arg(value_parser = ["ready", "ready_with_changes", "not_ready"])]
+        verdict: String,
+        #[arg(long)]
+        summary: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6201,10 +6259,14 @@ enum ReviewChecklistCmd {
     /// review_connector_esd, review_unused_input, review_led_current,
     /// review_divider_ratio, review_checklist), all warnings, and each
     /// check's coverage: what it judged and what it skipped for want of
-    /// data. Read-only.
+    /// data. With --board, `near` checks measure on that board; without
+    /// one they are skipped no_board. Read-only.
     Run {
         #[arg(long)]
         design: Option<String>,
+        /// The board `near` checks measure distances on.
+        #[arg(long)]
+        board: Option<String>,
     },
     /// The built-in checks' codes and the project's checklist files
     /// (review/checklists/<id>.json), each with its checks and faults.
@@ -8052,6 +8114,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             against: against.clone(),
             rev: rev.rev.clone(),
             sims: *sims,
+            brief: false,
         },
         Command::Diff {
             from,
@@ -9322,9 +9385,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel: channel.clone(),
             files: out.is_some(),
         },
-        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design })) => {
+        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design, board })) => {
             Request::ReviewChecklistRun {
                 design: design.clone(),
+                board: board.clone(),
             }
         }
         Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::List)) => {
@@ -9354,6 +9418,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs,
                 message,
                 id,
+                from,
+                board,
                 expect,
             } => Request::ReviewRecordFinding {
                 review: review.clone(),
@@ -9362,6 +9428,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: refs.clone(),
                 message: message.clone(),
                 id: id.clone(),
+                from: from.clone(),
+                board: board.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::Resolve {
@@ -9386,6 +9454,38 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 finding: finding.clone(),
                 waive: true,
                 reason: Some(reason.clone()),
+                expected_revision: expect.expect.clone(),
+            },
+            ReviewRecordCmd::Edit {
+                review,
+                finding,
+                code,
+                severity,
+                message,
+                refs,
+                add_refs,
+                remove_refs,
+                expect,
+            } => Request::ReviewRecordEdit {
+                review: review.clone(),
+                finding: finding.clone(),
+                code: code.clone(),
+                severity: severity.clone(),
+                message: message.clone(),
+                refs: (!refs.is_empty()).then(|| refs.clone()),
+                add_refs: add_refs.clone(),
+                remove_refs: remove_refs.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            ReviewRecordCmd::Verdict {
+                review,
+                verdict,
+                summary,
+                expect,
+            } => Request::ReviewRecordVerdict {
+                review: review.clone(),
+                verdict: verdict.clone(),
+                summary: summary.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::List => Request::ReviewRecordList {},
@@ -11179,7 +11279,15 @@ pub fn main() -> ExitCode {
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
-    finish(outcome, warnings, cli.pretty)
+    // `check` answers its report passing or not (ryueda 22.F); a report
+    // that doesn't pass still exits 1, for scripts and hooks.
+    let failed = matches!(cli.command, Command::Check { .. })
+        && outcome.as_ref().is_ok_and(|v| v["passed"] == false);
+    let code = finish(outcome, warnings, cli.pretty);
+    if failed {
+        return ExitCode::from(1);
+    }
+    code
 }
 
 /// `ryueda git merge-driver`: merges, writes over `ours`, and exits 0 when

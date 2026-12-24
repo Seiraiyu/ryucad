@@ -172,6 +172,7 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("from", Str, "The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F)."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
         key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
@@ -415,6 +416,7 @@ details! {
         key("rule", Str, "The user rule's full layered ID taken (ryueda 18.D)."),
         key("project", Str, "The project ID taken."),
         key("view", Str, "The view taken."),
+        key("from", Str, "The check finding's ID a review already adopted, under `id` (ryueda 22.F)."),
     ],
     Internal => [
         key("kernel", Str, "What ryukei said, as text."),
@@ -2423,6 +2425,7 @@ details! {
     PiNoData => [
         key("rail", Str, "The rail."),
         key("reason", Str, "Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`."),
+        key("setup", Bool, "Always true: the board's setup lacks it, not its copper (ryueda 22.F)."),
     ],
     PiUnconverged => [
         key("rail", Str, "The rail."),
@@ -2493,6 +2496,11 @@ details! {
         key("review", Str, "The review."),
         key("finding", Str, "The finding."),
         key("refs", Arr, "Its references that no longer resolve."),
+    ],
+    ReviewNotReady => [
+        key("review", Str, "The review whose verdict it is."),
+        key("summary", Str, "The verdict's summary."),
+        key("stale", Bool, "Whether the files moved since the verdict was given."),
     ],
     ReviewRecordNotFound => [
         key("review", Str, "The review asked for."),

@@ -2145,6 +2145,10 @@ pub enum Code {
     /// no longer resolve (`details.review`, `details.finding`,
     /// `details.refs`).
     ReviewStale,
+    /// ryueda `check` error: the design's newest review verdict says
+    /// not_ready (ryueda 22.F, `details.review`, `details.summary`,
+    /// `details.stale`); a new verdict clears it.
+    ReviewNotReady,
     /// A recorded review or finding that doesn't exist (ryueda 12.F,
     /// `details.review`, `details.finding`).
     ReviewRecordNotFound,
@@ -2956,6 +2960,7 @@ impl Code {
         Code::ReviewChecklist,
         Code::ReviewNote,
         Code::ReviewStale,
+        Code::ReviewNotReady,
         Code::ReviewRecordNotFound,
         Code::CommentNotFound,
         Code::CommentNotOpen,
@@ -3660,6 +3665,7 @@ mod tests {
             (Code::ReviewChecklist, "review_checklist"),
             (Code::ReviewNote, "review_note"),
             (Code::ReviewStale, "review_stale"),
+            (Code::ReviewNotReady, "review_not_ready"),
             (Code::ReviewRecordNotFound, "review_record_not_found"),
         ] {
             assert_eq!(json!(c), json!(s));

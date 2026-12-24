@@ -26,7 +26,10 @@ fn ok(dir: &Path, run: &Path, daemon: bool, args: &[&str]) -> Value {
 fn items(dir: &Path, run: &Path, daemon: bool) -> Vec<Value> {
     let v = ok(dir, run, daemon, &["merge", "status"]);
     assert_eq!(v["schema"], json!(ryueda::OUTPUT_SCHEMA), "{v}");
-    assert_eq!(v["schema"], 2, "already_failing grouped (ryueda 22.A): {v}");
+    assert_eq!(
+        v["schema"], 3,
+        "check answers its report (ryueda 22.F): {v}"
+    );
     v["conflicts"].as_array().cloned().unwrap_or_default()
 }
 

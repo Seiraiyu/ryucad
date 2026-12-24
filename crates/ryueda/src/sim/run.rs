@@ -510,6 +510,21 @@ pub fn ran_with(
     memo: &mut Memo,
     job: &Job,
 ) -> Result<Run> {
+    ran_or_cached(p, text, n, values, memo, job, false)
+        .map(|r| r.expect("a run that may run always answers"))
+}
+
+/// [`ran_with`], or with `only_cached` the cached run alone, none when
+/// none is cached.
+fn ran_or_cached(
+    p: &Project,
+    text: &str,
+    n: Option<&Netlist>,
+    values: &std::collections::BTreeMap<String, String>,
+    memo: &mut Memo,
+    job: &Job,
+    only_cached: bool,
+) -> Result<Option<Run>> {
     let (id, bench, built) = built(p, text, n, values)?;
     let limits = limits(bench.limits.as_ref());
     let auto = bench
@@ -523,17 +538,44 @@ pub fn ran_with(
         auto,
     );
     let disk = Disk::open();
-    let (ran, cached) = cache::cached(memo, disk.as_ref(), &key, || {
-        simulate_bench(Some(&bench), &built, id.as_str(), limits, job)
-    })?;
-    Ok(Run {
+    let (ran, cached) = match only_cached {
+        false => cache::cached(memo, disk.as_ref(), &key, || {
+            simulate_bench(Some(&bench), &built, id.as_str(), limits, job)
+        })?,
+        true => match cache::peek(memo, disk.as_ref(), &key) {
+            Some((r, c)) => (r, Some(c)),
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(Run {
         id,
         bench,
         built,
         key,
         ran,
         cached,
-    })
+    }))
+}
+
+/// Testbench `sim`'s run when a cache holds it at the working files
+/// (ryueda 22.F), never running it: none when it would have to run.
+pub fn cached_in(session: &mut Session, sim: &str) -> Result<Option<Run>> {
+    let p = session.project();
+    let id = super::benchcmd::find(p, sim)?;
+    let design = super::benchcmd::read(p, &id)?.design.clone();
+    let n = session.netlist(&design)?;
+    let mut memo = std::mem::take(&mut session.sims);
+    let r = ran_or_cached(
+        session.project(),
+        id.as_str(),
+        Some(&n),
+        &std::collections::BTreeMap::new(),
+        &mut memo,
+        &Job::default(),
+        true,
+    );
+    session.sims = memo;
+    r
 }
 
 /// Testbench `sim` of the working files run through the session's

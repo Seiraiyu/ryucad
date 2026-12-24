@@ -1432,6 +1432,7 @@ pub fn schematic_warnings(p: &Project) -> Vec<Fault> {
 /// With the working files, doctor's issues too (those the loader doesn't
 /// already report: `unknown_file` is one of its faults), and `release`,
 /// the release findings (`crate::pdm::release::findings`).
+#[allow(clippy::too_many_arguments)]
 pub fn check(
     root: &std::path::Path,
     cats: &crate::parts::Catalogues,
@@ -1440,6 +1441,7 @@ pub fn check(
     bom: &[Value],
     documents: &[Fault],
     sims: Option<&[Value]>,
+    reads: &crate::dreview::record::Reads,
 ) -> Result<Value> {
     let p = Project::load(root)?;
     let doctor: Vec<Fault> = crate::doctor::diagnose(root, &p)
@@ -1455,7 +1457,17 @@ pub fn check(
         })
         .map(crate::doctor::Issue::fault)
         .collect();
-    check_project(&p, cats, &doctor, release, deps, bom, Some(documents), sims)
+    check_project(
+        &p,
+        cats,
+        &doctor,
+        release,
+        deps,
+        bom,
+        Some(documents),
+        sims,
+        reads,
+    )
 }
 
 /// `check` of a loaded project, with doctor's issues `doctor`: the working
@@ -1472,7 +1484,9 @@ pub fn check(
 /// `documents`, the board documents' build and lint findings
 /// (`board::document::lint::faults`, 20.E), are a `documents` section
 /// when some board has a document; `None`, when they weren't linted (a
-/// revision's check), leaves the section out.
+/// revision's check), leaves the section out. `reads`, what reviews'
+/// adopted findings read now (`dreview::record::reads`, 22.F), leaves
+/// out those cleared; empty, every open finding counts as before.
 #[allow(clippy::too_many_arguments)]
 pub fn check_project(
     p: &Project,
@@ -1483,6 +1497,7 @@ pub fn check_project(
     bom: &[Value],
     documents: Option<&[Fault]>,
     sims: Option<&[Value]>,
+    reads: &crate::dreview::record::Reads,
 ) -> Result<Value> {
     let linted = documents;
     let documents = documents.unwrap_or_default();
@@ -1518,7 +1533,7 @@ pub fn check_project(
         .sum();
     // Recorded reviews (ryueda 12.F): open findings of severity error,
     // and findings whose references no longer resolve.
-    let review = crate::dreview::record::check_faults(p, None);
+    let review = crate::dreview::record::check_faults(p, None, reads);
     // Comments (ryueda 19.A): open assumptions and outdated comments,
     // warnings both.
     let comments = crate::comment::check_faults(p);
@@ -1591,20 +1606,170 @@ pub fn check_project(
     if !comments.is_empty() {
         report["comments"] = json!(fault::list(&comments));
     }
-    if errors > 0 {
-        return Err(crate::error::Error::new(
-            Code::CheckFailed,
-            format!("check found {errors} error(s) and {warnings} warning(s)"),
-        )
-        .with("report", report));
-    }
+    // The report is the answer, passing or not (ryueda 22.F): the CLI
+    // exits 1 when it doesn't pass.
+    report["passed"] = json!(errors == 0);
     Ok(report)
+}
+
+/// `check --brief` (ryueda 22.F): `report` short, each section that
+/// holds anything as its errors and warnings and its codes, most first,
+/// each with its count and first three references (as `merge status`
+/// groups `already_failing`, 22.A); waived findings left out. Boards are
+/// a section each, under `boards`. `passed`, `errors`, `warnings` and
+/// `schema` are the report's.
+pub fn brief(report: &Value) -> Value {
+    fn section(items: Vec<Value>, errors: Option<u64>, warnings: Option<u64>) -> Option<Value> {
+        let live: Vec<Value> = items
+            .into_iter()
+            .filter(|f| f.get("waived").is_none_or(Value::is_null))
+            .collect();
+        let counted = live.iter().filter(|f| f["severity"] == "error").count() as u64;
+        let errors = errors.unwrap_or(counted);
+        let warnings = warnings.unwrap_or(live.len() as u64 - counted);
+        if errors == 0 && warnings == 0 && live.is_empty() {
+            return None;
+        }
+        Some(json!({"errors": errors, "warnings": warnings,
+                    "codes": crate::validate::grouped(&live, false)["by_code"]}))
+    }
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let mut sections = serde_json::Map::new();
+    let mut put = |name: &str, s: Option<Value>| {
+        if let Some(s) = s {
+            sections.insert(name.to_owned(), s);
+        }
+    };
+    for k in [
+        "faults",
+        "schematic",
+        "symbols",
+        "style",
+        "supply",
+        "doctor",
+        "release",
+        "deps",
+        "bom",
+        "review",
+        "comments",
+    ] {
+        put(k, section(list(&report[k]), None, None));
+    }
+    let erc = &report["erc"];
+    let mut found: Vec<Value> = erc["designs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|d| list(&d["findings"]))
+        .collect();
+    found.extend(list(&erc["findings"]));
+    put(
+        "erc",
+        section(found, erc["errors"].as_u64(), erc["warnings"].as_u64()),
+    );
+    let mut boards = serde_json::Map::new();
+    for b in list(&report["boards"]) {
+        let name = b["board"].as_str().unwrap_or_default().to_owned();
+        if let Some(s) = section(
+            list(&b["findings"]),
+            b["errors"].as_u64(),
+            b["warnings"].as_u64(),
+        ) {
+            boards.insert(name, s);
+        }
+    }
+    put(
+        "boards",
+        (!boards.is_empty()).then_some(Value::Object(boards)),
+    );
+    if let Some(runs) = report["sims"].as_array() {
+        let found: Vec<Value> = runs.iter().flat_map(|r| list(&r["findings"])).collect();
+        let errors: u64 = runs.iter().map(crate::sim::run::errors).sum();
+        let warnings: u64 = runs
+            .iter()
+            .map(|r| r["warnings"].as_u64().unwrap_or(0))
+            .sum();
+        put("sims", section(found, Some(errors), Some(warnings)));
+    }
+    let d = &report["documents"];
+    if d.is_object() {
+        put(
+            "documents",
+            section(
+                list(&d["findings"]),
+                d["errors"].as_u64(),
+                d["warnings"].as_u64(),
+            ),
+        );
+    }
+    let mut out = json!({
+        "schema": report["schema"],
+        "passed": report["passed"],
+        "errors": report["errors"],
+        "warnings": report["warnings"],
+        "sections": sections,
+    });
+    if let Some(a) = report.get("against") {
+        out["against"] = a.clone();
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::netlist::tests::project;
+
+    #[test]
+    fn the_brief_groups_by_section_and_code() {
+        let f = |code: &str, sev: &str, id: &str| json!({"code": code, "severity": sev, "id": id});
+        let report = json!({
+            "schema": 3, "passed": false, "errors": 6, "warnings": 2,
+            "faults": [{"code": "invalid_json", "severity": "error",
+                        "details": {"path": "rails/x.json", "pointer": ""}}],
+            "erc": {"errors": 4, "warnings": 1, "findings": [], "designs": [{"findings": [
+                f("pin_unconnected", "error", "a"), f("pin_unconnected", "error", "b"),
+                f("pin_unconnected", "error", "c"), f("pin_unconnected", "error", "d"),
+                f("net_single_pin", "warning", "e"),
+                {"code": "net_single_pin", "severity": "warning", "id": "w", "waived": {"reason": "r"}},
+            ]}]},
+            "schematic": [], "symbols": [], "style": [], "supply": [], "doctor": [],
+            "boards": [{"board": "board/main", "errors": 1, "warnings": 0,
+                        "findings": [f("board_unplaced", "error", "m")]}],
+            "comments": [{"code": "assumption_open", "severity": "warning",
+                          "details": {"path": "comments/a1.json", "pointer": ""}}],
+        });
+        let b = brief(&report);
+        assert_eq!(
+            (&b["passed"], &b["errors"], &b["schema"]),
+            (&json!(false), &json!(6), &json!(3))
+        );
+        let s = &b["sections"];
+        assert!(s.get("schematic").is_none(), "{b}");
+        let erc = &s["erc"];
+        assert_eq!(
+            (&erc["errors"], &erc["warnings"]),
+            (&json!(4), &json!(1)),
+            "{b}"
+        );
+        assert_eq!(erc["codes"][0]["code"], "pin_unconnected");
+        assert_eq!(erc["codes"][0]["count"], 4);
+        assert_eq!(erc["codes"][0]["first"], json!(["a", "b", "c"]));
+        assert_eq!(erc["codes"][1]["count"], 1, "the waived one left out: {b}");
+        assert_eq!(s["faults"]["codes"][0]["first"], json!(["rails/x.json#"]));
+        assert_eq!(s["boards"]["board/main"]["errors"], 1);
+        let errors: u64 = ["faults", "erc", "comments"]
+            .iter()
+            .map(|k| s[*k]["errors"].as_u64().unwrap())
+            .sum::<u64>()
+            + s["boards"]["board/main"]["errors"].as_u64().unwrap();
+        assert_eq!(errors, 6);
+        let warnings: u64 = ["faults", "erc", "comments"]
+            .iter()
+            .map(|k| s[*k]["warnings"].as_u64().unwrap())
+            .sum();
+        assert_eq!(warnings, 2);
+    }
 
     #[test]
     fn dnp_with_the_component_given_judges_as_without() {

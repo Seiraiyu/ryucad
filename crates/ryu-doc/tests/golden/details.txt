@@ -23,6 +23,7 @@ invalid_document exit 1 "Invalid document"
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
+  from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
   series str A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
@@ -151,6 +152,7 @@ duplicate_id exit 1 "Duplicate ID"
   rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
+  from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
   part str The part asked for.
@@ -2125,6 +2127,7 @@ pi_decoupling_far exit 1 "Pi decoupling far"
 pi_no_data exit 1 "Pi no data"
   rail str The rail.
   reason str Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`.
+  setup bool Always true: the board's setup lacks it, not its copper (ryueda 22.F).
 
 pi_unconverged exit 1 "Pi unconverged"
   rail str The rail.
@@ -2195,6 +2198,11 @@ review_stale exit 1 "Review stale"
   review str The review.
   finding str The finding.
   refs arr Its references that no longer resolve.
+
+review_not_ready exit 1 "Review not ready"
+  review str The review whose verdict it is.
+  summary str The verdict's summary.
+  stale bool Whether the files moved since the verdict was given.
 
 review_record_not_found exit 1 "Review record not found"
   review str The review asked for.
