@@ -1344,7 +1344,17 @@ fn daemon_status_reports_timings_when_asked() {
     );
     let plain = cli(&f, &["daemon", "status"]);
     assert!(plain["result"].get("timings").is_none(), "{plain}");
-    let v = cli(&f, &["daemon", "status", "--timings"]);
+    // `daemon status` never waits for the session (#981), so a busy one
+    // answers without timings: asked again until they're there (#1238).
+    let start = std::time::Instant::now();
+    let v = loop {
+        let v = cli(&f, &["daemon", "status", "--timings"]);
+        if v["result"]["timings"].is_object() {
+            break v;
+        }
+        assert!(start.elapsed().as_secs() < 10, "never any timings: {v}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let m = &v["result"]["timings"]["methods"];
     assert_eq!(m["feature.add"]["count"], 1, "{v}");
     assert!(m["feature.add"]["held_ms"].as_f64().unwrap() > 0.0, "{v}");

@@ -121,6 +121,36 @@ pub const COMMON: &[Key] = &[
         Arr,
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
+    key(
+        "design",
+        Kind::Str,
+        "The design the request read: a design's refusal, whatever its code, names it.",
+    ),
+    key(
+        "block",
+        Kind::Str,
+        "The block the request read: a block's refusal, whatever its code, names it.",
+    ),
+    key(
+        "rail",
+        Kind::Str,
+        "The rail the request read: a rail's refusal, whatever its code, names it.",
+    ),
+    key(
+        "class",
+        Kind::Str,
+        "The net class the request read: a class's refusal, whatever its code, names it.",
+    ),
+    key(
+        "alias",
+        Kind::Str,
+        "The library alias the request read through: a library's refusal, whatever its code, names it.",
+    ),
+    key(
+        "component",
+        Kind::Str,
+        "The library component the request read: a pinned component's refusal, whatever its code, names it.",
+    ),
 ];
 
 use Kind::{Any, Arr, Bool, Num, Obj, Str};
@@ -209,7 +239,6 @@ details! {
         key("name", Str, "The name given."),
         key("layer", Str, "The layer at fault."),
         key("board", Str, "The board at fault."),
-        key("block", Str, "The block at fault."),
         key("choice", Any, "The choice at fault."),
         key("conflict", Any, "The conflict the choice is for."),
         key("latest", Str, "The latest label."),
@@ -272,7 +301,6 @@ details! {
         key("param", Str, "The parameter asked for, or the request parameter that named it."),
         alias("parameter", "param"),
         key("sketch", Str, "The sketch asked for."),
-        key("block", Str, "The block asked for."),
         key("sheet", Str, "The sheet asked for."),
         key("sheets", Arr, "The sheets there are."),
         key("net", Str, "The net asked for."),
@@ -284,7 +312,6 @@ details! {
         key("before", Str, "The feature to insert before."),
         key("finding", Str, "The finding asked for."),
         key("mpn", Str, "The manufacturer part number asked for."),
-        key("design", Str, "The design asked for."),
         key("index", Num, "The index asked for."),
         key("property", Str, "The property asked for."),
         key("folder", Str, "The folder asked for."),
@@ -295,11 +322,7 @@ details! {
         key("occurrence", Any, "The occurrence asked for."),
         key("role", Str, "The role the reference plays."),
         key("graphic", Str, "The graphic asked for."),
-        key("class", Str, "The class asked for."),
         key("regions", Any, "The regions there are."),
-        key("rail", Str, "The rail asked for."),
-        key("alias", Str, "The dependency alias asked for."),
-        key("component", Str, "The library component asked for."),
         key("footprint", Str, "The footprint asked for."),
         key("codes", Arr, "The codes there are."),
         key("text", Str, "The text asked for."),
@@ -368,9 +391,7 @@ details! {
         alias("parameter", "param"),
         key("reference", Str, "The reference already taken."),
         key("pin", Str, "The pin taken."),
-        key("alias", Str, "The dependency alias taken."),
         key("drawing", Str, "The drawing ID taken."),
-        key("class", Str, "The class taken."),
         key("board", Str, "The board taken."),
         key("dependency", Str, "The dependency taken."),
         key("project", Str, "The project ID taken."),
@@ -417,7 +438,6 @@ details! {
         key("got", Str, "The project ID found there."),
         alias("found", "got"),
         key("url", Str, "The dependency's URL."),
-        key("alias", Str, "The dependency's alias."),
     ],
     PropertyInvalid => [
         key("property", Str, "The property at fault."),
@@ -462,8 +482,6 @@ details! {
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
         key("project", Str, "The project ID the label was looked for in."),
-        key("alias", Str, "The dependency alias the reference went through."),
-        key("component", Str, "The library component whose label is missing (ryueda)."),
         key("param", Str, "The request parameter that named the label."),
     ],
     DrcFailed => [
@@ -474,7 +492,6 @@ details! {
     ],
     ItemClassUnknown => [
         key("item", Str, "The item whose class it is."),
-        key("class", Str, "The class `ryuplm.json` doesn't declare."),
     ],
     PartNumberUnschemed => [
         key("item", Str, "The item whose number matches no scheme."),
@@ -604,7 +621,6 @@ details! {
         key("moved", Any, "The tags moved before it, which are kept."),
     ],
     BoardClassNotFound => [
-        key("class", Str, "The net class the rules name, which the design doesn't have."),
     ],
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
@@ -1127,8 +1143,12 @@ details! {
     NetAmbiguous => [
         key("reference", Str, "The net as written."),
         key("nets", Arr, "Each net it names: `{id, name}`, by ID."),
-        key("design", Str, "The design whose nets were searched, for a design's net."),
-        key("block", Str, "The block whose nets were searched, for a block's net."),
+    ],
+    // ryueda-release 3p2.D.
+    ImportFootprintKept => [
+        key("footprint", Str, "The library's footprint, kept as it was."),
+        key("kept_as", Str, "The imported footprint, under its free ID."),
+        key("components", Arr, "The library components that use the kept one."),
     ],
     // ryueda-release 3p2.C.
     NoteTooLong => [
@@ -1188,7 +1208,6 @@ details! {
     ImportPartMoved => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The part's designator (with its unit)."),
-        key("block", Str, "The block it is in."),
         key("rule", Str, "The hard rule its source place breaks."),
     ],
     ImportFootprintMissing => [
@@ -1199,7 +1218,6 @@ details! {
     ImportImplicitPower => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The pin, as `<designator>.<number>`."),
-        key("rail", Str, "The rail it joins."),
     ],
     ImportRenamed => [
         key("source", Str, "The source file, as the import names it."),
@@ -1773,6 +1791,7 @@ mod tests {
             Code::NoteTooLong,
             Code::TitleBlockPropertyUnset,
             Code::ReleaseBranchMissing,
+            Code::ImportFootprintKept,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

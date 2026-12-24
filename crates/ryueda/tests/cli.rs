@@ -22,6 +22,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/enclosure_board.rs"]
 mod enclosure_board;
+#[path = "support/kicad_gen.rs"]
+mod kicad_gen;
 #[path = "support/notch_board.rs"]
 mod notch_board;
 #[path = "support/rp2040.rs"]
@@ -440,7 +442,17 @@ fn writes_are_logged_and_undone_through_the_daemon() {
     assert!(s["result"].get("timings").is_none(), "{s}");
     // With --timings, what the daemon spent by method (#981): the undo
     // and redo above among them.
-    let (code, s) = run(&["daemon", "status", "--timings"]);
+    // `daemon status` never waits for the session (#981), so a busy one
+    // answers without timings: asked again until they're there (#1238).
+    let start = std::time::Instant::now();
+    let (code, s) = loop {
+        let (code, s) = run(&["daemon", "status", "--timings"]);
+        if code != 0 || s["result"]["timings"].is_object() {
+            break (code, s);
+        }
+        assert!(start.elapsed().as_secs() < 10, "never any timings: {s}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     assert_eq!(code, 0, "{s}");
     let undo = &s["result"]["timings"]["methods"]["undo"];
     assert!(undo["count"].as_u64().unwrap() >= 1, "{s}");
@@ -2663,6 +2675,169 @@ fn kicad_import_from_the_cli() {
     p.fails(&nowhere, "library_missing", 1);
 }
 
+/// Vendor downloads (UltraLibrarian and others) name a symbol's footprint
+/// bare, `R_0402` with no `Lib:`: it resolves against the `.pretty` folders
+/// the same import is given, when exactly one holds it (#1738).
+#[test]
+fn a_bare_footprint_name_resolves_against_the_given_pretty() {
+    let p = Pair::projects();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    // Both ways: the in-process project and the daemon's each read their
+    // own copy.
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(&data, &top.join("kicad"));
+        let sym = top.join("kicad/symbols/Ryu_Test.kicad_sym");
+        let text = fs::read_to_string(&sym).unwrap();
+        fs::write(&sym, text.replace("\"Ryu_Test:R_0402\"", "\"R_0402\"")).unwrap();
+    }
+    let r = p.ok(&[
+        "import",
+        "kicad",
+        "../kicad/symbols/Ryu_Test.kicad_sym",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "../kicad/3dmodels",
+    ]);
+    let unresolved: Vec<&Value> = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["code"] == "import_unresolved" && n["details"]["kind"] == "footprint")
+        .collect();
+    assert!(
+        unresolved.iter().all(|n| !n.to_string().contains("R_0402")),
+        "{unresolved:?}"
+    );
+    let c = p.ok(&["libcomp", "show", "lib/self/libcomp/ryu_test_r"]);
+    assert_eq!(
+        c["libcomp"]["footprints"][0]["footprint"]["id"], "ryu_test_r_0402",
+        "{c}"
+    );
+    // A bare name two given folders hold stays unresolved, naming both.
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(
+            &data.join("footprints/Ryu_Test.pretty"),
+            &top.join("kicad/footprints/Other.pretty"),
+        );
+    }
+    let r = p.ok(&[
+        "import",
+        "kicad",
+        "../kicad/symbols/Ryu_Test.kicad_sym",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "../kicad/footprints/Other.pretty",
+        "--models",
+        "../kicad/3dmodels",
+        "--dry-run",
+    ]);
+    let n = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_unresolved" && n.to_string().contains("R_0402"))
+        .unwrap_or_else(|| panic!("an ambiguous bare name is unresolved: {r}"));
+    let s = n.to_string();
+    assert!(
+        s.contains("Other:R_0402") && s.contains("Ryu_Test:R_0402"),
+        "{s}"
+    );
+}
+
+/// A second import whose footprint has a library footprint's ID but other
+/// geometry, while components this import doesn't write use the old one
+/// (every vendor download names its library `footprints`): the old one is
+/// kept, the new one imported beside it under a free ID, and a warning says
+/// so. Re-importing what uses it as well still updates it in place (#1737).
+#[test]
+fn a_used_footprint_is_kept_when_a_second_import_changes_it() {
+    let p = Pair::projects();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    // Both ways: the in-process project and the daemon's each read their
+    // own copy.
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(&data, &top.join("kicad"));
+    }
+    let full = [
+        "import",
+        "kicad",
+        "../kicad/symbols/Ryu_Test.kicad_sym",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "../kicad/3dmodels",
+    ];
+    p.ok(&full);
+    let before = p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_r_0402"]);
+    // The second download: the same footprint, a pad moved.
+    for top in [&p.direct, &p.daemon] {
+        let fp = top.join("kicad/footprints/Ryu_Test.pretty/R_0402.kicad_mod");
+        let text = fs::read_to_string(&fp).unwrap();
+        assert!(text.contains("(at -0.51 0)"));
+        fs::write(&fp, text.replacen("(at -0.51 0)", "(at -0.6 0)", 1)).unwrap();
+    }
+    let r = p.ok(&[
+        "import",
+        "kicad",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "../kicad/3dmodels",
+    ]);
+    assert_eq!(
+        r["footprints"]["added"],
+        json!(["lib/self/footprint/ryu_test_r_0402-2"]),
+        "{r}"
+    );
+    assert!(
+        !r["footprints"]["updated"]
+            .to_string()
+            .contains("ryu_test_r_0402\""),
+        "{r}"
+    );
+    let kept = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_footprint_kept")
+        .unwrap_or_else(|| panic!("a warning says which: {r}"));
+    assert_eq!(
+        kept["details"]["footprint"],
+        "lib/self/footprint/ryu_test_r_0402"
+    );
+    assert_eq!(
+        kept["details"]["kept_as"],
+        "lib/self/footprint/ryu_test_r_0402-2"
+    );
+    // R_10k extends R, so it uses the footprint too.
+    assert_eq!(
+        kept["details"]["components"],
+        json!([
+            "lib/self/libcomp/ryu_test_r",
+            "lib/self/libcomp/ryu_test_r_10k"
+        ])
+    );
+    assert_eq!(
+        p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_r_0402"])["footprint"],
+        before["footprint"],
+        "the used footprint is unchanged"
+    );
+    // The symbols with it: the components are this import's, so the
+    // footprint updates in place.
+    let r = p.ok(&full);
+    assert!(
+        r["footprints"]["updated"]
+            .to_string()
+            .contains("lib/self/footprint/ryu_test_r_0402\""),
+        "{r}"
+    );
+    assert!(
+        r["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["code"] != "import_footprint_kept"),
+        "{r}"
+    );
+}
+
 /// Altium libraries (ryueda 11.C), written by our own writer: a dry run,
 /// into a library project guarded by its revision, one undoable entry
 /// through the daemon, into this project, again nothing, the IntLib
@@ -4309,6 +4484,67 @@ fn a_sync_is_cancelled_by_its_token_and_keeps_the_old_catalogue() {
     );
     // In process there is nothing to cancel.
     let (_, v) = p.run_in(&p.direct, "board", &["cancel", "sync1"]);
+    assert_eq!(v["error"]["code"], "no_live_session");
+}
+
+/// `import design` holds the session for its whole run, so a cancel from
+/// another process must not wait for it: it is answered without a hello,
+/// finds the import by its token and stops it (#1536).
+#[test]
+fn an_import_is_cancelled_by_its_token_from_another_process() {
+    let p = Pair::projects_in(Pair::new());
+    let pro = kicad_gen::write(&p.daemon.join("src"), 20, 500);
+    #[allow(deprecated)]
+    let mut running = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryueda"));
+    running.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
+    running
+        .current_dir(p.daemon.join("board"))
+        .args(["import", "design", pro.to_str().unwrap(), "--token", "imp1"])
+        .env("RYUEDA_RUNTIME_DIR", &p.run)
+        .env("RYUEDA_IDLE_TIMEOUT", "60")
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYUEDA_ID_SEED", "cli")
+        .env_remove("RYUEDA_NO_DAEMON")
+        .env_remove("RYUEDA_PARTICIPANT");
+    let running = running
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Asked until the daemon has the request; each ask must be answered
+    // at once, not after the import.
+    let start = std::time::Instant::now();
+    let v = loop {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let asked = std::time::Instant::now();
+        let (code, v) = p.run_in(&p.daemon, "board", &["cancel", "imp1"]);
+        assert!(
+            asked.elapsed() < std::time::Duration::from_secs(5),
+            "a cancel waited {:?} for the import: {v}",
+            asked.elapsed()
+        );
+        if code == 0 && v["result"]["cancelled"] == true {
+            break v;
+        }
+        assert!(start.elapsed().as_secs() < 60, "never cancelled: {v}");
+    };
+    assert_eq!(v["result"]["token"], "imp1");
+    let out = running.wait_with_output().unwrap();
+    let (code, v) = parse(out, &p.daemon);
+    assert_eq!(
+        (code, v["error"]["code"].as_str()),
+        (4, Some("cancelled")),
+        "{v}"
+    );
+    // Nothing of it written: no import record.
+    let imports = p.daemon.join("board/imports");
+    assert!(
+        !imports.exists() || fs::read_dir(&imports).unwrap().next().is_none(),
+        "a cancelled import wrote its record"
+    );
+    // In process there is nothing to cancel.
+    let (_, v) = p.run_in(&p.direct, "board", &["cancel", "imp1"]);
     assert_eq!(v["error"]["code"], "no_live_session");
 }
 
@@ -6963,31 +7199,16 @@ fn a_dnp_tagged_part_leaves_jlcs_bom_and_cpl() {
     }
 }
 
-/// The breakout's findings as agent round 5.D left it: no error, and the
-/// two designators that cross its outline, C1's and J1's, which ryueda
-/// 2.C's `silk_off_board` reports (#1280; the fixture is the round's).
-fn assert_breakout_silk_only(findings: &Value) {
-    let got: Vec<(&Value, &Value)> = findings
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| (&f["code"], &f["refs"][0]))
-        .collect();
-    let id = breakout_board::BOARD;
-    assert_eq!(
-        got,
-        [
-            (&json!("silk_off_board"), &json!(format!("{id}:C1"))),
-            (&json!("silk_off_board"), &json!(format!("{id}:J1")))
-        ],
-        "{findings}"
-    );
+/// The breakout's findings: none. Its two designators that crossed the
+/// outline (C1's and J1's, `silk_off_board`) are moved by the fixture's
+/// last writes (#1292).
+fn assert_breakout_clean(findings: &Value) {
+    assert!(findings.as_array().unwrap().is_empty(), "{findings}");
 }
 
 /// The breakout's board as agent round 5.D laid it out
 /// (`support/breakout_board.rs`), replayed both ways: every part placed,
-/// every net routed, no error (only C1's and J1's designators across the
-/// outline, #1280), `check`'s boards section likewise, and the package
+/// every net routed, DRC clean (#1292), `check`'s boards section likewise, and the package
 /// written without `--allow-errors`.
 #[test]
 fn the_breakout_board_is_clean_and_exports() {
@@ -7002,13 +7223,13 @@ fn the_breakout_board_is_clean_and_exports() {
     assert_eq!(s["nets"]["open"], 0, "{s}");
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(2)),
+        (&json!(0), &json!(0)),
         "{s}"
     );
     // ryueda 8.A: no copper layer is empty (in2 holds the through vias'
     // and pads' discs), so no board_layer_empty.
     let d = p.ok(&["board", "drc", id]);
-    assert_breakout_silk_only(&d["findings"]);
+    assert_breakout_clean(&d["findings"]);
     assert_eq!(d["incomplete"], false, "{d}");
     let (_, v) = p.both_in("board", &["check"]);
     let report = if v["ok"] == true {
@@ -7022,7 +7243,7 @@ fn the_breakout_board_is_clean_and_exports() {
         .iter()
         .find(|b| b["board"] == format!("board/{id}"))
         .unwrap();
-    assert_breakout_silk_only(&ours["findings"]);
+    assert_breakout_clean(&ours["findings"]);
     let r = p.ok(&["board", "export", id, "--out", "fab"]);
     assert_eq!(r["allow_errors"], false, "{r}");
     for top in [&p.direct, &p.daemon] {
@@ -9464,7 +9685,7 @@ fn board_rules_from_the_cli() {
         "an emptied rules.json is deleted: {show}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_breakout_silk_only(&d["findings"]);
+    assert_breakout_clean(&d["findings"]);
 }
 
 /// A finding waived from the CLI (ryueda 7.B): it stops counting, the
@@ -11987,4 +12208,64 @@ fn board_show_and_scene_name_the_nets() {
         s["nets"].as_object().unwrap().values().any(|n| n == "0V"),
         "{s}"
     );
+}
+
+/// A rail, class or block whose file is unsound, read by a request that
+/// names it: refused under its file's code with the object named (a block
+/// whose file is unsound can still be deleted). Those
+/// codes didn't declare `rail`, `class` or `block`, so a debug build's
+/// check panicked as the error left ryueda (#1499: the eda fuzzer reached
+/// the block's through `schem`, after `design` was made common).
+#[test]
+fn a_broken_rail_class_or_block_is_refused_naming_it() {
+    let p = Pair::projects();
+    p.ok(&["rail", "add", "GND", "--id", "gnd"]);
+    p.ok(&["class", "add", "Power", "--id", "pwr"]);
+    p.ok(&["block", "create", "Top", "--id", "top"]);
+    let cases: [(&str, &str, &[&str], &str, &str); 5] = [
+        (
+            "board/rails/gnd.json",
+            "rail",
+            &["rail", "edit", "gnd", "--name", "G"],
+            "rail",
+            "gnd",
+        ),
+        (
+            "board/rails/gnd.json",
+            "rail",
+            &["rail", "delete", "gnd"],
+            "rail",
+            "gnd",
+        ),
+        (
+            "board/classes/pwr.json",
+            "class",
+            &["class", "edit", "pwr", "--name", "P"],
+            "class",
+            "pwr",
+        ),
+        (
+            "board/classes/pwr.json",
+            "class",
+            &["class", "delete", "pwr"],
+            "class",
+            "pwr",
+        ),
+        (
+            "board/blocks/top/block.json",
+            "block",
+            &["block", "edit", "top", "--name", "T"],
+            "block",
+            "top",
+        ),
+    ];
+    for (path, kind, args, key, id) in cases {
+        p.write(
+            path,
+            &format!("{{\"format\":1,\"kind\":\"{kind}\",\"bogus\":1}}"),
+        );
+        let (_, v) = p.both_in("board", args);
+        assert_eq!(v["error"]["code"], "invalid_document", "{args:?}: {v}");
+        assert_eq!(v["error"]["details"][key], id, "{args:?}: {v}");
+    }
 }

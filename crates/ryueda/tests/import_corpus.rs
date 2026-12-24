@@ -317,29 +317,22 @@ fn kinds_are_folders_with_ids_starred() {
 
 /// KiCad nets ryueda splits or joins for a known reason, printed rather
 /// than asserted: (project, KiCad's net, the issue).
-const KNOWN_NET: &[(&str, &str, &str)] = &[(
-    "osm-l-bmc-som",
-    "/Application Processor/JTAG_{IN}.TDO",
-    "#1384",
-)];
+const KNOWN_NET: &[(&str, &str, &str)] = &[];
 
 /// Opens and shorts printed rather than asserted, by project and key (an
 /// open's KiCad net, a short's KiCad nets joined by spaces), each with the
 /// issue that holds it.
 const KNOWN_DRC: &[(&str, &str, &str)] = &[
-    // The pour's refill doesn't reach C186.1 and R13.1.
-    ("osm-l-bmc-som", "GND", "#1385"),
-    // Stacked V_BAT pins joined, two nets in KiCad.
+    // Stacked V_BAT pins: one net in KiCad's own netlist (kicad-cli 9.0.8)
+    // and in ryueda's, two in the saved board, which disagrees with its
+    // schematic; ryueda follows the schematic (#1386, settled).
     ("osm-l-bmc-som", "unconnected-(U19A-V_BAT-PadAA18)", "#1386"),
-    // JTAG.TDO and JTAG_{IN}.TDO, one net in KiCad, joined by copper.
-    (
-        "osm-l-bmc-som",
-        "/Application Processor/JTAG_{IN}.TDO",
-        "#1384",
-    ),
-    // KiCad's saved fill leaves an In4 GND zone untied; ryueda's refill of
-    // it doesn't read as an open (#1399). The TMS_JTAG vias KiCad counts
-    // are ryueda's copper_dangling since #1388.
+    // KiCad 9.0.8 reports the In4 and In6 GND zones unconnected, at the
+    // zones' anchor (217, 136). ryueda's refill covers every polygon of
+    // KiCad's saved In4 fill and ties it, so KiCad's item comes from its
+    // zone connectivity, not the copper (#1399, open: KiCad's In6 ties).
+    // The TMS_JTAG vias KiCad counts are ryueda's copper_dangling since
+    // #1388.
     ("lpddr4-test-board", "GND", "#1399"),
 ];
 
