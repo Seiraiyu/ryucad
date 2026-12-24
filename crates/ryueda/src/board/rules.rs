@@ -2000,14 +2000,24 @@ impl Rules {
         }
     }
 
+    /// `map`'s rule for copper layer `l`, naming the layer only when the
+    /// map holds any (15.E's review: no String a lookup on a board
+    /// without layer rules, the usual case).
+    fn on_layer<'a>(
+        &self,
+        map: &'a BTreeMap<String, LayerRule>,
+        l: usize,
+    ) -> Option<&'a LayerRule> {
+        if map.is_empty() {
+            return None;
+        }
+        map.get(&super::file::CopperLayer::at(l, self.copper.max(2)).short())
+    }
+
     /// A class's layer rule for `net` on layer `l`, with the class.
     fn layer_rule(&self, net: Option<&str>, l: usize) -> Option<(Id, LayerRule)> {
         let (id, s) = self.class_set(net)?;
-        if s.layers.is_empty() {
-            return None;
-        }
-        let name = super::file::CopperLayer::at(l, self.copper.max(2)).short();
-        s.layers.get(&name).map(|r| (id.clone(), *r))
+        self.on_layer(&s.layers, l).map(|r| (id.clone(), *r))
     }
 
     /// A rule's value without the preset's fallback: `None` when neither
@@ -2032,9 +2042,8 @@ impl Rules {
         on_layer: impl Fn(&LayerRule) -> Option<i64>,
         in_set: impl Fn(&RuleSet) -> Option<i64>,
     ) -> Option<Resolved> {
-        let name = super::file::CopperLayer::at(l, self.copper.max(2)).short();
         if let Some((id, s)) = self.class_set(net) {
-            if let Some(v) = s.layers.get(&name).and_then(&on_layer) {
+            if let Some(v) = self.on_layer(&s.layers, l).and_then(&on_layer) {
                 return Some(Resolved {
                     value: v,
                     source: format!("class:{id}"),
@@ -2044,7 +2053,9 @@ impl Rules {
                 return None;
             }
         }
-        let v = self.file.defaults.layers.get(&name).and_then(&on_layer)?;
+        let v = self
+            .on_layer(&self.file.defaults.layers, l)
+            .and_then(&on_layer)?;
         Some(Resolved {
             value: v,
             source: "board".to_owned(),
@@ -2198,8 +2209,9 @@ impl Rules {
     pub fn fanout_on(&self, net: Option<&str>, l: usize) -> FanoutResolved {
         let layer = self.layer_rule(net, l).and_then(|(_, r)| r.fanout);
         let class = self.class_set(net).and_then(|(_, s)| s.fanout);
-        let name = super::file::CopperLayer::at(l, self.copper.max(2)).short();
-        let board_layer = self.file.defaults.layers.get(&name).and_then(|r| r.fanout);
+        let board_layer = self
+            .on_layer(&self.file.defaults.layers, l)
+            .and_then(|r| r.fanout);
         let board = self.file.defaults.fanout;
         let sets = [layer, class, board_layer, board];
         let first = |f: &dyn Fn(&FanoutRule) -> bool| sets.iter().flatten().find(|r| f(r)).copied();
