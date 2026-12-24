@@ -161,15 +161,37 @@ pub(crate) fn spine(
 
 impl Spine {
     /// The same spine run backwards.
+    ///
+    /// A periodic curve's `c` (a circle's or an ellipse's `0`) would put
+    /// the range a period below the reversed curve's domain. Read over the
+    /// curve's domain, as a fillet's pipe and band are, a clamped pcurve
+    /// is then read past its ends (#2048): where a pcurve is clamped, the
+    /// range, the middle and the maps move on by whole periods into the
+    /// domain. Periodic and unbounded pcurves read alike either way and
+    /// keep their maps.
     pub(crate) fn reversed(self) -> Self {
         let (curve, c) = self.curve.reversed();
-        let flip = |(p, m): (Curve2, [f64; 2])| (p, [m[0] + m[1] * c, -m[1]]);
+        let range = [c - self.range[1], c - self.range[0]];
+        let clamped = self
+            .pcurves
+            .iter()
+            .any(|(pc, _)| pc.period().is_none() && pc.domain().iter().all(|x| x.is_finite()));
+        let shift = match curve.period() {
+            Some(p) if p > 0.0 && clamped => {
+                let d0 = curve.domain()[0];
+                let slack = 1e-9 * p;
+                ((d0 - slack - range[0]) / p).ceil().max(0.0) * p
+            }
+            _ => 0.0,
+        };
+        // At `t + shift` the map reads where the unshifted one did at `t`.
+        let flip = |(p, m): (Curve2, [f64; 2])| (p, [m[0] + m[1] * (c + shift), -m[1]]);
         let [a, b] = self.pcurves;
         Self {
             curve,
-            range: [c - self.range[1], c - self.range[0]],
+            range: [range[0] + shift, range[1] + shift],
             pcurves: [flip(a), flip(b)],
-            mid: c - self.mid,
+            mid: c - self.mid + shift,
             ..self
         }
     }
@@ -554,34 +576,60 @@ mod tests {
             BlendError::SmoothEdge { edge: n }.into()
         );
     }
-    /// #2048: a closed spine run backwards keeps its range in its curve's
-    /// domain, so a foot read anywhere on the curve is on its face's
-    /// pcurve where it should be, a radius from the centre. NIST FTC 07's
-    /// ellipse spine was reversed to [-2π, 0] while its curve stayed on
-    /// [0, 2π], and its feet drifted three radii off a clamped pcurve.
+    /// #2048: a closed spine run backwards keeps its feet where they
+    /// were, read anywhere over its curve's domain, as a fillet's pipe and
+    /// band read them. NIST FTC 07's ellipse spine was reversed to [-2π, 0]
+    /// while its curve stayed on [0, 2π], and its feet were read off a
+    /// clamped pcurve three radii away. Here a cylinder's rims, whose
+    /// spines are circles, get clamped pcurves fitted on their offsets,
+    /// as FTC 07's spline faces have; the elliptic prism's rims (spline
+    /// spines) are checked as built.
     #[test]
     fn reversed_closed_spines_keep_their_feet() {
         let (cyl, _) = crate::primitive::cylinder(OpKey(1), 1.0, 1.0, &Rigid::IDENTITY).unwrap();
         let ell = crate::blend::tests::elliptic();
-        let mut seen = 0;
+        let (mut seen, mut clamps) = (0, 0);
         for (b, r) in [(&cyl, 0.25), (&ell, 0.3)] {
             for e in b.edges() {
                 let x = b.edge(e).unwrap();
                 if !b.curve(x.curve).unwrap().is_closed() {
                     continue;
                 }
-                let Ok(s) = spine_of(b, x.name, r) else {
+                let Ok(mut s) = spine_of(b, x.name, r) else {
                     continue;
                 };
+                if let Some(period) = s.curve.period() {
+                    // As `spine` makes it with clamped pcurves: the range
+                    // on the curve's domain.
+                    let [d0, _] = s.curve.domain();
+                    let shift = ((d0 - s.range[0]) / period).round() * period;
+                    s.range = s.range.map(|t| t + shift);
+                    s.mid += shift;
+                    for k in 0..2 {
+                        // unmetered: a test
+                        let (fit, bound) = intersect::fit_pcurve(
+                            &s.offsets[k],
+                            &s.curve,
+                            s.curve.domain(),
+                            &crate::work::Meter::free(),
+                        )
+                        .unwrap();
+                        s.pcurves[k] = (Curve2::Nurbs2(std::sync::Arc::new(fit)), [0.0, 1.0]);
+                        s.tolerance = s.tolerance.max(bound);
+                    }
+                }
                 for s in [s.clone(), s.reversed()] {
                     let [d0, d1] = s.curve.domain();
                     let slack = 1e-9 * (d1 - d0);
-                    assert!(
-                        s.range[0] >= d0 - slack && s.range[1] <= d1 + slack,
-                        "{:?} outside {:?}",
-                        s.range,
-                        [d0, d1]
-                    );
+                    if s.pcurves.iter().any(|(pc, _)| pc.period().is_none()) {
+                        clamps += 1;
+                        assert!(
+                            s.range[0] >= d0 - slack && s.range[1] <= d1 + slack,
+                            "{:?} outside {:?}",
+                            s.range,
+                            [d0, d1]
+                        );
+                    }
                     for i in 0..=256 {
                         let t = d0 + (d1 - d0) * f64::from(i) / 256.0;
                         let c = s.curve.point(t);
@@ -594,7 +642,7 @@ mod tests {
                 }
             }
         }
-        assert!(seen >= 6, "{seen}");
+        assert!(seen >= 6 && clamps >= 6, "{seen} {clamps}");
     }
 }
 
