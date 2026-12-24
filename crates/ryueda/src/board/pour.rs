@@ -328,11 +328,14 @@ pub struct PourInfo {
     /// A hash of the pour's file and its resolved rules (ryueda 25.A):
     /// an edit keeps the fill whole only while it holds.
     pub source: [u8; 32],
+    /// The box its fill can't leave ([`area_box`]), kept for the next
+    /// fill while `source` holds (ryueda 25.A).
+    pub area: Option<Rect>,
 }
 
 /// The hash a fill's [`PourInfo::source`] holds: the pour as its file
 /// says it and the rules it resolved.
-fn source_of(p: &Pour, r: &PourRules) -> [u8; 32] {
+pub(crate) fn source_of(p: &Pour, r: &PourRules) -> [u8; 32] {
     let mut h = blake3::Hasher::new();
     h.update(&serde_json::to_vec(p).expect("a pour serializes"));
     h.update(format!("{r:?}").as_bytes());
@@ -364,60 +367,84 @@ pub struct Reached {
 ///
 /// The pads' own thermals are read from `s`, the shapes the fill reads.
 pub fn keep_reach(rules: &Rules, preset: &Preset, s: &BoardShapes, p: &Pour) -> i64 {
-    let r = rules.pour(p);
-    let clearance = rules.widest_clearance().max(r.clearance.value);
-    let hole = [HoleKind::Via, HoleKind::Pth, HoleKind::Npth]
+    KeepBound::of(rules, preset, s).reach(&rules.pour(p))
+}
+
+/// [`keep_reach`]'s terms that are the board's, not a pour's: read once
+/// for every pour of a fill.
+struct KeepBound {
+    clearance: i64,
+    hole: i64,
+    gap: i64,
+    spoke: i64,
+}
+
+impl KeepBound {
+    fn of(rules: &Rules, preset: &Preset, s: &BoardShapes) -> KeepBound {
+        let clearance = rules.widest_clearance();
+        let hole = [HoleKind::Via, HoleKind::Pth, HoleKind::Npth]
+            .into_iter()
+            .flat_map(|k| {
+                [
+                    preset.hole_clearance(k, false),
+                    preset.hole_clearance(k, true),
+                ]
+            })
+            .chain(rules.widest_of(|x| x.hole_clearance_nm))
+            .max()
+            .unwrap_or(0);
+        let (pad_gap, pad_spoke) = s
+            .pads
+            .iter()
+            .filter_map(|x| x.thermal)
+            .fold((0, 0), |(g, k), (a, b)| (g.max(a), k.max(b)));
+        let gap = [
+            THERMAL_NM_DEFAULT,
+            pad_gap,
+            clearance,
+            rules
+                .widest_of(|x| x.connect.as_ref().and_then(|c| c.gap_nm))
+                .unwrap_or(0),
+            rules
+                .widest_of(|x| x.pour.as_ref().and_then(|c| c.thermal_gap_nm))
+                .unwrap_or(0),
+        ]
         .into_iter()
-        .flat_map(|k| {
-            [
-                preset.hole_clearance(k, false),
-                preset.hole_clearance(k, true),
-            ]
-        })
-        .chain(rules.widest_of(|x| x.hole_clearance_nm))
         .max()
         .unwrap_or(0);
-    let (pad_gap, pad_spoke) = s
-        .pads
-        .iter()
-        .filter_map(|x| x.thermal)
-        .fold((0, 0), |(g, k), (a, b)| (g.max(a), k.max(b)));
-    let gap = [
-        r.gap.value,
-        THERMAL_NM_DEFAULT,
-        pad_gap,
-        clearance,
-        rules
-            .widest_of(|x| x.connect.as_ref().and_then(|c| c.gap_nm))
-            .unwrap_or(0),
-        rules
-            .widest_of(|x| x.pour.as_ref().and_then(|c| c.thermal_gap_nm))
-            .unwrap_or(0),
-    ]
-    .into_iter()
-    .max()
-    .unwrap_or(0);
-    let spoke = [
-        r.spoke.value,
-        r.min_width.value,
-        THERMAL_NM_DEFAULT,
-        pad_spoke,
-        preset.track_width_min_nm,
-        rules.widest_of(|x| x.track_width_nm).unwrap_or(0),
-        rules
-            .widest_of(|x| x.connect.as_ref().and_then(|c| c.spoke_nm))
-            .unwrap_or(0),
-        rules
-            .widest_of(|x| x.pour.as_ref().and_then(|c| c.thermal_spoke_nm))
-            .unwrap_or(0),
-        rules
-            .widest_of(|x| x.pour.as_ref().and_then(|c| c.min_width_nm))
-            .unwrap_or(0),
-    ]
-    .into_iter()
-    .max()
-    .unwrap_or(0);
-    reach(2 * (reach(gap) + spoke) + clearance.max(hole)) + 1
+        let spoke = [
+            THERMAL_NM_DEFAULT,
+            pad_spoke,
+            preset.track_width_min_nm,
+            rules.widest_of(|x| x.track_width_nm).unwrap_or(0),
+            rules
+                .widest_of(|x| x.connect.as_ref().and_then(|c| c.spoke_nm))
+                .unwrap_or(0),
+            rules
+                .widest_of(|x| x.pour.as_ref().and_then(|c| c.thermal_spoke_nm))
+                .unwrap_or(0),
+            rules
+                .widest_of(|x| x.pour.as_ref().and_then(|c| c.min_width_nm))
+                .unwrap_or(0),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        KeepBound {
+            clearance,
+            hole,
+            gap,
+            spoke,
+        }
+    }
+
+    /// The bound for a pour of rules `r`.
+    fn reach(&self, r: &PourRules) -> i64 {
+        let clearance = self.clearance.max(r.clearance.value);
+        let gap = self.gap.max(r.gap.value).max(clearance);
+        let spoke = self.spoke.max(r.spoke.value).max(r.min_width.value);
+        reach(2 * (reach(gap) + spoke) + clearance.max(self.hole)) + 1
+    }
 }
 
 const THERMAL_NM_DEFAULT: i64 = super::rules::THERMAL_NM;
@@ -948,6 +975,7 @@ fn fill_one(
         .filter_map(|u| pieces.iter().position(|x| x == u))
         .collect();
     let source = source_of(p, &r);
+    let area = self::area_box(p, outline);
     PourInfo {
         id: id.clone(),
         net: p.net.clone(),
@@ -975,6 +1003,7 @@ fn fill_one(
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
         source,
+        area,
     }
 }
 
@@ -1011,8 +1040,22 @@ fn area_box(p: &Pour, outline: &Polygons) -> Option<Rect> {
 /// fill grown by `reach(need)`, which lies inside its area box grown as
 /// much. (Design 1036 also named the longest spoke; spokes never leave
 /// the lower pour's own area, so they don't couple two pours.)
+#[cfg(test)]
 fn deps(list: &[(usize, &Id, &Pour)], outline: &Polygons, rules: &Rules) -> Vec<Vec<usize>> {
     let boxes: Vec<Option<Rect>> = list.iter().map(|(_, _, p)| area_box(p, outline)).collect();
+    let rs: Vec<PourRules> = list.iter().map(|(_, _, p)| rules.pour(p)).collect();
+    deps_with(list, &boxes, &rs, rules)
+}
+
+/// [`deps`] over each pour's area box and rules, read once (ryueda
+/// 25.A): each pair's clearance asked once per pair of nets.
+fn deps_with(
+    list: &[(usize, &Id, &Pour)],
+    boxes: &[Option<Rect>],
+    rs: &[PourRules],
+    rules: &Rules,
+) -> Vec<Vec<usize>> {
+    let mut pair: std::collections::HashMap<(&str, &str), i64> = Default::default();
     (0..list.len())
         .map(|j| {
             (0..j)
@@ -1024,11 +1067,14 @@ fn deps(list: &[(usize, &Id, &Pour)], outline: &Polygons, rules: &Rules) -> Vec<
                         return false;
                     };
                     let (lower, higher) = (list[j].2, list[i].2);
-                    let r = rules.pour(lower);
-                    let need = rules
-                        .pair_clearance(&[lower.net.as_str()], &[higher.net.as_str()])
-                        .value
-                        .max(r.clearance.value);
+                    let pc = *pair
+                        .entry((lower.net.as_str(), higher.net.as_str()))
+                        .or_insert_with(|| {
+                            rules
+                                .pair_clearance(&[lower.net.as_str()], &[higher.net.as_str()])
+                                .value
+                        });
+                    let need = pc.max(rs[j].clearance.value);
                     let g = reach(need);
                     hb.min.x - g <= lb.max.x
                         && hb.max.x + g >= lb.min.x
@@ -1080,25 +1126,52 @@ pub fn fill_all_reached(
     prev: &[PourInfo],
     reached: Option<&[Reached]>,
 ) -> Vec<PourInfo> {
+    let st = crate::profile::stage("pour.outline");
     let outline = flat(&s.outline);
+    drop(st);
     let list = order(pours, s.n());
-    let d = deps(&list, &outline, rules);
+    let st = crate::profile::stage("pour.deps");
+    // Each pour's rules and source, and its area's box: its last fill's
+    // while its source holds (ryueda 25.A).
+    let rs: Vec<PourRules> = list.iter().map(|(_, _, p)| rules.pour(p)).collect();
+    let sources: Vec<[u8; 32]> = list
+        .iter()
+        .zip(&rs)
+        .map(|((_, _, p), r)| source_of(p, r))
+        .collect();
+    let olds: Vec<Option<&PourInfo>> = list
+        .iter()
+        .zip(&sources)
+        .map(|((l, id, _), src)| {
+            prev.iter()
+                .find(|x| &x.id == *id && x.layer == *l && &x.source == src)
+        })
+        .collect();
+    let boxes: Vec<Option<Rect>> = list
+        .iter()
+        .zip(&olds)
+        .map(|((_, _, p), old)| match old {
+            Some(o) => o.area,
+            None => area_box(p, &outline),
+        })
+        .collect();
+    let d = deps_with(&list, &boxes, &rs, rules);
+    drop(st);
     let wave = waves(&d);
     let mut done: Vec<Option<PourInfo>> = (0..list.len()).map(|_| None).collect();
+    let st = crate::profile::stage("pour.keepable");
     // Each pour's last fill, if it may be kept: of the same file and
     // rules, and no box of the edit within its reach.
-    let keepable: Vec<Option<&PourInfo>> = list
-        .iter()
-        .map(|&(l, id, p)| {
+    let bound = reached.map(|_| KeepBound::of(rules, preset, s));
+    let keepable: Vec<Option<&PourInfo>> = (0..list.len())
+        .map(|j| {
+            let l = list[j].0;
             let rects = reached?;
-            let old = prev.iter().find(|x| &x.id == id && x.layer == l)?;
-            if old.source != source_of(p, &rules.pour(p)) {
-                return None;
-            }
-            let Some(b) = area_box(p, &outline) else {
+            let old = olds[j]?;
+            let Some(b) = boxes[j] else {
                 return Some(old);
             };
-            let g = keep_reach(rules, preset, s, p);
+            let g = bound.as_ref()?.reach(&rs[j]);
             let near = rects.iter().any(|x| {
                 x.layer.is_none_or(|k| k == l)
                     && x.rect.min.x - g <= b.max.x
@@ -1109,6 +1182,7 @@ pub fn fill_all_reached(
             (!near).then_some(old)
         })
         .collect();
+    drop(st);
     let mut kept = vec![false; list.len()];
     let shared: std::sync::Mutex<Grown> = Default::default();
     for w in 0..=wave.iter().copied().max().unwrap_or(0) {

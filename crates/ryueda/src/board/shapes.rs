@@ -2082,49 +2082,116 @@ fn carried(
 /// It runs on the assembled shapes, not on cached pieces, so a track
 /// edit judges its net's vias and pads again with no cache key of its
 /// own.
-fn flash(out: &mut BoardShapes, b: &BoardFiles, n: usize) {
+fn flash(out: &mut BoardShapes, b: &BoardFiles, n: usize, reuse: Option<&FlashReuse>) {
     use crate::footprint::Unused;
     if out.vias.iter().all(|v| v.unused == Unused::Keep)
         && out.pads.iter().all(|p| p.unused == Unused::Keep)
     {
         return;
     }
-    let outline = super::pour::flat(&out.outline);
-    let pours: Vec<(usize, String, ryu_copper::poly::Polygons)> = b
-        .pours
-        .values()
-        .filter(|l| fine(&l.faults))
-        .filter_map(|l| l.item.as_ref().ok())
-        .filter_map(|p| {
-            Some((
-                p.layer.index(n)?,
-                p.net.clone(),
-                super::pour::boundary(p, &outline),
-            ))
-        })
-        .collect();
-    flash_with(out, &pours, n);
+    let outline_shape = out.outline.clone();
+    let make = || {
+        let outline = super::pour::flat(&outline_shape);
+        b.pours
+            .values()
+            .filter(|l| fine(&l.faults))
+            .filter_map(|l| l.item.as_ref().ok())
+            .filter_map(|p| {
+                Some((
+                    p.layer.index(n)?,
+                    p.net.clone(),
+                    super::pour::boundary(p, &outline),
+                ))
+            })
+            .collect()
+    };
+    let pours: Vec<(usize, String, ryu_copper::poly::Polygons)> =
+        if reuse.is_some() { Vec::new() } else { make() };
+    // With a reuse, the pours' outlines are made only if some via or pad
+    // is judged again.
+    let lazy = std::cell::OnceCell::new();
+    let pours_of = || -> &[(usize, String, ryu_copper::poly::Polygons)] {
+        if reuse.is_some() {
+            lazy.get_or_init(make)
+        } else {
+            &pours
+        }
+    };
+    flash_with(out, &pours_of, n, reuse);
 }
 
-/// [`flash`] over the pours' outlines given, by layer and net.
-fn flash_with(
+/// What an edit's [`flash`] reuses (ryueda 25.A): each via's and pad's
+/// verdicts before the edit, the layers it left out of each (none for one
+/// it left whole), and where the edit's copper lay. A via or pad no box
+/// of the edit comes near, on a board whose pours' files held, keeps its
+/// verdicts: what [`flashed`] reads of it (its copper, its net, its net's
+/// tracks touching it, its net's pours' outlines) is as it was.
+struct FlashReuse<'a> {
+    before: BTreeMap<&'a FlashKey, std::collections::BTreeSet<&'a str>>,
+    reached: &'a [super::pour::Reached],
+}
+
+impl FlashReuse<'_> {
+    /// The layers `key`'s copper was left out of, if its verdicts stand:
+    /// no box of the edit meets `bounds` grown by [`REACH_MARGIN_NM`].
+    fn standing(
+        &self,
+        key: &FlashKey,
+        bounds: Option<ryu_board::geom::Rect>,
+    ) -> Option<std::collections::BTreeSet<&str>> {
+        let b = bounds?;
+        let g = REACH_MARGIN_NM;
+        let near = self.reached.iter().any(|x| {
+            x.rect.min.x - g <= b.max.x
+                && x.rect.max.x + g >= b.min.x
+                && x.rect.min.y - g <= b.max.y
+                && x.rect.max.y + g >= b.min.y
+        });
+        if near {
+            return None;
+        }
+        Some(self.before.get(key).cloned().unwrap_or_default())
+    }
+}
+
+/// The box of a via's or pad's copper on every layer it has.
+fn copper_box<'a>(
+    first: &Shape,
+    layers: impl Iterator<Item = &'a Option<Arc<Shape>>>,
+) -> Option<ryu_board::geom::Rect> {
+    let mut b = first.bounds()?;
+    for s in layers.flatten() {
+        b = b.union(s.bounds()?);
+    }
+    Some(b)
+}
+
+/// [`flash`] over the pours' outlines given, by layer and net, reusing
+/// the verdicts `reuse` says stand.
+fn flash_with<'p>(
     out: &mut BoardShapes,
-    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    pours: &dyn Fn() -> &'p [(usize, String, ryu_copper::poly::Polygons)],
     n: usize,
+    reuse: Option<&FlashReuse>,
 ) {
     use crate::footprint::Unused;
     let names = super::stackup::names(n);
-    let reach: Vec<Reach> = out
-        .tracks
-        .iter()
-        .filter_map(|t| {
-            Some(Reach::new(
-                t.layer.index(n)?,
-                t.net.clone(),
-                t.shape.clone(),
-            ))
+    let tracks = &out.tracks;
+    let reach_cell = std::cell::OnceCell::new();
+    let reach = || -> &Vec<Reach> {
+        reach_cell.get_or_init(|| {
+            tracks
+                .iter()
+                .filter_map(|t| {
+                    Some(Reach::new(
+                        t.layer.index(n)?,
+                        t.net.clone(),
+                        t.shape.clone(),
+                    ))
+                })
+                .collect()
         })
-        .collect();
+    };
     let mut gone: Vec<(String, String, Arc<Shape>, Slot, FlashKey)> = Vec::new();
     for (vi, v) in out
         .vias
@@ -2133,21 +2200,31 @@ fn flash_with(
         .filter(|(_, v)| v.unused != Unused::Keep)
     {
         let (from, to) = (v.from, v.to);
+        let standing = reuse.and_then(|r| {
+            r.standing(
+                &FlashKey::Via(v.id.clone()),
+                copper_box(&v.shape, v.layers.iter()),
+            )
+        });
         for (k, name) in names[from..=to].iter().enumerate() {
             let l = from + k;
             let Some(s) = v.layers[k].clone() else {
                 continue;
             };
-            if !flashed(
-                v.unused,
-                l,
-                (v.from, v.to),
-                &s,
-                Some(&v.net),
-                &reach,
-                pours,
-                v.at,
-            ) {
+            let off = match &standing {
+                Some(off) => off.contains(name.as_str()),
+                None => !flashed(
+                    v.unused,
+                    l,
+                    (v.from, v.to),
+                    &s,
+                    Some(&v.net),
+                    reach(),
+                    pours(),
+                    v.at,
+                ),
+            };
+            if off {
                 v.layers[k] = None;
                 gone.push((
                     name.clone(),
@@ -2174,32 +2251,38 @@ fn flash_with(
                 .rsplit_once('/')
                 .map_or(String::new(), |(o, _)| o.to_owned())
         };
+        let key = FlashKey::Pad(
+            p.occurrence.clone(),
+            p.pad.clone(),
+            p.hole.clone(),
+            p.reference.clone(),
+        );
+        let standing = reuse.and_then(|r| r.standing(&key, copper_box(&p.copper, p.layers.iter())));
         for (l, name) in names.iter().enumerate() {
             let Some(s) = p.layers[l].clone() else {
                 continue;
             };
-            if !flashed(
-                p.unused,
-                l,
-                (0, n - 1),
-                &s,
-                p.net.as_deref(),
-                &reach,
-                pours,
-                p.at,
-            ) {
+            let off = match &standing {
+                Some(off) => off.contains(name.as_str()),
+                None => !flashed(
+                    p.unused,
+                    l,
+                    (0, n - 1),
+                    &s,
+                    p.net.as_deref(),
+                    reach(),
+                    pours(),
+                    p.at,
+                ),
+            };
+            if off {
                 p.layers[l] = None;
                 gone.push((
                     name.clone(),
                     owner.clone(),
                     s,
                     Slot::Pad(pi, l),
-                    FlashKey::Pad(
-                        p.occurrence.clone(),
-                        p.pad.clone(),
-                        p.hole.clone(),
-                        p.reference.clone(),
-                    ),
+                    key.clone(),
                 ));
             }
         }
@@ -2207,18 +2290,49 @@ fn flash_with(
     // Each entry's place in its list as it stands, the first equal one
     // not already taken, then all taken off from the back, so
     // [`unflash`] can put each back where it was.
+    let _place = crate::profile::stage("flash.place");
+    // Each layer's entries by owner, made once for the layers something
+    // left: an owner's few entries are searched, not the whole list.
+    let mut owners: BTreeMap<&str, std::collections::HashMap<&str, Vec<usize>>> = BTreeMap::new();
+    for (layer, _, _, _, _) in &gone {
+        if owners.contains_key(layer.as_str()) {
+            continue;
+        }
+        let Some(list) = out.layers.get(layer) else {
+            continue;
+        };
+        let mut by: std::collections::HashMap<&str, Vec<usize>> = Default::default();
+        for (i, (o, _)) in list.iter().enumerate() {
+            by.entry(o.as_str()).or_default().push(i);
+        }
+        owners.insert(layer.as_str(), by);
+    }
     let mut taken: BTreeMap<String, std::collections::BTreeSet<usize>> = BTreeMap::new();
-    for (layer, owner, shape, slot, key) in gone {
-        let Some(list) = out.layers.get(&layer) else {
+    let mut found: Vec<(usize, String, String, Arc<Shape>, Slot, FlashKey)> = Vec::new();
+    for (layer, owner, shape, slot, key) in &gone {
+        let (Some(list), Some(by)) = (out.layers.get(layer), owners.get(layer.as_str())) else {
             continue;
         };
         let mine = taken.entry(layer.clone()).or_default();
-        let Some(index) = (0..list.len())
-            .find(|i| !mine.contains(i) && list[*i].0 == owner && list[*i].1 == shape)
-        else {
+        let Some(index) = by.get(owner.as_str()).and_then(|at| {
+            at.iter().copied().find(|i| {
+                !mine.contains(i) && (Arc::ptr_eq(&list[*i].1, shape) || list[*i].1 == *shape)
+            })
+        }) else {
             continue;
         };
         mine.insert(index);
+        found.push((
+            index,
+            layer.clone(),
+            owner.clone(),
+            shape.clone(),
+            *slot,
+            key.clone(),
+        ));
+    }
+    drop(owners);
+    for (index, layer, owner, shape, slot, key) in found {
         out.flashed_off.push(FlashedOff {
             layer,
             index,
@@ -2315,7 +2429,9 @@ pub fn assemble(
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
-    finish(p, b, ps, prev_pours, file, &preset, n, out, notices, None)
+    finish(
+        p, b, ps, prev_pours, file, &preset, n, out, notices, None, None,
+    )
 }
 
 /// Whether [`assemble`] can build `b`'s shapes: what it reads that can
@@ -2605,7 +2721,9 @@ pub fn assemble_edit_with(
         .iter()
         .map(|f| (f.key.clone(), f.layer.clone(), f.shape.clone()))
         .collect();
+    let st = crate::profile::stage("assemble.unflash");
     unflash(&mut old);
+    drop(st);
     let concat = crate::profile::stage("assemble.concat");
     let made;
     let spans = if spans.fits(was) {
@@ -2773,9 +2891,22 @@ pub fn assemble_edit_with(
             }
             Some(r)
         }),
+        Some(FlashEdit {
+            before: &before,
+            reached: reached.as_deref(),
+        }),
     )?;
     let reflashed = reflashed(&out.id, &before, &out.flashed_off);
     Ok((out, pours, next, reflashed))
+}
+
+/// What an edit hands [`finish`] for [`flash`] (ryueda 25.A): the old
+/// shapes' flashed-off entries, and where the edit's copper lay (`None`:
+/// copper of no box, so every verdict is judged again).
+#[derive(Clone, Copy)]
+struct FlashEdit<'a> {
+    before: &'a [(FlashKey, String, Arc<Shape>)],
+    reached: Option<&'a [super::pour::Reached]>,
 }
 
 /// Where an edit's copper lay, read from the shapes flash made (ryueda
@@ -2908,22 +3039,62 @@ fn finish(
     mut out: BoardShapes,
     mut notices: Vec<Fault>,
     reached: Option<ReachOf<'_>>,
+    edit: Option<FlashEdit<'_>>,
 ) -> Result<BoardShapes> {
     let board = out.id.clone();
     // The effective outline (ryueda 9.A), before the pours that fill it.
+    let st = crate::profile::stage("assemble.outline");
     let eff = effective(file, &cuts_of(ps));
+    drop(st);
     out.outline = eff.region;
     out.edges = eff.edges;
     notices.extend(eff.notices);
-    flash(&mut out, b, n);
-    if !b.pours.is_empty() {
-        let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
-            .pours
+    let pours: Vec<(crate::id::Id, super::pour::Pour)> = b
+        .pours
+        .iter()
+        .filter(|(_, l)| fine(&l.faults))
+        .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
+        .collect();
+    let st = crate::profile::stage("assemble.rules");
+    let rules = if b.pours.is_empty() {
+        None
+    } else {
+        Some(super::rules::of(p, b)?)
+    };
+    drop(st);
+    // An edit's flash keeps the verdicts no box of it came near, while
+    // every pour's file and rules held (ryueda 25.A): the pours'
+    // outlines are what flash reads of them.
+    let pours_held = || {
+        let on: Vec<_> = pours
             .iter()
-            .filter(|(_, l)| fine(&l.faults))
-            .filter_map(|(id, l)| Some((id.clone(), l.item.as_ref().ok()?.clone())))
+            .filter_map(|(id, x)| Some((id, x, x.layer.index(n)?)))
             .collect();
-        let rules = super::rules::of(p, b)?;
+        on.len() == prev_pours.len()
+            && on.iter().all(|(id, x, l)| {
+                prev_pours.iter().any(|y| {
+                    &y.id == *id
+                        && y.layer == *l
+                        && rules
+                            .as_ref()
+                            .is_some_and(|r| y.source == super::pour::source_of(x, &r.pour(x)))
+                })
+            })
+    };
+    let reuse = edit
+        .and_then(|e| Some((e.before, e.reached?)))
+        .filter(|_| pours_held())
+        .map(|(before, reached)| {
+            let mut m: BTreeMap<&FlashKey, std::collections::BTreeSet<&str>> = BTreeMap::new();
+            for (k, l, _) in before {
+                m.entry(k).or_default().insert(l.as_str());
+            }
+            FlashReuse { before: m, reached }
+        });
+    let st = crate::profile::stage("assemble.flash");
+    flash(&mut out, b, n, reuse.as_ref());
+    drop(st);
+    if let Some(rules) = rules {
         let stage = crate::profile::stage("assemble.pours");
         // Where the edit reached, read once flash has run; `None` (no
         // edit, or copper of no box) fills every pour.
@@ -3512,7 +3683,7 @@ pub(crate) mod tests {
         ] {
             let mut t = s.clone();
             t.pads[0].unused = unused;
-            flash_with(&mut t, &[], 4);
+            flash_with(&mut t, &|| &[], 4, None);
             let got: Vec<bool> = (0..4).map(|l| t.pads[0].on(l, 4)).collect();
             assert_eq!(got, want, "{unused:?}");
         }

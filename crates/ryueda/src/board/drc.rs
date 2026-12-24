@@ -9644,6 +9644,7 @@ mod tests {
             tiled: Default::default(),
             grown: Default::default(),
             source: [0; 32],
+            area: None,
         };
         let mut s = board(20 * MM, 10 * MM);
         s.layers(4)

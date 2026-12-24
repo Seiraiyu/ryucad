@@ -763,6 +763,7 @@ mod tests {
                 tiled: Default::default(),
                 grown: Default::default(),
                 source: [0; 32],
+                area: None,
             });
             s.id = "b".into();
             r.parts.insert(

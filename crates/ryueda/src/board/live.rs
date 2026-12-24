@@ -143,7 +143,9 @@ impl Live {
         let stage = crate::profile::stage("live.assemble");
         // A moved outline (a part's edge cut, ryueda 9.A) changes every
         // edge finding, which are scoped: rebuild, the old state whole.
+        let st = crate::profile::stage("live.outline");
         let (outline, edges) = shapes::outline_of(p, b, &pieces)?;
+        drop(st);
         if outline != self.check().shapes.outline || edges != self.check().shapes.edges {
             drop(stage);
             let pours = self.check().shapes.pours.clone();
@@ -156,7 +158,9 @@ impl Live {
         // the old ones below reads their pours, outline and edges, and
         // the vias and pads they flashed, left in their place. Else
         // assembled whole.
+        let st = crate::profile::stage("live.assemblable");
         shapes::assemblable(p, b)?;
+        drop(st);
         // The objects whose hash moved, from the chunks the write copied
         // (21.C).
         let moved: Vec<_> = self
@@ -169,7 +173,9 @@ impl Live {
         let held = moved.is_empty();
         // The vias and pads the old shapes left copper out of, as flashed
         // (ryueda 25.A): the delta puts a changed one so.
+        let st = crate::profile::stage("live.flashed");
         let old_flashed = shapes::FlashedCopper::of(&self.check().shapes);
+        drop(st);
         let mut next_spans = None;
         let reflashed: Vec<shapes::Reflashed>;
         let taken = self
