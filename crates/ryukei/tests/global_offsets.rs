@@ -767,8 +767,8 @@ fn elliptic_prism_shrinks_still_refused() {
 
 /// #1720: the elliptic prism shrunk past its ends and grown back by as
 /// much: the shrunk prism is convex, so it grows by Steiner's formula
-/// from its section's area and perimeter, and lies inside the original.
-/// By 0.42 and 0.45: by 0.45 took about 12 minutes until ryukei 36.B
+/// from its section's area and perimeter, lies inside the original, and
+/// passes the checks, self-intersection included. By 0.42 and 0.45: by 0.45 took about 12 minutes until ryukei 36.B
 /// capped offsets' pcurve fits (#2066).
 #[test]
 #[cfg_attr(
@@ -784,6 +784,8 @@ fn an_elliptic_prism_shrunk_and_grown_back() {
     for d in [0.42, 0.45] {
         let (shrunk, _) = offset_body(OFF, &p, &by(-d)).unwrap();
         let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(d)).unwrap();
+        assert_eq!(check(&back), [], "by {d}");
+        assert_eq!(check_intersections(&back), [], "by {d}");
         let (area, perimeter) = eroded_ellipse(a, b, d, 4096).unwrap();
         near(
             volume(&back, 2e-4),
