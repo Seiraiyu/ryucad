@@ -525,6 +525,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("symbol.edit", &["symbol", "edit"]),
     ("symbol.show", &["symbol", "show"]),
     ("symbol.list", &["symbol", "list"]),
+    ("symbol.scene", &["symbol", "scene"]),
+    ("symbol.render", &["symbol", "render"]),
     ("symbol.delete", &["symbol", "delete"]),
     ("footprint.show", &["footprint", "show"]),
     ("footprint.list", &["footprint", "list"]),
@@ -532,10 +534,12 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("footprint.edit", &["footprint", "edit"]),
     ("footprint.delete", &["footprint", "delete"]),
     ("footprint.render", &["footprint", "render"]),
+    ("footprint.scene", &["footprint", "scene"]),
     ("libcomp.create", &["libcomp", "create"]),
     ("libcomp.edit", &["libcomp", "edit"]),
     ("libcomp.show", &["libcomp", "show"]),
     ("libcomp.list", &["libcomp", "list"]),
+    ("libcomp.datasheet", &["libcomp", "datasheet"]),
     ("libcomp.delete", &["libcomp", "delete"]),
     ("libcomp.sim.set", &["libcomp", "sim", "set"]),
     ("libcomp.sim.clear", &["libcomp", "sim", "clear"]),
@@ -545,6 +549,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("sim.model.check", &["sim", "model", "check"]),
     ("sim.list", &["sim", "list"]),
     ("sim.show", &["sim", "show"]),
+    ("sim.nets", &["sim", "nets"]),
     ("sim.create", &["sim", "create"]),
     ("sim.edit", &["sim", "edit"]),
     ("sim.delete", &["sim", "delete"]),
@@ -678,6 +683,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("board.group.move", &["board", "group", "move"]),
     ("board.group.flip", &["board", "group", "flip"]),
     ("board.mcad", &["board", "mcad"]),
+    ("board.model3d", &["board", "model3d"]),
+    ("board.model_mesh", &["board", "model-mesh"]),
     ("board.envelope.apply", &["board", "envelope", "apply"]),
     ("board.envelope.detach", &["board", "envelope", "detach"]),
     ("board.export", &["board", "export"]),
@@ -774,6 +781,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("review.record.add", &["review", "record", "add"]),
     ("review.record.finding", &["review", "record", "finding"]),
     ("review.record.close", &["review", "record", "resolve"]),
+    ("review.record.edit", &["review", "record", "edit"]),
+    ("review.record.verdict", &["review", "record", "verdict"]),
     ("review.record.list", &["review", "record", "list"]),
     ("review.record.show", &["review", "record", "show"]),
     ("comment.add", &["comment", "add"]),
@@ -821,48 +830,49 @@ pub fn method_of(words: &[&str]) -> Option<&'static str> {
 
 /// Every method's params schema: `Request`'s `oneOf` arm for it, its
 /// `params` with the `$defs` it refers to.
-static PARAMS: LazyLock<std::collections::BTreeMap<String, Value>> = LazyLock::new(|| {
-    let root = schema_of::<crate::proto::Request>().to_value();
-    let mut defs = root.get("$defs").cloned().unwrap_or(Value::Null);
-    // Each arm is a `$ref` to its method's definition (`Request` derives
-    // with ref variants); those definitions are the arms, not types a
-    // method's params refer to, so they leave `$defs`.
-    let arms: Vec<Value> = root["oneOf"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|arm| {
-            match arm["$ref"]
-                .as_str()
-                .and_then(|r| r.strip_prefix("#/$defs/"))
-            {
-                Some(name) => defs[name].clone(),
-                None => arm.clone(),
-            }
-        })
-        .collect();
-    if let Some(d) = defs.as_object_mut() {
-        for arm in &arms {
-            if let Some(m) = arm["properties"]["method"]["const"].as_str() {
-                d.remove(m);
+pub(crate) static PARAMS: LazyLock<std::collections::BTreeMap<String, Value>> =
+    LazyLock::new(|| {
+        let root = schema_of::<crate::proto::Request>().to_value();
+        let mut defs = root.get("$defs").cloned().unwrap_or(Value::Null);
+        // Each arm is a `$ref` to its method's definition (`Request` derives
+        // with ref variants); those definitions are the arms, not types a
+        // method's params refer to, so they leave `$defs`.
+        let arms: Vec<Value> = root["oneOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|arm| {
+                match arm["$ref"]
+                    .as_str()
+                    .and_then(|r| r.strip_prefix("#/$defs/"))
+                {
+                    Some(name) => defs[name].clone(),
+                    None => arm.clone(),
+                }
+            })
+            .collect();
+        if let Some(d) = defs.as_object_mut() {
+            for arm in &arms {
+                if let Some(m) = arm["properties"]["method"]["const"].as_str() {
+                    d.remove(m);
+                }
             }
         }
-    }
-    arms.iter()
-        .filter_map(|arm| {
-            let method = arm["properties"]["method"]["const"].as_str()?.to_owned();
-            let mut params = arm["properties"]["params"].clone();
-            if let Some(o) = params.as_object_mut() {
-                o.insert(
-                    "$schema".into(),
-                    "https://json-schema.org/draft/2020-12/schema".into(),
-                );
-                o.insert("$defs".into(), defs.clone());
-            }
-            Some((method, params))
-        })
-        .collect()
-});
+        arms.iter()
+            .filter_map(|arm| {
+                let method = arm["properties"]["method"]["const"].as_str()?.to_owned();
+                let mut params = arm["properties"]["params"].clone();
+                if let Some(o) = params.as_object_mut() {
+                    o.insert(
+                        "$schema".into(),
+                        "https://json-schema.org/draft/2020-12/schema".into(),
+                    );
+                    o.insert("$defs".into(), defs.clone());
+                }
+                Some((method, params))
+            })
+            .collect()
+    });
 
 /// `method`'s params schema.
 pub fn params(method: &str) -> Option<Value> {

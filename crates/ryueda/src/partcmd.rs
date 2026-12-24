@@ -370,9 +370,24 @@ pub fn component_delete(
     }))
 }
 
+/// `component.show`: the component, and (ryueda 19.E) its library
+/// component's datasheets, the maker's and the distributor's, with the
+/// one `libcomp datasheet` prefers; none when its library component
+/// doesn't load.
 pub fn component_show(p: &Project, target: &str) -> Result<Value> {
     let (b, id) = write::in_block(p, target, "component")?;
-    component_json(p, b, &id)
+    let mut v = component_json(p, b, &id)?;
+    // By its block reference, as `target` was read (ryueda 15.D): any
+    // other form the datasheet's lookup may not take.
+    if let Ok(d) = crate::libcmd::libcomp_datasheet(p, &format!("{}/{id}", b.id)) {
+        v["datasheets"] = json!({
+            "maker": d["maker_datasheet"],
+            "distributor": d["datasheet"],
+            "url": d["url"],
+            "source": d["source"],
+        });
+    }
+    Ok(v)
 }
 
 /// What a connection request does to a pin.

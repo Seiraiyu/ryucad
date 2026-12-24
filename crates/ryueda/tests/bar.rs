@@ -32,6 +32,8 @@ mod breakout_sim;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_models.rs"]
+mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -54,6 +56,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/rules.rs"]
 mod rules;
+#[path = "support/ryucad.rs"]
+mod ryucad;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -3542,6 +3546,7 @@ fn the_router_alone_is_within_its_bar() {
         via_diameter: spec.via.1,
         grid: ROUTING_GRID_NM,
         via_search: VIA_SEARCH_NM,
+        via_prefer: None,
         detour_factor: DETOUR_FACTOR,
         mode: ryu_route::route::Mode::Walkaround,
         caps: ryu_route::shove::Caps::DEFAULT,
@@ -5016,6 +5021,12 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
     if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
         println!("{line}");
     }
+    // Where a write's freshness check spends (#1750, ryucad 52.G): the
+    // watch's barrier and the stat sweep, apart. Printed, never asserted.
+    println!(
+        "  {}",
+        refresh_split(&ryueda(&["daemon", "status", "--timings"]))
+    );
     ryueda(&["daemon", "stop"]);
 }
 
@@ -5028,12 +5039,52 @@ const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
 const SESSION_BAR: Duration = Duration::from_millis(10_000);
 
+/// The freshness checks' split from `daemon status --timings` (#1750):
+/// the watch's barrier (`session.watch`), the checks of each kind, and the
+/// `refresh.scan` phase and `refresh.reads` count, one line.
+fn refresh_split(status: &serde_json::Value) -> String {
+    let w = &status["session"]["watch"];
+    let m = &status["timings"]["methods"];
+    let n = |v: &serde_json::Value| v.as_f64().unwrap_or(0.0);
+    let scans = n(&m["refresh.scan"]["count"]);
+    let scan_ms = n(&m["refresh.scan"]["held_ms"]);
+    format!(
+        "refresh split: barrier {:.1} ms (longest {:.2} ms, {} barriers); checks: {} full, {} narrowed, {} writing; \
+         refresh.scan {scans} x, {scan_ms:.1} ms ({:.3} ms each); refresh.reads {}",
+        n(&w["barrier_ms"]),
+        n(&w["barrier_max_ms"]),
+        w["barriers"],
+        w["full_checks"],
+        w["narrowed_checks"],
+        w["write_checks"],
+        if scans > 0.0 { scan_ms / scans } else { 0.0 },
+        m["refresh.reads"]["count"],
+    )
+}
+
+#[test]
+fn the_refresh_split_reads_the_status_and_its_timings() {
+    let line = refresh_split(&serde_json::json!({
+        "session": {"watch": {"barrier_ms": 23.5, "barrier_max_ms": 1.25, "barriers": 2,
+                              "full_checks": 1, "narrowed_checks": 2, "write_checks": 3}},
+        "timings": {"methods": {"refresh.scan": {"count": 4, "held_ms": 8.0},
+                                "refresh.reads": {"count": 5}}},
+    }));
+    assert_eq!(
+        line,
+        "refresh split: barrier 23.5 ms (longest 1.25 ms, 2 barriers); checks: 1 full, 2 narrowed, 3 writing; \
+         refresh.scan 4 x, 8.0 ms (2.000 ms each); refresh.reads 5"
+    );
+}
+
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
-/// ten times over), printed elsewhere as indicative. On macOS each write's
-/// freshness check pays ryu-session's write barrier (#1373, ryucad 47),
-/// about 23 ms a write on davids-m4 against 0.06 ms on Linux, so a session
-/// of single writes can't meet 10 ms a request there; `batch` is the bulk
-/// path. Returns the line to print, if any.
+/// ten times over), printed elsewhere as indicative (the coxswain's
+/// 2026-12-17 ruling). On macOS each write's freshness check used to pay
+/// ryu-session's write barrier (#1373, ryucad 47), about 23 ms a write on
+/// davids-m4 (sessions of 27.1 to 27.6 s); since ryucad 52.G (#1750) a
+/// writing check there waits for no marker, and davids-m4 measured 4.6 to
+/// 4.8 s. `batch` is still the bulk path. Returns the line to print, if
+/// any.
 fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
     if linux {
         assert!(
@@ -5044,7 +5095,7 @@ fn session_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
     } else {
         Some(format!(
             "  indicative, not asserted off Linux: one stdio session {got:?} against {SESSION_BAR:?} \
-             (ryu-session's write barrier on macOS, #1373; batch is the bulk path)"
+             (judged on Linux; macOS measured 4.6 to 4.8 s on davids-m4 after ryucad 52.G, #1750)"
         ))
     }
 }
@@ -5264,4 +5315,80 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
         "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
     );
     assert!(got < bar(Duration::from_secs(1)), "{got:?}");
+}
+
+/// Design 1361's mesh bars (ryueda 19.F), through a warm daemon whose
+/// parts cache starts empty, the models meshed by the built ryucad: the
+/// buck's models meshed cold (reported only), then a cached mesh served
+/// by `board model-mesh` in 20 ms, worst of five after a first. The
+/// times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_cached_mesh_is_served_within_its_bar() {
+    let ryucad = ryucad::ryucad_exe();
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let env = vec![
+        ("RYUCAD_EXE".to_owned(), ryucad.display().to_string()),
+        (
+            "RYUEDA_CACHE_DIR".to_owned(),
+            dir.path().join("cache").display().to_string(),
+        ),
+    ];
+    let ryueda = warm_with(&board, &run, dir.path(), env);
+    ryueda(&["init"]);
+    for (path, text) in buck_models::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for (path, bytes) in buck_models::models() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    // Cold: `--out` waits for every model's mesh.
+    let t = Instant::now();
+    let a = ryueda(&["board", "model3d", buck_board::BOARD, "--out", "m3"]);
+    let cold = t.elapsed();
+    let meshes = a["meshes"].as_array().unwrap();
+    assert!(
+        !meshes.is_empty() && meshes.iter().all(|m| m["state"] == "cached"),
+        "{a}"
+    );
+    let key = meshes[0]["key"].as_str().unwrap().to_owned();
+    let ask = ["board", "model-mesh", key.as_str(), "--out", "one.mesh"];
+    ryueda(&ask);
+    let bytes = std::fs::read(board.join("one.mesh")).unwrap();
+    assert!(!bytes.is_empty());
+    let mut rounds = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        ryueda(&ask);
+        rounds.push(t.elapsed());
+        assert_eq!(std::fs::read(board.join("one.mesh")).unwrap(), bytes);
+    }
+    println!(
+        "the buck's {} models meshed cold by {}: {cold:?} (reported only); a cached mesh through a warm daemon: worst {:?}, rounds {rounds:?}",
+        meshes.len(),
+        ryucad.display(),
+        rounds.iter().max().unwrap()
+    );
+    ryueda(&["daemon", "stop"]);
+    let judged = judged(&rounds, strict());
+    assert!(judged <= bar(Duration::from_millis(20)), "{rounds:?}");
 }

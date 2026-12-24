@@ -576,6 +576,7 @@ impl BoardShapes {
             bottom,
             // The test designator stands for an unturned part at the
             // origin: its field place is its board place.
+            field_at: [at.0, at.1],
             part_at: [0, 0],
             part_mdeg: 0,
         });

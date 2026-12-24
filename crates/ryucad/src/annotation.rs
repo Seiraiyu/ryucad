@@ -1469,7 +1469,7 @@ pub(crate) mod tests {
     /// `// no session:`.
     #[test]
     fn proposable_handlers_write_through_the_session() {
-        const FREE: [(&str, &str); 10] = [
+        const FREE: [(&str, &str); 11] = [
             (
                 "activity.rs",
                 "undo and redo write their own entries' files",
@@ -1485,6 +1485,10 @@ pub(crate) mod tests {
             (
                 "components/cache.rs",
                 "the machine's catalogue cache, never a project",
+            ),
+            (
+                "step_mesh.rs",
+                "`mesh --step`'s scratch project in the temp folder, never the user's",
             ),
         ];
         let free_names = [

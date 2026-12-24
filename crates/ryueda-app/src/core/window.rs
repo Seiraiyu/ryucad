@@ -254,6 +254,10 @@ enum Why {
     Boards,
     /// `board.scene` of the board with this ID.
     Board(String),
+    /// `board.model3d` of the board with this ID (ryueda 19.F).
+    Model3d(String),
+    /// `board.model_mesh` of this mesh key: its bytes.
+    ModelMesh(String),
     /// `board.show` for Properties of this board owner.
     BoardShow(String),
     /// `board.measure` for Properties of the second owner, from the first.
@@ -298,6 +302,17 @@ enum Why {
     DocEdit(&'static str),
     /// `board.document.export` to this file: its bytes are written there.
     DocExport(String),
+    /// The Library tile's reads (ryueda 19.E): `lib.list`, a library's
+    /// list of one kind, a search with its params, and the chosen
+    /// object's page and previews, by reference.
+    LibList,
+    LibRows(String, crate::core::library::Kind),
+    LibSearch(Value),
+    LibShow(String),
+    LibSymbol(String),
+    LibFootprint(String),
+    /// `release.list --part` of this project's own component.
+    LibRelease(String),
     Quiet,
 }
 
@@ -437,6 +452,8 @@ pub struct Window {
     lint_due: Option<(Instant, Value)>,
     /// The Stackup tile's model (ryueda 19.D).
     pub stackup: crate::core::stackup::Stackup,
+    /// The 3D tile's board and meshes (ryueda 19.F).
+    pub view3d: crate::core::view3d::View3d,
     /// The Stackup tile was asked for ([`Window::take_open_stackup`]).
     open_stackup: bool,
     /// When the Stackup tile's proposal is asked: 300 ms after the last
@@ -453,6 +470,10 @@ pub struct Window {
     /// Documents were opened: the app opens the Documents tile
     /// ([`Window::take_open_documents`]).
     open_documents: bool,
+    /// The Library tile's libraries, filter and page (ryueda 19.E).
+    pub library: crate::core::library::Library,
+    /// The Library tile was asked for ([`Window::take_open_library`]).
+    open_library: bool,
     /// The Lint rules tile's rows (ryueda 18.D): `lint.rule.list`.
     pub lint_rules: crate::core::lintrules::LintRules,
     /// What a headless test's detached link was sent.
@@ -618,12 +639,15 @@ impl Window {
             rules_due: None,
             lint_due: None,
             stackup: Default::default(),
+            view3d: Default::default(),
             open_stackup: false,
             stackup_due: None,
             presets: Vec::new(),
             unit: ryueda::units::Unit::Mm,
             documents: Default::default(),
             open_documents: false,
+            library: Default::default(),
+            open_library: false,
             lint_rules: Default::default(),
             #[cfg(test)]
             test: None,
@@ -669,6 +693,7 @@ impl Window {
         self.send(req("project.info", json!({})), Why::ProjectInfo);
         self.ask_comments();
         self.ask_lint_rules();
+        self.ask_model3d();
     }
 
     /// Reads the rules by layer again (ryueda 18.D).
@@ -724,7 +749,14 @@ impl Window {
     /// Starts a comment of `kind` pinned to the selection (none: the
     /// draft waits for an area or pins).
     pub fn comment_on_selection(&mut self, kind: crate::core::comments::Type) {
-        self.comments.draft = Some(crate::core::comments::Draft::on(kind, &self.selection));
+        let refs = self.selection.clone();
+        self.comment_on(kind, &refs);
+    }
+
+    /// Starts a comment of `kind` pinned to `refs` in the Comments tile
+    /// (the Library tile's Request…, ryueda 19.E).
+    pub fn comment_on(&mut self, kind: crate::core::comments::Type, refs: &[String]) {
+        self.comments.draft = Some(crate::core::comments::Draft::on(kind, refs));
         self.open_comments = true;
     }
 
@@ -1409,6 +1441,77 @@ impl Window {
 
     /// Whether documents were opened since the last call: the app opens
     /// the Documents tile.
+    /// View > Library (ryueda 19.E): the tile, its libraries asked again.
+    pub fn open_library(&mut self) {
+        self.open_library = true;
+        self.send(req("lib.list", json!({})), Why::LibList);
+    }
+
+    pub fn take_open_library(&mut self) -> bool {
+        std::mem::take(&mut self.open_library)
+    }
+
+    /// View > 3D (ryueda 19.F): the 3D tile opened on the board shown.
+    pub fn open_3d(&mut self) {
+        self.view3d.asked_open = true;
+    }
+
+    pub fn take_open_3d(&mut self) -> bool {
+        std::mem::take(&mut self.view3d.asked_open)
+    }
+
+    /// The Library tile's filter moved: its conditions searched again
+    /// when they changed, the rows narrowed to what the search finds.
+    pub fn library_search(&mut self) {
+        let ask = self.library.filter.search();
+        if ask == self.library.searched {
+            return;
+        }
+        self.library.searched = ask.clone();
+        self.library.found = None;
+        if let Some(a) = ask {
+            self.send(req("parts.search", a.clone()), Why::LibSearch(a));
+        }
+    }
+
+    /// Chooses a library object for the Library tile's page: a
+    /// component's `libcomp.show` (its previews follow it), a symbol's or
+    /// a footprint's preview.
+    pub fn library_choose(&mut self, kind: crate::core::library::Kind, reference: &str) {
+        use crate::core::library::Kind;
+        self.library.choose(kind, reference);
+        let r = reference.to_owned();
+        match kind {
+            Kind::Libcomp => {
+                self.send(req("libcomp.show", json!({"libcomp": r})), Why::LibShow(r));
+            }
+            Kind::Symbol => self.ask_library_symbol(&r),
+            Kind::Footprint => self.ask_library_footprint(&r),
+        }
+    }
+
+    fn ask_library_symbol(&mut self, r: &str) {
+        let theme = if self.dark { "dark" } else { "light" };
+        self.send(
+            req("symbol.scene", json!({"symbol": r, "theme": theme})),
+            Why::LibSymbol(r.to_owned()),
+        );
+    }
+
+    fn ask_library_footprint(&mut self, r: &str) {
+        self.send(
+            req("footprint.scene", json!({"footprint": r})),
+            Why::LibFootprint(r.to_owned()),
+        );
+    }
+
+    /// Where the open design places library component `reference`, by
+    /// designator (ryueda 19.E).
+    pub fn library_where_used(&self, reference: &str) -> Vec<(String, String)> {
+        let design = self.shown.design.clone().unwrap_or_default();
+        crate::core::library::where_used(self.nav.occurrences_of(&design), reference)
+    }
+
     pub fn take_open_documents(&mut self) -> bool {
         std::mem::take(&mut self.open_documents)
     }
@@ -1560,6 +1663,179 @@ impl Window {
                 .toasts
                 .note("Export: the daemon sent no file", true, now),
             Err(e) => self.toasts.error("Export", &e, 0, now),
+        }
+    }
+
+    /// The 3D tile is shown (ryueda 19.F): its board is the Board tile's
+    /// (else the first), asked whole when it isn't held.
+    pub fn show_3d(&mut self) {
+        let id = self
+            .board
+            .as_ref()
+            .map(|b| b.id.clone())
+            .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        let v = &mut self.view3d;
+        let first = !v.open;
+        v.open = true;
+        if v.board != id {
+            *v = crate::core::view3d::View3d {
+                open: true,
+                board: id,
+                ..Default::default()
+            };
+            self.ask_model3d();
+        } else if first && v.model.is_none() {
+            self.ask_model3d();
+        }
+    }
+
+    /// The ryueda the window's daemon runs: what Open in ryucad writes
+    /// the board's PCBA with.
+    pub fn ryueda_exe(&self) -> &Path {
+        &self.daemon.exe
+    }
+
+    /// Asks the 3D tile's board: since its token when it is held, so an
+    /// unmoved board answers its meshes alone. One in flight at a time.
+    fn ask_model3d(&mut self) {
+        let v = &mut self.view3d;
+        let Some(id) = v.board.clone().filter(|_| v.open) else {
+            return;
+        };
+        if self
+            .pending
+            .values()
+            .any(|w| matches!(w, Why::Model3d(i) if *i == id))
+        {
+            v.due = true;
+            return;
+        }
+        v.due = false;
+        let mut p = json!({"board": id});
+        if let Some(t) = v.model.as_ref().and_then(|m| m.token.clone()) {
+            p["since"] = json!(t);
+        }
+        self.send(req("board.model3d", p), Why::Model3d(id));
+    }
+
+    /// Asks each cached mesh the window lacks, once.
+    fn ask_meshes(&mut self) {
+        for key in self.view3d.wanted() {
+            if self
+                .pending
+                .values()
+                .any(|w| matches!(w, Why::ModelMesh(k) if *k == key))
+            {
+                continue;
+            }
+            self.send(
+                req("board.model_mesh", json!({"key": key})),
+                Why::ModelMesh(key),
+            );
+        }
+    }
+
+    /// `board.model3d`'s answer: the board built, or, since its token,
+    /// its meshes' states alone; then the meshes it lacks asked.
+    fn model3d_answered(&mut self, id: &str, a: Result<Answer>) {
+        let v = &mut self.view3d;
+        if v.board.as_deref() != Some(id) {
+            return;
+        }
+        match a.and_then(Answer::into_json) {
+            Ok(a) if a.result.get("parts").is_none() => match v.model.as_mut() {
+                Some(m) => m.with_meshes(&a.result),
+                // A since answer with nothing held: ask whole.
+                None => v.due = true,
+            },
+            Ok(a) => match crate::core::view3d::Board3d::build(&a.result) {
+                Ok(m) => {
+                    v.model = Some(m);
+                    v.error = None;
+                }
+                Err(m) => {
+                    v.error = Some(Error::new(
+                        Code::Daemon,
+                        format!("a 3D board that can't be read: {m}"),
+                    ));
+                }
+            },
+            Err(e) => v.error = Some(e),
+        }
+        if std::mem::take(&mut self.view3d.due) {
+            self.ask_model3d();
+        }
+        self.ask_meshes();
+    }
+
+    /// `board.model_mesh`'s answer: its bytes decoded and coloured by its
+    /// looks, or why not kept as the mesh's error.
+    fn mesh_answered(&mut self, key: &str, a: Result<Answer>) {
+        let got = a.and_then(Answer::into_json).and_then(|a| {
+            let bytes = a
+                .binary
+                .ok_or_else(|| Error::new(Code::Daemon, "a mesh without its bytes"))?;
+            let bodies = ryu_mcad::mesh::decode(&bytes).map_err(|e| {
+                Error::new(
+                    Code::Daemon,
+                    format!("a mesh that can't be read: {}", e.why),
+                )
+            })?;
+            Ok(crate::core::view3d::MeshDraw::new(
+                &bodies,
+                &a.result["looks"],
+            ))
+        });
+        let v = &mut self.view3d;
+        match got {
+            Ok(m) => {
+                v.mesh_errors.remove(key);
+                v.meshes.insert(key.to_owned(), std::sync::Arc::new(m));
+            }
+            Err(e) => {
+                v.mesh_errors
+                    .insert(key.to_owned(), serde_json::to_value(&e).unwrap_or_default());
+            }
+        }
+    }
+
+    /// `model3d.meshed`: a mesh done is asked; one failed is kept as its
+    /// error, and the board asked whole, its placeholders' reasons with it.
+    fn model3d_meshed(&mut self, params: &Value) {
+        let Some(key) = params["key"].as_str().map(str::to_owned) else {
+            return;
+        };
+        let v = &mut self.view3d;
+        let Some(m) = v.model.as_mut().filter(|_| v.open) else {
+            return;
+        };
+        let Some(state) = m.meshes.iter_mut().find(|(k, _)| *k == key) else {
+            return;
+        };
+        if params["ok"].as_bool() == Some(true) {
+            state.1 = "cached".to_owned();
+            self.ask_meshes();
+        } else {
+            state.1 = "failed".to_owned();
+            v.mesh_errors.insert(key, params["error"].clone());
+            // Whole: a since answer brings no placeholders.
+            if let Some(m) = v.model.as_mut() {
+                m.token = None;
+            }
+            self.ask_model3d();
+        }
+    }
+
+    /// `board.checked` for the 3D tile's board: asked since its token, so
+    /// a moved part moves without its meshes asked again.
+    fn model3d_checked(&mut self, params: &Value) {
+        let v = &self.view3d;
+        let ours = params["board"]
+            .as_str()
+            .and_then(|k| k.strip_prefix("board/"))
+            .is_some_and(|k| v.board.as_deref() == Some(k));
+        if v.open && ours && params["error"].is_null() {
+            self.ask_model3d();
         }
     }
 
@@ -1832,6 +2108,13 @@ impl Window {
     /// nothing (the same one again, something else picked between) still
     /// selects. `block:` places open a block's first sheet.
     pub fn go_to(&mut self, reference: &str) {
+        // A library object (a comment pinned to one, ryueda 19.E) is shown
+        // on the Library tile's page.
+        if let Some(kind) = crate::core::library::Kind::of_reference(reference) {
+            self.open_library();
+            self.library_choose(kind, reference);
+            return;
+        }
         if let Some(b) = reference.strip_prefix("block:") {
             self.show(Some(b.to_owned()), None, None);
             return;
@@ -2272,6 +2555,11 @@ impl Window {
             self.flash.clear();
             self.ask_scene();
             self.ask_other_sheets();
+            // The Library tile's symbol is drawn in the theme's colours
+            // too (#1968).
+            if let Some(s) = self.library.page.symbol_of.clone() {
+                self.ask_library_symbol(&s);
+            }
         }
     }
 
@@ -2346,6 +2634,9 @@ impl Window {
                     Some(Why::Board(id)) => self.board_answered(&id, answer),
                     // So does an export's file.
                     Some(Why::DocExport(path)) => self.document_exported(&path, answer),
+                    // And a model's mesh (ryueda 19.F).
+                    Some(Why::ModelMesh(key)) => self.mesh_answered(&key, answer),
+                    Some(Why::Model3d(id)) => self.model3d_answered(&id, answer),
                     Some(why) => self.answered(why, result(answer)),
                     None => {}
                 }
@@ -2371,6 +2662,10 @@ impl Window {
     fn answered(&mut self, why: Why, a: Result<Value>) {
         if let Why::Board(id) = &why {
             self.board_answered(id, a.map(Answer::json));
+            return;
+        }
+        if let Why::Model3d(id) = &why {
+            self.model3d_answered(id, a.map(Answer::json));
             return;
         }
         let now = Instant::now();
@@ -2413,6 +2708,17 @@ impl Window {
                     // Said, not taken for a board with no documents.
                     Why::DocList(b) if self.documents.board.as_deref() == Some(b.as_str()) => {
                         self.documents.error = Some(e);
+                    }
+                    Why::LibList => self.library.error = Some(e),
+                    // A search that fails narrows to nothing, and says why.
+                    Why::LibSearch(a) if self.library.searched.as_ref() == Some(&a) => {
+                        self.library.found = Some(Default::default());
+                        self.library.page.error = Some(e);
+                    }
+                    Why::LibShow(r) | Why::LibSymbol(r) | Why::LibFootprint(r)
+                        if self.library.page.reference == r =>
+                    {
+                        self.library.page.error = Some(e);
                     }
                     Why::DocEdit(title) => {
                         self.documents.saving = false;
@@ -2644,8 +2950,72 @@ impl Window {
             }
             // For a board or document no longer shown.
             Why::DocList(_) | Why::DocShow(..) | Why::DocLint(..) => {}
+            Why::LibList => {
+                self.library.listed(&v);
+                for (alias, kind) in self.library.unlisted() {
+                    let p = if alias == "self" {
+                        json!({})
+                    } else {
+                        json!({"library": alias})
+                    };
+                    self.send(req(kind.list().0, p), Why::LibRows(alias, kind));
+                }
+            }
+            Why::LibRows(alias, kind) => self.library.rows_of(&alias, kind, &v),
+            Why::LibSearch(a) if self.library.searched.as_ref() == Some(&a) => {
+                self.library.found = Some(crate::core::library::found(&v));
+            }
+            Why::LibShow(r) if self.library.page.reference == r => {
+                // This project's own component may be a released part.
+                if let ["lib", "self", "libcomp", id] = r.split('/').collect::<Vec<_>>()[..] {
+                    self.send(
+                        req("release.list", json!({"part": id})),
+                        Why::LibRelease(r.clone()),
+                    );
+                }
+                self.library.page.show = Some(v);
+                let (symbol, footprint) = self.library.page.parts();
+                if let Some(s) = symbol {
+                    self.ask_library_symbol(&s);
+                }
+                if let Some(f) = footprint {
+                    self.ask_library_footprint(&f);
+                }
+            }
+            Why::LibSymbol(r)
+                if self.library.page.reference == r
+                    || self.library.page.parts().0.as_deref() == Some(r.as_str()) =>
+            {
+                self.library.page.symbol = crate::core::scene::Scene::from_json(&v);
+                self.library.page.symbol_of = Some(r);
+            }
+            Why::LibFootprint(r)
+                if self.library.page.reference == r
+                    || self.library.page.parts().1.as_deref() == Some(r.as_str()) =>
+            {
+                self.library.page.facts = crate::core::library::Facts::of(&v);
+                match crate::core::board::Board::from_json(&v) {
+                    Ok(b) => {
+                        self.library.page.footprint = Some(b);
+                        self.library.page.footprint_of = Some(r);
+                    }
+                    Err(m) => {
+                        self.library.page.error =
+                            Some(ryu_doc::error::Error::new(Code::Internal, m));
+                    }
+                }
+            }
+            Why::LibRelease(r) if self.library.page.reference == r => {
+                self.library.page.release = crate::core::library::release_of(&v);
+            }
+            // For a search or an object no longer the tile's.
+            Why::LibSearch(_)
+            | Why::LibShow(_)
+            | Why::LibSymbol(_)
+            | Why::LibFootprint(_)
+            | Why::LibRelease(_) => {}
             // `handle` wrote it, with its bytes.
-            Why::DocExport(_) => {}
+            Why::DocExport(_) | Why::Model3d(_) | Why::ModelMesh(_) => {}
             Why::LintRules => self.lint_rules.set(&v),
             Why::Comment(title) => {
                 // Posted: the draft goes and the new comment is chosen.
@@ -2797,6 +3167,11 @@ impl Window {
                 if self.scene.as_ref().is_some_and(|s| s.moved_by(changed)) {
                     self.ask_scene();
                 }
+                // The 3D tile, since its token: a write that moved no
+                // finding sends no `board.checked`, and a footprint or
+                // model changed in a library moves the board's parts too.
+                // An unchanged board answers its meshes alone.
+                self.ask_model3d();
                 // The Documents tile's board: its documents read again.
                 if let Some(id) = self.documents.board.as_ref().map(|b| format!("board/{b}"))
                     && changed
@@ -2893,7 +3268,11 @@ impl Window {
             "merge.changed" => {
                 self.merge_now(Merge::noted(self.merge.as_ref(), params));
             }
-            "board.checked" => self.board_checked(params),
+            "board.checked" => {
+                self.model3d_checked(params);
+                self.board_checked(params);
+            }
+            "model3d.meshed" => self.model3d_meshed(params),
             "comment.changed" => {
                 let me = self.my_name();
                 let id = params["comment"].as_str().unwrap_or_default().to_owned();
@@ -4925,6 +5304,280 @@ pub(crate) mod tests {
             // A later check of the same revision (a waiver moved) asks.
             w.note_for_test("board.checked", checked.clone());
             assert_eq!(scenes_sent(&mut w).len(), 1);
+        }
+    }
+
+    /// The Library tile's previews say which object they draw (#1966),
+    /// and a theme change asks the symbol again in its colours (#1968).
+    #[test]
+    fn library_previews_follow_the_part_and_the_theme() {
+        use crate::core::library::Kind;
+        let mut w = Window::for_test();
+        let fp = crate::core::board::tests::fixture("full");
+        let mut drawn = Vec::new();
+        for (id, footprint) in [("u", "hsop8"), ("r", "r0402")] {
+            w.library_choose(Kind::Libcomp, &format!("lib/self/libcomp/{id}"));
+            w.answer_for_test(
+                "libcomp.show",
+                json!({"libcomp": {"symbol": {"id": id},
+                                   "footprints": [{"footprint": {"id": footprint}}]}}),
+            );
+            w.answer_for_test("symbol.scene", crate::core::scene::tests::small());
+            w.answer_for_test("footprint.scene", fp.clone());
+            let p = &w.library.page;
+            assert!(p.footprint.is_some());
+            drawn.push((p.symbol_of.clone(), p.footprint_of.clone()));
+        }
+        assert_eq!(
+            drawn,
+            [
+                (
+                    Some("lib/self/symbol/u".to_owned()),
+                    Some("lib/self/footprint/hsop8".to_owned())
+                ),
+                (
+                    Some("lib/self/symbol/r".to_owned()),
+                    Some("lib/self/footprint/r0402".to_owned())
+                ),
+            ]
+        );
+        w.sent_for_test();
+        w.set_dark(true);
+        let asked: Vec<Value> = w
+            .sent_for_test()
+            .into_iter()
+            .filter(|a| a.method == "symbol.scene")
+            .map(|a| a.params)
+            .collect();
+        assert_eq!(
+            asked,
+            [json!({"symbol": "lib/self/symbol/r", "theme": "dark"})]
+        );
+    }
+
+    /// The 3D tile's asks (ryueda 19.F).
+    mod model3d {
+        use super::*;
+
+        fn answer(token: &str, meshes: &[(&str, &str)]) -> Value {
+            let mut v = crate::core::view3d::tests::answer(false);
+            v["token"] = json!(token);
+            v["meshes"] = meshes
+                .iter()
+                .map(|(k, s)| json!({"key": k, "state": s}))
+                .collect();
+            v
+        }
+
+        fn sent(w: &mut Window, method: &str) -> Vec<Asked> {
+            w.sent_for_test()
+                .into_iter()
+                .filter(|r| r.method == method)
+                .collect()
+        }
+
+        /// One triangle's mesh, as `board.model_mesh` sends it.
+        fn mesh_bytes() -> Vec<u8> {
+            use ryu_mcad::mesh::{WireBody, WireFace, WireMesh, encode};
+            encode(
+                &[WireBody {
+                    feature: "model".into(),
+                    hash: "0".repeat(64),
+                    mesh: Ok(WireMesh {
+                        origin: [0.0; 3],
+                        chord: 1e-5,
+                        angle: 0.3,
+                        positions: vec![[0.0, 0.0, 0.0], [0.001, 0.0, 0.0], [0.0, 0.001, 0.0]],
+                        corners: vec![
+                            (0, [0.0, 0.0, 1.0]),
+                            (1, [0.0, 0.0, 1.0]),
+                            (2, [0.0, 0.0, 1.0]),
+                        ],
+                        triangles: vec![[0, 1, 2]],
+                        faces: vec![WireFace {
+                            name: [7; 16],
+                            corners: (0, 3),
+                            triangles: (0, 1),
+                        }],
+                        edges: vec![],
+                        vertices: vec![],
+                        faults: vec![],
+                    }),
+                }],
+                false,
+            )
+        }
+
+        fn shown() -> Window {
+            let mut w = Window::for_test();
+            w.show_board("b");
+            w.sent_for_test();
+            w.show_3d();
+            w
+        }
+
+        #[test]
+        fn opening_the_tile_asks_model3d_once() {
+            let mut w = shown();
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].params, json!({"board": "b"}));
+            w.show_3d();
+            assert!(
+                sent(&mut w, "board.model3d").is_empty(),
+                "shown again, held"
+            );
+        }
+
+        #[test]
+        fn a_cached_mesh_is_asked_once_and_drawn() {
+            let mut w = shown();
+            w.answer_for_test(
+                "board.model3d",
+                answer("t1", &[("k1", "cached"), ("k2", "pending")]),
+            );
+            let r = sent(&mut w, "board.model_mesh");
+            assert_eq!(r.len(), 1, "the cached one alone");
+            assert_eq!(r[0].params, json!({"key": "k1"}));
+            // Answered again meanwhile: not asked twice.
+            w.note_for_test(
+                "board.checked",
+                json!({"board": "board/b", "revision": "r1", "delta": {}}),
+            );
+            w.answer_for_test("board.model3d", json!({"board": "board/b", "token": "t1", "since": "t1",
+                                                      "meshes": [{"key": "k1", "state": "cached"}]}));
+            assert!(sent(&mut w, "board.model_mesh").is_empty());
+            w.answer_bytes_of_for_test(
+                "board.model_mesh",
+                json!({"key": "k1", "looks": [{"solid": "model", "colour": "#ff0000"}]}),
+                mesh_bytes(),
+            );
+            let m = &w.view3d.meshes["k1"];
+            assert_eq!(m.vertices.len(), 3);
+            assert_eq!(m.vertices[0].colour, [255, 0, 0, 255]);
+            assert!(w.view3d.model.is_some());
+        }
+
+        #[test]
+        fn a_meshed_note_asks_its_mesh_and_a_failure_asks_the_board_whole() {
+            let mut w = shown();
+            w.answer_for_test(
+                "board.model3d",
+                answer("t1", &[("k1", "pending"), ("k2", "pending")]),
+            );
+            assert!(sent(&mut w, "board.model_mesh").is_empty());
+            w.note_for_test("model3d.meshed", json!({"key": "k1", "ok": true}));
+            let r = sent(&mut w, "board.model_mesh");
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].params["key"], "k1");
+            let e = json!({"code": "mesher_failed", "message": "no"});
+            w.note_for_test(
+                "model3d.meshed",
+                json!({"key": "k2", "ok": false, "error": e}),
+            );
+            assert_eq!(w.view3d.mesh_errors["k2"], e);
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1);
+            assert!(
+                r[0].params.get("since").is_none(),
+                "whole: {:?}",
+                r[0].params
+            );
+            // Another key's note asks nothing.
+            w.note_for_test("model3d.meshed", json!({"key": "zz", "ok": true}));
+            assert!(w.sent_for_test().is_empty());
+        }
+
+        /// A write that moves no finding sends no `board.checked` (the
+        /// daemon tells only a moved check), so the 3D tile follows
+        /// `project.changed` too: CI's buck saw L1 moved by an agent and
+        /// never redrawn in 3D.
+        #[test]
+        fn a_project_change_asks_model3d_since_the_token() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "cached")]));
+            w.sent_for_test();
+            w.note_for_test(
+                "project.changed",
+                json!({"changed": ["board/b"], "revisions": {"board/b": "r2"}}),
+            );
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1, "asked again");
+            assert_eq!(r[0].params["since"], "t1");
+        }
+
+        #[test]
+        fn board_checked_asks_since_the_token_and_keeps_the_meshes() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "cached")]));
+            w.answer_bytes_of_for_test(
+                "board.model_mesh",
+                json!({"key": "k1", "looks": []}),
+                mesh_bytes(),
+            );
+            w.sent_for_test();
+            w.note_for_test(
+                "board.checked",
+                json!({"board": "board/b", "revision": "r2",
+                                                    "delta": {"added": [], "removed": []}}),
+            );
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].params["since"], "t1");
+            // The part moved: the board whole again, its mesh still held.
+            let mut v = answer("t2", &[("k1", "cached")]);
+            v["parts"][0]["models"][0]["pose"]["t"] = json!([0.016, 0.005, 0.0]);
+            w.answer_for_test("board.model3d", v);
+            assert!(
+                sent(&mut w, "board.model_mesh").is_empty(),
+                "no mesh asked again"
+            );
+            let m = w.view3d.model.as_ref().unwrap();
+            assert!((m.parts[0].models[0].matrix[3][0] - 0.006).abs() < 1e-7);
+            // Another board's check asks nothing.
+            w.note_for_test(
+                "board.checked",
+                json!({"board": "board/c", "revision": "r3",
+                                                    "delta": {"added": [], "removed": []}}),
+            );
+            assert!(sent(&mut w, "board.model3d").is_empty());
+        }
+
+        #[test]
+        fn a_pick_in_3d_selects_and_a_selection_marks_its_part() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[]));
+            w.sent_for_test();
+            // What the tile does with a pick: the Board tile's click.
+            w.board_click(Some("b1:R1".into()), false);
+            // Sent on the next tick, as any pick's selection is.
+            let r: Vec<Asked> = w
+                .tick_for_test()
+                .into_iter()
+                .filter(|r| r.method.starts_with("selection."))
+                .collect();
+            assert_eq!(r.len(), 1, "{r:?}");
+            assert!(
+                r[0].params.to_string().contains("b1:R1"),
+                "{:?}",
+                r[0].params
+            );
+            assert_eq!(w.selection, ["b1:R1"]);
+            let m = w.view3d.model.as_ref().unwrap();
+            let shown = w.view3d.controls.shown(m, &w.selection, None);
+            assert_eq!(shown[0].marked, Some(crate::core::view3d::SELECTED));
+            assert_eq!(shown[1].marked, None);
+        }
+
+        #[test]
+        fn a_refusal_greys_the_tile_and_no_mesher_shows() {
+            let mut w = shown();
+            w.refuse_for_test("board.model3d", Error::new(Code::NotFound, "no board b"));
+            assert!(w.view3d.error.is_some());
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "no_mesher")]));
+            assert!(w.view3d.no_mesher());
+            assert!(sent(&mut w, "board.model_mesh").is_empty());
         }
     }
 }

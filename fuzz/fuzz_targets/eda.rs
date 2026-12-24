@@ -73,6 +73,48 @@ fn node(b: &mut Bytes, nets: usize, ports: usize) -> Option<Value> {
     }
 }
 
+/// [`fuzz_target`]'s reference check.
+fn refs(p: &Project, d: &Id, b: &mut Bytes) {
+    use ryueda::refs::Want;
+    let mut printed: Vec<String> = Vec::new();
+    if let Ok(nl) = ryueda::netlist::flatten(p, d) {
+        for o in nl.occurrences.iter().take(8) {
+            printed.push(o.reference.clone());
+            printed.push(format!("{}/{}", o.block, o.component));
+            if let Some(r) = &o.refdes {
+                printed.push(r.clone());
+            }
+            if let Some(pin) = o.pins.first() {
+                printed.push(format!("{}/{}", o.reference, pin.number));
+            }
+        }
+        printed.extend(nl.nets.iter().take(8).map(|n| n.id.clone()));
+    }
+    printed.extend(["rail:r0", "rail/r1", "r2", "x/rail:r0", "lib/self/libcomp/c0", "d:", ":", "/", ""].map(String::from));
+    const PREFIXES: [&str; 5] = ["", "d:", "b0/", "rail:", "board:"];
+    const WANTS: [Want; 6] = [Want::Component, Want::Pin, Want::Net, Want::Rail, Want::Node, Want::Any];
+    for _ in 0..8 {
+        if printed.is_empty() {
+            break;
+        }
+        let base = &printed[b.next() % printed.len()];
+        let mut text = format!("{}{base}", PREFIXES[b.next() % PREFIXES.len()]);
+        if b.next() % 2 == 1 {
+            text = text.to_uppercase();
+        }
+        let want = WANTS[b.next() % WANTS.len()];
+        ryueda::refs::begin();
+        match ryueda::refs::any(p, &text, want) {
+            Ok(c) => {
+                let again = ryueda::refs::any(p, &c, want).expect("a reading reads again");
+                assert_eq!(again, c, "{text} read as {c}, then as {again}");
+            }
+            Err(e) => ryueda::error::details::check(&e),
+        }
+        let _ = ryueda::refs::reads(p, &text);
+    }
+}
+
 fn project(b: &mut Bytes) -> BTreeMap<String, Vec<u8>> {
     let mut f = BTreeMap::new();
     put(
@@ -224,7 +266,8 @@ fn pools() -> &'static (rayon::ThreadPool, rayon::ThreadPool) {
 }
 
 fuzz_target!(|data: &[u8]| {
-    let files = project(&mut Bytes(data, 0));
+    let mut b = Bytes(data, 0);
+    let files = project(&mut b);
     let p = Project::load_from(
         std::path::Path::new("/fuzz"),
         &files,
@@ -253,6 +296,12 @@ fuzz_target!(|data: &[u8]| {
         (a, b) => panic!("one thread and eight disagree: {:?} vs {:?}", a.is_ok(), b.is_ok()),
     }
     let _ = ryueda::erc::erc(&p, None);
+    // References in every printed form (ryueda 15.D): what the netlist
+    // prints, its components by block reference, rails, with prefixes
+    // and case drawn from the bytes, read by `refs::any` as each kind; a
+    // reading or a typed refusal, never a panic, and a reading reads as
+    // itself again.
+    refs(&p, &d, &mut b);
     // Each block's first sheet as a window draws it (plan 3.B): a scene
     // or a typed refusal, every item's owner one of its owners, the same
     // on one thread and eight.

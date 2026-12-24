@@ -811,6 +811,8 @@ pub(crate) fn assemble(
         "layers": layers,
         "owners": sent,
         "ratsnest": super::cmd::connections(c),
+        // Each net's name by its ID (#1587): what the app shows of a net.
+        "nets": *s.net_names,
         "findings": findings,
         "unplaced": super::cmd::unplaced_refs(c),
         "errors": c.errors(),
@@ -1132,6 +1134,48 @@ pub fn decode_planes(bytes: &[u8], names: &[Vec<String>]) -> Option<Vec<OwnerPla
         out.push(layers);
     }
     (at == bytes.len()).then_some(out)
+}
+
+/// Shapes drawn alone (ryueda 19.E: a library footprint's preview), as
+/// `board.scene` answers a board with JSON planes: its owners on every
+/// layer, the layers with their inks, the background and the bounds. No
+/// ratsnest, findings, unplaced parts or token: a footprint alone has
+/// none, and is asked again whole.
+pub fn alone(s: &BoardShapes) -> Value {
+    let owners = owners(s, &mut Flattened::default());
+    let all: Vec<&Owner> = owners.iter().collect();
+    let sent: Vec<Value> = owners
+        .iter()
+        .map(|o| {
+            let layers: serde_json::Map<String, Value> = o
+                .layers
+                .iter()
+                .map(|(l, ps)| (l.clone(), Value::Array(ps.iter().map(poly_json).collect())))
+                .collect();
+            json!({
+                "ref": o.reference,
+                "kind": o.kind,
+                "net": o.net,
+                "bbox": o.bbox,
+                "hash": o.hash,
+                "layers": layers,
+            })
+        })
+        .collect();
+    json!({
+        "schema": crate::OUTPUT_SCHEMA,
+        "name": s.name,
+        "background": super::render::BACKGROUND,
+        "copper": super::stackup::names(s.n()),
+        "bbox": owners_bbox(&all),
+        "layers": layer_list(s).iter().map(|l| layer_json(l)).collect::<Vec<_>>(),
+        "owners": sent,
+        "ratsnest": [],
+        "findings": [],
+        "unplaced": [],
+        "errors": 0,
+        "warnings": 0,
+    })
 }
 
 /// Every layer `board render` knows on this board, then any other a

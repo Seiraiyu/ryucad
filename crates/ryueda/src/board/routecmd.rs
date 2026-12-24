@@ -178,19 +178,83 @@ fn anchor(
     .with("anchor", text))
 }
 
+/// A gap as `route_blocked`'s `shortfall` (ryueda 23.D, #1704).
+pub(crate) fn shortfall_json(w: &RouteWorld, g: &ryu_route::walk::Gap<RouteKey>) -> Value {
+    json!({
+        "between": [w.side(&g.a), w.side(&g.b)],
+        "had_nm": g.had_nm,
+        "needed_nm": g.needed_nm(),
+        "width_nm": g.width_nm,
+        "clearances_nm": g.need_nm,
+        "short_nm": g.short_nm(),
+    })
+}
+
+/// The closer of two shortfalls (ryueda 23.D): the smaller short, then
+/// the smaller room had.
+pub(crate) fn narrower(best: Option<Value>, e: &Error) -> Option<Value> {
+    let Some(s) = e.details.get("shortfall").filter(|s| s.is_object()) else {
+        return best;
+    };
+    let key = |v: &Value| {
+        (
+            v["short_nm"].as_i64().unwrap_or(i64::MAX),
+            v["had_nm"].as_i64().unwrap_or(i64::MAX),
+        )
+    };
+    match best {
+        Some(b) if key(&b) <= key(s) => Some(b),
+        _ => Some(s.clone()),
+    }
+}
+
 pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     match r {
-        Refusal::Blocked { by } => {
+        Refusal::Blocked { by, narrowest } => {
             let r = w.reference(&by);
             let (board, item) = r.split_once(':').unwrap_or(("<board>", r.as_str()));
-            Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
+            // A via on another net's controlled reference (ryueda 23.D).
+            if let Some((track, layer)) = r.split_once(REFERENCE) {
+                let short = track.split_once(':').map_or(track, |x| x.1);
+                return Error::new(
+                    Code::RouteBlocked,
+                    format!("a via there would void {track}'s reference on {layer}: another net's via cuts its plane"),
+                )
                 .with("by", r.as_str())
                 .with(
                     "fix",
-                    format!(
-                        "give a waypoint (--through) round it, or another layer by a via; `ryueda board near {board} {item} --within 1mm` shows what crowds it"
-                    ),
-                )
+                    format!("put the via (--via) farther from {track}, or change layer where no controlled track runs over another net's plane; `ryueda board near {board} {short} --within 1mm` shows what lies round it"),
+                );
+            }
+            let near = format!("`ryueda board near {board} {item} --within 1mm` shows what crowds it");
+            let Some(g) = narrowest else {
+                return Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
+                    .with("by", r.as_str())
+                    .with(
+                        "fix",
+                        format!("give a waypoint (--through) round it, or another layer by a via; {near}"),
+                    );
+            };
+            let mm = crate::textconv::mm;
+            let (a, b) = (w.side(&g.a), w.side(&g.b));
+            Error::new(
+                Code::RouteBlocked,
+                format!(
+                    "nothing legal goes round {r}: needs {} between {a} and {b}, has {}",
+                    mm(g.needed_nm()),
+                    mm(g.had_nm)
+                ),
+            )
+            .with("by", r.as_str())
+            .with("shortfall", shortfall_json(w, &g))
+            .with(
+                "fix",
+                format!(
+                    "no waypoint gets between them: route narrower (--width {} or less, or a net class whose track_width is no more), or move {a} or {b} {} apart; a waypoint helps only round the whole of them; {near}",
+                    mm(g.width_nm - g.short_nm()),
+                    mm(g.short_nm())
+                ),
+            )
         }
         Refusal::Ambiguous { by, sides } => Error::new(
             Code::RouteAmbiguous,
@@ -714,6 +778,8 @@ fn route_by_id(
     // as the route as asked is (design 1358). Waypoints the agent gave are
     // its topology, never searched round.
     // Each pitch in turn, coarsest first, until a guide's route passes.
+    // The narrowest gap any try met is kept (ryueda 23.D).
+    let mut best = narrower(None, &err);
     let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
     for pitch in pitches_of(session, &ctx)? {
         let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES, pitch)?;
@@ -735,11 +801,34 @@ fn route_by_id(
                     });
                     return Ok(answer(session, &id, made, before));
                 }
-                Err(e) if SEARCHED.contains(&e.code) => continue,
+                Err(e) if SEARCHED.contains(&e.code) => {
+                    best = narrower(best, &e);
+                    continue;
+                }
                 Err(e) => return Err(e),
             }
         }
     }
+    let err = match best {
+        Some(s) if err.details.get("shortfall") != Some(&s) => {
+            let between = s["between"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" and ")
+                })
+                .unwrap_or_default();
+            let fix = format!(
+                "no route it searched got through: its narrowest gap, between {between}, is {} short; route narrower (--width), or move one of them",
+                crate::textconv::mm(s["short_nm"].as_i64().unwrap_or(0))
+            );
+            err.with("shortfall", s).with("fix", fix)
+        }
+        Some(s) => err.with("shortfall", s),
+        None => err,
+    };
     Err(err.with(
         "searched",
         json!({"tried": tried, "expanded": expanded, "windows": windows, "pitch_nm": last}),
@@ -1219,6 +1308,11 @@ pub(crate) fn guides_of(
 ) -> Result<(Vec<ryu_route::search::Guide>, ryu_route::search::Searched)> {
     let check = session.board_check(&ctx.id)?;
     let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
+    let guards = void_guards(&check, &ctx.net, &ctx.via);
+    let seen = ryu_route::world::Overlay {
+        base: &world,
+        added: &guards,
+    };
     let _stage = crate::profile::stage("route.search");
     let bounds = check
         .shapes
@@ -1240,7 +1334,42 @@ pub(crate) fn guides_of(
         bounds,
         candidates,
     };
-    Ok(ryu_route::search::guides(&s, &world, &world))
+    Ok(ryu_route::search::guides(&s, &seen, &world))
+}
+
+/// How a reference guard names itself after its track's reference:
+/// `<board>:track/<id>#reference/<layer>`.
+pub(crate) const REFERENCE: &str = "#reference/";
+
+/// Other nets' controlled references as obstacles to `net`'s vias
+/// (ryueda 23.D, #1710): `controlled::void_guards`' boxes, blocking vias
+/// only, so the search and the via legaliser offer no site that voids.
+pub(crate) fn void_guards(
+    check: &super::drc::BoardCheck,
+    net: &str,
+    via: &super::rules::ViaRule,
+) -> Vec<ryu_route::world::Item<RouteKey>> {
+    let board = &check.conn.built.board;
+    super::controlled::void_guards(
+        &check.shapes,
+        &check.rules,
+        net,
+        via.diameter_nm,
+        via.drill_nm,
+    )
+    .into_iter()
+    .map(|(layer, r, track)| ryu_route::world::Item {
+        key: RouteKey::Keepout(format!(
+            "{board}:track/{track}{REFERENCE}{}",
+            super::file::CopperLayer::at(layer, check.shapes.n()).short()
+        )),
+        net: None,
+        layer,
+        body: ryu_route::walk::box_body(r),
+        fixed: true,
+        blocks: ryu_route::world::Blocks::Vias,
+    })
+    .collect()
 }
 
 /// One try of `ctx` with `steps`: routed over the board's kept check,
@@ -1253,8 +1382,40 @@ pub(crate) fn attempt(
     before: &Before,
 ) -> Result<Value> {
     let (w, ours, made, what) = build(session, ctx, steps)?;
-    certify(session, &ctx.id, &what, w, &ours, before)?;
+    certify_refusing_voids(session, &ctx.id, &what, w, &ours, before)?;
     Ok(made)
+}
+
+/// A write's own reference voids refused (ryueda 23.D, #1710): route and
+/// fanout refuse them in the certificate ([`certify_refusing_voids`]),
+/// judged on the check it builds anyway, as `board pair` does. `voided`
+/// is [`self_voids`]' answer; none, no refusal.
+pub(crate) fn void_refusal(
+    voided: &[super::drc::Finding],
+    ours: &BTreeSet<String>,
+) -> Option<Error> {
+    let first = voided.first()?;
+    let mut vias: Vec<String> = voided
+        .iter()
+        .flat_map(caused_by)
+        .filter(|r| ours.contains(r))
+        .collect();
+    vias.sort();
+    vias.dedup();
+    let by = vias.first().cloned().unwrap_or_default();
+    Some(
+        Error::new(
+            Code::RouteBlocked,
+            format!("the write's via {by} voids another net's reference: {}", first.message),
+        )
+        .with("by", by.as_str())
+        .with("vias", &vias)
+        .with("findings", voided)
+        .with(
+            "fix",
+            "move the via off the reference under that track (--via elsewhere, or a waypoint that keeps the route on its side), or change layer where no controlled track runs above",
+        ),
+    )
 }
 
 /// A try's files, its references and its answer's part, without writing.
@@ -1313,10 +1474,29 @@ pub(crate) fn build_over(
             .shoving(ctx.mode == Mode::Shove)
             .courtyards_for(soft, net)
     };
+    // ryueda 23.D: other nets' references block this net's vias.
+    let mut seen = void_guards(&check, net, &via);
+    seen.extend_from_slice(added);
     let base = world_of(true);
     drop(world_stage);
     let route_stage = crate::profile::stage("route.route");
     let rnet = base.net_or_new(net);
+    // ryueda 23.D (#1764): a via the legaliser places goes clear of silk
+    // when one of its nearest sites is; only asked when a step needs it.
+    let via_prefer = steps
+        .iter()
+        .any(|s| matches!(s, Step::Via { near: true, .. }))
+        .then(|| {
+            let guard = std::sync::Arc::new(super::silkguard::SilkGuard::new(
+                &check.shapes,
+                &check.rules,
+                net,
+            ));
+            let d = via.diameter_nm;
+            ryu_route::route::Prefer(std::sync::Arc::new(move |q, lo, hi| {
+                guard.under(q, d, (lo, hi)).is_none()
+            }))
+        });
     let ask = Ask {
         net: rnet,
         from: ctx.from,
@@ -1333,6 +1513,7 @@ pub(crate) fn build_over(
         detour_factor: DETOUR_FACTOR,
         mode: ctx.mode,
         caps: Caps::DEFAULT,
+        via_prefer,
     };
     // ryueda 16.F: the net's neck rule, which the router may neck by
     // where its full width is refused.
@@ -1345,8 +1526,11 @@ pub(crate) fn build_over(
         })
     };
     let go = |w: &RouteWorld| {
-        ryu_route::neck::route_necked(&ask, neck, &ryu_route::world::Overlay { base: w, added }, w)
-            .map_err(Box::new)
+        let world = ryu_route::world::Overlay {
+            base: w,
+            added: &seen,
+        };
+        ryu_route::neck::route_necked(&ask, neck, &world, w).map_err(Box::new)
     };
     let (base, routed, crossed) = two_pass(base, || world_of(false), go, rnet)?;
     drop(route_stage);
@@ -1551,9 +1735,9 @@ pub(crate) fn new_errors<'a, B: std::borrow::Borrow<super::drc::Finding>>(
 
 /// The reference voids `w`'s own vias would make (ryueda 17.D's round 2),
 /// nothing kept: new `drc_reference_void`s whose `details.by` names one
-/// of `ours`. `board pair` refuses them; the certificate itself still
-/// excuses every reference void (ryueda 8.C), so a route's or fanout's
-/// are answered by DRC but not refused.
+/// of `ours`. `board pair`, `route` and `fanout` refuse them (ryueda
+/// 23.D); the certificate itself still excuses every reference void
+/// (ryueda 8.C), so `via add` and `place` only answer them.
 pub(crate) fn self_voids(
     session: &mut Session,
     id: &Id,
@@ -1561,19 +1745,28 @@ pub(crate) fn self_voids(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Result<Vec<super::drc::Finding>> {
-    let old: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
     as_if(session, id, w, |after| {
-        after
-            .findings
-            .iter()
-            .filter(|f| {
-                f.code == Code::DrcReferenceVoid
-                    && !old.contains(&f.id)
-                    && caused_by(f).iter().any(|r| ours.contains(r))
-            })
-            .cloned()
-            .collect()
+        voids_of(&after.findings, ours, before)
     })
+}
+
+/// The new `drc_reference_void`s among `after` whose `details.by` names
+/// one of `ours`: [`self_voids`]' rule on a check already built.
+pub(crate) fn voids_of(
+    after: &[super::drc::Finding],
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Vec<super::drc::Finding> {
+    let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
+    after
+        .iter()
+        .filter(|f| {
+            f.code == Code::DrcReferenceVoid
+                && !old.contains(f.id.as_str())
+                && caused_by(f).iter().any(|r| ours.contains(r))
+        })
+        .cloned()
+        .collect()
 }
 
 /// What a finding says made it besides its references (ryueda 17.D's
@@ -1617,6 +1810,33 @@ pub(crate) fn certify(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Result<()> {
+    certified(session, id, what, w, ours, before, false)
+}
+
+/// [`certify`], refusing first the reference voids the write's own vias
+/// make (ryueda 23.D, #1710: `route` and `fanout`), judged on the same
+/// check: one board check a try, not two.
+pub(crate) fn certify_refusing_voids(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<()> {
+    let voids = ours.iter().any(|r| r.contains(":via/"));
+    certified(session, id, what, w, ours, before, voids)
+}
+
+fn certified(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+    voids: bool,
+) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
     // Within a request staged dry (every write is, ryueda 15.A), the
     // certificate is a dry run of its own inside it, so a refused write
@@ -1631,19 +1851,27 @@ pub(crate) fn certify(
     let certify = crate::profile::stage("route.certify");
     let judged = commit(session, what, w).and_then(|()| session.board_check(id));
     drop(certify);
-    let violations: Vec<super::drc::Finding> = match &judged {
-        Ok(after) => added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
-        Err(_) => Vec::new(),
+    let (voided, violations): (Option<Error>, Vec<super::drc::Finding>) = match &judged {
+        Ok(after) => (
+            voids
+                .then(|| void_refusal(&voids_of(&after.findings, ours, before), ours))
+                .flatten(),
+            added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
+        ),
+        Err(_) => (None, Vec::new()),
     };
     // Refused: the session as it was. Certified: the dry run is the write
     // (below), its checked state kept rather than built again.
-    let refused = judged.is_err() || !violations.is_empty();
+    let refused = judged.is_err() || voided.is_some() || !violations.is_empty();
     match outer {
         Some(o) => session.unnest_dry(o, !refused),
         None if refused => session.end_dry(),
         None => {}
     }
     judged?;
+    if let Some(e) = voided {
+        return Err(e);
+    }
     if let Some(first) = violations.first() {
         let by = first
             .refs
@@ -2033,6 +2261,95 @@ mod added_tests {
         assert_eq!(
             new_errors::<crate::board::drc::Finding>(&[], &[under(Severity::Error)]).len(),
             1
+        );
+    }
+}
+
+#[cfg(test)]
+mod shortfall_tests {
+    use super::*;
+    use crate::board::layout::Key;
+    use crate::board::routeworld::{RouteKey, RouteWorld};
+    use crate::board::shapes::tests::placed;
+    use ryu_route::walk::{Gap, Refusal};
+
+    #[test]
+    fn a_blocked_route_says_its_shortfall_and_that_no_waypoint_helps() {
+        let (_d, p, id) = placed();
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check);
+        let pads: Vec<Key> = check
+            .conn
+            .built
+            .layout
+            .items
+            .keys()
+            .filter(|k| matches!(k, Key::Pad { .. }))
+            .take(2)
+            .cloned()
+            .collect();
+        let (a, b) = (
+            RouteKey::Copper(pads[0].clone()),
+            RouteKey::Copper(pads[1].clone()),
+        );
+        let e = refusal(
+            &w,
+            Refusal::Blocked {
+                by: a.clone(),
+                narrowest: Some(Gap {
+                    a: a.clone(),
+                    b: b.clone(),
+                    had_nm: 280_000,
+                    width_nm: 150_000,
+                    need_nm: [70_000, 70_000],
+                }),
+            },
+        );
+        assert_eq!(e.code, Code::RouteBlocked);
+        let s = &e.details["shortfall"];
+        assert_eq!(s["had_nm"], 280_000, "{e:?}");
+        assert_eq!(s["needed_nm"], 290_000, "{e:?}");
+        assert_eq!(s["short_nm"], 10_000, "{e:?}");
+        assert_eq!(s["between"], json!([w.side(&a), w.side(&b)]), "{e:?}");
+        assert!(e.message.contains("needs 0.29 mm between"), "{}", e.message);
+        assert!(e.message.contains("has 0.28 mm"), "{}", e.message);
+        let fix = e.details["fix"].as_str().unwrap();
+        assert!(fix.contains("--width 0.14 mm"), "{fix}");
+        assert!(!fix.starts_with("give a waypoint"), "{fix}");
+        // Without a gap, the fix is as before.
+        let e = refusal(
+            &w,
+            Refusal::Blocked {
+                by: a,
+                narrowest: None,
+            },
+        );
+        assert!(
+            e.details["fix"]
+                .as_str()
+                .unwrap()
+                .starts_with("give a waypoint")
+        );
+        assert!(e.details.get("shortfall").is_none());
+    }
+
+    #[test]
+    fn the_search_answers_the_gap_closest_to_passing() {
+        let e = |short: i64, had: i64| {
+            Error::new(Code::RouteBlocked, "x").with(
+                "shortfall",
+                json!({"between": ["b:A", "b:B"], "had_nm": had, "needed_nm": had + short, "short_nm": short}),
+            )
+        };
+        let none = Error::new(Code::RouteBlocked, "y");
+        assert_eq!(narrower(None, &none), None);
+        let s = narrower(None, &e(30, 200)).unwrap();
+        let s = narrower(Some(s), &e(10, 280)).unwrap();
+        let s = narrower(Some(s), &e(10, 300)).unwrap();
+        let s = narrower(Some(s), &none).unwrap();
+        assert_eq!(
+            (s["short_nm"].clone(), s["had_nm"].clone()),
+            (json!(10), json!(280))
         );
     }
 }

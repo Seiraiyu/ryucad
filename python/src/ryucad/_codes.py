@@ -70,6 +70,7 @@ class Code(str, Enum):
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
     FEATURE_NO_EFFECT = "feature_no_effect"
+    BEAD_END_LED_OUT = "bead_end_led_out"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -465,6 +466,8 @@ class Code(str, Enum):
     BOARD_EDGE_CUT_OUTSIDE = "board_edge_cut_outside"
     MCAD_STALE = "mcad_stale"
     MODEL_PROJECT_MISSING = "model_project_missing"
+    MESHER_NOT_INSTALLED = "mesher_not_installed"
+    MESHER_FAILED = "mesher_failed"
     PCBA_UNREADABLE = "pcba_unreadable"
     PCBA_FORMAT_TOO_NEW = "pcba_format_too_new"
     PCBA_MODEL_MISSING = "pcba_model_missing"
@@ -684,6 +687,8 @@ class Code(str, Enum):
     SIM_FAILED = "sim_failed"
     SIM_MODEL_MISSING = "sim_model_missing"
     SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SIM_NET_TIED = "sim_net_tied"
+    SIM_UNSETTLED = "sim_unsettled"
     SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
     SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
     SI_NETWORK_INVALID = "si_network_invalid"
@@ -716,6 +721,7 @@ class Code(str, Enum):
     REVIEW_CHECKLIST = "review_checklist"
     REVIEW_NOTE = "review_note"
     REVIEW_STALE = "review_stale"
+    REVIEW_NOT_READY = "review_not_ready"
     REVIEW_RECORD_NOT_FOUND = "review_record_not_found"
     COMMENT_NOT_FOUND = "comment_not_found"
     COMMENT_NOT_OPEN = "comment_not_open"
@@ -727,6 +733,9 @@ class Code(str, Enum):
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
     ENSURE_EMPTIES_PART = "ensure_empties_part"
+    NOTE_TOO_LONG = "note_too_long"
+    TITLE_BLOCK_PROPERTY_UNSET = "title_block_property_unset"
+    RELEASE_BRANCH_MISSING = "release_branch_missing"
     REFERENCE_QUERY_EMPTY = "reference_query_empty"
     REFERENCE_QUERY_AMBIGUOUS = "reference_query_ambiguous"
     MANUFACTURE_NOT_SHEET = "manufacture_not_sheet"
@@ -734,6 +743,13 @@ class Code(str, Enum):
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
     MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
     MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
+    FONT_MISSING = "font_missing"
+    FONT_MISMATCH = "font_mismatch"
+    FONT_UNSUPPORTED = "font_unsupported"
+    GLYPH_MISSING = "glyph_missing"
+    TEXT_ISLANDS = "text_islands"
+    AMBIGUOUS_REF = "ambiguous_ref"
+    REF_SPELLING = "ref_spelling"
 
 
 #: Each code's exit class.
@@ -797,6 +813,7 @@ EXIT: dict[Code, int] = {
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
     Code.FEATURE_NO_EFFECT: 1,
+    Code.BEAD_END_LED_OUT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,
@@ -1192,6 +1209,8 @@ EXIT: dict[Code, int] = {
     Code.BOARD_EDGE_CUT_OUTSIDE: 1,
     Code.MCAD_STALE: 1,
     Code.MODEL_PROJECT_MISSING: 1,
+    Code.MESHER_NOT_INSTALLED: 4,
+    Code.MESHER_FAILED: 1,
     Code.PCBA_UNREADABLE: 1,
     Code.PCBA_FORMAT_TOO_NEW: 1,
     Code.PCBA_MODEL_MISSING: 1,
@@ -1411,6 +1430,8 @@ EXIT: dict[Code, int] = {
     Code.SIM_FAILED: 1,
     Code.SIM_MODEL_MISSING: 1,
     Code.SIM_NET_NOT_FOUND: 1,
+    Code.SIM_NET_TIED: 1,
+    Code.SIM_UNSETTLED: 1,
     Code.SI_TOUCHSTONE_PARSE: 1,
     Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
     Code.SI_NETWORK_INVALID: 1,
@@ -1443,6 +1464,7 @@ EXIT: dict[Code, int] = {
     Code.REVIEW_CHECKLIST: 1,
     Code.REVIEW_NOTE: 1,
     Code.REVIEW_STALE: 1,
+    Code.REVIEW_NOT_READY: 1,
     Code.REVIEW_RECORD_NOT_FOUND: 1,
     Code.COMMENT_NOT_FOUND: 1,
     Code.COMMENT_NOT_OPEN: 1,
@@ -1454,6 +1476,9 @@ EXIT: dict[Code, int] = {
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
     Code.ENSURE_EMPTIES_PART: 1,
+    Code.NOTE_TOO_LONG: 1,
+    Code.TITLE_BLOCK_PROPERTY_UNSET: 1,
+    Code.RELEASE_BRANCH_MISSING: 1,
     Code.REFERENCE_QUERY_EMPTY: 1,
     Code.REFERENCE_QUERY_AMBIGUOUS: 1,
     Code.MANUFACTURE_NOT_SHEET: 1,
@@ -1461,4 +1486,11 @@ EXIT: dict[Code, int] = {
     Code.MANUFACTURE_UNRELEASED: 1,
     Code.MANUFACTURE_NO_MATERIAL: 1,
     Code.MANUFACTURE_INSERTS_DIFFER: 1,
+    Code.FONT_MISSING: 1,
+    Code.FONT_MISMATCH: 1,
+    Code.FONT_UNSUPPORTED: 1,
+    Code.GLYPH_MISSING: 1,
+    Code.TEXT_ISLANDS: 1,
+    Code.AMBIGUOUS_REF: 1,
+    Code.REF_SPELLING: 1,
 }

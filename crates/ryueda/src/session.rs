@@ -103,6 +103,9 @@ pub struct Session {
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
+    /// Footprint models' meshes for the 3D board (ryueda 19.F): their
+    /// cache and meshers, made the first time a board's models are asked.
+    models: std::sync::OnceLock<crate::board::meshcache::Models>,
     /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
     /// 14.A): those its last scene drew, most recently used first.
     flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
@@ -373,6 +376,7 @@ impl Session {
             sims: Vec::new(),
             channels: Vec::new(),
             phases: Vec::new(),
+            models: std::sync::OnceLock::new(),
         })
     }
 
@@ -656,6 +660,13 @@ impl Session {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The session's footprint models' meshes (ryueda 19.F): the user's
+    /// cache, meshed by the ryucad `mesher::find` finds when first asked.
+    pub fn models(&self) -> &crate::board::meshcache::Models {
+        self.models
+            .get_or_init(crate::board::meshcache::Models::for_user)
     }
 
     pub fn project(&self) -> &Project {

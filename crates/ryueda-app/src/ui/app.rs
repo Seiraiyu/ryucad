@@ -41,6 +41,9 @@ pub struct App {
     /// Whether the window had the focus at the last frame.
     focused: bool,
     recent: Vec<&'static str>,
+    /// What opens a link the frame asked for: the browser, or a test's
+    /// record of it (#1967).
+    pub opener: Box<dyn FnMut(&str)>,
     /// Whether a merge was in progress at the last frame (`None` before
     /// the first).
     merging: Option<bool>,
@@ -93,6 +96,7 @@ impl App {
             compare_with: None,
             focused: true,
             recent: Vec::new(),
+            opener: Box::new(crate::ui::platform::open_url),
             // Unknown until the first frame, which opens the Conflicts tile
             // or closes one a saved layout kept.
             merging: None,
@@ -173,6 +177,8 @@ impl App {
             "view.rules" => w.open_rules(),
             "view.stackup" => w.open_stackup(),
             "view.documents" => w.open_documents(),
+            "view.library" => w.open_library(),
+            "view.board3d" => w.open_3d(),
             _ => {}
         }
     }
@@ -496,6 +502,22 @@ impl App {
         }
     }
 
+    /// The 3D tile opens beside the board when asked for (ryueda 19.F).
+    fn follow_3d(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_3d()) {
+            shell::open(&SPEC, &mut self.tree, "board3d");
+        }
+    }
+
+    /// The Library tile opens beside the Navigator when asked for (ryueda
+    /// 19.E).
+    fn follow_library(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_library()) {
+            shell::open(&SPEC, &mut self.tree, "library");
+            shell::widen(&mut self.tree, "library", WIDE_TILE);
+        }
+    }
+
     fn follow_comments(&mut self) {
         if self.opened_mut().is_some_and(|w| w.take_open_comments()) {
             shell::open(&SPEC, &mut self.tree, "comments");
@@ -555,7 +577,9 @@ impl App {
         self.follow_board();
         self.follow_comments();
         self.follow_rules_and_stackup();
+        self.follow_3d();
         self.follow_documents();
+        self.follow_library();
         let title = self.title();
         if self.titled.as_ref() != Some(&title) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -697,6 +721,14 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let gpu = frame.wgpu_render_state().cloned();
         self.frame(ui, gpu.as_ref());
+        // Links open here, not in egui-winit: its `links` feature would
+        // add a crate (#1967).
+        let urls = ui
+            .ctx()
+            .output_mut(|o| crate::ui::platform::take_urls(&mut o.commands));
+        for url in urls {
+            (self.opener)(&url);
+        }
     }
 
     fn on_exit(&mut self) {

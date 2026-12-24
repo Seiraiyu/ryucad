@@ -10,7 +10,7 @@ use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
 
-const TILES: [(&str, &str); 15] = [
+const TILES: [(&str, &str); 17] = [
     ("navigator", "Navigator"),
     ("canvas", "Sheet"),
     ("board", "Board"),
@@ -27,12 +27,16 @@ const TILES: [(&str, &str); 15] = [
     ("documents", "Documents"),
     // Apart from a board's rules: the schematic lint's (ryueda 18.D).
     ("lint_rules", "Lint rules"),
+    // The project's libraries, a tab beside the Navigator (ryueda 19.E).
+    ("library", "Library"),
+    // The board in 3D, its parts' models meshed by ryucad (ryueda 19.F).
+    ("board3d", "3D"),
 ];
 
 fn home(id: &str) -> Home {
     match id {
-        "navigator" => Home::Left,
-        "canvas" | "board" | "documents" => Home::Centre,
+        "navigator" | "library" => Home::Left,
+        "canvas" | "board" | "board3d" | "documents" => Home::Centre,
         "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
     }
@@ -75,6 +79,8 @@ pub const SPEC: Spec = Spec {
 pub struct Local {
     pub kept: Kept,
     pub board: board_tile::Kept,
+    pub board3d: crate::ui::view3d::Kept,
+    pub library: crate::ui::library::Kept,
     pub component_filter: String,
     pub net_filter: String,
     /// A layout area's pick in its group's Apply.
@@ -98,6 +104,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             .show(ui, |ui| match *pane {
                 "canvas" => canvas::show(ui, self.w, &mut self.local.kept, self.now),
                 "board" => board_tile::show(ui, self.w, self.gpu, &mut self.local.board),
+                "board3d" => crate::ui::view3d::show(ui, self.w, self.gpu, &mut self.local.board3d),
                 "navigator" => navigator(ui, self.w, self.local),
                 "properties" => properties(ui, self.w, self.copy),
                 "findings" => findings(ui, self.w),
@@ -111,6 +118,13 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "stackup" => crate::ui::stackup::show(ui, self.w),
                 "documents" => crate::ui::documents::show(ui, self.w),
                 "lint_rules" => crate::ui::lintrules::show(ui, self.w, self.copy),
+                "library" => crate::ui::library::show(
+                    ui,
+                    self.w,
+                    self.gpu,
+                    &mut self.local.library,
+                    self.copy,
+                ),
                 _ => {}
             });
         egui_tiles::UiResponse::None
@@ -462,6 +476,11 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
             ui.end_row();
         }
     });
+    // A component's datasheets (ryueda 19.E): the maker's first, opened
+    // in the browser.
+    for (title, url) in &p.links {
+        ui.hyperlink_to(title, url);
+    }
     if !p.pins.is_empty() {
         ui.separator();
         for (pin, net) in &p.pins {
@@ -1064,6 +1083,13 @@ mod tests {
     fn documents_is_a_tile_beside_the_sheet() {
         assert_eq!(SPEC.title("documents"), Some("Documents"));
         assert_eq!(home("documents"), Home::Centre);
+    }
+
+    /// The 3D tile (ryueda 19.F) opens beside the board.
+    #[test]
+    fn board3d_is_a_tile_beside_the_board() {
+        assert_eq!(SPEC.title("board3d"), Some("3D"));
+        assert_eq!(home("board3d"), Home::Centre);
     }
 
     #[test]

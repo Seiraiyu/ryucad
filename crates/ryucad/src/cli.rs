@@ -907,10 +907,18 @@ enum Command {
     /// this machine.
     #[command(subcommand)]
     Cache(CacheCmd),
-    /// Display meshes of a part's bodies, by stable name.
+    /// Display meshes of a part's bodies, by stable name; or with --step,
+    /// of a STEP file's, with its colours, and no project.
     Mesh {
-        part: String,
+        #[arg(required_unless_present = "step")]
+        part: Option<String>,
         feature: Option<String>,
+        /// Mesh this STEP file instead, imported flattened into a project
+        /// of its own and its colours answered as `looks` (ryueda's 3D
+        /// board meshes its models so); needs --out.
+        #[arg(long, value_name = "FILE", requires = "out",
+              conflicts_with_all = ["part", "feature", "occurrences", "flat"])]
+        step: Option<PathBuf>,
         /// An occurrence of an assembly (its path) to mesh; repeat for
         /// several, meshed side by side.
         #[arg(long = "occurrence", value_name = "PATH")]
@@ -3385,12 +3393,15 @@ enum SketchCmd {
     ///
     /// Ops:
     ///   {"op": "add", "type": T, ...}        add an entity or constraint (fields below); "id"
-    ///                                        is optional (p3, l2, a1, ci4, c7, d4 if left out)
+    ///                                        is optional (p3, l2, a1, ci4, t5, c7, d4 if left out)
     ///   {"op": "remove", "id": ID}           remove it, and every constraint naming it
     ///   {"op": "set", "id": ID, "value": Q}  change a dimension's value
     ///   {"op": "set", "id": ID, "construction": true|false}
+    ///   {"op": "set", "id": ID, "text": S, "height": Q, ...}
+    ///                                        change a text's fields (null puts one back)
     ///   {"op": "move", "id": ID, "at": [X, Y]}
-    ///                                        move a point (held there for the solve)
+    ///                                        move a point, or a text's anchor (held there
+    ///                                        for the solve)
     ///   {"op": "move", "id": ID, "r": Q}     resize a circle
     ///
     /// Entities ("construction": true and "projected": "<part>/<feature>/<name>" optional,
@@ -3399,6 +3410,12 @@ enum SketchCmd {
     ///   line    "start": P, "end": P
     ///   arc     "center": P, "start": P, "end": P   (counterclockwise from start to end)
     ///   circle  "center": P, "r": Q    (the file and `sketch get` say r_m: meters, solved)
+    ///   text    "text": S, "at": P or [X, Y] (a new point), "height": Q (cap height) and/or
+    ///           "width": Q (the widest line, fitted); optional "font" (a bundled face:
+    ///           "Inter" or "Inter SemiBold", the default inter-4.1-regular; or a file
+    ///           "fonts/<name>.ttf|.otf"), "align": start|center|end, "valign":
+    ///           baseline|middle|top|bottom, "angle": Q, "spacing": Q (after each glyph),
+    ///           "line_spacing": Q ("\n" breaks a line). Constrain its anchor, not the text.
     ///
     /// Constraints name entities in "a", then "b", then "about":
     ///   one     horizontal, vertical, fix
@@ -3578,10 +3595,12 @@ struct BomShow {
     /// List this many levels below the part (the indented BOM).
     #[arg(long, value_name = "N")]
     depth: Option<usize>,
-    /// json (the default) or csv.
+    /// json (the default), csv or xlsx (a workbook: the indented and the flat
+    /// BOM, prices with --prices, and a JLCMC sheet; needs --out).
     #[arg(long)]
     format: Option<String>,
-    /// Write the CSV to this file (implies --format csv).
+    /// Write the CSV to this file, or the workbook when FILE ends in .xlsx or
+    /// with --format xlsx.
     #[arg(long, value_name = "FILE")]
     out: Option<PathBuf>,
     /// Price component lines from this machine's catalogue cache (ryucad components
@@ -6985,17 +7004,23 @@ fn request(cmd: &Command) -> Option<Request> {
             compact: *compact,
             expected_revision: expect.revision.clone(),
         },
-        Command::Bom { cmd: None, show } => Request::BomGet {
-            part: show.part.clone(),
-            rev: show.rev.clone(),
-            flat: show.flat,
-            depth: show.depth,
-            format: show
-                .format
-                .clone()
-                .or_else(|| show.out.as_ref().map(|_| "csv".to_owned())),
-            prices: show.prices,
-        },
+        Command::Bom { cmd: None, show } => {
+            let format = bom_format(show);
+            Request::BomGet {
+                part: show.part.clone(),
+                rev: show.rev.clone(),
+                flat: show.flat,
+                depth: show.depth,
+                out: match format.as_deref() {
+                    // Made absolute with the request's other paths; the
+                    // daemon writes the workbook, as `export` writes.
+                    Some("xlsx") => show.out.as_ref().map(|p| p.to_string_lossy().into_owned()),
+                    _ => None,
+                },
+                format,
+                prices: show.prices,
+            }
+        }
         Command::WhereUsed { org: true, .. } => return None,
         Command::WhereUsed {
             part,
@@ -7602,6 +7627,7 @@ fn request(cmd: &Command) -> Option<Request> {
             scope: scope.get(),
             expected_revision: expect.clone(),
         },
+        Command::Mesh { step: Some(_), .. } => return None,
         Command::Mesh {
             part,
             feature,
@@ -7611,8 +7637,9 @@ fn request(cmd: &Command) -> Option<Request> {
             compact,
             flat,
             rev,
+            step: None,
         } => Request::MeshGet {
-            part: part.clone(),
+            part: part.clone().unwrap_or_default(),
             feature: feature.clone(),
             features: occurrences.clone(),
             quality: quality.clone(),
@@ -7764,9 +7791,31 @@ fn print_request(cli: &Cli) -> Result<Value> {
     serde_json::to_value(&req).map_err(|e| Error::new(Code::Internal, e.to_string()))
 }
 
+/// `bom`'s format: `--format`, else `xlsx` for an `--out` ending in
+/// `.xlsx` (any case), else `csv` for any other `--out`.
+fn bom_format(show: &BomShow) -> Option<String> {
+    show.format.clone().or_else(|| {
+        show.out.as_ref().map(|o| {
+            let xlsx = o
+                .extension()
+                .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("xlsx"));
+            if xlsx { "xlsx" } else { "csv" }.to_owned()
+        })
+    })
+}
+
 /// The request a command sends, before paths are made absolute and the
 /// author and marks are added; None for a command that sends none.
 fn built_request(cli: &Cli, cmd: &Command, here: &Path) -> Result<Option<Request>> {
+    if let Command::Bom { cmd: None, show } = cmd
+        && bom_format(show).as_deref() == Some("xlsx")
+        && show.out.is_none()
+    {
+        return Err(Error::new(
+            Code::Usage,
+            "--format xlsx writes a workbook: give --out FILE.xlsx",
+        ));
+    }
     Ok(match cmd {
         Command::Assume { pins, comment } => Some(assume_request(cli, pins, comment)?),
         _ => match batch_request(cmd, here)? {
@@ -8093,6 +8142,27 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             client::status_with(&find_root(&here)?, *timings)
         }
         Command::Git(GitCmd::Install { global }) => ryucad::drivers::install(&here, !global),
+        Command::Mesh {
+            step: Some(file),
+            out: Some(out),
+            compact,
+            quality,
+            rev,
+            ..
+        } => {
+            if rev.rev.is_some() {
+                return Err(Error::new(
+                    Code::Usage,
+                    "--step meshes a file, which has no revisions",
+                ));
+            }
+            let (mut v, bytes) =
+                ryucad::step_mesh::mesh(&here.join(file), quality.as_deref(), *compact)?;
+            let out = here.join(out);
+            std::fs::write(&out, bytes).map_err(|e| Error::io(&out, &e))?;
+            v["out"] = json!(out);
+            Ok(v)
+        }
         Command::Cache(CacheCmd::Push { kind }) => {
             use ryucad::cache::{Disk, Kind};
             let disk = Disk::for_user().ok_or_else(|| {
@@ -8974,8 +9044,9 @@ fn written(cmd: &Command, mut result: Value) -> Result<Value> {
     }
     if let Command::Bom {
         cmd: None,
-        show: BomShow { out: Some(out), .. },
+        show: show @ BomShow { out: Some(out), .. },
     } = cmd
+        && bom_format(show).as_deref() != Some("xlsx")
     {
         let csv = result
             .as_object_mut()

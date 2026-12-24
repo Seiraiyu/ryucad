@@ -154,6 +154,12 @@ pub enum Code {
     /// through unchanged. `feature`, `target`, `operation`, `tool`, and
     /// `point`, `seed` or `instance` for one of several tools.
     FeatureNoEffect,
+    /// A warning (ryucad 52.F, #1715): a bead's square or ramp end after
+    /// an arc, built with a straight lead-out along the arc's end tangent
+    /// (a sheet's thickness, and a ramp's back besides), so the bead
+    /// reaches past the drawn path there. `part`, `feature`, `form`,
+    /// `end` (`start` or `end`), `length` and `length_m`.
+    BeadEndLedOut,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -1375,11 +1381,18 @@ pub enum Code {
     McadStale,
     /// A footprint's ryucad model names a project folder that isn't a relative path inside the repository, or isn't there (ryueda 9.B).
     ModelProjectMissing,
+    /// No ryucad to mesh a footprint's models for the 3D board: none at
+    /// `RYUCAD_EXE`, beside ryueda, or on `PATH` (ryueda 19.F).
+    MesherNotInstalled,
+    /// ryucad couldn't mesh a footprint's model for the 3D board: its own
+    /// `error`, or `reason` `timeout` or `spawn` (ryueda 19.F).
+    MesherFailed,
     /// A PCBA document that doesn't read: not JSON, not `ryu.pcba`, or a rule refuses it, at its `pointer` (ryueda 9.B).
     PcbaUnreadable,
     /// A PCBA document newer than this build reads (ryueda 9.B).
     PcbaFormatTooNew,
-    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B), or
+    /// isn't in the library its footprint came from (`board mcad`, #1477).
     PcbaModelMissing,
     /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
     PcbaModelChanged,
@@ -2049,6 +2062,15 @@ pub enum Code {
     /// A testbench's net reference names no net of its design
     /// (`details.net`, `details.sim`).
     SimNetNotFound,
+    /// ryueda warning (22.E): a net with no DC path to ground that a
+    /// part left out of a testbench's circuit touched, tied to ground
+    /// through a large resistor so the run has a solution
+    /// (`details.net`, `details.left_out`, `details.ohms`).
+    SimNetTied,
+    /// ryueda warning (22.E): a transient with an automatic stop that
+    /// reached its `max` before its probes settled and its measures had
+    /// values (`details.analysis`, `details.max`).
+    SimUnsettled,
     /// A Touchstone file that doesn't read (ryueda 12.D): `details.line`,
     /// `details.file`.
     SiTouchstoneParse,
@@ -2169,6 +2191,10 @@ pub enum Code {
     /// no longer resolve (`details.review`, `details.finding`,
     /// `details.refs`).
     ReviewStale,
+    /// ryueda `check` error: the design's newest review verdict says
+    /// not_ready (ryueda 22.F, `details.review`, `details.summary`,
+    /// `details.stale`); a new verdict clears it.
+    ReviewNotReady,
     /// A recorded review or finding that doesn't exist (ryueda 12.F,
     /// `details.review`, `details.finding`).
     ReviewRecordNotFound,
@@ -2211,6 +2237,18 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryueda: a layout note longer than a note may be (`limit`), with
+    /// its `length` (ryueda-release 3p2.C, #1476).
+    NoteTooLong,
+    /// ryueda `check` and `output` (a warning; an error where the
+    /// organisation locks the field): a title-block field a style sets
+    /// names a `{property}` nothing sets, so it would print blank
+    /// (`field`, `property`, `layer`; ryueda-release 3p2.C, #1468).
+    TitleBlockPropertyUnset,
+    /// ryueda and ryuplm releases (a warning): the release branch the
+    /// PDM settings name isn't in the repository, so no record becomes
+    /// official (`release_branch`, `current`, `branches`; #1167, #1473).
+    ReleaseBranchMissing,
     /// ryucad: a `query:` reference that matches no face or edge of the
     /// part as the features before it leave it (#1636): `query`,
     /// `pointer`.
@@ -2236,6 +2274,35 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
+    /// doesn't know, or a project font file that doesn't exist. The IDs
+    /// that exist are in the details, and the hint says to copy the file
+    /// into the project's `fonts/` and name its path (ryucad 55.B).
+    FontMissing,
+    /// ryucad: a project font file whose BLAKE3 differs from the one its
+    /// text recorded (`details.recorded`, `details.found`): it changed
+    /// behind the text. `sketch edit` `set font` or `doctor --repair`
+    /// records it again (ryucad 55.B).
+    FontMismatch,
+    /// ryucad: a font ryucad can't lay out: a collection, CFF2, bitmap
+    /// only, unreadable, or with no cap height (`details.reason`, ryucad
+    /// 55.B).
+    FontUnsupported,
+    /// ryucad: characters of a text its font has no glyph for, every one
+    /// in order of first use (`details.chars`, ryucad 55.B).
+    GlyphMissing,
+    /// ryucad: a cut whose profile holds text left more lumps of a target
+    /// than it had: the letters' counters are islands. A warning, never an
+    /// error: the cut builds as asked (ryucad 55.B, Q2331).
+    TextIslands,
+    /// ryueda: a reference that names more than one object (ryueda 15.D,
+    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// ryueda warning: a reference read in another spelling than the
+    /// object's own (a net's ID in another case, ryueda 15.D);
+    /// `details.given` and `details.canonical`.
+    RefSpelling,
 }
 
 impl Code {
@@ -2303,6 +2370,7 @@ impl Code {
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
         Code::FeatureNoEffect,
+        Code::BeadEndLedOut,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -2698,6 +2766,8 @@ impl Code {
         Code::BoardEdgeCutOutside,
         Code::McadStale,
         Code::ModelProjectMissing,
+        Code::MesherNotInstalled,
+        Code::MesherFailed,
         Code::PcbaUnreadable,
         Code::PcbaFormatTooNew,
         Code::PcbaModelMissing,
@@ -2917,6 +2987,8 @@ impl Code {
         Code::SimFailed,
         Code::SimModelMissing,
         Code::SimNetNotFound,
+        Code::SimNetTied,
+        Code::SimUnsettled,
         Code::SiTouchstoneParse,
         Code::SiTouchstoneUnsupported,
         Code::SiNetworkInvalid,
@@ -2949,6 +3021,7 @@ impl Code {
         Code::ReviewChecklist,
         Code::ReviewNote,
         Code::ReviewStale,
+        Code::ReviewNotReady,
         Code::ReviewRecordNotFound,
         Code::CommentNotFound,
         Code::CommentNotOpen,
@@ -2960,6 +3033,9 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::NoteTooLong,
+        Code::TitleBlockPropertyUnset,
+        Code::ReleaseBranchMissing,
         Code::ReferenceQueryEmpty,
         Code::ReferenceQueryAmbiguous,
         Code::ManufactureNotSheet,
@@ -2967,6 +3043,13 @@ impl Code {
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::FontMissing,
+        Code::FontMismatch,
+        Code::FontUnsupported,
+        Code::GlyphMissing,
+        Code::TextIslands,
+        Code::AmbiguousRef,
+        Code::RefSpelling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2979,6 +3062,7 @@ impl Code {
             | Code::Daemon
             | Code::Internal
             | Code::AppNotInstalled
+            | Code::MesherNotInstalled
             | Code::ReviewUnreachable
             | Code::ReviewGithubUnreachable
             | Code::ReviewFailed
@@ -3098,6 +3182,22 @@ mod tests {
     }
 
     #[test]
+    fn font_codes_are_declared() {
+        for (c, name) in [
+            (Code::FontMissing, "font_missing"),
+            (Code::FontMismatch, "font_mismatch"),
+            (Code::FontUnsupported, "font_unsupported"),
+            (Code::GlyphMissing, "glyph_missing"),
+            (Code::TextIslands, "text_islands"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c));
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
     fn fastener_placing_codes_are_declared() {
         for (c, name) in [
             (Code::FastenerNoLength, "fastener_no_length"),
@@ -3211,6 +3311,7 @@ mod tests {
             (Code::BoardEdgeCutOutside, "board_edge_cut_outside"),
             (Code::McadStale, "mcad_stale"),
             (Code::ModelProjectMissing, "model_project_missing"),
+            (Code::MesherFailed, "mesher_failed"),
             (Code::PcbaUnreadable, "pcba_unreadable"),
             (Code::PcbaFormatTooNew, "pcba_format_too_new"),
             (Code::PcbaModelMissing, "pcba_model_missing"),
@@ -3238,6 +3339,12 @@ mod tests {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
         }
+        // No ryucad to mesh with is this machine's, not the agent's.
+        assert_eq!(
+            json!(Code::MesherNotInstalled),
+            json!("mesher_not_installed")
+        );
+        assert_eq!(Code::MesherNotInstalled.exit_code(), 4);
     }
 
     #[test]
@@ -3329,6 +3436,21 @@ mod tests {
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn ryueda_3p2c_codes() {
+        for (c, s) in [
+            (Code::NetAmbiguous, "net_ambiguous"),
+            (Code::NoteTooLong, "note_too_long"),
+            (Code::TitleBlockPropertyUnset, "title_block_property_unset"),
+            (Code::ReleaseBranchMissing, "release_branch_missing"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
     }
 
     #[test]
@@ -3624,6 +3746,7 @@ mod tests {
             (Code::ReviewChecklist, "review_checklist"),
             (Code::ReviewNote, "review_note"),
             (Code::ReviewStale, "review_stale"),
+            (Code::ReviewNotReady, "review_not_ready"),
             (Code::ReviewRecordNotFound, "review_record_not_found"),
         ] {
             assert_eq!(json!(c), json!(s));
@@ -3755,6 +3878,8 @@ mod tests {
             (Code::SimFailed, "sim_failed"),
             (Code::SimModelMissing, "sim_model_missing"),
             (Code::SimNetNotFound, "sim_net_not_found"),
+            (Code::SimNetTied, "sim_net_tied"),
+            (Code::SimUnsettled, "sim_unsettled"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3777,6 +3902,14 @@ mod tests {
             );
         }
         assert!(has(Code::SimNetNotFound, "net"));
+        assert!(has(Code::SimNetNotFound, "closest"));
+        assert!(has(Code::SimNetNotFound, "forms"));
+        for k in ["net", "left_out", "ohms", "sim"] {
+            assert!(has(Code::SimNetTied, k), "sim_net_tied declares {k}");
+        }
+        for k in ["analysis", "max", "sim"] {
+            assert!(has(Code::SimUnsettled, k), "sim_unsettled declares {k}");
+        }
         // A refusal inside an included model file names it.
         for c in [
             Code::SimParse,
@@ -3817,6 +3950,8 @@ mod tests {
         assert!(has(Code::DrcLength, "length_nm"));
         assert!(has(Code::DrcImpedance, "impedance_mohm"));
         assert!(has(Code::RouteBlocked, "at"));
+        assert!(has(Code::RouteBlocked, "shortfall"));
+        assert!(has(Code::RouteBlocked, "vias"));
         assert!(has(Code::RouteAmbiguous, "at"));
     }
 
@@ -4118,6 +4253,22 @@ mod tests {
     }
 
     #[test]
+    fn bead_end_led_out_is_a_declared_warning_code() {
+        // ryucad 52.F (#1715): a bead end led out past an arc.
+        assert_eq!(json!(Code::BeadEndLedOut), json!("bead_end_led_out"));
+        assert_eq!(Code::BeadEndLedOut.exit_code(), 1);
+        let keys: Vec<&str> = Code::BeadEndLedOut
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["part", "feature", "end", "length"] {
+            assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
     fn sheet_metal_code() {
         assert_eq!(json!(Code::SheetMetalFailed), json!("sheet_metal_failed"));
         assert_eq!(Code::SheetMetalFailed.exit_code(), 1);
@@ -4355,6 +4506,8 @@ mod tests {
             (Code::LintMandatory, "lint_mandatory"),
             (Code::RuleInvalid, "rule_invalid"),
             (Code::RuleOverridden, "rule_overridden"),
+            (Code::AmbiguousRef, "ambiguous_ref"),
+            (Code::RefSpelling, "ref_spelling"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

@@ -412,12 +412,22 @@ fn pair_by_id(
     // A pair whose vias still void a reference is refused, as the
     // certificate refuses an error it adds.
     if let Some(first) = voided.first() {
-        let by = first.refs.first().cloned().unwrap_or_default();
+        // ryueda 23.D: `by` is the pair's own via that made the void,
+        // `vias` all of them, as route's and fanout's refusals give.
+        let mut vias: Vec<String> = voided
+            .iter()
+            .flat_map(super::routecmd::caused_by)
+            .filter(|r| laid.ours.contains(r))
+            .collect();
+        vias.sort();
+        vias.dedup();
+        let by = vias.first().cloned().unwrap_or_default();
         return Err(Error::new(
             Code::RouteBlocked,
             format!("DRC refuses the pair: {}", first.message),
         )
         .with("by", by)
+        .with("vias", &vias)
         .with("findings", &voided)
         .with(
             "fix",

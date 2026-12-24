@@ -21,7 +21,7 @@ Unsure of a flag's JSON? `ryueda schema <command>` gives its schema and an examp
 Repeat after every few writes:
 
 1. **Write.** One change per command: `component add`, `connect`, `board place`, `board route`.
-2. **Check.** `ryueda check` covers files and ERC; it fails with `check_failed` on any error. On a board, also run `ryueda board drc main --brief`.
+2. **Check.** `ryueda check` covers files and ERC; its answer's `passed` is `false` on any error, and it exits 1. On a board, also run `ryueda board drc main --brief`.
 3. **Look.** Render, then open the PNG and look at it: `ryueda render --out sheet.png` for a schematic, `ryueda board render main --out board.png` for a board. A check can pass on a picture a person would reject.
 4. **A person can watch.** `ryueda open` shows the project live in the desktop app.
 
@@ -67,18 +67,18 @@ ryueda board render main --out board.png
 
 ## Naming things
 
-| What | Write it as | Example |
+Every command takes every form ryueda prints for a thing, and answers the one it read in `resolved` (`{"R1": "top/r1"}`). A name two things share is refused `ambiguous_ref`, listing them; a name of nothing is `not_found`, with the closest names and the forms. Each argument's `--help` lists its forms. To see what a form reads as without running anything, `ryueda resolve --any <text>…` answers each with its `canonical` form and `kind` (plain `resolve` takes review thread anchors only).
+
+| What | Forms | Example |
 |---|---|---|
-| A component in a block | `<block>/<component>` | `top/r1` |
-| A pin | `<block>/<component>/<pin>` | `top/r1/2` |
-| A net in a block | its ID or name | `OUT`, `out` |
-| A rail (a project-wide net) | `rail:<name or ID>` | `rail:VIN` |
-| A part on a board | its designator | `R1` |
-| A pad | `<designator>/<pad>` | `R1/2` |
+| A component | `<block>/<component>`, its designator, `<design>:<path>`, `<board>:<designator>` | `top/r1`, `R1`, `d:r1`, `main:R1` |
+| A pin or pad | any component form, then `/<pin>` (or the pad's number) | `top/r1/2`, `R1/2`, `main:R1/2` |
+| A net in a block | its ID or name, in any case, or `<block>/<net>` | `OUT`, `out`, `top/out` |
+| A rail (a project-wide net) | `rail:<name or ID>`, `<block>/rail:<name>`, or its name alone | `rail:VIN`, `VIN` |
 | A library item | `lib/<alias>/<kind>/<id>` | `lib/passives/libcomp/r_0402` |
 | A board object, as findings name it | `<board>:<kind>/<id>` | `main:track/t1` |
 
-Not every command takes every form yet: see `ryueda-pitfalls`.
+**The board may be left out.** In a project with one board, every `board` command takes it as given: `ryueda board status`, `ryueda board place R1 --at 10,10`. With two or more, name it; the refusal lists them.
 
 ## Safety
 

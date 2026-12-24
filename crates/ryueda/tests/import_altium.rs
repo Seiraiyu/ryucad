@@ -309,10 +309,8 @@ fn the_owners_altium_projects_import() {
     // a new finding breaks this. (Until ryueda 23.B, #1685, every
     // designator was centred on its box's corner, and twelve sat on pads.)
     let k = ryueda(&root, &["check"]);
-    assert_eq!(k["error"]["code"], "check_failed", "{k}");
-    let boards = k["error"]["details"]["report"]["boards"]
-        .as_array()
-        .unwrap();
+    assert_eq!(k["result"]["passed"], false, "{k}");
+    let boards = k["result"]["boards"].as_array().unwrap();
     let mut errors = std::collections::BTreeMap::<String, usize>::new();
     for f in boards
         .iter()
@@ -462,7 +460,7 @@ fn minimal_clean_matches_its_odb() {
             .unwrap()
             .iter()
             .filter(|t| t["layer"] == *layer)
-            .map(|t| t["points"].as_u64().unwrap() as usize - 1)
+            .map(|t| t["point_count"].as_u64().unwrap() as usize - 1)
             .sum();
         ours.insert(side.to_owned(), (pads + vias + left_out, tracks, 0));
     }
@@ -696,7 +694,7 @@ fn altium_harnesses_import_as_harnesses() {
         // The harnesses read clean: no faults, and no error but the
         // fixture's own (its resistors have no footprint).
         let check = ryueda(&root, &["check"]);
-        let report = &check["error"]["details"]["report"];
+        let report = &check["result"];
         assert_eq!(report["faults"], serde_json::json!([]), "{file}: {check}");
         let errors: BTreeSet<&str> = report["erc"]["designs"]
             .as_array()

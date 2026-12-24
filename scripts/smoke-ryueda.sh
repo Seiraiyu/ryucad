@@ -205,6 +205,9 @@ run board track add main --net rail:vin --layer top --path R1/1 2.49,6 R3/1 --id
 run board track add main --net rail:gnd --layer top --path R2/2 6.51,6 R3/2 --id t3
 run board status main
 has '"open":0' "every net is routed"
+# The project's only board when left out (ryueda 15.D, #1551).
+run board status
+has '"open":0' "board status takes the only board when it is left out"
 run board drc main
 # No error. The warnings are the empty bottom layer's (ryueda 8.A: every
 # part and track is on the top) and each resistor's own silk near its own

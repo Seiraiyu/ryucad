@@ -170,6 +170,7 @@ fn rebuild_section(golden: &mut Golden) {
         uses: Default::default(),
         acts: Default::default(),
         imports: Default::default(),
+        fonts: Default::default(),
         views: Default::default(),
         appearance: None,
         manufacture: None,
@@ -2570,6 +2571,121 @@ fn sweeps_section(golden: &mut Golden) {
     s.str(&format!("{:x}", md(&ryucad::mesh::encode(&meshes))));
 }
 
+/// A plate lettered every way (ryucad 55.B): `MERRY CHRISTMAS` embossed,
+/// a part number engraved in SemiBold, a rotated two-line label, and a
+/// word set tight enough that its glyphs overlap, each its own sketch on
+/// the plate's top.
+fn texted() -> (tempfile::TempDir, ryucad::session::Session) {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = ryucad::session::Session::open(dir.path()).unwrap();
+    let call = |s: &mut ryucad::session::Session, m: &str, p: serde_json::Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    call(&mut s, "part.create", json!({"part": "tx"}));
+    let add = |s: &mut ryucad::session::Session, f: serde_json::Value| {
+        let mut f = f;
+        f["part"] = json!("tx");
+        call(s, "feature.add", f);
+    };
+    add(
+        &mut s,
+        json!({"type": "box", "id": "plate",
+               "params": {"x": "100 mm", "y": "40 mm", "z": "5 mm"}}),
+    );
+    let top = json!({"origin": ["0 mm", "0 mm", "5 mm"], "x": [1, 0, 0], "z": [0, 0, 1]});
+    for (id, ops) in [
+        (
+            "banner",
+            json!([{"op": "add", "type": "text", "text": "MERRY CHRISTMAS",
+                    "height": "6.3 mm", "at": [50, 30], "align": "center"}]),
+        ),
+        (
+            "number",
+            json!([{"op": "add", "type": "text", "text": "PN 0042-A",
+                    "height": "2.7 mm", "at": [5, 4], "font": "Inter SemiBold"}]),
+        ),
+        (
+            "label",
+            json!([{"op": "add", "type": "text", "text": "RYU\ncad", "height": "3.1 mm",
+                    "at": [70, 12], "angle": "17.5 deg", "align": "end",
+                    "valign": "middle", "line_spacing": "4.4 mm"}]),
+        ),
+        (
+            "tight",
+            json!([{"op": "add", "type": "text", "text": "MERRY", "height": "5 mm",
+                    "at": [20, 16], "spacing": "-1.3 mm"}]),
+        ),
+    ] {
+        add(
+            &mut s,
+            json!({"type": "sketch", "id": id, "placement": top}),
+        );
+        call(
+            &mut s,
+            "sketch.edit",
+            json!({"part": "tx", "sketch": id, "ops": ops}),
+        );
+    }
+    for f in [
+        json!({"type": "extrude", "id": "raised", "sketch": "banner", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "0.8 mm"}}),
+        json!({"type": "extrude", "id": "engraved", "sketch": "number", "operation": "cut",
+               "targets": ["plate"], "reverse": true,
+               "extent": {"type": "blind", "length": "0.4 mm"}}),
+        json!({"type": "extrude", "id": "labelled", "sketch": "label", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "0.6 mm"}}),
+        json!({"type": "extrude", "id": "tightly", "sketch": "tight", "operation": "join",
+               "targets": ["plate"], "extent": {"type": "blind", "length": "0.5 mm"}}),
+    ] {
+        add(&mut s, f);
+    }
+    (dir, s)
+}
+
+/// The text sketches' files, every body bit for bit, the part's hash, and
+/// its display meshes.
+fn text_section(golden: &mut Golden) {
+    let mut s = golden.section("text");
+    let (dir, mut session) = texted();
+    for f in ["banner", "number", "label", "tight"] {
+        s.str(
+            &std::fs::read_to_string(dir.path().join(format!("parts/tx/features/{f}.json")))
+                .unwrap(),
+        );
+    }
+    let part = Id::parse("tx", "part").unwrap();
+    let result = session.rebuilt(&part).unwrap().clone();
+    assert_eq!(result.failed(), 0, "{:?}", result.features);
+    // The tight word's glyphs overlap: its five letters unite into fewer
+    // lumps, so the union's overlapping path is what this section holds.
+    let (_, tight) = result
+        .features
+        .iter()
+        .find(|(i, _)| i.as_str() == "tight")
+        .unwrap();
+    let (profile, _) = ryucad::profile::profile(
+        &part,
+        &Id::parse("tight", "feature").unwrap(),
+        tight.as_ref().unwrap().sketch().unwrap(),
+        &[],
+    )
+    .unwrap();
+    assert!(profile.lumps().len() < 5, "{}", profile.lumps().len());
+    for (_, o) in &result.features {
+        match o.as_ref().unwrap().body() {
+            Some(b) => s.str(&b.body.dump()),
+            None => s.str(o.as_ref().unwrap().hash()),
+        }
+    }
+    s.str(&result.hash);
+    let meshes =
+        ryucad::scene::meshes(&mut session, &part, None, ryucad::mesh::Quality::Coarse).unwrap();
+    s.str(&format!("{:x}", md(&ryucad::mesh::encode(&meshes))));
+}
+
 /// A millimetre part of solids: a plate drilled through all by a
 /// sketch's two circles, a boss joined to it, a cross bore through the
 /// boss, and a second solid (a block cut by a sphere) united with it.
@@ -4340,6 +4456,39 @@ fn sketch_drawing_section(golden: &mut Golden) {
         let info = r.next_frame(&mut buf).unwrap();
         s.str(&format!("{:x}", md(&buf[..info.buffer_size()])));
     }
+}
+
+/// 55.C: the text sketches as `sketch.get` draws them at each quality
+/// (their `polylines`), and a top render of the plate with them drawn,
+/// the label highlighted.
+fn text_drawing_section(golden: &mut Golden) {
+    let mut s = golden.section("text_drawing");
+    let (dir, mut session) = texted();
+    for sketch in ["label", "tight"] {
+        for q in ["coarse", "normal", "fine"] {
+            let v = ryucad::server::handle(
+                &mut session,
+                ryucad::proto::Request::from_rpc(
+                    "sketch.get",
+                    Some(serde_json::json!({"part": "tx", "sketch": sketch, "quality": q})),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            s.str(&ryucad::doc::canonical::to_string(&v));
+        }
+    }
+    let params = serde_json::json!({"part": "tx", "view": "top", "width": 320, "height": 240,
+                                    "highlight": ["tx/label/t1"], "sketches": true});
+    let req = ryucad::proto::Request::from_rpc("render", Some(params)).unwrap();
+    let a = ryucad::server::handle_safely(&mut Some(session), None, None, dir.path(), req).unwrap();
+    let png = a.binary.unwrap();
+    let mut r = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut buf = vec![0; r.output_buffer_size().unwrap()];
+    let info = r.next_frame(&mut buf).unwrap();
+    s.str(&format!("{:x}", md(&buf[..info.buffer_size()])));
 }
 
 /// The entities of `kind` of `feature`'s body in `inspect`.
@@ -7114,6 +7263,122 @@ fn deps_projects() -> (tempfile::TempDir, tempfile::TempDir) {
 /// Every file's bytes but the record's, and the manifest with what names
 /// commits left out: a record names the build that made it, so commits
 /// differ between a development and a stamped build.
+/// ryucad 50.D: BOM workbooks' bytes: each seeded structure's Indented and
+/// Flat sheets (the boms section's seeds), then one priced workbook with
+/// a JLCMC sheet, from a cache written here (no network).
+fn bom_xlsx_section(golden: &mut Golden) {
+    use ryucad::components::cache::{Break, Model, Series, write_series};
+    use ryucad::doc::assembly::Rev;
+    use ryucad::doc::project::Project;
+    use ryupdm::bom::{self, xlsx};
+    use ryupdm::structure::{Cache, Reader};
+    use serde_json::{Value, json};
+    let mut s = golden.section("bom_xlsx");
+    let mut g = Lcg::new(0x626f_6d30);
+    for _ in 0..64 {
+        let bytes: Vec<u8> = (0..64).map(|_| g.next_u64() as u8).collect();
+        let st = ryucad_doc::doc::fixtures::structure(&bytes);
+        let project = Project::load_from(std::path::Path::new(""), &st.files).unwrap();
+        let config = ryupdm::config::Config::read(&st.files).unwrap();
+        let mut cache = Cache::new();
+        let mut r = Reader::new(&st.files, &project, None, None, &mut cache);
+        for part in project.parts.keys() {
+            let row = bom::tree(&mut r, part, &Rev::Working, None).unwrap();
+            let rows = bom::flat(&row, &config);
+            let book = xlsx::write(&[
+                xlsx::tree(&row, &config, None),
+                xlsx::flat(&rows, &config, None),
+            ])
+            .unwrap();
+            s.bytes(&book);
+        }
+    }
+    let call = |s: &mut ryucad::session::Session, m: &str, p: Value| {
+        ryucad::server::handle(s, ryucad::proto::Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let m = json!({"default_unit": "mm", "format": 2, "kind": "ryucad.project",
+                   "project": ryucad::doc::id::ProjectId::from_bytes([7; 16])});
+    ryucad::doc::project::write_json(&dir.path().join("ryucad.json"), &m).unwrap();
+    ryucad::doc::project::write_json(
+        &dir.path().join("components.json"),
+        &json!({"format": 1, "kind": "ryucad.components", "series": {
+            "EDLA": {"family": "socket_head_screw", "sizes": {"M3": {
+                "head_diameter": "5.5 mm", "head_height": "3 mm",
+                "socket_across_flats": "2.5 mm", "socket_depth": "1.3 mm"}}}}}),
+    )
+    .unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let model = |mpn: &str, unit: &str| Model {
+        mpn: mpn.into(),
+        code: "EDLA-S1".into(),
+        params: Default::default(),
+        prices: vec![Break {
+            quantity: 1,
+            unit: unit.into(),
+        }],
+    };
+    write_series(
+        cache.path(),
+        &Series {
+            source: "jlcmc".into(),
+            series: "EDLA".into(),
+            title: "Socket head".into(),
+            category: "E02".into(),
+            url: "https://jlcmc.com/product/s/E02/EDLA/x".into(),
+            datasheet: String::new(),
+            currency: "USD".into(),
+            fetched_at: 0,
+            attributes: Default::default(),
+            models: vec![
+                model("EDLA-S1-M3-L8", "0.0105"),
+                model("EDLA-S1-M3-L12", "0.0120"),
+            ],
+        },
+    )
+    .unwrap();
+    let mut session = ryucad::session::Session::open(dir.path()).unwrap();
+    session.set_components_root(cache.path().to_path_buf());
+    call(
+        &mut session,
+        "part.create",
+        json!({"part": "frame", "kind": "assembly"}),
+    );
+    for (mpn, id) in [
+        ("EDLA-S1-M3-L8", "a"),
+        ("EDLA-S1-M3-L8", "b"),
+        ("EDLA-S1-M3-L12", "c"),
+    ] {
+        call(
+            &mut session,
+            "components.place",
+            json!({"source": mpn, "into": "frame", "id": id}),
+        );
+    }
+    let a = ryucad::bom::workbook_answer(
+        &mut session,
+        &ryucad::bom::Ask {
+            part: Some("frame"),
+            rev: None,
+            flat: false,
+            depth: None,
+            format: Some("xlsx"),
+            prices: true,
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        a.result["prices"]["total"],
+        json!({"USD": "0.033"}),
+        "{}",
+        a.result
+    );
+    s.bytes(&a.binary.unwrap());
+}
+
 fn packages_section(golden: &mut Golden) {
     use serde_json::{Value, json};
     let mut s = golden.section("packages");
@@ -8769,6 +9034,7 @@ sections! {
     render => render_section(&mut golden),
     compare => compare_section(&mut golden),
     sweeps => sweeps_section(&mut golden),
+    text => text_section(&mut golden),
     references => references_section(&mut golden),
     solids => solids_section(&mut golden),
     blends => blends_section(&mut golden),
@@ -8802,11 +9068,13 @@ sections! {
     hole_places => hole_places_section(&mut golden),
     hole_exchange => hole_exchange_section(&mut golden),
     sketch_drawing => sketch_drawing_section(&mut golden),
+    text_drawing => text_drawing_section(&mut golden),
     diff => diff_section(&mut golden),
     merge => merge_section(&mut golden),
     pdm => pdm_section(&mut golden),
     pdm_teams => pdm_teams_section(&mut golden),
     boms => boms_section(&mut golden),
+    bom_xlsx => bom_xlsx_section(&mut golden),
     assemblies => assemblies_section(&mut golden),
     mates => mates_section(&mut golden),
     limits => limits_section(&mut golden),

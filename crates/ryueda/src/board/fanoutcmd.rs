@@ -25,7 +25,7 @@ use super::cmd::board_of;
 use super::file::{CopperLayer, VIA_KIND, VIAS, Via, route_path};
 use super::layout::Key;
 use super::route::{Before, answer, field, named_layer, nets, start};
-use super::routecmd::{Ctx, ROUTING_GRID_NM, Taken, build_over, certify};
+use super::routecmd::{Ctx, ROUTING_GRID_NM, Taken, build_over};
 use super::routeworld::{RouteKey, RouteWorld};
 use super::rules::{FanoutDirection, FanoutPads};
 use super::sitecmd::{SITE_TRIES, ViaSiteRule};
@@ -146,7 +146,40 @@ pub fn fanout(
     if !chosen.surface.is_empty() {
         made["surface"] = json!(chosen.surface);
     }
-    Ok(answer(session, &id, made, before))
+    let mut v = answer(session, &id, made, before);
+    silk_fixes(&mut v, &id);
+    Ok(v)
+}
+
+/// A fanned via left under a designator (ryueda 23.D, #1764): its
+/// `silk_over_via`'s first fix, the `--ref-at` that moves it, beside the
+/// pad's `silk`.
+fn silk_fixes(v: &mut Value, id: &Id) {
+    let fixes: Vec<(String, Value)> = v["drc"]["added"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["code"] == "silk_over_via")
+        .flat_map(|f| {
+            let fix = f["details"]["fixes"][0]["command"].clone();
+            f["refs"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(move |r| (r.to_owned(), fix.clone()))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    for pad in v["fanned"].as_array_mut().into_iter().flatten() {
+        if pad["silk"]["designator"] != true {
+            continue;
+        }
+        let via = format!("{id}:via/{}", pad["via"]["id"].as_str().unwrap_or_default());
+        if let Some((_, fix)) = fixes.iter().find(|(r, _)| *r == via) {
+            pad["silk"]["fix"] = fix.clone();
+        }
+    }
 }
 
 /// The pads `ask` names: the parts' pads on plane nets (a pour on an
@@ -425,9 +458,15 @@ fn fan_each(
         };
         let base = RouteWorld::new(&check);
         let rnet = base.net_or_new(&pk.net);
+        // ryueda 23.D (#1710): the finder offers no site whose via would
+        // void another net's controlled reference.
+        let seen: Vec<Item<RouteKey>> = super::routecmd::void_guards(&check, &pk.net, &via)
+            .into_iter()
+            .chain(added.iter().cloned())
+            .collect();
         let world = Overlay {
             base: &base,
-            added: &added,
+            added: &seen,
         };
         // In its own pad (`--via-in-pad`), the pad neither blocks the via
         // nor keeps its floor from it (#1475).
@@ -473,12 +512,22 @@ fn fan_each(
         );
         let by = by.map(|k| base.reference(&k));
         drop(base);
+        // ryueda 23.D (#1764): sites clear of silk before those under it,
+        // the via in its own pad first still.
+        let silk = super::silkguard::SilkGuard::new(&check.shapes, &check.rules, &pk.net);
+        let ends = (span[0], *span.last().expect("a span"));
         drop(check);
         for q in found {
             if !cands.iter().any(|(c, _)| *c == q) {
                 cands.push((q, "finder"));
             }
         }
+        cands.sort_by_key(|(q, how)| {
+            (
+                *how != "in_pad",
+                *how != "in_pad" && silk.under(*q, via.diameter_nm, ends).is_some(),
+            )
+        });
         cands.truncate(SITE_TRIES);
         let mut last: Option<Error> = None;
         let mut got: Option<Done> = None;
@@ -557,6 +606,11 @@ fn fan_each(
                 w: built.w,
                 ours: built.ours,
             });
+            if let Some(d) = &mut got
+                && let Some(h) = silk.under(at, via.diameter_nm, ends)
+            {
+                d.answer["silk"] = json!({"owner": h.owner, "designator": h.designator});
+            }
             break;
         }
         match got {
@@ -766,7 +820,17 @@ fn certify_set(
             w.0.extend(d.w.0.iter().cloned());
             ours.extend(d.ours.iter().cloned());
         }
-        match certify(session, id, &format!("board {id} fanout"), w, &ours, before) {
+        // ryueda 23.D (#1710): a void the fanout's own vias make is
+        // refused as the certificate refuses an error, its pads left.
+        let judged = super::routecmd::certify_refusing_voids(
+            session,
+            id,
+            &format!("board {id} fanout"),
+            w,
+            &ours,
+            before,
+        );
+        match judged {
             Ok(()) => break,
             Err(e) if e.code == Code::RouteBlocked => {
                 let named: BTreeSet<String> = e.details["findings"]

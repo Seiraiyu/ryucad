@@ -164,6 +164,12 @@ impl Navigator {
         r.to_owned()
     }
 
+    /// Design `design`'s occurrences as listed: designator, value, library
+    /// component and reference path (ryueda 19.E's where-used).
+    pub fn occurrences_of(&self, design: &str) -> &[(String, String, String, String)] {
+        self.occurrences.get(design).map_or(&[], Vec::as_slice)
+    }
+
     /// `libcomp.list`: MPNs by library component reference.
     pub fn libcomps(&mut self, v: &Value) {
         for c in v["libcomps"].as_array().into_iter().flatten() {

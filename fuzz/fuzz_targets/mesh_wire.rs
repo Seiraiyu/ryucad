@@ -6,7 +6,8 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ryucad::mesh::decode;
+// The decoder lives in ryu-mcad (ryueda 19.F); ryucad re-exports it.
+use ryu_mcad::mesh::decode;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(bodies) = decode(data) else {

@@ -1444,6 +1444,54 @@ fn buck_documents(golden: &mut Golden, at: &Path) {
     }
 }
 
+/// The buck's library alone (ryueda 19.E): `symbol scene` of the
+/// TPS54331 in both themes and `footprint scene` of its HSOP-8 and of
+/// the 0603, each its canonical answer's hash, alike on one thread and
+/// eight; and `symbol render`'s SVG.
+fn buck_library(golden: &mut Golden, at: &Path) {
+    let hash = |b: &[u8]| blake3::hash(b).to_hex()[..32].to_owned();
+    let mut first: Option<BTreeMap<String, String>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("library{threads}")).join("board");
+        make_buck(&board, 1);
+        let mut got = BTreeMap::new();
+        for theme in ["light", "dark"] {
+            let v = ryueda(
+                &board,
+                threads,
+                &["symbol", "scene", "tps54331", "--theme", theme],
+            );
+            got.insert(
+                format!("symbol.scene.tps54331.{theme}"),
+                hash(ryueda::canonical::to_string(&v).as_bytes()),
+            );
+        }
+        for fp in ["hsop8_ep", "r_0603"] {
+            let v = ryueda(&board, threads, &["footprint", "scene", fp]);
+            got.insert(
+                format!("footprint.scene.{fp}"),
+                hash(ryueda::canonical::to_string(&v).as_bytes()),
+            );
+        }
+        ryueda(
+            &board,
+            threads,
+            &["symbol", "render", "tps54331", "--out", "u.svg"],
+        );
+        got.insert(
+            "symbol.render.tps54331.svg".to_owned(),
+            hash(&std::fs::read(board.join("u.svg")).unwrap()),
+        );
+        match &first {
+            None => first = Some(got),
+            Some(f) => assert_eq!(f, &got, "one thread and eight differ"),
+        }
+    }
+    for (name, h) in first.unwrap() {
+        golden.got.insert(format!("library.buck.{name}"), h);
+    }
+}
+
 /// ryucad's PCBA fixture, `crates/ryucad/tests/data/pcba/buck.pcba.json`:
 /// the buck's document as `board mcad` writes it, its version written as
 /// 0.0.0 and its project ID and revisions fixed. Written with `UPDATE_GOLDEN=1`, otherwise held to `text`, so
@@ -1685,6 +1733,37 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
     golden
         .got
         .insert("board.buck.mcad".to_owned(), first.unwrap());
+    // ryueda 19.F: what the 3D board draws of it, with no ryucad (so no
+    // mesh, whose bytes are ryucad's), alike on one thread and eight:
+    // the stackup's heights, every model's key and pose, placeholders.
+    let mut first: Option<String> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("mcad{threads}")).join("board");
+        let mut a = ryueda_env(
+            &board,
+            threads,
+            &["board", "model3d", id],
+            &[("RYUCAD_EXE", "/no/such/ryucad")],
+        );
+        a.as_object_mut().unwrap().remove("token");
+        assert!(
+            a["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["models"][0]["pose"].is_object()),
+            "{a}"
+        );
+        let hash =
+            blake3::hash(ryueda::canonical::to_string(&a).as_bytes()).to_hex()[..32].to_owned();
+        match &first {
+            None => first = Some(hash),
+            Some(one) => assert_eq!(&hash, one, "one thread and eight"),
+        }
+    }
+    golden
+        .got
+        .insert("board.buck.model3d".to_owned(), first.unwrap());
 }
 
 /// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it.
@@ -3055,11 +3134,10 @@ fn the_rules_are_bit_exact() {
 /// same reads as 8.D's board, in a golden file of its own and in release
 /// builds only, as 8.D's are.
 #[test]
-// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
-// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
-// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
-// on jlc-4l. Ignored until the round is recorded again (#1725).
-#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725; golden/rp2040-searched.txt kept as its baseline"]
+// Recorded on 23.D's binary, before 16.E's under_parts: under main's
+// rules the round's r14 under J2 is refused. Ignored on purpose until
+// round 4 is recorded after 16.F (#2005, #1997).
+#[ignore = "recorded before 16.E's under_parts (fine-pitch J2 forbid); re-record after 16.F per #2005; golden/rp2040-searched.txt is round 3's"]
 fn the_rp2040_searched_board_is_bit_exact() {
     let mut golden = Golden::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -3576,11 +3654,7 @@ fn netlists_and_erc_are_bit_exact() {
     .unwrap();
     let report = |threads| {
         let v = ryueda_out(&lib, threads, &["check"], &env);
-        if v["ok"] == true {
-            v["result"]["supply"].clone()
-        } else {
-            v["error"]["details"]["report"]["supply"].clone()
-        }
+        v["result"]["supply"].clone()
     };
     let supply = report(1);
     assert_eq!(report(8), supply);
@@ -4433,6 +4507,7 @@ fn the_buck_board_is_bit_exact() {
     buck_queries(&mut golden, &dir.path().join("buck"));
     buck_search(&mut golden, &dir.path().join("buck"));
     buck_documents(&mut golden, &dir.path().join("buck"));
+    buck_library(&mut golden, &dir.path().join("buck"));
     golden.finish();
 }
 
@@ -5738,6 +5813,41 @@ fn testbenches(threads: usize) -> BTreeMap<String, String> {
         "i2c",
         "sim.breakout.i2c_weak",
     ));
+    // 22.E: a driver of the bench's own behind 100 Ω into SDA, stopped
+    // automatically; and VIN beside the excluded LDO, tied by 1 GΩ.
+    let drv = serde_json::json!([
+        {"op": "add", "node": "drv"},
+        {"op": "add", "source": "vdrv", "kind": "v", "at": ["node:drv", "rail:gnd"],
+         "wave": {"pulse": ["0", "3.3 V", "0", "1 ns", "1 ns", "1 s", "2 s"]}},
+        {"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "sda"], "value": "100 ohm"},
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "auto", "max": "20 us", "max_step": "10 ns"},
+        {"op": "add", "probe": "sda", "net": "sda"},
+        {"op": "add", "measure": "rise", "of": "sda", "what": "rise_time", "analysis": "tran", "unit": "ns"}
+    ])
+    .to_string();
+    let tie = serde_json::json!([
+        {"op": "add", "source": "vdd", "kind": "v", "at": ["rail:v3v3", "rail:gnd"], "dc": "3.3 V"},
+        {"op": "add", "analysis": "tran", "kind": "tran", "stop": "1 us"},
+        {"op": "add", "probe": "sda", "net": "sda"}
+    ])
+    .to_string();
+    for (id, ops) in [("drv", &drv), ("tie", &tie)] {
+        ryueda(
+            &board,
+            threads,
+            &[
+                "sim", "create", id, "--design", "board", "--ground", "rail:gnd", "--id", id,
+                "--ops", ops,
+            ],
+        );
+    }
+    let drv_ran = ryueda(&board, threads, &["sim", "run", "drv"]);
+    assert_eq!(drv_ran["analyses"][0]["stopped"], "settled", "{drv_ran}");
+    let tie_ran = ryueda(&board, threads, &["sim", "run", "tie"]);
+    assert_eq!(tie_ran["ties"][0]["net"], "rail:vin", "{tie_ran}");
+    out.extend(bench_hashes(&board, threads, "drv", "sim.breakout.drv"));
+    out.extend(bench_hashes(&board, threads, "tie", "sim.breakout.tie"));
 
     let sk = dir.path().join("sk");
     std::fs::create_dir_all(&sk).unwrap();

@@ -250,13 +250,26 @@ fn vias(
     let by = by.map(|k| world.reference(&k));
     drop(world);
     let tried = cands.len();
+    // ryueda 23.D (#1764): sites clear of silk first, those under silk
+    // after, each group in the grid's order.
+    let (lo, hi) = (span[0], *span.last().expect("a span"));
+    let guard = super::silkguard::SilkGuard::new(&check.shapes, &check.rules, &net);
+    let mut cands: Vec<(Option<super::silkguard::Hit>, Point)> = cands
+        .into_iter()
+        .map(|q| (guard.under(q, d, (lo, hi)), q))
+        .collect();
+    cands.sort_by_key(|(h, _)| h.is_some());
+    drop(guard);
     drop(check);
+    let silk_json = |h: &Option<super::silkguard::Hit>| {
+        h.as_ref()
+            .map(|h| json!({"owner": h.owner, "designator": h.designator}))
+    };
     let mut out: Vec<(i64, Value)> = Vec::new();
-    for at in cands {
+    for (hit, at) in cands {
         if out.len() >= count {
             break;
         }
-        let (lo, hi) = (span[0], *span.last().expect("a span"));
         let layers = json!([
             CopperLayer::at(lo, n).short(),
             CopperLayer::at(hi, n).short()
@@ -281,21 +294,22 @@ fn vias(
                 let stub: i64 = made["length_nm"]
                     .as_object()
                     .map_or(0, |m| m.values().filter_map(Value::as_i64).sum());
-                out.push((
-                    stub,
-                    json!({
-                        "at": [at.x, at.y],
-                        "stub_length_nm": stub,
-                        "layers": layers,
-                        "command": "board route",
-                        "ops": {
-                            "net": net, "from": r, "to": [at.x, at.y],
-                            "layer": CopperLayer::at(*layer, n).short(),
-                            "steps": steps_json(&steps, n),
-                            "mode": "walkaround", "search": "off",
-                        },
-                    }),
-                ));
+                let mut site = json!({
+                    "at": [at.x, at.y],
+                    "stub_length_nm": stub,
+                    "layers": layers,
+                    "command": "board route",
+                    "ops": {
+                        "net": net, "from": r, "to": [at.x, at.y],
+                        "layer": CopperLayer::at(*layer, n).short(),
+                        "steps": steps_json(&steps, n),
+                        "mode": "walkaround", "search": "off",
+                    },
+                });
+                if let Some(h) = silk_json(&hit) {
+                    site["silk"] = h;
+                }
+                out.push((stub, site));
             }
             None => {
                 let p = session.project();
@@ -323,16 +337,17 @@ fn vias(
                 let dx = (at.x - target.x) as f64;
                 let dy = (at.y - target.y) as f64;
                 let dist = ryu_math::sqrt(dx * dx + dy * dy).round() as i64;
-                out.push((
-                    dist,
-                    json!({
-                        "at": [at.x, at.y],
-                        "distance_nm": dist,
-                        "layers": layers,
-                        "command": "board via add",
-                        "ops": [{"net": net, "at": [at.x, at.y]}],
-                    }),
-                ));
+                let mut site = json!({
+                    "at": [at.x, at.y],
+                    "distance_nm": dist,
+                    "layers": layers,
+                    "command": "board via add",
+                    "ops": [{"net": net, "at": [at.x, at.y]}],
+                });
+                if let Some(h) = silk_json(&hit) {
+                    site["silk"] = h;
+                }
+                out.push((dist, site));
             }
         }
     }
@@ -344,8 +359,9 @@ fn vias(
             by.into_iter().collect(),
         ));
     }
-    // By the stub's length (or distance), then the grid's order.
-    out.sort_by_key(|(k, _)| *k);
+    // Clear of silk first (ryueda 23.D), then by the stub's length (or
+    // distance), then the grid's order.
+    out.sort_by_key(|(k, v)| (v.get("silk").is_some(), *k));
     Ok(out.into_iter().map(|(_, v)| v).collect())
 }
 
@@ -464,18 +480,30 @@ fn designators(
     Ok(found)
 }
 
+/// A part's site judged (ryueda 17.D, 23.D): the errors it would have,
+/// as findings and as an answer shows them (`[{code, message, refs}]`),
+/// and its ratsnest as `board ratsnest --ref` would read it there.
+struct Judged {
+    errors: Vec<super::drc::Finding>,
+    shown: Value,
+    ratsnest_nm: i64,
+}
+
 /// The errors a part's site would have (ryueda 17.D): judged as if the
 /// part stood there and nowhere else. The findings the board has now that
 /// name the part (its present place may be bad) excuse nothing, and an
 /// error naming one of its pads or holes (`J11/@p2#hole`) is its own.
-/// Designators' findings are left out: a designator moves apart.
-fn part_errors(
+/// Designators' findings are left out: a designator moves apart. Its
+/// ratsnest (ryueda 23.D, #1684) is the sum of the open connections with
+/// an end on the part, after the dry run's pours are refilled: a net a
+/// pour already joins adds nothing.
+fn part_judged(
     session: &mut Session,
     id: &Id,
     w: Writes,
     label: &str,
     before: &Before,
-) -> Result<Vec<super::drc::Finding>> {
+) -> Result<Judged> {
     let me = format!("{id}:{label}");
     let mine = |r: &str| {
         r == me
@@ -488,6 +516,7 @@ fn part_errors(
         .into_iter()
         .filter(|f| !f.refs.iter().any(|r| mine(r)))
         .collect();
+    let pads = format!("{me}/");
     as_if(session, id, w, |after| {
         let ours: BTreeSet<String> = after
             .findings
@@ -498,16 +527,54 @@ fn part_errors(
             .collect();
         // A designator is placed apart (`--ref-at`, its own find-site):
         // where it lands decides no part's site (ryueda 16.B).
-        let mut e = added_errors(&base, &after.findings, &ours);
-        e.retain(|f| !super::drc::about_a_designator(f));
-        e
+        let mut errors = added_errors(&base, &after.findings, &ours);
+        errors.retain(|f| !super::drc::about_a_designator(f));
+        let shown = errors
+            .iter()
+            .map(|f| json!({"code": f.code, "message": f.message, "refs": f.refs}))
+            .collect();
+        let ratsnest_nm = part_ratsnest(after, &pads);
+        Judged {
+            errors,
+            shown: Value::Array(shown),
+            ratsnest_nm,
+        }
     })
 }
 
+/// The open connections with an end on a pad under `pads` (`{id}:{label}/`),
+/// summed: what `board ratsnest --ref` lists, but only the nets those pads
+/// are on are measured (ryueda 23.D; every net was 3 s a part site on the
+/// buck).
+fn part_ratsnest(after: &super::drc::BoardCheck, pads: &str) -> i64 {
+    let nets: BTreeSet<&str> = after
+        .shapes
+        .pads
+        .iter()
+        .filter(|p| p.reference.starts_with(pads))
+        .filter_map(|p| p.net.as_deref())
+        .collect();
+    let c = &after.conn;
+    c.report
+        .opens
+        .iter()
+        .filter(|o| nets.contains(o.net.as_str()))
+        .flat_map(|o| super::connect::connections(c, o))
+        .filter(|x| {
+            c.built.reference(&x.a.0).starts_with(pads)
+                || c.built.reference(&x.b.0).starts_with(pads)
+        })
+        .map(|x| x.distance.nm)
+        .sum()
+}
+
 /// Part sites: the legaliser's places at each quarter turn on the part's
-/// side, near `--near`, ranked by the sum of each pad's distance to the
-/// nearest pad of its net elsewhere (shortest routing first), then the
-/// turn, then the legaliser's order; each judged by DRC.
+/// side, near `--near`, tried in order of the sum of each pad's distance
+/// to the nearest pad of its net elsewhere, then the turn, then the
+/// legaliser's order; each judged by DRC. The part's current place is
+/// answered too, marked `current` and judged the same, legal or not
+/// (ryueda 23.D, #1684). Answered legal first, then by the ratsnest each
+/// would leave, the pours counted (23.D).
 fn parts(
     session: &mut Session,
     id: &Id,
@@ -576,6 +643,29 @@ fn parts(
         .filter(|pd| pd.occurrence != o.reference)
         .filter_map(|pd| Some((pd.net.clone()?, pd.at)))
         .collect();
+    let score_at = |at: Point, rot: i64| -> i64 {
+        let place = Place {
+            at,
+            rot: Mdeg::new(rot),
+            mirror: side == PlacementSide::Bottom,
+            scale: None,
+        };
+        let (pads, _) =
+            super::shapes::part(&board_s, o, f, place, &check.preset, n, &Default::default());
+        pads.iter()
+            .filter_map(|pd| {
+                let net = pd.net.as_ref()?;
+                others
+                    .iter()
+                    .filter(|(m, _)| m == net)
+                    .map(|(_, q)| {
+                        let (dx, dy) = ((q.x - pd.at.x) as f64, (q.y - pd.at.y) as f64);
+                        ryu_math::sqrt(dx * dx + dy * dy).round() as i64
+                    })
+                    .min()
+            })
+            .sum()
+    };
     let mut cands: Vec<(i64, i64, usize, Point)> = Vec::new();
     let mut last_err = None;
     for rot in [0i64, 90_000, 180_000, 270_000] {
@@ -596,36 +686,7 @@ fn parts(
         ) {
             Ok((sites, _)) => {
                 for (at, tried) in sites {
-                    let place = Place {
-                        at,
-                        rot: Mdeg::new(rot),
-                        mirror: side == PlacementSide::Bottom,
-                        scale: None,
-                    };
-                    let (pads, _) = super::shapes::part(
-                        &board_s,
-                        o,
-                        f,
-                        place,
-                        &check.preset,
-                        n,
-                        &Default::default(),
-                    );
-                    let score: i64 = pads
-                        .iter()
-                        .filter_map(|pd| {
-                            let net = pd.net.as_ref()?;
-                            others
-                                .iter()
-                                .filter(|(m, _)| m == net)
-                                .map(|(_, q)| {
-                                    let (dx, dy) = ((q.x - pd.at.x) as f64, (q.y - pd.at.y) as f64);
-                                    ryu_math::sqrt(dx * dx + dy * dy).round() as i64
-                                })
-                                .min()
-                        })
-                        .sum();
-                    cands.push((score, rot, tried, at));
+                    cands.push((score_at(at, rot), rot, tried, at));
                 }
             }
             Err(e) => last_err = Some(e),
@@ -635,7 +696,7 @@ fn parts(
     drop(check);
     cands.sort();
     let mut out = Vec::new();
-    for (score, rot, _, at) in &cands {
+    for (_, rot, _, at) in &cands {
         if out.len() >= count {
             break;
         }
@@ -645,18 +706,47 @@ fn parts(
         pl.side = side;
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
-        if !part_errors(session, id, w, &label, before)?.is_empty() {
+        let j = part_judged(session, id, w, &label, before)?;
+        if !j.errors.is_empty() {
             continue;
         }
         out.push(json!({
             "at": [at.x, at.y],
             "rotation_mdeg": rot,
             "side": if side == PlacementSide::Bottom { "bottom" } else { "top" },
-            "ratsnest_nm": score,
+            "ratsnest_nm": j.ratsnest_nm,
+            "legal": true,
             "command": "board place",
             "ops": [{"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))}],
         }));
     }
+    // ryueda 23.D (#1684): where the part is now, judged as the others.
+    if let Some(pl0) = now.as_ref() {
+        let mut found = false;
+        for s in &mut out {
+            if s["at"] == json!(pl0.at) && s["rotation_mdeg"] == json!(pl0.rotation_mdeg) {
+                s["current"] = json!(true);
+                found = true;
+            }
+        }
+        if !found {
+            let mut w = Writes::default();
+            w.put(placement_path(id, &reference), pl0, PLACEMENT_KIND);
+            let j = part_judged(session, id, w, &label, before)?;
+            out.push(json!({
+                "at": pl0.at,
+                "rotation_mdeg": pl0.rotation_mdeg,
+                "side": if pl0.side == PlacementSide::Bottom { "bottom" } else { "top" },
+                "ratsnest_nm": j.ratsnest_nm,
+                "current": true,
+                "legal": j.errors.is_empty(),
+                "findings": j.shown,
+                "command": "board place",
+                "ops": [{"ref": label, "at": pl0.at, "rotation": format!("{} deg", crate::coord::degrees(pl0.rotation_mdeg))}],
+            }));
+        }
+    }
+    out.sort_by_key(|v| (v["legal"] == false, v["ratsnest_nm"].as_i64()));
     if out.is_empty() {
         return Err(match last_err {
             Some(e) if cands.is_empty() => e,
@@ -664,4 +754,44 @@ fn parts(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod ratsnest_tests {
+    use super::*;
+
+    /// [`part_ratsnest`] measures only the part's nets: on every part of
+    /// the buck and the RP2040, it is what the whole board's ratsnest
+    /// (`board ratsnest --ref`) sums for that part.
+    #[test]
+    fn a_parts_ratsnest_is_the_whole_ratsnests_for_its_pads() {
+        let mut some = 0;
+        for name in ["buck-board", "rp2040-placed"] {
+            let (_dir, p, _) = crate::netlist::tests::fixture(name);
+            for (id, b) in &p.boards {
+                let check = super::super::drc::check(&p, b).unwrap();
+                let all = super::super::cmd::connections(&check);
+                let parts: BTreeSet<String> = check
+                    .shapes
+                    .pads
+                    .iter()
+                    .filter_map(|pd| Some(format!("{}/", pd.reference.split_once('/')?.0)))
+                    .collect();
+                assert!(parts.len() > 3, "{name}: {parts:?}");
+                for pads in &parts {
+                    let end = |v: &Value, k: &str| {
+                        v[k].as_str().is_some_and(|r| r.starts_with(pads.as_str()))
+                    };
+                    let want: i64 = all
+                        .iter()
+                        .filter(|v| end(v, "a") || end(v, "b"))
+                        .filter_map(|v| v["distance_nm"].as_i64())
+                        .sum();
+                    assert_eq!(part_ratsnest(&check, pads), want, "{name} {id} {pads}");
+                    some += usize::from(want > 0);
+                }
+            }
+        }
+        assert!(some > 0, "no part has an open connection");
+    }
 }

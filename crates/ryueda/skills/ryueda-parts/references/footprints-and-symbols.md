@@ -7,6 +7,7 @@ Both are made and changed by `--ops`, a JSON list of operations. Put long lists 
 ```sh run=divider
 ryueda footprint create Test_Pad --mount smd --ops '[{"op":"add","pad":null,"number":"1","kind":"smd","shape":"rect","at":[0,0],"size":["1","1"],"layers":["copper.top","mask.top"]},{"op":"add","graphic":null,"type":"rect","layer":"courtyard.top","start":["-1","1"],"end":["1","-1"],"width":"0.05"},{"op":"add","field":"reference","layer":"silk.top","at":[0,"1.5"],"size":["1","1"],"thickness":"0.15"}]'
 ryueda footprint render test_pad --out fp.svg
+ryueda footprint scene test_pad
 ryueda lib check --footprint test_pad
 ryueda footprint show test_pad
 ryueda footprint delete test_pad
@@ -17,18 +18,22 @@ ryueda footprint delete test_pad
 - **Edits.** `footprint edit <id> --ops '[…]'` takes `add`, `remove`, `set` and `move` ops. An existing pad is named by its ID (`p1`, as `footprint show` lists under `pads`), not by its number: `[{"op":"set","pad":"p1","size":["0.6","0.7"]}]`. The answer gives each board placing the footprint its DRC delta (`boards[].drc.added`). `--dry-run` isn't taken here yet (see `ryueda-pitfalls`), so read that delta and `ryueda undo` if it adds errors.
 - **Lengths.** Strings with a unit, or numbers in the project's unit. Coordinates are in the footprint's frame, from its origin.
 - **Courtyard.** Draw it: placement and DRC space parts by it. `footprint show` gives the `courtyard` box and the `bbox` of the pads and of everything.
+- **Looking at it.** `footprint render` draws it as SVG or PNG; `footprint scene` answers its shapes as `board scene` does a board's, with `facts`: `pads`, `courtyard` (whether it has one), `height_nm`, and each 3D model's `path` and `present` (`false`, with its `fault`, when the file is missing or isn't the one it was written against).
 
 ## A symbol
 
 ```sh run=divider
 ryueda symbol create R_Small --ops '[{"op":"add","pin":"1","type":"passive","at":["0","3.81"],"side":"up","length":"1.27 mm"},{"op":"add","pin":"2","type":"passive","at":["0","-3.81"],"side":"down","length":"1.27 mm"},{"op":"add","graphic":"rect","start":["-1.016","2.54"],"end":["1.016","-2.54"]}]'
 ryueda symbol show r_small
+ryueda symbol render r_small --out sym.png
+ryueda symbol scene r_small
 ryueda lib check --symbol r_small
 ```
 
 - **Pins.** `pin` (its number), `type` (`input`, `output`, `bidirectional`, `tri_state`, `passive`, `free`, `unspecified`, `power_in`, `power_out`, `open_collector`, `open_emitter`, `no_connect`), `at`, `side` (the way it points), `length`, and a `name`.
 - **Units.** `symbol edit <id> --units N` splits a symbol into units, then give each pin its `unit`.
 - **Grid.** Keep pins on the 50 mil grid (1.27 mm); the lint reports any that aren't.
+- **Looking at it.** `symbol render <id> --out sym.svg|sym.png [--theme light|dark] [--scale N]` draws its units laid out on one sheet, cropped to what they draw, as `render` draws a sheet; `symbol scene` answers that sheet's items as `scene` does (each unit's owner `<id>/u<n>`).
 
 ## Tying them together
 

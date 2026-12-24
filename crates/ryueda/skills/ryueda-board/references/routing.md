@@ -28,7 +28,7 @@ ryueda board via add main --net out --at 4.5,1.5 --dry-run
 ryueda board find-site main --via --net out --for R1/2 --count 1
 ```
 
-`track add`, `track edit`, `via add` and `hole add`, like every write, refuse a write that adds a DRC error (`route_blocked`, with the findings); `--allow-errors` writes anyway and lists them in `allowed`. Use `--dry-run` and read its `checks.boards[].drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them. Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
+`track add`, `track edit`, `via add` and `hole add`, like every write, refuse a write that adds a DRC error (`route_blocked`, with the findings); `--allow-errors` writes anyway and lists them in `allowed`. Use `--dry-run` and read its `checks.boards[].drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them, those clear of silk first: one under silk carries `silk` (`owner`, and whether it is a `designator`). `board route` and `board fanout` also put their vias clear of silk when a near site is, and a fanned pad whose via is still under a designator says so with the `--ref-at` fix that moves it (`silk.fix`). Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
 
 ## Differential pairs and length
 
@@ -46,7 +46,7 @@ ryueda board tune main clk --target 30mm --side both
 
 | Code | It means | Do this |
 |---|---|---|
-| `route_blocked` | DRC would reject the route; `details.findings` and `details.by` name the blocker, `details.fix` what to try | move it, waypoint round it, change layer, or loosen a rule if the person agrees |
+| `route_blocked` | DRC would reject the route; `details.findings` and `details.by` name the blocker, `details.fix` what to try. When the narrowest gap is too narrow, `details.shortfall` gives the two sides, what it has and what it needs (`needs 0.38 mm between J2/A4 and J2/B8, has 0.2 mm`). When the route's own via would void a controlled track's reference plane, `details.vias` lists those vias and `details.by` the track | for a shortfall, route narrower or move a side; a waypoint can't widen the gap. For a void, put the via farther from the track, or route without it |
 | `route_crosses` | the path crosses another net on this layer | `--via X,Y --to-layer bottom` before the crossing |
 | `route_ambiguous` | walkaround could go either side | `--through X,Y` on the side you want |
 | `tune_no_room` | the meanders aren't legal where they would go | another side, segment or amplitude |

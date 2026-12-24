@@ -269,6 +269,8 @@ fn ryueda(dir: &Path, args: &[&str]) -> serde_json::Value {
 /// The breakout placed by hand, one net routed, a via and an unplated
 /// hole, exported with `--allow-errors`: `npth.drl` and the via's paths,
 /// whatever the round drew.
+/// Every write takes `--allow-errors` too: since ryueda 15.A (#1730)
+/// each write is judged, and this hand placement adds errors on purpose.
 #[test]
 #[ignore = "needs gerbv: the devcontainer, full.yml"]
 fn gerbv_reads_a_partly_routed_breakouts_package() {
@@ -306,7 +308,17 @@ fn gerbv_reads_a_partly_routed_breakouts_package() {
     ] {
         ryueda(
             &root,
-            &["board", "place", "main", r, "--at", xy, "--rotation", rot],
+            &[
+                "board",
+                "place",
+                "main",
+                r,
+                "--at",
+                xy,
+                "--rotation",
+                rot,
+                "--allow-errors",
+            ],
         );
     }
     let pads = ryueda(&root, &["board", "show", "main", "--pads"])["pads"].clone();
@@ -314,20 +326,52 @@ fn gerbv_reads_a_partly_routed_breakouts_package() {
     ryueda(
         &root,
         &[
-            "board", "via", "add", "main", "--net", &net, "--at", "13,17", "--id", "v1",
+            "board",
+            "via",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--at",
+            "13,17",
+            "--id",
+            "v1",
+            "--allow-errors",
         ],
     );
     ryueda(
         &root,
         &[
-            "board", "track", "add", "main", "--net", &net, "--layer", "bottom", "--path",
-            "via/v1", "13,18.5", "--id", "t1",
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--layer",
+            "bottom",
+            "--path",
+            "via/v1",
+            "13,18.5",
+            "--id",
+            "t1",
+            "--allow-errors",
         ],
     );
     ryueda(
         &root,
         &[
-            "board", "hole", "add", "main", "--at", "23,17", "--drill", "3.2", "--id", "h1",
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--at",
+            "23,17",
+            "--drill",
+            "3.2",
+            "--id",
+            "h1",
+            "--allow-errors",
         ],
     );
     ryueda(
@@ -536,7 +580,8 @@ fn gerbv_reads_the_breakouts_package() {
 }
 
 /// The breakout with an arc track on each side (ryueda 8.A): gerbv reads
-/// the G02/G03 strokes as `ryu-board` draws them.
+/// the G02/G03 strokes as `ryu-board` draws them. The arcs short nets on
+/// purpose, so their writes take `--allow-errors` (judged since #1730).
 #[test]
 #[ignore = "needs gerbv: the devcontainer, full.yml"]
 fn gerbv_reads_arc_tracks() {
@@ -572,7 +617,10 @@ fn gerbv_reads_arc_tracks() {
         let ops = format!(
             r#"[{{"net":"{net}","layer":"{layer}","width":"0.2mm","path":{{"start":["1","{y}"],"edges":[{{"type":"arc","mid":["3","{y}.8"],"to":["5","{y}"]}},{{"type":"line","to":["6","{y}"]}}]}}}}]"#
         );
-        ryueda(&root, &["board", "track", "add", id, "--ops", &ops]);
+        ryueda(
+            &root,
+            &["board", "track", "add", id, "--ops", &ops, "--allow-errors"],
+        );
     }
     ryueda(
         &root,

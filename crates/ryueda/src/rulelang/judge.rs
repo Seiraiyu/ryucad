@@ -333,7 +333,8 @@ pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
                 }
             }
             // Refused by the rule's judge until 18.E's pin data.
-            Require::PinAttr(_) => {}
+            // Judged in review, with a board (ryueda 22.F).
+            Require::PinAttr(_) | Require::Near { .. } => {}
             Require::Name(pat) => {
                 if !super::pattern::matches(pat, &item.name) {
                     out.push(found::on(

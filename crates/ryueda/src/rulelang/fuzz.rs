@@ -77,7 +77,7 @@ fn drawn(data: &[u8]) -> Value {
         _ => json!({"region": pat(i + 1)}),
     };
     let side = ["left", "right", "above", "below"][at(9) % 4];
-    let require = match at(8) % 12 {
+    let require = match at(8) % 13 {
         0 => json!({"name": pat(9)}),
         1 => json!({"naming": "active_low"}),
         2 => json!({"part_on_net": {"category": "capacitor", "to": "ground", "min": "100nF"}}),
@@ -91,6 +91,10 @@ fn drawn(data: &[u8]) -> Value {
         8 => json!({"drawn_as": (["wire", "label", "port", "bus", "harness"][at(10) % 5])}),
         9 => json!({"text_size": {"min": (["1mm", "5mm", "tall"][at(10) % 3])}}),
         10 => json!({"value_format": (["rkm", "si"][at(10) % 2])}),
+        11 => json!({"near": {"category": "capacitor", "min": "100nF",
+            "on": (["same_net", "pin_net", "any"][at(10) % 3]),
+            "within_mm": (["3", "0", "2.5mm", "far"][at(11) % 4]),
+            "by": (["edge", "loop"][at(9) % 2])}}),
         _ => json!({"connected_to": {"category": "capacitor"}}),
     };
     json!({

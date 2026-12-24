@@ -210,6 +210,79 @@ fn voiding_vias(
     out
 }
 
+/// Where `net`'s vias would void another net's controlled reference
+/// (ryueda 23.D, #1710): per reference layer, the box of each controlled
+/// track's region grown by the via's reach less its radius, so a via
+/// centre outside it reaches no region, as [`voiding_vias`]' box test
+/// judges, with the track's ID. None on layers `net` is poured on (its
+/// own plane), and none for `net`'s own tracks.
+pub(crate) fn void_guards(
+    s: &BoardShapes,
+    rules: &Rules,
+    net: &str,
+    diameter: i64,
+    drill: i64,
+) -> Vec<(usize, Rect, String)> {
+    if rules.target_of.is_empty() || rules.lines.is_empty() {
+        return Vec::new();
+    }
+    let n = s.n();
+    let mut out = Vec::new();
+    for cnet in rules.target_of.keys() {
+        if cnet == net {
+            continue;
+        }
+        for t in s.tracks.iter().filter(|t| &t.net == cnet) {
+            let Some(l) = t.layer.index(n).filter(|l| *l < rules.lines.len()) else {
+                continue;
+            };
+            let Ok(g) = &rules.lines[l] else {
+                continue;
+            };
+            for (r, h) in references(g, l, n) {
+                let poured: Vec<&super::pour::PourInfo> =
+                    s.pours.iter().filter(|p| p.layer == r).collect();
+                if poured.iter().any(|p| p.net == net) {
+                    continue;
+                }
+                let inner = r != 0 && r + 1 != n;
+                let mut copper = rules.clearance(Some(net)).value;
+                let mut hole = rules.hole_clearance(Some(net)).map_or(0, |x| x.value);
+                for p in &poured {
+                    copper = copper.max(p.rules.clearance.value);
+                    hole = hole.max(
+                        rules
+                            .hole_clearance(Some(p.net.as_str()))
+                            .map_or(0, |x| x.value),
+                    );
+                }
+                hole = hole.max(
+                    rules
+                        .preset
+                        .hole_clearance(super::preset::HoleKind::Via, inner),
+                );
+                let reach = super::pour::reach((diameter / 2 + copper).max(drill / 2 + hole))
+                    + ryu_copper::fill::BOUND;
+                let grow = (reach - diameter / 2).max(1);
+                for region in grown(t, h) {
+                    let Some(b) = region.bounds() else {
+                        continue;
+                    };
+                    out.push((
+                        r,
+                        Rect::new(
+                            Point::new(b.min.x - grow, b.min.y - grow),
+                            Point::new(b.max.x + grow, b.max.y + grow),
+                        ),
+                        t.id.to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A segment judged: its model, its impedance in milliohms, and whether
 /// its geometry is in the model's range.
 pub type Judged = (z::Model, i64, bool);

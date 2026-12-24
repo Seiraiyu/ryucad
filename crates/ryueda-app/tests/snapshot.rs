@@ -5,7 +5,8 @@
 mod common;
 
 use common::{
-    agent, breakout, breakout_in_git, buck_board, buck_board_in_git, daemon, gpu, one_at_a_time,
+    agent, breakout, breakout_in_git, buck_board, buck_board_in_git, daemon, differs, gpu,
+    looks_as_it_did, one_at_a_time,
 };
 use eframe::egui;
 use egui_kittest::Harness;
@@ -17,11 +18,6 @@ use std::time::{Duration, Instant};
 
 const W: f32 = 1200.0;
 const H: f32 = 800.0;
-/// A channel further off than this makes a pixel differ.
-const CHANNEL: u8 = 24;
-/// At most this share of pixels may differ.
-const SHARE: f64 = 0.01;
-
 fn loaded(root: &Path, dark: bool) -> Harness<'static, App> {
     loaded_block(root, dark, "breakout")
 }
@@ -57,64 +53,6 @@ fn loaded_block(root: &Path, dark: bool, block: &str) -> Harness<'static, App> {
         h.step();
     }
     h
-}
-
-fn looks_as_it_did(img: &image::RgbaImage, name: &str) {
-    if let Some(why) = differs(img, name) {
-        panic!("{why}");
-    }
-}
-
-/// Why `img` doesn't look as snapshot `name` did (its `.new.png` written
-/// beside it), or `None` when it does, isn't compared here, or was saved.
-fn differs(img: &image::RgbaImage, name: &str) -> Option<String> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/snapshots/{name}-lavapipe.png"));
-    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        img.save(&path).unwrap();
-        return None;
-    }
-    let (adapter, _, _) = ryueda_app::ui::smoke::headless().unwrap();
-    let info = adapter.get_info();
-    if !format!("{} {}", info.name, info.driver).contains("llvmpipe") {
-        let drawn = img
-            .pixels()
-            .filter(|p| p.0[..3] != img.get_pixel(0, 0).0[..3])
-            .count();
-        assert!(drawn > 20_000, "{} drew {drawn} pixels", info.name);
-        eprintln!(
-            "{}: drawn, not compared (the picture is lavapipe's)",
-            info.name
-        );
-        return None;
-    }
-    // A snapshot not yet committed: the picture is written as its
-    // `.new.png`, which CI uploads, so a new one is taken from there.
-    let want = match image::open(&path) {
-        Ok(want) => want.to_rgba8(),
-        Err(e) => {
-            img.save(path.with_extension("new.png")).unwrap();
-            return Some(format!(
-                "{}: {e}; see {name}-lavapipe.new.png",
-                path.display()
-            ));
-        }
-    };
-    assert_eq!(want.dimensions(), img.dimensions(), "{name}");
-    let differ = img
-        .pixels()
-        .zip(want.pixels())
-        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > CHANNEL))
-        .count();
-    let limit = (f64::from(img.width() * img.height()) * SHARE) as usize;
-    if differ <= limit {
-        return None;
-    }
-    img.save(path.with_extension("new.png")).unwrap();
-    Some(format!(
-        "{differ} pixels differ (at most {limit}); see {name}-lavapipe.new.png"
-    ))
 }
 
 #[test]
@@ -966,4 +904,127 @@ fn rules_and_stackup_review_pictures() {
         image::imageops::overlay(&mut sheet, img, i64::from(x), i64::from(y));
     }
     sheet.save(dir.join("review-19d.png")).unwrap();
+}
+
+/// The buck's board with the Library tile open beside the Navigator
+/// (ryueda 19.E) on the TPS54331: its symbol and footprint previews,
+/// fields and where-used, both datasheets given.
+fn library_shown(mut h: Harness<'static, App>) -> Harness<'static, App> {
+    use ryueda_app::core::library::Kind;
+    let reference = "lib/self/libcomp/tps54331_tps54331";
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.open_library();
+        w.library_choose(Kind::Libcomp, reference);
+    }
+    let end = Instant::now() + Duration::from_secs(30);
+    while !h.state().opened().is_some_and(|w| {
+        let p = &w.library.page;
+        w.idle()
+            && w.library
+                .libs
+                .first()
+                .is_some_and(|l| Kind::ALL.iter().all(|k| l.rows.contains_key(k)))
+            && p.show.is_some()
+            && p.symbol.is_some()
+            && p.footprint.is_some()
+    }) {
+        assert!(Instant::now() < end, "the library never came");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    h
+}
+
+fn library_loaded(root: &Path) -> Harness<'static, App> {
+    agent(
+        root,
+        "libcomp.edit",
+        json!({"libcomp": "tps54331_tps54331",
+               "maker_datasheet": "https://www.ti.com/lit/ds/symlink/tps54331.pdf",
+               "datasheet": "https://dist.example/tps54331.pdf"}),
+    );
+    library_shown(board_loaded(root, false))
+}
+
+#[test]
+fn library_looks_as_it_did_light() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-library");
+    let mut h = library_loaded(&root);
+    looks_as_it_did(&h.render().unwrap(), "library-light");
+}
+
+/// The Library tile's controls are named (ryueda 19.E).
+#[test]
+fn every_library_control_is_named() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("names-library");
+    let h = library_loaded(&root);
+    for label in [
+        "Library",
+        "Library search",
+        "Category",
+        "Maker",
+        "Used in this design",
+        "Copy reference",
+        "Request…",
+        "Symbol preview",
+        "Footprint preview",
+        "Maker's datasheet",
+        "Distributor's datasheet",
+        "Show U1",
+    ] {
+        assert!(
+            h.query_all_by_label(label).next().is_some(),
+            "nothing named {label}"
+        );
+    }
+    let unnamed = h
+        .query_all_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_none_or(|l| l.trim().is_empty())
+        })
+        .count();
+    assert_eq!(unnamed, 0, "unnamed buttons in the Library tile");
+}
+
+/// Task 21's review pictures (ryueda 19.E): the Library tile on the
+/// buck's TPS54331, light on the left and dark on the right, as
+/// `review-19e.png` in `RYUEDA_REVIEW_DIR`.
+#[test]
+#[ignore = "review pictures: RYUEDA_REVIEW_DIR=<dir>"]
+fn library_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUEDA_REVIEW_DIR").expect("RYUEDA_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = buck_board("review-19e");
+    agent(
+        &root,
+        "libcomp.edit",
+        json!({"libcomp": "tps54331_tps54331",
+               "maker_datasheet": "https://www.ti.com/lit/ds/symlink/tps54331.pdf"}),
+    );
+    let mut shots = Vec::new();
+    for dark in [false, true] {
+        let mut h = library_shown(board_loaded(&root, dark));
+        shots.push(h.render().unwrap());
+    }
+    let (w, h) = shots[0].dimensions();
+    let mut sheet = image::RgbaImage::new(w * 2, h);
+    for (i, img) in shots.iter().enumerate() {
+        image::imageops::overlay(&mut sheet, img, i64::from(w * i as u32), 0);
+    }
+    sheet.save(dir.join("review-19e.png")).unwrap();
 }

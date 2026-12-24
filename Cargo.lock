@@ -5243,6 +5243,7 @@ dependencies = [
 name = "ryueda-app"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "bytemuck",
  "eframe",
  "egui_kittest",
@@ -5254,6 +5255,7 @@ dependencies = [
  "ryu-app",
  "ryu-doc",
  "ryu-math",
+ "ryu-mcad",
  "ryu-session",
  "ryueda",
  "ryusch",
@@ -5339,10 +5341,12 @@ dependencies = [
  "divan",
  "rayon",
  "ryucad",
+ "ryucad-doc",
  "ryufield",
  "ryuformats",
  "ryukei",
  "ryukei-testkit",
+ "ryupdm",
  "ryustep",
  "serde_json",
  "tempfile",

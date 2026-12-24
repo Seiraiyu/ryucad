@@ -818,6 +818,74 @@ fn equations_from_the_cli() {
 }
 
 #[test]
+fn text_from_the_cli() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&["feature", "add", "p", "sketch", "--id", "s"]);
+    p.write(
+        "ops.json",
+        r#"[{"op": "add", "type": "text", "text": "RYU", "height": "5 mm", "at": [10, 10],
+             "align": "center"}]"#,
+    );
+    let r = p.ok(&["sketch", "edit", "p", "s", "@ops.json"]);
+    assert_eq!(r["added"], json!(["p1", "t1"]), "{r}");
+    let g = p.ok(&["sketch", "get", "p", "s"]);
+    let b = &g["entities"]["t1"]["bounds"]["sketch"];
+    // Centred on x = 10 mm, sitting on the baseline at y = 10 mm.
+    let (x0, x1) = (b[0][0].as_f64().unwrap(), b[1][0].as_f64().unwrap());
+    assert!(x0 < 0.01 && 0.01 < x1, "{g}");
+    assert!((b[0][1].as_f64().unwrap() - 0.01).abs() < 1e-4, "{g}");
+    assert_eq!(g["entities"]["t1"]["height"], 0.005);
+    // Drawn as a closed polyline a contour (R two, Y and U one each), in
+    // the model's frame; finer at a finer quality. No single polyline.
+    let contours = |q: &str| -> Vec<Vec<Value>> {
+        let g = p.ok(&["sketch", "get", "p", "s", "--quality", q]);
+        assert!(g["entities"]["t1"].get("polyline").is_none(), "{g}");
+        serde_json::from_value(g["entities"]["t1"]["polylines"].clone()).unwrap()
+    };
+    let normal = contours("normal");
+    assert_eq!(normal.len(), 4);
+    for c in &normal {
+        assert_eq!(c.first(), c.last());
+        assert!(c.iter().all(|q| q[2] == 0.0), "{c:?}");
+    }
+    let points = |cs: &[Vec<Value>]| cs.iter().map(Vec::len).sum::<usize>();
+    assert!(points(&contours("coarse")) < points(&normal));
+    // A font that isn't there is refused by its code.
+    p.write(
+        "bad.json",
+        r#"[{"op": "set", "id": "t1", "font": "fonts/none.ttf"}]"#,
+    );
+    let e = p.fails(
+        &["sketch", "edit", "p", "s", "@bad.json"],
+        "font_missing",
+        1,
+    );
+    assert!(
+        e["details"]["bundled"].as_array().unwrap().len() >= 2,
+        "{e}"
+    );
+    // A character the font lacks, added or set: refused by its code, its
+    // details as declared (a debug build checks them as it answers).
+    for (name, op) in [
+        (
+            "add.json",
+            r#"[{"op": "add", "type": "text", "text": "☃", "height": "3 mm", "at": [5, 5]}]"#,
+        ),
+        ("set.json", r#"[{"op": "set", "id": "t1", "text": "R☃"}]"#),
+    ] {
+        p.write(name, op);
+        let e = p.fails(
+            &["sketch", "edit", "p", "s", &format!("@{name}")],
+            "glyph_missing",
+            1,
+        );
+        assert_eq!(e["details"]["chars"], json!(["\u{2603}"]), "{e}");
+    }
+}
+
+#[test]
 fn sketches_from_the_cli() {
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
@@ -1007,6 +1075,22 @@ fn queries_pick_edges_and_faces_from_the_cli() {
         "query_invalid",
         1,
     );
+    // `one` refuses a tie even where a list is taken (ryucad 54.A).
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "housing",
+            "fillet",
+            "--radius",
+            "2",
+            "--edge",
+            "query:parallel=z feature=flange one",
+        ],
+        "reference_query_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["matches"].as_array().unwrap().len(), 4);
     // Edited to a query: written as the names it matches.
     let e = p.ok(&[
         "feature",
@@ -1591,7 +1675,18 @@ fn sketch_edit_help_lists_every_type() {
     for t in ryucad::doc::sketch::ConstraintType::ALL {
         assert!(help.contains(t.as_str()), "{}: {help}", t.as_str());
     }
-    for t in ["point", "line", "arc", "circle", "\"r\": Q"] {
+    for t in [
+        "point",
+        "line",
+        "arc",
+        "circle",
+        "\"r\": Q",
+        "text",
+        "\"font\"",
+        "\"valign\"",
+        "\"line_spacing\"",
+        "\"width\"",
+    ] {
         assert!(help.contains(t), "{t}: {help}");
     }
 }
@@ -9964,6 +10059,29 @@ fn boms_from_the_cli() {
          1,1,100,\"Bolt, M4\",bolt,working,2,each,make,,\n\
          2,2,300,,tube,working,0.6,m,make,,\n"
     );
+    // ryucad 50.D: the workbook, by its .xlsx suffix or --format xlsx,
+    // written where --out says; the same bytes in process and by a daemon.
+    let v = p.ok(&["bom", "--out", "out/bom.xlsx"]);
+    assert!(v["out"].as_str().unwrap().ends_with("bom.xlsx"), "{v}");
+    assert!(v["bytes"].as_u64().unwrap() > 0, "{v}");
+    let book = fs::read(p.direct.join("out/bom.xlsx")).unwrap();
+    assert_eq!(book, fs::read(p.daemon.join("out/bom.xlsx")).unwrap());
+    let sheets: std::collections::BTreeMap<String, Vec<u8>> =
+        ryupdm::package::zip::read(&book, 1 << 24, &[])
+            .unwrap()
+            .into_iter()
+            .collect();
+    let indented = String::from_utf8(sheets["xl/worksheets/sheet1.xml"].clone()).unwrap();
+    assert!(indented.contains("<t>Bolt, M4</t>"), "{indented}");
+    assert!(indented.contains("<v>0.6</v>"), "{indented}");
+    p.ok(&["bom", "frame", "--format", "xlsx", "--out", "out/b2.XLSX"]);
+    assert_eq!(fs::read(p.direct.join("out/b2.XLSX")).unwrap(), book);
+    p.fails(&["bom", "--format", "xlsx"], "usage", 2);
+    p.fails(
+        &["bom", "--flat", "--out", "out/flat.xlsx"],
+        "invalid_param",
+        1,
+    );
     // Item numbers: set together, refused when they would clash, compacted,
     // and each change undone whole.
     let v = p.ok(&["bom", "renumber", "frame", "bolt=5", "tube=1"]);
@@ -13178,4 +13296,69 @@ fn components_are_placed_from_the_cli() {
     assert_eq!(u["changed"], serde_json::json!(["length"]));
     let f = p.ok(&["components", "families"]);
     assert_eq!(f["families"].as_array().unwrap().len(), 8);
+}
+
+/// ryueda 19.F: `mesh --step` meshes a STEP file with no project,
+/// flattened and placed as `import --flatten` makes it, its colours
+/// answered as `appearance.get`'s solids.
+#[test]
+fn a_step_file_is_meshed_with_its_colours() {
+    let p = Pair::new();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryustep/tests/data/styles/painted_assembly.stp")
+        .canonicalize()
+        .unwrap();
+    let out = p.run.with_extension("mesh");
+    let (file, out_s) = (file.to_str().unwrap(), out.to_str().unwrap());
+    let v = p.ok(&["mesh", "--step", file, "--out", out_s]);
+    assert_eq!(
+        (&v["bodies"], &v["encoding"]),
+        (&json!(3), &json!("ryucad.mesh.1"))
+    );
+    let bodies = ryucad::mesh::decode(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies
+            .iter()
+            .all(|b| b.mesh.as_ref().is_ok_and(|m| !m.triangles.is_empty()))
+    );
+    let colours: Vec<_> = v["looks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["colour"].clone())
+        .collect();
+    assert_eq!(
+        colours,
+        [json!("#ff0000"), json!("#00ff00"), json!("#0000ff")]
+    );
+    assert_eq!(v["looks"][2]["opacity"], 0.5);
+    // Compact, half the size or so; the same bodies.
+    let v = p.ok(&["mesh", "--step", file, "--out", out_s, "--compact"]);
+    assert_eq!(v["encoding"], "ryucad.mesh.2");
+    assert_eq!(
+        ryucad::mesh::decode(&fs::read(&out).unwrap())
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn a_step_mesh_refuses_a_part_a_revision_and_a_file_that_is_not_step() {
+    let p = Pair::new();
+    p.write("not.step", "hello");
+    p.fails(&["mesh", "p", "--step", "x.step", "--out", "x"], "usage", 2);
+    p.fails(&["mesh", "--step", "x.step"], "usage", 2);
+    p.fails(
+        &["mesh", "--step", "not.step", "--out", "x", "--rev", "HEAD"],
+        "usage",
+        2,
+    );
+    p.fails(&["mesh", "--step", "missing.step", "--out", "x"], "io", 4);
+    p.fails(
+        &["mesh", "--step", "not.step", "--out", "x"],
+        "step_unreadable",
+        1,
+    );
 }

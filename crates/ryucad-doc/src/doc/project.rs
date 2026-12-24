@@ -18,6 +18,7 @@
 //! templates/<template>.json         (optional: drawing templates)
 //! releases/<part>/<label>.json      (ryupdm's release records)
 //! imports/<file>.step               (STEP files import features read)
+//! fonts/<name>.ttf|.otf             (font files sketch texts read)
 //! ```
 //!
 //! ryupdm's files are read and checked by ryupdm; here they are only
@@ -58,6 +59,26 @@ pub const RELEASES: &str = "releases";
 /// beside the manifest.
 pub const IMPORTS: &str = "imports";
 
+/// The folder of the font files sketch texts read, beside the manifest
+/// (plan 55.B): `fonts/<name>.ttf` or `fonts/<name>.otf`.
+pub const FONTS: &str = "fonts";
+
+/// Whether `path` is a project font's: `fonts/<name>.ttf` or `.otf`,
+/// directly in the folder, `<name>` a plain file name on every platform:
+/// no separator of any (`/`, `\`), no drive or stream (`:`), none of
+/// Windows' other reserved characters and no control characters, so
+/// joined to the project's folder it never leaves `fonts/` (#1972's
+/// review).
+pub fn is_font_path(path: &str) -> bool {
+    path.strip_prefix("fonts/").is_some_and(|name| {
+        !name.chars().any(|c| {
+            c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+        }) && [".ttf", ".otf"]
+            .iter()
+            .any(|x| name.strip_suffix(x).is_some_and(|stem| !stem.is_empty()))
+    })
+}
+
 /// A file under `imports/`, as read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImportFile {
@@ -97,10 +118,11 @@ pub const ROOT_FILES: [&str; 9] = [
 ];
 
 /// The folders below the project a revision holds whole.
-pub const FOLDERS: [&str; 6] = [
+pub const FOLDERS: [&str; 7] = [
     "parts",
     RELEASES,
     IMPORTS,
+    FONTS,
     super::annotation::ANNOTATIONS,
     super::measure::MEASURES,
     super::drawing_template::TEMPLATES,
@@ -109,7 +131,7 @@ pub const FOLDERS: [&str; 6] = [
 /// Whether `rel` (relative to a project) is one of the files its state
 /// depends on, as a session lists them: the files at its root, files two
 /// and three levels under `parts/`, files two levels under `releases/`,
-/// and files under `imports/`, `annotations/` and `templates/`.
+/// and files under `imports/`, `fonts/`, `annotations/` and `templates/`.
 pub fn project_file(rel: &str) -> bool {
     if ROOT_FILES.contains(&rel) {
         return true;
@@ -119,6 +141,7 @@ pub fn project_file(rel: &str) -> bool {
         Some("parts") => matches!(parts.count(), 2 | 3),
         Some(RELEASES) => parts.count() == 2,
         Some(IMPORTS) => parts.count() == 1,
+        Some(FONTS) => parts.count() == 1,
         Some(super::annotation::ANNOTATIONS) => parts.count() == 1,
         Some(super::measure::MEASURES) => parts.count() == 1,
         Some(super::drawing_template::TEMPLATES) => parts.count() == 1,
@@ -139,6 +162,8 @@ pub struct Project {
     pub parts: BTreeMap<Id, Part>,
     /// The files under `imports/`, by path relative to the root.
     pub imports: BTreeMap<String, ImportFile>,
+    /// The files under `fonts/`, by path relative to the root.
+    pub fonts: BTreeMap<String, ImportFile>,
     /// The project's drawing templates (`templates/<id>.json`), by ID.
     pub templates: BTreeMap<String, TemplateFile>,
     /// Entries under `parts/` and `imports/` that don't belong there, as
@@ -197,6 +222,10 @@ pub struct Part {
     /// path, as they are (one a feature names but the project doesn't
     /// have isn't here).
     pub imports: BTreeMap<String, ImportFile>,
+    /// The files under `fonts/` its listed sketches' texts read, by path,
+    /// as they are (one a text names but the project doesn't have isn't
+    /// here).
+    pub fonts: BTreeMap<String, ImportFile>,
     /// Its named views, by ID, or why each can't be used. Nothing a
     /// rebuild makes reads them.
     pub views: BTreeMap<Id, Result<super::views::ViewFile>>,
@@ -226,7 +255,7 @@ pub struct Part {
     pub drawings: BTreeMap<Id, Result<super::drawing::DrawingFile>>,
     /// A hash of the bytes of `ryucad.json`, `part.json`, `parameters.json`,
     /// the listed feature files in order, the hashes of the files their
-    /// imports read, ryupdm's properties, the named views, the
+    /// imports and texts read, ryupdm's properties, the named views, the
     /// appearance, the explodes, the drawings and the project templates
     /// they name, the motions, and the project parameters it reads: it changes
     /// whenever anything that defines the part does.
@@ -481,6 +510,7 @@ impl Project {
     pub fn reload_from(&mut self, src: &dyn Source, changed: &[String]) -> Result<()> {
         let mut ids = BTreeSet::new();
         let mut imported = BTreeSet::new();
+        let mut fonted = BTreeSet::new();
         for path in changed {
             // An imported file defines the parts whose features read it.
             if path.starts_with(&format!("{IMPORTS}/"))
@@ -496,6 +526,22 @@ impl Project {
                     }
                 }
                 imported.insert(path.as_str());
+                continue;
+            }
+            // A font file defines the parts whose texts read it.
+            if path.starts_with(&format!("{FONTS}/"))
+                && is_font_path(path)
+                && !self.unknown.contains(path)
+            {
+                match src.read(path)? {
+                    Some(bytes) => {
+                        self.fonts.insert(path.clone(), ImportFile::new(bytes));
+                    }
+                    None => {
+                        self.fonts.remove(path);
+                    }
+                }
+                fonted.insert(path.as_str());
                 continue;
             }
             let mut parts = path.split('/');
@@ -529,7 +575,13 @@ impl Project {
                 f.read_file()
                     .is_some_and(|r| imported.contains(r.path.as_str()))
             };
-            if part.features.values().flatten().any(reads) {
+            let texts = |f: &Feature| f.fonts_read().iter().any(|p| fonted.contains(p));
+            if part
+                .features
+                .values()
+                .flatten()
+                .any(|f| reads(f) || texts(f))
+            {
                 ids.insert(id.clone());
             }
         }
@@ -561,6 +613,7 @@ impl Project {
                     self.lock_bytes.as_deref(),
                     &scope,
                     &self.imports,
+                    &self.fonts,
                     &self.templates,
                     id.clone(),
                     &mut unknown,
@@ -660,11 +713,38 @@ fn load_imports(
     let mut out = BTreeMap::new();
     for (name, kind) in src.list(IMPORTS)? {
         let at = join(IMPORTS, &name);
+        // Only a file is read: a link to a device (`/dev/zero`) would
+        // never end (#1972's review).
+        if kind != Kind::File || !super::import::is_import_path(&at) {
+            unknown.push(at);
+            continue;
+        }
         match src.read_shared(&at)? {
-            Some(bytes) if kind == Kind::File && super::import::is_import_path(&at) => {
+            Some(bytes) => {
                 out.insert(at, ImportFile::new(bytes));
             }
-            _ => unknown.push(at),
+            None => unknown.push(at),
+        }
+    }
+    Ok(out)
+}
+
+/// The files under `fonts/`, by path; anything else there is unknown.
+fn load_fonts(src: &dyn Source, unknown: &mut Vec<String>) -> Result<BTreeMap<String, ImportFile>> {
+    let mut out = BTreeMap::new();
+    for (name, kind) in src.list(FONTS)? {
+        let at = join(FONTS, &name);
+        // Only a file is read: a link to a device (`/dev/zero`) would
+        // never end (#1972's review).
+        if kind != Kind::File || !is_font_path(&at) {
+            unknown.push(at);
+            continue;
+        }
+        match src.read_shared(&at)? {
+            Some(bytes) => {
+                out.insert(at, ImportFile::new(bytes));
+            }
+            None => unknown.push(at),
         }
     }
     Ok(out)
@@ -716,6 +796,7 @@ struct Begun {
     manifest_bytes: Vec<u8>,
     unknown: Vec<String>,
     imports: BTreeMap<String, ImportFile>,
+    fonts: BTreeMap<String, ImportFile>,
     templates: BTreeMap<String, TemplateFile>,
     lock: Option<Result<super::lock::Lock>>,
     lock_bytes: Option<Vec<u8>>,
@@ -744,6 +825,7 @@ impl Begun {
         })?;
         let mut unknown = Vec::new();
         let imports = load_imports(src, &mut unknown)?;
+        let fonts = load_fonts(src, &mut unknown)?;
         let templates = load_templates(src, &mut unknown)?;
         let (lock, lock_bytes) = load_lock(src)?;
         let scope = load_scope(src)?;
@@ -754,6 +836,7 @@ impl Begun {
             manifest_bytes,
             unknown,
             imports,
+            fonts,
             templates,
             lock,
             lock_bytes,
@@ -775,6 +858,7 @@ impl Begun {
                     self.lock_bytes.as_deref(),
                     &self.scope,
                     &self.imports,
+                    &self.fonts,
                     &self.templates,
                     id,
                     &mut unknown,
@@ -804,6 +888,7 @@ impl Begun {
             manifest: self.manifest,
             parts,
             imports: self.imports,
+            fonts: self.fonts,
             templates: self.templates,
             unknown,
             manifest_fault: self.manifest_fault,
@@ -828,6 +913,7 @@ fn load_part(
     lock_bytes: Option<&[u8]>,
     scope: &Scope,
     imports: &BTreeMap<String, ImportFile>,
+    fonts: &BTreeMap<String, ImportFile>,
     templates: &BTreeMap<String, TemplateFile>,
     id: Id,
     unknown: &mut Vec<String>,
@@ -942,6 +1028,27 @@ fn load_part(
                 piece(&mut hasher, IMPORTS.as_bytes());
                 piece(&mut hasher, file.path.as_bytes());
                 piece(&mut hasher, now.as_bytes());
+            }
+        }
+    }
+    // The font files the listed sketches' texts read, as they are: a text
+    // names its file by the hash it was written against, and a file
+    // replaced by hand must rebuild the part. Tagged, so a part with no
+    // text in a project font hashes as before.
+    let mut fonts_read = BTreeMap::new();
+    if let Ok(f) = &file {
+        for fid in &f.features {
+            if let Some(Ok(feature)) = features.get(fid) {
+                for path in feature.fonts_read() {
+                    let found = fonts.get(path);
+                    if let Some(found) = found {
+                        fonts_read.insert(path.to_owned(), found.clone());
+                    }
+                    let now = found.map_or("missing", |f| f.blake3.as_str());
+                    piece(&mut hasher, FONTS.as_bytes());
+                    piece(&mut hasher, path.as_bytes());
+                    piece(&mut hasher, now.as_bytes());
+                }
             }
         }
     }
@@ -1214,6 +1321,7 @@ fn load_part(
         uses,
         acts,
         imports: read,
+        fonts: fonts_read,
         views,
         appearance,
         manufacture,
@@ -1280,6 +1388,7 @@ mod tests {
                 "parts",
                 "releases",
                 "imports",
+                "fonts",
                 "annotations",
                 "measures",
                 "templates"
@@ -1704,6 +1813,139 @@ mod tests {
             }
             project.reload(&[path.into()]).unwrap();
             same(&project);
+        }
+    }
+
+    /// Lists a sketch `s` holding one text in `fonts/label.ttf`, recorded
+    /// against `bytes`, in part `p`, after `a` and `b`.
+    fn with_font_text(root: &Path, bytes: &[u8]) {
+        let p = id("p");
+        write_json(
+            &part_path(root, &p),
+            &PartFile::new(vec![id("a"), id("b"), id("s")]).to_json(),
+        )
+        .unwrap();
+        let v = serde_json::json!({
+            "constraints": {},
+            "entities": {
+                "p1": {"m": [0, 0], "type": "point"},
+                "t1": {"at": "p1", "font": {"blake3": ImportFile::new(bytes.to_vec()).blake3,
+                    "file": "fonts/label.ttf"}, "height": "5 mm", "text": "AB", "type": "text"}
+            },
+            "format": super::super::sketch::TEXT_FORMAT,
+            "kind": "ryucad.feature",
+            "plane": "xy",
+            "type": "sketch",
+        });
+        write_json(&feature_path(root, &p, &id("s")), &v).unwrap();
+    }
+
+    #[test]
+    fn font_files_load_and_define_the_parts_whose_texts_read_them() {
+        let dir = sample();
+        let root = dir.path();
+        let rev = || {
+            Project::load(root).unwrap().parts[&id("p")]
+                .revision
+                .clone()
+        };
+        let r0 = rev();
+        // A font nothing reads defines no part.
+        fs::create_dir_all(root.join(FONTS)).unwrap();
+        fs::write(root.join("fonts/other.otf"), "x").unwrap();
+        assert_eq!(rev(), r0);
+        with_font_text(root, b"one");
+        let r1 = rev();
+        assert_ne!(r1, r0);
+        fs::write(root.join("fonts/label.ttf"), "one").unwrap();
+        let r2 = rev();
+        assert_ne!(r2, r1, "the file arriving moves the revision");
+        fs::write(root.join("fonts/label.ttf"), "two").unwrap();
+        let r3 = rev();
+        assert_ne!(r3, r2, "the file changed by hand moves it again");
+        let project = Project::load(root).unwrap();
+        assert_eq!(&*project.fonts["fonts/label.ttf"].bytes, b"two");
+        assert_eq!(project.fonts.len(), 2);
+        assert_eq!(
+            project.parts[&id("p")].fonts.keys().collect::<Vec<_>>(),
+            ["fonts/label.ttf"]
+        );
+        // What isn't fonts/<name>.ttf or .otf is unknown.
+        fs::write(root.join("fonts/a.woff2"), "x").unwrap();
+        fs::write(root.join("fonts/b.TTF"), "x").unwrap();
+        fs::create_dir_all(root.join("fonts/sub")).unwrap();
+        let project = Project::load(root).unwrap();
+        assert_eq!(
+            project.unknown,
+            ["fonts/a.woff2", "fonts/b.TTF", "fonts/sub"]
+        );
+        assert_eq!(project.fonts.len(), 2);
+        assert_eq!(rev(), r3);
+    }
+
+    /// #1972's review: a font or import that links to a device is never
+    /// read (it would never end); it is unknown, as any non-file there.
+    #[cfg(unix)]
+    #[test]
+    fn links_to_devices_are_unknown_and_never_read() {
+        let dir = sample();
+        let root = dir.path();
+        for at in ["fonts/zero.ttf", "imports/zero.step"] {
+            fs::create_dir_all(root.join(at).parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink("/dev/zero", root.join(at)).unwrap();
+        }
+        let project = Project::load(root).unwrap();
+        assert_eq!(project.unknown, ["imports/zero.step", "fonts/zero.ttf"]);
+        assert!(project.fonts.is_empty() && project.imports.is_empty());
+    }
+
+    #[test]
+    fn reloading_a_font_file_reloads_the_parts_that_read_it() {
+        let dir = sample();
+        let root = dir.path();
+        with_font_text(root, b"one");
+        fs::create_dir_all(root.join(FONTS)).unwrap();
+        fs::write(root.join("fonts/label.ttf"), "one").unwrap();
+        let mut project = Project::load(root).unwrap();
+        for (path, bytes) in [
+            ("fonts/label.ttf", Some("two")),
+            ("fonts/other.otf", Some("x")),
+            ("fonts/label.ttf", None),
+            ("fonts/Bad.woff", Some("x")),
+            ("fonts/Bad.woff", None),
+        ] {
+            match bytes {
+                Some(b) => fs::write(root.join(path), b).unwrap(),
+                None => fs::remove_file(root.join(path)).unwrap(),
+            }
+            project.reload(&[path.into()]).unwrap();
+            assert_eq!(
+                format!("{project:?}"),
+                format!("{:?}", Project::load(root).unwrap()),
+                "after {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn fonts_are_project_files_a_revision_holds() {
+        assert!(FOLDERS.contains(&FONTS));
+        assert!(project_file("fonts/label.ttf"));
+        assert!(!project_file("fonts/sub/label.ttf"));
+        assert!(is_font_path("fonts/a.otf"));
+        for p in [
+            "fonts/.ttf",
+            "fonts/..\\..\\x.ttf",
+            "fonts/C:x.ttf",
+            "fonts/a:b.otf",
+            "fonts/a\u{0}.ttf",
+            "fonts/a?.ttf",
+            "fonts/a.TTF",
+            "fonts/a.woff2",
+            "fonts/sub/a.ttf",
+            "imports/a.ttf",
+        ] {
+            assert!(!is_font_path(p), "{p}");
         }
     }
 

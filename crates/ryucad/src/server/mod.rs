@@ -632,6 +632,26 @@ pub fn answer_live(
                 into,
             },
         ),
+        Request::BomGet {
+            part,
+            rev,
+            flat,
+            depth,
+            format: Some(format),
+            prices,
+            out,
+        } if format == "xlsx" => crate::bom::workbook_answer(
+            session,
+            &crate::bom::Ask {
+                part: part.as_deref(),
+                rev: rev.as_deref(),
+                flat,
+                depth,
+                format: Some(&format),
+                prices,
+            },
+            out.as_deref(),
+        ),
         Request::Rebuild { part, rev } => session.at(rev.as_deref()).and_then(|(commit, s)| {
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))

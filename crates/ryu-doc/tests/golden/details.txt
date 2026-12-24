@@ -23,6 +23,7 @@ invalid_document exit 1 "Invalid document"
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
+  from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
   series str A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
@@ -151,6 +152,7 @@ duplicate_id exit 1 "Duplicate ID"
   rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
+  from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
   part str The part asked for.
@@ -160,6 +162,8 @@ not_found exit 1 "Not found"
   solids any The solids there are.
   reference str The reference that resolved to nothing, as text.
   ref str An older spelling of `reference`, carried beside it.
+  closest arr The reference paths nearest it, nearest first (ryueda 15.D).
+  forms str The forms the argument takes (ryueda 15.D).
   entity str The entity reference asked for.
   param str The parameter asked for, or the request parameter that named it.
   parameter str An older spelling of `param`, carried beside it.
@@ -267,6 +271,7 @@ profile_invalid exit 1 "Profile invalid"
   points any The points at fault.
   role str The role the profile plays.
   face str The face used as the profile.
+  chars arr The characters at fault, by index in the text (a text's glyphs, ryucad 55.B).
 
 invalid_extent exit 1 "Invalid extent"
   feature str The feature whose extent it is.
@@ -323,6 +328,14 @@ feature_no_effect exit 1 "Feature no effect"
   operation str The operation (`join`, `cut`, `intersect`).
   tool str The tool that touched nothing.
   point str A hole's point or place whose tool it was.
+  seed str A pattern's seed whose instance it was.
+  instance any A pattern's instance (`[i]` or `[i, j]`).
+
+bead_end_led_out exit 1 "Bead end led out"
+  part str The part.
+  feature str The feature whose bead was led out.
+  end str Which end of the path: `start` or `end`.
+  length str The lead-out's length, in the project's unit.
   seed str A pattern's seed whose instance it was.
   instance any A pattern's instance (`[i]` or `[i, j]`).
 
@@ -702,6 +715,11 @@ rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
   instruction str That instruction, in the agent's words.
   by any The instruction it gave way to, by ID; null where it couldn't hold at all.
+  set num For a set rule the solve gave way: the value set, in nanometres.
+  used num The value used instead, in nanometres.
+  source str What the used value came from, such as `impedance:coupled-coated-microstrip`.
+  net str The net it was solved for.
+  layer str The copper layer it was solved on.
 
 title_block_invalid exit 1 "Title block invalid"
 
@@ -845,6 +863,14 @@ model_project_missing exit 1 "Model project missing"
   project str The project path the model names.
   reason str `absolute`, `outside` or `missing`.
 
+mesher_not_installed exit 4 "Mesher not installed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+
+mesher_failed exit 1 "Mesher failed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+  error obj ryucad's own error, when it gave one.
+  reason str `timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error.
+
 pcba_unreadable exit 1 "Pcba unreadable"
   reason str Why.
 
@@ -854,6 +880,8 @@ pcba_format_too_new exit 1 "Pcba format too new"
 pcba_model_missing exit 1 "Pcba model missing"
   occurrence str The part whose model it is.
   file str The file the document names.
+  footprint str The footprint whose model it is, as the design names it (ryueda's `board mcad`).
+  model str The model's path in its library (ryueda's `board mcad`).
 
 pcba_model_changed exit 1 "Pcba model changed"
   occurrence str The part whose model it is.
@@ -1124,6 +1152,8 @@ pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
   wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
   rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+  gap_nm num The connection's thermal gap (ryueda 15.E).
+  spoke_nm num The connection's spoke width (ryueda 15.E).
 
 pour_neck exit 1 "Pour neck"
   net str The pour's net.
@@ -1319,6 +1349,8 @@ route_blocked exit 1 "Route blocked"
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
   searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`.
+  shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`.
+  vias arr The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
@@ -1386,6 +1418,11 @@ silk_overlap exit 1 "Silk overlap"
   uncertain bool Whether the verdict is uncertain.
   fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
   fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+  moved str The designator the advice moves, by its reference (#1488).
+  ref_at_nm arr Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres.
+  part_at_nm arr Its part's place on the board, in nanometres.
+  part_rotation_mdeg num Its part's rotation, in millidegrees: what `--ref-at` turns with.
+  bottom bool Whether its part is on the bottom, so `--ref-at` is mirrored.
 
 silk_text_small exit 1 "Silk text small"
   layer str The silk layer.
@@ -1427,6 +1464,7 @@ tune_no_room exit 1 "Tune no room"
   segment num The segment's index.
   available_nm num The length the legal meanders could add.
   by str What blocked the next meander, by its board reference.
+  fits arr What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).
 
 tune_short exit 1 "Tune short"
   track str The track, by its board reference.
@@ -1480,6 +1518,7 @@ drc_reference_void exit 1 "DRC reference void"
   layer str The track's layer.
   reference str The reference layer that doesn't cover it.
   uncertain bool Whether the cover is within the fill's error bound.
+  by arr The other nets' vias whose holes made the void, by board reference (ryueda 17.D).
 
 drc_reference_split exit 1 "DRC reference split"
   track str The track, by ID.
@@ -2080,6 +2119,19 @@ sim_net_not_found exit 1 "Sim net not found"
   net str The reference as written.
   sim str The testbench.
   design str The design it was looked for in.
+  closest arr Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E).
+  forms arr For a `node:` reference, the testbench's own nodes (`node:drv`).
+
+sim_net_tied exit 1 "Sim net tied"
+  sim str The testbench.
+  net str The net tied, as a testbench writes it (`rail:vin`).
+  left_out arr The parts left out that touched it: `{component, refdes, how}`.
+  ohms num The tie's resistance to ground.
+
+sim_unsettled exit 1 "Sim unsettled"
+  sim str The testbench.
+  analysis str The transient.
+  max num Where it stopped, its `max`, in seconds.
 
 si_touchstone_parse exit 1 "Si touchstone parse"
   line num The line at fault.
@@ -2201,6 +2253,7 @@ pi_decoupling_far exit 1 "Pi decoupling far"
 pi_no_data exit 1 "Pi no data"
   rail str The rail.
   reason str Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`.
+  setup bool Always true: the board's setup lacks it, not its copper (ryueda 22.F).
 
 pi_unconverged exit 1 "Pi unconverged"
   rail str The rail.
@@ -2272,6 +2325,11 @@ review_stale exit 1 "Review stale"
   finding str The finding.
   refs arr Its references that no longer resolve.
 
+review_not_ready exit 1 "Review not ready"
+  review str The review whose verdict it is.
+  summary str The verdict's summary.
+  stale bool Whether the files moved since the verdict was given.
+
 review_record_not_found exit 1 "Review record not found"
   review str The review asked for.
   finding str The finding asked for, when one was.
@@ -2324,6 +2382,22 @@ ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
 
+note_too_long exit 1 "Note too long"
+  limit num The most characters a note holds.
+  length num The note's characters.
+  instruction str The instruction as written.
+
+title_block_property_unset exit 1 "Title block property unset"
+  field str The title-block field: `title`, `number`, `revision`, `date` or `organisation`.
+  property str The `{property}` its template names that nothing sets.
+  layer str The style that set the field: `project` or `organisation`.
+  template str The field's template as the style writes it.
+
+release_branch_missing exit 1 "Release branch missing"
+  release_branch str The release branch the PDM settings name.
+  current str The branch checked out, if any.
+  branches arr The local and remote branches the repository has.
+
 reference_query_empty exit 1 "Reference query empty"
   query str The query, after `query:`; `pointer` is the field that held it.
 
@@ -2352,3 +2426,45 @@ manufacture_inserts_differ exit 1 "Manufacture inserts differ"
   part str The part.
   assembly str The assembly `--in` named.
   occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.
+
+font_missing exit 1 "Font missing"
+  font str The font asked for: a bundled name or ID, or a project file's path.
+  bundled arr The bundled font IDs there are.
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+font_mismatch exit 1 "Font mismatch"
+  font str The project font file's path.
+  recorded str The BLAKE3 its text recorded.
+  found str The BLAKE3 of the file as it is.
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+font_unsupported exit 1 "Font unsupported"
+  font str The font: a bundled ID or a project file's path.
+  reason str Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`).
+  entity str The text that names it.
+  feature str The sketch that holds the text.
+
+glyph_missing exit 1 "Glyph missing"
+  font str The font: a bundled ID or a project file's path.
+  chars arr The characters it has no glyph for, in order of first use.
+  entity str The text at fault.
+  feature str The sketch that holds the text.
+
+text_islands exit 1 "Text islands"
+  part str The part.
+  feature str The cut.
+  target str The solid it cut.
+  entities arr The text entities in its profile.
+  lumps_before num The target's lumps before the cut.
+  lumps_after num Its lumps after it.
+
+ambiguous_ref exit 1 "Ambiguous ref"
+  given str The reference as given.
+  candidates arr Each object it names, in the form the command reads.
+  param str The parameter it was given for, when one: `board` for a value that names a board and an item.
+
+ref_spelling exit 1 "Ref spelling"
+  given str The reference as given.
+  canonical str The object's own spelling, which it was read as.

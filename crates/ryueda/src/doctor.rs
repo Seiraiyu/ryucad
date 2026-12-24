@@ -184,7 +184,10 @@ fn deps_issues(root: &Path, p: &Project, pins: &dyn crate::pin::Resolve, out: &m
     let m = &p.manifest;
     let bytes = std::fs::read(root.join(LOCK)).ok();
     let wanted = crate::libdeps::wanted_labels(m);
-    if wanted.is_empty() && bytes.is_none() {
+    // The organisation style's project, when it is pinned elsewhere: its
+    // lock entry holds the style's commit (#1472).
+    let styled = crate::libdeps::styled(m).and_then(|(_, a)| a.project.clone());
+    if wanted.is_empty() && styled.is_none() && bytes.is_none() {
         return;
     }
     let old = match bytes.as_deref().map(crate::libdeps::read_lock) {
@@ -193,10 +196,15 @@ fn deps_issues(root: &Path, p: &Project, pins: &dyn crate::pin::Resolve, out: &m
         None => None,
     };
     let (unlocked, unused) = crate::libdeps::judge(m, &old.clone().unwrap_or_default());
-    if unlocked.is_empty() && unused.is_empty() {
+    let style_unlocked = styled.filter(|project| {
+        old.as_ref()
+            .and_then(|o| o.projects.get(project))
+            .is_none_or(|l| l.style.is_none())
+    });
+    if unlocked.is_empty() && unused.is_empty() && style_unlocked.is_none() {
         return;
     }
-    let lock = if wanted.is_empty() {
+    let lock = if wanted.is_empty() && crate::libdeps::styled(m).is_none() {
         Ok(ryu_doc::lock::Lock::default())
     } else {
         crate::pin::with_reader(pins, |r| {
@@ -228,12 +236,17 @@ fn deps_issues(root: &Path, p: &Project, pins: &dyn crate::pin::Resolve, out: &m
             .collect::<Vec<_>>()
             .join(", ")
     };
-    if !unlocked.is_empty() {
+    if !unlocked.is_empty() || style_unlocked.is_some() {
+        let lacks: Vec<String> = (!unlocked.is_empty())
+            .then(|| list(&unlocked))
+            .into_iter()
+            .chain(style_unlocked.map(|p| format!("the organisation style of {p}")))
+            .collect();
         out.push(issue(
             Code::DependencyUnlocked,
             "error",
             vec![LOCK.to_owned()],
-            format!("{LOCK} lacks {}{fetch}", list(&unlocked)),
+            format!("{LOCK} lacks {}{fetch}", lacks.join(", ")),
             repairs.clone(),
         ));
     }

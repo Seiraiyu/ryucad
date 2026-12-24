@@ -58,7 +58,7 @@ ryueda board rules unset main clearance
 
 - **The keys.** Lengths: `clearance`, `track_width`, `via=DRILL,DIAMETER`, `hole_clearance`, `edge_clearance`, `courtyard_clearance`, `placement_grid`. Pours: `pour.clearance`, `pour.min_width`, `pour.thermal_gap`, `pour.thermal_spoke`. Pairs: `pair.gap`, `pair.width`, `pair.uncoupled_max`, `pair.skew_max`, `pair.via_pitch`. Lengths and tuning: `length.min`, `length.max`, `length.match`, `tune.amplitude`, `tune.spacing`. Per layer: `layer.<L>.track_width`, `layer.<L>.pair.gap`, `layer.<L>.pair.width`. Power integrity: `pi.*`. `board rules set --help` has the full list.
 - **`rules show`.** Gives each rule with its `source`: the preset, the board, a class, or ryueda's default.
-- **`rules explain REF`.** Says which rules apply to a pad, track or net, and why.
+- **`rules explain REF`.** Says which rules apply to a pad, track, net or hole, and why. A hole (`R1/1#hole`, a pad with a drill, a via's drill) gets its `hole_clearance`, as DRC resolves it per kind. `board near` and `board measure` judge a hole and a keepout by their own clearances too.
 - **The fab's limits.** A rule below what the preset can make is refused. Ask the person before you choose another preset.
 
 ## Scoped rules, spacing and severities

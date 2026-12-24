@@ -56,6 +56,10 @@ pub struct Ran {
     pub waves: Vec<Waveforms>,
     pub warnings: Vec<Fault>,
     pub failed: Option<Failure>,
+    /// One per wave: for a transient with `stop: "auto"` (22.E), the time
+    /// it stopped at and whether its probes had settled there (else it
+    /// ran to its `max`).
+    pub stops: Vec<Option<(f64, bool)>>,
 }
 
 /// The engine's refusal of a run: the analysis it was running (none for
@@ -137,17 +141,31 @@ pub fn unused_params(c: &Circuit, sim: &str, built: &Built) -> Vec<Fault> {
 /// the job's cancel. The engine's refusals are in the answer
 /// ([`Ran::failed`]); only a cancel refuses.
 pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<Ran> {
+    simulate_bench(None, built, sim, limits, job)
+}
+
+/// [`simulate`], testbench `b`'s transients with `stop: "auto"` stopped
+/// by [`super::settle::Settle`] (22.E).
+pub fn simulate_bench(
+    b: Option<&Bench>,
+    built: &Built,
+    sim: &str,
+    limits: Limits,
+    job: &Job,
+) -> Result<Ran> {
     let text = built.text();
     let include =
         |path: &str, _section: Option<&str>| built.includes.get(path).map(|f| f.bytes.to_vec());
-    let refused = |e: &ryu_spice::Error, analysis: Option<&Id>, warnings: Vec<Fault>, waves| Ran {
-        waves,
-        warnings,
-        failed: Some(Failure {
-            analysis: analysis.cloned(),
-            error: refusal(e, sim, &built.names),
-        }),
-    };
+    let refused =
+        |e: &ryu_spice::Error, analysis: Option<&Id>, warnings: Vec<Fault>, waves, stops| Ran {
+            waves,
+            warnings,
+            stops,
+            failed: Some(Failure {
+                analysis: analysis.cloned(),
+                error: refusal(e, sim, &built.names),
+            }),
+        };
     let c = match parse(
         text.as_bytes(),
         &ParseOptions {
@@ -156,11 +174,11 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
         },
     ) {
         Ok(c) => c,
-        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new())),
+        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new(), Vec::new())),
     };
     let s = match Simulator::from_circuit_capped(&c, &limits) {
         Ok(s) => s,
-        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new())),
+        Err(e) => return Ok(refused(&e, None, Vec::new(), Vec::new(), Vec::new())),
     };
     let mut warnings: Vec<Fault> = c
         .warnings
@@ -174,6 +192,7 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
     warnings.extend(unused_params(&c, sim, built));
     let stage = job.begin(Phase::Simulate, "analyses", c.analyses.len());
     let mut waves = Vec::new();
+    let mut stops = Vec::new();
     for (k, (a, _line)) in c.analyses.iter().enumerate() {
         let aid = built.analyses.get(k);
         let id = aid.map_or("", Id::as_str);
@@ -182,7 +201,29 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
             limits,
             cancel: job.kernel_cancel(),
         };
-        match s.run(a, &work) {
+        let auto = b.filter(|b| {
+            aid.and_then(|i| b.analysis(i)).is_some_and(|x| {
+                x.kind == AnalysisKind::Tran && x.stop.as_deref() == Some(super::bench::AUTO)
+            })
+        });
+        let result = match (a, aid, auto) {
+            (ryu_spice::analysis::Analysis::Tran(spec), Some(aid), Some(b)) => {
+                let mut rule = super::settle::Settle {
+                    b,
+                    built,
+                    analysis: aid.clone(),
+                };
+                s.tran_until(spec, &work, &mut rule).map(|(w, at)| {
+                    stops.push(Some(match at {
+                        Some(t) => (t, true),
+                        None => (spec.stop, false),
+                    }));
+                    w
+                })
+            }
+            _ => s.run(a, &work).inspect(|_| stops.push(None)),
+        };
+        match result {
             Ok(w) => waves.push(w),
             Err(ryu_spice::Error::Cancelled) => {
                 job.check()?;
@@ -191,13 +232,14 @@ pub fn simulate(built: &Built, sim: &str, limits: Limits, job: &Job) -> Result<R
                     format!("testbench {sim} was cancelled"),
                 ));
             }
-            Err(e) => return Ok(refused(&e, aid, warnings, waves)),
+            Err(e) => return Ok(refused(&e, aid, warnings, waves, stops)),
         }
     }
     Ok(Ran {
         waves,
         warnings,
         failed: None,
+        stops,
     })
 }
 
@@ -276,6 +318,9 @@ pub struct Ask {
     pub brief: bool,
     /// Each analysis's CSV, JSON and plot's SVG as `files` (`--out`).
     pub files: bool,
+    /// For each failing timing measure, a verified E24 value for its
+    /// net's one resistor or capacitor (22.E).
+    pub suggest: bool,
 }
 
 /// A run's answer: per analysis that ran its points, scale, probes'
@@ -290,7 +335,8 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         .analyses
         .iter()
         .zip(&ran.waves)
-        .map(|(aid, w)| {
+        .enumerate()
+        .map(|(k, (aid, w))| {
             let kind = b.analysis(aid).map(|a| a.kind);
             let mut a = json!({
                 "id": aid,
@@ -304,6 +350,11 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
                     "rejected": w.log.rejected,
                 },
             });
+            // An automatic stop, said even when brief (22.E).
+            if let Some(Some((t, settled))) = ran.stops.get(k) {
+                a["stopped_at"] = json!(t);
+                a["stopped"] = json!(if *settled { "settled" } else { "max" });
+            }
             if !ask.brief {
                 let probes: serde_json::Map<String, Value> = built
                     .probes
@@ -329,6 +380,26 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
             .filter_map(|w| finding::missing(id, b, w)),
     );
     let findings = finding::configured(p, found, &mut outcomes);
+    // A transient that reached its max unsettled (22.E).
+    let unsettled: Vec<Error> = built
+        .analyses
+        .iter()
+        .zip(&ran.stops)
+        .filter_map(|(aid, s)| match s {
+            Some((t, false)) => Some(
+                Error::new(
+                    Code::SimUnsettled,
+                    format!(
+                        "testbench {id}: {aid} reached its max {t:e} s before its probes settled and its measures had values"
+                    ),
+                )
+                .with("sim", id)
+                .with("analysis", aid)
+                .with("max", t),
+            ),
+            _ => None,
+        })
+        .collect();
     // Parts left out are findings; the other warnings stay warnings.
     let warnings: Vec<&Error> = built
         .warnings
@@ -336,6 +407,7 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         .chain(&ran.warnings)
         .map(|f| &f.error)
         .filter(|e| e.code != Code::SimModelMissing)
+        .chain(&unsettled)
         .collect();
     let mut out = json!({
         "sim": id, "name": b.name, "design": b.design,
@@ -347,6 +419,10 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
         "warnings": warnings,
         "revision": p.revision,
     });
+    // A tie changes the circuit, so it is answered even when brief.
+    if !built.ties.is_empty() {
+        out["ties"] = json!(built.ties);
+    }
     if let (Some(o), Value::Object(s)) = (out.as_object_mut(), finding::summary(&findings)) {
         o.extend(s);
     }
@@ -368,7 +444,12 @@ pub fn answer(p: &Project, id: &Id, b: &Bench, built: &Built, ran: &Ran, ask: As
 
 /// Testbench `text` (by ID or name), judged, with its circuit built from
 /// `n`, its design's netlist (`None`: flattened here).
-fn built(p: &Project, text: &str, n: Option<&Netlist>) -> Result<(Id, Bench, Built)> {
+fn built(
+    p: &Project,
+    text: &str,
+    n: Option<&Netlist>,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<(Id, Bench, Built)> {
     let id = super::benchcmd::find(p, text)?;
     let b = super::benchcmd::read(p, &id)?.clone();
     super::benchcmd::judged(p, &id, &b)?;
@@ -380,7 +461,7 @@ fn built(p: &Project, text: &str, n: Option<&Netlist>) -> Result<(Id, Bench, Bui
             &flat
         }
     };
-    let c = circuit::build(p, n, &id, &b)?;
+    let c = circuit::build_with(p, n, &id, &b, values)?;
     Ok((id, b, c))
 }
 
@@ -416,25 +497,85 @@ pub fn ran(
     memo: &mut Memo,
     job: &Job,
 ) -> Result<Run> {
-    let (id, bench, built) = built(p, text, n)?;
+    ran_with(p, text, n, &std::collections::BTreeMap::new(), memo, job)
+}
+
+/// [`ran`], built-in parts' values overridden by `values` (flat
+/// reference to value text; `--suggest`, 22.E), through the same caches.
+pub fn ran_with(
+    p: &Project,
+    text: &str,
+    n: Option<&Netlist>,
+    values: &std::collections::BTreeMap<String, String>,
+    memo: &mut Memo,
+    job: &Job,
+) -> Result<Run> {
+    ran_or_cached(p, text, n, values, memo, job, false)
+        .map(|r| r.expect("a run that may run always answers"))
+}
+
+/// [`ran_with`], or with `only_cached` the cached run alone, none when
+/// none is cached.
+fn ran_or_cached(
+    p: &Project,
+    text: &str,
+    n: Option<&Netlist>,
+    values: &std::collections::BTreeMap<String, String>,
+    memo: &mut Memo,
+    job: &Job,
+    only_cached: bool,
+) -> Result<Option<Run>> {
+    let (id, bench, built) = built(p, text, n, values)?;
     let limits = limits(bench.limits.as_ref());
+    let auto = bench
+        .analyses
+        .iter()
+        .any(|a| a.stop.as_deref() == Some(super::bench::AUTO));
     let key = cache::key(
         &crate::doc::to_string(&bench, super::bench::KIND, super::bench::FORMAT),
         &built,
         &limits,
+        auto,
     );
     let disk = Disk::open();
-    let (ran, cached) = cache::cached(memo, disk.as_ref(), &key, || {
-        simulate(&built, id.as_str(), limits, job)
-    })?;
-    Ok(Run {
+    let (ran, cached) = match only_cached {
+        false => cache::cached(memo, disk.as_ref(), &key, || {
+            simulate_bench(Some(&bench), &built, id.as_str(), limits, job)
+        })?,
+        true => match cache::peek(memo, disk.as_ref(), &key) {
+            Some((r, c)) => (r, Some(c)),
+            None => return Ok(None),
+        },
+    };
+    Ok(Some(Run {
         id,
         bench,
         built,
         key,
         ran,
         cached,
-    })
+    }))
+}
+
+/// Testbench `sim`'s run when a cache holds it at the working files
+/// (ryueda 22.F), never running it: none when it would have to run.
+pub fn cached_in(session: &mut Session, sim: &str) -> Result<Option<Run>> {
+    let p = session.project();
+    let id = super::benchcmd::find(p, sim)?;
+    let design = super::benchcmd::read(p, &id)?.design.clone();
+    let n = session.netlist(&design)?;
+    let mut memo = std::mem::take(&mut session.sims);
+    let r = ran_or_cached(
+        session.project(),
+        id.as_str(),
+        Some(&n),
+        &std::collections::BTreeMap::new(),
+        &mut memo,
+        &Job::default(),
+        true,
+    );
+    session.sims = memo;
+    r
 }
 
 /// Testbench `sim` of the working files run through the session's
@@ -459,7 +600,119 @@ pub fn run(
     job: &Job,
 ) -> Result<(Value, Option<Cached>)> {
     let r = run_in(session, sim, job)?;
-    Ok((r.answer(session.project(), ask), r.cached))
+    let mut v = r.answer(session.project(), ask);
+    if ask.suggest {
+        let n = session.netlist(&r.bench.design)?;
+        let mut memo = std::mem::take(&mut session.sims);
+        let s = suggestions(session.project(), &n, &r, &mut memo, job, &mut v);
+        session.sims = memo;
+        s?;
+    }
+    Ok((v, r.cached))
+}
+
+/// Each failing timing measure's `suggest` (22.E): see `suggest`.
+fn suggestions(
+    p: &Project,
+    n: &Netlist,
+    r: &Run,
+    memo: &mut Memo,
+    job: &Job,
+    out: &mut Value,
+) -> Result<()> {
+    let outcomes = outcomes(&r.bench, &r.built, &r.ran);
+    for (k, o) in outcomes.iter().enumerate() {
+        let m = &r.bench.measures[k];
+        if !super::suggest::timing(m.what)
+            || !matches!(
+                o.verdict,
+                measure::Verdict::Fail | measure::Verdict::Unmeasured
+            )
+        {
+            continue;
+        }
+        out["measures"][k]["suggest"] = suggest_one(p, n, r, k, o, memo, job)?;
+    }
+    Ok(())
+}
+
+fn suggest_one(
+    p: &Project,
+    n: &Netlist,
+    r: &Run,
+    k: usize,
+    o: &Outcome,
+    memo: &mut Memo,
+    job: &Job,
+) -> Result<Value> {
+    use super::suggest::*;
+    let m = &r.bench.measures[k];
+    let Some(down) = down(o) else {
+        return Ok(none("no_direction"));
+    };
+    let Some(net) = r.bench.probe(&m.of).and_then(|pr| pr.net.as_deref()) else {
+        return Ok(none("not_a_net_probe"));
+    };
+    // By ID, else by name, as the circuit reads it.
+    let local = match crate::netref::Index::of(n).find(net) {
+        Ok(Some(x)) => x.local.clone(),
+        _ => crate::board::occ::local(&r.bench.design, net),
+    };
+    let Some(i) = n
+        .nets
+        .iter()
+        .position(|x| crate::board::occ::local(&r.bench.design, &x.id) == local)
+    else {
+        return Ok(none("not_a_design_net"));
+    };
+    let (part, kind, value) = match part_for(&r.built.parts, n, i) {
+        Ok(x) => x,
+        Err(why) => return Ok(none(why)),
+    };
+    let dim = if kind == "r" {
+        ryu_doc::units::Dim::RESISTANCE
+    } else {
+        ryu_doc::units::Dim::CAPACITANCE
+    };
+    let Some(now) = super::value::read(&value, dim)
+        .and_then(|d| format!("{}e{}", d.mantissa(), d.exp()).parse::<f64>().ok())
+    else {
+        return Ok(none("bad_value"));
+    };
+    let steps = ladder(now, down);
+    let mut runs = 0;
+    let mut trial = |text: &str, runs: &mut usize| -> Result<Outcome> {
+        *runs += 1;
+        let values = std::collections::BTreeMap::from([(part.clone(), text.to_owned())]);
+        let again = ran_with(p, r.id.as_str(), Some(n), &values, memo, job)?;
+        Ok(outcomes(&again.bench, &again.built, &again.ran).swap_remove(k))
+    };
+    // The farthest first: if two decades don't pass, nothing nearer does.
+    let Some(last) = steps.last() else {
+        return Ok(none("no_value_within_two_decades"));
+    };
+    let far = trial(&last.1, &mut runs)?;
+    if far.verdict != measure::Verdict::Pass {
+        return Ok(none("no_value_within_two_decades"));
+    }
+    // The nearest passing: `lo` fails or is now, `hi` passes.
+    let (mut lo, mut hi, mut best) = (None::<usize>, steps.len() - 1, far);
+    while hi > lo.map_or(0, |l| l + 1) && runs < RUNS {
+        let mid = (lo.map_or(0, |l| l + 1) + hi - 1) / 2;
+        let o = trial(&steps[mid].1, &mut runs)?;
+        if o.verdict == measure::Verdict::Pass {
+            hi = mid;
+            best = o;
+        } else {
+            lo = Some(mid);
+        }
+    }
+    Ok(found(
+        &part,
+        &steps[hi].1,
+        best.value.unwrap_or(f64::NAN),
+        runs,
+    ))
 }
 
 /// A run as `check` lists it (12.C): the testbench, its design and key,
@@ -471,6 +724,7 @@ pub fn summary(p: &Project, r: &Run) -> Value {
         Ask {
             brief: true,
             files: false,
+            suggest: false,
         },
     );
     json!({
@@ -578,6 +832,7 @@ pub fn blocking(session: &mut Session, design: Option<&Id>, job: &Job) -> Result
                     Ask {
                         brief: true,
                         files: false,
+                        suggest: false,
                     },
                 );
                 for f in a["findings"].as_array().into_iter().flatten() {
@@ -661,7 +916,7 @@ pub fn on_disk(root: &std::path::Path, sim: &Id, c: &Built) -> Result<()> {
 /// includes, each of which must hold there what the run reads
 /// ([`on_disk`]).
 pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> {
-    let (id, b, c) = built(p, sim, None)?;
+    let (id, b, c) = built(p, sim, None, &std::collections::BTreeMap::new())?;
     on_disk(root, &id, &c)?;
     let includes: Vec<Value> = c
         .includes
@@ -672,7 +927,7 @@ pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> 
         })
         .collect();
     let warnings: Vec<&Error> = c.warnings.iter().map(|f| &f.error).collect();
-    Ok(json!({
+    let mut out = json!({
         "sim": id, "name": b.name, "design": b.design,
         "text": c.text_absolute(root),
         "includes": includes,
@@ -680,7 +935,11 @@ pub fn netlist(p: &Project, root: &std::path::Path, sim: &str) -> Result<Value> 
         "inferred": c.inferred, "excluded": c.excluded, "missing": c.missing,
         "warnings": warnings,
         "revision": p.revision,
-    }))
+    });
+    if !c.ties.is_empty() {
+        out["ties"] = json!(c.ties);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

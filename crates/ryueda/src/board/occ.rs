@@ -46,6 +46,10 @@ pub struct OccData {
 pub struct Occ<'a> {
     data: Arc<OccData>,
     pub footprint: Option<&'a Footprint>,
+    /// The library its footprint was read from: a pinned component's
+    /// snapshot, or a library's working tree (#1477: its models are
+    /// there, not in the design project).
+    pub home: Option<&'a crate::library::Library>,
 }
 
 impl<'a> Occ<'a> {
@@ -53,6 +57,7 @@ impl<'a> Occ<'a> {
         Occ {
             data: Arc::new(data),
             footprint,
+            home: None,
         }
     }
 }
@@ -105,7 +110,7 @@ pub fn local(design: &Id, reference: &str) -> String {
 /// The footprint an occurrence places, chosen as `netlist` chose it: the
 /// component's named one among its library component's, else the first.
 /// As the placed component and the footprint it names, which
-/// [`Project::placed_footprint`] reads.
+/// [`Project::placed_footprint_in`] reads.
 fn footprint_key(p: &Project, o: &Occurrence) -> Option<(LibRef, LibRef)> {
     o.footprint.as_ref()?;
     let c = p
@@ -215,16 +220,17 @@ impl Held {
     /// The occurrences, their footprints read from `p`, which holds the
     /// design they were read from.
     fn occs<'a>(&self, p: &'a Project) -> Vec<Occ<'a>> {
-        let fps: Vec<Option<&'a Footprint>> = self
+        let fps: Vec<Option<(&'a Footprint, &'a crate::library::Library)>> = self
             .keys
             .iter()
-            .map(|(of, r)| p.placed_footprint(of, r).ok())
+            .map(|(of, r)| p.placed_footprint_in(of, r).ok())
             .collect();
         self.occs
             .iter()
             .map(|(data, fp)| Occ {
                 data: Arc::clone(data),
-                footprint: fp.and_then(|i| fps[i]),
+                footprint: fp.and_then(|i| fps[i]).map(|(f, _)| f),
+                home: fp.and_then(|i| fps[i]).map(|(_, l)| l),
             })
             .collect()
     }

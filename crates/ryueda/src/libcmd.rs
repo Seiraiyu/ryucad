@@ -605,11 +605,14 @@ fn model_hash(root: &std::path::Path, path: &str) -> Result<String> {
 }
 
 /// `footprint.create` (ryueda 7.F): a footprint called `name` in this
-/// project's library, mounted `mount`, with the batch `ops` applied.
+/// project's library, mounted `mount`, with the batch `ops` applied; with
+/// `from`, a copy of that footprint of any library first (#1574).
+#[allow(clippy::too_many_arguments)]
 pub fn footprint_create(
     session: &mut Session,
     name: &str,
     id: Option<&str>,
+    from: Option<&str>,
     mount: Option<&str>,
     height: Option<&str>,
     ops: &[Value],
@@ -632,8 +635,24 @@ pub fn footprint_create(
         }
         None => name::free(name, |s| lib.has(ObjKind::Footprint, s)),
     };
-    let mut f: crate::footprint::Footprint =
-        serde_json::from_value(json!({"name": name})).expect("a name is a footprint");
+    let (mut f, other) = match from {
+        None => (
+            serde_json::from_value::<crate::footprint::Footprint>(json!({"name": name}))
+                .expect("a name is a footprint"),
+            false,
+        ),
+        Some(t) => {
+            let (alias, src) = self::target(t, ObjKind::Footprint)?;
+            let reference = ref_text(&alias, ObjKind::Footprint, &src);
+            let l = p.library(&alias)?.footprints.get(&src).ok_or_else(|| {
+                Error::new(Code::NotFound, format!("there is no footprint {reference}"))
+                    .with("reference", reference.clone())
+            })?;
+            let mut f = l.item.clone().map_err(|e| e.with("reference", reference))?;
+            f.name = name.to_owned();
+            (f, alias != SELF)
+        }
+    };
     if let Some(m) = mount {
         f.mount = mount_param(m)?;
     }
@@ -644,6 +663,26 @@ pub fn footprint_create(
     let applied = crate::fpedit::apply(&mut f, ops, p.manifest.default_unit, &|path| {
         model_hash(&root, path)
     })?;
+    // A copy from another library keeps a model only where this project
+    // has the same file: its path is the other library's.
+    if other {
+        for (i, m) in f.models.iter().enumerate() {
+            if let crate::footprint::Model::Step(st) = &m.model
+                && model_hash(&root, &st.path).ok().as_deref() != Some(st.blake3.as_str())
+            {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "the copy's model {} is its own library's, not this project's; \
+                         add {{\"op\": \"remove\", \"model\": {i}}} to --ops, or add this \
+                         library's copy of the file",
+                        st.path
+                    ),
+                )
+                .with("pointer", format!("/models/{i}")));
+            }
+        }
+    }
     let errors = added_errors(&[], &f.check());
     if !errors.is_empty() {
         return Err(refused(&format!("footprint {id}"), &errors));
@@ -917,6 +956,306 @@ pub fn footprint_render(
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
 }
 
+/// `footprint.scene` (ryueda 19.E): a footprint of any library alone, in
+/// `board.scene`'s shapes ([`crate::board::scene::alone`]), with the
+/// footprint's reference, its library's revision, its notices, its
+/// faults and its `facts` (pads, courtyard, height, models present or
+/// missing). A footprint whose own checks fail isn't drawn: its faults
+/// are the refusal, as `footprint render`'s, except its models' (a
+/// missing model file doesn't change the drawing: `facts` says it).
+pub fn footprint_scene(p: &Project, target: &str) -> Result<Value> {
+    let (alias, id) = self::target(target, ObjKind::Footprint)?;
+    let lib = p.library(&alias)?;
+    let at = ref_text(&alias, ObjKind::Footprint, &id);
+    let l = lib.footprints.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let f = l
+        .item
+        .as_ref()
+        .map_err(|e| e.clone().with("reference", &at))?;
+    // A model's faults don't stop the drawing, which doesn't use them:
+    // the page says the model is missing instead.
+    let model = |x: &Fault| MODEL_CODES.contains(&x.error.code);
+    let errors: Vec<Fault> = l
+        .faults
+        .iter()
+        .filter(|x| x.is_error() && !model(x))
+        .cloned()
+        .collect();
+    if !errors.is_empty() {
+        return Err(refused(&format!("footprint {id}"), &errors));
+    }
+    let s = crate::board::shapes::footprint_alone(f);
+    let mut v = crate::board::scene::alone(&s);
+    v["footprint"] = json!(at);
+    v["notices"] = fault::list(&s.notices);
+    v["revision"] = json!(lib.revision);
+    v["facts"] = footprint_facts(f, &l.faults);
+    v["faults"] = fault::list(&l.faults);
+    Ok(v)
+}
+
+/// The faults a footprint's 3D models find (`library::model_faults`).
+const MODEL_CODES: [Code; 3] = [
+    Code::ModelFileMissing,
+    Code::ModelFileChanged,
+    Code::ModelUnreadable,
+];
+
+/// What the Library tile says of a footprint beside its drawing: pads,
+/// whether it has a courtyard, its height, and each model and whether
+/// its file is there and the one it was written against.
+fn footprint_facts(f: &crate::footprint::Footprint, faults: &[Fault]) -> Value {
+    let models: Vec<Value> = f
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let ptr = format!("/models/{i}/model/step");
+            let fault = faults.iter().find(|x| {
+                MODEL_CODES.contains(&x.error.code)
+                    && x.error.details.get("pointer").and_then(Value::as_str) == Some(&ptr)
+            });
+            let (kind, path) = match &m.model {
+                crate::footprint::Model::Step(s) => ("step", s.path.clone()),
+                crate::footprint::Model::Ryucad(r) => ("ryucad", r.project.clone()),
+            };
+            json!({
+                "kind": kind,
+                "path": path,
+                "present": fault.is_none(),
+                "fault": fault.map(|x| x.error.code),
+            })
+        })
+        .collect();
+    json!({
+        "pads": f.pads.len(),
+        "courtyard": f.graphics.values().any(|g| g.layer.starts_with("courtyard.")),
+        "height_nm": f.height_nm,
+        "models": models,
+    })
+}
+
+/// A symbol of any library laid out alone (ryueda 19.E): each unit that
+/// holds a pin a part of one block, `u<n>`, laid out by the engine on
+/// one sheet. The symbol, its sheet's ID and the layout.
+pub(crate) fn symbol_alone(
+    p: &Project,
+    target: &str,
+) -> Result<(
+    String,
+    Id,
+    String,
+    ryusch::input::Block,
+    ryusch::layout::Layout,
+)> {
+    let (alias, id) = self::target(target, ObjKind::Symbol)?;
+    let lib = p.library(&alias)?;
+    let at = ref_text(&alias, ObjKind::Symbol, &id);
+    let l = lib.symbols.get(&id).ok_or_else(|| {
+        Error::new(Code::NotFound, format!("{at} isn't in the library")).with("reference", &at)
+    })?;
+    let s = l
+        .item
+        .as_ref()
+        .map_err(|e| e.clone().with("reference", &at))?;
+    let errors: Vec<Fault> = l.faults.iter().filter(|x| x.is_error()).cloned().collect();
+    if !errors.is_empty() {
+        return Err(refused(&format!("symbol {id}"), &errors));
+    }
+    let parts: Vec<ryusch::input::Part> = crate::symlint::units(s)
+        .into_iter()
+        .map(|u| crate::schem::unit_part(s, u, format!("u{u}"), "U"))
+        .collect();
+    let block = ryusch::input::Block {
+        name: s.name.clone(),
+        sheet: [420 * 1_000_000, 297 * 1_000_000],
+        parts,
+        ..Default::default()
+    };
+    let out = ryusch::engine::lay_out(&block).map_err(|r| crate::schem::refusal(&id, r))?;
+    let sid = ryusch::canvas::order(&out.layout)
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::new(Code::Internal, format!("symbol {id} laid out no sheet")))?;
+    Ok((at, id, sid, block, out.layout))
+}
+
+/// A lone symbol's sheet painted in `look`, without the region the
+/// engine draws round its parts: that frame isn't the symbol's.
+fn symbol_painted(
+    block: &ryusch::input::Block,
+    layout: &ryusch::layout::Layout,
+    sid: &str,
+    look: &ryusch::style::Look,
+) -> ryusch::paint::Painted {
+    let mut painted = ryusch::paint::sheet_in(block, layout, sid, look);
+    let (items, keys): (Vec<_>, Vec<_>) = std::mem::take(&mut painted.items)
+        .into_iter()
+        .zip(std::mem::take(&mut painted.owners))
+        .filter(|(_, k)| !k.as_deref().is_some_and(|k| k.starts_with("region:")))
+        .unzip();
+    painted.items = items;
+    painted.owners = keys;
+    painted
+}
+
+/// `symbol.render` (ryueda 19.E): a symbol of any library alone as SVG or
+/// PNG, cropped to what it draws, in `theme`; PNG at `scale` pixels a
+/// millimetre (4 by default), as `render` draws a sheet.
+pub fn symbol_render(
+    p: &Project,
+    target: &str,
+    theme: ryusch::style::Theme,
+    format: crate::schemcmd::Format,
+    scale: Option<f32>,
+) -> Result<ryu_session::rpc::Answer> {
+    let (at, _, sid, block, layout) = symbol_alone(p, target)?;
+    let lib = p.library(&self::target(target, ObjKind::Symbol)?.0)?;
+    let look = ryusch::style::Look::builtin(theme);
+    let svg = ryusch::svg::draw_with(
+        &block,
+        &layout,
+        &[sid.as_str()],
+        true,
+        &|_| look.clone(),
+        &|sid, look| symbol_painted(&block, &layout, sid, look),
+        None,
+    );
+    let (mime, bytes, px) = crate::schemcmd::encoded(svg, format, scale)?;
+    let mut v = json!({
+        "symbol": at,
+        "format": format,
+        "theme": theme,
+        "revision": lib.revision,
+    });
+    if let Some(px) = px {
+        v["scale"] = json!(px);
+    }
+    Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
+}
+
+/// `libcomp.datasheet` (ryueda 19.E): the datasheet to read for a library
+/// component (`<id>`, `lib/<alias>/libcomp/<id>`) or a placed one
+/// (`<block>/<component>`, its library component's): `url`, the maker's
+/// where given else the distributor's (null with neither), `source`
+/// (`maker`, `distributor`), both as written, and the library
+/// component's reference.
+pub fn libcomp_datasheet(p: &Project, text: &str) -> Result<Value> {
+    let not_found = |what: String| Error::new(Code::NotFound, what).with("reference", text);
+    let (at, c) = if text.starts_with("lib/") || !text.contains('/') {
+        let (alias, id) = self::target(text, ObjKind::Libcomp)?;
+        let at = ref_text(&alias, ObjKind::Libcomp, &id);
+        let l = p
+            .library(&alias)?
+            .components
+            .get(&id)
+            .ok_or_else(|| not_found(format!("{at} isn't in the library")))?;
+        let c = l
+            .item
+            .as_ref()
+            .map_err(|e| e.clone().with("reference", &at))?;
+        (at, c)
+    } else {
+        let (b, id) = crate::write::in_block(p, text, "component")?;
+        let placed = b
+            .components
+            .get(&id)
+            .ok_or_else(|| not_found(format!("block {} has no component {id}", b.id)))?
+            .item
+            .as_ref()
+            .map_err(|e| e.clone().with("reference", text))?;
+        let alias = placed.of.library.as_ref().map_or(SELF, Id::as_str);
+        (
+            ref_text(alias, ObjKind::Libcomp, &placed.of.id),
+            p.libcomp(SELF, &placed.of)?,
+        )
+    };
+    let (url, source) = match c.datasheet_url() {
+        Some((u, s)) => (Some(u), Some(s)),
+        None => (None, None),
+    };
+    Ok(json!({
+        "libcomp": at,
+        "url": url,
+        "source": source,
+        "maker_datasheet": c.maker_datasheet,
+        "datasheet": c.datasheet,
+    }))
+}
+
+/// `symbol.scene` (ryueda 19.E): a symbol of any library alone, its units
+/// laid out on one sheet and painted as `scene` paints a sheet in
+/// `theme`: the same `items` and `owners` (each unit's reference
+/// `<symbol>/u<n>`), nanometres, y up, with the drawn `bbox`, the paper's
+/// colours and its library's revision.
+pub fn symbol_scene(p: &Project, target: &str, theme: ryusch::style::Theme) -> Result<Value> {
+    use std::collections::BTreeSet;
+    let (at, id, sid, block, layout) = symbol_alone(p, target)?;
+    let lib = p.library(&self::target(target, ObjKind::Symbol)?.0)?;
+    let look = ryusch::style::Look::builtin(theme);
+    let painted = symbol_painted(&block, &layout, &sid, &look);
+    let parts: BTreeSet<&str> = block.parts.iter().map(|x| x.key.as_str()).collect();
+    let owned = crate::scene::owned(
+        &id,
+        &[],
+        [0, 0],
+        &painted,
+        &parts,
+        None,
+        &BTreeSet::new(),
+        &|_| None,
+        &|_| (Vec::new(), Vec::new()),
+    );
+    const STEP: i64 = 2_540_000;
+    let bbox_rect = painted
+        .items
+        .iter()
+        .filter_map(crate::scene::item_box)
+        .reduce(|a, b| a.union(b));
+    let bbox = bbox_rect.map(|r| json!([[r.min[0], r.min[1]], [r.max[0], r.max[1]]]));
+    let items: Value = serde_json::from_str(&owned.items)
+        .map_err(|e| Error::new(Code::Internal, format!("a symbol's items: {e}")))?;
+    let owners: Value = serde_json::from_str(&owned.owners)
+        .map_err(|e| Error::new(Code::Internal, format!("a symbol's owners: {e}")))?;
+    let name = layout
+        .sheets
+        .get(&sid)
+        .map(|s| s.name.clone())
+        .unwrap_or_default();
+    // The paper is what it draws, a grid step round it: the window reads a
+    // scene's paper as its extent.
+    let paper = bbox_rect.map(|r| {
+        [
+            [r.min[0] - STEP, r.min[1] - STEP],
+            [r.max[0] + STEP, r.max[1] + STEP],
+        ]
+    });
+    Ok(json!({
+        "schema": crate::OUTPUT_SCHEMA,
+        "symbol": at,
+        "block": id,
+        "name": name,
+        "units": block.parts.len(),
+        "theme": theme,
+        "sheet": sid,
+        "sheets": [{"sheet": sid, "name": name}],
+        "paper": {
+            "size": paper.map(|[a, b]| [b[0] - a[0], b[1] - a[1]]),
+            "rect": paper,
+            "colour": look.role(ryusch::style::Role::Paper).hex(),
+            "canvas": look.role(ryusch::style::Role::Canvas).hex(),
+        },
+        "pins": [],
+        "findings": [],
+        "bbox": bbox,
+        "items": items,
+        "owners": owners,
+        "revision": lib.revision,
+    }))
+}
+
 /// What a request gives of a library component: every field may be
 /// left out (an edit keeps what it doesn't give).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -938,6 +1277,9 @@ pub struct CompFields {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub datasheet: Option<String>,
+    /// The maker's datasheet, a URL (ryueda 19.E); `""` takes it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker_datasheet: Option<String>,
     /// Merged into the parameters; `null` removes one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameters: Option<serde_json::Map<String, Value>>,
@@ -1030,6 +1372,7 @@ fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
         (&f.value, &mut c.value),
         (&f.description, &mut c.description),
         (&f.datasheet, &mut c.datasheet),
+        (&f.maker_datasheet, &mut c.maker_datasheet),
         (&f.manufacturer, &mut c.manufacturer),
         (&f.mpn, &mut c.mpn),
     ] {
@@ -1488,6 +1831,7 @@ pub fn libcomp_create(
         value: String::new(),
         description: String::new(),
         datasheet: String::new(),
+        maker_datasheet: String::new(),
         parameters: Default::default(),
         manufacturer: String::new(),
         mpn: String::new(),
@@ -1775,6 +2119,7 @@ pub fn libcomp_create_made(
         value: String::new(),
         description: String::new(),
         datasheet: String::new(),
+        maker_datasheet: String::new(),
         parameters: Default::default(),
         manufacturer: String::new(),
         mpn: String::new(),
@@ -1948,6 +2293,8 @@ pub fn libcomp_list(p: &Project, library: Option<&str>) -> Result<Value> {
                     v["prefix"] = json!(c.prefix);
                     v["value"] = json!(c.value);
                     v["mpn"] = json!(c.mpn);
+                    // The Library tile filters by maker (ryueda 19.E).
+                    v["manufacturer"] = json!(c.manufacturer);
                     v["footprints"] = json!(c.footprints.len());
                     v["category"] = json!(c.category().0);
                 }
@@ -2088,7 +2435,7 @@ pub(crate) mod part_data_tests {
         assert_eq!(std::fs::read(&fp).unwrap(), before);
         let made = dir.path().join("board/library/footprints/tall.json");
         s.begin_dry();
-        footprint_create(&mut s, "Tall", Some("tall"), None, None, &[], None).unwrap();
+        footprint_create(&mut s, "Tall", Some("tall"), None, None, None, &[], None).unwrap();
         s.end_dry();
         assert!(!made.exists());
         let c = dir.path().join("board/library/components/c_1u.json");
@@ -2111,12 +2458,108 @@ pub(crate) mod part_data_tests {
         assert_ne!(std::fs::read(&fp).unwrap(), before);
     }
 
+    /// #1574: `footprint create --from` copies a footprint, canonical as
+    /// ryueda writes it, and applies the ops to the copy.
+    #[test]
+    fn a_footprint_is_made_from_another() {
+        let (dir, mut s) = session_with_capacitor();
+        let v = footprint_create(
+            &mut s,
+            "R_0402_one",
+            None,
+            Some("r_0402_1005metric"),
+            None,
+            None,
+            &[json!({"op": "remove", "pad": "p2"})],
+            None,
+        )
+        .unwrap();
+        assert_eq!(v["path"], "library/footprints/r_0402_one.json", "{v}");
+        let root = dir.path().join("board");
+        let rel = "library/footprints/r_0402_one.json";
+        let text = std::fs::read_to_string(root.join(rel)).unwrap();
+        let f: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(f["name"], "R_0402_one");
+        assert_eq!(f["pads"].as_object().unwrap().len(), 1, "{f}");
+        let p = crate::project::Project::load(&root).unwrap();
+        assert!(
+            crate::doctor::diagnose(&root, &p)
+                .iter()
+                .all(|i| !i.files.iter().any(|x| x == rel)),
+            "doctor names the copy"
+        );
+        // A footprint that isn't there is not_found.
+        let e =
+            footprint_create(&mut s, "X", None, Some("nope"), None, None, &[], None).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+    }
+
+    /// Q2274, review: a copy from another library keeps a model only where
+    /// this project has the same file at the same path; else it is refused
+    /// at the model, and accepted with the model removed.
+    #[test]
+    fn a_footprint_copied_from_another_library_keeps_only_this_projects_models() {
+        use crate::project::tests::{library_in, manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib) = (dir.path().join("board"), dir.path().join("lib"));
+        manifest(&lib, crate::project::ProjectKind::Library, &[]);
+        let other_step = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
+        for (p, b) in crate::library::tests::files(other_step) {
+            crate::source::write_atomic(&lib.join(p), b).unwrap();
+        }
+        manifest(
+            &board,
+            crate::project::ProjectKind::Design,
+            &[("passives", "../lib")],
+        );
+        library_in(&board);
+        let from = "lib/passives/footprint/r_0402_1005metric";
+        let create = |s: &mut Session, name: &str, ops: &[Value]| {
+            footprint_create(s, name, None, Some(from), None, None, ops, None)
+        };
+        let mut s = Session::open(&board).unwrap();
+        // This project's file at that path holds other bytes: refused.
+        let e = create(&mut s, "Copy", &[]).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert_eq!(e.details["pointer"], "/models/0", "{e:?}");
+        // With the model removed, accepted.
+        let v = create(&mut s, "Bare", &[json!({"op": "remove", "model": 0})]).unwrap();
+        let f: Value = serde_json::from_str(
+            &std::fs::read_to_string(board.join(v["path"].as_str().unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert!(f.get("models").is_none_or(|m| m == &json!([])), "{f}");
+        // The same file at the same path here: the model is kept.
+        crate::source::write_atomic(
+            &board.join("library/models/r_0402_1005metric.step"),
+            other_step,
+        )
+        .unwrap();
+        let mut s = Session::open(&board).unwrap();
+        let v = create(&mut s, "Kept", &[]).unwrap();
+        let f: Value = serde_json::from_str(
+            &std::fs::read_to_string(board.join(v["path"].as_str().unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(f["models"].as_array().map(Vec::len), Some(1), "{f}");
+    }
+
     /// A footprint's height (ryueda 9.C): set on create and edit, taken off
     /// with `none`, written at format 2 only while it has one.
     #[test]
     fn a_footprints_height_is_set_changed_and_taken_off() {
         let (dir, mut s) = session_with_capacitor();
-        footprint_create(&mut s, "Tall", Some("tall"), None, Some("1.2mm"), &[], None).unwrap();
+        footprint_create(
+            &mut s,
+            "Tall",
+            Some("tall"),
+            None,
+            None,
+            Some("1.2mm"),
+            &[],
+            None,
+        )
+        .unwrap();
         let path = dir.path().join("board/library/footprints/tall.json");
         let read = |p: &std::path::Path| -> Value {
             serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap()

@@ -172,6 +172,7 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("from", Str, "The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F)."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
         key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
@@ -292,6 +293,8 @@ details! {
         key("solids", Any, "The solids there are."),
         key("reference", Str, "The reference that resolved to nothing, as text."),
         alias("ref", "reference"),
+        key("closest", Arr, "The reference paths nearest it, nearest first (ryueda 15.D)."),
+        key("forms", Str, "The forms the argument takes (ryueda 15.D)."),
         key("entity", Str, "The entity reference asked for."),
         key("param", Str, "The parameter asked for, or the request parameter that named it."),
         alias("parameter", "param"),
@@ -413,6 +416,7 @@ details! {
         key("rule", Str, "The user rule's full layered ID taken (ryueda 18.D)."),
         key("project", Str, "The project ID taken."),
         key("view", Str, "The view taken."),
+        key("from", Str, "The check finding's ID a review already adopted, under `id` (ryueda 22.F)."),
     ],
     Internal => [
         key("kernel", Str, "What ryukei said, as text."),
@@ -474,6 +478,7 @@ details! {
         key("points", Any, "The points at fault."),
         key("role", Str, "The role the profile plays."),
         key("face", Str, "The face used as the profile."),
+        key("chars", Arr, "The characters at fault, by index in the text (a text's glyphs, ryucad 55.B)."),
     ],
     WrongPartKind => [
         key("part", Str, "The part of the wrong kind."),
@@ -496,6 +501,14 @@ details! {
         key("operation", Str, "The operation (`join`, `cut`, `intersect`)."),
         key("tool", Str, "The tool that touched nothing."),
         key("point", Str, "A hole's point or place whose tool it was."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
+    BeadEndLedOut => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose bead was led out."),
+        key("end", Str, "Which end of the path: `start` or `end`."),
+        key("length", Str, "The lead-out's length, in the project's unit."),
         key("seed", Str, "A pattern's seed whose instance it was."),
         key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
     ],
@@ -1093,6 +1106,11 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
         key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+        key("moved", Str, "The designator the advice moves, by its reference (#1488)."),
+        key("ref_at_nm", Arr, "Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres."),
+        key("part_at_nm", Arr, "Its part's place on the board, in nanometres."),
+        key("part_rotation_mdeg", Num, "Its part's rotation, in millidegrees: what `--ref-at` turns with."),
+        key("bottom", Bool, "Whether its part is on the bottom, so `--ref-at` is mirrored."),
     ],
     SilkTextSmall => [
         key("layer", Str, "The silk layer."),
@@ -1132,6 +1150,14 @@ details! {
         key("project", Str, "The project path the model names."),
         key("reason", Str, "`absolute`, `outside` or `missing`."),
     ],
+    MesherNotInstalled => [
+        key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
+    ],
+    MesherFailed => [
+        key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
+        key("error", Obj, "ryucad's own error, when it gave one."),
+        key("reason", Str, "`timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error."),
+    ],
     PcbaUnreadable => [
         key("reason", Str, "Why."),
     ],
@@ -1141,6 +1167,8 @@ details! {
     PcbaModelMissing => [
         key("occurrence", Str, "The part whose model it is."),
         key("file", Str, "The file the document names."),
+        key("footprint", Str, "The footprint whose model it is, as the design names it (ryueda's `board mcad`)."),
+        key("model", Str, "The model's path in its library (ryueda's `board mcad`)."),
     ],
     PcbaModelChanged => [
         key("occurrence", Str, "The part whose model it is."),
@@ -1306,10 +1334,24 @@ details! {
     RuleInvalid => [
         key("rule", Str, "The rule's full layered ID, when its file names one."),
     ],
+    AmbiguousRef => [
+        key("given", Str, "The reference as given."),
+        key("candidates", Arr, "Each object it names, in the form the command reads."),
+        key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
+    ],
+    RefSpelling => [
+        key("given", Str, "The reference as given."),
+        key("canonical", Str, "The object's own spelling, which it was read as."),
+    ],
     RuleOverridden => [
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),
         key("by", Any, "The instruction it gave way to, by ID; null where it couldn't hold at all."),
+        key("set", Num, "For a set rule the solve gave way: the value set, in nanometres."),
+        key("used", Num, "The value used instead, in nanometres."),
+        key("source", Str, "What the used value came from, such as `impedance:coupled-coated-microstrip`."),
+        key("net", Str, "The net it was solved for."),
+        key("layer", Str, "The copper layer it was solved on."),
     ],
     HarnessInvalid => [
         key("harness", Str, "The harness type, by its reference."),
@@ -1448,6 +1490,8 @@ details! {
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
         key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
+        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
+        key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -1518,6 +1562,11 @@ details! {
         key("segment", Num, "The segment's index."),
         key("available_nm", Num, "The length the legal meanders could add."),
         key("by", Str, "What blocked the next meander, by its board reference."),
+        key(
+            "fits",
+            Arr,
+            "What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).",
+        ),
     ],
     TuneShort => [
         key("track", Str, "The track, by its board reference."),
@@ -1571,6 +1620,7 @@ details! {
         key("layer", Str, "The track's layer."),
         key("reference", Str, "The reference layer that doesn't cover it."),
         key("uncertain", Bool, "Whether the cover is within the fill's error bound."),
+        key("by", Arr, "The other nets' vias whose holes made the void, by board reference (ryueda 17.D)."),
     ],
     DrcReferenceSplit => [
         key("track", Str, "The track, by ID."),
@@ -1641,6 +1691,8 @@ details! {
             Str,
             "Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.",
         ),
+        key("gap_nm", Num, "The connection's thermal gap (ryueda 15.E)."),
+        key("spoke_nm", Num, "The connection's spoke width (ryueda 15.E)."),
     ],
     PourNeck => [
         key("net", Str, "The pour's net."),
@@ -2098,6 +2150,23 @@ details! {
         key("layers", Arr, "The copper layers it lies on."),
         key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
     ],
+    // ryueda-release 3p2.C.
+    NoteTooLong => [
+        key("limit", Num, "The most characters a note holds."),
+        key("length", Num, "The note's characters."),
+        key("instruction", Str, "The instruction as written."),
+    ],
+    TitleBlockPropertyUnset => [
+        key("field", Str, "The title-block field: `title`, `number`, `revision`, `date` or `organisation`."),
+        key("property", Str, "The `{property}` its template names that nothing sets."),
+        key("layer", Str, "The style that set the field: `project` or `organisation`."),
+        key("template", Str, "The field's template as the style writes it."),
+    ],
+    ReleaseBranchMissing => [
+        key("release_branch", Str, "The release branch the PDM settings name."),
+        key("current", Str, "The branch checked out, if any."),
+        key("branches", Arr, "The local and remote branches the repository has."),
+    ],
     // ryueda's design import (design 1145). Shared with ryueda 12, which
     // raises it for library fields it can't map: whichever lands second
     // reuses it.
@@ -2344,6 +2413,19 @@ details! {
         key("net", Str, "The reference as written."),
         key("sim", Str, "The testbench."),
         key("design", Str, "The design it was looked for in."),
+        key("closest", Arr, "Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E)."),
+        key("forms", Arr, "For a `node:` reference, the testbench's own nodes (`node:drv`)."),
+    ],
+    SimNetTied => [
+        key("sim", Str, "The testbench."),
+        key("net", Str, "The net tied, as a testbench writes it (`rail:vin`)."),
+        key("left_out", Arr, "The parts left out that touched it: `{component, refdes, how}`."),
+        key("ohms", Num, "The tie's resistance to ground."),
+    ],
+    SimUnsettled => [
+        key("sim", Str, "The testbench."),
+        key("analysis", Str, "The transient."),
+        key("max", Num, "Where it stopped, its `max`, in seconds."),
     ],
     // Signal integrity (ryueda 12.D, design 1144): Touchstone files,
     // channels from the routed board, and their findings.
@@ -2469,6 +2551,7 @@ details! {
     PiNoData => [
         key("rail", Str, "The rail."),
         key("reason", Str, "Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`."),
+        key("setup", Bool, "Always true: the board's setup lacks it, not its copper (ryueda 22.F)."),
     ],
     PiUnconverged => [
         key("rail", Str, "The rail."),
@@ -2540,6 +2623,11 @@ details! {
         key("finding", Str, "The finding."),
         key("refs", Arr, "Its references that no longer resolve."),
     ],
+    ReviewNotReady => [
+        key("review", Str, "The review whose verdict it is."),
+        key("summary", Str, "The verdict's summary."),
+        key("stale", Bool, "Whether the files moved since the verdict was given."),
+    ],
     ReviewRecordNotFound => [
         key("review", Str, "The review asked for."),
         key("finding", Str, "The finding asked for, when one was."),
@@ -2598,6 +2686,39 @@ details! {
     ReferenceQueryAmbiguous => [
         key("query", Str, "The query, after `query:`; `pointer` is the field that held it."),
         key("matches", Arr, "Every reference it matched, sorted."),
+    ],
+    FontMissing => [
+        key("font", Str, "The font asked for: a bundled name or ID, or a project file's path."),
+        key("bundled", Arr, "The bundled font IDs there are."),
+        key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    FontMismatch => [
+        key("font", Str, "The project font file's path."),
+        key("recorded", Str, "The BLAKE3 its text recorded."),
+        key("found", Str, "The BLAKE3 of the file as it is."),
+        key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    FontUnsupported => [
+        key("font", Str, "The font: a bundled ID or a project file's path."),
+        key("reason", Str, "Why, as a word agents branch on (`collection`, `cff2`, `no_outlines`, `no_cap_height`, `unreadable`)."),
+        key("entity", Str, "The text that names it."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    GlyphMissing => [
+        key("font", Str, "The font: a bundled ID or a project file's path."),
+        key("chars", Arr, "The characters it has no glyph for, in order of first use."),
+        key("entity", Str, "The text at fault."),
+        key("feature", Str, "The sketch that holds the text."),
+    ],
+    TextIslands => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The cut."),
+        key("target", Str, "The solid it cut."),
+        key("entities", Arr, "The text entities in its profile."),
+        key("lumps_before", Num, "The target's lumps before the cut."),
+        key("lumps_after", Num, "Its lumps after it."),
     ],
 }
 
@@ -3133,6 +3254,8 @@ mod tests {
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
+            Code::MesherNotInstalled,
+            Code::MesherFailed,
             Code::PcbaUnreadable,
             Code::PcbaFormatTooNew,
             Code::PcbaModelMissing,
@@ -3207,6 +3330,10 @@ mod tests {
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
             Code::CopperDangling,
+            Code::NetAmbiguous,
+            Code::NoteTooLong,
+            Code::TitleBlockPropertyUnset,
+            Code::ReleaseBranchMissing,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

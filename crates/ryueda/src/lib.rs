@@ -17,7 +17,9 @@ pub use ryu_doc::{canonical, error, expr, id, source, units};
 /// answers it as `schema_outputs`, so a tool can ask once.
 ///
 /// 2: `merge status`'s `already_failing` grouped by code (ryueda 22.A).
-pub const OUTPUT_SCHEMA: u64 = 2;
+/// 3: `check` answers its report with `passed`, not as `check_failed`
+/// (ryueda 22.F); the CLI still exits 1 when it doesn't pass.
+pub const OUTPUT_SCHEMA: u64 = 3;
 
 pub mod activity;
 pub mod altium;
@@ -25,6 +27,7 @@ pub mod anchor;
 pub mod annotate;
 pub mod batch;
 pub mod board;
+pub mod browse;
 pub mod busname;
 pub mod cascade;
 pub mod checks;
@@ -69,6 +72,7 @@ pub mod libimport;
 pub mod library;
 pub mod lint;
 pub mod merge;
+pub mod mesher;
 pub mod name;
 pub mod net;
 pub mod netlist;

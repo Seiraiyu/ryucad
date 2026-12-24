@@ -95,35 +95,15 @@ pub fn releases_or_none(session: &mut Session) -> Releases {
     history(session).map(|(_, r)| r).unwrap_or_default()
 }
 
-/// `release_branch_missing` (a warning, source `release`; #1167): the
-/// catalogue has records, but the release branch it names isn't in the
-/// repository, so none can become official. Names the branch checked
-/// out, which `settings edit --release-branch` can make it.
+/// `release_branch_missing` (#1167): ryupdm's, shared with ryueda (#1473).
 fn branch_finding(session: &Session, repo: &Repo, releases: &Releases) -> Option<Value> {
-    if releases.branch.is_some() {
-        return None;
-    }
-    let files = session.snapshot();
-    if Records::read_in(&files, NAME).ok()?.entries.is_empty() {
-        return None;
-    }
-    let b = Config::read_in(&files, NAME).ok()?.release_branch;
-    let current = repo.branch().ok().flatten();
-    let hint = match &current {
-        Some(c) if *c != b => {
-            format!("; `ryuplm settings edit --release-branch {c}` makes {c} the release branch")
-        }
-        _ => String::new(),
-    };
-    Some(json!({
-        "code": "release_branch_missing",
-        "severity": "warning",
-        "source": "release",
-        "message": format!(
-            "the release branch {b} isn't in this repository (neither origin/{b} nor {b}), so no record becomes official{hint}"
-        ),
-        "details": {"release_branch": b, "current": current},
-    }))
+    ryupdm::release::branch_finding(
+        &session.snapshot(),
+        NAME,
+        "ryuplm settings edit",
+        repo,
+        releases,
+    )
 }
 
 /// `item` or `document`: what `id` is in the catalogue now.

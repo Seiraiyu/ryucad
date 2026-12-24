@@ -137,6 +137,10 @@ feature/mate-revolute-limits.json
 feature/mate-revolute.json
 feature/project-parameter-wall.json
 feature/project-parameters.json
+feature/seed-text-emboss.json
+feature/seed-text-engrave.json
+feature/seed-text-sketch.json
+feature/seed-text-tight.json
 hole_spec/19e1d1c77f8bd5488ac4314766b44e8355fd624b
 hole_spec/1b6e1a56cdd3582eb19311fcb585dd0e1d7d6be5
 hole_spec/29016918e22aeadd0667c6a157ecd3320687efde

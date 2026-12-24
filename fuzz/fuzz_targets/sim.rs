@@ -2,7 +2,8 @@
 //! (`sims/t.json`) of a fixed small design, either the bytes themselves
 //! or a template whose every choice the bytes make (sources, waves,
 //! loads, analyses, probes, measures, caps; values good and bad, nets
-//! that are and aren't there), loaded with the design. Loading never
+//! that are and aren't there; nodes of its own and automatic stops,
+//! 22.E), loaded with the design. Loading never
 //! fails on what the file holds; the file reads or is a typed refusal;
 //! its checks (`bench::judge`, `bench::judge_in`) give the same faults
 //! twice, each with its declared details. A testbench they judge clean
@@ -174,6 +175,8 @@ const FRACTIONS: [f64; 8] = [0.1, 0.3, 0.5, 0.7, 0.9, 0.0, 1.5, -1.0];
 struct Choose<'a, 'b> {
     b: &'a mut Bytes<'b>,
     bad: bool,
+    /// The testbench's own nodes (22.E): `n0`, `n1`.
+    nodes: usize,
 }
 
 impl Choose<'_, '_> {
@@ -208,7 +211,15 @@ impl Choose<'_, '_> {
         }
     }
 
+    /// A design net, a node of the testbench's own now and then (22.E),
+    /// or one that isn't there.
     fn net(&mut self) -> Value {
+        if self.nodes > 0 && self.sometimes(3) {
+            if self.wrong() {
+                return json!("node:n9");
+            }
+            return json!(format!("node:n{}", self.next() % self.nodes));
+        }
         json!(self.one(&NETS, &BAD_NETS))
     }
 
@@ -234,7 +245,11 @@ impl Choose<'_, '_> {
 /// parameter or field).
 fn template(bytes: &mut Bytes) -> Vec<u8> {
     let bad = bytes.next() % 4 == 3;
-    let mut c = Choose { b: bytes, bad };
+    let mut c = Choose {
+        b: bytes,
+        bad,
+        nodes: 0,
+    };
     let mut v = json!({
         "name": "T",
         "design": c.one(&["d"], &["nope"]),
@@ -242,6 +257,12 @@ fn template(bytes: &mut Bytes) -> Vec<u8> {
     });
     if c.sometimes(8) {
         v["scope"] = json!(c.one(&["top"], &["x1", ""]));
+    }
+    // Zero to two nodes of its own (22.E).
+    if c.sometimes(4) {
+        c.nodes = 1 + c.next() % 2;
+        let nodes: Vec<Value> = (0..c.nodes).map(|k| json!({"id": format!("n{k}")})).collect();
+        v["nodes"] = json!(nodes);
     }
     let sources_n = 1 + c.next() % 2;
     let mut sources = Vec::new();
@@ -339,7 +360,19 @@ fn template(bytes: &mut Bytes) -> Vec<u8> {
                 a["points_per_decade"] = json!(1 + c.next() % 20);
             }
             "tran" => {
-                a["stop"] = c.value(&TIMES[3..]);
+                // An automatic stop with its max now and then (22.E);
+                // a max without it, or none with it, when bad.
+                if c.sometimes(4) {
+                    a["stop"] = json!("auto");
+                    if !c.wrong() {
+                        a["max"] = c.value(&TIMES[3..]);
+                    }
+                } else {
+                    a["stop"] = c.value(&TIMES[3..]);
+                    if c.wrong() {
+                        a["max"] = c.value(&TIMES[3..]);
+                    }
+                }
                 for field in ["step", "start", "max_step"] {
                     if c.sometimes(3) {
                         a[field] = c.value(&TIMES);
@@ -452,7 +485,13 @@ fn template(bytes: &mut Bytes) -> Vec<u8> {
         v["limits"] = json!({"time_points": cap(), "freq_points": cap(), "elements": cap()});
     }
     v["kind"] = json!("ryueda.sim");
-    v["format"] = json!(if c.wrong() { 2 } else { 1 });
+    v["format"] = json!(if c.wrong() {
+        3
+    } else if bench::needs_2(&v) {
+        2
+    } else {
+        1
+    });
     if c.wrong() {
         v["extra"] = json!(1);
     }
@@ -492,7 +531,9 @@ fn simulate(p: &Project, id: &Id, b: &bench::Bench) -> Result<(String, String), 
     };
     let n = ryueda::netlist::flatten(p, &b.design).map_err(refused)?;
     let built = circuit::build(p, &n, id, b).map_err(refused)?;
-    let ran = run::simulate(
+    // Through the bench, so its automatic stops run (22.E).
+    let ran = run::simulate_bench(
+        Some(b),
         &built,
         id.as_str(),
         capped(b),
@@ -508,6 +549,7 @@ fn simulate(p: &Project, id: &Id, b: &bench::Bench) -> Result<(String, String), 
     let ask = run::Ask {
         brief: false,
         files: true,
+        suggest: false,
     };
     let answer = run::answer(p, id, b, &built, &ran, ask);
     assert!(answer["passed"].is_boolean(), "{answer}");

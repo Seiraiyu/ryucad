@@ -96,6 +96,9 @@ pub fn of(method: &str) -> Option<Value> {
                 ("doctor", ARRAY()),
                 ("errors", COUNT()),
                 ("warnings", COUNT()),
+                // Whether it passed: the report is the answer either way
+                // (ryueda 22.F, schema 3).
+                ("passed", BOOL()),
             ],
             &[
                 ("release", ARRAY()),
@@ -269,6 +272,7 @@ pub fn of(method: &str) -> Option<Value> {
                 ("layers", ANY()),
                 ("owners", ANY()),
                 ("ratsnest", ARRAY()),
+                ("nets", OBJECT()),
                 ("findings", ARRAY()),
                 ("unplaced", ARRAY()),
                 ("errors", COUNT()),

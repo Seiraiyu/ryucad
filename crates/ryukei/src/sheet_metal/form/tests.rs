@@ -1331,40 +1331,90 @@ fn arc_ending_chain() -> Vec<crate::sweep::Segment> {
     ]
 }
 
-/// A square or ramp end after an arc is refused as the form's length
-/// (question 2034): its pieces would meet the sweep's tori tangent along
-/// the section, which the union can't settle. At either end, round or
-/// flat, up or down; a round end there still builds elsewhere.
+/// A square or ramp end after an arc runs on straight first (#1715,
+/// question 2034): its pieces meet the sweep on a straight run's
+/// cylinders and planes, never tangent to its tori. At either end, round
+/// or flat, up or down: built, sound, and inside its footprint's box (the
+/// lead-out with it).
 #[test]
-fn square_and_ramp_ends_after_an_arc_are_refused_as_the_length() {
+fn square_and_ramp_ends_close_a_path_ending_in_an_arc() {
     use super::super::BeadEnd::{Open, Ramp, Square};
     use super::super::BeadProfile::{Flat, Round};
     let run = 0.0015;
+    let mut res = Vec::new();
     for up in [true, false] {
         for (p, end) in [(Round, Square), (Flat, Square), (Flat, Ramp { run })] {
             for ends in [[Open, end], [end, Open]] {
-                let mut chain = arc_ending_chain();
-                if ends[0] != Open {
-                    // The arc first: the same path run the other way.
-                    chain = chain
-                        .iter()
-                        .rev()
-                        .map(|g| super::chain::reversed(g, g.key.0).unwrap())
-                        .collect();
-                }
                 let s = FormSpec {
-                    chain,
+                    chain: arc_chain_at(ends[0] != Open),
                     ..open_bead_at(up, p, ends)
                 };
-                let what = match super::tools::tools(OpKey(3), OpKey(4), &s, T) {
-                    Err(crate::Error::InvalidSheetMetal(SheetMetalError::BadFormSize {
-                        what,
-                        ..
-                    })) => Some(what),
-                    _ => None,
+                let r = super::tools::tools(OpKey(3), OpKey(4), &s, T);
+                let (fp, _) = super::form_footprint(&s, T).unwrap();
+                let bx = |f: fn(f64, f64) -> f64, g: fn(&Point3) -> f64, z: f64| {
+                    fp.iter().map(g).fold(z, f)
                 };
-                assert_eq!(what, Some(crate::FormSize::Length), "{up} {p:?} {ends:?}");
+                let (x0, x1) = (bx(f64::min, |p| p.x, 1.0), bx(f64::max, |p| p.x, -1.0));
+                let (y0, y1) = (bx(f64::min, |p| p.y, 1.0), bx(f64::max, |p| p.y, -1.0));
+                let ok = r.as_ref().is_ok_and(|(piece, cut, _)| {
+                    let inside = piece.vertices().all(|v| {
+                        let q = piece.vertex(v).unwrap().point;
+                        q.x >= x0 - 1e-9 && q.x <= x1 + 1e-9 && q.y >= y0 - 1e-9 && q.y <= y1 + 1e-9
+                    });
+                    inside
+                        && crate::check::check(piece).is_empty()
+                        && crate::check::check(cut).is_empty()
+                });
+                res.push(format!("{up} {p:?} {ends:?}: {ok} {:?}", r.err()));
             }
         }
     }
+    assert!(res.iter().all(|r| r.contains(": true")), "{res:#?}");
+}
+
+/// The arc-ending path, or run the other way so the arc comes first.
+fn arc_chain_at(arc_first: bool) -> Vec<crate::sweep::Segment> {
+    let chain = arc_ending_chain();
+    if !arc_first {
+        return chain;
+    }
+    chain
+        .iter()
+        .rev()
+        .map(|g| super::chain::reversed(g, g.key.0).unwrap())
+        .collect()
+}
+
+/// The lead-out's length at each end (#1715): a sheet's thickness before
+/// a square end, and a ramp's back besides; none after a line, at a
+/// round or open end, or on another form.
+#[test]
+fn a_lead_out_is_a_thickness_and_a_ramps_back() {
+    use super::super::BeadEnd::{Open, Ramp, Round, Square};
+    use super::super::BeadProfile::Flat;
+    let run = 0.0015;
+    let at = |arc_first: bool, ends| FormSpec {
+        chain: arc_chain_at(arc_first),
+        ..open_bead_at(true, Flat, ends)
+    };
+    assert_eq!(
+        super::bead_lead_outs(&at(false, [Open, Square]), T),
+        [None, Some(T)]
+    );
+    assert_eq!(
+        super::bead_lead_outs(&at(true, [Square, Open]), T),
+        [Some(T), None]
+    );
+    let s = at(false, [Square, Ramp { run }]);
+    let back = super::tools::ramp_back(&s, T, run);
+    assert!(back > T);
+    // The line end has none; the ramp after the arc its back besides.
+    assert_eq!(super::bead_lead_outs(&s, T), [None, Some(T + back)]);
+    assert_eq!(
+        super::bead_lead_outs(&at(false, [Open, Round]), T),
+        [None, None]
+    );
+    // A path ending in lines has none at all.
+    let straight = open_bead_at(true, Flat, [Square, Ramp { run }]);
+    assert_eq!(super::bead_lead_outs(&straight, T), [None, None]);
 }

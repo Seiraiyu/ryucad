@@ -38,6 +38,9 @@ fn property_problems(pdm: &ryupdm::props::Pdm, part: &Id, config: &Config) -> Ve
         (Ok(_), None) => return Vec::new(),
     };
     let mut out: Vec<Value> = pp.faults.iter().map(|e| json!(e)).collect();
+    if props.values.contains_key("role") {
+        out.push(json!(super::role_unsupported(part)));
+    }
     for name in ryupdm::props::missing(config, &props) {
         out.push(json!(
             Error::new(
@@ -242,6 +245,7 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
     use crate::fault::Fault;
     let cats = session.catalogues()?;
     let root = session.root().to_path_buf();
+    let reads = crate::dreview::record::reads(session, Some(part));
     let p = session.project();
     let errors = |list: Vec<Fault>| -> Vec<Value> {
         list.iter()
@@ -252,7 +256,11 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
     r.problems.extend(errors(p.faults()));
     // Its recorded reviews' open errors (ryueda 12.F).
     r.problems
-        .extend(errors(crate::dreview::record::check_faults(p, Some(part))));
+        .extend(errors(crate::dreview::record::check_faults(
+            p,
+            Some(part),
+            &reads,
+        )));
     r.problems.extend(errors(
         crate::doctor::diagnose(&root, p)
             .iter()
@@ -926,7 +934,23 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
         v["inherited"] = json!(show(inherited));
         v["forked_from"] = json!(f);
     }
+    if let Some(m) = repo
+        .as_ref()
+        .and_then(|repo| branch_finding(&files, repo, &releases))
+    {
+        v["findings"] = json!([m]);
+    }
     Ok(v)
+}
+
+/// `release_branch_missing` (#1473): ryupdm's warning, as ryuplm gives it,
+/// naming ryueda's settings command.
+fn branch_finding(
+    files: &dyn ryu_doc::source::Source,
+    repo: &crate::git::Repo,
+    releases: &Releases,
+) -> Option<Value> {
+    ryupdm::release::branch_finding(files, NAME, "ryueda pdm configure", repo, releases)
 }
 
 /// The release findings for the project (`schema: 1` each, with
@@ -935,8 +959,10 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
 pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
     let files = session.snapshot();
     let root = session.root().to_path_buf();
+    let mut missing = None;
     let found = match super::history(session) {
         Ok((repo, releases)) => {
+            missing = branch_finding(&files, &repo, &releases);
             let h = ryupdm::check::History {
                 repo: repo.gix(),
                 prefix: repo.prefix(),
@@ -955,14 +981,16 @@ pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
         }
         Err(e) => return Err(e),
     };
-    Ok(found
+    let mut out: Vec<Value> = found
         .iter()
         .map(|f| {
             let mut v = f.to_json();
             v["source"] = json!("release");
             v
         })
-        .collect())
+        .collect();
+    out.extend(missing);
+    Ok(out)
 }
 
 /// `release.check`: the release checks, reported as `check` reports,
@@ -1010,7 +1038,11 @@ pub fn check(session: &mut Session, again: bool) -> Result<Value> {
 /// Records under approval rules are left to the hosted service.
 pub fn sync(session: &mut Session) -> Result<Value> {
     let (repo, releases) = super::history(session)?;
-    ryupdm::release::sync(repo.gix(), &releases, NAME)
+    let mut v = ryupdm::release::sync(repo.gix(), &releases, NAME)?;
+    if let Some(m) = branch_finding(&session.snapshot(), &repo, &releases) {
+        v["findings"] = json!([m]);
+    }
+    Ok(v)
 }
 
 /// What parts' release states and tags move with: the PDM revision and
@@ -1195,6 +1227,22 @@ mod tests {
         )
         .unwrap();
         s.reload().unwrap();
+    }
+
+    #[test]
+    fn a_reference_role_is_a_release_problem() {
+        let mut files: std::collections::BTreeMap<String, Vec<u8>> = Default::default();
+        files.insert(
+            "properties/d.json".into(),
+            br#"{"format":3,"kind":"ryupdm.properties","number":"100-0001","role":"reference"}"#
+                .to_vec(),
+        );
+        let d = Id::parse("d", "part").unwrap();
+        let pdm =
+            ryupdm::props::Pdm::of_for::<crate::Eda>(&files, [d.clone()], ryu_doc::units::Unit::Mm);
+        let p = property_problems(&pdm, &d, &Config::default());
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(p[0].to_string().contains("\"role\""), "{p:?}");
     }
 
     #[test]
@@ -1418,8 +1466,18 @@ mod tests {
         // ryueda check reports nothing of releases while none is wrong.
         let cats = s.catalogues().unwrap();
         let f = findings(&mut s, false).unwrap();
-        let v =
-            crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[], None, None).unwrap();
+        let v = crate::erc::check_project(
+            s.project(),
+            &cats,
+            &[],
+            &f,
+            &[],
+            &[],
+            None,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
         assert!(v.get("release").is_none(), "{v}");
         let at = s.root().join("library/components/r_100k.json");
         let mut v: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
@@ -1437,12 +1495,19 @@ mod tests {
         assert!(codes.contains(&"release_stale"), "{codes:?}");
         // `ryueda check` reports them as its `release` section.
         let f = findings(&mut s, false).unwrap();
-        let e = crate::erc::check_project(s.project(), &cats, &[], &f, &[], &[], None, None)
-            .unwrap_err();
-        assert!(
-            e.details["report"]["release"]
-                .as_array()
-                .is_some_and(|l| !l.is_empty())
-        );
+        let e = crate::erc::check_project(
+            s.project(),
+            &cats,
+            &[],
+            &f,
+            &[],
+            &[],
+            None,
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(e["passed"], false, "{e}");
+        assert!(e["release"].as_array().is_some_and(|l| !l.is_empty()));
     }
 }

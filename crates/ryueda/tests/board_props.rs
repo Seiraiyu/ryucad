@@ -2919,6 +2919,7 @@ fn unroutes_remove_only_copper_and_queries_are_deterministic() {
             let near = ryueda::board::near::within(
                 &c.conn,
                 &c.shapes,
+                Some(&c.rules),
                 &ryueda::board::near::From::Point(mid),
                 5_000_000,
                 &Default::default(),

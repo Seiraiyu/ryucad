@@ -41,9 +41,10 @@ pub const OPS_HELP: &str = r#"Ops (a JSON list, applied in order, all or nothing
                                                null removes an optional one
   {"op": "remove", "<member>": "<id>"}          remove it
   {"op": "set", "name"|"ground"|"scope"|"limits": ...}   the testbench's own
-<member> is one of source, load, model (named by its file), analysis,
-probe, measure. Net references are the netlist's IDs (sda, rail:gnd,
-s1/port:sda; `ryueda netlist` lists them). Values are text with their
+<member> is one of node, source, load, model (named by its file),
+analysis, probe, measure. Net references are the netlist's IDs (sda,
+rail:gnd, s1/port:sda; `ryueda sim nets` lists them as a testbench
+writes them), or node:<id>, a node of the testbench's own. Values are text with their
 units ("3.3 V", "10 ns", "100 pF", "4k7", "1 kHz"); a bare number is in
 the SI unit ("10n"). IDs are 1 to 63 of a-z, 0-9, _ and -.
 
@@ -53,6 +54,17 @@ Testbench's own fields:
   "scope"    a block occurrence's instance path (s1): only its parts run
   "limits"   caps on a run: {"time_points", "freq_points",
              "sweep_points", "elements"}, positive integers
+
+node: a node of the testbench's own, between the design's nets, for a
+  fixture: a driver behind its resistance, a filter on a probe. Written
+  node:<id> wherever a net is taken (a source's or load's "at", a
+  probe's "net"); never "ground". At least two sources or loads touch it.
+  "description"  what it is, optional
+  An open-drain driver behind 25 ohm: {"op": "add", "node": "drv"},
+  {"op": "add", "source": "pull", "kind": "v", "at": ["node:drv",
+  "rail:gnd"], "wave": {"pulse": ["3.3 V", "0", "0", "1 ns", "1 ns",
+  "1 us", "2 us"]}}, {"op": "add", "load": "rdrv", "kind": "r", "at":
+  ["node:drv", "sda"], "value": "25 ohm"}
 
 source: an independent source between two nets
   "kind"     "v" or "i"
@@ -99,8 +111,13 @@ analysis: run in the order written
                     unit, all required
              "ac"   "from", "to" (frequencies, from > 0), and
                     "points_per_decade" (an integer), all required
-             "tran" "stop" (a time) required; "start" (the first time
-                    kept), "step" (the printing step) and "max_step"
+             "tran" "stop" (a time, or "auto") required; with "auto",
+                    "max" (the latest time) required: it stops at the
+                    first print point after which every measure on it
+                    has a value and every probe has stayed within 0.1 %
+                    of its range so far for the last quarter of the time
+                    since the last source breakpoint; "start" (the first
+                    time kept), "step" (the printing step) and "max_step"
                     (the largest step taken) optional
 
 probe: exactly one of
@@ -168,7 +185,37 @@ Example: {"op": "add", "measure": "rise", "of": "sda", "what":
 pub const SIMS: &str = "sims";
 /// A testbench's kind and format.
 pub const KIND: &str = "ryueda.sim";
-pub const FORMAT: u64 = 1;
+/// The newest format read: 2 holds what 22.E brings (`nodes`, a
+/// transient's `stop: "auto"` and `max`). A file is written at 1 unless
+/// it holds them ([`needs_2`]), so a ryueda before 22.E reads every
+/// other, and answers `format_too_new` for these rather than
+/// `invalid_document`.
+pub const FORMAT: u64 = 2;
+
+/// The prefix of a testbench node's reference: `node:drv` (22.E). No
+/// design net's reference takes it: a design-local net ID holds no `:`
+/// but as `rail:`, and a reference with a design's prefix is localised
+/// unless it starts with `node:`.
+pub const NODE: &str = "node:";
+
+/// The testbench node `text` names (`node:drv` is `drv`), if it names
+/// one.
+pub fn bench_node(text: &str) -> Option<&str> {
+    text.strip_prefix(NODE)
+}
+
+/// A transient's `stop` that runs until the probes settle (22.E).
+pub const AUTO: &str = "auto";
+
+/// Whether testbench `v` (its JSON) holds what format 2 brings: nodes,
+/// or a transient stopped automatically or with a `max`.
+pub fn needs_2(v: &serde_json::Value) -> bool {
+    v.get("nodes").is_some()
+        || v["analyses"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|x| x.get("max").is_some() || x["stop"] == AUTO)
+        })
+}
 
 /// A testbench's path: `sims/<id>.json`.
 pub fn path_of(id: &Id) -> String {
@@ -192,6 +239,11 @@ pub struct Bench {
     /// absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// Nodes of its own (22.E), between design nets: a driver's output
+    /// behind its resistance, an RC filter's middle. Written `node:<id>`
+    /// wherever a net reference is taken; the circuit's `bench_<id>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<BenchNode>,
     /// The stimulus, in the order written.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<SourceDef>,
@@ -216,6 +268,15 @@ pub struct Bench {
     /// (`ryu_spice::core::Limits`); each absent cap is the default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<Caps>,
+}
+
+/// A testbench's own node (22.E).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BenchNode {
+    pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
 }
 
 /// A source's kind: a voltage or a current.
@@ -392,6 +453,10 @@ pub struct Analysis {
     /// `tran`: the largest step taken.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_step: Option<String>,
+    /// The latest a transient with `stop: "auto"` runs to (22.E):
+    /// required with `auto`, refused without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<String>,
 }
 
 /// What a probe keeps: exactly one of a net's voltage (to ground), a
@@ -767,7 +832,11 @@ impl Bench {
     /// Its net references without the design's prefix (`board:sda` is
     /// `sda`), as it is written.
     pub fn localised(mut self) -> Bench {
-        let local = |s: &mut String, d: &Id| *s = crate::board::occ::local(d, s);
+        let local = |s: &mut String, d: &Id| {
+            if bench_node(s).is_none() {
+                *s = crate::board::occ::local(d, s);
+            }
+        };
         let d = self.design.clone();
         local(&mut self.ground, &d);
         for s in &mut self.sources {
@@ -935,6 +1004,15 @@ pub fn judge(b: &Bench) -> Vec<Fault> {
     );
     duplicates(
         &mut out,
+        b.nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (format!("/nodes/{i}/id"), &n.id)),
+        "nodes",
+    );
+    judge_nodes(&mut out, b);
+    duplicates(
+        &mut out,
         b.analyses
             .iter()
             .enumerate()
@@ -1029,6 +1107,66 @@ pub fn judge(b: &Bench) -> Vec<Fault> {
         }
     }
     out
+}
+
+/// The faults of a testbench's own nodes (22.E): `ground` naming one (a
+/// fixture is grounded where the design is), a `node:` reference to a
+/// node it doesn't declare (`sim_net_not_found`, its `forms` the nodes
+/// it has), and a node no element or one element only touches, which
+/// would leave the circuit's matrix singular.
+fn judge_nodes(out: &mut Vec<Fault>, b: &Bench) {
+    if bench_node(&b.ground).is_some() {
+        out.push(shape(
+            "/ground",
+            "ground_bench_node",
+            format!(
+                "ground {} is a testbench node; a testbench is grounded at one of its design's nets",
+                b.ground
+            ),
+        ));
+    }
+    let forms: Vec<String> = b.nodes.iter().map(|n| format!("{NODE}{}", n.id)).collect();
+    for (pointer, text) in b.net_refs() {
+        if let Some(id) = bench_node(text)
+            && pointer != "/ground"
+            && !b.nodes.iter().any(|n| n.id.as_str() == id)
+        {
+            out.push(
+                Fault::error(
+                    Code::SimNetNotFound,
+                    format!("the testbench has no node {id}; its nodes are {forms:?}"),
+                )
+                .with("net", text)
+                .with("forms", &forms)
+                .with("pointer", pointer),
+            );
+        }
+    }
+    for (i, n) in b.nodes.iter().enumerate() {
+        let me = format!("{NODE}{}", n.id);
+        let touches = b.sources.iter().filter(|s| s.at.contains(&me)).count()
+            + b.loads.iter().filter(|l| l.at.contains(&me)).count();
+        if touches < 2 {
+            out.push(shape(
+                &format!("/nodes/{i}"),
+                "node_dangling",
+                format!(
+                    "testbench node {} is touched by {touches} source or load; it needs two, or the circuit has no solution",
+                    n.id
+                ),
+            ));
+        }
+    }
+}
+
+/// Up to three of `nets` nearest `text` by edit distance, nearest
+/// first, then by name (22.E).
+pub(crate) fn closest<'a>(nets: impl Iterator<Item = &'a String>, text: &str) -> Vec<String> {
+    let mut scored: Vec<(usize, &String)> =
+        nets.map(|n| (crate::refs::distance(text, n), n)).collect();
+    scored.sort();
+    scored.dedup();
+    scored.into_iter().take(3).map(|(_, n)| n.clone()).collect()
 }
 
 /// The fault of a name the testbench doesn't have, listing those it has.
@@ -1144,7 +1282,7 @@ fn judge_source(out: &mut Vec<Fault>, i: usize, s: &SourceDef) {
 
 fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
     let at = |k: &str| format!("/analyses/{i}/{k}");
-    let given: [(&str, bool); 8] = [
+    let given: [(&str, bool); 9] = [
         ("source", a.source.is_some()),
         ("from", a.from.is_some()),
         ("to", a.to.is_some()),
@@ -1153,6 +1291,7 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
         ("stop", a.stop.is_some()),
         ("start", a.start.is_some()),
         ("max_step", a.max_step.is_some()),
+        ("max", a.max.is_some()),
     ];
     let (required, allowed): (&[&str], &[&str]) = match a.kind {
         AnalysisKind::Op => (&[], &[]),
@@ -1164,9 +1303,14 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
             &["from", "to", "points_per_decade"],
             &["from", "to", "points_per_decade"],
         ),
-        AnalysisKind::Tran => (&["stop"], &["stop", "start", "step", "max_step"]),
+        AnalysisKind::Tran => (&["stop"], &["stop", "start", "step", "max_step", "max"]),
     };
+    let auto = a.kind == AnalysisKind::Tran && a.stop.as_deref() == Some(AUTO);
     for (k, g) in given {
+        // `max` is judged with `stop` below.
+        if k == "max" && a.kind == AnalysisKind::Tran {
+            continue;
+        }
         if g && !allowed.contains(&k) {
             out.push(
                 shape(
@@ -1205,13 +1349,37 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
             }
         }
     }
+    if a.kind == AnalysisKind::Tran {
+        if auto && a.max.is_none() {
+            out.push(shape(
+                &at("max"),
+                "missing_param",
+                format!(
+                    "analysis {} stops automatically and needs max, the latest it runs to",
+                    a.id
+                ),
+            ));
+        }
+        if !auto && a.max.is_some() {
+            out.push(
+                shape(
+                    &at("max"),
+                    "extra_param",
+                    format!("analysis {} takes max only with stop \"auto\"", a.id),
+                )
+                .with("known", ["stop", "start", "step", "max_step"]),
+            );
+        }
+    }
     for (k, v) in [
         ("stop", &a.stop),
         ("start", &a.start),
         ("max_step", &a.max_step),
+        ("max", &a.max),
     ] {
         if let Some(v) = v
             && allowed.contains(&k)
+            && !(k == "stop" && auto)
         {
             value_fault(out, at(k), v, Dim::TIME);
         }
@@ -1234,12 +1402,13 @@ fn judge_analysis(out: &mut Vec<Fault>, b: &Bench, i: usize, a: &Analysis) {
             "an AC sweep goes from a positive frequency up",
         ));
     }
+    let end = if auto { &a.max } else { &a.stop };
     if a.kind == AnalysisKind::Tran
-        && let (Some(stop), start) = (value(&a.stop, Dim::TIME), value(&a.start, Dim::TIME))
+        && let (Some(stop), start) = (value(end, Dim::TIME), value(&a.start, Dim::TIME))
         && stop <= start.unwrap_or(ryueda_parts::dec::Dec::ZERO)
     {
         out.push(shape(
-            &at("stop"),
+            &at(if auto { "max" } else { "stop" }),
             "reversed",
             "a transient stops after it starts",
         ));
@@ -1559,6 +1728,10 @@ pub fn judge_in(p: &crate::project::Project, b: &Bench) -> Vec<Fault> {
         .collect();
     let index = crate::netref::Index::of(&n);
     for (pointer, text) in b.net_refs() {
+        // A testbench node is judged with the file (`judge_nodes`).
+        if bench_node(text).is_some() {
+            continue;
+        }
         // By ID, else by name (ryueda 18.B); a shared name is its own
         // fault.
         let named = match index.find(text) {
@@ -1577,10 +1750,13 @@ pub fn judge_in(p: &crate::project::Project, b: &Bench) -> Vec<Fault> {
             out.push(
                 Fault::error(
                     Code::SimNetNotFound,
-                    format!("design {d} has no net {text}; `ryueda netlist` lists its nets"),
+                    format!(
+                        "design {d} has no net {text}; `ryueda sim nets` lists them as a testbench writes them"
+                    ),
                 )
                 .with("net", text)
                 .with("design", d)
+                .with("closest", closest(nets.iter(), text))
                 .with("pointer", pointer),
             );
         }
@@ -1837,7 +2013,7 @@ pub(crate) mod tests {
         let e = crate::doc::from_value::<Bench>(v, "sims/x.json", KIND, FORMAT).unwrap_err();
         assert_eq!(e.code, Code::InvalidDocument);
         let mut v = i2c();
-        v["format"] = json!(2);
+        v["format"] = json!(3);
         let e = crate::doc::from_value::<Bench>(v, "sims/x.json", KIND, FORMAT).unwrap_err();
         assert_eq!(e.code, Code::FormatTooNew);
     }
@@ -2007,5 +2183,91 @@ pub(crate) mod tests {
         assert_eq!(b.ground, "rail:gnd");
         assert_eq!(b.probes[0].net.as_deref(), Some("sda"));
         assert_eq!(b.net_refs().len(), 8);
+    }
+
+    /// The open-drain driver of #1532: a pulse into `node:drv`, 25 Ω
+    /// from there to `sda`.
+    pub(crate) fn with_driver() -> Value {
+        let mut v = i2c();
+        v["format"] = json!(2);
+        v["nodes"] = json!([{"id": "drv", "description": "the driver's output"}]);
+        v["sources"][1]["at"] = json!(["node:drv", "rail:gnd"]);
+        v["loads"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "rdrv", "kind": "r", "at": ["node:drv", "sda"], "value": "25 ohm"}));
+        v
+    }
+
+    /// `stop: "auto"` needs `max`, and `max` needs `auto` (22.E).
+    #[test]
+    fn an_automatic_stop_needs_its_max() {
+        let mut v = i2c();
+        v["analyses"][0]["stop"] = json!("auto");
+        assert_eq!(
+            reasons(&bench(v.clone())),
+            [("/analyses/0/max".into(), "missing_param".into())]
+        );
+        v["analyses"][0]["max"] = json!("100 us");
+        assert_eq!(reasons(&bench(v.clone())), []);
+        v["analyses"][0]["stop"] = json!("20 us");
+        assert_eq!(
+            reasons(&bench(v)),
+            [("/analyses/0/max".into(), "extra_param".into())]
+        );
+    }
+
+    /// Testbench nodes (22.E, #1532): read and written back at format
+    /// 2, never localised, judged clean with two elements on them.
+    #[test]
+    fn a_testbench_node_reads_and_is_judged_clean() {
+        let b = bench(with_driver());
+        assert_eq!(b.nodes[0].id.as_str(), "drv");
+        assert_eq!(reasons(&b), []);
+        let mut d = with_driver();
+        d["design"] = json!("node");
+        let b = bench(d).localised();
+        assert_eq!(
+            b.sources[1].at[0], "node:drv",
+            "node: is never a design's prefix"
+        );
+        let text = crate::doc::to_string(&b, KIND, crate::conn::format_of(KIND, &json!(b)));
+        assert!(text.contains("\"format\": 2"), "{text}");
+        let plain = bench(i2c());
+        let text = crate::doc::to_string(&plain, KIND, crate::conn::format_of(KIND, &json!(plain)));
+        assert!(
+            text.contains("\"format\": 1"),
+            "a bench without nodes stays at 1: {text}"
+        );
+    }
+
+    /// A node touched by one element, an undeclared `node:`, a node as
+    /// ground and a node declared twice are each refused at their
+    /// pointer.
+    #[test]
+    fn testbench_nodes_are_judged() {
+        let mut v = with_driver();
+        v["loads"].as_array_mut().unwrap().pop();
+        assert_eq!(
+            reasons(&bench(v)),
+            [("/nodes/0".into(), "node_dangling".into())]
+        );
+        let mut v = with_driver();
+        v["probes"][0]["net"] = json!("node:drw");
+        let b = bench(v);
+        let f = judge(&b);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].error.code, Code::SimNetNotFound);
+        assert_eq!(f[0].error.details["pointer"], "/probes/0/net");
+        assert_eq!(f[0].error.details["forms"], json!(["node:drv"]));
+        let mut v = with_driver();
+        v["ground"] = json!("node:drv");
+        assert!(reasons(&bench(v)).contains(&("/ground".into(), "ground_bench_node".into())));
+        let mut v = with_driver();
+        v["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "drv"}));
+        assert!(reasons(&bench(v)).contains(&("/nodes/1/id".into(), "duplicate_id".into())),);
     }
 }

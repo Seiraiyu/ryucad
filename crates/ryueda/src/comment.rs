@@ -312,19 +312,6 @@ pub fn load(src: &dyn Source) -> Result<(BTreeMap<Id, Loaded<Comment>>, Vec<Faul
     Ok((out, faults))
 }
 
-/// A board reference's board, by ID, and the reference with the board's
-/// ID; `None` for a sheet's reference.
-pub fn board_of(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
-    let Some((prefix, rest)) = reference.split_once(':') else {
-        return Ok(None);
-    };
-    match crate::board::cmd::find(p, prefix) {
-        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
-        Err(e) if e.code == Code::BoardNotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// Each board's scene owners, asked once: `None` for a board that doesn't
 /// build.
 #[derive(Default)]
@@ -377,7 +364,7 @@ fn boards_pinned<'a>(
     for c in comments {
         for pin in &c.pins {
             if let Some(r) = &pin.reference
-                && let Ok(Some((b, _))) = board_of(p, r)
+                && let Ok(Some((b, _))) = crate::refs::board_reference(p, r)
             {
                 out.insert(b);
             }
@@ -440,6 +427,20 @@ fn occurrence_of(p: &Project, board: &Id, reference: &str) -> Option<String> {
     names.get(part).filter(|o| o.as_str() != part).cloned()
 }
 
+/// A library object's reference (ryueda 19.E): `lib/<alias>/<kind>/<id>`,
+/// as `libcomp list` and `symbol list` name them, split into its alias,
+/// kind and ID; `None` for anything else.
+pub fn library_object(r: &str) -> Option<(String, crate::library::ObjKind, String)> {
+    match r.split('/').collect::<Vec<_>>().as_slice() {
+        ["lib", alias, kind, id] if !alias.is_empty() && !id.is_empty() => Some((
+            (*alias).to_owned(),
+            crate::library::ObjKind::parse(kind)?,
+            (*id).to_owned(),
+        )),
+        _ => None,
+    }
+}
+
 /// Where a pin is drawn now: `{ref, stands: true, kind, board, side, box}`
 /// on a board, `{ref, stands: true, kind, block, sheet, box}` on a sheet
 /// (`sheet` and `box` null for what no sheet draws), an area as it was
@@ -476,7 +477,19 @@ fn place_of(p: &Project, owners: &Owners, pin: &Pin) -> Value {
         return json!({"stands": false, "why": "no_pin"});
     };
     let gone = |why: &str| json!({"ref": r, "stands": false, "why": why});
-    match board_of(p, r) {
+    // A library's symbol, footprint or component (ryueda 19.E): it stands
+    // while its library holds it, and no sheet or board draws it.
+    if let Some((alias, kind, id)) = library_object(r) {
+        return match p.library(&alias) {
+            Ok(l) if l.has(kind, &id) => json!({
+                "ref": r, "stands": true, "kind": kind.as_str(), "library": alias,
+                "block": null, "sheet": null, "box": null,
+            }),
+            Ok(_) => gone("gone"),
+            Err(_) => gone("library_gone"),
+        };
+    }
+    match crate::refs::board_reference(p, r) {
         Ok(Some((board, reference))) => {
             match on_board(p, owners, &board, &reference, pin.occurrence.as_deref()) {
                 Some((now, at)) => {
@@ -565,7 +578,25 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
         )
         .with("param", "ref"));
     };
-    let (reference, occurrence, board) = match board_of(p, r)? {
+    if let Some((alias, kind, id)) = library_object(r) {
+        let l = p.library(&alias)?;
+        if !l.has(kind, &id) {
+            return Err(Error::new(
+                Code::RefUnresolved,
+                format!("{r}: library {alias} has no {} {id}", kind.as_str()),
+            )
+            .with("ref", r)
+            .with("closest", json!([])));
+        }
+        return Ok(Pin {
+            reference: Some(r.to_owned()),
+            occurrence: None,
+            was: None,
+            area: None,
+            field: asked.field.clone(),
+        });
+    }
+    let (reference, occurrence, board) = match crate::refs::board_reference(p, r)? {
         Some((board, reference)) => {
             let occurrence = occurrence_of(p, &board, &reference);
             (reference, occurrence, Some(board))
@@ -597,11 +628,9 @@ pub fn pin_now(p: &Project, owners: &Owners, asked: &Asked) -> Result<Pin> {
     // Where a board item is drawn is kept, so a moved one is told apart
     // from a gone one; a sheet's boxes move with every relayout (a value
     // written longer), so a sheet's pin keeps none.
-    if pin
-        .reference
-        .as_deref()
-        .is_some_and(|r| r.contains(':') && board_of(p, r).ok().flatten().is_some())
-    {
+    if pin.reference.as_deref().is_some_and(|r| {
+        r.contains(':') && crate::refs::board_reference(p, r).ok().flatten().is_some()
+    }) {
         pin.was = serde_json::from_value(at["box"].clone()).ok();
     }
     Ok(pin)

@@ -321,6 +321,8 @@ pub fn answer(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     let Call { req, preview } = call;
+    // What the request's references were read as (ryueda 15.D).
+    crate::refs::begin();
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
@@ -339,6 +341,10 @@ pub fn answer(
             refreshing.elapsed(),
         );
     }
+    // A board request's board, the only board when it names none
+    // (ryueda 15.D).
+    let mut req = req;
+    crate::board::cmd::fill(&mut req, session.project())?;
     let before = live.as_deref().map(Live::snapshot);
     // Comments' first look, before the request (ryueda 19.A).
     if let Some(l) = live.as_deref_mut()
@@ -549,8 +555,9 @@ pub fn answer(
         publish_pdm(l, session);
         publish_boards(l, session);
         publish_comments(l, session);
+        publish_models(l, session);
     }
-    result
+    crate::refs::answered(result)
 }
 
 /// A batch's answer with the project's revision after it (ryueda 15.B),
@@ -635,6 +642,18 @@ pub(crate) fn working(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     match req {
+        Request::SymbolRender {
+            symbol,
+            theme,
+            scale,
+            format,
+        } => libcmd::symbol_render(
+            session.project(),
+            &symbol,
+            theme.unwrap_or_default(),
+            format,
+            scale,
+        ),
         Request::FootprintRender {
             footprint,
             layers,
@@ -700,6 +719,7 @@ pub(crate) fn working(
             &format,
             sheet.as_deref(),
         ),
+        Request::BoardModelMesh { key } => crate::board::model3d::mesh_answer(session, &key),
         Request::BoardScene {
             board,
             layers,
@@ -1072,7 +1092,8 @@ pub(crate) fn working(
                 .with("comment", cid.as_str())
                 .with("revisions", json!(moved)));
             }
-            let inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
+            let mut inner = Call::from_rpc(&s.method, Some(s.params.clone()))?.req;
+            crate::board::cmd::fill(&mut inner, session.project())?;
             let note = format!("applied its suggestion ({})", s.method);
             let settle = || crate::comment::Settle {
                 note: Some(&note),
@@ -1203,7 +1224,8 @@ fn suggestion(
     v: &Value,
     job: &ryu_session::job::Job,
 ) -> Result<crate::comment::Suggest> {
-    let inner = inner_request(v)?;
+    let mut inner = inner_request(v)?;
+    crate::board::cmd::fill(&mut inner, session.project())?;
     if !inner.mutates() {
         return Err(Error::new(
             Code::InvalidParam,
@@ -1272,7 +1294,9 @@ fn caller_by(live: Option<&mut Live<Eda>>, me: Option<&str>) -> crate::comment::
 /// A read request answered from `p`, a revision's project at `commit`.
 fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Result<Answer> {
     match req {
-        Request::Resolve { refs, .. } => crate::anchor::stand_all(p, &refs).map(Answer::json),
+        Request::Resolve { refs, any, .. } => {
+            crate::anchor::stand_all(p, &refs, any).map(Answer::json)
+        }
         Request::Query {
             query,
             parse_only: true,
@@ -1315,13 +1339,24 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { sims, .. } => {
+        Request::Check { sims, brief, .. } => {
             let cats = session.catalogues()?;
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
                 .transpose()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[], None, sims.as_deref())
-                .map(Answer::json)
+            crate::erc::check_project(
+                p,
+                &cats,
+                &[],
+                &[],
+                &[],
+                &[],
+                None,
+                sims.as_deref(),
+                &Default::default(),
+            )
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
+            .map(Answer::json)
         }
         Request::Describe {
             design,
@@ -1409,9 +1444,23 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
-        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias, at.as_deref())
-            .map(Answer::json),
+        } => crate::board::cmd::show(
+            p,
+            &board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
+        )
+        .map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -1519,6 +1568,9 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
         }
         Request::SimList { .. } => Ok(Answer::json(crate::sim::benchcmd::list(p))),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(p, &sim).map(Answer::json),
+        Request::SimNets { design, scope, .. } => {
+            crate::sim::nets::nets(p, design.as_deref(), scope.as_deref()).map(Answer::json)
+        }
         Request::SimNetlist { sim, .. } => {
             crate::sim::run::netlist(p, session.root(), &sim).map(Answer::json)
         }
@@ -1639,7 +1691,9 @@ fn dispatch(
     job: &ryu_session::job::Job,
 ) -> Result<Value> {
     match req {
-        Request::Resolve { refs, .. } => crate::anchor::stand_all(session.project(), &refs),
+        Request::Resolve { refs, any, .. } => {
+            crate::anchor::stand_all(session.project(), &refs, any)
+        }
         Request::Query {
             query,
             parse_only: true,
@@ -1769,6 +1823,29 @@ fn dispatch(
             label,
             latest,
             working,
+            style: true,
+            expected_revision,
+        } => {
+            let [alias] = components.as_slice() else {
+                return Err(Error::new(
+                    Code::Usage,
+                    "lib pin --style takes one library alias",
+                ));
+            };
+            if label.is_some() || latest || working {
+                return Err(Error::new(
+                    Code::Usage,
+                    "lib pin --style takes none of --label, --latest or --working",
+                ));
+            }
+            crate::libdeps::pin_style(session, alias, expected_revision.as_deref())
+        }
+        Request::LibPin {
+            components,
+            label,
+            latest,
+            working,
+            style: false,
             expected_revision,
         } => {
             use crate::libdeps::Choice;
@@ -2044,12 +2121,22 @@ fn dispatch(
         Request::FootprintShow { footprint } => {
             libcmd::footprint_show(session.project(), &footprint)
         }
+        Request::FootprintScene { footprint } => {
+            libcmd::footprint_scene(session.project(), &footprint)
+        }
+        Request::SymbolScene { symbol, theme } => {
+            libcmd::symbol_scene(session.project(), &symbol, theme.unwrap_or_default())
+        }
+        Request::LibcompDatasheet { libcomp } => {
+            libcmd::libcomp_datasheet(session.project(), &libcomp)
+        }
         Request::FootprintList { library } => {
             libcmd::footprint_list(session.project(), library.as_deref())
         }
         Request::FootprintCreate {
             name,
             id,
+            from,
             mount,
             height,
             ops,
@@ -2058,6 +2145,7 @@ fn dispatch(
             session,
             &name,
             id.as_deref(),
+            from.as_deref(),
             mount.as_deref(),
             height.as_deref(),
             &crate::input::values(&ops.0),
@@ -2216,8 +2304,8 @@ fn dispatch(
         Request::BoardSiTouchstoneCheck { file, .. } => {
             crate::si::cmd::touchstone_check(session.project(), &file)
         }
-        Request::ReviewChecklistRun { design } => {
-            crate::dreview::checklist_run(session, design.as_deref())
+        Request::ReviewChecklistRun { design, board } => {
+            crate::dreview::checklist_run(session, design.as_deref(), board.as_deref())
         }
         Request::ReviewChecklistList {} => Ok(crate::dreview::checklist_list(session.project())),
         Request::ReviewBrief {
@@ -2252,6 +2340,8 @@ fn dispatch(
             refs,
             message,
             id,
+            from,
+            board,
             expected_revision,
         } => {
             check_revision(
@@ -2263,11 +2353,56 @@ fn dispatch(
                 session,
                 &review,
                 &crate::dreview::record::New {
-                    code: &code,
+                    code: code.as_deref(),
                     severity: severity.as_deref(),
                     refs: &refs,
-                    message: &message,
+                    message: message.as_deref(),
                     id: id.as_deref(),
+                    from: from.as_deref(),
+                    board: board.as_deref(),
+                },
+            )
+        }
+        Request::ReviewRecordVerdict {
+            review,
+            verdict,
+            summary,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::verdict(session, &review, &verdict, &summary)
+        }
+        Request::ReviewRecordEdit {
+            review,
+            finding,
+            code,
+            severity,
+            message,
+            refs,
+            add_refs,
+            remove_refs,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::edit(
+                session,
+                &review,
+                &finding,
+                &crate::dreview::record::Edit {
+                    code: code.as_deref(),
+                    severity: severity.as_deref(),
+                    message: message.as_deref(),
+                    refs: refs.as_deref(),
+                    add_refs: &add_refs,
+                    remove_refs: &remove_refs,
                 },
             )
         }
@@ -2290,7 +2425,10 @@ fn dispatch(
             };
             crate::dreview::record::close(session, &review, &finding, status, reason.as_deref())
         }
-        Request::ReviewRecordList {} => Ok(crate::dreview::record::list(session.project())),
+        Request::ReviewRecordList {} => {
+            let reads = crate::dreview::record::reads(session, None);
+            Ok(crate::dreview::record::list(session.project(), &reads))
+        }
         Request::CommentList {
             open,
             kind,
@@ -2374,7 +2512,8 @@ fn dispatch(
             crate::comment::delete(session, by, &comment)
         }
         Request::ReviewRecordShow { review } => {
-            crate::dreview::record::show(session.project(), &review)
+            let reads = crate::dreview::record::reads(session, None);
+            crate::dreview::record::show(session.project(), &review, &reads)
         }
         Request::BoardPiRun { board, rail, files } => {
             crate::board::picmd::run(session, &board, rail.as_deref(), files)
@@ -2457,9 +2596,21 @@ fn dispatch(
         } => crate::si::cmd::delete(session, &board, &channels, expected_revision.as_deref()),
         Request::SimList { .. } => Ok(crate::sim::benchcmd::list(session.project())),
         Request::SimShow { sim, .. } => crate::sim::benchcmd::show(session.project(), &sim),
-        Request::SimRun { sim, brief, files } => {
-            let (v, cached) =
-                crate::sim::run::run(session, &sim, crate::sim::run::Ask { brief, files }, job)?;
+        Request::SimNets { design, scope, .. } => {
+            crate::sim::nets::nets(session.project(), design.as_deref(), scope.as_deref())
+        }
+        Request::SimRun {
+            sim,
+            brief,
+            files,
+            suggest,
+        } => {
+            let ask = crate::sim::run::Ask {
+                brief,
+                files,
+                suggest,
+            };
+            let (v, cached) = crate::sim::run::run(session, &sim, ask, job)?;
             if let Some(l) = live {
                 publish_sim(l, me, &v, cached);
             }
@@ -2901,6 +3052,7 @@ fn dispatch(
             group,
             ungroup,
             ref_at,
+            ref_at_board,
             ref_rotation,
             ref_hide,
             ref_show,
@@ -2911,7 +3063,7 @@ fn dispatch(
                 "ref": r#ref, "at": at, "rotation": rotation, "side": side,
                 "near": near, "edge": edge, "within": within, "hold_side": hold_side,
                 "unconstrain": unconstrain, "group": group, "ungroup": ungroup,
-                "ref_at": ref_at, "ref_rotation": ref_rotation,
+                "ref_at": ref_at, "ref_at_board": ref_at_board, "ref_rotation": ref_rotation,
                 "ref_hide": ref_hide, "ref_show": ref_show,
             });
             let asks = if ops.is_none() && r#ref.is_none() {
@@ -3641,6 +3793,9 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardModel3d { board, since, wait } => {
+            crate::board::model3d::run(session, &board, since.as_deref(), wait)
+        }
         Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
             session,
             &board,
@@ -3656,6 +3811,8 @@ fn dispatch(
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
         } => crate::board::cmd::show(
             session.project(),
@@ -3664,7 +3821,11 @@ fn dispatch(
             pours,
             tracks,
             vias,
-            at.as_deref(),
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
         ),
         Request::BlockCreate {
             name,
@@ -3885,7 +4046,12 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, sims, .. } => {
+        Request::Check {
+            against,
+            sims,
+            brief,
+            ..
+        } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -3923,6 +4089,9 @@ fn dispatch(
             .transpose()?;
             // Every board document's build and lint findings (20.E).
             let documents = crate::board::document::lint::faults(session);
+            // Each adopted finding read against its check now (22.F),
+            // after the testbenches ran, so their runs are cached.
+            let reads = crate::dreview::record::reads(session, None);
             match (
                 crate::erc::check(
                     session.root(),
@@ -3932,6 +4101,7 @@ fn dispatch(
                     &bom,
                     &documents,
                     sims.as_deref(),
+                    &reads,
                 ),
                 diff,
             ) {
@@ -3939,12 +4109,9 @@ fn dispatch(
                     v["against"] = d;
                     Ok(v)
                 }
-                (Err(mut e), Some(d)) if e.code == Code::CheckFailed => {
-                    e.details["report"]["against"] = d;
-                    Err(e)
-                }
                 (r, _) => r,
             }
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
         }
         Request::LintGet { explain } => crate::lint::get(session.project(), explain.as_deref()),
         Request::LintConfigure {
@@ -4155,7 +4322,9 @@ fn dispatch(
         | Request::BoardDocumentExport { .. }
         | Request::BoardExport { .. }
         | Request::BoardScene { .. }
+        | Request::BoardModelMesh { .. }
         | Request::FootprintRender { .. }
+        | Request::SymbolRender { .. }
         | Request::CommentAdd { .. }
         | Request::CommentApply { .. }
         | Request::Assuming { .. }
@@ -4311,6 +4480,10 @@ fn dispatch(
         }
         Request::HighlightSet { refs, style, label } => {
             let live = live.ok_or_else(|| live::no_live_session("highlight.set"))?;
+            let refs: Vec<String> = refs
+                .iter()
+                .map(|r| crate::refs::canonical(session.project(), r))
+                .collect();
             crate::refs::resolve_all(session.project(), &refs)?;
             let id = live.caller(me);
             let highlights = live.highlight(&id, style, label, refs)?.to_vec();
@@ -4418,10 +4591,13 @@ fn dispatch(
                 Some(id) => vec![live.get(id)?.id.clone()],
                 None => live.humans().map(|h| h.id.clone()).collect(),
             };
-            if let Some((board, reference)) = board_reference(session.project(), &reference)? {
+            if let Some((board, reference)) =
+                crate::refs::board_reference(session.project(), &reference)?
+            {
                 return show_on_board(session, live, &board, &reference, &who, &by);
             }
             let p = session.project();
+            let reference = crate::refs::canonical(p, &reference);
             let r = crate::refs::resolve(p, &reference)?;
             // Where it is for no one in particular: the answer's, and a
             // refusal before anyone's view moves if it is drawn nowhere.
@@ -4489,21 +4665,6 @@ fn dispatch(
     }
 }
 
-/// `reference` as a board reference (`<board>:U1/1`, the board by ID or
-/// by name), with the board's ID before the colon; `None` when what is
-/// before the colon names no board (a sheet's reference). Design and
-/// board IDs share the project's ID space, so a prefix is at most one.
-fn board_reference(p: &Project, reference: &str) -> Result<Option<(Id, String)>> {
-    let Some((prefix, rest)) = reference.split_once(':') else {
-        return Ok(None);
-    };
-    match crate::board::cmd::find(p, prefix) {
-        Ok(b) => Ok(Some((b.id.clone(), format!("{}:{rest}", b.id)))),
-        Err(e) if e.code == Code::BoardNotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// A board scope's kept check and scene owners (ryueda 19.C's `query`),
 /// taken before the project is borrowed; `None` for a block's.
 fn kept_board(
@@ -4525,7 +4686,7 @@ fn kept_board(
 fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
-        match board_reference(session.project(), r)? {
+        match crate::refs::board_reference(session.project(), r)? {
             Some((board, r)) => {
                 let owners = session.board_scene_owners(&board)?;
                 if crate::board::scene::locate(&owners, &r).is_none() {
@@ -4541,8 +4702,9 @@ fn selectable(session: &mut Session, refs: &[String]) -> Result<Vec<String>> {
                 out.push(r);
             }
             None => {
-                crate::refs::resolve(session.project(), r)?;
-                out.push(r.clone());
+                let r = crate::refs::canonical(session.project(), r);
+                crate::refs::resolve(session.project(), &r)?;
+                out.push(r);
             }
         }
     }
@@ -4559,7 +4721,7 @@ struct Kept {
 
 impl Kept {
     fn names(&mut self, session: &mut Session, r: &str) -> bool {
-        match board_reference(session.project(), r) {
+        match crate::refs::board_reference(session.project(), r) {
             Ok(Some((board, r))) => self
                 .owners
                 .entry(board.to_string())
@@ -4975,6 +5137,15 @@ pub fn publish_pdm(live: &mut Live<Eda>, session: &mut Session) {
 /// were last told (ryueda 7.E): its revision, what the change added and
 /// removed, and its counts. A board first seen while watched is told
 /// whole. Nothing is checked while nobody watches `boards`.
+/// `model3d.meshed` for each footprint model meshed (or failed) since
+/// last told (ryueda 19.F): `{key, ok, error?}`, to the 3D board's
+/// watchers, which then ask `board.model_mesh`.
+pub fn publish_models(live: &mut Live<Eda>, session: &mut Session) {
+    for told in session.models().take_told() {
+        live.hub.send(Topic::Models, "model3d.meshed", &told);
+    }
+}
+
 pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
     if !live.hub.watches_topic(Topic::Boards) {
         live.seen.boards.clear();
@@ -5054,6 +5225,7 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
         publish_merge(live, s);
         publish_pdm(live, s);
         publish_boards(live, s);
+        publish_models(live, s);
         Ok(())
     });
 }

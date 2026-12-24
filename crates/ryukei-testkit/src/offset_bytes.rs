@@ -63,6 +63,12 @@ pub fn offset_case_past(data: &[u8]) -> Option<OffsetCase> {
             }),
         });
     }
+    // Ryukei 31.D (#1720): prisms whose sides fold in part shrunk, the
+    // elliptic prism or a seeded star, where the first byte's bit 3 is
+    // set: at a fraction of the way from the first fold on.
+    if data.first().is_some_and(|&b| b & 0b1000 != 0) {
+        return offset_case_fold(&data[1..]);
+    }
     let mut case = case_with(data, &PAST)?;
     // Design 1448: past their curvature, bodies whose edges are splines
     // too (their fills fold or are banded), where the first byte's bit 1
@@ -71,6 +77,38 @@ pub fn offset_case_past(data: &[u8]) -> Option<OffsetCase> {
         crate::nurbs::convert_body(&mut case.body).ok()?;
     }
     Some(case)
+}
+
+/// Fractions of the way on from a prism's first fold, as shares of its
+/// least radius of convex curvature.
+const FOLD_PAST: [f64; 5] = [0.05, 0.15, 0.3, 0.6, 1.0];
+
+/// A prism whose side folds in part shrunk (ryukei 31.D): the elliptic
+/// prism (`1 × 0.6`, first fold at 0.36) or the star of a seed byte,
+/// 1 or 2 tall, shrunk past its first fold by a share of it.
+pub fn offset_case_fold(data: &[u8]) -> Option<OffsetCase> {
+    let mut b = Bytes::new(data);
+    let key = OpKey(0x31d0);
+    let h = [1.0, 2.0][b.pick(2)];
+    let (body, first) = match b.pick(2) {
+        0 => (crate::folds::elliptic_prism(key, 1.0, 0.6, h)?, 0.36),
+        _ => {
+            let seed = b.pick(256) as u64;
+            let (body, _, first) = crate::folds::star_prism(key, seed, h)?;
+            (body, first)
+        }
+    };
+    if !first.is_finite() {
+        return None;
+    }
+    let distance = -first * (1.0 + FOLD_PAST[b.pick(FOLD_PAST.len())]);
+    Some(OffsetCase {
+        body,
+        op: Op::Offset(OffsetSpec {
+            distance,
+            faces: Vec::new(),
+        }),
+    })
 }
 
 fn case_with(data: &[u8], grid: &[f64]) -> Option<OffsetCase> {
@@ -124,4 +162,24 @@ fn case_with(data: &[u8], grid: &[f64]) -> Option<OffsetCase> {
         }
     };
     Some(OffsetCase { body, op })
+}
+
+#[cfg(test)]
+mod fold_tests {
+    use super::*;
+
+    /// One fixed input reaches the global offset through a fold: the
+    /// elliptic prism, 1 tall, shrunk 30 % past its first fold (0.468),
+    /// builds its inner parallel prism, the side two crossing pieces.
+    #[test]
+    fn a_fold_case_reaches_the_global_fold_path() {
+        let case = offset_case_past(&[0b1000, 0, 0, 0, 0, 0, 2]).unwrap();
+        let Op::Offset(spec) = &case.op else {
+            panic!("an offset");
+        };
+        assert!((spec.distance + 0.468).abs() < 1e-12, "{}", spec.distance);
+        let (o, _) = ryukei::offset::offset_body(OpKey(0x0f5), &case.body, spec).unwrap();
+        assert_eq!(ryukei::check::check(&o), []);
+        assert_eq!(o.counts().faces, 4);
+    }
 }
