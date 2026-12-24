@@ -193,6 +193,7 @@ class Code(str, Enum):
     IMPORT_LAYER_UNMAPPED = "import_layer_unmapped"
     IMPORT_MODEL_SKIPPED = "import_model_skipped"
     IMPORT_UNRESOLVED = "import_unresolved"
+    IMPORT_FOOTPRINT_KEPT = "import_footprint_kept"
     IMPORT_VERSION_NEWER = "import_version_newer"
     IMPORT_EXISTS = "import_exists"
     IMPORT_NOT_FOUND = "import_not_found"
@@ -920,6 +921,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_LAYER_UNMAPPED: 1,
     Code.IMPORT_MODEL_SKIPPED: 1,
     Code.IMPORT_UNRESOLVED: 1,
+    Code.IMPORT_FOOTPRINT_KEPT: 1,
     Code.IMPORT_VERSION_NEWER: 1,
     Code.IMPORT_EXISTS: 1,
     Code.IMPORT_NOT_FOUND: 1,

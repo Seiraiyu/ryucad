@@ -108,7 +108,7 @@ Design 1145's phase 7, plan 11.E (plan document 1240). An Allegro board arrives 
 - **Capture.** `pinned_capture_designs_import` imports Clay: 18 parts, 10 blocks `block_without_pages`, 24 `empty_net`s, the rails `GND`, `GND_EARTH`, `VBAT` and `VCC`, check clean and update writing nothing (`tests/import/edif-manifest.txt`); Allegro's `pstxnet.dat` beside it, four weeks newer, is compared and printed, not asserted: 22 of the 35 pins both hold differ, as the EDIF itself has them (it joins J6's GPIO1 and GPIO2 in `N25749`; the netlist doesn't) and its blocks' pages are lost. No other Capture export under a permissive licence was found on GitHub, and the owner has none (question 1726; #1519).
 - **Fuzz**: `ipc2581_read` (whole files, and one element's attributes swapped into a fixture) 155,351 runs in 600 s, no crash; `edif` (whole files, and one form replaced in a fixture) 172,785 runs in 600 s, no crash (both on cox-worker-3, Core Ultra 5 250K Plus). Hostile seeds (`i64` extremes in coordinates, `scale` and `e`, nesting past `MAX_DEPTH`) are under `fuzz/corpus/{ipc2581_read,edif}/hostile-*`.
 - **Bars** (`bar.rs`, design 1145's, held for Cadence): a generated 1,000-part four-layer IPC-2581 board read and mapped in 5 s, one thread and eight alike; the board alone and a 1,000-part EDIF design with it (`--pcb`) each imported through a warm daemon in 10 s and updated after one value changed in 2 s. With `RYUEDA_BARS=1` on cox-worker-3 (Core Ultra 5 250K Plus, 18 threads, load about 3), the worst of three: a read 18.5 ms, the board imported in 162 ms and updated in 135 ms, the design imported in 186 ms and updated in 673 ms. The consortium's testcase1 (1,656 parts, fetched) is timed, not judged: 1.28 s.
-- **Waits for**: Allegro `.brd` and Capture `.DSN` read directly, ODB++ as a design source, impedance specs as rules, vias of no net (#1520), small zone fills poured (#1534), cancelling an import from another CLI process through the daemon (#1536), and more Capture designs (#1519).
+- **Waits for**: Allegro `.brd` and Capture `.DSN` read directly, ODB++ as a design source, impedance specs as rules, vias of no net (#1520), small zone fills poured (#1534), and more Capture designs (#1519).
 
 ## The gate (decided in ryueda 11.F)
 
@@ -254,3 +254,13 @@ Design 1509, plan 23.C (plan document 1561); #1709, #1763, #1795. The daemon's i
   - `board waive --from-import gbpp` waived only what the source carried. DRC reached 0 errors with no rule changed, and the package was exported without `--allow-errors`.
   - The log missed the round's import and waive. `gate_altium.rs` has them from the project's history (#1919).
   - Filed from it: #1913 (the daemon's DRC kept a stale finding), #1914, #1915, #1916, #1917, #1918.
+
+## Stacked pins and two-label wires (decided in ryueda-release 3p2.D)
+
+- **Stacked pins** of any type at one place are one net, as KiCad 9.0.8's own netlist (`kicad-cli sch export netlist`) has them. That was checked on a fixture of five stacks (power_out, power_in and passive pins, with and without a no-connect), and on osm-l-bmc-som's V_BAT AA18 and AB18 (#1386). Where a saved board gives them two nets, the import's DRC reports the open, and the import corpus records it as a difference.
+- **Two ports on one sheet net**, such as two hierarchical or bus-member labels on one wire with no pin, are carried by the first port's name. That joins both parent nets, as KiCad joins two labels on one wire (osm-l-bmc-som's `JTAG_{IN}.TDO` and `JTAG_{OUT}.TDO`, #1384). The rule applies only to a sheet placed once and never under a global label's name. kicad-cli 9.0.8 splits that net, but it garbles the `_{IN}` markup in those bus names (`JTAGIN}.TDO`). ryueda follows the saved board.
+
+## Vendor libraries (decided in ryueda-release 3p2.D)
+
+- **Bare footprint names (#1738).** A symbol's `Footprint` property without a `lib:` prefix (UltraLibrarian's) resolves against the `.pretty` folders given to the import: exactly one holding `<name>.kicad_mod` names it; none, or more than one, leaves the component unresolved, the message naming the candidates.
+- **Used footprints kept (#1737).** A planned footprint whose bytes differ from the library's, while a library component the import doesn't write uses the library's, is not overwritten: the import's goes beside it under a free ID (`<id>-2`), the import's own components name that one, and an `import_footprint_kept` warning gives `footprint`, `kept_as` and `components`. Identical bytes, or a footprint only the import's components use, update in place as before.

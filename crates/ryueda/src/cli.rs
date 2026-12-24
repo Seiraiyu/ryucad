@@ -10057,6 +10057,16 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 Duration::from_secs(*timeout),
             )
         }
+        // Answered without a hello, so a long request holding the session
+        // (`import design`) never makes it wait (#1536); in process there
+        // is nothing running to cancel.
+        Command::Cancel { token } => {
+            let root = find_root(&here)?;
+            if no_daemon(cli) {
+                return Err(ryu_session::live::no_live_session("request.cancel"));
+            }
+            client::cancel(&root, participant(cli).as_deref(), token)
+        }
         cmd => {
             let mut req = request(cmd, &here)?.expect("every other command is a request");
             match (cmd, &mut req) {
@@ -10093,9 +10103,6 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             req.set_preview(cli.dry_run || d, cli.brief || b, cli.allow_errors || a)?;
             if cli.print_request {
                 return Ok(json!({"method": req.method(), "params": req.params()}));
-            }
-            if let Request::RequestCancel { name, .. } = &mut req.req {
-                *name = participant(cli);
             }
             // `import design --init DIR`: the project made first, as
             // `ryueda init` makes it, and the import sent there (the CLI's

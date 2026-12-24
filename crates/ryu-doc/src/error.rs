@@ -506,6 +506,12 @@ pub enum Code {
     /// Import: a footprint a symbol names, or a model a footprint names,
     /// that isn't where the import was told to look (a warning).
     ImportUnresolved,
+    /// Import (a warning): a footprint the import brings under a library
+    /// footprint's ID, with other geometry, while components the import
+    /// doesn't write use the library's: that one is kept, the new one
+    /// imported beside it (`footprint`, `kept_as`, `components`;
+    /// ryueda-release 3p2.D, #1737).
+    ImportFootprintKept,
     /// Import: a KiCad file in a format newer than KiCad 10's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
@@ -2443,6 +2449,7 @@ impl Code {
         Code::ImportLayerUnmapped,
         Code::ImportModelSkipped,
         Code::ImportUnresolved,
+        Code::ImportFootprintKept,
         Code::ImportVersionNewer,
         Code::ImportExists,
         Code::ImportNotFound,
@@ -3359,6 +3366,15 @@ mod tests {
     fn copper_dangling_code() {
         let c = Code::CopperDangling;
         assert_eq!(json!(c), json!("copper_dangling"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn ryueda_3p2d_codes() {
+        let c = Code::ImportFootprintKept;
+        assert_eq!(json!(c), json!("import_footprint_kept"));
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");

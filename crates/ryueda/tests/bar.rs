@@ -493,7 +493,16 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
             (both - write).as_secs_f64() * 1e3
         ));
     }
-    let spent = ryueda(&["daemon", "status", "--timings"]);
+    // A busy session answers without timings (#981): asked again (#1238).
+    let start = std::time::Instant::now();
+    let spent = loop {
+        let s = ryueda(&["daemon", "status", "--timings"]);
+        if s["result"]["timings"].is_object() {
+            break s;
+        }
+        assert!(start.elapsed().as_secs() < 10, "never any timings: {s}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let method = |m: &str| {
         let t = &spent["result"]["timings"]["methods"][m];
         format!(
