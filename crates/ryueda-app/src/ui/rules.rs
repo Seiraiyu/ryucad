@@ -5,7 +5,7 @@
 //! field to edit it in any unit, what the edit would add to and take off
 //! the board's DRC, and Apply.
 
-use crate::core::rules::{Node, member_edit, mm};
+use crate::core::rules::{Control, Node, member_edit, mm};
 use crate::core::window::Window;
 use eframe::egui;
 use std::time::Instant;
@@ -94,25 +94,70 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
             ui.strong("Resolved");
             ui.strong("Floor");
             ui.end_row();
+            let mut form: Option<&str> = None;
             for row in &rows {
+                // A structured rule's fields under its heading (ryueda 23.F).
+                if row.form.as_deref() != form {
+                    form = row.form.as_deref();
+                    if let Some(f) = form {
+                        ui.strong(f.replace('_', " "));
+                        ui.end_row();
+                    }
+                }
                 ui.label(&row.label);
                 let mut text = w
                     .rules
                     .edits
                     .get(&row.key)
                     .cloned()
-                    .unwrap_or_else(|| row.written.map(mm).unwrap_or_default());
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .desired_width(90.0)
-                        .hint_text("unset"),
-                );
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, row.label.clone())
-                });
-                edited |= r.changed();
+                    .unwrap_or_else(|| row.shown.clone());
+                match &row.control {
+                    Control::Choice(values) => {
+                        let before = text.clone();
+                        let shown = if text.is_empty() {
+                            "unset"
+                        } else {
+                            text.as_str()
+                        }
+                        .to_owned();
+                        let r = egui::ComboBox::from_id_salt(("rule", row.key.as_str()))
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut text, String::new(), "unset");
+                                for v in values {
+                                    ui.selectable_value(&mut text, v.clone(), v);
+                                }
+                            });
+                        let label = row.label.clone();
+                        r.response.widget_info(move || {
+                            egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label.clone())
+                        });
+                        edited |= text != before;
+                    }
+                    Control::Length | Control::Number(_) => {
+                        let r = ui.add(
+                            egui::TextEdit::singleline(&mut text)
+                                .desired_width(90.0)
+                                .hint_text("unset"),
+                        );
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::Role::TextInput,
+                                true,
+                                row.label.clone(),
+                            )
+                        });
+                        edited |= r.changed();
+                    }
+                }
                 ui.label(match row.resolved {
                     Some(v) => format!("{} ({})", mm(v), row.source),
+                    None if !row.shown.is_empty() => format!("{} ({})", row.shown, row.source),
+                    None if row.form.is_some()
+                        && matches!(w.rules.chosen, Some(Node::Class(_))) =>
+                    {
+                        "inherited".to_owned()
+                    }
                     None => "—".to_owned(),
                 });
                 w.rules.edits.insert(row.key.clone(), text.clone());
@@ -127,7 +172,7 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     w.rules.edits.retain(|k, t| {
         rows.iter()
             .find(|r| r.key == *k)
-            .is_none_or(|r| r.written.map(mm).unwrap_or_default() != *t)
+            .is_none_or(|r| r.shown != *t)
     });
     if edited {
         w.rules_edited(Instant::now());

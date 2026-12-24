@@ -1323,6 +1323,58 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     ),
 ];
 
+/// The choices of the kinds whose unit says only `enum`, by key, as
+/// their rule's serde names (ryueda 23.F).
+pub const ENUM_VALUES: &[(&str, &[&str])] = &[
+    ("connect.style", &["thermal", "solid", "none"]),
+    ("return_path", &["error", "warning", "off"]),
+];
+
+impl Kind {
+    /// What `board rules set <key>=…` takes when it is a choice: an
+    /// enum's names, `true` and `false` for a flag; empty otherwise.
+    pub fn values(&self) -> Vec<&'static str> {
+        if self.unit == "bool" {
+            return vec!["true", "false"];
+        }
+        if let Some((_, v)) = ENUM_VALUES.iter().find(|(k, _)| *k == self.key) {
+            return v.to_vec();
+        }
+        if self.unit.contains('|') && !self.unit.contains(' ') {
+            return self.unit.split('|').collect();
+        }
+        Vec::new()
+    }
+
+    /// Where a rule set's file holds the kind's one value (`/silk_to_silk_nm`,
+    /// `/paste/ratio_ppm`), found by reading a rule set that holds only it;
+    /// `None` for a kind that isn't one value (a map, a pair, a list).
+    pub fn field(&self) -> Option<String> {
+        if self.key.contains('<') {
+            return None;
+        }
+        let values = self.values();
+        let parts: Vec<&str> = self.key.split('.').collect();
+        let (last, outer) = parts.split_last()?;
+        let (name, sample) = match self.unit {
+            "length" => (format!("{last}_nm"), serde_json::json!(100_000)),
+            "ppm" => (format!("{last}_ppm"), serde_json::json!(1)),
+            "count" => ((*last).to_owned(), serde_json::json!(2)),
+            _ if self.unit == "bool" => ((*last).to_owned(), serde_json::json!(true)),
+            _ if !values.is_empty() => ((*last).to_owned(), serde_json::json!(values[0])),
+            _ => return None,
+        };
+        let mut v = serde_json::json!({ name.clone(): sample });
+        for o in outer.iter().rev() {
+            v = serde_json::json!({ *o: v });
+        }
+        serde_json::from_value::<super::rules::RuleSet>(v).ok()?;
+        let mut at: Vec<&str> = outer.to_vec();
+        at.push(&name);
+        Some(format!("/{}", at.join("/")))
+    }
+}
+
 /// `board.rules.kinds`: the catalogue, and Altium's and Allegro's rows;
 /// `only` one of `altium`, `allegro` or `kicad` keeps the kinds with such
 /// names and that list.
@@ -1348,6 +1400,22 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
             _ => true,
         })
         .collect();
+    // Each kind with its choices and its file's place (ryueda 23.F): what
+    // the Rules tile builds its rows and forms from.
+    let kinds: Vec<serde_json::Value> = kinds
+        .into_iter()
+        .map(|k| {
+            let mut v = json!(k);
+            let values = k.values();
+            if !values.is_empty() {
+                v["values"] = json!(values);
+            }
+            if let Some(f) = k.field() {
+                v["field"] = json!(f);
+            }
+            v
+        })
+        .collect();
     let mut v = json!({"kinds": kinds});
     if only.is_none() || only == Some("altium") {
         v["altium"] = ALTIUM.iter().map(row).collect();
@@ -1360,6 +1428,44 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 23.F: every kind that is a choice has its choices, each
+    /// one its rule reads, and every one-value kind of the tile's has its
+    /// place in the file.
+    #[test]
+    fn every_choice_has_its_values_and_the_tiles_kinds_their_fields() {
+        use super::*;
+        for k in CATALOGUE {
+            let choice = k.unit == "bool" || k.unit == "enum" || k.unit.contains('|');
+            if choice && !k.unit.contains(' ') && !k.key.contains('<') {
+                assert!(!k.values().is_empty(), "{} has no values", k.key);
+            }
+        }
+        for (key, field) in [
+            ("clearance", "/clearance_nm"),
+            ("silk_to_silk", "/silk_to_silk_nm"),
+            ("mask_sliver_min", "/mask_sliver_min_nm"),
+            ("paste.ratio", "/paste/ratio_ppm"),
+            ("paste.none", "/paste/none"),
+            ("silk_text.height_min", "/silk_text/height_min_nm"),
+            ("via_mask", "/via_mask"),
+            ("designator_orientation", "/designator_orientation"),
+            ("connect.style", "/connect/style"),
+            ("return_path", "/return_path"),
+        ] {
+            let k = CATALOGUE.iter().find(|k| k.key == key).unwrap();
+            assert_eq!(k.field().as_deref(), Some(field), "{key}");
+        }
+        for key in [
+            "clearance_by",
+            "via",
+            "layer.track_width",
+            "edge_clearance_by",
+        ] {
+            let k = CATALOGUE.iter().find(|k| k.key == key).unwrap();
+            assert_eq!(k.field(), None, "{key}");
+        }
+    }
+
     #[test]
     fn no_row_is_left_planned_for_16e() {
         for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
