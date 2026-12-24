@@ -75,10 +75,10 @@ pub(crate) fn fillet_surface(
                 // fillet: one displaced from them (#2048, NIST FTC 07's
                 // spline chain) is refused, as before 34.A.
                 let params = (0..=64).map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0);
-                match feet_off(&banded, spine, params) {
-                    Some(off) if off <= FEET_REACH * spine.radius => banded,
-                    _ => return Err(SurfaceFail::TooLarge),
+                if !within_reach(feet_off(&banded, spine, params), spine.radius) {
+                    return Err(SurfaceFail::TooLarge);
                 }
+                banded
             }
         };
         Ok(Surface::Pipe(Arc::new(p)))
@@ -180,7 +180,8 @@ const FEET_REACH: f64 = 1e-3;
 
 /// The farthest a fillet's feet lie from `pipe` at `params` of its
 /// spine: each foot against the pipe's point at the foot's own angle
-/// about the spine. `None` where the pipe's frame isn't defined.
+/// about the spine. `None` where the pipe's frame isn't defined or a
+/// distance is NaN.
 fn feet_off(pipe: &Pipe, spine: &Spine, params: impl IntoIterator<Item = f64>) -> Option<f64> {
     let mut far = 0.0f64;
     for t in params {
@@ -191,10 +192,22 @@ fn feet_off(pipe: &Pipe, spine: &Spine, params: impl IntoIterator<Item = f64>) -
             let foot = spine.foot(k, t);
             let w = foot - c;
             let th = crate::math::atan2(w.dot(e2), w.dot(e1));
-            far = far.max(pipe.point(t, th).distance(foot));
+            let d = pipe.point(t, th).distance(foot);
+            // `max` would drop a NaN; it is a foot not carried.
+            if d.is_nan() {
+                return None;
+            }
+            far = far.max(d);
         }
     }
     Some(far)
+}
+
+/// Whether feet `off` a banded pipe of `radius` are carried by it:
+/// within [`FEET_REACH`] of the radius, and never where the distance
+/// is unknown (`None`, a NaN foot included) or NaN.
+fn within_reach(off: Option<f64>, radius: f64) -> bool {
+    off.is_some_and(|d| d <= FEET_REACH * radius)
 }
 
 #[cfg(test)]
@@ -319,6 +332,15 @@ mod tests {
         let Surface::Pipe(p) = &f else { panic!() };
         assert!(p.spine().period().is_some());
         assert_eq!(sense, Sense::Reversed);
+    }
+
+    #[test]
+    fn feet_off_a_band_by_nan_or_past_reach_are_refused() {
+        assert!(within_reach(Some(0.0), 1e-3));
+        assert!(within_reach(Some(1e-6), 1e-3));
+        assert!(!within_reach(Some(1.01e-6), 1e-3));
+        assert!(!within_reach(Some(f64::NAN), 1e-3));
+        assert!(!within_reach(None, 1e-3));
     }
 
     #[test]
