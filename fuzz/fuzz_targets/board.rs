@@ -103,7 +103,61 @@ fn nets() -> &'static Vec<String> {
     })
 }
 
+/// ryueda 16.G: a channel file with a drive and limits drawn from the
+/// bytes (on a reader of its own, so the board's draws read as they
+/// did): `Channel::check` judges it, never panics, and a channel that
+/// reads writes and reads back the same.
+fn channel(data: &[u8]) {
+    use ryueda::si::channel::{Channel, FORMAT, KIND};
+    let mut b = Bytes(data, data.len() / 2);
+    const OHMS: [&str; 5] = ["25 ohm", "0 ohm", "-5 ohm", "4k7", "fast"];
+    const TIMES: [&str; 5] = ["500 ps", "0 s", "1 ns", "-1 ps", "x"];
+    const VOLTS: [&str; 5] = ["3.3 V", "0 V", "-1 V", "1.8", "5 A"];
+    let mut c = json!({"from": {"pads": ["R1/1"]}, "to": {"pads": ["R4/2"]}});
+    if b.next() % 4 == 0 {
+        c["pair"] = json!("N1");
+    } else {
+        c["net"] = json!("N1");
+    }
+    if b.next() % 4 != 0 {
+        let mut d = json!({"impedance": OHMS[b.next() % 5], "rise": TIMES[b.next() % 5], "swing": VOLTS[b.next() % 5]});
+        if b.next() % 2 == 0 {
+            d["low"] = json!(VOLTS[b.next() % 5]);
+        }
+        c["drive"] = d;
+    }
+    if b.next() % 4 == 0 {
+        c["from"]["termination"] = json!(OHMS[b.next() % 5]);
+    }
+    let mut l = json!({});
+    for key in ["overshoot_max_ppm", "undershoot_max_ppm", "top_min_ppm", "base_max_ppm"] {
+        if b.next() % 2 == 0 {
+            l[key] = json!((b.next() as i64 - 8) * 1_000_000);
+        }
+    }
+    if b.next() % 2 == 0 {
+        l["flight_max"] = json!(TIMES[b.next() % 5]);
+    }
+    if b.next() % 2 == 0 {
+        l["slope_min_v_per_ns"] = json!(["1.5", "0", "-1", "1e3", "x"][b.next() % 5]);
+    }
+    c["limits"] = l;
+    let Ok(ch) = serde_json::from_value::<Channel>(c) else {
+        return;
+    };
+    let faults = ch.check();
+    assert!(faults.iter().all(|f| f.error.details.get("pointer").is_some()), "{faults:?}");
+    if faults.is_empty() {
+        assert!(ch.drive.is_some() || ch.limits.driven().is_empty());
+        assert!(ch.drive.as_ref().is_none_or(|d| d.read().is_some()));
+    }
+    let text = ryueda::doc::to_string(&ch, KIND, FORMAT);
+    let back: Channel = ryueda::doc::read(text.as_bytes(), "c.json", KIND, FORMAT).expect("a channel written reads");
+    assert_eq!(back, ch);
+}
+
 fuzz_target!(|data: &[u8]| {
+    channel(data);
     let mut b = Bytes(data, 0);
     let mut files = design();
     let (w, h) = (b.length().abs().max(1) * 20, b.length().abs().max(1) * 20);
@@ -608,6 +662,65 @@ fuzz_target!(|data: &[u8]| {
             }
             rules["match_groups"]["g"] = g;
         }
+        // ryueda 16.G's test point keys, drawn after 16.F's: a style, a
+        // requirement, a most and what else is a test point, on the
+        // defaults, the power class and a rule scoped by net; negative
+        // and zero lengths, no sides and a class the board lacks now and
+        // then (faults, never a panic).
+        let testpoints = |b: &mut Bytes, set: &mut Value| {
+            let len = |b: &mut Bytes| (b.next() as i64 - 16) * 50_000;
+            if b.next() % 3 == 0 {
+                let mut t = json!({});
+                for key in ["size_min_nm", "spacing_min_nm", "to_part_min_nm", "to_edge_min_nm", "grid_nm"] {
+                    if b.next() % 2 == 0 {
+                        t[key] = json!(len(b));
+                    }
+                }
+                if b.next() % 3 == 0 {
+                    t["sides"] = json!((0..b.next() % 3).map(|_| ["top", "bottom"][b.next() % 2]).collect::<Vec<_>>());
+                }
+                if b.next() % 3 == 0 {
+                    t["under_part"] = json!(["allow", "forbid"][b.next() % 2]);
+                }
+                set["testpoint"] = t;
+            }
+            if b.next() % 3 == 0 {
+                set["testpoint_required"] = json!(["none", "one", "each_end"][b.next() % 3]);
+            }
+            if b.next() % 3 == 0 {
+                set["testpoint_max"] = json!(b.next() % 4);
+            }
+            if b.next() % 3 == 0 {
+                set["testpoint_pads"] = match b.next() % 4 {
+                    0 => json!({"kind": "via"}),
+                    1 => json!({"all": [{"kind": "via"}, {"net": (["N1", "N*", "GND"][b.next() % 3])}]}),
+                    2 => json!({"part": (["R1", "R*"][b.next() % 2])}),
+                    _ => json!({"class": "ghost"}),
+                };
+            }
+        };
+        if b.next() % 2 == 0 {
+            let mut set = rules["defaults"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            testpoints(&mut b, &mut set);
+            rules["defaults"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = rules["classes"]["power"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            testpoints(&mut b, &mut set);
+            rules["classes"]["power"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = json!({});
+            testpoints(&mut b, &mut set);
+            let net = json!({"net": (["N1", "N2", "GND", "*"][b.next() % 4])});
+            rules["scoped"]["testing"] = json!({"priority": b.next() as i64, "scope": net, "set": set});
+        }
         put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
     }
     // ryueda 16.F: back-drills on the drawn vias, from any layer (one
@@ -769,6 +882,25 @@ fuzz_target!(|data: &[u8]| {
                 c["jumper_state"] = json!(["open", "bridged"][b.next() % 2]);
                 put(&mut files, &path, "ryueda.component", c);
             }
+        }
+    }
+    // ryueda 16.G: the footprint flagged a test point, or its pad 1 by
+    // its property, now and then, so the drawn rules find test points.
+    match b.next() % 4 {
+        0 | 1 => {}
+        k => {
+            let path = "library/footprints/r_0402.json";
+            let mut f: Value = serde_json::from_slice(&files[path]).unwrap();
+            if k == 2 {
+                f["flags"] = json!(["testpoint"]);
+            } else {
+                f["pads"]["p1"]["property"] = json!("testpoint");
+            }
+            if let Some(o) = f.as_object_mut() {
+                o.remove("format");
+                o.remove("kind");
+            }
+            put(&mut files, path, "ryueda.footprint", f);
         }
     }
     let p = load(&files);
