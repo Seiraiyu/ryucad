@@ -52,7 +52,14 @@ class Enums(unittest.TestCase):
         self.assertEqual(Plane.XY.normal, (0, 0, 1))
         self.assertEqual(Plane.XZ.normal, (0, -1, 0))
         self.assertEqual(Plane.YZ.normal, (1, 0, 0))
-        self.assertEqual(Plane.XY.reverse(), Plane.YX)
+        # A reverse flips the normal and keeps x, as build123d's does; YX
+        # faces the same way with its x along +y (54.B: planes are frames).
+        self.assertEqual(Plane.XY.reverse().normal, Plane.YX.normal)
+        self.assertEqual(Plane.XY.reverse().x_dir, (1, 0, 0))
+        self.assertNotEqual(Plane.XY.reverse(), Plane.YX)
+        self.assertEqual((Plane.XZ.x_dir, Plane.XZ.y_dir), ((1, 0, 0), (0, 0, 1)))
+        self.assertEqual((Plane.YZ.x_dir, Plane.YZ.y_dir), ((0, 1, 0), (0, 0, 1)))
+        self.assertEqual((Plane.ZX.x_dir, Plane.ZX.y_dir), ((0, 0, 1), (1, 0, 0)))
 
     def test_geom_types(self):
         self.assertEqual((GeomType.BSPLINE.query, GeomType.CIRCLE.kind), ("nurbs", "edge"))
