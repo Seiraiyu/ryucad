@@ -24,6 +24,8 @@ pub(crate) struct Ask {
     pub features: Vec<Value>,
     /// An empty `features` is meant to empty the part (#1639).
     pub empty: bool,
+    /// Every declared feature written even if it changes nothing (#1944).
+    pub allow_no_effect: bool,
     pub props: Option<Map<String, Value>>,
     pub expected: Option<String>,
 }
@@ -46,6 +48,9 @@ impl Ask {
         }
         if self.empty {
             v["empty"] = json!(true);
+        }
+        if self.allow_no_effect {
+            v["allow_no_effect"] = json!(true);
         }
         v
     }
@@ -148,7 +153,7 @@ fn apply(
         .map(PartKind::parse)
         .transpose()
         .map_err(|e| e.with("pointer", "/kind"))?;
-    let declared = entries(&ask.part, &ask.features)?;
+    let declared = entries(&ask.part, &ask.features, ask.allow_no_effect)?;
     let before = session.snapshot();
     let existed = session.project().parts.contains_key(&pid);
     let old: Vec<Id> = if existed {
@@ -439,7 +444,7 @@ const NOT_DECLARED: [&str; 5] = ["part", "after", "first", "expected_revision", 
 /// `features` read as `feature.add`s on `part`, each naming its `id` (a
 /// made-up one would differ between runs and rename its faces and edges),
 /// none twice; a sketch's `ops` kept beside it.
-fn entries(part: &str, features: &[Value]) -> Result<Vec<Entry>> {
+fn entries(part: &str, features: &[Value], allow_no_effect: bool) -> Result<Vec<Entry>> {
     let mut seen: BTreeMap<Id, usize> = BTreeMap::new();
     let mut out = Vec::with_capacity(features.len());
     for (j, v) in features.iter().enumerate() {
@@ -492,6 +497,9 @@ fn entries(part: &str, features: &[Value]) -> Result<Vec<Entry>> {
             .with("pointer", at("/id")));
         }
         o.insert("part".into(), json!(part));
+        if allow_no_effect {
+            o.insert("allow_no_effect".into(), json!(true));
+        }
         let add = Request::from_rpc("feature.add", Some(Value::Object(o)))
             .map_err(|e| at_feature(e, j))?;
         out.push(Entry { id, add, ops });
@@ -550,6 +558,50 @@ mod tests {
             .part(&crate::part::part_id(part).unwrap())
             .unwrap();
         order(p).unwrap().iter().map(|f| f.to_string()).collect()
+    }
+
+    /// #1944 (design 1685): an ensure declaring a feature that changes
+    /// nothing is refused `operation_no_effect`, alone as its own error
+    /// and in a batch at its op, nothing written; `allow_no_effect` on
+    /// the ensure, or on the feature, writes it.
+    #[test]
+    fn an_ensure_with_a_feature_without_effect_is_refused_unless_allowed() {
+        let (dir, mut s) = twin();
+        let before = on_disk(dir.path());
+        let declared = |allow: Value, on_feature: bool| {
+            let mut miss = json!({"id": "miss", "type": "box", "operation": "cut",
+                                  "targets": ["b"], "params": {"x": 1, "y": 1, "z": 1},
+                                  "placement": {"origin": [100, 100, 100]}});
+            if on_feature {
+                miss["allow_no_effect"] = allow.clone();
+            }
+            let mut v = json!({"part": "q", "features": [
+                {"id": "b", "type": "box", "params": {"x": 20, "y": 10, "z": 5}}, miss]});
+            if !on_feature && allow == json!(true) {
+                v["allow_no_effect"] = allow;
+            }
+            v
+        };
+        let e = call(&mut s, "part.ensure", declared(json!(false), false)).unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["feature"]),
+            (Code::OperationNoEffect, &json!("miss")),
+            "{e}"
+        );
+        assert!(e.details.get("op").is_none(), "{e}");
+        crate::error::details::check(&e);
+        let e = ensure(&mut s, declared(json!(false), false)).unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["op"]),
+            (Code::OperationNoEffect, &json!(0)),
+            "{e}"
+        );
+        assert_eq!(on_disk(dir.path()), before);
+        call(&mut s, "part.ensure", declared(json!(true), false)).unwrap();
+        assert_eq!(listed(&s, "q"), ["b", "miss"]);
+        let (_dir, mut s) = twin();
+        ensure(&mut s, declared(json!(true), true)).unwrap();
+        assert_eq!(listed(&s, "q"), ["b", "miss"]);
     }
 
     #[test]
@@ -751,7 +803,7 @@ mod tests {
         let pid = crate::part::part_id("plate").unwrap();
         let kept_of = |s: &mut Session, d: Value| {
             let old = order(s.project().part(&pid).unwrap()).unwrap();
-            let es = entries("plate", d["features"].as_array().unwrap()).unwrap();
+            let es = entries("plate", d["features"].as_array().unwrap(), false).unwrap();
             kept(s, &pid, &old, &es)
         };
         assert_eq!(
@@ -853,6 +905,7 @@ mod tests {
                 json!({"id": "b", "type": "box", "params": {"x": 1, "y": 1, "z": 1}}),
                 json!({"id": "s", "type": "sketch", "ops": [{"op": "add", "id": "q", "type": "point", "at": [0, 0]}]}),
             ],
+            false,
         )
         .unwrap();
         assert_eq!(
@@ -868,7 +921,7 @@ mod tests {
 
     #[test]
     fn a_declaration_refuses_what_it_cant_mean() {
-        let refused = |fs: Value| entries("p", fs.as_array().unwrap()).unwrap_err();
+        let refused = |fs: Value| entries("p", fs.as_array().unwrap(), false).unwrap_err();
         let e = refused(json!([{"id": "b", "type": "box"}, {"type": "box"}]));
         assert_eq!(
             (e.code, pointer(&e)),

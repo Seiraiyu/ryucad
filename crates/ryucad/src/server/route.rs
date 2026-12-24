@@ -37,6 +37,7 @@ pub(crate) fn dispatch(
             params,
             features,
             empty,
+            allow_no_effect,
             props,
             expected_revision,
         } => super::ensure::run(
@@ -49,6 +50,7 @@ pub(crate) fn dispatch(
                 params,
                 features,
                 empty,
+                allow_no_effect,
                 props,
                 expected: expected_revision,
             },

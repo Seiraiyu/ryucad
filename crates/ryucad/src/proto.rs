@@ -1070,6 +1070,11 @@ pub enum Request {
         /// `ensure_empties_part`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         empty: bool,
+        /// Write every declared feature even if it would change nothing
+        /// (#1944, design 1685); one feature's own `allow_no_effect` says
+        /// it for that feature alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_no_effect: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         props: Option<Map<String, Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
