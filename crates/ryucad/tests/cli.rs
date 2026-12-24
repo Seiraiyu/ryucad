@@ -12612,6 +12612,53 @@ fn doctor_warns_of_skills_another_version_installed() {
     );
 }
 
+/// #1944 (design 1685): `--allow-no-effect` reaches feature add's and
+/// edit's requests, and without it no such key is sent.
+#[test]
+fn allow_no_effect_reaches_the_request() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "plate"]);
+    let add = |extra: &[&str]| {
+        let mut args = vec![
+            "--print-request",
+            "feature",
+            "add",
+            "plate",
+            "box",
+            "--id",
+            "base",
+            "--param",
+            "x=4",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    assert_eq!(
+        add(&["--allow-no-effect"])["params"]["allow_no_effect"],
+        true
+    );
+    assert!(add(&[])["params"].get("allow_no_effect").is_none());
+    let edit = |extra: &[&str]| {
+        let mut args = vec![
+            "--print-request",
+            "feature",
+            "edit",
+            "plate",
+            "base",
+            "--param",
+            "x=2",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    assert_eq!(
+        edit(&["--allow-no-effect"])["params"]["allow_no_effect"],
+        true
+    );
+    assert!(edit(&[])["params"].get("allow_no_effect").is_none());
+}
+
 #[test]
 fn print_request_is_the_op_a_batch_takes() {
     let p = Pair::new();
