@@ -3860,7 +3860,16 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 .collect(),
             opts,
         );
-        let mine: Vec<&SilkItem> = items.iter().filter(|i| i.side == side).collect();
+        // An edit's check judges a silk item against a target only where
+        // it names one of them (ryueda 23.E): an item it doesn't name is
+        // sought only when some target is named.
+        let named_target =
+            matches!(scope, Scope::All) || targets.iter().any(|t| scope.reference(&t.1));
+        let mine: Vec<&SilkItem> = items
+            .iter()
+            .filter(|i| i.side == side)
+            .filter(|i| named_target || scope.reference(i.owner))
+            .collect();
         let found: Vec<(Code, String, String, bool, Finding)> = mine
             .into_par_iter()
             .flat_map_iter(|it| {
@@ -3959,6 +3968,21 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     if items.len() < 2 {
         return Vec::new();
     }
+    // An edit's check judges only pairs with an end it names (ryueda
+    // 23.E): with none, nothing; else only those ends' pairs are sought,
+    // the same pairs a whole search keeps after its filter.
+    let hot: Option<BTreeSet<usize>> = match scope {
+        Scope::All => None,
+        Scope::Dirty(_) => {
+            let h: BTreeSet<usize> = (0..items.len())
+                .filter(|&i| scope.reference(items[i].owner))
+                .collect();
+            if h.is_empty() {
+                return Vec::new();
+            }
+            Some(h)
+        }
+    };
     let opts = BodyOptions::default();
     let bodies: Vec<Body> = items
         .par_iter()
@@ -3977,8 +4001,11 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     let labels = rules.labels();
     let mut best: BTreeMap<SilkKey, (i64, Finding)> = BTreeMap::new();
     for side in 0..2 {
-        let got: Vec<(SilkKey, (i64, Finding))> = index
-            .pairs(side, reach)
+        let pairs = match &hot {
+            None => index.pairs(side, reach),
+            Some(h) => index.pairs_with(side, reach, h),
+        };
+        let got: Vec<(SilkKey, (i64, Finding))> = pairs
             .into_par_iter()
             .filter_map(|p| {
                 let (a, b) = (&items[p.a], &items[p.b]);
@@ -7922,6 +7949,10 @@ mod tests {
             let s = seeded_pads_and_vias(0x5eed_0000 + seed);
             let c = connect::connect("b", &s);
             let rules = Rules::plain(&preset::JLC_2L);
+            let wide = rules_with(
+                serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":2000000}}"#).unwrap(),
+                &[],
+            );
             let judged: Vec<(&str, Judge)> = vec![
                 ("same_net", Box::new(|sc| same_net(&c, &rules, sc))),
                 (
@@ -7940,6 +7971,12 @@ mod tests {
                 // another part's designator is judged by its pads' dirty
                 // references.
                 ("silk_over", Box::new(|sc| silk_over(&s, "b", &rules, sc))),
+                // ryueda 23.E: sought only from the dirty ends; a 2 mm
+                // silk_to_silk so the seeds' silk meets often.
+                (
+                    "silk_overlap",
+                    Box::new(|sc| silk_overlap(&s, "b", &wide, sc)),
+                ),
             ];
             // A pad with no copper is named only by its placement, as
             // `dirty_of` names it: never picked alone.
