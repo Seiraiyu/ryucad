@@ -22093,6 +22093,51 @@ fn a_not_ready_verdict_fails_check() {
     assert_eq!(not_ready(&c), Vec::<Value>::new(), "{c}");
 }
 
+/// Stale verdicts are ordered by when they were given, not by review ID
+/// (PR #2036's review): an older not_ready on a review whose ID sorts
+/// later doesn't come back over a newer ready once both go stale.
+#[test]
+fn a_newer_stale_verdict_outranks_an_older_one() {
+    let p = Pair::breakout();
+    for (id, value, summary) in [("rz", "not_ready", "R1 is wrong"), ("ra", "ready", "fixed")] {
+        p.ok(&["review", "record", "add", "--id", id]);
+        let v = p.ok(&[
+            "review",
+            "record",
+            "verdict",
+            id,
+            value,
+            "--summary",
+            summary,
+        ]);
+        if id == "ra" {
+            assert_eq!(v["record"]["verdict"]["order"], 2, "{v}");
+        }
+        // A change between them, so they are at different revisions.
+        p.ok(&[
+            "rail",
+            "add",
+            &format!("SPARE_{id}"),
+            "--id",
+            &format!("spare_{id}"),
+        ]);
+    }
+    let (code, c) = p.both_in("board", &["check"]);
+    let report = if c["ok"] == true {
+        &c["result"]
+    } else {
+        &c["error"]["details"]["report"]
+    };
+    let not_ready: Vec<&Value> = report["review"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["code"] == "review_not_ready")
+        .collect();
+    assert_eq!(not_ready, Vec::<&Value>::new(), "{c}");
+    assert_eq!(code, 0, "{c}");
+}
+
 /// A breakout review with one finding of its own, recorded: the pair,
 /// and the finding's ID.
 fn a_review_with_a_finding() -> (Pair, String) {
@@ -22370,9 +22415,69 @@ fn a_board_finding_is_adopted_with_board() {
     let rec = &a["record"]["findings"][fid];
     assert_eq!(rec["code"], "drc_clearance", "{a}");
     assert_eq!(rec["refs"], gap["refs"], "{a}");
-    assert_eq!(rec["from"], json!({"check": "drc", "id": from}), "{a}");
+    assert_eq!(
+        rec["from"],
+        json!({"check": "drc", "id": from, "board": id}),
+        "{a}"
+    );
     // It keeps the check's ID, as an ERC or checklist finding does.
     assert_eq!(fid, from, "{a}");
+}
+
+/// A board finding adopted with `--board` is read on that board, though
+/// the review was opened on none and the project has two (PR #2036's
+/// review): read on no board, it would read cleared, and `check` would
+/// drop the error.
+#[test]
+fn an_adopted_board_finding_is_read_on_its_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "clearance=0.3mm"]);
+    p.ok(&[
+        "board", "create", "--design", "board", "--rect", "20,15", "spare", "--id", "spare1",
+    ]);
+    let d = p.both_in("board", &["board", "drc", id]).1;
+    let gap = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("errors under 0.3 mm: {d}"))
+        .iter()
+        .find(|f| f["code"] == "drc_clearance")
+        .unwrap_or_else(|| panic!("a gap under 0.3 mm: {d}"))
+        .clone();
+    let from = gap["id"].as_str().unwrap();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&[
+        "review", "record", "finding", "r1", "--from", from, "--board", id,
+    ]);
+    assert_eq!(
+        a["record"]["findings"][from]["from"],
+        json!({"check": "drc", "id": from, "board": id}),
+        "{a}"
+    );
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
+    let (_, c) = p.both_in("board", &["check"]);
+    let report = if c["ok"] == true {
+        &c["result"]
+    } else {
+        &c["error"]["details"]["report"]
+    };
+    assert!(
+        report["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|f| f["details"]["finding"] == from && f["severity"] == "error"),
+        "{c}"
+    );
+    // Once the gap is allowed, it clears.
+    p.ok(&["board", "rules", "set", id, "clearance=0.1mm"]);
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], true, "{shown}");
 }
 
 /// `near` measures on a board (ryueda 22.F, #1559): `review checklist

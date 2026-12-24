@@ -67,7 +67,7 @@ ryueda review record finding rv1 --from <finding ID> --board main           DRC,
 ryueda review record finding rv1 --from <finding ID> --severity error --message "..."
 ```
 
-It takes the check's code, severity, references and message (`--severity` and `--message` override), and the record says where it came from (`from: {check, id}`). An ID no check reports now is refused with where to look. `--code` takes any check's code too (`erc_*`, `drc_*`, `si_*`, `pi_*`, `sim_measure`, `review_*`), so a finding you write yourself can be coded as the check would.
+It takes the check's code, severity, references and message (`--severity` and `--message` override), and the record says where it came from (`from: {check, id}`, and `board` for a board's finding, which is then always read on that board). An ID no check reports now is refused with where to look. `--code` takes any check's code too (`erc_*`, `drc_*`, `si_*`, `pi_*`, `sim_measure`, `review_*`), so a finding you write yourself can be coded as the check would.
 
 ## Cleared on read
 
@@ -91,7 +91,7 @@ ryueda review record verdict rv1 ready_with_changes --summary "after R1 is 1%"
 ryueda review record verdict rv1 not_ready --summary "OUT is above the ADC's range"
 ```
 
-A verdict is recorded at the design's revision then (review records themselves don't count), and given again it replaces the last. Once the design moves, it reads `stale: true`. The design's newest `not_ready` verdict fails `check` (`review_not_ready`) and stops a release, until a new verdict replaces it.
+A verdict is recorded at the design's revision then (review records themselves don't count), and given again it replaces the last. Once the design moves, it reads `stale: true`. The design's newest verdict is the one at the current revision, else the last given (`order`). If it is `not_ready`, it fails `check` (`review_not_ready`) and stops a release, until a new verdict replaces it.
 
 ## Distances on the board: `near`
 

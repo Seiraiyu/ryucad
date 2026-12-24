@@ -54,13 +54,16 @@ pub struct Recorded {
 }
 
 /// A check's finding a recorded one was adopted from: the check
-/// (`erc`, `checks`, `checklist`, `drc`, `si`, `pi`, `sim`) and the
-/// finding's ID there.
+/// (`erc`, `review`, `drc`, `si`, `pi`, `sim`), the finding's ID there,
+/// and, for a board's finding, the board it was found on, so it is read
+/// on that board whichever the review reads (PR #2036's review).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Adopted {
     pub check: String,
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board: Option<String>,
 }
 
 /// A review's verdict.
@@ -72,14 +75,19 @@ pub enum VerdictValue {
     NotReady,
 }
 
-/// A review's verdict (ryueda 22.F): its value, a summary, and the
-/// revisions it was given at (`project`, `board:<id>`, as `revisions`).
+/// A review's verdict (ryueda 22.F): its value, a summary, the
+/// revisions it was given at (`project`, `board:<id>`, as `revisions`),
+/// and its place among the design's verdicts (`order`: one more than the
+/// highest when it was given), so a newer stale verdict outranks an
+/// older one whatever their reviews' IDs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Verdict {
     pub value: VerdictValue,
     pub summary: String,
     pub revision: BTreeMap<String, String>,
+    #[serde(default)]
+    pub order: u64,
 }
 
 impl VerdictValue {
@@ -135,11 +143,21 @@ pub fn verdict(session: &mut Session, review: &str, value: &str, summary: &str) 
                 .with("param", "summary"),
         );
     }
+    let order = 1 + p
+        .reviews
+        .values()
+        .filter_map(|l| l.item.as_ref().ok())
+        .filter(|x| x.design == before.design)
+        .filter_map(|x| x.verdict.as_ref())
+        .map(|v| v.order)
+        .max()
+        .unwrap_or(0);
     let mut r = before.clone();
     r.verdict = Some(Verdict {
         value,
         summary: summary.trim().to_owned(),
         revision: revisions_now(p, before),
+        order,
     });
     let what = json!(value);
     write(
@@ -150,14 +168,16 @@ pub fn verdict(session: &mut Session, review: &str, value: &str, summary: &str) 
     )
 }
 
-/// Each design's newest verdict (ryueda 22.F): a current one over a stale
-/// one, and between verdicts alike in that, the later review ID.
+/// Each design's newest verdict (ryueda 22.F): one at the current
+/// revision over a stale one; between verdicts alike in that, the later
+/// given (`order`); and between those given alike (on two branches,
+/// merged), the later review ID.
 fn newest_verdicts(p: &Project) -> BTreeMap<Id, (Id, &Review, &Verdict)> {
     let mut out: BTreeMap<Id, (Id, &Review, &Verdict)> = BTreeMap::new();
     for (id, l) in &p.reviews {
         let Ok(r) = &l.item else { continue };
         let Some(v) = &r.verdict else { continue };
-        let rank = |r: &Review, v: &Verdict| !stale(p, r, v);
+        let rank = |r: &Review, v: &Verdict| (!stale(p, r, v), v.order);
         let newer = match out.get(&r.design) {
             None => true,
             Some((oid, or, ov)) => (rank(r, v), id) >= (rank(or, ov), oid),
@@ -517,9 +537,17 @@ fn adopted(
     r: &Review,
     from: &str,
     board: Option<&str>,
-) -> Result<super::adopt::Found> {
+) -> Result<(super::adopt::Found, Option<Id>)> {
     let b = review_board(session.project(), r, board)?;
-    super::adopt::lookup(session, &r.design, b.as_ref(), from, false)?.ok_or_else(|| {
+    let found = super::adopt::lookup(session, &r.design, b.as_ref(), from, false)?;
+    // A board's finding (DRC, SI, PI, or a checklist's `near`) names its
+    // board; ERC's and a testbench's don't depend on one.
+    let b = b.filter(|_| {
+        found
+            .as_ref()
+            .is_some_and(|f| !matches!(f.check, "erc" | "sim"))
+    });
+    found.map(|f| (f, b)).ok_or_else(|| {
         Error::new(
             Code::InvalidParam,
             format!("no check reports a finding {from} now"),
@@ -538,6 +566,7 @@ fn adopted(
 /// its code, design and references, so the same finding twice is refused.
 pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
     let (rid, before) = find(session.project(), review).map(|(i, r)| (i, r.clone()))?;
+    let mut on_board = None;
     let found = match n.from {
         Some(from) => {
             if n.code.is_some() || !n.refs.is_empty() {
@@ -547,7 +576,8 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
                 )
                 .with("param", if n.code.is_some() { "code" } else { "ref" }));
             }
-            let f = adopted(session, &before, from, n.board)?;
+            let (f, b) = adopted(session, &before, from, n.board)?;
+            on_board = b;
             if let Some((id, _)) = before
                 .findings
                 .iter()
@@ -633,6 +663,7 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
             from: found.map(|f| Adopted {
                 check: f.check.to_owned(),
                 id: f.id,
+                board: on_board.map(|b| b.to_string()),
             }),
         },
     );
@@ -859,19 +890,29 @@ pub fn reads(session: &mut Session, design: Option<&Id>) -> Reads {
     let mut out = Reads::default();
     let mut memo: BTreeMap<(Id, Option<Id>), Option<super::adopt::Reported>> = BTreeMap::new();
     for (rid, r) in wanted {
-        let Ok(board) = review_board(session.project(), &r, None) else {
-            continue;
-        };
-        let key = (r.design.clone(), board.clone());
-        if !memo.contains_key(&key) {
-            let got = super::adopt::reported(session, &r.design, board.as_ref(), false).ok();
-            memo.insert(key.clone(), got);
-        }
-        let Some(Some(now)) = memo.get(&key) else {
+        let Ok(own) = review_board(session.project(), &r, None) else {
             continue;
         };
         for (fid, f) in &r.findings {
             let (Status::Open, Some(from)) = (f.status, &f.from) else {
+                continue;
+            };
+            // A board's finding is read on the board it was adopted
+            // from; one whose board is gone can't say, and reads as it
+            // always did.
+            let board = match &from.board {
+                Some(b) => match Id::parse(b, "board") {
+                    Ok(b) if session.project().boards.contains_key(&b) => Some(b),
+                    _ => continue,
+                },
+                None => own.clone(),
+            };
+            let key = (r.design.clone(), board);
+            if !memo.contains_key(&key) {
+                let got = super::adopt::reported(session, &r.design, key.1.as_ref(), false).ok();
+                memo.insert(key.clone(), got);
+            }
+            let Some(Some(now)) = memo.get(&key) else {
                 continue;
             };
             out.0.insert((rid.clone(), fid.clone()), read_of(now, from));
@@ -1066,10 +1107,12 @@ mod tests {
         let sim = Adopted {
             check: "sim".into(),
             id: "sim:i2c:rise".into(),
+            board: None,
         };
         let erc = Adopted {
             check: "erc".into(),
             id: "0123456789abcdef".into(),
+            board: None,
         };
         let unread = Reported {
             found: Vec::new(),
@@ -1157,12 +1200,14 @@ mod tests {
         adopted.findings.get_mut("f1").unwrap().from = Some(Adopted {
             check: "erc".into(),
             id: "0123456789abcdef".into(),
+            board: None,
         });
         let mut judged = review();
         judged.verdict = Some(Verdict {
             value: VerdictValue::NotReady,
             summary: "not ready to order".into(),
             revision: BTreeMap::from([("project".into(), "r1".into())]),
+            order: 1,
         });
         for r in [adopted, judged] {
             let text = bytes(&r);
