@@ -235,10 +235,14 @@ fn grown_fold_bodies_keep_their_pcurves_lean() {
         faces: Vec::new(),
     };
     let (shrunk, _) = offset_body(OpKey(0xf1), &p.body, &by(-d)).unwrap();
+    let _ = ryukei::timing::take_rays();
     let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(d)).unwrap();
+    // [cast, pieces, in box, roots]; zeros without `ray-counts`.
+    println!("star 9 grown back: rays {:?}", ryukei::timing::take_rays());
     lean_pcurves(&back, "star 9");
     let prism = elliptic_prism(OpKey(0xc0), 1.0, 0.6, 1.0).unwrap();
     let (shrunk, _) = offset_body(OpKey(0xc1), &prism, &by(-0.45)).unwrap();
     let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(0.45)).unwrap();
+    println!("prism grown back: rays {:?}", ryukei::timing::take_rays());
     lean_pcurves(&back, "elliptic prism by 0.45");
 }
