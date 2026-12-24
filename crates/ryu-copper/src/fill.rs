@@ -634,7 +634,12 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
         let rings = opened.rings();
         let choices = mine
             .iter()
-            .map(|th| (thermal_hash(th), chosen(&spokes(th, ask.min_width), &rings, &blocked)))
+            .map(|th| {
+                (
+                    thermal_hash(th),
+                    chosen(&spokes(th, ask.min_width), &rings, &blocked),
+                )
+            })
             .collect();
         Some(A {
             at,

@@ -217,7 +217,10 @@ fn footprint_name(
     let hits: Vec<&FpSource> = given.iter().filter(|s| s.name == fp).collect();
     match hits.as_slice() {
         [one] => Ok((one.lib.clone(), fp.to_owned())),
-        many => Err(many.iter().map(|s| format!("{}:{}", s.lib, s.name)).collect()),
+        many => Err(many
+            .iter()
+            .map(|s| format!("{}:{}", s.lib, s.name))
+            .collect()),
     }
 }
 
@@ -466,10 +469,7 @@ pub fn import(session: &mut Session, opts: &Options, expected: Option<&str>) -> 
                     } else {
                         format!("{fp} (one of {})", candidates.join(", "))
                     };
-                    unresolved_fp
-                        .entry(path.clone())
-                        .or_default()
-                        .insert(shown);
+                    unresolved_fp.entry(path.clone()).or_default().insert(shown);
                     continue;
                 }
             };
