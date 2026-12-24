@@ -12209,3 +12209,63 @@ fn board_show_and_scene_name_the_nets() {
         "{s}"
     );
 }
+
+/// A rail, class or block whose file is unsound, read by a request that
+/// names it: refused under its file's code with the object named (a block
+/// whose file is unsound can still be deleted). Those
+/// codes didn't declare `rail`, `class` or `block`, so a debug build's
+/// check panicked as the error left ryueda (#1499: the eda fuzzer reached
+/// the block's through `schem`, after `design` was made common).
+#[test]
+fn a_broken_rail_class_or_block_is_refused_naming_it() {
+    let p = Pair::projects();
+    p.ok(&["rail", "add", "GND", "--id", "gnd"]);
+    p.ok(&["class", "add", "Power", "--id", "pwr"]);
+    p.ok(&["block", "create", "Top", "--id", "top"]);
+    let cases: [(&str, &str, &[&str], &str, &str); 5] = [
+        (
+            "board/rails/gnd.json",
+            "rail",
+            &["rail", "edit", "gnd", "--name", "G"],
+            "rail",
+            "gnd",
+        ),
+        (
+            "board/rails/gnd.json",
+            "rail",
+            &["rail", "delete", "gnd"],
+            "rail",
+            "gnd",
+        ),
+        (
+            "board/classes/pwr.json",
+            "class",
+            &["class", "edit", "pwr", "--name", "P"],
+            "class",
+            "pwr",
+        ),
+        (
+            "board/classes/pwr.json",
+            "class",
+            &["class", "delete", "pwr"],
+            "class",
+            "pwr",
+        ),
+        (
+            "board/blocks/top/block.json",
+            "block",
+            &["block", "edit", "top", "--name", "T"],
+            "block",
+            "top",
+        ),
+    ];
+    for (path, kind, args, key, id) in cases {
+        p.write(
+            path,
+            &format!("{{\"format\":1,\"kind\":\"{kind}\",\"bogus\":1}}"),
+        );
+        let (_, v) = p.both_in("board", args);
+        assert_eq!(v["error"]["code"], "invalid_document", "{args:?}: {v}");
+        assert_eq!(v["error"]["details"][key], id, "{args:?}: {v}");
+    }
+}
