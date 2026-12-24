@@ -3167,6 +3167,11 @@ impl Window {
                 if self.scene.as_ref().is_some_and(|s| s.moved_by(changed)) {
                     self.ask_scene();
                 }
+                // The 3D tile, since its token: a write that moved no
+                // finding sends no `board.checked`, and a footprint or
+                // model changed in a library moves the board's parts too.
+                // An unchanged board answers its meshes alone.
+                self.ask_model3d();
                 // The Documents tile's board: its documents read again.
                 if let Some(id) = self.documents.board.as_ref().map(|b| format!("board/{b}"))
                     && changed
@@ -5481,6 +5486,24 @@ pub(crate) mod tests {
             // Another key's note asks nothing.
             w.note_for_test("model3d.meshed", json!({"key": "zz", "ok": true}));
             assert!(w.sent_for_test().is_empty());
+        }
+
+        /// A write that moves no finding sends no `board.checked` (the
+        /// daemon tells only a moved check), so the 3D tile follows
+        /// `project.changed` too: CI's buck saw L1 moved by an agent and
+        /// never redrawn in 3D.
+        #[test]
+        fn a_project_change_asks_model3d_since_the_token() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "cached")]));
+            w.sent_for_test();
+            w.note_for_test(
+                "project.changed",
+                json!({"changed": ["board/b"], "revisions": {"board/b": "r2"}}),
+            );
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1, "asked again");
+            assert_eq!(r[0].params["since"], "t1");
         }
 
         #[test]
