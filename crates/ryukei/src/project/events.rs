@@ -57,6 +57,10 @@ pub(super) fn flat(b: Box2, grow: f64) -> Box3 {
 /// The events of every image piece in `imgs` (each with its curve's
 /// tolerance) against every other.
 pub(super) fn events(imgs: &[(&ImageCurve, f64)], m: &Meter) -> Events {
+    crate::timing::timed(crate::timing::Phase::Events, || events_in(imgs, m))
+}
+
+fn events_in(imgs: &[(&ImageCurve, f64)], m: &Meter) -> Events {
     let boxes: Vec<(Box3, usize)> = imgs
         .iter()
         .enumerate()
@@ -68,7 +72,9 @@ pub(super) fn events(imgs: &[(&ImageCurve, f64)], m: &Meter) -> Events {
         let tol = imgs[a].1.max(imgs[b].1).max(LINEAR_RESOLUTION);
         let mut out = Met::default();
         let (ia, ib) = (imgs[a].0, imgs[b].0);
-        meet(ia, ia.range, ib, ib.range, tol, 0, m, &mut out);
+        crate::timing::timed(crate::timing::Phase::Meet, || {
+            meet(ia, ia.range, ib, ib.range, tol, 0, m, &mut out)
+        });
         out
     });
     let n = imgs.len();

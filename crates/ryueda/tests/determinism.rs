@@ -3103,11 +3103,10 @@ fn the_rules_are_bit_exact() {
 /// same reads as 8.D's board, in a golden file of its own and in release
 /// builds only, as 8.D's are.
 #[test]
-// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
-// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
-// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
-// on jlc-4l. Ignored until the round is recorded again (#1725).
-#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725; golden/rp2040-searched.txt kept as its baseline"]
+// Recorded on 23.D's binary, before 16.E's under_parts: under main's
+// rules the round's r14 under J2 is refused. Ignored on purpose until
+// round 4 is recorded after 16.F (#2005, #1997).
+#[ignore = "recorded before 16.E's under_parts (fine-pitch J2 forbid); re-record after 16.F per #2005; golden/rp2040-searched.txt is round 3's"]
 fn the_rp2040_searched_board_is_bit_exact() {
     let mut golden = Golden::new(concat!(
         env!("CARGO_MANIFEST_DIR"),

@@ -9539,6 +9539,9 @@ fn an_organisations_locks_refuse_a_projects_writes() {
             "lint": {"severity": {"sch_jog": "error"}}}"#,
     );
     p.ok(&["project", "edit", "--style-from", "passives"]);
+    // #1467: the library project's own style holds locks without a fault.
+    let (_, c) = p.both_in("passives", &["check"]);
+    assert!(!c.to_string().contains("style_invalid"), "{c}");
     let block = "top";
     let e = p.fails(
         &["style", "set", "R1", "colour=hv", "--block", block],
@@ -12820,21 +12823,21 @@ const RP2040_OFF_CENTRE: [&str; 4] = [
     "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
-/// The RP2040 with its Tag-Connect as agent round 17.D routed it
-/// (`support/rp2040_searched.rs`, round `rp2040-searched-2`, design
-/// 1358's gate), replayed both ways: planes reached by `board fanout`,
-/// routes searched or laid through the agent's waypoints, both USB pairs
-/// and the n_r5_2 pair by `board pair` (one USB pair along the bottom to
-/// J6 and up by a via pair), `qspi` matched to 1 mm, J11 where it was
-/// put, no track by hand, no waiver; every net routed, nothing found, and
-/// the package written without `--allow-errors`. Release only, as 8.D's
-/// replay.
+/// The RP2040 with its Tag-Connect as agent round 23.D routed it
+/// (`support/rp2040_searched.rs`, round `rp2040-searched-3`, design
+/// 1358's gate, recorded again per #1725), replayed both ways: planes
+/// reached by `board fanout`, routes searched or laid through the
+/// agent's waypoints and vias, the USB pairs by `board pair`, `qspi`
+/// matched, J11, J2, J3 and J4 where they were put, no track by hand, no
+/// waiver; every net routed, no error, two `smd_neck` warnings (#1997),
+/// and the package written without `--allow-errors`. Release only, as
+/// 8.D's replay.
 #[test]
-// Recorded under 7c6ef44fb's rules: #1475's via spacing in shoves
-// (`RouteWorld::via_floor`) refuses round 2's call 12 (r2-v0 moved to
-// 20.95,10.95), and its finished board has 7 `drc_via_in_pad` errors
-// on jlc-4l. Ignored until the round is recorded again (#1725).
-#[ignore = "recorded under the rules before #1475 (via_floor, drc_via_in_pad); re-record per #1725"]
+// Recorded on 23.D's binary, before 16.E's under_parts: under main's
+// rules `rule:ryueda-fine-pitch` forbids copper under J2, refusing the
+// round's r14 (5 `drc_under_part` errors on its finished board). Ignored
+// on purpose until round 4 is recorded after 16.F (#2005, #1997).
+#[ignore = "recorded before 16.E's under_parts (fine-pitch J2 forbid); re-record after 16.F per #2005"]
 fn the_rp2040_searched_board_is_routed_clean_and_exports() {
     use ryueda::board::file::CopperLayer;
     let p = Pair::fixture("rp2040-round");
@@ -12891,13 +12894,51 @@ fn the_rp2040_searched_board_is_routed_clean_and_exports() {
     let s = p.ok(&["board", "status", id]);
     assert_eq!(s["unplaced"], 0, "{s}");
     assert_eq!(s["nets"]["open"], 0, "{s}");
+    // Round 3 (ryueda 23.D) ends with no error and two warnings: the
+    // USB pair's 0.3 mm tracks into U3/46 and U3/47, 0.2 mm pads, are
+    // `smd_neck`, as `board pair` lays them. Necking them to the pad is a
+    // `drc_impedance` error (#1997), so no clean entry exists there yet.
     assert_eq!(
         (&s["errors"], &s["warnings"]),
-        (&json!(0), &json!(0)),
+        (&json!(0), &json!(2)),
         "{s}"
     );
     let d = p.ok(&["board", "drc", id]);
-    assert_eq!(d["findings"], json!([]), "{d}");
+    let mut necks: Vec<(String, String)> = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let pad = f["refs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|r| r.as_str())
+                .find(|r| r.contains(":U3/"))
+                .unwrap_or_default()
+                .rsplit(':')
+                .next()
+                .unwrap()
+                .to_owned();
+            (
+                format!(
+                    "{}/{}",
+                    f["code"].as_str().unwrap(),
+                    f["severity"].as_str().unwrap()
+                ),
+                pad,
+            )
+        })
+        .collect();
+    necks.sort();
+    assert_eq!(
+        necks,
+        [
+            ("smd_neck/warning".to_owned(), "U3/46".to_owned()),
+            ("smd_neck/warning".to_owned(), "U3/47".to_owned())
+        ],
+        "{d}"
+    );
     let l = p.ok(&["board", "length", id, "--class", "qspi"]);
     assert_eq!(l["nets"].as_array().map(Vec::len), Some(6), "{l}");
     for top in [&p.direct, &p.daemon] {
@@ -13125,6 +13166,115 @@ fn the_tag_connect_crowds_the_qspi_escape() {
 }
 
 /// The RP2040 with its Tag-Connect placed, as 17.D's round starts.
+/// ryueda 23.D (#1705): `board near` gives each hole the clearance that
+/// applies to it (its kind's preset floor, or a hole rule), and each
+/// keepout its clearance of 0, what it keeps out, where it comes from,
+/// and how far a track's and a via's centre must stay off it.
+#[test]
+fn board_near_reads_hole_and_keepout_clearances() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "3mm", "--kind", "hole",
+    ]);
+    let holes = v["items"].as_array().unwrap();
+    assert!(!holes.is_empty(), "{v}");
+    for h in holes {
+        let c = &h["clearance"];
+        assert!(c["value_nm"].as_i64().unwrap() > 0, "{h}");
+        assert_eq!(c["source"], "preset", "{h}");
+        assert!(c["id"].is_string(), "{h}");
+    }
+    let k = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "1mm", "--kind", "keepout",
+    ]);
+    let ko = &k["items"][0];
+    assert_eq!(
+        ko["clearance"],
+        json!({"value_nm": 0, "source": "ryueda"}),
+        "{k}"
+    );
+    assert_eq!(
+        ko["from"],
+        json!({"source": "footprint", "id": "J11"}),
+        "{k}"
+    );
+    assert_eq!(ko["keeps"], json!(["vias", "pours"]), "{k}");
+    assert!(ko["reach"]["via_nm"].as_i64().unwrap() > 0, "{k}");
+    assert!(ko["reach"]["track_nm"].as_i64().unwrap() > 0, "{k}");
+}
+
+/// ryueda 23.D (#1705): measured against a hole, the clearance is the
+/// hole's own (as `board near` gives it), not copper's; a keepout is
+/// measured too, at its clearance of 0.
+#[test]
+fn board_measure_judges_a_hole_by_its_hole_clearance() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let near = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "3mm", "--kind", "hole",
+    ]);
+    let h = &near["items"][0];
+    let href = h["reference"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let v = p.ok(&["board", "measure", id, "J11/1", &href]);
+    let c = &v["closest"]["clearance"];
+    assert_eq!(c["value"], h["clearance"]["value_nm"], "{v} {near}");
+    assert!(c["source"].as_str().unwrap().starts_with("preset:"), "{v}");
+    let k = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "1mm", "--kind", "keepout",
+    ]);
+    let kref = k["items"][0]["reference"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let m = p.ok(&["board", "measure", id, "J11/1", &kref]);
+    assert_eq!(
+        m["closest"]["clearance"],
+        json!({"value": 0, "source": "ryueda"}),
+        "{m}"
+    );
+}
+
+/// ryueda 23.D (#1705): `rules explain` takes a hole and answers its
+/// clearance, outer and inner; a pad with a hole says its hole's too.
+#[test]
+fn rules_explain_answers_a_holes_clearance() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let near = p.ok(&[
+        "board", "near", id, "J11/1", "--within", "3mm", "--kind", "hole",
+    ]);
+    let h = &near["items"][0];
+    let href = h["reference"]
+        .as_str()
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1
+        .to_owned();
+    let v = p.ok(&["board", "rules", "explain", id, &href]);
+    let it = &v["items"][0];
+    assert_eq!(it["kind"], "hole", "{v}");
+    assert_eq!(
+        it["hole_clearance"]["value_nm"], h["clearance"]["value_nm"],
+        "{v} {h}"
+    );
+    assert_eq!(it["hole_clearance"]["source"], "preset", "{v}");
+    assert!(
+        it["inner_hole_clearance"]["value_nm"].as_i64().unwrap() > 0,
+        "{v}"
+    );
+}
+
 fn searched_round_start() -> Pair {
     Pair::fixture("rp2040-round")
 }
@@ -13406,6 +13556,110 @@ fn a_pairs_vias_never_void_its_reference() {
             && f["details"]["by"].as_array().is_some_and(|b| !b.is_empty())),
         "{e}"
     );
+    // ryueda 23.D: the refusal names the pair's own vias, `by` the first.
+    let vias = e["error"]["details"]["vias"].as_array().unwrap();
+    assert!(
+        !vias.is_empty() && vias.iter().all(|x| x.as_str().unwrap().contains(":via/")),
+        "{e}"
+    );
+    assert_eq!(e["error"]["details"]["by"], vias[0], "{e}");
+}
+
+/// The searched round's board with the USB pair written on the bottom
+/// over in2 (+3V3), as [`a_pairs_vias_never_void_its_reference`] lays it:
+/// a controlled pair whose reference another net's via can void.
+fn with_the_usb_pair() -> Pair {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    for (part, at) in [("J8", "3.8,11.6"), ("J9", "3.8,10.0")] {
+        p.ok(&[
+            "board",
+            "place",
+            id,
+            part,
+            "--at",
+            at,
+            "--side",
+            "bottom",
+            "--allow-errors",
+        ]);
+    }
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","id":"up","steps":[{"through":[2900000,10800000]},{"through":[2900000,16979000]},{"through":[31500000,16979000]},{"through":[32480000,17959000]},{"through":[43330000,17959000]},{"through":[43330000,10600000]},{"via":[45150000,10600000],"to_layer":"top"}]}"#;
+    p.ok(&["board", "pair", id, "usb_dp", "--ops", ops]);
+    p
+}
+
+/// ryueda 23.D (#1710): a GND via 0.67 mm beside the pair cuts in2 under
+/// it (main wrote this route with a `drc_reference_void`). The via there
+/// is refused, naming the track whose reference it would void; 1.4 mm
+/// off, the route passes with no void.
+#[test]
+fn a_routes_vias_never_void_another_nets_reference() {
+    let p = with_the_usb_pair();
+    let id = rp2040_board::BOARD;
+    let route = |via: &str| {
+        let args = [
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "C13/2",
+            "--to",
+            "J2/S1@p20",
+            "--layer",
+            "top",
+            "--via",
+            via,
+            "--to-layer",
+            "bottom",
+        ];
+        p.both_in("board", &args)
+    };
+    let (code, e) = route("2.0,14");
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(e["error"]["code"], "route_blocked", "{e}");
+    let by = e["error"]["details"]["by"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{e}"));
+    assert!(
+        by.contains(":track/") && by.ends_with("#reference/in2"),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains("void"),
+        "{e}"
+    );
+    let (code, v) = route("1.4,13.6");
+    assert_eq!(code, 0, "{v}");
+    for f in v["result"]["drc"]["added"].as_array().unwrap() {
+        assert_ne!(f["code"], "drc_reference_void", "{v}");
+    }
+}
+
+/// ryueda 23.D (#1710): C9 beside the pair, fanned to its planes, takes
+/// via sites clear of in2 under the pair (main's finder voided it: one
+/// `drc_reference_void` naming the fanout's via).
+#[test]
+fn a_fanouts_vias_never_void_another_nets_reference() {
+    let p = with_the_usb_pair();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C9",
+        "--at",
+        "10,16",
+        "--side",
+        "bottom",
+        "--allow-errors",
+    ]);
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "C9"]);
+    assert_eq!(v["fanned"].as_array().unwrap().len(), 2, "{v}");
+    for f in v["drc"]["added"].as_array().unwrap() {
+        assert_ne!(f["code"], "drc_reference_void", "{v}");
+    }
 }
 
 /// A refused certificate leaves everything as it was (ryueda 21.C,
@@ -13517,6 +13771,64 @@ fn a_refused_certificate_leaves_every_answer_and_file_as_before() {
 /// placed from J11 unplaced, adds no error but its own open nets; a site
 /// isn't excused by the part's present faults, nor by naming only its
 /// pads or holes.
+/// ryueda 23.D (#1684): a site's ratsnest counts the connections the
+/// pours already make as closed: a capacitor whose both nets are planes
+/// (the RP2040's decoupling, +3V3 on in2 and GND on in1) scores the
+/// stubs to its plane vias, not the way to the next capacitor. Its
+/// current place reads as `board ratsnest --ref` reads it.
+#[test]
+fn find_site_parts_ratsnest_counts_pour_connections_closed() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&["board", "fanout", id, "U3"]);
+    let v = p.ok(&["board", "find-site", id, "--part", "C8", "--near", "U3"]);
+    let r = p.ok(&["board", "ratsnest", id, "--ref", "C8"]);
+    let want: i64 = r["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["distance_nm"].as_i64().unwrap())
+        .sum();
+    let cur = v["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["current"] == true)
+        .unwrap();
+    assert_eq!(cur["ratsnest_nm"], want, "{v} {r}");
+}
+
+/// ryueda 23.D (#1684): find-site --part answers where the part is now,
+/// marked current, judged as the others are; legal or not, an illegal
+/// one last with its findings.
+#[test]
+fn find_site_part_answers_the_current_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let sites = v["sites"].as_array().unwrap();
+    let cur: Vec<&Value> = sites.iter().filter(|s| s["current"] == true).collect();
+    assert_eq!(cur.len(), 1, "{v}");
+    let show = p.ok(&["board", "show", id]);
+    let c4 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["refdes"] == "C4")
+        .unwrap();
+    assert_eq!(cur[0]["at"], c4["placement"]["at"], "{v} {c4}");
+    assert_eq!(
+        cur[0]["rotation_mdeg"], c4["placement"]["rotation_mdeg"],
+        "{v} {c4}"
+    );
+    assert!(cur[0]["legal"].is_boolean(), "{v}");
+    assert!(sites.iter().all(|s| s["legal"].is_boolean()), "{v}");
+    if cur[0]["legal"] == false {
+        assert!(!cur[0]["findings"].as_array().unwrap().is_empty(), "{v}");
+        assert_eq!(sites.last().unwrap()["current"], true, "{v}");
+    }
+}
+
 #[test]
 fn find_site_part_answers_only_sites_clean_on_their_own() {
     let p = Pair::fixture("rp2040-tc-placed");
@@ -13553,7 +13865,14 @@ fn find_site_part_answers_only_sites_clean_on_their_own() {
         assert_eq!(sites["error"]["code"], "site_none", "{sites}");
         return;
     }
-    for s in sites["result"]["sites"].as_array().unwrap() {
+    // ryueda 23.D: the current place is answered too, legal or not;
+    // find_site_part_answers_the_current_place covers it.
+    for s in sites["result"]["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["current"] != true)
+    {
         let at = format!(
             "{},{}",
             s["at"][0].as_i64().unwrap() as f64 / 1e6,
@@ -16811,6 +17130,24 @@ fn a_placed_part_keeps_its_place_where_its_constraint_holds() {
     assert!(msg.ends_with("to meet near R1/2"), "{msg}");
 }
 
+/// #1478: the MCAD commands' help names the ryucad that has their other
+/// half, and how to update it.
+#[test]
+fn board_mcad_help_names_ryucad_v0_12() {
+    for args in [
+        &["create"][..],
+        &["envelope"],
+        &["envelope", "apply"],
+        &["mcad"],
+    ] {
+        let h = board_help(args);
+        assert!(h.contains("ryucad v0.12.0 or later"), "{args:?}: {h}");
+    }
+    let m = board_help(&["mcad"]);
+    assert!(m.contains("--update"), "{m}");
+    assert!(m.contains("installer again"), "{m}");
+}
+
 /// `board place --help` says a part a constraint moves says so (#1263).
 #[test]
 fn board_place_help_says_a_moved_part_says_so() {
@@ -16854,6 +17191,73 @@ fn designators_overlapping_are_a_warning() {
     assert!(
         m["drc"]["removed"].as_array().unwrap().contains(&f["id"]),
         "{m}"
+    );
+}
+
+/// A designator given on the board (#1488): a part at 180° stores the
+/// offset in its own frame, so the designator is drawn where it was asked;
+/// the overlap's advice names both flags and the part's turn.
+#[test]
+fn a_designator_is_placed_in_board_coordinates() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "14,10",
+        "--rotation",
+        "180",
+        "--ref-at-board",
+        "20,15",
+    ]);
+    // 180°: (20 - 14, 15 - 10) turned back is (-6, -5) mm.
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-6_000_000, -5_000_000]),
+        "{v}"
+    );
+    let ops = json!([{"ref": "R2", "ref_at_board": ["10", "11.26"]}]).to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    let f = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        // silk_ref_overlap is silk_overlap's on main (ryueda 16.B).
+        .find(|f| f["code"] == "silk_overlap" && f["details"]["moved"] == "R2")
+        .unwrap_or_else(|| panic!("{v}"))
+        .clone();
+    let m = f["message"].as_str().unwrap();
+    assert!(
+        m.contains("--ref-at DX,DY") && m.contains("--ref-at-board X,Y"),
+        "{f}"
+    );
+    assert!(m.contains("turned 180°"), "{f}");
+    assert_eq!(f["details"]["moved"], "R2", "{f}");
+    assert_eq!(f["details"]["part_rotation_mdeg"], 180_000, "{f}");
+    assert_eq!(
+        f["details"]["ref_at_nm"],
+        json!([4_000_000, -1_260_000]),
+        "{f}"
+    );
+    p.fails(
+        &[
+            "board",
+            "place",
+            "main",
+            "R2",
+            "--ref-at",
+            "1,1",
+            "--ref-at-board",
+            "1,1",
+        ],
+        "usage",
+        2,
     );
 }
 
@@ -17426,6 +17830,11 @@ fn board_commands_take_nets_by_name() {
     assert_eq!(r, r2);
     let d = p.ok(&["board", "describe", id, "--net", "GND"]);
     assert!(d.to_string().contains("rail:gnd"), "{d}");
+    // A rail's name in either case after `rail:`, and render --net (#1476).
+    assert_eq!(r, p.ok(&["board", "ratsnest", id, "--net", "rail:GND"]));
+    p.ok(&[
+        "board", "render", id, "--out", "gnd.png", "--size", "200", "--net", "GND",
+    ]);
     p.fails(
         &["board", "describe", id, "--net", "nope"],
         "board_net_not_found",
@@ -24009,6 +24418,37 @@ fn board_route_candidates_never_search_where_route_would_not() {
 /// ryueda 17.B (#1590): legal places for a via with its stub, a
 /// designator and a part, each judged by DRC and answered with ops that
 /// write it; nothing written.
+/// ryueda 23.D (#1764): find-site --via offers sites clear of silk
+/// before any under it, and says which is which. C8's designator sits
+/// beside it on the RP2040, so its GND pad's nearest sites lie under it.
+#[test]
+fn find_site_via_offers_silk_clear_sites_first() {
+    let p = Pair::fixture("rp2040-placed");
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "rail:gnd",
+        "--for",
+        "C8/2",
+        "--count",
+        "8",
+    ]);
+    let sites = v["sites"].as_array().unwrap();
+    let under: Vec<bool> = sites.iter().map(|s| s.get("silk").is_some()).collect();
+    assert!(
+        under.windows(2).all(|w| !(w[0] && !w[1])),
+        "a silk site before a clear one: {v}"
+    );
+    assert!(!under.is_empty() && !under[0], "{v}");
+    for s in sites.iter().filter(|s| s.get("silk").is_some()) {
+        assert!(s["silk"]["owner"].is_string(), "{s}");
+    }
+}
+
 #[test]
 fn board_find_site_answers_vias_designators_and_parts() {
     let p = Pair::buck_board();
@@ -24026,7 +24466,13 @@ fn board_find_site_answers_vias_designators_and_parts() {
     ]);
     let s = v["sites"].as_array().unwrap();
     assert!(!s.is_empty() && s.len() <= 3, "{v}");
-    let stub = |x: &Value| x["stub_length_nm"].as_i64().unwrap();
+    // ryueda 23.D (#1764): sites clear of silk first, then by stub.
+    let stub = |x: &Value| {
+        (
+            x.get("silk").is_some(),
+            x["stub_length_nm"].as_i64().unwrap(),
+        )
+    };
     assert!(s.windows(2).all(|w| stub(&w[0]) <= stub(&w[1])), "{v}");
     let ops = s[0]["ops"].to_string();
     let r = p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
@@ -24069,7 +24515,9 @@ fn board_find_site_answers_vias_designators_and_parts() {
         "{part}"
     );
     assert!(!ps.is_empty(), "{part}");
-    let rn = |x: &Value| x["ratsnest_nm"].as_i64().unwrap();
+    // Legal first (the current place may not be, ryueda 23.D), then by
+    // the ratsnest each would leave.
+    let rn = |x: &Value| (x["legal"] == false, x["ratsnest_nm"].as_i64().unwrap());
     assert!(ps.windows(2).all(|w| rn(&w[0]) <= rn(&w[1])), "{part}");
     // Nothing written.
     assert_eq!(p.ok(&["board", "show", id])["revision"], before);
@@ -24624,19 +25072,42 @@ fn a_schdot_becomes_a_title_block() {
 /// the pattern's sites; DRC adds nothing; the exposed pad takes a via in
 /// its own copper only when named; a class fans out its signals; the
 /// write is one change, done once and undone.
-/// A fanout's DRC delta: nothing but `silk_over_via` warnings (ryueda
-/// 16.B) and `smd_to_corner` ones (16.D). Its vias don't keep clear of
-/// silk yet: one by U3 lies under its outline art, one under C8's
-/// designator; the fabricator prints silk over a tented via unevenly, a
-/// warning. And its stubs don't keep their first bend 0.2 mm out yet
-/// (U3/49's bends 0.17 mm out): #1883, for 16.F.
-fn adds_only_silk_over_via(v: &Value) {
+/// A fanout's DRC delta: nothing but `smd_to_corner` warnings (16.D):
+/// its stubs don't keep their first bend 0.2 mm out yet (U3/49's bends
+/// 0.17 mm out), #1883, for 16.F. Its vias keep clear of silk since
+/// ryueda 23.D (#1764), so `silk_over_via` is no longer accepted.
+fn adds_only_smd_to_corner(v: &Value) {
     for f in v["drc"]["added"].as_array().unwrap() {
         assert!(
-            ["silk_over_via", "smd_to_corner"].contains(&f["code"].as_str().unwrap())
-                && f["severity"] == "warning",
+            f["code"] == "smd_to_corner" && f["severity"] == "warning",
             "{v}"
         );
+    }
+}
+
+/// ryueda 23.D (#1764): a fanned pad whose via lands under silk anyway
+/// says so, and a designator in the way comes with its --ref-at fix.
+#[test]
+fn a_fanned_via_under_silk_says_what_and_how_to_clear_it() {
+    let p = Pair::fixture("rp2040-placed");
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
+    let silk_added = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "silk_over_via")
+        .count();
+    let fanned = v["fanned"].as_array().unwrap();
+    let said = fanned.iter().filter(|f| f.get("silk").is_some()).count();
+    assert_eq!(silk_added, said, "{v}");
+    for f in fanned {
+        if f["silk"]["designator"] == true {
+            assert!(
+                f["silk"]["fix"].as_str().unwrap().contains("--ref-at"),
+                "{f}"
+            );
+        }
     }
 }
 
@@ -24647,7 +25118,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     assert_eq!(v["arrays"], json!({"U3": "quad"}), "{v}");
     assert_eq!(v["left"], json!([]), "{v}");
-    adds_only_silk_over_via(&v);
+    adds_only_smd_to_corner(&v);
     assert_eq!(v["rounds"], 1, "{v}");
     let fanned = v["fanned"].as_array().unwrap();
     assert_eq!(fanned.len(), 10, "{v}");
@@ -24658,8 +25129,11 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     }
     // U3/49's pattern site would touch U3/48's via (both +3V3): the
     // guard refuses it and the finder's site is taken.
+    // ryueda 23.D (#1764): two pattern sites lie under silk (U3's
+    // outline art, C8's designator), so the finder's clear ones are
+    // taken (7 pattern before).
     let pattern = fanned.iter().filter(|f| f["site"] == "pattern").count();
-    assert_eq!(pattern, 7, "{v}");
+    assert_eq!(pattern, 5, "{v}");
     assert_eq!(
         fanned.iter().find(|f| f["pad"] == "U3/49").unwrap()["site"],
         "finder"
@@ -24723,7 +25197,7 @@ fn board_fanout_escapes_the_rp2040s_qfn_to_its_planes() {
     assert_eq!(v["left"], json!([]), "{v}");
     // Written: once. Again, nothing is left to fan out; undo puts it back.
     let v = p.ok(&["board", "fanout", id, "U3"]);
-    adds_only_silk_over_via(&v);
+    adds_only_smd_to_corner(&v);
     let e = p.fails(&["board", "fanout", id, "U3"], "fanout_none", 1);
     assert_eq!(e["details"]["considered"], 10, "{e}");
     let (code, _) = p.run_in(&p.daemon, "board", &["undo"]);
@@ -24830,7 +25304,7 @@ fn board_fanout_never_joins_its_nets_copper() {
     };
     assert!(!joined());
     let v = p.ok(&["board", "fanout", id, "U3"]);
-    adds_only_silk_over_via(&v);
+    adds_only_smd_to_corner(&v);
     match v["fanned"]
         .as_array()
         .unwrap()
@@ -28911,6 +29385,43 @@ fn the_ws2812_case() {
     assert!(f.is_empty(), "{f:?}");
 }
 
+/// `board show` and `board scene` name each net by its ID (#1587), so
+/// the app shows `GND`, not `xwgs4tvwj4`.
+#[test]
+fn board_show_and_scene_name_the_nets() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let s = p.ok(&["board", "show", id]);
+    let nets = s["nets"].as_object().expect("board show has nets");
+    assert!(!nets.is_empty(), "{s}");
+    assert!(
+        nets.values()
+            .all(|n| n.as_str().is_some_and(|n| !n.is_empty()))
+    );
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    // Every net the ratsnest names is in the map.
+    for c in scene["ratsnest"].as_array().unwrap() {
+        if let Some(n) = c["net"].as_str() {
+            assert!(nets.contains_key(n), "{n} not in {nets:?}");
+        }
+    }
+    // A rail renamed moves no piece: the live daemon's scene still names
+    // it anew, as a fresh `board show` does (review of #1587).
+    p.ok(&["rail", "edit", "gnd", "--name", "0V"]);
+    let s = p.ok(&["board", "show", id]);
+    let scene = p.ok(&["board", "scene", id]);
+    assert_eq!(scene["nets"], s["nets"]);
+    assert!(
+        s["nets"].as_object().unwrap().values().any(|n| n == "0V"),
+        "{s}"
+    );
+}
+
 /// A result without the `resolved` map ryueda 15.D answers beside it.
 fn unresolved(mut v: Value) -> Value {
     if let Some(o) = v.as_object_mut() {
@@ -29727,4 +30238,474 @@ fn a_request_pins_a_library_object_both_ways() {
         1,
     );
     assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
+}
+
+/// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,
+/// and the sides and amplitudes that would fit, which a tune then takes.
+#[test]
+fn tune_no_room_names_its_blocker_and_what_fits() {
+    let p = breakout_with_main();
+    // R1 and R2 20 mm apart (R2 turned so its 3V3 pad faces R1), their
+    // 3V3 pads joined by one straight
+    // track, and a via of sda 0.9 mm off it on one side: 0.6 mm
+    // meanders on that side reach the via.
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "sda", "--at", "6,10.9", "--id", "v9",
+    ]);
+    let l = p.ok(&["board", "length", "main", "--net", "rail:v3v3"]);
+    let length = l["nets"][0]["length_nm"].as_i64().unwrap();
+    let target = format!("{}nm", length + 3_000_000);
+    let tune = |side: &str, amplitude: &str| {
+        p.run_in(
+            &p.direct,
+            "board",
+            &[
+                "board",
+                "tune",
+                "rail:v3v3",
+                "--track",
+                "t1",
+                "--target",
+                &target,
+                "--side",
+                side,
+                "--amplitude",
+                amplitude,
+                "--dry-run",
+            ],
+        )
+    };
+    // The via's side refuses, naming it.
+    let blocked: Vec<(String, Value)> = ["left", "right"]
+        .iter()
+        .map(|s| (s.to_string(), tune(s, "0.6mm")))
+        .filter(|(_, (code, _))| *code != 0)
+        .map(|(s, (_, v))| (s, v))
+        .collect();
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    let (side, e) = &blocked[0];
+    assert_eq!(e["error"]["code"], "tune_no_room", "{e}");
+    let d = &e["error"]["details"];
+    assert_eq!(d["by"], "main:via/v9", "{e}");
+    // What fits: the other side at the asked amplitude, and this side
+    // lower; each is taken as offered.
+    let fits = d["fits"].as_array().unwrap();
+    assert!(!fits.is_empty(), "{e}");
+    for f in fits {
+        let amp = format!("{}nm", f["amplitude_nm"].as_i64().unwrap());
+        let (code, v) = tune(f["side"].as_str().unwrap(), &amp);
+        assert_eq!(code, 0, "{f} from {side}: {v}");
+    }
+    assert!(
+        fits.iter().any(|f| f["side"] == side.as_str()),
+        "a lower meander fits beside the via: {e}"
+    );
+}
+
+/// ryueda 15.E (#1266): with both a pair's gap and width set, the
+/// impedance solve sets the width at the gap; `rules set` and `rules
+/// explain` say the set width gave way, and how to keep it.
+#[test]
+fn rules_set_says_when_pair_width_gives_way() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let overridden = |v: &Value| -> Vec<Value> {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "rule_overridden")
+            .cloned()
+            .collect()
+    };
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pair.gap=0.15mm",
+        "pair.width=0.2mm",
+    ]);
+    let w = overridden(&s);
+    assert!(!w.is_empty(), "{s}");
+    let d = &w[0]["details"];
+    assert_eq!(d["rule"], "pair.width", "{s}");
+    assert_eq!(d["set"], 200_000, "{s}");
+    assert_ne!(d["used"], 200_000, "{s}");
+    assert!(
+        d["source"].as_str().unwrap().starts_with("impedance:"),
+        "{s}"
+    );
+    let m = w[0]["message"].as_str().unwrap();
+    assert!(m.contains("pair.gap") && m.contains("impedance"), "{m}");
+    // explain marks the width that overrides the rule.
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    assert_eq!(overridden(&e).len(), w.len(), "{e}");
+    let layers = e["items"][0]["layers"].as_object().unwrap();
+    assert!(
+        layers.values().any(|l| l["overrides"] == "pair.width"),
+        "{e}"
+    );
+    // The gap unset: the width holds, and nothing is said.
+    let s = p.ok(&["board", "rules", "unset", id, "pair.gap"]);
+    assert!(overridden(&s).is_empty(), "{s}");
+}
+
+/// ryueda 15.E (#1576): a layer's pair rules on the board's defaults,
+/// without `--class`, used for an unclassed pair.
+#[test]
+fn rules_set_layer_pair_on_the_board_defaults() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let s = p.ok(&["board", "rules", "set", id, "layer.top.pair.width=0.25mm"]);
+    assert_eq!(
+        s["file"]["defaults"]["layers"]["top"]["pair"]["width_nm"], 250_000,
+        "{s}"
+    );
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let l = &e["items"][0]["layers"];
+    assert_eq!(l["top"]["width_nm"]["value"], 250_000, "{e}");
+    assert_eq!(l["top"]["width_nm"]["source"], "board", "{e}");
+    assert_ne!(l["in1"]["width_nm"]["value"], 250_000, "{e}");
+    // A class's value outranks it.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "pair.width=0.3mm",
+    ]);
+    for n in ["buck/boot", "buck/ph"] {
+        p.ok(&["net", "edit", n, "--class", "power"]);
+    }
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let top = &e["items"][0]["layers"]["top"]["width_nm"];
+    assert_eq!(top["value"], 300_000, "{e}");
+    assert_eq!(top["source"], "class:power", "{e}");
+}
+
+/// ryueda 15.E: parts searched by part number, the library's offline
+/// and the jlc catalogue's, without regard to case.
+#[test]
+fn parts_search_by_part_number() {
+    let site = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &site.base),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for (name, mpn) in [("R 4k7", "RC0402FR-074K7L"), ("R 10k", "RC0603JR-0710KL")] {
+        p.ok(&[
+            "libcomp",
+            "create",
+            name,
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--footprint",
+            "lib/passives/footprint/r_0402",
+            "--mpn",
+            mpn,
+        ]);
+    }
+    let keys = |v: &Value| -> Vec<String> {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let v = p.ok(&["parts", "search", "mpn^rc0402fr-074"]);
+    assert_eq!(keys(&v), ["lib/self/libcomp/r_4k7"], "{v}");
+    assert_eq!(v["query"]["conditions"], json!(["mpn^rc0402fr-074"]));
+    p.fails(&["parts", "search", "mpn>=RC"], "invalid_param", 1);
+    p.ok(&["parts", "sync", "jlc"]);
+    let v = p.ok(&["parts", "search", "mpn=cl05b104ko5nnnc", "--in", "jlc"]);
+    assert_eq!(keys(&v), ["C1525"], "{v}");
+}
+
+/// The breakout's main board with R1 and R2 placed and one track, `t1`,
+/// joining their 3V3 pads (ryueda 15.E's `--tracks` tests).
+fn breakout_with_a_track() -> Pair {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p
+}
+
+/// ryueda 15.E (#1171): `--tracks` answers each track's points as
+/// coordinates in nm, and their count as `point_count`.
+#[test]
+fn board_show_tracks_answers_geometry() {
+    let p = breakout_with_a_track();
+    let v = p.ok(&["board", "show", "main", "--tracks", "--pads"]);
+    let t = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "t1")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    let points = t["points"].as_array().unwrap();
+    assert!(points.len() >= 2, "{t}");
+    assert_eq!(t["point_count"], points.len(), "{t}");
+    assert_eq!(points[0], t["ends"][0], "{t}");
+    assert_eq!(points[points.len() - 1], t["ends"][1], "{t}");
+    let pad = v["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .cloned()
+        .unwrap();
+    assert_eq!(points[0], pad["at"], "{t} {pad}");
+}
+
+/// ryueda 15.E (#1171): `--tracks --net` and `--near`, each reference
+/// in the forms an agent writes.
+#[test]
+fn board_show_tracks_filters_by_net_and_near() {
+    let p = breakout_with_a_track();
+    p.ok(&[
+        "board", "track", "add", "main", "--net", "sda", "--layer", "top", "--path", "12,16",
+        "16,16", "--id", "t2",
+    ]);
+    let ids = |args: &[&str]| -> Vec<String> {
+        let mut a = vec!["board", "show", "main", "--tracks"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        let mut out: Vec<String> = v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(ids(&[]), ["t1", "t2"]);
+    for net in ["sda", "SDA", "breakout/sda"] {
+        assert_eq!(ids(&["--net", net]), ["t2"], "{net}");
+    }
+    assert_eq!(ids(&["--net", "rail:v3v3"]), ["t1"]);
+    for part in ["R1", "main:R1"] {
+        assert_eq!(ids(&["--near", part]), ["t1"], "{part}");
+    }
+    assert!(ids(&["--net", "sda", "--near", "R1"]).is_empty());
+    p.fails(
+        &["board", "show", "main", "--tracks", "--near", "R99"],
+        "not_found",
+        1,
+    );
+    let (code, _) = p.run_in(
+        &p.direct,
+        "board",
+        &["board", "show", "main", "--net", "sda"],
+    );
+    assert_eq!(code, 2, "--net without --tracks is a usage error");
+}
+
+/// ryueda 15.E (#1481 item 1): `align` by pins, in the slash form too;
+/// the first part is the lead and stays. Two pin aligns that would put
+/// one part on two lines: the first holds, the second names it.
+#[test]
+fn place_align_pin_to_pin() {
+    let p = Pair::breakout();
+    let states = |args: &[&str]| -> Vec<(String, String, String)> {
+        let mut a = vec!["place", "breakout", "--dry-run"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["text"].as_str().unwrap_or("").to_owned(),
+                    i["state"].as_str().unwrap_or("").to_owned(),
+                    i["why"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    };
+    for form in ["align J1.3 U2.2 row", "align J1/3 U2/2 row"] {
+        let s = states(&[form]);
+        assert_eq!(s[0].0, "align J1.3 U2.GND row", "{form}: {s:?}");
+        assert_eq!(s[0].1, "held", "{form}: {s:?}");
+    }
+    let s = states(&["align J1.3 U2.2 row", "align J1.3 U2.5 row"]);
+    assert_eq!(s[0].1, "held", "{s:?}");
+    assert_eq!(s[1].1, "not_held", "{s:?}");
+    assert!(
+        s[1].2.contains("conflicts with align J1.3 U2.GND row"),
+        "{s:?}"
+    );
+}
+
+/// ryueda 15.E (#1481 item 5): releasing instructions re-places only the
+/// parts they named; every other part keeps its place to the nanometre.
+#[test]
+fn releasing_instructions_moves_only_their_parts() {
+    let p = Pair::breakout();
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(
+            &fs::read(p.direct.join("board/blocks/breakout/layout.json")).unwrap(),
+        )
+        .unwrap();
+        l["placed"].clone()
+    };
+    p.ok(&["layout"]);
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "beside R1 J1 right",
+        "near C2 U2",
+        "net SDA label",
+        "align J1 U2 row",
+    ]);
+    assert_eq!(v["added"], json!(["i1", "i2", "i3", "i4"]), "{v}");
+    let before = placed();
+    p.ok(&["place", "breakout", "release i1", "release i4"]);
+    let after = placed();
+    // i1 and i4 name J1, R1 and U2; nothing else moves. U2 is also what
+    // the lasting i2 (near C2 U2) is near: it keeps its place too, where
+    // it was thrown back 210 mm to where it stood before i4, and i2 broke.
+    for (k, was) in before.as_object().unwrap() {
+        if ["j1", "r1"].contains(&k.as_str()) {
+            continue;
+        }
+        assert_eq!(&after[k], was, "{k} moved");
+    }
+    let list = p.ok(&["place", "breakout", "--list"]);
+    for i in list["instructions"].as_array().unwrap() {
+        assert_eq!(i["state"], "held", "{list}");
+    }
+}
+
+/// ryueda 15.E (#1481 item 3): a `net N wire` that isn't held says why in
+/// its own answer, with what that names: here J1 moved ~200 mm off, the
+/// pins too far apart, with the length and the sheet's limit.
+#[test]
+fn net_wire_refusals_name_the_blocker() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let v = p.ok(&["place", "breakout", "--dry-run", "net SDA wire"]);
+    let ins = v["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["text"] == "net SDA wire")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(ins["state"], "not_held", "{ins}");
+    let why = ins["why"].as_str().unwrap();
+    assert!(
+        why.contains("too far apart") && why.contains("mm apart"),
+        "{why}"
+    );
+    let w = &ins["wire"];
+    assert_eq!(w["reason"], "far", "{ins}");
+    assert!(
+        w["length_nm"].as_i64().unwrap() > w["limit_nm"].as_i64().unwrap(),
+        "{ins}"
+    );
+}
+
+/// ryueda 15.E (#1481 item 4): `net N wire force` draws the wire the
+/// limits refused, lists it with its `force`, and a later place keeps it.
+#[test]
+fn net_wire_force_draws_a_long_wire_and_keeps_it() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let held = |v: &Value| {
+        let ins = v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["text"] == "net SDA wire force")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(ins["state"], "held", "{ins}");
+    };
+    let v = p.ok(&["place", "breakout", "net SDA wire force"]);
+    held(&v);
+    let v = p.ok(&["place", "breakout", "--move", "shift J1 up 1"]);
+    held(&v);
 }

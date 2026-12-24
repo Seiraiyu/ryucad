@@ -142,6 +142,7 @@ fuzz_target!(|data: &[u8]| {
                 via_diameter: 600_000,
                 grid: 50_000,
                 via_search: 1_000_000,
+                via_prefer: None,
                 detour_factor: 4,
                 mode: [Mode::Shove, Mode::Walkaround, Mode::Strict][(b.next() % 3) as usize],
                 caps: Caps::DEFAULT,

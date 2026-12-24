@@ -1,6 +1,6 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.buck.compare.scene 257fc46374b282721408c55ceecf92e0
-board.buck.compare.scene.copper 92d7bce76b8b77585a819aff9d6eb48f
+board.buck.compare.scene 982f06e08d8dad7868fb558517575703
+board.buck.compare.scene.copper 8f56644df56385f677a06ae2584c249d
 board.buck.compare.top.png 7e88eecf63726782756810bf2b88c57f
 board.buck.compare.top.svg 0e0d2bc2773449a1b9f5fa867acaecda
 diff.buck.boards ba69b4c90348de4eafb0fe9f38ebc50a

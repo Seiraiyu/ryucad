@@ -1163,6 +1163,7 @@ fn signs(
         sheet,
         form: Form::Implicit(imp),
         table: m.enclosures(),
+        memo: None,
     });
     let (lu, lv) = strip_bound(surface, cell);
     let w = [strip / lu, strip / lv];
@@ -1395,6 +1396,7 @@ pub(crate) fn face_cover(
         sheet,
         form: Form::Implicit(&imp),
         table: m.enclosures(),
+        memo: None,
     };
     let boundary = boundary_of(body, a).ok_or(Failure::Uncertain)?;
     if boundary_of(body, b).is_none() {
@@ -1848,6 +1850,7 @@ pub(crate) fn tangency(
         sheet,
         form: Form::Implicit(&imp),
         table: m.enclosures(),
+        memo: None,
     };
     let cell = [
         [u0 - radius / cu, u0 + radius / cu],

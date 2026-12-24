@@ -112,6 +112,17 @@ impl Properties {
         }
     }
 
+    /// A board's net by its name from the answer's `nets` (#1587), with
+    /// its ID beside it when they differ.
+    fn net_row(&mut self, answer: &Value, id: &Value) {
+        let id = s(id);
+        if !id.is_empty() {
+            let names = crate::core::board::names(&answer["nets"]);
+            self.rows
+                .push(("Net".into(), crate::core::board::net_label(&names, &id)));
+        }
+    }
+
     /// `component.show`.
     pub fn component(&mut self, v: &Value) {
         let c = &v["component"];
@@ -262,24 +273,24 @@ impl Properties {
                     .flatten()
                     .find(|p| p["reference"].as_str() == Some(&r))
                 {
-                    self.row("Net", &p["net"]);
+                    self.net_row(v, &p["net"]);
                     self.row("Number", &p["number"]);
                 } else if let Some(n) = owner.and_then(|o| o.net.clone()) {
-                    self.rows.push(("Net".into(), n));
+                    self.net_row(v, &Value::from(n));
                 }
                 if let Some((part, _)) = r.rsplit_once('/') {
                     self.rows.push(("Part".into(), part.to_owned()));
                 }
             }
             "track" if let Some(t) = listed("tracks") => {
-                self.row("Net", &t["net"]);
+                self.net_row(v, &t["net"]);
                 self.row("Layer", &t["layer"]);
                 if let Some(w) = t["width_nm"].as_i64() {
                     self.rows.push(("Width".into(), mm(w)));
                 }
             }
             "via" if let Some(t) = listed("vias") => {
-                self.row("Net", &t["net"]);
+                self.net_row(v, &t["net"]);
                 self.rows.push((
                     "Span".into(),
                     format!("{} to {}", s(&t["from"]), s(&t["to"])),
@@ -292,7 +303,7 @@ impl Properties {
             }
             "track" => {
                 if let Some(n) = owner.and_then(|o| o.net.clone()) {
-                    self.rows.push(("Net".into(), n));
+                    self.net_row(v, &Value::from(n));
                 }
                 let layers = copper();
                 if !layers.is_empty() {
@@ -301,7 +312,7 @@ impl Properties {
             }
             "via" => {
                 if let Some(n) = owner.and_then(|o| o.net.clone()) {
-                    self.rows.push(("Net".into(), n));
+                    self.net_row(v, &Value::from(n));
                 }
                 // Copper layers by name: the span's ends are the first
                 // and last in the board's own order (`copper` lists it).
@@ -321,7 +332,7 @@ impl Properties {
                     .flatten()
                     .find(|p| p["reference"].as_str() == Some(id))
                 {
-                    self.row("Net", &p["net"]);
+                    self.net_row(v, &p["net"]);
                     self.row("Layer", &p["layer"]);
                     self.row("Priority", &p["priority"]);
                     self.row("Islands removed", &p["islands_removed"]);
@@ -331,7 +342,7 @@ impl Properties {
                 let Some(net) = crate::core::board::net_of(&r) else {
                     return;
                 };
-                self.rows.push(("Net".into(), net.to_owned()));
+                self.net_row(v, &Value::from(net));
                 if let Some(pads) = v["pads"].as_array() {
                     let n = pads
                         .iter()
@@ -342,7 +353,7 @@ impl Properties {
             }
             _ => {
                 if let Some(n) = owner.and_then(|o| o.net.clone()) {
-                    self.rows.push(("Net".into(), n));
+                    self.net_row(v, &Value::from(n));
                 }
             }
         }
@@ -900,6 +911,37 @@ mod tests {
                 ("Pads".to_string(), "2".to_string())
             ]
         );
+        // #1587: a rail of a random ID is shown by its name, the ID beside
+        // it; a pad's net likewise.
+        let names = json!({"rail:xwgs4tvwj4": "GND", "s1/sda": "s1/sda"});
+        let mut p = Properties::new("b:net:rail:xwgs4tvwj4");
+        p.board_owner(
+            &json!({"reference": "board/b", "nets": names, "pads": [
+                {"reference": "b:R1/1", "net": "rail:xwgs4tvwj4", "number": "1"},
+                {"reference": "b:R1/2", "net": "s1/sda", "number": "2"}
+            ]}),
+            None,
+            &[],
+        );
+        assert_eq!(
+            p.rows[0],
+            ("Net".to_string(), "GND (rail:xwgs4tvwj4)".to_string())
+        );
+        let mut p = Properties::new("b:R1/2");
+        p.board_owner(
+            &json!({"reference": "board/b", "nets": names, "pads": [
+                {"reference": "b:R1/2", "net": "s1/sda", "number": "2"}
+            ]}),
+            None,
+            &[],
+        );
+        assert_eq!(p.rows[0], ("Net".to_string(), "s1/sda".to_string()));
+        let b = crate::core::board::Board {
+            nets: crate::core::board::names(&names),
+            ..Default::default()
+        };
+        assert_eq!(b.net_name("rail:xwgs4tvwj4"), "GND");
+        assert_eq!(b.net_name("rail:other"), "rail:other");
         let finding = |id: &str, code: &str, refs: &[&str], waived| crate::core::board::Finding {
             id: id.into(),
             code: code.into(),

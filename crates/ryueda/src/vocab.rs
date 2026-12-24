@@ -193,8 +193,10 @@ impl Names<'_> {
 
     /// The pin `text` (`U3.VDD`, `U3.4`) names: `<part key>/<number>`.
     pub fn pin(&self, text: &str) -> Result<String> {
+        // `U3.VDD`, or the slash form ryueda prints (`J1/3`; ryueda 15.E).
         let (part, pin) = text
             .rsplit_once('.')
+            .or_else(|| text.rsplit_once('/'))
             .ok_or_else(|| not_found("pin", text, self.b))?;
         let key = self.part(part)?;
         // By its name, or one part of a name like RXD0/MODE0: as written
@@ -531,8 +533,10 @@ impl Names<'_> {
                 Self::quote(&self.net_text(net)),
                 Self::quote(&self.net_text(b))
             ),
-            Instruction::Net { net, style, .. } => format!(
-                "net {} {}",
+            Instruction::Net {
+                net, style, force, ..
+            } => format!(
+                "net {} {}{}",
                 Self::quote(&self.net_text(net)),
                 match style {
                     NetStyle::Wire => "wire",
@@ -540,7 +544,8 @@ impl Names<'_> {
                     NetStyle::Port => "port",
                     NetStyle::Grouped => "grouped",
                     NetStyle::Bus => "bus",
-                }
+                },
+                if *force { " force" } else { "" }
             ),
             Instruction::Label {
                 net,
@@ -672,6 +677,38 @@ pub enum Released {
     Net(String),
 }
 
+/// A `shift` step: 1.27 mm, half the 2.54 mm pin pitch.
+pub const SHIFT_STEP_NM: i64 = ryusch::geom::GRID;
+
+/// `shift`'s amount: whole steps (`4`), or a length of whole steps
+/// (`10.16mm` is 8; ryueda 15.E, #1481). A length between steps is
+/// refused naming the nearest two; `None` for text that is neither.
+fn shift_steps(t: &str) -> Result<Option<u16>> {
+    if let Ok(n) = t.parse::<u16>() {
+        return Ok(Some(n));
+    }
+    if !t.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return Ok(None);
+    }
+    let Ok(nm) = crate::coord::nm(&serde_json::Value::from(t), crate::units::Unit::Mm) else {
+        return Ok(None);
+    };
+    if nm % SHIFT_STEP_NM != 0 {
+        let below = nm.div_euclid(SHIFT_STEP_NM) * SHIFT_STEP_NM;
+        let mm = |v: i64| crate::textconv::mm(v).replace(' ', "");
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!(
+                "{t} isn't a whole number of shift steps (1.27 mm, half the 2.54 mm pin pitch): give {} or {}",
+                mm(below),
+                mm(below + SHIFT_STEP_NM)
+            ),
+        )
+        .with("param", "steps"));
+    }
+    Ok(u16::try_from(nm / SHIFT_STEP_NM).ok())
+}
+
 fn usage(text: &str, form: &str) -> Error {
     Error::new(
         Code::InvalidParam,
@@ -687,18 +724,18 @@ pub const FORMS: &[&str] = &[
     "sheet rename SHEET NAME",
     "beside X... Y left|right|above|below",
     "near X... P (a pin U1.VDD or a part; several parts and a pin: one network off the pin; port:NAME and a pin: the flag on its row)",
-    "align X... row|column (X a part, or a pin U1.SCL to line pins up)",
+    "align X... row|column (X a part, or a pin U1.SCL or U1/3 to line pins up; the first is the lead and stays)",
     "group X...",
     "edge X... left|right|top|bottom",
     "orient X... 0|90|180|270 [mirror]",
     "text X... refdes|value|both left|right|above|below",
-    "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME)",
+    "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME; wire force: a wire however crowded or long, never through a part)",
     "net N bus BUS (a net in more than one bus: the bus it is drawn in)",
     "label N at PIN [left|right|above|below] | label N in REGION|SHEET (any number a net; a rail's is its port)",
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
     "idiom X... KIND|none",
     "flow X... reversed",
-    "shift X... up|down|left|right STEPS (a move only)",
+    "shift X... up|down|left|right STEPS (a move only; a step is 1.27 mm, half the 2.54 mm pin pitch, or give a length of whole steps: 10.16mm)",
     "release X...|ID|net:N",
     "region TITLE X... | region none X... | region REGION title TITLE (region rename REGION TITLE reads so) (X may be a region)",
     "paper SHEET SIZE [landscape|portrait]",
@@ -785,10 +822,18 @@ impl Names<'_> {
                     return Err(usage(text, "note REGION|SHEET TEXT"));
                 };
                 let note = words.join(" ");
-                if note.trim().is_empty()
-                    || note.chars().count() > ryusch::layout::NOTE_MAX
-                    || note.contains(['\n', '\r'])
-                {
+                let length = note.chars().count();
+                if length > ryusch::layout::NOTE_MAX {
+                    let limit = ryusch::layout::NOTE_MAX;
+                    return Err(Error::new(
+                        Code::NoteTooLong,
+                        format!("a note holds at most {limit} characters; this one has {length}"),
+                    )
+                    .with("limit", limit)
+                    .with("length", length)
+                    .with("instruction", text));
+                }
+                if note.trim().is_empty() || note.contains(['\n', '\r']) {
                     return Err(usage(
                         text,
                         "note REGION|SHEET TEXT (one line of 1 to 120 characters)",
@@ -884,9 +929,11 @@ impl Names<'_> {
                 let (x, t) = last(1)?;
                 // A subject with a pin (`J1.3`, `U2.SCL`) lines up by that
                 // pin: every subject then must be one.
+                // `J1/3` reads as a part too (ryueda 15.D's forms), but
+                // names its pin: a pin it is (ryueda 15.E).
                 let pins = x
                     .iter()
-                    .any(|w| self.pin(w).is_ok() && self.part(w).is_err());
+                    .any(|w| self.pin(w).is_ok() && (self.part(w).is_err() || !w.contains('.')));
                 let subjects = if pins {
                     x.iter().map(|w| self.pin(w)).collect::<Result<Vec<_>>>()?
                 } else {
@@ -959,9 +1006,14 @@ impl Names<'_> {
                         net,
                         style: NetStyle::Bus,
                         bus: Some(bus),
+                        force: false,
                     }
                 } else {
                     let long = ["wire", "within", "regions,", "label", "between"];
+                    // `net N wire force` (ryueda 15.E): drawn past the
+                    // crowding and length limits.
+                    let force = rest.len() == 3 && rest[1] == "wire" && rest[2] == "force";
+                    let rest = if force { &rest[..2] } else { rest };
                     let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
                     let style = if style_words == long {
                         NetStyle::Grouped
@@ -998,6 +1050,7 @@ impl Names<'_> {
                         net,
                         style,
                         bus: None,
+                        force,
                     }
                 }
             }
@@ -1072,9 +1125,8 @@ impl Names<'_> {
             }
             "shift" => {
                 let (x, t) = last(2)?;
-                let steps: u16 = t[1]
-                    .parse()
-                    .ok()
+                let steps: u16 = shift_steps(&t[1])
+                    .map_err(|e| e.with("instruction", text))?
                     .filter(|n| (1..=40).contains(n))
                     .ok_or_else(|| usage(text, &format!("{form}, STEPS 1 to 40")))?;
                 Instruction::Shift {
@@ -1116,6 +1168,27 @@ pub fn of_text(of: &Of) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_takes_whole_steps_as_a_length() {
+        assert_eq!(shift_steps("4").unwrap(), Some(4));
+        assert_eq!(shift_steps("10.16mm").unwrap(), Some(8));
+        assert_eq!(shift_steps("1.27 mm").unwrap(), Some(1));
+        assert_eq!(shift_steps("100mil").unwrap(), Some(2));
+        assert_eq!(shift_steps("four").unwrap(), None);
+    }
+
+    #[test]
+    fn shift_refuses_a_part_step_naming_the_nearest_two() {
+        let e = shift_steps("11mm").unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam);
+        assert!(
+            e.message.contains("10.16mm") && e.message.contains("11.43mm"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("1.27 mm"), "{}", e.message);
+    }
 
     #[test]
     fn words_keep_quoted_spaces() {
@@ -1225,12 +1298,15 @@ mod tests {
             }
         );
         assert_eq!(names.text(&i), format!("note {sid} \"Rev {{rev}}\""));
-        // Too long, or empty: refused.
+        // Too long (#1476), or empty: refused.
         let long = "x".repeat(121);
+        let e = names.read(&format!("note {sid} {long}")).unwrap_err();
+        assert_eq!(e.code, Code::NoteTooLong, "{}", e.message);
         assert_eq!(
-            names.read(&format!("note {sid} {long}")).unwrap_err().code,
-            Code::InvalidParam
+            (&e.details["limit"], &e.details["length"]),
+            (&serde_json::json!(120), &serde_json::json!(121))
         );
+        crate::error::details::check(&e);
         assert_eq!(
             names.read(&format!("note {sid}")).unwrap_err().code,
             Code::InvalidParam
@@ -1270,6 +1346,7 @@ mod tests {
             net: key.into(),
             style,
             bus: None,
+            force: false,
         };
         assert_eq!(read("net D bus"), bus("bus:b1", NetStyle::Bus));
         assert_eq!(read("net bus:D label"), bus("bus:b1", NetStyle::Label));
@@ -1351,6 +1428,7 @@ mod tests {
             net: key.clone(),
             style: NetStyle::Grouped,
             bus: None,
+            force: false,
         };
         let q = Names::quote(&name);
         assert_eq!(read(&format!("net {q} grouped")), g);

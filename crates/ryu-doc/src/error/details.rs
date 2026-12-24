@@ -1103,6 +1103,11 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
         key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+        key("moved", Str, "The designator the advice moves, by its reference (#1488)."),
+        key("ref_at_nm", Arr, "Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres."),
+        key("part_at_nm", Arr, "Its part's place on the board, in nanometres."),
+        key("part_rotation_mdeg", Num, "Its part's rotation, in millidegrees: what `--ref-at` turns with."),
+        key("bottom", Bool, "Whether its part is on the bottom, so `--ref-at` is mirrored."),
     ],
     SilkTextSmall => [
         key("layer", Str, "The silk layer."),
@@ -1151,6 +1156,8 @@ details! {
     PcbaModelMissing => [
         key("occurrence", Str, "The part whose model it is."),
         key("file", Str, "The file the document names."),
+        key("footprint", Str, "The footprint whose model it is, as the design names it (ryueda's `board mcad`)."),
+        key("model", Str, "The model's path in its library (ryueda's `board mcad`)."),
     ],
     PcbaModelChanged => [
         key("occurrence", Str, "The part whose model it is."),
@@ -1329,6 +1336,11 @@ details! {
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),
         key("by", Any, "The instruction it gave way to, by ID; null where it couldn't hold at all."),
+        key("set", Num, "For a set rule the solve gave way: the value set, in nanometres."),
+        key("used", Num, "The value used instead, in nanometres."),
+        key("source", Str, "What the used value came from, such as `impedance:coupled-coated-microstrip`."),
+        key("net", Str, "The net it was solved for."),
+        key("layer", Str, "The copper layer it was solved on."),
     ],
     HarnessInvalid => [
         key("harness", Str, "The harness type, by its reference."),
@@ -1467,6 +1479,8 @@ details! {
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
         key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
+        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
+        key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -1535,6 +1549,11 @@ details! {
         key("segment", Num, "The segment's index."),
         key("available_nm", Num, "The length the legal meanders could add."),
         key("by", Str, "What blocked the next meander, by its board reference."),
+        key(
+            "fits",
+            Arr,
+            "What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).",
+        ),
     ],
     TuneShort => [
         key("track", Str, "The track, by its board reference."),
@@ -1585,6 +1604,7 @@ details! {
         key("layer", Str, "The track's layer."),
         key("reference", Str, "The reference layer that doesn't cover it."),
         key("uncertain", Bool, "Whether the cover is within the fill's error bound."),
+        key("by", Arr, "The other nets' vias whose holes made the void, by board reference (ryueda 17.D)."),
     ],
     DrcReferenceSplit => [
         key("track", Str, "The track, by ID."),
@@ -1655,6 +1675,8 @@ details! {
             Str,
             "Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.",
         ),
+        key("gap_nm", Num, "The connection's thermal gap (ryueda 15.E)."),
+        key("spoke_nm", Num, "The connection's spoke width (ryueda 15.E)."),
     ],
     PourNeck => [
         key("net", Str, "The pour's net."),
@@ -2001,6 +2023,23 @@ details! {
         key("at", Arr, "Where it lies, [x, y] nm: a via's centre, else a track's first point."),
         key("layers", Arr, "The copper layers it lies on."),
         key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
+    ],
+    // ryueda-release 3p2.C.
+    NoteTooLong => [
+        key("limit", Num, "The most characters a note holds."),
+        key("length", Num, "The note's characters."),
+        key("instruction", Str, "The instruction as written."),
+    ],
+    TitleBlockPropertyUnset => [
+        key("field", Str, "The title-block field: `title`, `number`, `revision`, `date` or `organisation`."),
+        key("property", Str, "The `{property}` its template names that nothing sets."),
+        key("layer", Str, "The style that set the field: `project` or `organisation`."),
+        key("template", Str, "The field's template as the style writes it."),
+    ],
+    ReleaseBranchMissing => [
+        key("release_branch", Str, "The release branch the PDM settings name."),
+        key("current", Str, "The branch checked out, if any."),
+        key("branches", Arr, "The local and remote branches the repository has."),
     ],
     // ryueda's design import (design 1145). Shared with ryueda 12, which
     // raises it for library fields it can't map: whichever lands second
@@ -3151,6 +3190,10 @@ mod tests {
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
             Code::CopperDangling,
+            Code::NetAmbiguous,
+            Code::NoteTooLong,
+            Code::TitleBlockPropertyUnset,
+            Code::ReleaseBranchMissing,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

@@ -473,6 +473,16 @@ pub fn place(
         renamed_block = c;
         &renamed_block
     };
+    // A released instruction's part that a lasting one still names (the
+    // part another is near, beside or aligned to) keeps its place: placed
+    // again, or put back where it stood before, it carried the lasting
+    // one's parts' places off with it (ryueda 15.E, #1481: a sheet thrown
+    // 180 mm by a batch of releases).
+    let still = |k: &str| {
+        let part = k.split_once('/').map_or(k, |(p, _)| p);
+        lasting.values().any(|i| crate::vocab::names(i, part))
+    };
+    replace.retain(|k| !still(k));
     replace.sort();
     replace.dedup();
     let relayout = if replace.is_empty() {
@@ -486,6 +496,7 @@ pub fn place(
             .iter()
             .filter_map(|id| l.before.get(id))
             .flat_map(|m| m.iter().map(|(k, x)| (k.clone(), x.clone())))
+            .filter(|(k, _)| !still(k))
             .collect(),
         _ => BTreeMap::new(),
     };
@@ -715,6 +726,18 @@ fn listing(names: &Names, laid: &Laid) -> Vec<Value> {
                     Some(b) => format!("{why}; {b}"),
                     None => why.to_owned(),
                 });
+                // A net asked for as wires says why the engine gave them up,
+                // and what that names (ryueda 15.E, #1481 item 3).
+                if let Instruction::Net { net, .. } = i
+                    && let Some(n) = laid.outcome.notes.iter().find(|n| {
+                        n.code == "net_style_not_held" && n.details["net"] == net.as_str()
+                    })
+                {
+                    if let Some(w) = n.details["why"].as_str() {
+                        v["why"] = json!(format!("{why}: {w}"));
+                    }
+                    v["wire"] = n.details.clone();
+                }
             }
             v
         })

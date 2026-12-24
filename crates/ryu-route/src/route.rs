@@ -72,6 +72,20 @@ pub struct Ask {
     pub mode: Mode,
     /// How much a shove may do.
     pub caps: Caps,
+    /// Which via sites the legaliser prefers (ryueda 23.D), if any.
+    pub via_prefer: Option<Prefer>,
+}
+
+/// A via site preference (ryueda 23.D): of the legaliser's nearest legal
+/// sites, the first it passes (at, and the span's two ends) is taken
+/// over a nearer one.
+#[derive(Clone)]
+pub struct Prefer(pub std::sync::Arc<dyn Fn(Point, usize, usize) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Prefer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prefer")
+    }
 }
 
 /// A run of track on one layer: its steps from `start` as a file stores
@@ -135,16 +149,29 @@ pub fn route<K: Clone + Ord>(
                 let (lo, hi) = span.unwrap_or((cur.layer.min(*layer), cur.layer.max(*layer)));
                 let span: Vec<usize> = (lo..=hi).collect();
                 let p = if *near {
-                    crate::via::place_via(
-                        *at,
-                        ask.grid,
-                        ask.via_search,
-                        ask.via_diameter,
-                        &span,
-                        ask.net,
-                        obstacles,
-                        clearances,
-                    )?
+                    match &ask.via_prefer {
+                        Some(pf) => crate::via::place_via_preferring(
+                            *at,
+                            ask.grid,
+                            ask.via_search,
+                            ask.via_diameter,
+                            &span,
+                            ask.net,
+                            obstacles,
+                            clearances,
+                            &|q| (pf.0)(q, lo, hi),
+                        )?,
+                        None => crate::via::place_via(
+                            *at,
+                            ask.grid,
+                            ask.via_search,
+                            ask.via_diameter,
+                            &span,
+                            ask.net,
+                            obstacles,
+                            clearances,
+                        )?,
+                    }
                 } else {
                     *at
                 };
@@ -221,7 +248,10 @@ fn runs<K: Clone + Ord>(
                         .into_iter()
                         .min_by(|a, b| a.0.key.cmp(&b.0.key))
                 {
-                    return Err(Refusal::Blocked { by: it.key });
+                    return Err(Refusal::Blocked {
+                        by: it.key,
+                        narrowest: None,
+                    });
                 }
             }
             r.pts.clone()
@@ -279,20 +309,35 @@ pub fn edges_clear<K: Clone>(
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> bool {
-    edges.iter().all(|e| {
+    edges_blocker(edges, layer, net, w, obstacles, clearances).is_none()
+}
+
+/// The first item another net's that an edge comes too close to, edges
+/// in order and each edge's items as `obstacles` lists them; `None` when
+/// every edge clears (ryueda 15.E, #1265: what blocks a meander).
+pub fn edges_blocker<K: Clone>(
+    edges: &[Edge],
+    layer: usize,
+    net: u32,
+    w: Nm,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+) -> Option<K> {
+    edges.iter().find_map(|e| {
         let body = crate::world::stroke_body(&[*e], w);
         obstacles
             .near(layer, &body, clearances.reach())
             .into_iter()
             .filter(|i| i.net != Some(net))
             .filter(|i| i.blocks.stops(crate::world::Placing::Track))
-            .all(|i| {
+            .find(|i| {
                 measure::closer(
                     &body,
                     &i.body,
-                    clearances.need_placing(net, crate::world::Placing::Track, &i, layer),
-                ) == Verdict::No
+                    clearances.need_placing(net, crate::world::Placing::Track, i, layer),
+                ) != Verdict::No
             })
+            .map(|i| i.key)
     })
 }
 
@@ -316,6 +361,7 @@ mod tests {
             via_diameter: 600_000,
             grid: 50_000,
             via_search: 2_000_000,
+            via_prefer: None,
             detour_factor: 3,
             mode: if strict {
                 Mode::Strict
@@ -324,6 +370,28 @@ mod tests {
             },
             caps: Caps::DEFAULT,
         }
+    }
+
+    #[test]
+    fn edges_blocker_is_the_first_item_too_close() {
+        // Two edges along y = 0; pad 3 sits on the first, pad 7 on the
+        // second: the first edge's is named, whatever the list's order.
+        let e = [
+            Edge::line(P::new(0, 0), P::new(4_000_000, 0)),
+            Edge::line(P::new(4_000_000, 0), P::new(10_000_000, 0)),
+        ];
+        let w = Pads(vec![pad(7, 8_000_000, 0), pad(3, 2_000_000, 0)]);
+        assert_eq!(
+            edges_blocker(&e, 0, 1, 200_000, &w, &Flat(150_000)),
+            Some(3)
+        );
+        assert!(!edges_clear(&e, 0, 1, 200_000, &w, &Flat(150_000)));
+        // Its own net's copper never blocks, nor does a far pad.
+        let own = Pads(vec![pad(3, 2_000_000, 0)]);
+        assert_eq!(edges_blocker(&e, 0, 9, 200_000, &own, &Flat(150_000)), None);
+        let far = Pads(vec![pad(3, 2_000_000, 5_000_000)]);
+        assert_eq!(edges_blocker(&e, 0, 1, 200_000, &far, &Flat(150_000)), None);
+        assert!(edges_clear(&e, 0, 1, 200_000, &far, &Flat(150_000)));
     }
 
     #[test]
@@ -386,7 +454,7 @@ mod tests {
         assert!(
             matches!(
                 route(&a, &w, &Flat(150_000)),
-                Err(Refusal::Blocked { by: 1 })
+                Err(Refusal::Blocked { by: 1, .. })
             ),
             "{:?}",
             route(&a, &w, &Flat(150_000))
@@ -413,7 +481,7 @@ mod tests {
         let a = ask(true, vec![], P::new(10_000_000, 0));
         assert!(matches!(
             route(&a, &w, &Flat(150_000)),
-            Err(Refusal::Blocked { by: 1 })
+            Err(Refusal::Blocked { by: 1, .. })
         ));
         let a = ask(false, vec![], P::new(10_000_000, 0));
         let r = route(&a, &w, &Flat(150_000)).unwrap();

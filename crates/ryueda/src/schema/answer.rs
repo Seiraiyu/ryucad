@@ -272,6 +272,7 @@ pub fn of(method: &str) -> Option<Value> {
                 ("layers", ANY()),
                 ("owners", ANY()),
                 ("ratsnest", ARRAY()),
+                ("nets", OBJECT()),
                 ("findings", ARRAY()),
                 ("unplaced", ARRAY()),
                 ("errors", COUNT()),

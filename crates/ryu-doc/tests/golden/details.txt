@@ -709,6 +709,11 @@ rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
   instruction str That instruction, in the agent's words.
   by any The instruction it gave way to, by ID; null where it couldn't hold at all.
+  set num For a set rule the solve gave way: the value set, in nanometres.
+  used num The value used instead, in nanometres.
+  source str What the used value came from, such as `impedance:coupled-coated-microstrip`.
+  net str The net it was solved for.
+  layer str The copper layer it was solved on.
 
 title_block_invalid exit 1 "Title block invalid"
 
@@ -861,6 +866,8 @@ pcba_format_too_new exit 1 "Pcba format too new"
 pcba_model_missing exit 1 "Pcba model missing"
   occurrence str The part whose model it is.
   file str The file the document names.
+  footprint str The footprint whose model it is, as the design names it (ryueda's `board mcad`).
+  model str The model's path in its library (ryueda's `board mcad`).
 
 pcba_model_changed exit 1 "Pcba model changed"
   occurrence str The part whose model it is.
@@ -1128,6 +1135,8 @@ pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
   wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
   rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+  gap_nm num The connection's thermal gap (ryueda 15.E).
+  spoke_nm num The connection's spoke width (ryueda 15.E).
 
 pour_neck exit 1 "Pour neck"
   net str The pour's net.
@@ -1219,6 +1228,8 @@ route_blocked exit 1 "Route blocked"
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
   searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`.
+  shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`.
+  vias arr The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
@@ -1284,6 +1295,11 @@ silk_overlap exit 1 "Silk overlap"
   uncertain bool Whether the verdict is uncertain.
   fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
   fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+  moved str The designator the advice moves, by its reference (#1488).
+  ref_at_nm arr Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres.
+  part_at_nm arr Its part's place on the board, in nanometres.
+  part_rotation_mdeg num Its part's rotation, in millidegrees: what `--ref-at` turns with.
+  bottom bool Whether its part is on the bottom, so `--ref-at` is mirrored.
 
 silk_text_small exit 1 "Silk text small"
   layer str The silk layer.
@@ -1325,6 +1341,7 @@ tune_no_room exit 1 "Tune no room"
   segment num The segment's index.
   available_nm num The length the legal meanders could add.
   by str What blocked the next meander, by its board reference.
+  fits arr What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).
 
 tune_short exit 1 "Tune short"
   track str The track, by its board reference.
@@ -1375,6 +1392,7 @@ drc_reference_void exit 1 "DRC reference void"
   layer str The track's layer.
   reference str The reference layer that doesn't cover it.
   uncertain bool Whether the cover is within the fill's error bound.
+  by arr The other nets' vias whose holes made the void, by board reference (ryueda 17.D).
 
 drc_reference_split exit 1 "DRC reference split"
   track str The track, by ID.
@@ -2237,6 +2255,22 @@ export_field_unsupported exit 1 "Export field unsupported"
 ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
+
+note_too_long exit 1 "Note too long"
+  limit num The most characters a note holds.
+  length num The note's characters.
+  instruction str The instruction as written.
+
+title_block_property_unset exit 1 "Title block property unset"
+  field str The title-block field: `title`, `number`, `revision`, `date` or `organisation`.
+  property str The `{property}` its template names that nothing sets.
+  layer str The style that set the field: `project` or `organisation`.
+  template str The field's template as the style writes it.
+
+release_branch_missing exit 1 "Release branch missing"
+  release_branch str The release branch the PDM settings name.
+  current str The branch checked out, if any.
+  branches arr The local and remote branches the repository has.
 
 reference_query_empty exit 1 "Reference query empty"
   query str The query, after `query:`; `pointer` is the field that held it.

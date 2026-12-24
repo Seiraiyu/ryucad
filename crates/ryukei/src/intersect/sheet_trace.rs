@@ -106,6 +106,17 @@ pub(crate) fn trace_contour(
     if creased(surface) {
         return Err(Failure::Uncertain);
     }
+    crate::timing::timed(crate::timing::Phase::Trace, || {
+        trace_capped(surface, towards, region, m)
+    })
+}
+
+fn trace_capped(
+    surface: &Surface,
+    towards: Vector3,
+    region: &Box3,
+    m: &Meter,
+) -> Result<Topology, Failure> {
     m.capped(Scope::Trace, || {
         for shift in SHIFTS {
             let mut tracer = Tracer::new(surface, Form::Contour(towards), region, shift, m);
@@ -625,6 +636,7 @@ impl<'a> Tracer<'a> {
                 sheet: Sheet::of(surface),
                 form,
                 table: meter.enclosures(),
+                memo: None,
             },
             region: region.grow(LINEAR_RESOLUTION),
             s_wrap: su.wrap,

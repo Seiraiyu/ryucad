@@ -412,7 +412,7 @@ fn outline_reach(s: &FormSpec, t: f64) -> Result<f64, Error> {
                     .ok_or(Error::Degenerate)?
                     .1
             }
-            super::BeadProfile::Flat => 0.5 * width + ((s.radius + t) + t),
+            super::BeadProfile::Flat => tools::flat_bead_half(width, s.radius, t),
         },
         FormShape::Offset { run, .. } => run + ((s.radius + t) + t),
         FormShape::FlangedCutout { .. } => {

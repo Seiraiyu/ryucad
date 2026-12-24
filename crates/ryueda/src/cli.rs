@@ -486,12 +486,16 @@ enum Command {
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
-    /// STEPS" (a move only), "release X...|ID|net:N", "region TITLE X...",
-    /// "region none X...", "region REGION title TITLE" ("region rename
+    /// STEPS" (a move only; a step is 1.27 mm, half the 2.54 mm pin
+    /// pitch, or a length of whole steps: 10.16mm), "release
+    /// X...|ID|net:N", "region TITLE X...", "region none X...", "region REGION title TITLE" ("region rename
     /// REGION TITLE" reads so), "paper SHEET SIZE [landscape|portrait]".
     /// X is a part by designator (U3), unit (U1:2), instance
     /// (instance:<id>), port (port:SDA) or region (region:r2 or its
-    /// title); pins as U3.VDD or U3.4; nets by name or rail:<name>.
+    /// title); pins as U3.VDD, U3.4 or U3/4; nets by name or
+    /// rail:<name>. align's first part is the lead and stays, the others
+    /// move onto its line: by pins (align U1.5 J1.3 row puts J1.3 level
+    /// with U1.5) or by body middles.
     Place {
         block: String,
         instructions: Vec<String>,
@@ -1171,16 +1175,22 @@ enum LibCmd {
     Parts { alias: String },
     /// Pin library components (<alias>/<component>) at a release label,
     /// each one's latest official label, or back to working (a library
-    /// in this repository only).
+    /// in this repository only). With --style, pin <alias>'s style.json
+    /// (the organisation style, `project edit --style-from`) at the newest
+    /// commit of its release branch: a library in another repository has
+    /// no working tree to read it from.
     Pin {
         #[arg(required = true)]
         components: Vec<String>,
-        #[arg(long, conflicts_with_all = ["latest", "working"])]
+        #[arg(long, conflicts_with_all = ["latest", "working", "style"])]
         label: Option<String>,
-        #[arg(long, conflicts_with = "working")]
+        #[arg(long, conflicts_with_all = ["working", "style"])]
         latest: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "style")]
         working: bool,
+        /// Pin the organisation style of <alias> (one alias, no component).
+        #[arg(long)]
+        style: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -1331,11 +1341,19 @@ enum FootprintCmd {
     /// "pad": null, "number": "1", "kind": "smd", "shape": "rect", "at":
     /// [0, 0], "size": ["1 mm", "1 mm"], "layers": ["copper.top"]},
     /// {"op": "add", "graphic": null, "type": "rect", "layer":
-    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...}.
+    /// "courtyard.top", ...}, {"op": "add", "field": "reference", ...},
+    /// {"op": "add", "keepout": null, "polygon": [[x, y], ...], "layers":
+    /// [...], "keeps": [...]}. A pad's kind is smd, through, connector
+    /// (copper and mask, no paste) or npth; a drill with a diameter is
+    /// round, one with a size a slot.
     Create {
         name: String,
         #[arg(long)]
         id: Option<String>,
+        /// Copy this footprint first (<id> or lib/<alias>/footprint/<id>),
+        /// then apply --ops to the copy (#1574).
+        #[arg(long)]
+        from: Option<String>,
         /// smd, through or unspecified.
         #[arg(long)]
         mount: Option<String>,
@@ -1352,6 +1370,9 @@ enum FootprintCmd {
     },
     /// Apply a batch of ops (add, remove, set, move on pads, graphics,
     /// keepouts, fields and models) all or nothing, and set its fields.
+    /// A pad's kind is smd, through, connector or npth; a keepout takes
+    /// polygon, layers and keeps; a drill with a diameter is round, one
+    /// with a size a slot.
     /// A through pad also takes "stack": {"inner": {"shape", "size"},
     /// "bottom": {...}, "layers": {"in1": {...}}} and "unused": keep,
     /// remove or remove_keep_ends (ryueda 22.B).
@@ -1876,7 +1897,9 @@ enum PropsCmd {
 #[derive(Subcommand)]
 enum PartsCmd {
     /// Parts by category and conditions: name=value, name>=value,
-    /// name<=value or name~text, each name in the part vocabulary.
+    /// name<=value or name~text, each name in the part vocabulary; and the
+    /// text fields, without regard to case: mpn=, mpn~ and mpn^ (starts
+    /// with), manufacturer= and manufacturer~, description~.
     Search {
         /// A category first if wanted (capacitor), then conditions.
         terms: Vec<String>,
@@ -2515,7 +2538,7 @@ enum RulesCmd {
         #[arg(long)]
         builtin: bool,
     },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
     #[command(allow_missing_positional = true)]
     Set {
         /// The board's ID; the project's only board when left out.
@@ -2539,7 +2562,7 @@ enum RulesCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// The rules that apply to one item (a pad, track, via or net:NAME) or a pair, and where each came from.
+    /// The rules that apply to one item (a pad, track, via, hole such as `J11/@p5#hole` or `hole/<id>`, or net:NAME) or a pair, and where each came from.
     #[command(allow_missing_positional = true)]
     Explain {
         /// The board's ID; the project's only board when left out.
@@ -2681,6 +2704,8 @@ enum BoardCmd {
         outline: Option<String>,
         /// The board's shape from an envelope `ryucad envelope` wrote (ryueda 9.C):
         /// its outline, cutouts, holes and keepouts, MCAD's until detached.
+        /// `ryucad envelope` is in ryucad v0.12.0 or later: running ryucad's
+        /// installer again updates it.
         #[arg(long, value_name = "FILE", conflicts_with = "rect")]
         envelope: Option<PathBuf>,
         /// Copper layers (the preset's by default): N of the preset's copper
@@ -2804,6 +2829,16 @@ enum BoardCmd {
         /// likewise.
         #[arg(long, value_name = "DX,DY", allow_hyphen_values = true)]
         ref_at: Option<String>,
+        /// The designator's place on the board: X,Y, in board coordinates
+        /// (where the part's place is), turned into the part's frame and
+        /// stored as --ref-at is (#1488).
+        #[arg(
+            long,
+            value_name = "X,Y",
+            allow_hyphen_values = true,
+            conflicts_with = "ref_at"
+        )]
+        ref_at_board: Option<String>,
         /// The designator's rotation relative to the part, degrees.
         #[arg(long, allow_hyphen_values = true)]
         ref_rotation: Option<String>,
@@ -2825,7 +2860,7 @@ enum BoardCmd {
         /// ("1.5mm", "90 deg", or "90" in the project's unit and degrees),
         /// as find-site's ops write them.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_rotation", "ref_hide", "ref_show"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_at_board", "ref_rotation", "ref_hide", "ref_show"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -2901,7 +2936,9 @@ enum BoardCmd {
     },
     /// A board: its file, each occurrence's placement, with --pads every
     /// pad, with --pours every pour as filled, with --tracks every track
-    /// (with its ends) and with --vias every via.
+    /// (its corners in nm as `points`, their count as `point_count`, a
+    /// path's arcs by their mids as `arcs`, and its ends) and with --vias
+    /// every via.
     Show {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -2917,6 +2954,14 @@ enum BoardCmd {
         /// or pad's (C4/1) copper, as you'd delete them to re-route it.
         #[arg(long = "ref", value_name = "REF", requires = "tracks")]
         at: Option<String>,
+        /// With --tracks: only the tracks on this net (SDA, rail:3V3,
+        /// breakout/sda).
+        #[arg(long, value_name = "NET", requires = "tracks")]
+        net: Option<String>,
+        /// With --tracks: only the tracks with a point within this part's
+        /// courtyard or on its pads (R1, main:R1).
+        #[arg(long, value_name = "REF", requires = "tracks")]
+        near: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -3228,6 +3273,8 @@ enum BoardCmd {
     /// A board's shape from MCAD (ryueda 9.C): `apply` an envelope `ryucad
     /// envelope` wrote (outline, cutouts, NPTH holes up to the preset's largest
     /// drill, keepouts, all MCAD's until detached), or `detach` it.
+    /// `ryucad envelope` is in ryucad v0.12.0 or later: running ryucad's
+    /// installer again updates it.
     #[command(subcommand)]
     Envelope(EnvelopeCmd),
     /// Pours: copper of one net filled over an area or the whole board,
@@ -3530,6 +3577,9 @@ enum BoardCmd {
     /// effective one (parts' edge cuts included); vias' holes only with
     /// --vias. With --check FILE nothing is written: it answers whether
     /// FILE is what would be written now (mcad_stale names what differs).
+    /// ryucad v0.12.0 or later imports it (`ryucad import <board>.pcba.json`)
+    /// and refreshes an import (`ryucad import <file> --update <name>`);
+    /// running ryucad's installer again updates ryucad.
     Mcad {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -4136,6 +4186,8 @@ enum EnvelopeCmd {
     /// NPTH holes (larger than the preset's largest drill: routed cutouts) and
     /// its keepouts. Applied again, it replaces what the last one wrote and
     /// nothing else. --check answers envelope_unapplied when it isn't applied.
+    /// The envelope is written by `ryucad envelope`, in ryucad v0.12.0 or
+    /// later.
     #[command(allow_missing_positional = true)]
     Apply {
         /// The board's ID; the project's only board when left out.
@@ -5467,6 +5519,11 @@ enum LintCmd {
     /// and preferred styles (resistor=us|iec, local_nets=wires|labels|grouped);
     /// `default` for a value puts it back; repeat each.
     Configure {
+        /// A rule's weight: how much its findings count in the score of
+        /// the drawn sheet. Weights don't steer the router or the layout:
+        /// to draw a net another way, give `place` an instruction (`net
+        /// N wire force` draws a wire the crowding and length limits
+        /// refused).
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]
         weight: Vec<(String, String)>,
         #[arg(long = "severity", value_parser = pair, value_name = "CODE=LEVEL")]
@@ -6504,12 +6561,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             label,
             latest,
             working,
+            style,
             expect,
         }) => Request::LibPin {
             components: components.clone(),
             label: label.clone(),
             latest: *latest,
             working: *working,
+            style: *style,
             expected_revision: expect.expect.clone(),
         },
         Command::Lib(LibCmd::Check {
@@ -6868,10 +6927,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         Command::Footprint(FootprintCmd::Show { footprint }) => Request::FootprintShow {
             footprint: footprint.clone(),
         },
-        Command::Footprint(FootprintCmd::Create { name, id, mount, height, ops, expect }) => {
+        Command::Footprint(FootprintCmd::Create { name, id, from, mount, height, ops, expect }) => {
             Request::FootprintCreate {
                 name: name.clone(),
                 id: id.clone(),
+                from: from.clone(),
                 mount: mount.clone(),
                 height: height.clone(),
                 ops: json_typed("--ops", "/ops", ops)?,
@@ -7330,7 +7390,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }) => {
             // A first word with no operator in it is the category.
             let (category, conditions) = match terms.split_first() {
-                Some((first, rest)) if !first.contains(['=', '<', '>', '~']) => {
+                Some((first, rest)) if !first.contains(['=', '<', '>', '~', '^']) => {
                     (Some(first.clone()), rest.to_vec())
                 }
                 _ => (None, terms.clone()),
@@ -8509,6 +8569,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             group,
             ungroup,
             ref_at,
+            ref_at_board,
             ref_rotation,
             ref_hide,
             ref_show,
@@ -8530,6 +8591,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_at: ref_at
                 .as_deref()
                 .map(|a| pair_arg("--ref-at", a))
+                .transpose()?,
+            ref_at_board: ref_at_board
+                .as_deref()
+                .map(|a| pair_arg("--ref-at-board", a))
                 .transpose()?,
             ref_rotation: ref_rotation.clone(),
             ref_hide: *ref_hide,
@@ -8602,6 +8667,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks,
             vias,
             at,
+            net,
+            near,
             rev,
         }) => Request::BoardShow {
             board: board.clone().into(),
@@ -8610,6 +8677,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: *tracks,
             vias: *vias,
             at: at.clone(),
+            net: net.clone(),
+            near: near.clone(),
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
@@ -10548,12 +10617,28 @@ fn write_mcad(dir: &std::path::Path, result: &mut Value) -> Result<()> {
     let models = dir.join("models");
     std::fs::create_dir_all(&models).map_err(|e| Error::io(&models, &e))?;
     let mut named = std::collections::BTreeSet::new();
-    for m in result["models"].as_array().into_iter().flatten() {
-        let (Some(src), Some(b3)) = (m["source"].as_str(), m["blake3"].as_str()) else {
+    for m in result["models"].as_array_mut().into_iter().flatten() {
+        let Some(b3) = m["blake3"].as_str().map(str::to_owned) else {
             continue;
         };
         let to = format!("{b3}.step");
-        let bytes = std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?;
+        // A pinned library's model comes as its text (#1477), or its bytes
+        // in hex when they aren't UTF-8, dropped from the printed answer;
+        // a working tree's by its path.
+        let text = m.as_object_mut().and_then(|o| o.remove("text"));
+        let hex = m.as_object_mut().and_then(|o| o.remove("hex"));
+        let bytes = match (text, hex) {
+            (Some(Value::String(t)), _) => t.into_bytes(),
+            (_, Some(Value::String(h))) => ryueda::board::mcad::unhex(&h).ok_or_else(|| {
+                Error::new(Code::Internal, format!("model {b3}'s bytes aren't hex"))
+            })?,
+            _ => {
+                let Some(src) = m["source"].as_str() else {
+                    continue;
+                };
+                std::fs::read(src).map_err(|e| Error::io(std::path::Path::new(src), &e))?
+            }
+        };
         ryueda::source::write_atomic(&models.join(&to), &bytes)?;
         named.insert(to);
     }
