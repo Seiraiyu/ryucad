@@ -59,7 +59,10 @@ pub(crate) fn fillet_surface(
             Ok(p) => p,
             // Past half the edge's curvature radius the whole turn folds,
             // but the section between the feet may not: the pipe over the
-            // band of θ the feet span, certified there (#1835).
+            // band of θ the feet span, certified there (#1835). The
+            // folding pipe is certified as the regular one but for `r κ <
+            // 1`, so a spine refused for anything else is refused here
+            // too and never banded (#2048).
             Err(_) => {
                 let raw = made(curve.clone(), true).map_err(|_| SurfaceFail::TooLarge)?;
                 let [d0, d1] = curve.domain();
