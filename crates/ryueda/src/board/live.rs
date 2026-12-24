@@ -721,8 +721,55 @@ mod tests {
         assert!(live.spans.fits(&live.pieces), "edited in place");
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
-        // Task 7: no pour reached, so every region is the very same.
-        let _ = before;
+        // No pour reached: each kept whole, its regions the very same.
+        let after = &live.check().shapes.pours;
+        assert_eq!(after.len(), before.len());
+        assert!(!before.is_empty());
+        for (a, b) in after.iter().zip(&before) {
+            assert!(Arc::ptr_eq(&a.grown, &b.grown), "{} kept", a.id);
+            assert_eq!(a.regions.len(), b.regions.len());
+            assert!(
+                a.regions
+                    .iter()
+                    .zip(&b.regions)
+                    .all(|(x, y)| Arc::ptr_eq(x, y))
+            );
+        }
+    }
+
+    /// ryueda 25.A: a keepout put on and moved over a pour refills it,
+    /// as a rebuild fills it, though the edit keeps what it doesn't reach.
+    #[test]
+    fn a_moved_keepout_refills_the_pour_under_it() {
+        use crate::board::shapes::tests::placed_on;
+        let keepout = |x: i64| {
+            (
+                "boards/b/keepouts/k1.json".to_owned(),
+                format!(
+                    r#"{{"contour":{{"edges":[{{"to":[{},20000000],"type":"line"}},{{"to":[{},25000000],"type":"line"}},{{"to":[{x},25000000],"type":"line"}},{{"to":[{x},20000000],"type":"line"}}],"start":[{x},20000000]}},"format":1,"keeps":["pours"],"kind":"ryueda.keepout","layers":["in2"]}}"#,
+                    x + 5_000_000,
+                    x + 5_000_000,
+                ),
+            )
+        };
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut last = live.check().shapes.pours.clone();
+        for x in [20_000_000, 30_000_000] {
+            let (_d2, p2, _) = placed_on(4, &flashing_files(&[keepout(x)]));
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh));
+            let now = &live.check().shapes.pours;
+            assert_eq!(now.len(), 1);
+            assert_eq!(now[0].polygons, fresh.shapes.pours[0].polygons);
+            assert_eq!(now[0].regions, fresh.shapes.pours[0].regions);
+            assert_ne!(
+                now[0].polygons, last[0].polygons,
+                "the pour refilled at {x}"
+            );
+            last = now.clone();
+        }
     }
 
     /// ryueda 25.A: a track of a via's net on an inner layer flashes the

@@ -2315,7 +2315,7 @@ pub fn assemble(
         notices.extend(piece.notices.iter().cloned());
     }
     drop(concat);
-    finish(p, b, ps, prev_pours, file, &preset, n, out, notices)
+    finish(p, b, ps, prev_pours, file, &preset, n, out, notices, None)
 }
 
 /// Whether [`assemble`] can build `b`'s shapes: what it reads that can
@@ -2740,9 +2740,94 @@ pub fn assemble_edit_with(
             .collect(),
     );
     drop(concat);
-    let out = finish(p, b, now, &pours, file, &preset, n, out, notices)?;
+    // Where the edit's copper lay, before and after (ryueda 25.A): a pour
+    // none of it comes near is kept whole. The copper flash takes off or
+    // gives back is added below, once flashed.
+    let mut reached: Option<Vec<super::pour::Reached>> = Some(Vec::new());
+    for st in &steps {
+        if let (Step::Drop(x) | Step::Add(x), Some(r)) = (st, reached.as_mut()) {
+            match reached_of(x, n) {
+                Some(more) => r.extend(more),
+                None => reached = None,
+            }
+        }
+    }
+    let out = finish(
+        p,
+        b,
+        now,
+        &pours,
+        file,
+        &preset,
+        n,
+        out,
+        notices,
+        Some(&|out: &BoardShapes| {
+            let mut r = reached.clone()?;
+            let again = reflashed(&out.id, &before, &out.flashed_off);
+            for x in &again {
+                r.push(super::pour::Reached {
+                    rect: x.bounds?,
+                    layer: None,
+                });
+            }
+            Some(r)
+        }),
+    )?;
     let reflashed = reflashed(&out.id, &before, &out.flashed_off);
     Ok((out, pours, next, reflashed))
+}
+
+/// Where an edit's copper lay, read from the shapes flash made (ryueda
+/// 25.A): what [`finish`] hands the pours' fill.
+type ReachOf<'a> = &'a dyn Fn(&BoardShapes) -> Option<Vec<super::pour::Reached>>;
+
+/// Every box of a changed object's copper, holes and keepouts: what a
+/// pour's fill reads of it (ryueda 25.A), each on its copper layer where
+/// it has one, else on all. `None` when some has no box: then every pour
+/// refills.
+fn reached_of(o: &ObjShapes, n: usize) -> Option<Vec<super::pour::Reached>> {
+    use super::pour::Reached;
+    let mut out = Vec::new();
+    let mut put = |b: Option<ryu_board::geom::Rect>, layer: Option<usize>| -> Option<()> {
+        out.push(Reached { rect: b?, layer });
+        Some(())
+    };
+    for x in &o.pads {
+        put(x.copper.bounds(), None)?;
+        for s in x.layers.iter().flatten() {
+            put(s.bounds(), None)?;
+        }
+    }
+    for x in &o.vias {
+        put(x.shape.bounds(), None)?;
+        for s in x.layers.iter().flatten() {
+            put(s.bounds(), None)?;
+        }
+    }
+    for x in &o.tracks {
+        put(x.shape.bounds(), x.layer.index(n))?;
+    }
+    for x in &o.holes {
+        let r = match x.shape {
+            HoleShape::Round { at, d } => ryu_board::geom::Rect::new(
+                ryu_board::geom::Point::new(at.x - d, at.y - d),
+                ryu_board::geom::Point::new(at.x + d, at.y + d),
+            ),
+            HoleShape::Slot { a, b, d } => ryu_board::geom::Rect::new(
+                ryu_board::geom::Point::new(a.x.min(b.x) - d, a.y.min(b.y) - d),
+                ryu_board::geom::Point::new(a.x.max(b.x) + d, a.y.max(b.y) + d),
+            ),
+        };
+        put(Some(r), None)?;
+    }
+    for x in &o.keepouts {
+        put(x.shape.bounds(), None)?;
+    }
+    for x in &o.copper_graphics {
+        put(x.shape.bounds(), Some(x.layer))?;
+    }
+    Some(out)
 }
 
 /// The vias and pads whose flashed layers differ between `old` and
@@ -2822,6 +2907,7 @@ fn finish(
     n: usize,
     mut out: BoardShapes,
     mut notices: Vec<Fault>,
+    reached: Option<ReachOf<'_>>,
 ) -> Result<BoardShapes> {
     let board = out.id.clone();
     // The effective outline (ryueda 9.A), before the pours that fill it.
@@ -2839,7 +2925,17 @@ fn finish(
             .collect();
         let rules = super::rules::of(p, b)?;
         let stage = crate::profile::stage("assemble.pours");
-        out.pours = super::pour::fill_all(&pours, &out, &rules, preset, prev_pours);
+        // Where the edit reached, read once flash has run; `None` (no
+        // edit, or copper of no box) fills every pour.
+        let reached = reached.and_then(|f| f(&out));
+        out.pours = super::pour::fill_all_reached(
+            &pours,
+            &out,
+            &rules,
+            preset,
+            prev_pours,
+            reached.as_deref(),
+        );
         drop(stage);
         // Each copper layer's pours go under what is on it, so the pads
         // and vias they connect show over them (#1174). Gerbers merge by
