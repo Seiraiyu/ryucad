@@ -352,6 +352,76 @@ fn placement_faults_give_exactly_their_findings() {
     }
 }
 
+/// ryueda 16.F's routing and electrical faults (plan 1664 Task 24): each,
+/// drawn on a seeded board that is clean without it, gives exactly its
+/// code, on one thread and eight. `stub_max` has no fault here: a stub
+/// hangs a third pad off a chain, and the generated nets join two.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards")]
+fn routing_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        let base = board_gen::seeded(seed);
+        let four = Spec {
+            layers: 4,
+            ..base.clone()
+        };
+        let one = Spec {
+            channels: 1,
+            ..base.clone()
+        };
+        for clean in [&base, &four, &one] {
+            let f = check(clean);
+            assert!(f.is_empty(), "seed {seed}: {f:#?}");
+        }
+        let straight = (0..base.count())
+            .find(|&n| base.straight(n) && base.straight(n + 1) && spec_same_row(&base, n + 1))
+            .expect("two straight connections");
+        let vias = (0..base.count() - 1)
+            .find(|&n| base.by_vias(n))
+            .expect("a connection by vias");
+        let inner = (0..four.count() - 1)
+            .find(|&n| four.inner(n))
+            .expect("a connection on in1");
+        let within = (0..base.count() - 1)
+            .find(|&n| base.straight(n) && n % base.parts + 1 < base.parts)
+            .expect("a straight connection within a channel");
+        let cases = [
+            (&base, Fault::OffLayer(vias), Code::RouteLayer),
+            (&base, Fault::OddVia(vias), Code::DrcViaStyle),
+            (&base, Fault::ManyVias(vias), Code::RouteViaCount),
+            (&base, Fault::RightAngle(straight), Code::RouteCorner),
+            (&base, Fault::Parallel(straight), Code::RouteParallel),
+            (&four, Fault::ViaStub(inner), Code::ViaStub),
+            (&base, Fault::Delay(within), Code::DrcDelay),
+            (&base, Fault::Creepage(straight), Code::DrcCreepage),
+            (&one, Fault::Unconnected, Code::PinUnconnected),
+        ];
+        for (spec, fault, code) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..spec.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+            }
+        }
+    }
+}
+
 /// ryueda 16.B: mask, paste and designator faults on seeded boards each
 /// give exactly their code, on one thread and eight.
 #[test]
@@ -1336,6 +1406,9 @@ fn live_equals_a_rebuild_after_every_edit() {
     let mut seen_16d = std::collections::BTreeMap::new();
     // And 16.E's.
     let mut seen_16e = std::collections::BTreeMap::new();
+    // And 16.F's, and how many via deletions were judged under vias_max.
+    let mut seen_16f = std::collections::BTreeMap::new();
+    let mut vias_cut_under_max = 0;
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -1375,6 +1448,26 @@ fn live_equals_a_rebuild_after_every_edit() {
                 {"side_nm": 1_600_000, "end_nm": 1_600_000, "side_end_nm": 1_600_000});
             r["defaults"]["orientations"] = serde_json::json!([0, 180_000]);
             r["defaults"]["sides"] = serde_json::json!(["top"]);
+            board_gen::Spec {
+                rules: Some(r),
+                ..spec
+            }
+        } else {
+            spec
+        };
+        // And every fourth seed but three routes under 16.F's rules: two
+        // vias a net, 45° corners, a parallel run, a via stub, a
+        // creepage over the pads' gap and the outer layers only.
+        let routed = seed % 4 == 1;
+        let spec = if routed {
+            let mut r = spec.rules.clone().unwrap_or_else(|| serde_json::json!({}));
+            let d = &mut r["defaults"];
+            d["vias_max"] = serde_json::json!(2);
+            d["corners"] = serde_json::json!({"style": "45"});
+            d["parallel"] = serde_json::json!([{"gap_nm": 400_000, "length_max_nm": 1_000_000}]);
+            d["via_stub_max_nm"] = serde_json::json!(100_000);
+            d["creepage_nm"] = serde_json::json!(450_000);
+            d["layers_allowed"] = serde_json::json!(["top", "bottom"]);
             board_gen::Spec {
                 rules: Some(r),
                 ..spec
@@ -1473,6 +1566,14 @@ fn live_equals_a_rebuild_after_every_edit() {
             *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
                 .or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
+            let vias = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+                f.keys()
+                    .filter(|k| k.starts_with("boards/main/vias/"))
+                    .count()
+            };
+            if routed && vias(&files) < vias(&before) {
+                vias_cut_under_max += 1;
+            }
             for f in &fresh.findings {
                 let code = serde_json::to_value(f.code).unwrap();
                 let code = code.as_str().unwrap().to_owned();
@@ -1499,6 +1600,17 @@ fn live_equals_a_rebuild_after_every_edit() {
                 .contains(&code.as_str())
                 {
                     *seen_16e.entry(code).or_insert(0) += 1;
+                } else if [
+                    "route_layer",
+                    "route_via_count",
+                    "route_corner",
+                    "route_parallel",
+                    "via_stub",
+                    "drc_creepage",
+                ]
+                .contains(&code.as_str())
+                {
+                    *seen_16f.entry(code).or_insert(0) += 1;
                 }
             }
             let now = said(&fresh);
@@ -1539,6 +1651,24 @@ fn live_equals_a_rebuild_after_every_edit() {
     assert!(renames_named > 0, "no renamed net named by a finding");
     println!("16.D codes after edits: {seen_16d:?}");
     println!("16.E codes after edits: {seen_16e:?}");
+    println!("16.F codes after edits: {seen_16f:?}, vias cut under vias_max: {vias_cut_under_max}");
+    for code in [
+        "route_layer",
+        "route_via_count",
+        "route_corner",
+        "route_parallel",
+        "via_stub",
+        "drc_creepage",
+    ] {
+        assert!(
+            seen_16f.contains_key(code),
+            "no {code} after an edit: {seen_16f:?}"
+        );
+    }
+    assert!(
+        vias_cut_under_max > 0,
+        "no via deletion judged under vias_max"
+    );
     for code in [
         "drc_component_spacing",
         "placement_orientation",
