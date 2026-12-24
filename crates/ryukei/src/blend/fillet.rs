@@ -70,7 +70,15 @@ pub(crate) fn fillet_surface(
                         [spine.foot(0, t) - c, spine.foot(1, t) - c]
                     })
                     .ok_or(SurfaceFail::TooLarge)?;
-                raw.banded(band).map_err(|_| SurfaceFail::TooLarge)?
+                let banded = raw.banded(band).map_err(|_| SurfaceFail::TooLarge)?;
+                // Only a pipe that carries the feet (the rails) is the
+                // fillet: one displaced from them (#2048, NIST FTC 07's
+                // spline chain) is refused, as before 34.A.
+                let params = (0..=64).map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0);
+                match feet_off(&banded, spine, params) {
+                    Some(off) if off <= FEET_REACH * spine.radius => banded,
+                    _ => return Err(SurfaceFail::TooLarge),
+                }
             }
         };
         Ok(Surface::Pipe(Arc::new(p)))
@@ -162,6 +170,31 @@ fn band(c: &Circle, r: f64, feet: [Point3; 2]) -> Result<Surface, SurfaceFail> {
     Revolution::new(*f, Curve::Nurbs(Arc::new(arc)))
         .map(|s| Surface::Revolution(Arc::new(s)))
         .map_err(|_| SurfaceFail::TooLarge)
+}
+
+/// How far, as a fraction of the radius, a banded pipe's feet may lie
+/// from it (#2048). #1835's banded fillets carry theirs to under 2e-4
+/// of the radius (1.5e-7 m at 1 mm, the pedestal's); the displaced pipe
+/// of #2048 missed by 3.4 radii.
+const FEET_REACH: f64 = 1e-3;
+
+/// The farthest a fillet's feet lie from `pipe` at `params` of its
+/// spine: each foot against the pipe's point at the foot's own angle
+/// about the spine. `None` where the pipe's frame isn't defined.
+fn feet_off(pipe: &Pipe, spine: &Spine, params: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let mut far = 0.0f64;
+    for t in params {
+        let e1 = pipe.normal(t, 0.0)?.get();
+        let e2 = pipe.normal(t, core::f64::consts::FRAC_PI_2)?.get();
+        let c = spine.curve.point(t);
+        for k in 0..2 {
+            let foot = spine.foot(k, t);
+            let w = foot - c;
+            let th = crate::math::atan2(w.dot(e2), w.dot(e1));
+            far = far.max(pipe.point(t, th).distance(foot));
+        }
+    }
+    Some(far)
 }
 
 #[cfg(test)]
