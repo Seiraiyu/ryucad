@@ -541,6 +541,7 @@ impl Rays<'_> {
     /// (so `p` is on the pcurve's left), `None` when the ray settles
     /// nothing.
     fn first_crossing(&self, p: Point2, target: Point2) -> Option<bool> {
+        crate::timing::count_ray(crate::timing::Ray::Cast);
         let shift = |x: f64, near: f64, per: Option<f64>| match per {
             Some(q) => x + ((near - x) / q).round() * q,
             None => x,
@@ -602,11 +603,13 @@ impl Rays<'_> {
                     }
                 }
                 for piece in &c.pieces {
+                    crate::timing::count_ray(crate::timing::Ray::Piece);
                     let (plo, phi) = piece.hull();
                     let (plo, phi) = (plo + off, phi + off);
                     if phi.x < lo.x || plo.x > hi.x || phi.y < lo.y || plo.y > hi.y {
                         continue;
                     }
+                    crate::timing::count_ray(crate::timing::Ray::InBox);
                     let pt = Interval::point;
                     let at = |k: usize| {
                         let h = piece.pts[k];
@@ -621,6 +624,7 @@ impl Rays<'_> {
                         })
                         .collect();
                     let poly = Bernstein::new(coeffs);
+                    crate::timing::count_ray(crate::timing::Ray::Roots);
                     for r in poly.roots(1e-12) {
                         let [s0, s1] = r.range();
                         // Where along the ray the bracket lies.
