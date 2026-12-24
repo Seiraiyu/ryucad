@@ -269,8 +269,9 @@ fn ryueda(dir: &Path, args: &[&str]) -> serde_json::Value {
 /// The breakout placed by hand, one net routed, a via and an unplated
 /// hole, exported with `--allow-errors`: `npth.drl` and the via's paths,
 /// whatever the round drew.
-/// Every write takes `--allow-errors` too: since ryueda 15.A (#1730)
-/// each write is judged, and this hand placement adds errors on purpose.
+/// The via, track and hole writes take `--allow-errors` too: since
+/// ryueda 15.A (#1730) each is judged, and this hand routing adds errors
+/// on purpose. `board place` has no such flag on this line.
 #[test]
 #[ignore = "needs gerbv: the devcontainer, full.yml"]
 fn gerbv_reads_a_partly_routed_breakouts_package() {
@@ -308,17 +309,7 @@ fn gerbv_reads_a_partly_routed_breakouts_package() {
     ] {
         ryueda(
             &root,
-            &[
-                "board",
-                "place",
-                "main",
-                r,
-                "--at",
-                xy,
-                "--rotation",
-                rot,
-                "--allow-errors",
-            ],
+            &["board", "place", "main", r, "--at", xy, "--rotation", rot],
         );
     }
     let pads = ryueda(&root, &["board", "show", "main", "--pads"])["pads"].clone();
