@@ -26,6 +26,9 @@ dxf = []
 # BOM workbooks' reference (ryucad 50.D): openpyxl from Python, which the
 # devcontainer installs in /opt/usd beside ezdxf. No C++ to build.
 xlsx = []
+# The race profiled by phase (ryukei 31.E, #608): ryukei's phase timers,
+# no reference kernel. Never on in a release.
+view-times = ["ryukei/view-times"]
 
 [dependencies]
 cxx = { version = "1", optional = true }
@@ -97,6 +100,10 @@ required-features = ["occt", "smlib"]
 [[test]]
 name = "projection"
 required-features = ["occt"]
+
+[[test]]
+name = "race_profile"
+required-features = ["view-times"]
 
 # Three-way: SMLib's deviation and the exact values come from OCCT.
 [[test]]

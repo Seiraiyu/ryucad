@@ -95,6 +95,22 @@ pub(crate) struct Field<'a> {
     pub(crate) form: Form<'a>,
     /// The operation's enclosures ([`crate::work::Meter::enclosures`]).
     pub(crate) table: &'a crate::geom::nurbs::memo::Enclosures,
+    /// Where set, `F`'s jets over each cell computed once ([`JetMemo`]).
+    pub(crate) memo: Option<&'a JetMemo>,
+}
+
+/// `F`'s interval jets by a cell's bits (plan 31.E, #608): a silhouette
+/// span's F bound reads the same cells' jets again and again (`along`'s
+/// box, `certified`'s, the ends' points), 55% of the race's reads. Keyed
+/// by exact bits, so a hit is what the computation gives; one thread's
+/// (a `RefCell`), cleared per span by its owner, and never iterated.
+pub(crate) type JetMemo =
+    core::cell::RefCell<std::collections::HashMap<[u64; 4], Option<Jet<Interval>>>>;
+
+#[cfg(test)]
+thread_local! {
+    /// `F`'s jets computed over cells, memo hits excluded (31.E's tests).
+    pub(crate) static JETS_COMPUTED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 impl Field<'_> {
@@ -110,6 +126,21 @@ impl Field<'_> {
     /// The interval jets of `F` over a cell; `None` where a pipe's frame
     /// can't be certified over it, or the sheet has no normal jets.
     fn jets(&self, cell: Cell) -> Option<Jet<Interval>> {
+        let Some(memo) = self.memo else {
+            return self.jets_computed(cell);
+        };
+        let key = [cell[0][0], cell[0][1], cell[1][0], cell[1][1]].map(f64::to_bits);
+        if let Some(&j) = memo.borrow().get(&key) {
+            return j;
+        }
+        let j = self.jets_computed(cell);
+        memo.borrow_mut().insert(key, j);
+        j
+    }
+
+    fn jets_computed(&self, cell: Cell) -> Option<Jet<Interval>> {
+        #[cfg(test)]
+        JETS_COMPUTED.with(|n| n.set(n.get() + 1));
         match self.form {
             Form::Implicit(imp) => Some(imp.over(self.sheet.jet_box_in(cell, self.table)?)),
             Form::Contour(t) => {
@@ -284,6 +315,7 @@ mod tests {
                     sheet: Sheet::Pipe(&pipe),
                     form: Form::Implicit(&imp),
                     table: &crate::geom::nurbs::memo::NONE,
+                    memo: None,
                 };
                 let [d0, d1] = pipe.spine().domain();
                 for i in 0..=10 {
@@ -313,6 +345,7 @@ mod tests {
                 sheet: Sheet::Pipe(&pipe),
                 form: Form::Implicit(&imp),
                 table: &crate::geom::nurbs::memo::NONE,
+                memo: None,
             };
             for cell in [
                 [[0.0, 0.1], [-0.3, 0.1]],
@@ -358,6 +391,7 @@ mod tests {
             sheet: Sheet::Pipe(&pipe),
             form: Form::Implicit(&imp),
             table: &crate::geom::nurbs::memo::NONE,
+            memo: None,
         };
         for t in [-3.0, -1.0, 0.1, 0.7, 2.9] {
             let roots = f.roots(Line::T(t), [0.0, 2.0]).unwrap();
@@ -389,6 +423,7 @@ mod tests {
             sheet: Sheet::of(&torus),
             form: Form::Contour(t),
             table: &crate::geom::nurbs::memo::NONE,
+            memo: None,
         };
         for (u, v) in [(0.1, 0.2), (2.0, 4.0), (5.0, 1.0)] {
             let want = torus.normal(u, v).unwrap().get().dot(t);
