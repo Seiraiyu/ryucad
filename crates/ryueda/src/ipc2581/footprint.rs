@@ -620,6 +620,7 @@ pub fn footprints(
             standoff_nm: None,
             jumpers: Vec::new(),
             net_ties: Vec::new(),
+            assembly: Default::default(),
         };
         for pin in &pkg.pins {
             let number = if names {

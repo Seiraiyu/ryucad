@@ -15,14 +15,18 @@ use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.footprint";
 /// The newest format read; a footprint is written in [`format_of`]'s.
-pub const FORMAT: u64 = 5;
+pub const FORMAT: u64 = 6;
 
-/// The format a footprint is written in: 5 when a pad says how it takes
+/// The format a footprint is written in: 6 with an assembly correction
+/// (ryueda 23.F), 5 when a pad says how it takes
 /// paste (ryueda 16.B), 4 when it has jumpered pads
 /// (ryueda 22.C), 3 when a pad has a stack or an unused rule (ryueda
 /// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
 /// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
+    if !f.assembly.is_empty() {
+        return 6;
+    }
     // A pad's paste use (ryueda 16.B), or a standoff (ryueda 16.E,
     // question 2258).
     // A keepout's height too (16.E).
@@ -96,6 +100,62 @@ pub struct Footprint {
     /// short, when the part's jumper is bridged. Format 5.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub net_ties: Vec<Vec<String>>,
+    /// How each fabricator's assembly service turns the part from the
+    /// placement's rotation, by assembly form (ryueda 23.F, #1608):
+    /// measured in its viewer, never guessed. Format 6.
+    #[serde(default, skip_serializing_if = "Assembly::is_empty")]
+    pub assembly: Assembly,
+}
+
+/// A part's assembly corrections (ryueda 23.F, #1608): by assembly form's
+/// name (`jlc`), the turn that form's service needs added to the
+/// placement's rotation, in millidegrees, a multiple of 90° in
+/// `[0, 360°)`. A library component's override its footprint's, form by
+/// form.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Assembly {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rotation_mdeg: BTreeMap<String, i64>,
+}
+
+impl Assembly {
+    pub fn is_empty(&self) -> bool {
+        self.rotation_mdeg.is_empty()
+    }
+
+    /// Each correction that isn't one: a form name that isn't an ID's
+    /// shape, or a turn that isn't a multiple of 90° in `[0, 360°)`, with
+    /// its pointer under `at` (`/assembly`).
+    pub fn faults(&self, at: &str) -> Vec<Fault> {
+        let mut out = Vec::new();
+        for (form, mdeg) in &self.rotation_mdeg {
+            let pointer = format!("{at}/rotation_mdeg/{form}");
+            if Id::parse(form, "assembly form").is_err() {
+                out.push(
+                    Fault::error(
+                        Code::InvalidDocument,
+                        format!("{form:?} isn't an assembly form's name"),
+                    )
+                    .with("pointer", &pointer)
+                    .with("reason", "assembly_form"),
+                );
+            }
+            if !(0..360_000).contains(mdeg) || mdeg % 90_000 != 0 {
+                out.push(
+                    Fault::error(
+                        Code::InvalidDocument,
+                        format!(
+                            "the {form} correction {mdeg} mdeg isn't 0, 90, 180 or 270 degrees"
+                        ),
+                    )
+                    .with("pointer", &pointer)
+                    .with("reason", "assembly_rotation"),
+                );
+            }
+        }
+        out
+    }
 }
 
 /// How the footprint is mounted, as a placement file reads it.
@@ -1003,6 +1063,7 @@ impl Footprint {
                 }
             }
         }
+        out.extend(self.assembly.faults("/assembly"));
         for (g, group) in self.net_ties.iter().enumerate() {
             for (i, n) in group.iter().enumerate() {
                 if !self.pads.values().any(|p| p.number.as_deref() == Some(n)) {
@@ -1101,6 +1162,42 @@ pub(crate) mod tests {
             .expect("an unknown pad number is refused");
         assert_eq!(e.error.code, Code::InvalidDocument);
         assert_eq!(e.error.details["pointer"], "/jumpers/0/0");
+    }
+
+    /// ryueda 23.F (#1608): an assembly correction is format 6, reads
+    /// back as written, and a turn that isn't a quarter, or a form name
+    /// that isn't an ID's shape, is an error at its pointer.
+    #[test]
+    fn an_assembly_correction_round_trips_and_is_checked() {
+        let mut f = r0402();
+        assert_eq!(format_of(&f), 1);
+        f.assembly.rotation_mdeg.insert("jlc".into(), 270_000);
+        assert_eq!(format_of(&f), 6);
+        let text = doc::to_string(&f, KIND, format_of(&f));
+        assert!(text.contains("\"rotation_mdeg\""), "{text}");
+        let back: Footprint = doc::read(text.as_bytes(), "f.json", KIND, FORMAT).unwrap();
+        assert_eq!(back, f);
+        assert!(f.check().iter().all(|x| !x.is_error()));
+        for (form, mdeg, reason) in [
+            ("jlc", 45_000, "assembly_rotation"),
+            ("jlc", 360_000, "assembly_rotation"),
+            ("jlc", -90_000, "assembly_rotation"),
+            ("JLC CPL", 90_000, "assembly_form"),
+        ] {
+            let mut g = r0402();
+            g.assembly.rotation_mdeg.insert(form.into(), mdeg);
+            let faults = g.check();
+            let e = faults
+                .iter()
+                .find(|x| x.is_error())
+                .unwrap_or_else(|| panic!("{form} {mdeg} is refused"));
+            assert_eq!(e.error.code, Code::InvalidDocument);
+            assert_eq!(e.error.details["reason"], reason);
+            assert_eq!(
+                e.error.details["pointer"],
+                format!("/assembly/rotation_mdeg/{form}")
+            );
+        }
     }
 
     /// r0402 with its first pad a plated through pad.

@@ -20,7 +20,7 @@ pub const KIND: &str = "ryueda.libcomp";
 /// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 7 `jumper`
 /// (ryueda 16.E; 6 is ryueda 19.E's `maker_datasheet`); each written only
 /// by files that have them ([`format_of`]).
-pub const FORMAT: u64 = 7;
+pub const FORMAT: u64 = 8;
 
 /// A jumper's fabricated state (ryueda 16.E).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -241,6 +241,10 @@ pub struct LibComp {
     /// copper does (a test point).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub footprint_only: bool,
+    /// Assembly corrections overriding its footprint's, form by form
+    /// (format 8, ryueda 23.F, #1608).
+    #[serde(default, skip_serializing_if = "crate::footprint::Assembly::is_empty")]
+    pub assembly: crate::footprint::Assembly,
 }
 
 /// What a pin does with voltages (ryueda 18.E): the supply pin whose
@@ -353,12 +357,15 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 7 with a jumper, 6 with
+/// The format a component's file is written at: 8 with an assembly
+/// correction, 7 with a jumper, 6 with
 /// a maker's datasheet, 5 with pin data or footprint-only, 4 with
 /// S-parameters, 3 with a simulation binding, else 2 with a category or
 /// alternates, else 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if c.jumper.is_some() {
+    if !c.assembly.is_empty() {
+        8
+    } else if c.jumper.is_some() {
         7
     } else if !c.maker_datasheet.is_empty() {
         6
@@ -425,6 +432,7 @@ impl LibComp {
     /// (errors).
     pub fn check_data(&self) -> Vec<Fault> {
         let mut out = Vec::new();
+        out.extend(self.assembly.faults("/assembly"));
         for (name, text) in &self.parameters {
             if let Some(Err(e)) = ryueda_parts::param::read(name, text) {
                 out.push(Fault {
@@ -655,7 +663,7 @@ impl LibComp {
 /// The members of a library component's file that don't change the part
 /// (ryueda 23.F, #1616): what a format step, a catalogue or a later edit
 /// adds. Every other member is the part's identity ([`identity`]).
-pub const NOT_IDENTITY: [&str; 8] = [
+pub const NOT_IDENTITY: [&str; 9] = [
     "format",
     "category",
     "description",
@@ -663,6 +671,8 @@ pub const NOT_IDENTITY: [&str; 8] = [
     "maker_datasheet",
     "offers",
     "alternates",
+    // How a fabricator's service turns it, not what it is (#1608).
+    "assembly",
     // Not a member of [`LibComp`]: the file's own.
     "kind",
 ];
@@ -785,6 +795,7 @@ pub(crate) mod tests {
             mpn: "p".into(),
             offers: Vec::new(),
         }];
+        c.assembly.rotation_mdeg.insert("jlc".into(), 270_000);
         let v = doc::to_value(&c, KIND, format_of(&c));
         let fields: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
         for k in NOT_IDENTITY {
