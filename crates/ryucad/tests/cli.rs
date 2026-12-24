@@ -1075,6 +1075,22 @@ fn queries_pick_edges_and_faces_from_the_cli() {
         "query_invalid",
         1,
     );
+    // `one` refuses a tie even where a list is taken (ryucad 54.A).
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "housing",
+            "fillet",
+            "--radius",
+            "2",
+            "--edge",
+            "query:parallel=z feature=flange one",
+        ],
+        "reference_query_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["matches"].as_array().unwrap().len(), 4);
     // Edited to a query: written as the names it matches.
     let e = p.ok(&[
         "feature",

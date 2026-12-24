@@ -82,10 +82,11 @@ class Session:
     """One ``ryucad session --stdio``, made by :func:`connect`. Requests go
     one at a time, in order: threads sharing a session take turns.
     ``version`` is ``ryucad version``'s answer; ``notifications`` collects
-    the notifications a script's own ``subscribe`` brings, for it to drain."""
+    the notifications a script's own ``subscribe`` brings, for it to drain.
+    ``folder`` is the project folder it runs as (``-C``'s), absolute."""
 
     def __init__(self, proc: subprocess.Popen[bytes], version: dict[str, Any],
-                 on_progress: Progress | None = None) -> None:
+                 on_progress: Progress | None = None, folder: str | None = None) -> None:
         if proc.stdin is None or proc.stdout is None:
             raise ValueError("the session's stdin and stdout must be pipes")
         self._proc = proc
@@ -97,6 +98,7 @@ class Session:
         self._raised: Exception | None = None
         self.version = version
         self.on_progress = on_progress
+        self.folder = folder if folder is not None else os.getcwd()
         self.notifications: list[dict[str, Any]] = []
 
     def __enter__(self) -> Session:
@@ -339,15 +341,17 @@ def connect(
     command = find(exe, env=child_env)
     version = _version(command, child_env)
     argv = list(command)
+    where = os.getcwd()
     if folder is not None:
-        argv += ["-C", os.path.abspath(os.path.expanduser(os.fspath(folder)))]
+        where = os.path.abspath(os.path.expanduser(os.fspath(folder)))
+        argv += ["-C", where]
     if as_ is not None:
         argv += ["--as", as_]
     if no_daemon:
         argv.append("--no-daemon")
     argv += ["session", "--stdio"]
     proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=child_env)
-    return Session(proc, version, on_progress)
+    return Session(proc, version, on_progress, folder=where)
 
 
 def _version(command: Sequence[str], env: dict[str, str]) -> dict[str, Any]:
