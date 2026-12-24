@@ -4492,6 +4492,21 @@ fn a_sync_is_cancelled_by_its_token_and_keeps_the_old_catalogue() {
 /// finds the import by its token and stops it (#1536).
 #[test]
 fn an_import_is_cancelled_by_its_token_from_another_process() {
+    // A cancel can land just after the import's last cancel point: the
+    // import then finishes and says `cancel_ignored` (the v0.3.2 gate's
+    // Windows run). Up to three fresh imports, one of which must really
+    // be cancelled, so a broken cancel still fails.
+    for attempt in 1..=3 {
+        if import_cancelled_from_another_process(attempt == 3) {
+            return;
+        }
+    }
+}
+
+/// One import cancelled from another process: `true` when it was, `false`
+/// when the cancel came too late and the import said so (failing then
+/// instead when `last`).
+fn import_cancelled_from_another_process(last: bool) -> bool {
     let p = Pair::projects_in(Pair::new());
     let pro = kicad_gen::write(&p.daemon.join("src"), 20, 500);
     #[allow(deprecated)]
@@ -4532,6 +4547,9 @@ fn an_import_is_cancelled_by_its_token_from_another_process() {
     assert_eq!(v["result"]["token"], "imp1");
     let out = running.wait_with_output().unwrap();
     let (code, v) = parse(out, &p.daemon);
+    if !last && code == 0 && v["result"]["cancel_ignored"] == true {
+        return false;
+    }
     assert_eq!(
         (code, v["error"]["code"].as_str()),
         (4, Some("cancelled")),
@@ -4546,6 +4564,7 @@ fn an_import_is_cancelled_by_its_token_from_another_process() {
     // In process there is nothing to cancel.
     let (_, v) = p.run_in(&p.direct, "board", &["cancel", "imp1"]);
     assert_eq!(v["error"]["code"], "no_live_session");
+    true
 }
 
 /// `parts login` keeps keys owner-only beside the preferences, from
