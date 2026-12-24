@@ -306,7 +306,7 @@ mod tests {
             bottom: false,
             ..bottom_row(90_000)
         };
-        assert!(pos_form(&[other.clone()], &f).ends_with(",Top,90\n"));
+        assert!(pos_form(std::slice::from_ref(&other), &f).ends_with(",Top,90\n"));
         // ryueda's own file never takes one.
         assert!(pos_csv(&rows).lines().nth(1).unwrap().ends_with(",0,top"));
     }
