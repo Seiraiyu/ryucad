@@ -15,6 +15,8 @@ builder idiom, and the layer writes it as one ``part.ensure`` in one
 client.
 """
 
+from typing import NoReturn
+
 from ._builder import BuildPart
 from ._enums import Align, Axis, GeomType, Mode, Plane, Select
 from ._errors import (
@@ -52,3 +54,12 @@ __all__ = [
     "chamfer",
     "fillet",
 ]
+
+
+def __getattr__(name: str) -> NoReturn:
+    from ._unknown import way
+
+    text = way(name)
+    if text is None:
+        raise AttributeError(f"module 'ryucad.build' has no attribute {name!r}")
+    raise NotSupported(text)
