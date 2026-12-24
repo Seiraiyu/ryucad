@@ -101,7 +101,7 @@ fn codes(brief: &Value) -> Vec<(String, String)> {
 
 /// What the clean RP2040's brief says passed (ryueda 22.F, #1558): each
 /// built-in check's passed references, ERC's nets and pins judged, and
-/// with its board, PI's rails solved. Run on the round's clean brief, so
+/// with its board, PI's rails and each unsolved one's setup. Run on the round's clean brief, so
 /// the project is built once.
 fn the_brief_says_what_passed(clean: &Value) {
     let cov = |code: &str| -> Value {
@@ -133,9 +133,16 @@ fn the_brief_says_what_passed(clean: &Value) {
     );
     assert!(all["erc"]["pins_judged"].as_u64().unwrap() > 0, "{all}");
     assert_eq!(all["checklists"]["findings"], 6, "{all}");
+    // The RP2040's board has no PI intent: no rail is solved, and each
+    // unsolved rail is setup to do, not a finding on the board.
     let pi = &all["board"]["pi"];
-    assert!(pi["solved"].as_u64().unwrap() > 0, "{all}");
-    assert!(pi["solved"].as_u64() <= pi["rails"].as_u64(), "{all}");
+    let (rails, solved) = (
+        pi["rails"].as_u64().unwrap(),
+        pi["solved"].as_u64().unwrap(),
+    );
+    assert!(rails > 0 && solved <= rails, "{all}");
+    let setup = clean["board"]["pi"]["setup"].as_array().unwrap();
+    assert_eq!(setup.len() as u64, rails - solved, "{setup:?}");
     assert!(all["board"]["drc"]["pads"].as_u64().unwrap() > 0, "{all}");
 }
 
