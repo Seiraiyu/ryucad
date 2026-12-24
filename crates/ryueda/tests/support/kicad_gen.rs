@@ -217,6 +217,22 @@ fn board(sheets: usize, parts: usize) -> String {
 /// The project in `dir`: `gen.kicad_pro`, `gen.kicad_sch`, `cell.kicad_sch`
 /// and `gen.kicad_pcb`. Gives the `.kicad_pro`'s path.
 pub fn write(dir: &Path, sheets: usize, parts: usize) -> PathBuf {
+    write_with(dir, sheets, parts, Shown::Hidden)
+}
+
+/// What the board's silk shows of each footprint's `Reference`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Shown {
+    /// Hidden, as [`write`] leaves it: the board carries few findings.
+    Hidden,
+    /// Shown: each designator is silk, and the dense rows overlap one
+    /// another and their pads, so the board carries tens of thousands of
+    /// silk findings (ryueda 23.E's dense bar, #1769).
+    Designators,
+}
+
+/// [`write`], with the designators' silk as `shown` says.
+pub fn write_with(dir: &Path, sheets: usize, parts: usize, shown: Shown) -> PathBuf {
     assert!(sheets >= 1 && parts >= 2);
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(
@@ -226,7 +242,11 @@ pub fn write(dir: &Path, sheets: usize, parts: usize) -> PathBuf {
     .unwrap();
     std::fs::write(dir.join("gen.kicad_sch"), root(sheets)).unwrap();
     std::fs::write(dir.join("cell.kicad_sch"), cell(sheets, parts)).unwrap();
-    std::fs::write(dir.join("gen.kicad_pcb"), board(sheets, parts)).unwrap();
+    let mut pcb = board(sheets, parts);
+    if shown == Shown::Designators {
+        pcb = pcb.replace("(layer \"F.SilkS\") (hide yes)", "(layer \"F.SilkS\")");
+    }
+    std::fs::write(dir.join("gen.kicad_pcb"), pcb).unwrap();
     dir.join("gen.kicad_pro")
 }
 
