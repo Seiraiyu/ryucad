@@ -9,8 +9,10 @@ from typing import Any
 
 from .. import _session
 from ._context import _current, active
+from ._enums import Select
 from ._errors import NotSupported
 from ._param import LENGTH_UNITS
+from ._select import Selection, render
 
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
 
@@ -113,13 +115,28 @@ class BuildPart:
         Selections in it are written as queries. Returns its id."""
         if "type" not in feature:
             raise NotSupported("a feature dict names its type: {'type': 'shell', ...}")
-        from ._select import render
-
         given = feature.get("id")
         made = {k: render(v) for k, v in feature.items()}
         made["id"] = self.next_id(str(feature["type"]), given)
         self.append(made)
         return str(made["id"])
+
+    def _selection(self, kind: str, select: Select) -> Selection:
+        sel = Selection(kind, self.unit)
+        if select is Select.LAST:
+            if self.last is None:
+                raise NotSupported(f"{kind}s(Select.LAST) before any feature")
+            sel = sel.where(feature=self.last)
+        return sel
+
+    def edges(self, select: Select = Select.ALL) -> Selection:
+        """The part's edges, as the features before the next one leave
+        them; ``Select.LAST``: only those the last feature made."""
+        return self._selection("edge", select)
+
+    def faces(self, select: Select = Select.ALL) -> Selection:
+        """The part's faces; ``Select.LAST`` as for :meth:`edges`."""
+        return self._selection("face", select)
 
     @property
     def last(self) -> str | None:
