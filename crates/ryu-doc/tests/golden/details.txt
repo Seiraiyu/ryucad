@@ -680,6 +680,360 @@ dwg_field_missing exit 1 "Dwg field missing"
   points num What the finding takes from its sheet's score.
   fixes arr Op batches for `board document edit` that each fix it.
 
+pcb_decap_far exit 1 "Decoupling capacitor far from its pin"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  capacitor str The capacitor, by designator.
+  pin str The pin it serves, `<refdes>/<pin>`.
+  loop_nm num The loop: the supply half plus the return half, in nanometres.
+  supply_nm num From the served pin to the capacitor, along the copper.
+  return_nm num From the capacitor's other pad to its nearest via on that net.
+
+pcb_idiom_apart exit 1 "Idiom part far from its pin"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  part str The idiom's part, by designator.
+  kind str The idiom: `pull_up`, `pull_down`, `series_termination` or `crystal`.
+  serves str The pad it serves.
+  distance_nm num From its nearest pad to the served pad.
+
+pcb_rotation_mixed exit 1 "Row turned unevenly"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  row arr The row's parts, by designator.
+  rotation_mdeg num This part's rotation.
+  most_mdeg num The row's most common rotation.
+
+pcb_pin1_inconsistent exit 1 "Pin 1 turned unlike its kind"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  footprint str The footprint.
+  quadrant str Where its marked pad lies in the part frame.
+  most str Where most parts of the footprint have theirs.
+
+pcb_off_grid exit 1 "Part off the placement grid"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  at arr The placement, in nanometres.
+  grid_nm num The placement grid.
+  off_nm num How far off the grid, the larger axis.
+
+pcb_out_of_line exit 1 "Part out of its row's line"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  row arr The row's parts, by designator.
+  off_nm num How far off the row's median line.
+  grid_nm num The placement grid.
+
+pcb_connector_inward exit 1 "Connector not at the edge facing out"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  edge_nm num From its courtyard to the nearest edge.
+  facing str `out`, `in` or `none` (no mating side).
+
+pcb_crowded exit 1 "Crowded cell"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  cell arr The cell's box, in nanometres.
+  side str `top` or `bottom`.
+  per_mille num The courtyards' share of the cell.
+  parts arr The parts in it, by designator.
+
+pcb_access_blocked exit 1 "Access keepout crowded"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  part str The part whose access keepout it is.
+  keepout str The keepout.
+  by str The other part.
+  gap_nm num The gap between them.
+
+pcb_detour exit 1 "Connection detours"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  net str The net.
+  from str One pad.
+  to str The other pad.
+  routed_nm num Its routed length.
+  direct_nm num The straight line between the pads.
+  ratio_per_mille num Routed over direct.
+
+pcb_bends exit 1 "Track run bends too often"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  turns num Its turns.
+  bends_max num The most lint allows without points.
+
+pcb_jog exit 1 "Track jogs"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  at arr The short segment's middle.
+  length_nm num The short segment's length.
+
+pcb_right_angle exit 1 "Track turns a right angle"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  at arr The corner.
+
+pcb_offaxis_entry exit 1 "Track enters a pad off-axis"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  pad str The pad.
+  side str The side it enters by.
+  off_mdeg num The angle off the pad's outward normal.
+
+pcb_under_part exit 1 "Track under a part"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  drc str The DRC finding's ID.
+  drc_details obj The DRC finding's details.
+
+pcb_vias_per_net exit 1 "Net with many vias"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  net str The net.
+  vias num Its vias.
+  allowed num What lint allows without points.
+
+pcb_split_crossing exit 1 "Track crosses a split"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  drc str The DRC finding's ID.
+  drc_details obj The DRC finding's details.
+
+pcb_unreferenced exit 1 "Track without a reference"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  drc str The DRC finding's ID, when priced from one.
+  drc_details obj The DRC finding's details, when priced from one.
+  net str The net.
+  layer str The track's layer.
+  run_nm num How long it runs with nothing under it.
+
+pcb_width_for_current exit 1 "Track narrow for its current"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  net str The rail's net.
+  width_nm num The track's width.
+  needed_nm num IPC-2221's width, with the margin.
+  current_ma num The rail's current, in milliamperes.
+
+pcb_plane_fragmented exit 1 "Plane in pieces"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  pour str The pour.
+  layer str Its layer.
+  fragments num Its fill's pieces past the first.
+  necks arr Its necks' places.
+
+pcb_swiss_cheese exit 1 "Plane full of holes"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  pour str The pour.
+  layer str Its layer.
+  void_per_mille num Its voids' share of its drawn area.
+
+pcb_copper_imbalance exit 1 "Copper unbalanced"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  layers arr The two layers.
+  area_nm2 arr Each layer's copper area, estimated.
+  ratio_per_mille num The larger over the smaller.
+  estimate str How the areas were estimated.
+
+pcb_stitching_sparse exit 1 "Sparse stitching"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  via str The fast net's via, when that's the finding.
+  pour str The ground pour, when its edge is.
+  gap_nm num The distance to a ground via, or the gap along the edge.
+
+pcb_designator_far exit 1 "Designator far from its part"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  refdes str The designator.
+  gap_nm num From its text to its part's courtyard.
+
+pcb_designator_style exit 1 "Designator size unlike the rest"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  refdes str The designator.
+  height_nm num Its text height.
+  most_nm num Its side's most common height.
+
+pcb_polarity_mark_missing exit 1 "Polarity mark missing"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  footprint str The footprint.
+  mark str What it needs: `pin1`, `cathode` or `plus`.
+  pad str The pad to mark.
+
+pcb_board_text_missing exit 1 "Board text missing"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  missing str `name` or `revision`.
+
 sym_pin_inward exit 1 "Sym pin inward"
   at arr The pin's connection point, [x, y] nm in the symbol's frame.
   side str The side it points to now, back across its body.

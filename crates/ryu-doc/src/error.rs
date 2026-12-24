@@ -1144,6 +1144,60 @@ pub enum Code {
     DwgBomMissing,
     /// Board drawing lint: a note's `{field}` the document doesn't fill.
     DwgFieldMissing,
+    /// Board lint (ryueda 16.H, a warning): A decoupling capacitor's loop to the pin it serves past its lint limit.
+    PcbDecapFar,
+    /// Board lint (ryueda 16.H, a warning): A schematic idiom's part (a pull, a crystal's load capacitor, a series termination) far from the pad it serves.
+    PcbIdiomApart,
+    /// Board lint (ryueda 16.H, a warning): A passive in a row turned unlike the row's most common rotation.
+    PcbRotationMixed,
+    /// Board lint (ryueda 16.H, a warning): A part whose pin 1 or polarity pad lies in another quadrant than most parts of its footprint and side.
+    PcbPin1Inconsistent,
+    /// Board lint (ryueda 16.H, a warning): A placement off the placement grid.
+    PcbOffGrid,
+    /// Board lint (ryueda 16.H, a warning): A row's part off the row's line by more than the placement grid.
+    PcbOutOfLine,
+    /// Board lint (ryueda 16.H, a warning): A connector away from the board's edge, or facing in.
+    PcbConnectorInward,
+    /// Board lint (ryueda 16.H, a warning): A 5 mm cell whose courtyard share is past its limit.
+    PcbCrowded,
+    /// Board lint (ryueda 16.H, a warning): Another part's courtyard close to a footprint's access keepout.
+    PcbAccessBlocked,
+    /// Board lint (ryueda 16.H, a warning): A routed connection much longer than the direct distance between its pads.
+    PcbDetour,
+    /// Board lint (ryueda 16.H, a warning): A track run with more turns than its lint limit.
+    PcbBends,
+    /// Board lint (ryueda 16.H, a warning): Two opposite turns joined by a short segment: a dogleg.
+    PcbJog,
+    /// Board lint (ryueda 16.H, a warning): A track turning by a right angle.
+    PcbRightAngle,
+    /// Board lint (ryueda 16.H, a warning): A track entering an SMD pad off its axis where the entry rule allows it.
+    PcbOffaxisEntry,
+    /// Board lint (ryueda 16.H, a warning): A track under a part, from DRC's `drc_under_part`, priced.
+    PcbUnderPart,
+    /// Board lint (ryueda 16.H, a warning): A net with more vias than its lint limit per connection.
+    PcbViasPerNet,
+    /// Board lint (ryueda 16.H, a warning): A track crossing a split in its reference, from DRC's `drc_reference_split`, priced.
+    PcbSplitCrossing,
+    /// Board lint (ryueda 16.H, a warning): A track with no reference plane under it: DRC's `drc_reference_void`, priced, or an outer-layer run over a bare adjacent layer.
+    PcbUnreferenced,
+    /// Board lint (ryueda 16.H, a warning): A rail's track narrower than IPC-2221's width for the rail's current, with lint's margin.
+    PcbWidthForCurrent,
+    /// Board lint (ryueda 16.H, a warning): A pour whose fill breaks into pieces or narrows to necks.
+    PcbPlaneFragmented,
+    /// Board lint (ryueda 16.H, a warning): A pour whose voids take a large share of its drawn area.
+    PcbSwissCheese,
+    /// Board lint (ryueda 16.H, a warning): Two layers symmetric about the stack's middle with very different copper areas.
+    PcbCopperImbalance,
+    /// Board lint (ryueda 16.H, a warning): A fast net's layer change with no ground via near, or a ground pour's edge unstitched.
+    PcbStitchingSparse,
+    /// Board lint (ryueda 16.H, a warning): A designator far from its part's courtyard.
+    PcbDesignatorFar,
+    /// Board lint (ryueda 16.H, a warning): A designator whose size differs from its side's most common one.
+    PcbDesignatorStyle,
+    /// Board lint (ryueda 16.H, a warning): A polarised part whose footprint marks no pin 1 or polarity on silk or fab.
+    PcbPolarityMarkMissing,
+    /// Board lint (ryueda 16.H, a warning): No board name or revision text on silk.
+    PcbBoardTextMissing,
     /// `packages.formats` in `ryupdm.json` naming a format a package can't
     /// hold (design 436): the name and its pointer are in the details.
     PackagesFormatUnknown,
@@ -2727,6 +2781,33 @@ impl Code {
         Code::DwgBottomViewMissing,
         Code::DwgBomMissing,
         Code::DwgFieldMissing,
+        Code::PcbDecapFar,
+        Code::PcbIdiomApart,
+        Code::PcbRotationMixed,
+        Code::PcbPin1Inconsistent,
+        Code::PcbOffGrid,
+        Code::PcbOutOfLine,
+        Code::PcbConnectorInward,
+        Code::PcbCrowded,
+        Code::PcbAccessBlocked,
+        Code::PcbDetour,
+        Code::PcbBends,
+        Code::PcbJog,
+        Code::PcbRightAngle,
+        Code::PcbOffaxisEntry,
+        Code::PcbUnderPart,
+        Code::PcbViasPerNet,
+        Code::PcbSplitCrossing,
+        Code::PcbUnreferenced,
+        Code::PcbWidthForCurrent,
+        Code::PcbPlaneFragmented,
+        Code::PcbSwissCheese,
+        Code::PcbCopperImbalance,
+        Code::PcbStitchingSparse,
+        Code::PcbDesignatorFar,
+        Code::PcbDesignatorStyle,
+        Code::PcbPolarityMarkMissing,
+        Code::PcbBoardTextMissing,
         Code::PackagesFormatUnknown,
         Code::PackageFailed,
         Code::PackageInvalid,
@@ -4157,6 +4238,44 @@ mod tests {
             (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
             (Code::DwgBomMissing, "dwg_bom_missing"),
             (Code::DwgFieldMissing, "dwg_field_missing"),
+        ] {
+            assert_eq!(json!(c), json!(name));
+            assert!(Code::ALL.contains(&c), "{name}");
+            assert_eq!(c.exit_code(), 1, "{name}");
+            assert!(c.keys().is_some(), "{name} declares its details");
+        }
+    }
+
+    #[test]
+    fn board_lint_codes() {
+        for (c, name) in [
+            (Code::PcbDecapFar, "pcb_decap_far"),
+            (Code::PcbIdiomApart, "pcb_idiom_apart"),
+            (Code::PcbRotationMixed, "pcb_rotation_mixed"),
+            (Code::PcbPin1Inconsistent, "pcb_pin1_inconsistent"),
+            (Code::PcbOffGrid, "pcb_off_grid"),
+            (Code::PcbOutOfLine, "pcb_out_of_line"),
+            (Code::PcbConnectorInward, "pcb_connector_inward"),
+            (Code::PcbCrowded, "pcb_crowded"),
+            (Code::PcbAccessBlocked, "pcb_access_blocked"),
+            (Code::PcbDetour, "pcb_detour"),
+            (Code::PcbBends, "pcb_bends"),
+            (Code::PcbJog, "pcb_jog"),
+            (Code::PcbRightAngle, "pcb_right_angle"),
+            (Code::PcbOffaxisEntry, "pcb_offaxis_entry"),
+            (Code::PcbUnderPart, "pcb_under_part"),
+            (Code::PcbViasPerNet, "pcb_vias_per_net"),
+            (Code::PcbSplitCrossing, "pcb_split_crossing"),
+            (Code::PcbUnreferenced, "pcb_unreferenced"),
+            (Code::PcbWidthForCurrent, "pcb_width_for_current"),
+            (Code::PcbPlaneFragmented, "pcb_plane_fragmented"),
+            (Code::PcbSwissCheese, "pcb_swiss_cheese"),
+            (Code::PcbCopperImbalance, "pcb_copper_imbalance"),
+            (Code::PcbStitchingSparse, "pcb_stitching_sparse"),
+            (Code::PcbDesignatorFar, "pcb_designator_far"),
+            (Code::PcbDesignatorStyle, "pcb_designator_style"),
+            (Code::PcbPolarityMarkMissing, "pcb_polarity_mark_missing"),
+            (Code::PcbBoardTextMissing, "pcb_board_text_missing"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert!(Code::ALL.contains(&c), "{name}");

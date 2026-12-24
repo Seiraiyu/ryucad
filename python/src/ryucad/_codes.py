@@ -387,6 +387,33 @@ class Code(str, Enum):
     DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
     DWG_BOM_MISSING = "dwg_bom_missing"
     DWG_FIELD_MISSING = "dwg_field_missing"
+    PCB_DECAP_FAR = "pcb_decap_far"
+    PCB_IDIOM_APART = "pcb_idiom_apart"
+    PCB_ROTATION_MIXED = "pcb_rotation_mixed"
+    PCB_PIN1_INCONSISTENT = "pcb_pin1_inconsistent"
+    PCB_OFF_GRID = "pcb_off_grid"
+    PCB_OUT_OF_LINE = "pcb_out_of_line"
+    PCB_CONNECTOR_INWARD = "pcb_connector_inward"
+    PCB_CROWDED = "pcb_crowded"
+    PCB_ACCESS_BLOCKED = "pcb_access_blocked"
+    PCB_DETOUR = "pcb_detour"
+    PCB_BENDS = "pcb_bends"
+    PCB_JOG = "pcb_jog"
+    PCB_RIGHT_ANGLE = "pcb_right_angle"
+    PCB_OFFAXIS_ENTRY = "pcb_offaxis_entry"
+    PCB_UNDER_PART = "pcb_under_part"
+    PCB_VIAS_PER_NET = "pcb_vias_per_net"
+    PCB_SPLIT_CROSSING = "pcb_split_crossing"
+    PCB_UNREFERENCED = "pcb_unreferenced"
+    PCB_WIDTH_FOR_CURRENT = "pcb_width_for_current"
+    PCB_PLANE_FRAGMENTED = "pcb_plane_fragmented"
+    PCB_SWISS_CHEESE = "pcb_swiss_cheese"
+    PCB_COPPER_IMBALANCE = "pcb_copper_imbalance"
+    PCB_STITCHING_SPARSE = "pcb_stitching_sparse"
+    PCB_DESIGNATOR_FAR = "pcb_designator_far"
+    PCB_DESIGNATOR_STYLE = "pcb_designator_style"
+    PCB_POLARITY_MARK_MISSING = "pcb_polarity_mark_missing"
+    PCB_BOARD_TEXT_MISSING = "pcb_board_text_missing"
     PACKAGES_FORMAT_UNKNOWN = "packages_format_unknown"
     PACKAGE_FAILED = "package_failed"
     PACKAGE_INVALID = "package_invalid"
@@ -1139,6 +1166,33 @@ EXIT: dict[Code, int] = {
     Code.DWG_BOTTOM_VIEW_MISSING: 1,
     Code.DWG_BOM_MISSING: 1,
     Code.DWG_FIELD_MISSING: 1,
+    Code.PCB_DECAP_FAR: 1,
+    Code.PCB_IDIOM_APART: 1,
+    Code.PCB_ROTATION_MIXED: 1,
+    Code.PCB_PIN1_INCONSISTENT: 1,
+    Code.PCB_OFF_GRID: 1,
+    Code.PCB_OUT_OF_LINE: 1,
+    Code.PCB_CONNECTOR_INWARD: 1,
+    Code.PCB_CROWDED: 1,
+    Code.PCB_ACCESS_BLOCKED: 1,
+    Code.PCB_DETOUR: 1,
+    Code.PCB_BENDS: 1,
+    Code.PCB_JOG: 1,
+    Code.PCB_RIGHT_ANGLE: 1,
+    Code.PCB_OFFAXIS_ENTRY: 1,
+    Code.PCB_UNDER_PART: 1,
+    Code.PCB_VIAS_PER_NET: 1,
+    Code.PCB_SPLIT_CROSSING: 1,
+    Code.PCB_UNREFERENCED: 1,
+    Code.PCB_WIDTH_FOR_CURRENT: 1,
+    Code.PCB_PLANE_FRAGMENTED: 1,
+    Code.PCB_SWISS_CHEESE: 1,
+    Code.PCB_COPPER_IMBALANCE: 1,
+    Code.PCB_STITCHING_SPARSE: 1,
+    Code.PCB_DESIGNATOR_FAR: 1,
+    Code.PCB_DESIGNATOR_STYLE: 1,
+    Code.PCB_POLARITY_MARK_MISSING: 1,
+    Code.PCB_BOARD_TEXT_MISSING: 1,
     Code.PACKAGES_FORMAT_UNKNOWN: 1,
     Code.PACKAGE_FAILED: 1,
     Code.PACKAGE_INVALID: 1,
