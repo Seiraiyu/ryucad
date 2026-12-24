@@ -2227,6 +2227,44 @@ si_skew exit 1 "Si skew"
   max_nm num The rule's skew as written.
   reason str Why the skew has no value, when it has none (`no_delay`: a half's TDT never reaches half its final value).
 
+si_overshoot exit 1 "Far end overshoots"
+  channel str The channel.
+  measured num The far end's peak over its settled top, millionths of the settled step.
+  limit num The channel's `overshoot_max_ppm`.
+  unit str `ppm`.
+
+si_undershoot exit 1 "Far end rings back"
+  channel str The channel.
+  measured num How far it rings back under its top after the peak, millionths of the settled step.
+  limit num The channel's `undershoot_max_ppm`.
+  unit str `ppm`.
+
+si_signal_top exit 1 "Far end's top too low"
+  channel str The channel.
+  measured num The far end's settled top, millionths of the drive's swing.
+  limit num The channel's `top_min_ppm`.
+  unit str `ppm`.
+
+si_signal_base exit 1 "Far end's base too high"
+  channel str The channel.
+  measured num The far end's settled base, millionths of the drive's swing.
+  limit num The channel's `base_max_ppm`.
+  unit str `ppm`.
+
+si_flight_time exit 1 "Flight time too long"
+  channel str The channel.
+  measured num The far end's 50 % crossing after the driver's, picoseconds; absent without one.
+  limit num The channel's `flight_max`, picoseconds.
+  unit str `ps`.
+  reason str Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step).
+
+si_slope exit 1 "Far end's edge too slow"
+  channel str The channel.
+  measured num The far end's 10 to 90 % slope, volts a nanosecond to the thousandth; absent without one.
+  limit num The channel's `slope_min_v_per_ns`.
+  unit str `V/ns`.
+  reason str Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step).
+
 si_open exit 1 "Si open"
   channel str The channel.
   net str The net not routed from end to end.

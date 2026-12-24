@@ -22549,6 +22549,74 @@ fn a_limit_without_a_drive_is_refused() {
     assert_eq!(e["details"]["pointer"], "/limits/top_min_ppm");
 }
 
+/// ryueda 16.G: `board si run` answers a driven channel's far end, and
+/// `board drc --si` reports the limits judged on it, waivable as the
+/// others are.
+#[test]
+fn drc_si_reports_the_drive_limits() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let st = r#"{"layers": [{"kind": "copper", "thickness_nm": 35000},
+        {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000,
+         "er_at_hz": 1000000000},
+        {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}"#;
+    p.ok(&["board", "edit", id, "--stackup", st]);
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "add",
+        id,
+        "--net",
+        "sda",
+        "--from",
+        "U1/3",
+        "--to",
+        "J1/4",
+        "--id",
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}"#,
+        "--limits",
+        r#"{"flight_max": "1 ps", "top_min_ppm": 100000, "overshoot_max_ppm": 10000000}"#,
+    ]);
+    let r = p.ok(&["board", "si", "run", id]);
+    let far = &r["channels"][0]["far"];
+    assert!(far["top_v"].as_f64().unwrap() > 1.0, "{far}");
+    assert_eq!(far["base_v"], 0.0);
+    assert!(far["flight_ps"].as_f64().unwrap() > 1.0, "{far}");
+    let codes: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["si_flight_time"], "{r}");
+    let e = p.fails(&["board", "drc", id, "--si"], "check_failed", 1);
+    let d = &e["details"]["report"];
+    let f = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "si_flight_time")
+        .unwrap_or_else(|| panic!("{d}"));
+    assert_eq!(f["details"]["unit"], "ps");
+    assert_eq!(f["details"]["limit"], 1.0);
+    let fid = f["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "waive", id, &fid, "--reason", "a slow bus"]);
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(r["passed"], true, "{r}");
+    let d = p.ok(&["board", "drc", id, "--si"]);
+    assert!(d.to_string().contains("a slow bus"), "{d}");
+    // Continuous DRC never judges them.
+    let d = p.ok(&["board", "drc", id]);
+    assert!(!d.to_string().contains("si_flight_time"), "{d}");
+}
+
 #[test]
 fn channels_are_added_run_and_judged_from_the_cli() {
     let p = Pair::breakout();

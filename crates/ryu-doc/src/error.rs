@@ -2122,6 +2122,36 @@ pub enum Code {
     /// ryueda finding (an error, waivable): a pair's TDT skew past its
     /// rule (`details.channel`, `details.skew_ps`, `details.max_ps`).
     SiSkew,
+    /// ryueda finding (an error, waivable; ryueda 16.G): a driven
+    /// channel's far end peaks over its settled top by more than its
+    /// limit, millionths of the settled step (`details.channel`,
+    /// `details.measured`, `details.limit`, `details.unit`).
+    SiOvershoot,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// rings back under its top after the peak by more than its limit,
+    /// millionths of the settled step (`details.channel`,
+    /// `details.measured`, `details.limit`, `details.unit`).
+    SiUndershoot,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// settles under its top limit, millionths of the drive's swing
+    /// (`details.channel`, `details.measured`, `details.limit`,
+    /// `details.unit`).
+    SiSignalTop,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// settles over its base limit, millionths of the drive's swing
+    /// (`details.channel`, `details.measured`, `details.limit`,
+    /// `details.unit`).
+    SiSignalBase,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// crosses half its step later than its flight limit after the
+    /// driver's, or never (`details.channel`, `details.measured`,
+    /// `details.limit`, `details.unit`, `details.reason`).
+    SiFlightTime,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// rises 10 to 90 % slower than its slope limit, or never
+    /// (`details.channel`, `details.measured`, `details.limit`,
+    /// `details.unit`, `details.reason`).
+    SiSlope,
     /// ryueda finding (an error): a channel's net not routed from end to
     /// end, so it isn't simulated (`details.channel`, `details.net`).
     SiOpen,
@@ -3013,6 +3043,12 @@ impl Code {
         Code::SiInsertionLoss,
         Code::SiStub,
         Code::SiSkew,
+        Code::SiOvershoot,
+        Code::SiUndershoot,
+        Code::SiSignalTop,
+        Code::SiSignalBase,
+        Code::SiFlightTime,
+        Code::SiSlope,
         Code::SiOpen,
         Code::SiOutOfRange,
         Code::SiNotPassive,
@@ -3850,6 +3886,12 @@ mod tests {
             (Code::SiInsertionLoss, "si_insertion_loss"),
             (Code::SiStub, "si_stub"),
             (Code::SiSkew, "si_skew"),
+            (Code::SiOvershoot, "si_overshoot"),
+            (Code::SiUndershoot, "si_undershoot"),
+            (Code::SiSignalTop, "si_signal_top"),
+            (Code::SiSignalBase, "si_signal_base"),
+            (Code::SiFlightTime, "si_flight_time"),
+            (Code::SiSlope, "si_slope"),
             (Code::SiOpen, "si_open"),
             (Code::SiOutOfRange, "si_out_of_range"),
             (Code::SiNotPassive, "si_not_passive"),
@@ -3869,8 +3911,26 @@ mod tests {
             Code::SiSkew,
             Code::SiOpen,
             Code::SiOutOfRange,
+            Code::SiOvershoot,
+            Code::SiUndershoot,
+            Code::SiSignalTop,
+            Code::SiSignalBase,
+            Code::SiFlightTime,
+            Code::SiSlope,
         ] {
             assert!(has(c, "channel"), "{c:?} names its channel");
+        }
+        for c in [
+            Code::SiOvershoot,
+            Code::SiUndershoot,
+            Code::SiSignalTop,
+            Code::SiSignalBase,
+            Code::SiFlightTime,
+            Code::SiSlope,
+        ] {
+            for k in ["measured", "limit", "unit"] {
+                assert!(has(c, k), "{c:?} names its {k}");
+            }
         }
         for c in [
             Code::SiTouchstoneParse,

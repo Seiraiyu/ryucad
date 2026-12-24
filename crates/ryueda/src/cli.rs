@@ -4277,10 +4277,12 @@ enum SiCmd {
     /// its band (DC to 10 GHz in 1,001 points by default), closed by its
     /// terminations; its TDR (impedance along the path, one way, with the
     /// stretches off its target), its TDT (delay, and a pair's skew), its
-    /// losses; and the findings (si_impedance, si_return_loss,
-    /// si_insertion_loss, si_stub, si_skew, si_open, si_out_of_range),
-    /// with the board's waivers; `passed` is false when one is an error
-    /// not waived.
+    /// losses; under a drive, its far end's waveform (far: top, base,
+    /// peak, ringback, flight, slope); and the findings (si_impedance,
+    /// si_return_loss, si_insertion_loss, si_stub, si_skew, si_open,
+    /// si_out_of_range, and under a drive si_overshoot, si_undershoot,
+    /// si_signal_top, si_signal_base, si_flight_time, si_slope), with the
+    /// board's waivers; `passed` is false when one is an error not waived.
     Run {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
