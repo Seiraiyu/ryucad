@@ -17,7 +17,7 @@ client.
 
 from typing import NoReturn
 
-from ._builder import BuildPart
+from ._builder import BuildPart, build_all
 from ._enums import Align, Axis, GeomType, Mode, Plane, Select
 from ._errors import (
     BuildError,
@@ -51,6 +51,7 @@ __all__ = [
     "Select",
     "Sphere",
     "Torus",
+    "build_all",
     "chamfer",
     "fillet",
 ]

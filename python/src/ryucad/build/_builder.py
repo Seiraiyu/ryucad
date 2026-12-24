@@ -3,11 +3,13 @@ as one ``part.ensure`` in one ``batch`` when the ``with`` block ends."""
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from typing import Any
 
 from .. import _session
+from .._errors import RyucadError
 from ._context import _current, active
 from ._enums import Select
 from ._errors import NotSupported
@@ -145,14 +147,58 @@ class BuildPart:
 
     # Sending.
 
-    def ensure_op(self) -> dict[str, Any]:
+    def ensure_op(self, expected_revision: str | None = None) -> dict[str, Any]:
         """The ``part.ensure`` op of a ``batch`` this builder makes."""
         params: dict[str, Any] = {"part": self.part,
                                   "features": [dict(f) for f in self.features]}
         if self.params:
             params["params"] = dict(self.params)
+        if expected_revision is not None:
+            params["expected_revision"] = expected_revision
         return _session.op("part.ensure", **params)
 
     def build(self) -> Any:
-        """Builds the part (plan 54.A Task 9)."""
-        return self.ensure_op()
+        """Builds the part: one ``part.ensure`` in one ``batch``."""
+        return build_all([self])[0]
+
+
+_FEATURE = re.compile(r"^/ops/(\d+)/params/features/(\d+)(/|$)")
+
+
+def _named(error: RyucadError, builders: list[BuildPart]) -> RyucadError:
+    """``error`` with the feature its pointer names said in its message."""
+    m = _FEATURE.match(error.pointer or "")
+    if m:
+        i, j = int(m.group(1)), int(m.group(2))
+        if i < len(builders) and j < len(builders[i].features):
+            error.message = f"{error.message} (feature {builders[i].features[j]['id']})"
+    return error
+
+
+def build_all(builders: list[BuildPart]) -> list[Any]:
+    """Builds every part in one ``batch`` on their one session (or one
+    opened on the first's project), so they are one change and one undo."""
+    if not builders:
+        return []
+    for b in builders:
+        if not b.features:
+            raise NotSupported(
+                f"{b.part} has no features: add a primitive, or p.add({{...}}) a raw feature"
+            )
+    session = builders[0].session
+    if any(b.session is not session for b in builders):
+        raise NotSupported("build_all builds parts on one session: give them the same session=")
+    own = session is None
+    if own:
+        session = _session.connect(os.path.expanduser(builders[0].project))
+    try:
+        try:
+            answer = session.batch([b.ensure_op() for b in builders])
+        except RyucadError as e:
+            raise _named(e, builders) from None
+        for b in builders:
+            b.report = answer
+        return [answer for _ in builders]
+    finally:
+        if own:
+            session.close()
