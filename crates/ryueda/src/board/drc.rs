@@ -5232,6 +5232,32 @@ fn ref_hash(s: &str) -> u64 {
 }
 
 impl BoardCheck {
+    /// Its findings, listed and past the cap (#1358): `out`, then each
+    /// finding of a truncated code that `out` leaves out, from `raw`
+    /// (before waivers, which never change an ID). What a write's delta
+    /// is judged against, so a finding the cap cut before and lists now
+    /// isn't one the write added (v0.13.0-pre.3: deleting limesdr-usb's
+    /// pours listed 420 such errors, and the guard refused it). Without
+    /// a truncated code it is `out`.
+    pub(crate) fn uncapped(&self) -> Vec<Arc<Finding>> {
+        let mut all = self.out.clone();
+        if self.truncated.is_empty() {
+            return all;
+        }
+        let mut seen: BTreeSet<&str> = self.out.iter().map(|f| f.id.as_str()).collect();
+        for f in &self.raw {
+            let code = json!(f.code);
+            if code
+                .as_str()
+                .is_some_and(|c| self.truncated.contains_key(c))
+                && seen.insert(f.id.as_str())
+            {
+                all.push(f.clone());
+            }
+        }
+        all
+    }
+
     /// Its errors, those past the cap too (#1358).
     pub fn errors(&self) -> usize {
         self.findings.iter().filter(|f| f.is_error()).count()
@@ -6519,9 +6545,14 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     Ok(out)
 }
 
-/// The board's findings now, if it checks (its design flattens).
+/// The board's findings now, if it checks (its design flattens): those
+/// past the cap too ([`BoardCheck::uncapped`]), since every caller holds
+/// them as the findings before a write, which its delta is judged from.
 pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
-    session.board_check(id).ok().map(|c| c.findings.clone())
+    session
+        .board_check(id)
+        .ok()
+        .map(|c| c.uncapped().iter().map(|f| (**f).clone()).collect())
 }
 
 /// The findings a write's answer is a delta from: [`now`], or nothing in
@@ -6550,7 +6581,10 @@ pub fn delta(
         Err(e) => return json!({"error": e}),
     };
     let was: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
-    let is: BTreeSet<&str> = after.findings.iter().map(|f| f.id.as_str()).collect();
+    // Past the cap too, as `before` is: a finding the cap cuts now wasn't
+    // removed.
+    let all = after.uncapped();
+    let is: BTreeSet<&str> = all.iter().map(|f| f.id.as_str()).collect();
     let mut added: Vec<Finding> = after
         .findings
         .iter()

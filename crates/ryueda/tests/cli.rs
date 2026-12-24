@@ -26244,6 +26244,56 @@ fn thousands_of_overlapping_holes_are_one_drc_finding() {
     assert!(size < 200_000, "{size} bytes");
 }
 
+/// A write that only removes findings of a code past the cap is no new
+/// error (v0.13.0-pre.3: deleting limesdr-usb's pours was refused with
+/// 420 errors the cap had cut before and listed after). 1,100 holes
+/// under the least drill, off the board, are 1,100 errors of each of
+/// two codes; deleting the first 50 lists 50 of each the cap cut.
+#[test]
+fn a_write_removing_findings_past_the_cap_adds_none() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..1_100_i64)
+        .map(|i| {
+            json!({
+                "at": [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                "drill": "0.3",
+                "id": format!("h{i:04}"),
+            })
+        })
+        .collect();
+    p.write("board/holes.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        "@holes.json",
+        "--allow-errors",
+    ]);
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let before = e["details"]["report"]["errors"].as_u64().unwrap();
+    assert!(
+        e["details"]["report"]["truncated"]["drc_drill"].as_u64() > Some(0),
+        "{}",
+        e["details"]["report"]["truncated"]
+    );
+    let ids: Vec<String> = (0..50).map(|i| format!("h{i:04}")).collect();
+    let mut args = vec!["board", "hole", "delete", "main"];
+    args.extend(ids.iter().map(String::as_str));
+    let r = p.ok(&args);
+    assert_eq!(r["drc"]["added"], json!([]), "{}", r["drc"]);
+    assert_eq!(
+        r["drc"]["errors"].as_u64(),
+        Some(before - 100),
+        "{}",
+        r["drc"]
+    );
+}
+
 /// #1383: a plated hole of no part: its ring on every layer, its net,
 /// its drill in the plated file, refused without a ring.
 #[test]
