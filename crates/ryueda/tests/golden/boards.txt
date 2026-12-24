@@ -153,6 +153,10 @@ board.rules.export.manifest.json e55cd100c95fd57b4acf00ce1c6feaa2
 board.rules.measure f8f2bcedabf75b780119da4eb9871a19
 board.rules.show 8c2a8236f82152c54f77cbdc94df0d93
 board.silk.drc ac51b2b43420f1a82df3da7ddbb51f21
+board.testpoint.drc 413f8d948a1df3fd8e2b0f48e7ea1a0e
+board.testpoint.explain.via c231d15c60fa868cdf7b6763fcfd68fa
+board.testpoint.rules.show 80b10f032ca429c2f92edf54092d14ad
+board.testpoint.si 36d5cc24efd7b1178e07094669ca9a74
 footprint.authored f1edc0506a949fd7364c6b62e676d970
 footprint.authored.lint 446e3b6f00ce554fa35726df0575181f
 footprint.authored.svg 5d2c4cf3521b7759d708c25240a58f46

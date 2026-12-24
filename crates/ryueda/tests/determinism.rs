@@ -3050,6 +3050,135 @@ fn route_rules(golden: &mut Golden, at: &Path) {
     }
 }
 
+/// ryueda 16.G's test points and SI limits on the breakout: J1's
+/// footprint flagged a test point (its four pads), a via on scl a test
+/// point by `testpoint_pads`, a style its pads and the via break (size,
+/// spacing, to the edge), every rail needing one at each end and a net
+/// holding at most one (scl holds two); and sda driven, with every SI
+/// limit set past its measure. Records the DRC envelope, `rules show`,
+/// `rules explain` on the via, and `board si run`'s answer (with `far`)
+/// and findings, the same on one thread and eight.
+fn testpoints(golden: &mut Golden, at: &Path) {
+    let id = breakout_board::BOARD;
+    let mut first: Option<BTreeMap<String, Value>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
+        breakout_at(&board);
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let run = |args: &[&str]| ryueda(&board, threads, args);
+        let st = r#"{"layers": [{"kind": "copper", "thickness_nm": 35000},
+            {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000,
+             "er_at_hz": 1000000000},
+            {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}"#;
+        run(&["board", "edit", id, "--stackup", st]);
+        run(&["footprint", "edit", "pinheader_1x04", "--flag", "testpoint"]);
+        run(&[
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "scl",
+            "--at",
+            "4.0,6.525",
+            "--id",
+            "tp_scl",
+            "--allow-errors",
+        ]);
+        run(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            r#"testpoint_pads={"all":[{"kind":"via"},{"net":"scl"}]}"#,
+            "testpoint=size_min=2mm,spacing_min=3mm,to_edge_min=2mm",
+            "testpoint_max=1",
+        ]);
+        run(&[
+            "board",
+            "rules",
+            "add",
+            id,
+            "rails",
+            "--scope",
+            r#"{"any":[{"net":"rail:vin"},{"net":"rail:v3v3"},{"net":"rail:gnd"}]}"#,
+            "--priority",
+            "1",
+            "testpoint_required=each_end",
+        ]);
+        run(&[
+            "board",
+            "si",
+            "channel",
+            "add",
+            id,
+            "--net",
+            "sda",
+            "--from",
+            "U1/3",
+            "--to",
+            "J1/4",
+            "--id",
+            "sda",
+            "--drive",
+            r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V", "low": "0.3 V"}"#,
+            "--limits",
+            r#"{"overshoot_max_ppm": 0, "undershoot_max_ppm": 0, "top_min_ppm": 1000000,
+                "base_max_ppm": 0, "flight_max": "1 ps", "slope_min_v_per_ns": "1000"}"#,
+        ]);
+        let mut got = BTreeMap::new();
+        let drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let said: BTreeSet<&str> = drc["error"]["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        for code in ["testpoint_style", "testpoint_missing", "testpoint_extra"] {
+            assert!(said.contains(code), "no {code}: {said:?}");
+        }
+        got.insert("drc".to_owned(), drc);
+        let mut show = run(&["board", "rules", "show", id]);
+        if let Some(o) = show.as_object_mut() {
+            o.remove("revision");
+        }
+        got.insert("rules.show".to_owned(), show);
+        got.insert(
+            "explain.via".to_owned(),
+            run(&["board", "rules", "explain", id, "via/tp_scl"]),
+        );
+        let si = run(&["board", "si", "run", id]);
+        let found: BTreeSet<&str> = si["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        for code in [
+            "si_signal_top",
+            "si_signal_base",
+            "si_flight_time",
+            "si_slope",
+        ] {
+            assert!(found.contains(code), "no {code}: {found:?}");
+        }
+        assert!(si["channels"][0]["far"].is_object(), "{si}");
+        got.insert("si".to_owned(), si);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    for (k, v) in &first.unwrap() {
+        golden.json(&format!("board.testpoint.{k}"), v);
+    }
+}
+
 /// `ryu_board::impedance` on a fixed grid of inputs, bit for bit (design
 /// 1036, ryueda 8.C).
 fn impedance_grid(golden: &mut Golden) {
@@ -4252,6 +4381,7 @@ fn the_boards_are_bit_exact() {
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
     route_rules(&mut golden, &dir.path().join("route_rules"));
+    testpoints(&mut golden, &dir.path().join("testpoints"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
     golden.finish();
 }
