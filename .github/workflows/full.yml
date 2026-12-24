@@ -245,8 +245,8 @@ jobs:
         run: cargo test -p ryukei --release --test global_offset_props -- --nocapture
       - if: matrix.part != 2
         name: Fold offset gate (release)
-        # The gate's seeds; the whole census is RYUKEI_FOLD_CENSUS=1 on
-        # bars.yml until ryukei 36.B (#2066).
+        # Every case but the census's 17 slow ones; the whole census is
+        # RYUKEI_FOLD_CENSUS=1 on bars.yml until #2073.
         run: cargo test -p ryukei --release --test fold_offset_props -- --nocapture
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test tolerant_blends
