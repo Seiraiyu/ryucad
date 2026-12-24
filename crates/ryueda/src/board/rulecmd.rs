@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 91] = [
+pub const KEYS: [&str; 92] = [
     "clearance",
     "track_width",
     "via",
@@ -112,6 +112,8 @@ pub const KEYS: [&str; 91] = [
     "creepage",
     "routing_priority",
     "match_groups.<ID>",
+    // ryueda 16.G.
+    "testpoint_pads",
 ];
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
@@ -735,6 +737,19 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 .map(|t| {
                     t.trim().parse::<u32>().map_err(|_| {
                         invalid("routing_priority is a whole number, higher first", key)
+                    })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.G: a query in JSON ({"all": [{"kind": "via"}, {"net": "SWD*"}]}).
+        ("testpoint_pads", v) => {
+            s.testpoint_pads = v
+                .map(|t| {
+                    serde_json::from_str(t).map_err(|e| {
+                        invalid(
+                            format!("testpoint_pads is a query in JSON ({{\"all\": [{{\"kind\": \"via\"}}, {{\"net\": \"SWD*\"}}]}}): {e}"),
+                            key,
+                        )
                     })
                 })
                 .transpose()?;
@@ -1522,7 +1537,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 30] = [
+    let fields: [Explained; 31] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1556,6 +1571,8 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
         ("creepage", |s| s.creepage_nm.is_some()),
         ("routing_priority", |s| s.routing_priority.is_some()),
+        // ryueda 16.G.
+        ("testpoint_pads", |s| s.testpoint_pads.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order

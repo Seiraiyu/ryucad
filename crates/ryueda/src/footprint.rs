@@ -118,6 +118,9 @@ pub enum Flag {
     AllowMissingCourtyard,
     AllowSoldermaskBridges,
     Dnp,
+    /// Its pads are test points (ryueda 16.G): KiCad's `TestPoint`
+    /// library's footprints, and any with a `pad_prop_testpoint` pad.
+    Testpoint,
 }
 
 /// Mask, paste and clearance settings: a footprint's apply to its pads
@@ -1038,6 +1041,14 @@ impl Footprint {
 
 #[cfg(test)]
 pub(crate) mod tests {
+
+    /// ryueda 16.G: `testpoint` reads and writes as the flag.
+    #[test]
+    fn the_testpoint_flag_reads_and_writes() {
+        let f: Flag = serde_json::from_value(serde_json::json!("testpoint")).unwrap();
+        assert_eq!(f, Flag::Testpoint);
+        assert_eq!(serde_json::to_value(Flag::Testpoint).unwrap(), "testpoint");
+    }
     use super::*;
     use crate::doc;
     use serde_json::{Value, json};

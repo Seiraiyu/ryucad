@@ -84,6 +84,11 @@ pub struct PadInfo {
     /// (#1383): its reference and occurrence are the hole's own
     /// (`<board>:hole/<id>`), its pad name empty.
     pub hole: Option<crate::id::Id>,
+    /// Why its footprint makes it a test point (ryueda 16.G): `footprint`
+    /// (the footprint's `testpoint` flag) or `pad` (its own property);
+    /// `None` otherwise. Its part's category and `testpoint_pads` are the
+    /// rules' to add ([`super::rules::Rules::testpoint_of_pad`]).
+    pub testpoint: Option<&'static str>,
 }
 
 /// A pad's openings as built (ryueda 16.B): each side's change and source
@@ -540,6 +545,7 @@ pub fn board_hole(
         hole: Some(hid.clone()),
         layers: per_layer,
         unused: h.unused,
+        testpoint: None,
     };
     (hole, Some(pad), layers)
 }
@@ -1140,6 +1146,13 @@ fn one(
             layers: layers.into_iter().map(|l| l.map(Arc::new)).collect(),
             unused: p.unused,
             hole: None,
+            testpoint: if f.flags.contains(&crate::footprint::Flag::Testpoint) {
+                Some("footprint")
+            } else if p.property == Some(crate::footprint::PadProperty::Testpoint) {
+                Some("pad")
+            } else {
+                None
+            },
         });
     }
     let refdes = o.label().to_owned();
@@ -4199,6 +4212,38 @@ pub(crate) mod tests {
         let pl = b.placements.values_mut().nth(i).unwrap();
         let pl = pl.item.as_mut().unwrap();
         f(pl.fields.reference.get_or_insert_with(Default::default));
+    }
+
+    /// A footprint's `testpoint` flag marks every pad of it, a pad's own
+    /// property only that pad; neither marks nothing (ryueda 16.G).
+    #[test]
+    fn a_pad_is_a_test_point_by_its_footprint_or_its_property() {
+        let (_d, mut p, id) = placed();
+        let plain = build(&p, &p.boards[&id]).unwrap();
+        assert!(plain.pads.iter().all(|x| x.testpoint.is_none()));
+        let each = |p: &mut Project, f: &dyn Fn(&mut crate::footprint::Footprint)| {
+            for lib in std::sync::Arc::make_mut(&mut p.libraries)
+                .values_mut()
+                .flatten()
+            {
+                for x in lib.footprints.values_mut() {
+                    if let Ok(x) = x.item.as_mut() {
+                        f(x);
+                    }
+                }
+            }
+        };
+        each(&mut p, &|f| {
+            if let Some(pad) = f.pads.values_mut().next() {
+                pad.property = Some(crate::footprint::PadProperty::Testpoint);
+            }
+        });
+        let s = build(&p, &p.boards[&id]).unwrap();
+        assert!(s.pads.iter().any(|x| x.testpoint == Some("pad")));
+        assert!(s.pads.iter().any(|x| x.testpoint.is_none()));
+        each(&mut p, &|f| f.flags.push(crate::footprint::Flag::Testpoint));
+        let s = build(&p, &p.boards[&id]).unwrap();
+        assert!(s.pads.iter().all(|x| x.testpoint == Some("footprint")));
     }
 
     /// Every footprint in `p` given the edge graphic `g` (ryueda 9.A).

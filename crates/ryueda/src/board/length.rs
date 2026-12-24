@@ -912,6 +912,7 @@ pub(crate) mod tests {
             layers: Vec::new(),
             unused: Default::default(),
             hole: None,
+            testpoint: None,
         }
     }
 

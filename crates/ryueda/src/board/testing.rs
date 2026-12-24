@@ -123,6 +123,7 @@ impl BoardShapes {
             layers: Vec::new(),
             unused: Default::default(),
             hole: None,
+            testpoint: None,
             copper: std::sync::Arc::new(copper),
         });
         self.relayer();
@@ -217,6 +218,7 @@ impl BoardShapes {
             layers: Vec::new(),
             unused: Default::default(),
             hole: None,
+            testpoint: None,
             copper: std::sync::Arc::new(copper),
         });
         self.relayer();
@@ -301,6 +303,7 @@ impl BoardShapes {
             layers: Vec::new(),
             unused: Default::default(),
             hole: None,
+            testpoint: None,
             copper: std::sync::Arc::new(copper),
         });
         self.relayer();
