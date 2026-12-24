@@ -12,12 +12,16 @@ py=${PYTHON:-python3}
 cp LICENSE NOTICE python/
 rm -rf python/dist python/build
 "$py" -m build python
-# The wheel must carry both licences (design 697).
+# The wheel must carry both licences (design 697) and the build123d-style
+# layer, ryucad.build (ryucad 54.A).
 "$py" - python/dist/*.whl <<'PY'
 import sys, zipfile
 names = zipfile.ZipFile(sys.argv[1]).namelist()
 for want in ("LICENSE", "NOTICE"):
     if not any(n.endswith(".dist-info/licenses/" + want) for n in names):
+        sys.exit(f"python-dist: the wheel carries no {want}")
+for want in ("ryucad/__init__.py", "ryucad/build/__init__.py", "ryucad/py.typed"):
+    if want not in names:
         sys.exit(f"python-dist: the wheel carries no {want}")
 PY
 ls python/dist

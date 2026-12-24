@@ -37,6 +37,7 @@ one, or it is refused `reference_query_ambiguous` with the matches.
 | `x=`, `y=`, `z=` | the centre of the entity's box: a length, or `min`/`max` of the part's |
 | `feature=` | made by that feature (`origin.feature` in inspect) |
 | `solid=` | in that solid, by its founder |
+| `one` | exactly one match, even where a list is taken: a tie is refused `reference_query_ambiguous` (inspect still lists every match) |
 
 Lengths are in the project unit unless they say (`30mm`), and may be
 parameters (`z=t`). Terms join with spaces or commas, so a unit goes

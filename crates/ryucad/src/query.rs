@@ -63,15 +63,18 @@ pub struct Query {
     pub at: [Option<Coord>; 3],
     pub feature: Option<Id>,
     pub solid: Option<Id>,
+    /// `one`: it must match exactly one entity, even where a field takes
+    /// a list (ryucad 54.A), so a tie is refused, never all taken.
+    pub one: bool,
 }
 
 const EDGE_TYPES: [&str; 3] = ["line", "circle", "ellipse"];
 const FACE_TYPES: [&str; 5] = ["plane", "cylinder", "cone", "sphere", "torus"];
 const EITHER_TYPES: [&str; 2] = ["nurbs", "other"];
 /// The words and keys a query takes.
-const KEYS: [&str; 13] = [
+const KEYS: [&str; 14] = [
     "edge", "face", "type", "radius", "length", "normal", "axis", "parallel", "x", "y", "z",
-    "feature", "solid",
+    "feature", "solid", "one",
 ];
 
 /// A query that doesn't read: `term` is the one at fault.
@@ -172,6 +175,7 @@ impl Query {
             at: [None; 3],
             feature: None,
             solid: None,
+            one: false,
         };
         let mut said: Option<Kind> = kind;
         let mut say = |k: Kind, t: &str| -> Result<()> {
@@ -196,6 +200,7 @@ impl Query {
                 match t {
                     "edge" | "edges" => say(Kind::Edge, t)?,
                     "face" | "faces" => say(Kind::Face, t)?,
+                    "one" => q.one = true,
                     _ => return Err(bad(text, t, format!("{t} isn't a term"))),
                 }
                 continue;
@@ -566,6 +571,9 @@ pub fn expand(v: &mut Value, at: &str, look: &mut Look<'_>) -> Result<()> {
                         if found.is_empty() {
                             return Err(empty(&q, &here));
                         }
+                        if q.one && found.len() > 1 {
+                            return Err(ambiguous(&q, &here, &found));
+                        }
                         out.extend(found.into_iter().map(|m| Value::String(m.reference)));
                     }
                     _ => {
@@ -791,6 +799,42 @@ mod tests {
         .unwrap();
         assert_eq!(
             v["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
+            4
+        );
+    }
+
+    #[test]
+    fn one_in_a_list_refuses_ties() {
+        let (_dir, mut s) = housing();
+        let p = |t: &str| Query::parse(t, None, Unit::Mm, &Env::empty()).unwrap();
+        assert!(p("type=circle z=max one").one);
+        assert!(!p("type=circle z=max").one);
+        // The flange's four vertical edges tie: one refuses them, in a list too.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "fillet", "id": "corners", "radius": "2",
+                   "edges": ["query:parallel=z feature=flange one"]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::ReferenceQueryAmbiguous);
+        assert_eq!(e.details["pointer"], "/edges/0");
+        assert_eq!(e.details["matches"].as_array().unwrap().len(), 4);
+        // One match is written as its name.
+        let v = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "housing", "type": "fillet", "id": "top", "radius": "2",
+                   "edges": ["query:type=circle z=max one"]}),
+        )
+        .unwrap();
+        assert_eq!(
+            v["feature"]["groups"][0]["edges"].as_array().unwrap().len(),
+            1
+        );
+        // inspect lists every match whatever one says.
+        assert_eq!(
+            matches(&mut s, "edges", "parallel=z feature=flange one").len(),
             4
         );
     }

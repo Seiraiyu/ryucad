@@ -781,6 +781,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("review.record.add", &["review", "record", "add"]),
     ("review.record.finding", &["review", "record", "finding"]),
     ("review.record.close", &["review", "record", "resolve"]),
+    ("review.record.edit", &["review", "record", "edit"]),
+    ("review.record.verdict", &["review", "record", "verdict"]),
     ("review.record.list", &["review", "record", "list"]),
     ("review.record.show", &["review", "record", "show"]),
     ("comment.add", &["comment", "add"]),

@@ -1898,6 +1898,69 @@ fn rails_and_reviews_errors_hold_a_release_back() {
     assert!(!problems("supply").iter().any(review));
 }
 
+/// The buck's design's release problems with a review's verdict given
+/// (ryueda 22.F): the problems `release propose --dry-run` lists.
+fn verdict_problems(verdict: &str) -> Vec<Value> {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    ok(&board, &run, false, &["pdm", "init"]);
+    ok(
+        &board,
+        &run,
+        false,
+        &["review", "record", "add", "--id", "r1"],
+    );
+    ok(
+        &board,
+        &run,
+        false,
+        &[
+            "review",
+            "record",
+            "verdict",
+            "r1",
+            verdict,
+            "--summary",
+            "the divider's tolerance is unchecked",
+        ],
+    );
+    let v = ok(
+        &board,
+        &run,
+        false,
+        &["release", "propose", "supply", "--dry-run"],
+    );
+    v["parts"][0]["problems"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn release_check_refuses_a_not_ready_review() {
+    let found = verdict_problems("not_ready");
+    let p = found
+        .iter()
+        .find(|p| p["code"] == "review_not_ready")
+        .unwrap_or_else(|| panic!("{found:?}"));
+    assert_eq!(p["details"]["review"], "r1", "{p}");
+    let m = p["message"].as_str().unwrap();
+    assert!(
+        m.contains("r1") && m.contains("review record verdict"),
+        "{m}"
+    );
+}
+
+#[test]
+fn a_ready_verdict_lets_release_through() {
+    let found = verdict_problems("ready");
+    assert!(
+        !found.iter().any(|p| p["code"] == "review_not_ready"),
+        "{found:?}"
+    );
+}
+
 /// A design's results cover its boards, by flat names (plan 14.D): a
 /// record's result names are IDs.
 #[test]

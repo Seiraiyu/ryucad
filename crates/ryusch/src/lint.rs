@@ -820,6 +820,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                         net: (*key).to_owned(),
                         style: NetStyle::Label,
                         bus: None,
+                        force: false,
                     }]]),
                 );
             }
@@ -861,6 +862,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                         net: (*key).to_owned(),
                         style: NetStyle::Label,
                         bus: None,
+                        force: false,
                     }]]),
                 );
             }
@@ -885,6 +887,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     net,
                     style: NetStyle::Grouped,
                     bus: None,
+                    ..
                 } => net == key,
                 _ => false,
             });
@@ -932,6 +935,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
                     net: key.clone(),
                     style: NetStyle::Wire,
                     bus: None,
+                    force: false,
                 }]]),
             );
         }
@@ -2025,6 +2029,7 @@ fn bus_unbundled(
                 net: bus.key.clone(),
                 style: NetStyle::Bus,
                 bus: None,
+                force: false,
             }]]),
         );
     }
@@ -2136,6 +2141,7 @@ fn off_sheet_local(
                         net: key.clone(),
                         style: NetStyle::Wire,
                         bus: None,
+                        force: false,
                     }]]),
                 );
             }
@@ -3452,6 +3458,7 @@ mod tests {
             "i1".into(),
             Instruction::Net {
                 net: "bus:q".into(),
+                force: false,
                 style: NetStyle::Label,
                 bus: None,
             },
@@ -3492,6 +3499,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
                 bus: None,
+                force: false,
             },
         );
         let mut out = crate::engine::lay_out(&b).unwrap();

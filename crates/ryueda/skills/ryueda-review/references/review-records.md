@@ -57,6 +57,59 @@ ryueda review record waive rv2 <finding ID> --reason "0402 is fine here"   accep
 
 The finding ID is in the `finding` answer and in `record show`.
 
+## Adopting a check's finding
+
+A finding that `check`, `review checklist run` or `review brief` lists has an `id`. Record it by that ID instead of retyping it:
+
+```text
+ryueda review record finding rv1 --from <finding ID>                        ERC or a checklist's
+ryueda review record finding rv1 --from <finding ID> --board main           DRC, SI or PI on a board
+ryueda review record finding rv1 --from <finding ID> --severity error --message "..."
+```
+
+It takes the check's code, severity, references and message (`--severity` and `--message` override), and the record says where it came from (`from: {check, id}`, and `board` for a board's finding, which is then always read on that board). An ID no check reports now is refused with where to look. `--code` takes any check's code too (`erc_*`, `drc_*`, `si_*`, `pi_*`, `sim_measure`, `review_*`), so a finding you write yourself can be coded as the check would.
+
+## Cleared on read
+
+An adopted finding is read against what its check reports now. When the check stops reporting it, `record list` and `record show` mark it `cleared` (with `why`), `check` no longer counts it, and `review record resolve` without `--reason` resolves it with the reason `cleared`. A testbench's finding reads `sims_not_run` until its benches have been run or read from the cache.
+
+## Editing a finding
+
+```text
+ryueda review record edit rv1 <finding ID> --severity error
+ryueda review record edit rv1 <finding ID> --message "R1 wants 0.1%" --add-ref top/r2
+ryueda review record edit rv1 <finding ID> --ref top/r1/1                  replaces its refs
+```
+
+The finding keeps its ID. Changing an adopted finding's code or references unlinks it: it is your own from then on, and no longer clears. `--dry-run` judges an edit without writing it, and `undo` takes it back.
+
+## The verdict
+
+```text
+ryueda review record verdict rv1 ready --summary "fine to release"
+ryueda review record verdict rv1 ready_with_changes --summary "after R1 is 1%"
+ryueda review record verdict rv1 not_ready --summary "OUT is above the ADC's range"
+```
+
+A verdict is recorded at the design's revision then (review records themselves don't count), and given again it replaces the last. Once the design moves, it reads `stale: true`. The design's newest verdict is the one at the current revision, else the last given (`order`). If it is `not_ready`, it fails `check` (`review_not_ready`) and stops a release, until a new verdict replaces it.
+
+## Distances on the board: `near`
+
+A checklist check can require a part near each pin or part it selects:
+
+```json
+{"id": "iovdd", "message": "IOVDD has 100 nF within 8 mm by its loop",
+ "select": {"refdes": "U3", "pin_name": "IOVDD"},
+ "require": {"near": {"category": "capacitor", "min": "100nF", "max": "100nF",
+                      "on": "same_net", "within_mm": "8", "by": "loop"}}}
+```
+
+- **`on`.** `same_net` looks among parts on the subject's net (a part's: any of its nets), `pin_net` among parts on any net of the subject's part, `any` among every part of the category.
+- **`by`.** `edge` is the closest distance between the two parts' pads. `loop` is the decoupling loop through the copper, as PI measures it: from the pin along its net to the part's pad, then from the part's other pad to the nearest via on its net.
+- **`within_mm`.** A positive length (`3`, `3mm`, `120mil`).
+
+It needs a board: `review checklist run --board main`, `review brief --board main`, and `check` (each board's section). Without one it is skipped `no_board`; a part not on the board is skipped `unplaced`. A miss is `review_checklist` with `details.distance_mm`, `details.nearest` (the nearest part's reference, or null) and `details.within_mm`.
+
 ## Hosted review
 
 On a GitHub pull request, `ryueda review status`, `review threads`, `review comment` and `review renders` talk to the hosted review service (they need a GitHub token: `RYUEDA_REVIEW_TOKEN`, `GH_TOKEN` or `gh`). `ryueda review --help` lists them.

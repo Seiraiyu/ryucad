@@ -1339,13 +1339,24 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { sims, .. } => {
+        Request::Check { sims, brief, .. } => {
             let cats = session.catalogues()?;
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
                 .transpose()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[], None, sims.as_deref())
-                .map(Answer::json)
+            crate::erc::check_project(
+                p,
+                &cats,
+                &[],
+                &[],
+                &[],
+                &[],
+                None,
+                sims.as_deref(),
+                &Default::default(),
+            )
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
+            .map(Answer::json)
         }
         Request::Describe {
             design,
@@ -1433,9 +1444,23 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
-        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias, at.as_deref())
-            .map(Answer::json),
+        } => crate::board::cmd::show(
+            p,
+            &board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
+        )
+        .map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -2279,8 +2304,8 @@ fn dispatch(
         Request::BoardSiTouchstoneCheck { file, .. } => {
             crate::si::cmd::touchstone_check(session.project(), &file)
         }
-        Request::ReviewChecklistRun { design } => {
-            crate::dreview::checklist_run(session, design.as_deref())
+        Request::ReviewChecklistRun { design, board } => {
+            crate::dreview::checklist_run(session, design.as_deref(), board.as_deref())
         }
         Request::ReviewChecklistList {} => Ok(crate::dreview::checklist_list(session.project())),
         Request::ReviewBrief {
@@ -2315,6 +2340,8 @@ fn dispatch(
             refs,
             message,
             id,
+            from,
+            board,
             expected_revision,
         } => {
             check_revision(
@@ -2326,11 +2353,56 @@ fn dispatch(
                 session,
                 &review,
                 &crate::dreview::record::New {
-                    code: &code,
+                    code: code.as_deref(),
                     severity: severity.as_deref(),
                     refs: &refs,
-                    message: &message,
+                    message: message.as_deref(),
                     id: id.as_deref(),
+                    from: from.as_deref(),
+                    board: board.as_deref(),
+                },
+            )
+        }
+        Request::ReviewRecordVerdict {
+            review,
+            verdict,
+            summary,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::verdict(session, &review, &verdict, &summary)
+        }
+        Request::ReviewRecordEdit {
+            review,
+            finding,
+            code,
+            severity,
+            message,
+            refs,
+            add_refs,
+            remove_refs,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::edit(
+                session,
+                &review,
+                &finding,
+                &crate::dreview::record::Edit {
+                    code: code.as_deref(),
+                    severity: severity.as_deref(),
+                    message: message.as_deref(),
+                    refs: refs.as_deref(),
+                    add_refs: &add_refs,
+                    remove_refs: &remove_refs,
                 },
             )
         }
@@ -2353,7 +2425,10 @@ fn dispatch(
             };
             crate::dreview::record::close(session, &review, &finding, status, reason.as_deref())
         }
-        Request::ReviewRecordList {} => Ok(crate::dreview::record::list(session.project())),
+        Request::ReviewRecordList {} => {
+            let reads = crate::dreview::record::reads(session, None);
+            Ok(crate::dreview::record::list(session.project(), &reads))
+        }
         Request::CommentList {
             open,
             kind,
@@ -2437,7 +2512,8 @@ fn dispatch(
             crate::comment::delete(session, by, &comment)
         }
         Request::ReviewRecordShow { review } => {
-            crate::dreview::record::show(session.project(), &review)
+            let reads = crate::dreview::record::reads(session, None);
+            crate::dreview::record::show(session.project(), &review, &reads)
         }
         Request::BoardPiRun { board, rail, files } => {
             crate::board::picmd::run(session, &board, rail.as_deref(), files)
@@ -3724,6 +3800,8 @@ fn dispatch(
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
         } => crate::board::cmd::show(
             session.project(),
@@ -3732,7 +3810,11 @@ fn dispatch(
             pours,
             tracks,
             vias,
-            at.as_deref(),
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
         ),
         Request::BlockCreate {
             name,
@@ -3953,7 +4035,12 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, sims, .. } => {
+        Request::Check {
+            against,
+            sims,
+            brief,
+            ..
+        } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -3991,6 +4078,9 @@ fn dispatch(
             .transpose()?;
             // Every board document's build and lint findings (20.E).
             let documents = crate::board::document::lint::faults(session);
+            // Each adopted finding read against its check now (22.F),
+            // after the testbenches ran, so their runs are cached.
+            let reads = crate::dreview::record::reads(session, None);
             match (
                 crate::erc::check(
                     session.root(),
@@ -4000,6 +4090,7 @@ fn dispatch(
                     &bom,
                     &documents,
                     sims.as_deref(),
+                    &reads,
                 ),
                 diff,
             ) {
@@ -4007,12 +4098,9 @@ fn dispatch(
                     v["against"] = d;
                     Ok(v)
                 }
-                (Err(mut e), Some(d)) if e.code == Code::CheckFailed => {
-                    e.details["report"]["against"] = d;
-                    Err(e)
-                }
                 (r, _) => r,
             }
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
         }
         Request::LintGet { explain } => crate::lint::get(session.project(), explain.as_deref()),
         Request::LintConfigure {

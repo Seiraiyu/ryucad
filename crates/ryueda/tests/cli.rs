@@ -197,6 +197,15 @@ impl Pair {
         self.ok_in("board", args)
     }
 
+    /// `check` (or `args` of it) that doesn't pass (ryueda 22.F): its
+    /// report, answered as a result both ways, the CLI exiting 1.
+    fn check_fails(&self, args: &[&str]) -> Value {
+        let (c, v) = self.both_in("board", args);
+        assert_eq!((c, &v["ok"]), (1, &json!(true)), "{args:?}: {v}");
+        assert_eq!(v["result"]["passed"], false, "{args:?}: {v}");
+        v["result"].clone()
+    }
+
     fn fails(&self, args: &[&str], code: &str, exit: i32) -> Value {
         let (c, v) = self.both_in("board", args);
         assert_eq!(
@@ -931,6 +940,30 @@ const WRITES: &[(&str, Dry)] = &[
     (
         "review.record.close",
         Dry::Run(&["review", "record", "resolve", "r1", "{finding}"]),
+    ),
+    (
+        "review.record.verdict",
+        Dry::Run(&[
+            "review",
+            "record",
+            "verdict",
+            "r1",
+            "ready",
+            "--summary",
+            "looks right",
+        ]),
+    ),
+    (
+        "review.record.edit",
+        Dry::Run(&[
+            "review",
+            "record",
+            "edit",
+            "r1",
+            "{finding}",
+            "--severity",
+            "error",
+        ]),
     ),
     (
         "board.create",
@@ -5246,16 +5279,13 @@ fn testbench_findings_are_waived_by_their_ids() {
     assert_eq!(unused(&p), ["sim:div"]);
 }
 
-/// `check`'s report, whether it passed or failed.
+/// `check`'s report, whether it passed or failed (its result either
+/// way since ryueda 22.F, the CLI exiting 1 when it fails).
 fn check_report(p: &Pair, args: &[&str]) -> Value {
     let (code, v) = p.both_in("board", args);
-    match code {
-        0 => v["result"].clone(),
-        _ => {
-            assert_eq!(v["error"]["code"], "check_failed", "{v}");
-            v["error"]["details"]["report"].clone()
-        }
-    }
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(code == 0, v["result"]["passed"] == true, "{v}");
+    v["result"].clone()
 }
 
 /// `check --sims` (ryueda 12.C), in process and through the daemon: every
@@ -6607,8 +6637,8 @@ fn netlists_from_the_cli() {
         "--refdes",
         "R9",
     ]);
-    let e = p.fails(&["check"], "check_failed", 1);
-    let erc = &e["details"]["report"]["erc"]["designs"][0]["findings"];
+    let e = p.check_fails(&["check"]);
+    let erc = &e["erc"]["designs"][0]["findings"];
     assert!(
         erc.as_array()
             .unwrap()
@@ -6617,11 +6647,8 @@ fn netlists_from_the_cli() {
         "{e}"
     );
     p.write("board/rails/x.json", "{");
-    let e = p.fails(&["check"], "check_failed", 1);
-    assert_eq!(
-        e["details"]["report"]["faults"][0]["details"]["path"],
-        "rails/x.json"
-    );
+    let e = p.check_fails(&["check"]);
+    assert_eq!(e["faults"][0]["details"]["path"], "rails/x.json");
     // A broken file refuses the design, naming it.
     p.write("board/blocks/pu/components/r.json", "{");
     let e = p.fails(&["netlist"], "invalid_json", 1);
@@ -7809,9 +7836,9 @@ fn check_judges_the_symbols_a_project_draws() {
     assert!(sym.iter().all(|f| f["severity"] == "warning"));
     assert!(report["warnings"].as_u64().unwrap() >= sym.len() as u64);
     p.ok(&["lint", "configure", "--severity", "sym_shape=error"]);
-    let e = p.fails(&["check"], "check_failed", 1);
+    let e = p.check_fails(&["check"]);
     assert!(
-        e["details"]["report"]["symbols"]
+        e["symbols"]
             .as_array()
             .unwrap()
             .iter()
@@ -7896,7 +7923,7 @@ fn lint_preferences_from_the_cli() {
     );
     // A rule made an error fails the check.
     p.ok(&["lint", "configure", "--severity", "sch_out_of_line=error"]);
-    p.fails(&["check"], "check_failed", 1);
+    p.check_fails(&["check"]);
     // Every preference back to its default: the file goes, the check passes.
     p.ok(&[
         "lint",
@@ -8976,11 +9003,7 @@ fn the_jlc_catalogue_from_the_cli() {
         "100",
     ]);
     let (_, v) = p.both_in("board", &["check"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     let codes: Vec<&str> = report["supply"]
         .as_array()
         .unwrap()
@@ -9628,7 +9651,7 @@ fn the_look_is_linted() {
     let c = p.ok(&["check"]);
     assert!(!c["style"].as_array().unwrap().is_empty(), "{c}");
     p.ok(&["lint", "configure", "--severity", "sch_contrast=error"]);
-    p.fails(&["check"], "check_failed", 1);
+    p.check_fails(&["check"]);
     assert!(
         p.ok(&["lint"])["rules"]
             .as_array()
@@ -11696,24 +11719,14 @@ fn every_board_write_answers_what_it_did_to_drc() {
 #[test]
 fn check_has_a_boards_section_only_with_boards() {
     let p = Pair::breakout();
-    let report = |v: (i32, Value)| -> Value {
-        if v.1["ok"] == true {
-            v.1["result"].clone()
-        } else {
-            v.1["error"]["details"]["report"].clone()
-        }
-    };
+    let report = |v: (i32, Value)| -> Value { v.1["result"].clone() };
     let before = report(p.both_in("board", &["check"]));
     assert!(before.get("boards").is_none(), "{before}");
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
     ]);
     let (code, v) = p.both_in("board", &["check"]);
-    assert_eq!(
-        (code, &v["error"]["code"]),
-        (1, &json!("check_failed")),
-        "{v}"
-    );
+    assert_eq!((code, &v["result"]["passed"]), (1, &json!(false)), "{v}");
     let r = report((code, v));
     let main = &r["boards"][0];
     assert_eq!(main["board"], "board/main");
@@ -12362,11 +12375,7 @@ fn the_breakout_board_is_clean_and_exports() {
     assert_breakout_silk_only(&d["findings"]);
     assert_eq!(d["incomplete"], false, "{d}");
     let (_, v) = p.both_in("board", &["check"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     let ours = report["boards"]
         .as_array()
         .unwrap()
@@ -15733,9 +15742,7 @@ fn a_hand_edited_route_with_a_bad_net_is_a_fault_that_check_reports() {
     );
     let (code, v) = p.both_in("board", &["check"]);
     assert_eq!(code, 1, "{v}");
-    let faults = v["error"]["details"]["report"]["faults"]
-        .as_array()
-        .unwrap();
+    let faults = v["result"]["faults"].as_array().unwrap();
     assert!(
         faults.iter().any(|f| f["code"] == "board_net_not_found"
             && f["details"]["path"] == "boards/main/tracks/t9.json"),
@@ -16447,11 +16454,7 @@ fn findings_waived_from_the_cli() {
         "{s}"
     );
     let (_, v) = p.both_in("board", &["check"]);
-    let creport = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let creport = &v["result"];
     let ours = creport["boards"]
         .as_array()
         .unwrap()
@@ -18277,7 +18280,7 @@ fn the_bucks_fabrication_document_from_the_cli() {
     assert_eq!(docs["warnings"], 2, "{report}");
     assert_eq!(docs["findings"][0]["details"]["field"], "lot", "{report}");
     p.ok(&["lint", "configure", "--severity", "dwg_field_missing=error"]);
-    p.fails(&["check"], "check_failed", 1);
+    p.check_fails(&["check"]);
     p.ok(&[
         "lint",
         "configure",
@@ -22258,6 +22261,806 @@ fn the_bucks_rails_are_solved_and_their_faults_found() {
     );
 }
 
+/// A check's finding adopted into a review (ryueda 22.F, #1554): its
+/// code, severity, refs and message with it and where it came from, the
+/// file then format 2; the same finding twice is refused, a severity and
+/// a message override, an unknown ID says where IDs are, and the adoption
+/// undoes.
+#[test]
+fn a_check_finding_is_adopted_with_its_code_and_refs() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let f = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap_or_else(|| panic!("an unconnected pin: {erc}"))
+        .clone();
+    let from = f["id"].as_str().unwrap();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let before = fs::read(p.direct.join("board/review/r1.json")).unwrap();
+    let a = p.ok(&["review", "record", "finding", "r1", "--from", from]);
+    let fid = a["finding"].as_str().unwrap().to_owned();
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    let rec = shown["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == fid.as_str())
+        .unwrap_or_else(|| panic!("{shown}"))
+        .clone();
+    assert_eq!(rec["code"], "pin_unconnected", "{rec}");
+    assert_eq!(rec["severity"], f["severity"], "{rec}");
+    assert_eq!(rec["refs"], f["refs"], "{rec}");
+    assert_eq!(rec["message"], f["message"], "{rec}");
+    assert_eq!(rec["from"], json!({"check": "erc", "id": from}), "{rec}");
+    let text = fs::read_to_string(p.direct.join("board/review/r1.json")).unwrap();
+    assert!(text.contains("\"format\": 2"), "{text}");
+    // The same finding twice: refused, naming the recorded one.
+    let e = p.fails(
+        &["review", "record", "finding", "r1", "--from", from],
+        "duplicate_id",
+        1,
+    );
+    assert_eq!(e["details"]["id"], json!(fid), "{e}");
+    assert_eq!(e["details"]["from"], json!(from), "{e}");
+    // --from with --code or --ref: refused by the CLI.
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--from",
+            from,
+            "--code",
+            "review_note",
+        ],
+    );
+    assert_eq!(code, 2);
+    // Undone (through the daemon: undo is its), the review is as it was.
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(
+        fs::read(p.daemon.join("board/review/r1.json")).unwrap(),
+        before
+    );
+}
+
+/// An adopted finding clears on read once its check stops reporting it
+/// (ryueda 22.F, #1558): `review record list` and `show` say so, `check`
+/// stops counting it, it resolves without a reason (`cleared`), and
+/// nothing under `review/` changes until it is resolved.
+#[test]
+fn an_adopted_finding_clears_when_its_check_stops_reporting_it() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let from = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--from",
+        &from,
+        "--severity",
+        "error",
+    ]);
+    let fid = a["finding"].as_str().unwrap().to_owned();
+    let review = |c: &Value| -> Vec<Value> {
+        c["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["details"]["finding"] == fid.as_str())
+            .cloned()
+            .collect()
+    };
+    // Reported still: not cleared, and check counts it.
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
+    let (_, c) = p.both_in("board", &["check"]);
+    let report = c["result"].clone();
+    assert_eq!(review(&report).len(), 1, "{c}");
+    // The pin connected again: its check no longer reports it.
+    p.ok(&["connect", "breakout/r1/1", "SDA"]);
+    let bytes = |top: &Path| fs::read(top.join("board/review/r1.json")).unwrap();
+    let before = (bytes(&p.direct), bytes(&p.daemon));
+    let l = p.ok(&["review", "record", "list"]);
+    assert_eq!(l["reviews"][0]["findings"]["cleared"], 1, "{l}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], true, "{shown}");
+    let (_, c) = p.both_in("board", &["check"]);
+    let report = c["result"].clone();
+    assert_eq!(review(&report), Vec::<Value>::new(), "{c}");
+    assert_eq!((bytes(&p.direct), bytes(&p.daemon)), before);
+    let r = p.ok(&["review", "record", "resolve", "r1", &fid]);
+    assert_eq!(r["record"]["findings"][&fid]["reason"], "cleared", "{r}");
+}
+
+/// A review's verdict (ryueda 22.F, #1558): recorded at the files'
+/// revisions with its summary, the file format 2, and stale once the
+/// files move; given again it replaces the last.
+#[test]
+fn a_verdict_is_recorded_and_goes_stale() {
+    let (p, _) = a_review_with_a_finding();
+    let v = p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "ready_with_changes",
+        "--summary",
+        "fix the pull-up",
+    ]);
+    assert_eq!(v["record"]["verdict"]["value"], "ready_with_changes", "{v}");
+    assert_eq!(v["record"]["verdict"]["summary"], "fix the pull-up", "{v}");
+    assert!(
+        v["record"]["verdict"]["revision"]["project"].is_string(),
+        "{v}"
+    );
+    let text = fs::read_to_string(p.direct.join("board/review/r1.json")).unwrap();
+    assert!(text.contains("\"format\": 2"), "{text}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["verdict"]["stale"], false, "{shown}");
+    p.ok(&["rail", "add", "SPARE", "--id", "spare"]);
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["verdict"]["stale"], true, "{shown}");
+    let l = p.ok(&["review", "record", "list"]);
+    assert_eq!(l["reviews"][0]["verdict"]["stale"], true, "{l}");
+    let v = p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "ready",
+        "--summary",
+        "done",
+    ]);
+    assert_eq!(v["record"]["verdict"]["value"], "ready", "{v}");
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["verdict"]["stale"], false, "{shown}");
+    let (code, _) = p.both_in(
+        "board",
+        &[
+            "review",
+            "record",
+            "verdict",
+            "r1",
+            "maybe",
+            "--summary",
+            "x",
+        ],
+    );
+    assert_eq!(code, 2);
+}
+
+/// The design's newest not_ready verdict is an error in `check`, stale
+/// or not, until a new verdict is given.
+#[test]
+fn a_not_ready_verdict_fails_check() {
+    let (p, fid) = a_review_with_a_finding();
+    let not_ready = |c: &Value| -> Vec<Value> {
+        let report = if c["ok"] == true {
+            c["result"].clone()
+        } else {
+            c["error"]["details"]["report"].clone()
+        };
+        report["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == "review_not_ready")
+            .cloned()
+            .collect()
+    };
+    let (_, c) = p.both_in("board", &["check"]);
+    assert_eq!(not_ready(&c), Vec::<Value>::new(), "{c}");
+    p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "not_ready",
+        "--summary",
+        "R1 is wrong",
+    ]);
+    let (code, c) = p.both_in("board", &["check"]);
+    assert_eq!(code, 1, "{c}");
+    let found = not_ready(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["details"]["review"], "r1", "{c}");
+    assert_eq!(found[0]["details"]["summary"], "R1 is wrong", "{c}");
+    assert_eq!(found[0]["details"]["stale"], false, "{c}");
+    // Stale, it still holds.
+    p.ok(&["review", "record", "resolve", "r1", &fid]);
+    let (_, c) = p.both_in("board", &["check"]);
+    let found = not_ready(&c);
+    assert_eq!(found.len(), 1, "{c}");
+    assert_eq!(found[0]["details"]["stale"], false, "{c}");
+    p.ok(&["rail", "add", "SPARE", "--id", "spare"]);
+    let (_, c) = p.both_in("board", &["check"]);
+    assert_eq!(not_ready(&c)[0]["details"]["stale"], true, "{c}");
+    p.ok(&[
+        "review",
+        "record",
+        "verdict",
+        "r1",
+        "ready",
+        "--summary",
+        "fixed",
+    ]);
+    let (_, c) = p.both_in("board", &["check"]);
+    assert_eq!(not_ready(&c), Vec::<Value>::new(), "{c}");
+}
+
+/// Stale verdicts are ordered by when they were given, not by review ID
+/// (PR #2036's review): an older not_ready on a review whose ID sorts
+/// later doesn't come back over a newer ready once both go stale.
+#[test]
+fn a_newer_stale_verdict_outranks_an_older_one() {
+    let p = Pair::breakout();
+    for (id, value, summary) in [("rz", "not_ready", "R1 is wrong"), ("ra", "ready", "fixed")] {
+        p.ok(&["review", "record", "add", "--id", id]);
+        let v = p.ok(&[
+            "review",
+            "record",
+            "verdict",
+            id,
+            value,
+            "--summary",
+            summary,
+        ]);
+        if id == "ra" {
+            assert_eq!(v["record"]["verdict"]["order"], 2, "{v}");
+        }
+        // A change between them, so they are at different revisions.
+        p.ok(&[
+            "rail",
+            "add",
+            &format!("SPARE_{id}"),
+            "--id",
+            &format!("spare_{id}"),
+        ]);
+    }
+    let (code, c) = p.both_in("board", &["check"]);
+    let report = if c["ok"] == true {
+        &c["result"]
+    } else {
+        &c["error"]["details"]["report"]
+    };
+    let not_ready: Vec<&Value> = report["review"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| f["code"] == "review_not_ready")
+        .collect();
+    assert_eq!(not_ready, Vec::<&Value>::new(), "{c}");
+    assert_eq!(code, 0, "{c}");
+}
+
+/// A breakout review with one finding of its own, recorded: the pair,
+/// and the finding's ID.
+fn a_review_with_a_finding() -> (Pair, String) {
+    let p = Pair::breakout();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let f = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--code",
+        "review_note",
+        "--ref",
+        "breakout/r1",
+        "--message",
+        "the pull-up looks weak",
+    ]);
+    (p, f["finding"].as_str().unwrap().to_owned())
+}
+
+/// `review record edit` (ryueda 22.F, #1558): a finding's severity and
+/// message changed in place, its ID kept, and undone again.
+#[test]
+fn a_recorded_finding_is_edited_in_place() {
+    let (p, fid) = a_review_with_a_finding();
+    let before = fs::read(p.daemon.join("board/review/r1.json")).unwrap();
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--severity",
+        "error",
+        "--message",
+        "the pull-up is too weak for 400 kHz",
+    ]);
+    assert_eq!(e["finding"], json!(fid), "{e}");
+    let rec = &e["record"]["findings"][&fid];
+    assert_eq!(rec["severity"], "error", "{e}");
+    assert_eq!(rec["message"], "the pull-up is too weak for 400 kHz", "{e}");
+    assert_eq!(rec["code"], "review_note", "{e}");
+    assert!(e.get("unlinked").is_none(), "{e}");
+    p.fails(
+        &["review", "record", "edit", "r1", &fid],
+        "invalid_param",
+        1,
+    );
+    let (code, u) = p.run_in(&p.daemon, "board", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(
+        fs::read(p.daemon.join("board/review/r1.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn editing_refs_resolves_them() {
+    let (p, fid) = a_review_with_a_finding();
+    let before = fs::read(p.direct.join("board/review/r1.json")).unwrap();
+    p.fails(
+        &[
+            "review",
+            "record",
+            "edit",
+            "r1",
+            &fid,
+            "--add-ref",
+            "breakout/r99",
+        ],
+        "ref_unresolved",
+        1,
+    );
+    assert_eq!(
+        fs::read(p.direct.join("board/review/r1.json")).unwrap(),
+        before
+    );
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--add-ref",
+        "breakout/r2",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["refs"],
+        json!(["breakout/r1", "breakout/r2"]),
+        "{e}"
+    );
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--remove-ref",
+        "breakout/r1",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["refs"],
+        json!(["breakout/r2"]),
+        "{e}"
+    );
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--ref",
+        "breakout/r1",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["refs"],
+        json!(["breakout/r1"]),
+        "{e}"
+    );
+}
+
+#[test]
+fn editing_an_adopted_findings_code_unlinks_it() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let from = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&["review", "record", "finding", "r1", "--from", &from]);
+    let fid = a["finding"].as_str().unwrap().to_owned();
+    // A message alone keeps it adopted.
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--message",
+        "R1 floats",
+    ]);
+    assert_eq!(
+        e["record"]["findings"][&fid]["from"]["id"],
+        json!(from),
+        "{e}"
+    );
+    assert!(e.get("unlinked").is_none(), "{e}");
+    let e = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--code",
+        "review_note",
+    ]);
+    assert_eq!(e["unlinked"], true, "{e}");
+    assert!(e["record"]["findings"][&fid].get("from").is_none(), "{e}");
+}
+
+#[test]
+fn edit_takes_dry_run() {
+    let (p, fid) = a_review_with_a_finding();
+    let before = fs::read(p.direct.join("board/review/r1.json")).unwrap();
+    let d = p.ok(&[
+        "review",
+        "record",
+        "edit",
+        "r1",
+        &fid,
+        "--severity",
+        "error",
+        "--dry-run",
+    ]);
+    assert_eq!(d["dry_run"], true, "{d}");
+    assert_eq!(
+        fs::read(p.direct.join("board/review/r1.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn an_adopted_finding_takes_a_severity_override() {
+    let p = Pair::breakout();
+    p.ok(&["disconnect", "breakout/r1/1"]);
+    let erc = p.ok(&["erc"]);
+    let from = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "pin_unconnected")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&[
+        "review",
+        "record",
+        "finding",
+        "r1",
+        "--from",
+        &from,
+        "--severity",
+        "warning",
+        "--message",
+        "left open on purpose until the next spin",
+    ]);
+    let fid = a["finding"].as_str().unwrap();
+    let rec = &a["record"]["findings"][fid];
+    assert_eq!(rec["severity"], "warning", "{a}");
+    assert_eq!(
+        rec["message"], "left open on purpose until the next spin",
+        "{a}"
+    );
+    assert_eq!(rec["code"], "pin_unconnected", "{a}");
+}
+
+#[test]
+fn an_unknown_finding_id_is_refused_with_where_to_look() {
+    let p = Pair::breakout();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let e = p.fails(
+        &[
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--from",
+            "0123456789abcdef",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["from"], "0123456789abcdef", "{e}");
+    assert_eq!(e["details"]["param"], "from", "{e}");
+    let hint = e["details"]["hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("review brief") && hint.contains("check"),
+        "{e}"
+    );
+}
+
+/// A board's DRC finding adopted with --board.
+#[test]
+fn a_board_finding_is_adopted_with_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "clearance=0.3mm"]);
+    let d = p.both_in("board", &["board", "drc", id]).1;
+    let gap = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("errors under 0.3 mm: {d}"))
+        .iter()
+        .find(|f| f["code"] == "drc_clearance")
+        .unwrap_or_else(|| panic!("a gap under 0.3 mm: {d}"))
+        .clone();
+    let from = gap["id"].as_str().unwrap();
+    p.ok(&["review", "record", "add", "--id", "r1", "--board", id]);
+    let a = p.ok(&[
+        "review", "record", "finding", "r1", "--from", from, "--board", id,
+    ]);
+    let fid = a["finding"].as_str().unwrap();
+    let rec = &a["record"]["findings"][fid];
+    assert_eq!(rec["code"], "drc_clearance", "{a}");
+    assert_eq!(rec["refs"], gap["refs"], "{a}");
+    assert_eq!(
+        rec["from"],
+        json!({"check": "drc", "id": from, "board": id}),
+        "{a}"
+    );
+    // It keeps the check's ID, as an ERC or checklist finding does.
+    assert_eq!(fid, from, "{a}");
+}
+
+/// A board finding adopted with `--board` is read on that board, though
+/// the review was opened on none and the project has two (PR #2036's
+/// review): read on no board, it would read cleared, and `check` would
+/// drop the error.
+#[test]
+fn an_adopted_board_finding_is_read_on_its_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "clearance=0.3mm"]);
+    p.ok(&[
+        "board", "create", "--design", "board", "--rect", "20,15", "spare", "--id", "spare1",
+    ]);
+    let d = p.both_in("board", &["board", "drc", id]).1;
+    let gap = d["error"]["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("errors under 0.3 mm: {d}"))
+        .iter()
+        .find(|f| f["code"] == "drc_clearance")
+        .unwrap_or_else(|| panic!("a gap under 0.3 mm: {d}"))
+        .clone();
+    let from = gap["id"].as_str().unwrap();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let a = p.ok(&[
+        "review", "record", "finding", "r1", "--from", from, "--board", id,
+    ]);
+    assert_eq!(
+        a["record"]["findings"][from]["from"],
+        json!({"check": "drc", "id": from, "board": id}),
+        "{a}"
+    );
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
+    let (_, c) = p.both_in("board", &["check"]);
+    let report = if c["ok"] == true {
+        &c["result"]
+    } else {
+        &c["error"]["details"]["report"]
+    };
+    assert!(
+        report["review"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|f| f["details"]["finding"] == from && f["severity"] == "error"),
+        "{c}"
+    );
+    // Once the gap is allowed, it clears.
+    p.ok(&["board", "rules", "set", id, "clearance=0.1mm"]);
+    let shown = p.ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], true, "{shown}");
+}
+
+/// `near` measures on a board (ryueda 22.F, #1559): `review checklist
+/// run` skips it `no_board` without `--board` and judges it with one, and
+/// `check` judges it once per board, adding to that board's section only
+/// the near findings, so the checklists' other findings aren't counted
+/// per board.
+#[test]
+fn check_judges_near_per_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let near = |within: &str| {
+        json!({"kind": "ryueda.checklist", "format": 1, "name": "Near", "checks": [
+            {"id": "near", "message": "U1 has a capacitor near",
+             "select": {"refdes": "U1"},
+             "require": {"near": {"category": "capacitor", "on": "same_net",
+                                  "within_mm": within, "by": "edge"}}}]})
+        .to_string()
+    };
+    p.write("board/review/checklists/near.json", &near("5"));
+    let cov = |v: &Value| -> Value {
+        v["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == "review_checklist:near/near")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let unmeasured = p.ok_in("board", &["review", "checklist", "run"]);
+    let c = cov(&unmeasured);
+    assert_eq!(c["skipped"][0]["reason"], "no_board", "{c}");
+    assert_eq!(c["judged"], 0, "{c}");
+    let measured = p.ok_in("board", &["review", "checklist", "run", "--board", id]);
+    let c = cov(&measured);
+    assert_eq!(
+        (c["judged"].clone(), c["findings"].clone()),
+        (json!(1), json!(0)),
+        "{c}"
+    );
+    // Checked: nothing near found, and nothing else of the checklists
+    // added to the board.
+    let board_section = |v: &Value| -> Vec<Value> {
+        v["boards"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"].as_str().unwrap().starts_with("review_"))
+            .cloned()
+            .collect()
+    };
+    let (code, v) = p.run_in(&p.direct, "board", &["check"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(board_section(&v["result"]), Vec::<Value>::new(), "{v}");
+    // Too tight: a finding on the board's section with its distance.
+    p.write("board/review/checklists/near.json", &near("0.1"));
+    for top in [&p.direct, &p.daemon] {
+        let (_, v) = p.run_in(top, "board", &["check"]);
+        let found = board_section(&v["result"]);
+        assert_eq!(found.len(), 1, "{v}");
+        let f = &found[0];
+        assert_eq!(f["code"], "review_checklist", "{f}");
+        assert_eq!(f["details"]["check"], "near", "{f}");
+        assert_eq!(f["details"]["board"], format!("board/{id}"), "{f}");
+        assert!(f["details"]["distance_mm"].as_f64().unwrap() > 0.1, "{f}");
+        assert!(f["details"]["nearest"].is_string(), "{f}");
+        assert_eq!(f["severity"], "warning", "{f}");
+    }
+}
+
+/// `check` answers its report as a result (ryueda 22.F, #1559's
+/// neighbour): failing, the CLI prints it with `passed: false` and exits
+/// 1, and the daemon's answer is not an error.
+#[test]
+fn check_answers_a_failing_report_and_exits_1() {
+    let p = Pair::breakout();
+    p.write("board/rails/x.json", "{");
+    for top in [&p.direct, &p.daemon] {
+        let (code, v) = p.run_in(top, "board", &["check"]);
+        assert_eq!(code, 1, "{v}");
+        assert_eq!(v["ok"], true, "{v}");
+        assert_eq!(v["result"]["passed"], false, "{v}");
+        assert!(v["result"]["errors"].as_u64().unwrap() > 0, "{v}");
+        assert_eq!(v["result"]["schema"], 3, "{v}");
+    }
+}
+
+/// `check --brief` (ryueda 22.F): each section's counts by code and its
+/// first references, exiting as `check` does.
+#[test]
+fn check_brief_is_short_and_exits_as_check_does() {
+    let p = Pair::breakout();
+    let b = p.ok(&["check", "--brief"]);
+    assert_eq!(b["passed"], true, "{b}");
+    assert!(b.get("erc").is_none(), "{b}");
+    p.write("board/rails/x.json", "{");
+    let (code, v) = p.both_in("board", &["check", "--brief"]);
+    assert_eq!((code, &v["ok"]), (1, &json!(true)), "{v}");
+    let b = &v["result"];
+    assert_eq!(b["passed"], false, "{b}");
+    let faults = &b["sections"]["faults"];
+    assert_eq!(faults["errors"], 1, "{b}");
+    assert_eq!(faults["codes"][0]["code"], "invalid_json", "{b}");
+    assert!(
+        faults["codes"][0]["first"].as_array().unwrap().len() <= 3,
+        "{b}"
+    );
+    let full = p.check_fails(&["check"]);
+    assert!(
+        b.to_string().len() < full.to_string().len(),
+        "brief {b} vs full {full}"
+    );
+}
+
+#[test]
+fn check_passes_with_passed_true() {
+    let p = Pair::breakout();
+    let c = p.ok(&["check"]);
+    assert_eq!(c["passed"], true, "{c}");
+    assert_eq!(c["errors"], 0, "{c}");
+}
+
+/// A recorded finding takes the code of any check (ryueda 22.F): ERC's,
+/// a part's, DRC's, PI's, a built-in rule's, a testbench measure's; a
+/// code no check reports is refused.
+#[test]
+fn a_finding_records_under_a_checks_code() {
+    let p = Pair::buck();
+    p.ok(&["review", "record", "add", "--id", "r1"]);
+    let finding = |code: &str| {
+        [
+            "review",
+            "record",
+            "finding",
+            "r1",
+            "--code",
+            code,
+            "--ref",
+            "buck/r9",
+            "--message",
+            "seen in review",
+            "--dry-run",
+        ]
+        .map(str::to_owned)
+    };
+    for code in [
+        "net_short",
+        "part_unidentified",
+        "pin_unconnected",
+        "drc_clearance",
+        "pi_decoupling_far",
+        "sch_decoupling_missing",
+        "sim_measure",
+    ] {
+        let args = finding(code);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let d = p.ok(&args);
+        assert_eq!(d["dry_run"], true, "{code}: {d}");
+    }
+    let args = finding("check_failed");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let e = p.fails(&args, "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "code", "{e}");
+}
+
 /// Design review on the buck (ryueda 12.F): the built-in checks judge
 /// what the parts' data lets them (nothing before the regulator is one),
 /// a checklist file's checks hold or don't, a recorded review's open
@@ -22339,7 +23142,7 @@ fn the_bucks_review_checks_records_and_brief() {
             {"id": "x", "message": "m", "select": {"category": "resistor"},
              "require": {"pulled_to": {"rail": "+5V"}}}]}"#,
     );
-    let e = p.fails(&["check"], "check_failed", 1);
+    let e = p.check_fails(&["check"]);
     assert!(
         e.to_string().contains("pulled_to needs pins or nets"),
         "{e}"
@@ -22381,14 +23184,14 @@ fn the_bucks_review_checks_records_and_brief() {
     let fid = f["finding"].as_str().unwrap().to_owned();
     p.fails(&finding, "duplicate_id", 1);
     let mut bad = finding;
-    bad[5] = "drc_clearance";
+    bad[5] = "invalid_param";
     p.fails(&bad, "invalid_param", 1);
     let mut bad = finding;
     bad[11] = "buck/r99";
     p.fails(&bad, "ref_unresolved", 1);
     // `check` lists the open error until it is waived.
-    let e = p.fails(&["check"], "check_failed", 1);
-    let review = &e["details"]["report"]["review"];
+    let e = p.check_fails(&["check"]);
+    let review = &e["review"];
     assert_eq!(review[0]["code"], "review_divider_ratio", "{e}");
     assert_eq!(review[0]["details"]["finding"], json!(fid));
     p.fails(
@@ -22850,8 +23653,8 @@ fn comments_requests_and_assumptions_on_the_buck() {
     ]);
     p.ok(&["board", "unplace", "buck", "R22"]);
     // (R22 unplaced is the board's error; the comment is a warning.)
-    let e = p.fails(&["check"], "check_failed", 1);
-    let c = &e["details"]["report"];
+    let e = p.check_fails(&["check"]);
+    let c = &e;
     assert_eq!(c["comments"][0]["code"], "comment_outdated", "{c}");
     let s = p.ok(&["comment", "show", "c3"]);
     assert_eq!(s["outdated"][0]["why"], "gone", "{s}");
@@ -24782,11 +25585,12 @@ fn demo_carried(rec: &Value) -> Vec<(&str, &str)> {
     v
 }
 
-/// A command's report: its result, or the report a `check_failed` carries.
+/// A command's report: its result (`check`'s, passing or not, since
+/// ryueda 22.F), or the report a `check_failed` carries.
 fn report_of(p: &Pair, args: &[&str]) -> Value {
     let (code, v) = p.both_in("board", args);
     match code {
-        0 => v["result"].clone(),
+        _ if v["ok"] == true => v["result"].clone(),
         _ => {
             assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
             v["error"]["details"]["report"].clone()
@@ -27482,8 +28286,8 @@ fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
         r#"{"kind":"ryueda.rule","format":1,"id":"caps","what":"Nets are named NOPE",
         "severity":"error","select":{"kind":"net"},"require":{"name":"NOPE"}}"#,
     );
-    let e = p.fails(&["check"], "check_failed", 1);
-    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let e = p.check_fails(&["check"]);
+    let schematic = e["schematic"].as_array().unwrap();
     let f = schematic.iter().find(|f| f["code"] == "lint_rule").unwrap();
     assert_eq!(f["severity"], "error");
     assert_eq!(f["details"]["rule"], "project:caps");
@@ -27497,8 +28301,8 @@ fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
         r#"{"kind":"ryueda.rule","format":1,"id":"bad","what":"w",
         "select":{"kind":"track"},"require":{"name":"*"}}"#,
     );
-    let e = p.fails(&["check"], "check_failed", 1);
-    let schematic = e["details"]["report"]["schematic"].as_array().unwrap();
+    let e = p.check_fails(&["check"]);
+    let schematic = e["schematic"].as_array().unwrap();
     let f = schematic
         .iter()
         .find(|f| f["code"] == "rule_invalid")
@@ -27774,8 +28578,8 @@ fn a_floating_input_is_found() {
         refs.contains(&"u90/6".to_owned()),
         "C, a capacitor alone: {f:?}"
     );
-    let e = p.fails(&["check"], "check_failed", 1);
-    let in_check: Vec<&Value> = e["details"]["report"]["schematic"]
+    let e = p.check_fails(&["check"]);
+    let in_check: Vec<&Value> = e["schematic"]
         .as_array()
         .unwrap()
         .iter()
@@ -29578,4 +30382,474 @@ fn without_ryucad_every_model_is_a_placeholder() {
         4,
     );
     assert_eq!(e["details"]["model"], key);
+}
+
+/// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,
+/// and the sides and amplitudes that would fit, which a tune then takes.
+#[test]
+fn tune_no_room_names_its_blocker_and_what_fits() {
+    let p = breakout_with_main();
+    // R1 and R2 20 mm apart (R2 turned so its 3V3 pad faces R1), their
+    // 3V3 pads joined by one straight
+    // track, and a via of sda 0.9 mm off it on one side: 0.6 mm
+    // meanders on that side reach the via.
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "sda", "--at", "6,10.9", "--id", "v9",
+    ]);
+    let l = p.ok(&["board", "length", "main", "--net", "rail:v3v3"]);
+    let length = l["nets"][0]["length_nm"].as_i64().unwrap();
+    let target = format!("{}nm", length + 3_000_000);
+    let tune = |side: &str, amplitude: &str| {
+        p.run_in(
+            &p.direct,
+            "board",
+            &[
+                "board",
+                "tune",
+                "rail:v3v3",
+                "--track",
+                "t1",
+                "--target",
+                &target,
+                "--side",
+                side,
+                "--amplitude",
+                amplitude,
+                "--dry-run",
+            ],
+        )
+    };
+    // The via's side refuses, naming it.
+    let blocked: Vec<(String, Value)> = ["left", "right"]
+        .iter()
+        .map(|s| (s.to_string(), tune(s, "0.6mm")))
+        .filter(|(_, (code, _))| *code != 0)
+        .map(|(s, (_, v))| (s, v))
+        .collect();
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    let (side, e) = &blocked[0];
+    assert_eq!(e["error"]["code"], "tune_no_room", "{e}");
+    let d = &e["error"]["details"];
+    assert_eq!(d["by"], "main:via/v9", "{e}");
+    // What fits: the other side at the asked amplitude, and this side
+    // lower; each is taken as offered.
+    let fits = d["fits"].as_array().unwrap();
+    assert!(!fits.is_empty(), "{e}");
+    for f in fits {
+        let amp = format!("{}nm", f["amplitude_nm"].as_i64().unwrap());
+        let (code, v) = tune(f["side"].as_str().unwrap(), &amp);
+        assert_eq!(code, 0, "{f} from {side}: {v}");
+    }
+    assert!(
+        fits.iter().any(|f| f["side"] == side.as_str()),
+        "a lower meander fits beside the via: {e}"
+    );
+}
+
+/// ryueda 15.E (#1266): with both a pair's gap and width set, the
+/// impedance solve sets the width at the gap; `rules set` and `rules
+/// explain` say the set width gave way, and how to keep it.
+#[test]
+fn rules_set_says_when_pair_width_gives_way() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let overridden = |v: &Value| -> Vec<Value> {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "rule_overridden")
+            .cloned()
+            .collect()
+    };
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pair.gap=0.15mm",
+        "pair.width=0.2mm",
+    ]);
+    let w = overridden(&s);
+    assert!(!w.is_empty(), "{s}");
+    let d = &w[0]["details"];
+    assert_eq!(d["rule"], "pair.width", "{s}");
+    assert_eq!(d["set"], 200_000, "{s}");
+    assert_ne!(d["used"], 200_000, "{s}");
+    assert!(
+        d["source"].as_str().unwrap().starts_with("impedance:"),
+        "{s}"
+    );
+    let m = w[0]["message"].as_str().unwrap();
+    assert!(m.contains("pair.gap") && m.contains("impedance"), "{m}");
+    // explain marks the width that overrides the rule.
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    assert_eq!(overridden(&e).len(), w.len(), "{e}");
+    let layers = e["items"][0]["layers"].as_object().unwrap();
+    assert!(
+        layers.values().any(|l| l["overrides"] == "pair.width"),
+        "{e}"
+    );
+    // The gap unset: the width holds, and nothing is said.
+    let s = p.ok(&["board", "rules", "unset", id, "pair.gap"]);
+    assert!(overridden(&s).is_empty(), "{s}");
+}
+
+/// ryueda 15.E (#1576): a layer's pair rules on the board's defaults,
+/// without `--class`, used for an unclassed pair.
+#[test]
+fn rules_set_layer_pair_on_the_board_defaults() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let s = p.ok(&["board", "rules", "set", id, "layer.top.pair.width=0.25mm"]);
+    assert_eq!(
+        s["file"]["defaults"]["layers"]["top"]["pair"]["width_nm"], 250_000,
+        "{s}"
+    );
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let l = &e["items"][0]["layers"];
+    assert_eq!(l["top"]["width_nm"]["value"], 250_000, "{e}");
+    assert_eq!(l["top"]["width_nm"]["source"], "board", "{e}");
+    assert_ne!(l["in1"]["width_nm"]["value"], 250_000, "{e}");
+    // A class's value outranks it.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "pair.width=0.3mm",
+    ]);
+    for n in ["buck/boot", "buck/ph"] {
+        p.ok(&["net", "edit", n, "--class", "power"]);
+    }
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let top = &e["items"][0]["layers"]["top"]["width_nm"];
+    assert_eq!(top["value"], 300_000, "{e}");
+    assert_eq!(top["source"], "class:power", "{e}");
+}
+
+/// ryueda 15.E: parts searched by part number, the library's offline
+/// and the jlc catalogue's, without regard to case.
+#[test]
+fn parts_search_by_part_number() {
+    let site = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &site.base),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for (name, mpn) in [("R 4k7", "RC0402FR-074K7L"), ("R 10k", "RC0603JR-0710KL")] {
+        p.ok(&[
+            "libcomp",
+            "create",
+            name,
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--footprint",
+            "lib/passives/footprint/r_0402",
+            "--mpn",
+            mpn,
+        ]);
+    }
+    let keys = |v: &Value| -> Vec<String> {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let v = p.ok(&["parts", "search", "mpn^rc0402fr-074"]);
+    assert_eq!(keys(&v), ["lib/self/libcomp/r_4k7"], "{v}");
+    assert_eq!(v["query"]["conditions"], json!(["mpn^rc0402fr-074"]));
+    p.fails(&["parts", "search", "mpn>=RC"], "invalid_param", 1);
+    p.ok(&["parts", "sync", "jlc"]);
+    let v = p.ok(&["parts", "search", "mpn=cl05b104ko5nnnc", "--in", "jlc"]);
+    assert_eq!(keys(&v), ["C1525"], "{v}");
+}
+
+/// The breakout's main board with R1 and R2 placed and one track, `t1`,
+/// joining their 3V3 pads (ryueda 15.E's `--tracks` tests).
+fn breakout_with_a_track() -> Pair {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p
+}
+
+/// ryueda 15.E (#1171): `--tracks` answers each track's points as
+/// coordinates in nm, and their count as `point_count`.
+#[test]
+fn board_show_tracks_answers_geometry() {
+    let p = breakout_with_a_track();
+    let v = p.ok(&["board", "show", "main", "--tracks", "--pads"]);
+    let t = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "t1")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    let points = t["points"].as_array().unwrap();
+    assert!(points.len() >= 2, "{t}");
+    assert_eq!(t["point_count"], points.len(), "{t}");
+    assert_eq!(points[0], t["ends"][0], "{t}");
+    assert_eq!(points[points.len() - 1], t["ends"][1], "{t}");
+    let pad = v["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .cloned()
+        .unwrap();
+    assert_eq!(points[0], pad["at"], "{t} {pad}");
+}
+
+/// ryueda 15.E (#1171): `--tracks --net` and `--near`, each reference
+/// in the forms an agent writes.
+#[test]
+fn board_show_tracks_filters_by_net_and_near() {
+    let p = breakout_with_a_track();
+    p.ok(&[
+        "board", "track", "add", "main", "--net", "sda", "--layer", "top", "--path", "12,16",
+        "16,16", "--id", "t2",
+    ]);
+    let ids = |args: &[&str]| -> Vec<String> {
+        let mut a = vec!["board", "show", "main", "--tracks"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        let mut out: Vec<String> = v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(ids(&[]), ["t1", "t2"]);
+    for net in ["sda", "SDA", "breakout/sda"] {
+        assert_eq!(ids(&["--net", net]), ["t2"], "{net}");
+    }
+    assert_eq!(ids(&["--net", "rail:v3v3"]), ["t1"]);
+    for part in ["R1", "main:R1"] {
+        assert_eq!(ids(&["--near", part]), ["t1"], "{part}");
+    }
+    assert!(ids(&["--net", "sda", "--near", "R1"]).is_empty());
+    p.fails(
+        &["board", "show", "main", "--tracks", "--near", "R99"],
+        "not_found",
+        1,
+    );
+    let (code, _) = p.run_in(
+        &p.direct,
+        "board",
+        &["board", "show", "main", "--net", "sda"],
+    );
+    assert_eq!(code, 2, "--net without --tracks is a usage error");
+}
+
+/// ryueda 15.E (#1481 item 1): `align` by pins, in the slash form too;
+/// the first part is the lead and stays. Two pin aligns that would put
+/// one part on two lines: the first holds, the second names it.
+#[test]
+fn place_align_pin_to_pin() {
+    let p = Pair::breakout();
+    let states = |args: &[&str]| -> Vec<(String, String, String)> {
+        let mut a = vec!["place", "breakout", "--dry-run"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["text"].as_str().unwrap_or("").to_owned(),
+                    i["state"].as_str().unwrap_or("").to_owned(),
+                    i["why"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    };
+    for form in ["align J1.3 U2.2 row", "align J1/3 U2/2 row"] {
+        let s = states(&[form]);
+        assert_eq!(s[0].0, "align J1.3 U2.GND row", "{form}: {s:?}");
+        assert_eq!(s[0].1, "held", "{form}: {s:?}");
+    }
+    let s = states(&["align J1.3 U2.2 row", "align J1.3 U2.5 row"]);
+    assert_eq!(s[0].1, "held", "{s:?}");
+    assert_eq!(s[1].1, "not_held", "{s:?}");
+    assert!(
+        s[1].2.contains("conflicts with align J1.3 U2.GND row"),
+        "{s:?}"
+    );
+}
+
+/// ryueda 15.E (#1481 item 5): releasing instructions re-places only the
+/// parts they named; every other part keeps its place to the nanometre.
+#[test]
+fn releasing_instructions_moves_only_their_parts() {
+    let p = Pair::breakout();
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(
+            &fs::read(p.direct.join("board/blocks/breakout/layout.json")).unwrap(),
+        )
+        .unwrap();
+        l["placed"].clone()
+    };
+    p.ok(&["layout"]);
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "beside R1 J1 right",
+        "near C2 U2",
+        "net SDA label",
+        "align J1 U2 row",
+    ]);
+    assert_eq!(v["added"], json!(["i1", "i2", "i3", "i4"]), "{v}");
+    let before = placed();
+    p.ok(&["place", "breakout", "release i1", "release i4"]);
+    let after = placed();
+    // i1 and i4 name J1, R1 and U2; nothing else moves. U2 is also what
+    // the lasting i2 (near C2 U2) is near: it keeps its place too, where
+    // it was thrown back 210 mm to where it stood before i4, and i2 broke.
+    for (k, was) in before.as_object().unwrap() {
+        if ["j1", "r1"].contains(&k.as_str()) {
+            continue;
+        }
+        assert_eq!(&after[k], was, "{k} moved");
+    }
+    let list = p.ok(&["place", "breakout", "--list"]);
+    for i in list["instructions"].as_array().unwrap() {
+        assert_eq!(i["state"], "held", "{list}");
+    }
+}
+
+/// ryueda 15.E (#1481 item 3): a `net N wire` that isn't held says why in
+/// its own answer, with what that names: here J1 moved ~200 mm off, the
+/// pins too far apart, with the length and the sheet's limit.
+#[test]
+fn net_wire_refusals_name_the_blocker() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let v = p.ok(&["place", "breakout", "--dry-run", "net SDA wire"]);
+    let ins = v["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["text"] == "net SDA wire")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(ins["state"], "not_held", "{ins}");
+    let why = ins["why"].as_str().unwrap();
+    assert!(
+        why.contains("too far apart") && why.contains("mm apart"),
+        "{why}"
+    );
+    let w = &ins["wire"];
+    assert_eq!(w["reason"], "far", "{ins}");
+    assert!(
+        w["length_nm"].as_i64().unwrap() > w["limit_nm"].as_i64().unwrap(),
+        "{ins}"
+    );
+}
+
+/// ryueda 15.E (#1481 item 4): `net N wire force` draws the wire the
+/// limits refused, lists it with its `force`, and a later place keeps it.
+#[test]
+fn net_wire_force_draws_a_long_wire_and_keeps_it() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let held = |v: &Value| {
+        let ins = v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["text"] == "net SDA wire force")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(ins["state"], "held", "{ins}");
+    };
+    let v = p.ok(&["place", "breakout", "net SDA wire force"]);
+    held(&v);
+    let v = p.ok(&["place", "breakout", "--move", "shift J1 up 1"]);
+    held(&v);
 }
