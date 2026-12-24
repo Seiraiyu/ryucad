@@ -534,6 +534,14 @@ impl Judged {
                     touched.extend(n.cloned());
                 }
             }
+            // Each number's written items, built once (#2070: scanning the
+            // write once per touched number was quadratic in a first import).
+            let mut written_as: BTreeMap<&String, Vec<&Id>> = BTreeMap::new();
+            for id in ids {
+                if let Some(i) = now(id) {
+                    written_as.entry(&i.number).or_default().push(id);
+                }
+            }
             let mut members: BTreeSet<Id> = BTreeSet::new();
             for n in &touched {
                 let mut v: Vec<Id> = self
@@ -542,11 +550,13 @@ impl Judged {
                     .map(|v| v.iter().filter(|id| !ids.contains(*id)).cloned().collect())
                     .unwrap_or_default();
                 members.extend(self.numbers.get(n).into_iter().flatten().cloned());
-                for id in ids {
-                    if now(id).is_some_and(|i| &i.number == n) {
-                        v.push(id.clone());
-                    }
-                }
+                v.extend(
+                    written_as
+                        .get(n)
+                        .into_iter()
+                        .flatten()
+                        .map(|id| (*id).clone()),
+                );
                 v.sort();
                 members.extend(v.iter().cloned());
                 u.numbers.insert(n.clone(), v);
@@ -883,5 +893,57 @@ pub(crate) mod tests {
             refused > 25 && refused < 220,
             "both kinds of write: {refused} refused"
         );
+    }
+
+    /// #2070: one write of 40 new items, in groups sharing new numbers and
+    /// some taking numbers the catalogue already has, is judged as a whole
+    /// judge judges it (the duplicates pass reads each number's written
+    /// items from one map, not by scanning the write per number).
+    #[test]
+    fn a_write_of_many_items_sharing_numbers_is_judged_as_a_whole() {
+        let (files, _) = crate::testing::structure("many", 60);
+        let mut cat = Catalogue::load(&files).unwrap();
+        let cx = Context::default();
+        let mut j = Judged::of(&files, &cat, &cx);
+        let taken: Vec<String> = cat
+            .items
+            .values()
+            .take(5)
+            .map(|i| i.number.clone())
+            .collect();
+        let mut writes = Vec::new();
+        for k in 0..40u64 {
+            let id = Id::parse(&crate::ids::text((0xabc0_0000 + k) << 8), "item").unwrap();
+            let number = if k % 8 == 0 {
+                taken[(k / 8) as usize % taken.len()].clone()
+            } else {
+                format!("NEW-{}", k / 3)
+            };
+            writes.push((
+                crate::ids::item_path(&id),
+                Some(Item::new(&number).to_text()),
+            ));
+        }
+        let mut after_files = files.clone();
+        for (p, t) in &writes {
+            after_files.insert(p.clone(), t.clone().unwrap().into_bytes());
+        }
+        let undo = cat.apply_writes(&writes).expect("item files only");
+        assert_eq!(undo.items.len(), 40, "every item new");
+        let u = j.after(&after_files, &undo.items, &cat);
+        let whole = crate::judge::all(&after_files, &cat, &cx);
+        assert_eq!(
+            json(&j.added_errors(&u)),
+            json(&crate::write::added_errors(&j.faults(), &whole)),
+            "what is refused"
+        );
+        assert!(
+            whole
+                .iter()
+                .any(|f| f.error.code == crate::error::Code::PartNumberDuplicate),
+            "the write makes duplicates"
+        );
+        j.apply(u);
+        assert_eq!(json(&j.faults()), json(&whole), "the findings");
     }
 }
