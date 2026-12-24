@@ -10,28 +10,55 @@
 //! to the measured floor by the coxswain (2026-12-23). Stars have several
 //! folds and concave stretches whose parts cross in ways the elliptic
 //! prism doesn't, and most refuse `Uncertain` (the follow-up issue). The
-//! seeds are pinned, so the floor measures regressions: at least 10 of
-//! the 120 cases built, and none `Topology(Inconsistent)`.
+//! seeds are pinned, so the floor measures regressions, and no case may
+//! refuse `Topology(Inconsistent)`.
+//!
+//! Two sizes (#2066: the whole census took about 54 minutes of each
+//! release-suite job). By default, the gate: the five seeds in
+//! [`GATE_SEEDS`], 25 cases in about half a minute, with at least 3
+//! built. With `RYUKEI_FOLD_CENSUS=1`, all 24 seeds, 120 cases, with at
+//! least 10 built, and the elliptic prism grown back from 0.45 (see
+//! `global_offsets`), which bars.yml runs on its runner:
+//! `crate ryukei, test fold_offset_props, bars RYUKEI_FOLD_CENSUS, runs 1`.
 //!
 //! The spline ellipsoids of plan 1669's Task 7 are left to the follow-up
 //! with its end-to-end case (their regular part's offset crosses
 //! itself). Release only: its own step in full.yml.
 
 use ryukei::Error;
+use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
+use ryukei::geom::Rigid;
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
 use ryukei::name::OpKey;
 use ryukei::offset::{OffsetSpec, offset_body};
 use ryukei::topo::Body;
-use ryukei_testkit::folds::fold_prism;
+use ryukei_testkit::folds::{elliptic_prism, eroded_ellipse, fold_prism};
+use ryukei_testkit::prisms::grown_volume;
 use std::collections::BTreeMap;
 
 const SEEDS: u64 = 24;
+/// The gate's seeds (#2066), the cheapest that still take every path of
+/// the census: 6, 7 and 9 each build one case (6 at 0.7 of the way, 7
+/// and 9 at 0.9), checked against their erosions, after refusals at
+/// smaller fractions, so volumes are compared only where they exist; 13
+/// and 23 refuse all five `Uncertain`. 31.D's census took 3, 10, 6, 6
+/// and 4 s of offsets on them (cox-worker-3); the rest took up to 285 s.
+const GATE_SEEDS: [u64; 5] = [6, 7, 9, 13, 23];
+
+/// Whether the whole census runs (`RYUKEI_FOLD_CENSUS=1`), not the gate.
+fn census() -> bool {
+    std::env::var("RYUKEI_FOLD_CENSUS").as_deref() == Ok("1")
+}
 const FRACTIONS: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
 const H: f64 = 2.0;
 
 fn volume(b: &Body) -> f64 {
-    let m = tessellate(b, &MeshParams::new(5e-4, 0.1)).unwrap();
+    volume_at(b, 5e-4)
+}
+
+fn volume_at(b: &Body, chord: f64) -> f64 {
+    let m = tessellate(b, &MeshParams::new(chord, 0.1)).unwrap();
     assert!(m.faults.is_empty(), "{:?}", m.faults);
     check_mesh(b, &m).unwrap();
     m.welded_triangles()
@@ -50,7 +77,12 @@ fn volume(b: &Body) -> f64 {
 fn star_prisms_shrunk_through_their_folds() {
     let (mut built, mut refused) = (0usize, 0usize);
     let mut outcomes: BTreeMap<String, usize> = BTreeMap::new();
-    for seed in 0..SEEDS {
+    let (seeds, floor): (Vec<u64>, usize) = if census() {
+        ((0..SEEDS).collect(), 10)
+    } else {
+        (GATE_SEEDS.to_vec(), 3)
+    };
+    for seed in seeds {
         let p = fold_prism(OpKey(0xf0), seed, H).expect("a star prism");
         if p.min_radius >= p.inradius {
             println!("seed {seed}: no fold before it vanishes");
@@ -101,5 +133,45 @@ fn star_prisms_shrunk_through_their_folds() {
         }
     }
     println!("built {built}, refused {refused}: {outcomes:?}");
-    assert!(built >= 10, "built {built}, refused {refused}");
+    assert!(built >= floor, "built {built}, refused {refused}");
+}
+
+/// Census only (#2066): `global_offsets`' elliptic prism shrunk past its
+/// ends and grown back, by 0.45 rather than the gate's 0.42. The grow
+/// and the grown body's self-intersection check took about 12 minutes
+/// (ryukei 36.B). Grown by Steiner's formula from the shrunk section's
+/// area and perimeter, and inside the original.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn an_elliptic_prism_shrunk_by_045_and_grown_back() {
+    if !census() {
+        println!("the gate: RYUKEI_FOLD_CENSUS=1 runs it");
+        return;
+    }
+    let (a, b, h, d) = (1.0, 0.6, 1.0, 0.45);
+    let p = elliptic_prism(OpKey(0xc0), a, b, h).unwrap();
+    let by = |distance| OffsetSpec {
+        distance,
+        faces: Vec::new(),
+    };
+    let (shrunk, _) = offset_body(OpKey(0xc1), &p, &by(-d)).unwrap();
+    let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(d)).unwrap();
+    assert_eq!(check(&back), []);
+    assert_eq!(check_intersections(&back), []);
+    let (area, perimeter) = eroded_ellipse(a, b, d, 4096).unwrap();
+    let want = grown_volume(area, perimeter, h - 2.0 * d, d);
+    let got = volume_at(&back, 2e-4);
+    assert!((got - want).abs() <= 5e-4 * want, "{got} against {want}");
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &p,
+        place: Rigid::IDENTITY,
+    };
+    match boolean(OpKey(0xc3), BooleanOp::Subtract, &back, &[tool]) {
+        Ok((rest, _)) => assert!(volume_at(&rest, 2e-4).abs() < 1e-6),
+        Err(e) => assert!(matches!(e, Error::InvalidBoolean(_)), "{e:?}"),
+    }
 }
