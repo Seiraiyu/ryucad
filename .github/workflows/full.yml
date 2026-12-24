@@ -333,7 +333,7 @@ jobs:
       - if: matrix.part != 1
         # Timing bars out of this gate (release 13, the owner's choice A):
         # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
-        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars
+        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars
       # Plan 8.D: the RP2040's board replayed both ways, clean and exported
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
       - if: matrix.part != 1
@@ -570,7 +570,7 @@ jobs:
         with:
           path: .devcontainer/debs/*.deb
           key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      # The devcontainer's work in six steps, so a runner that dies (out of
+      # The devcontainer's work in steps (ryueda's in its own job), so a runner that dies (out of
       # disk or memory, as v0.9.0-pre.1's did twice, its one step's log
       # lost with it) names its step and keeps the others' logs. Each
       # builds the image from Docker's layer cache after the first, and
@@ -617,6 +617,39 @@ jobs:
             df -h / && free -m
             exit $failed
           push: never
+
+
+  devcontainer-ryueda:
+    # ryueda's devcontainer checks (gerbv, kicad-cli, the pinned KiCad and
+    # Altium corpus, IPC-2581's schema), apart from the devcontainer's own
+    # tests: the workspace step alone ran 4 h 45 min of the 345, and the
+    # job was cancelled in the pinned corpus (v0.13.0-pre.2, run
+    # 51468496704), as #1540 split the assemblies for. Each step builds
+    # ryueda in release from nothing either way.
+    name: devcontainer ryueda
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
+          docker image prune --all --force
+          sudo apt-get clean
+          df -h /
+      - id: debs
+        uses: actions/cache/restore@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+      - if: steps.debs.outputs.cache-hit != 'true'
+        run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
+      - if: steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
       - name: ryueda's package read by gerbv
         uses: devcontainers/ci@v0.3
         with:
