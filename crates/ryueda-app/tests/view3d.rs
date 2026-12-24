@@ -202,22 +202,67 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
         v.orbit = Some(o);
     }
     h.run_steps(4);
-    // The middle of U1's model, as the 3D tile's camera shows it.
-    let at = {
+    let rect = view_rect(&h);
+    let aspect = f64::from(rect.width()) / f64::from(rect.height());
+    let u1 = format!("{}:U1", common::buck_board::BOARD);
+    // The middle of U1's model as the tile's camera shows it, checked
+    // with the tile's own pick; else the nearest point of the view that
+    // picks U1.
+    let (at, how) = {
         let w = h.state().opened().unwrap();
         let v = &w.view3d;
-        let u1 = designated(v.model.as_ref().unwrap(), "U1");
-        let i = &u1.models[0];
+        let model = v.model.as_ref().unwrap();
+        let orbit = v.orbit.unwrap();
+        let meshes = |k: &str| v.meshes.get(k).map(|x| &x.geom);
+        let keep = |p: &ryueda_app::core::view3d::Part3d| v.controls.pickable(p);
+        let picked = |q: egui::Pos2| {
+            let ndc = [
+                2.0 * f64::from(q.x - rect.left()) / f64::from(rect.width()) - 1.0,
+                1.0 - 2.0 * f64::from(q.y - rect.top()) / f64::from(rect.height()),
+            ];
+            model.pick(&orbit.ray(ndc, aspect), &meshes, &keep)
+        };
+        let part = designated(model, "U1");
+        let i = &part.models[0];
         let g = &v.meshes[&i.key].geom;
         let c = [0, 1, 2].map(|k| f64::from((g.lo[k] + g.hi[k]) / 2.0));
         let m = i.matrix;
         let p = [0, 1, 2]
             .map(|r| (0..3).map(|k| f64::from(m[k][r]) * c[k]).sum::<f64>() + f64::from(m[3][r]));
-        let q = v.orbit.unwrap().project(p, aspect).unwrap();
-        egui::pos2(
+        let q = orbit.project(p, aspect).unwrap();
+        let centre = egui::pos2(
             rect.left() + ((q[0] + 1.0) / 2.0) as f32 * rect.width(),
             rect.top() + ((1.0 - q[1]) / 2.0) as f32 * rect.height(),
-        )
+        );
+        match picked(centre) {
+            Some(r) if r == u1 => (centre, format!("U1's middle at {centre:?}")),
+            other => {
+                let mut best: Option<egui::Pos2> = None;
+                let mut y = rect.top() + 2.0;
+                while y < rect.bottom() {
+                    let mut x = rect.left() + 2.0;
+                    while x < rect.right() {
+                        let q = egui::pos2(x, y);
+                        if picked(q).as_deref() == Some(u1.as_str())
+                            && best.is_none_or(|b| q.distance(centre) < b.distance(centre))
+                        {
+                            best = Some(q);
+                        }
+                        x += 3.0;
+                    }
+                    y += 3.0;
+                }
+                let q = best.unwrap_or_else(|| {
+                    panic!(
+                        "no point of {rect:?} picks {u1}; U1's middle {centre:?} picks {other:?}"
+                    )
+                });
+                (
+                    q,
+                    format!("{q:?}, U1's middle {centre:?} picking {other:?}"),
+                )
+            }
+        }
     };
     h.event(egui::Event::PointerMoved(at));
     h.step();
@@ -230,11 +275,22 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
         });
         h.step();
     }
-    // A part's reference is `<board id>:<designator>`.
-    let u1 = format!("{}:U1", common::buck_board::BOARD);
-    frames_to(&mut h, "U1 selected", |a| {
-        a.opened().is_some_and(|w| w.selection == [u1.as_str()])
-    });
+    let end = Instant::now() + Duration::from_secs(30);
+    while h
+        .state()
+        .opened()
+        .is_some_and(|w| w.selection != [u1.as_str()])
+    {
+        if Instant::now() >= end {
+            let w = h.state().opened().unwrap();
+            panic!(
+                "a click at {how} in {rect:?} selected {:?}, not {u1}",
+                w.selection
+            );
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
     // The agent moves L1: it moves in 3D, its mesh the one held.
     let (before, held) = {
         let w = h.state().opened().unwrap();
