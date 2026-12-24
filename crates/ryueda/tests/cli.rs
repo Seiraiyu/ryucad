@@ -29435,3 +29435,473 @@ fn a_request_pins_a_library_object_both_ways() {
     );
     assert!(e["message"].as_str().unwrap().contains("nope"), "{e}");
 }
+
+/// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,
+/// and the sides and amplitudes that would fit, which a tune then takes.
+#[test]
+fn tune_no_room_names_its_blocker_and_what_fits() {
+    let p = breakout_with_main();
+    // R1 and R2 20 mm apart (R2 turned so its 3V3 pad faces R1), their
+    // 3V3 pads joined by one straight
+    // track, and a via of sda 0.9 mm off it on one side: 0.6 mm
+    // meanders on that side reach the via.
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p.ok(&[
+        "board", "via", "add", "main", "--net", "sda", "--at", "6,10.9", "--id", "v9",
+    ]);
+    let l = p.ok(&["board", "length", "main", "--net", "rail:v3v3"]);
+    let length = l["nets"][0]["length_nm"].as_i64().unwrap();
+    let target = format!("{}nm", length + 3_000_000);
+    let tune = |side: &str, amplitude: &str| {
+        p.run_in(
+            &p.direct,
+            "board",
+            &[
+                "board",
+                "tune",
+                "rail:v3v3",
+                "--track",
+                "t1",
+                "--target",
+                &target,
+                "--side",
+                side,
+                "--amplitude",
+                amplitude,
+                "--dry-run",
+            ],
+        )
+    };
+    // The via's side refuses, naming it.
+    let blocked: Vec<(String, Value)> = ["left", "right"]
+        .iter()
+        .map(|s| (s.to_string(), tune(s, "0.6mm")))
+        .filter(|(_, (code, _))| *code != 0)
+        .map(|(s, (_, v))| (s, v))
+        .collect();
+    assert_eq!(blocked.len(), 1, "{blocked:?}");
+    let (side, e) = &blocked[0];
+    assert_eq!(e["error"]["code"], "tune_no_room", "{e}");
+    let d = &e["error"]["details"];
+    assert_eq!(d["by"], "main:via/v9", "{e}");
+    // What fits: the other side at the asked amplitude, and this side
+    // lower; each is taken as offered.
+    let fits = d["fits"].as_array().unwrap();
+    assert!(!fits.is_empty(), "{e}");
+    for f in fits {
+        let amp = format!("{}nm", f["amplitude_nm"].as_i64().unwrap());
+        let (code, v) = tune(f["side"].as_str().unwrap(), &amp);
+        assert_eq!(code, 0, "{f} from {side}: {v}");
+    }
+    assert!(
+        fits.iter().any(|f| f["side"] == side.as_str()),
+        "a lower meander fits beside the via: {e}"
+    );
+}
+
+/// ryueda 15.E (#1266): with both a pair's gap and width set, the
+/// impedance solve sets the width at the gap; `rules set` and `rules
+/// explain` say the set width gave way, and how to keep it.
+#[test]
+fn rules_set_says_when_pair_width_gives_way() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let overridden = |v: &Value| -> Vec<Value> {
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "rule_overridden")
+            .cloned()
+            .collect()
+    };
+    let s = p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "pair.gap=0.15mm",
+        "pair.width=0.2mm",
+    ]);
+    let w = overridden(&s);
+    assert!(!w.is_empty(), "{s}");
+    let d = &w[0]["details"];
+    assert_eq!(d["rule"], "pair.width", "{s}");
+    assert_eq!(d["set"], 200_000, "{s}");
+    assert_ne!(d["used"], 200_000, "{s}");
+    assert!(
+        d["source"].as_str().unwrap().starts_with("impedance:"),
+        "{s}"
+    );
+    let m = w[0]["message"].as_str().unwrap();
+    assert!(m.contains("pair.gap") && m.contains("impedance"), "{m}");
+    // explain marks the width that overrides the rule.
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    assert_eq!(overridden(&e).len(), w.len(), "{e}");
+    let layers = e["items"][0]["layers"].as_object().unwrap();
+    assert!(
+        layers.values().any(|l| l["overrides"] == "pair.width"),
+        "{e}"
+    );
+    // The gap unset: the width holds, and nothing is said.
+    let s = p.ok(&["board", "rules", "unset", id, "pair.gap"]);
+    assert!(overridden(&s).is_empty(), "{s}");
+}
+
+/// ryueda 15.E (#1576): a layer's pair rules on the board's defaults,
+/// without `--class`, used for an unclassed pair.
+#[test]
+fn rules_set_layer_pair_on_the_board_defaults() {
+    let p = Pair::buck_paired();
+    let id = buck_board::BOARD;
+    let s = p.ok(&["board", "rules", "set", id, "layer.top.pair.width=0.25mm"]);
+    assert_eq!(
+        s["file"]["defaults"]["layers"]["top"]["pair"]["width_nm"], 250_000,
+        "{s}"
+    );
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let l = &e["items"][0]["layers"];
+    assert_eq!(l["top"]["width_nm"]["value"], 250_000, "{e}");
+    assert_eq!(l["top"]["width_nm"]["source"], "board", "{e}");
+    assert_ne!(l["in1"]["width_nm"]["value"], 250_000, "{e}");
+    // A class's value outranks it.
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "power",
+        "pair.width=0.3mm",
+    ]);
+    for n in ["buck/boot", "buck/ph"] {
+        p.ok(&["net", "edit", n, "--class", "power"]);
+    }
+    let e = p.ok(&["board", "rules", "explain", id, "buck/boot"]);
+    let top = &e["items"][0]["layers"]["top"]["width_nm"];
+    assert_eq!(top["value"], 300_000, "{e}");
+    assert_eq!(top["source"], "class:power", "{e}");
+}
+
+/// ryueda 15.E: parts searched by part number, the library's offline
+/// and the jlc catalogue's, without regard to case.
+#[test]
+fn parts_search_by_part_number() {
+    let site = fake_jlc::start("2026-11-06T11:33:30+00:00", std::time::Duration::ZERO);
+    let p = Pair::with_resistor_in(Pair::with_env(&[
+        ("RYUEDA_JLC_URL", &site.base),
+        ("RYUEDA_NOW", "1793964810"),
+    ]));
+    for (name, mpn) in [("R 4k7", "RC0402FR-074K7L"), ("R 10k", "RC0603JR-0710KL")] {
+        p.ok(&[
+            "libcomp",
+            "create",
+            name,
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--footprint",
+            "lib/passives/footprint/r_0402",
+            "--mpn",
+            mpn,
+        ]);
+    }
+    let keys = |v: &Value| -> Vec<String> {
+        v["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["key"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let v = p.ok(&["parts", "search", "mpn^rc0402fr-074"]);
+    assert_eq!(keys(&v), ["lib/self/libcomp/r_4k7"], "{v}");
+    assert_eq!(v["query"]["conditions"], json!(["mpn^rc0402fr-074"]));
+    p.fails(&["parts", "search", "mpn>=RC"], "invalid_param", 1);
+    p.ok(&["parts", "sync", "jlc"]);
+    let v = p.ok(&["parts", "search", "mpn=cl05b104ko5nnnc", "--in", "jlc"]);
+    assert_eq!(keys(&v), ["C1525"], "{v}");
+}
+
+/// The breakout's main board with R1 and R2 placed and one track, `t1`,
+/// joining their 3V3 pads (ryueda 15.E's `--tracks` tests).
+fn breakout_with_a_track() -> Pair {
+    let p = breakout_with_main();
+    p.ok(&["board", "place", "main", "R1", "--at", "4,10"]);
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R2",
+        "--at",
+        "24,10",
+        "--rotation",
+        "180",
+    ]);
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--net",
+        "rail:v3v3",
+        "--layer",
+        "top",
+        "--path",
+        "R1/2",
+        "R2/2",
+        "--width",
+        "0.2mm",
+        "--id",
+        "t1",
+    ]);
+    p
+}
+
+/// ryueda 15.E (#1171): `--tracks` answers each track's points as
+/// coordinates in nm, and their count as `point_count`.
+#[test]
+fn board_show_tracks_answers_geometry() {
+    let p = breakout_with_a_track();
+    let v = p.ok(&["board", "show", "main", "--tracks", "--pads"]);
+    let t = v["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "t1")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    let points = t["points"].as_array().unwrap();
+    assert!(points.len() >= 2, "{t}");
+    assert_eq!(t["point_count"], points.len(), "{t}");
+    assert_eq!(points[0], t["ends"][0], "{t}");
+    assert_eq!(points[points.len() - 1], t["ends"][1], "{t}");
+    let pad = v["pads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["reference"] == "main:R1/2")
+        .cloned()
+        .unwrap();
+    assert_eq!(points[0], pad["at"], "{t} {pad}");
+}
+
+/// ryueda 15.E (#1171): `--tracks --net` and `--near`, each reference
+/// in the forms an agent writes.
+#[test]
+fn board_show_tracks_filters_by_net_and_near() {
+    let p = breakout_with_a_track();
+    p.ok(&[
+        "board", "track", "add", "main", "--net", "sda", "--layer", "top", "--path", "12,16",
+        "16,16", "--id", "t2",
+    ]);
+    let ids = |args: &[&str]| -> Vec<String> {
+        let mut a = vec!["board", "show", "main", "--tracks"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        let mut out: Vec<String> = v["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["id"].as_str().unwrap().to_owned())
+            .collect();
+        out.sort();
+        out
+    };
+    assert_eq!(ids(&[]), ["t1", "t2"]);
+    for net in ["sda", "SDA", "breakout/sda"] {
+        assert_eq!(ids(&["--net", net]), ["t2"], "{net}");
+    }
+    assert_eq!(ids(&["--net", "rail:v3v3"]), ["t1"]);
+    for part in ["R1", "main:R1"] {
+        assert_eq!(ids(&["--near", part]), ["t1"], "{part}");
+    }
+    assert!(ids(&["--net", "sda", "--near", "R1"]).is_empty());
+    p.fails(
+        &["board", "show", "main", "--tracks", "--near", "R99"],
+        "not_found",
+        1,
+    );
+    let (code, _) = p.run_in(
+        &p.direct,
+        "board",
+        &["board", "show", "main", "--net", "sda"],
+    );
+    assert_eq!(code, 2, "--net without --tracks is a usage error");
+}
+
+/// ryueda 15.E (#1481 item 1): `align` by pins, in the slash form too;
+/// the first part is the lead and stays. Two pin aligns that would put
+/// one part on two lines: the first holds, the second names it.
+#[test]
+fn place_align_pin_to_pin() {
+    let p = Pair::breakout();
+    let states = |args: &[&str]| -> Vec<(String, String, String)> {
+        let mut a = vec!["place", "breakout", "--dry-run"];
+        a.extend_from_slice(args);
+        let v = p.ok(&a);
+        v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["text"].as_str().unwrap_or("").to_owned(),
+                    i["state"].as_str().unwrap_or("").to_owned(),
+                    i["why"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    };
+    for form in ["align J1.3 U2.2 row", "align J1/3 U2/2 row"] {
+        let s = states(&[form]);
+        assert_eq!(s[0].0, "align J1.3 U2.GND row", "{form}: {s:?}");
+        assert_eq!(s[0].1, "held", "{form}: {s:?}");
+    }
+    let s = states(&["align J1.3 U2.2 row", "align J1.3 U2.5 row"]);
+    assert_eq!(s[0].1, "held", "{s:?}");
+    assert_eq!(s[1].1, "not_held", "{s:?}");
+    assert!(
+        s[1].2.contains("conflicts with align J1.3 U2.GND row"),
+        "{s:?}"
+    );
+}
+
+/// ryueda 15.E (#1481 item 5): releasing instructions re-places only the
+/// parts they named; every other part keeps its place to the nanometre.
+#[test]
+fn releasing_instructions_moves_only_their_parts() {
+    let p = Pair::breakout();
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(
+            &fs::read(p.direct.join("board/blocks/breakout/layout.json")).unwrap(),
+        )
+        .unwrap();
+        l["placed"].clone()
+    };
+    p.ok(&["layout"]);
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "beside R1 J1 right",
+        "near C2 U2",
+        "net SDA label",
+        "align J1 U2 row",
+    ]);
+    assert_eq!(v["added"], json!(["i1", "i2", "i3", "i4"]), "{v}");
+    let before = placed();
+    p.ok(&["place", "breakout", "release i1", "release i4"]);
+    let after = placed();
+    // i1 and i4 name J1, R1 and U2; nothing else moves. U2 is also what
+    // the lasting i2 (near C2 U2) is near: it keeps its place too, where
+    // it was thrown back 210 mm to where it stood before i4, and i2 broke.
+    for (k, was) in before.as_object().unwrap() {
+        if ["j1", "r1"].contains(&k.as_str()) {
+            continue;
+        }
+        assert_eq!(&after[k], was, "{k} moved");
+    }
+    let list = p.ok(&["place", "breakout", "--list"]);
+    for i in list["instructions"].as_array().unwrap() {
+        assert_eq!(i["state"], "held", "{list}");
+    }
+}
+
+/// ryueda 15.E (#1481 item 3): a `net N wire` that isn't held says why in
+/// its own answer, with what that names: here J1 moved ~200 mm off, the
+/// pins too far apart, with the length and the sheet's limit.
+#[test]
+fn net_wire_refusals_name_the_blocker() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let v = p.ok(&["place", "breakout", "--dry-run", "net SDA wire"]);
+    let ins = v["instructions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["text"] == "net SDA wire")
+        .cloned()
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(ins["state"], "not_held", "{ins}");
+    let why = ins["why"].as_str().unwrap();
+    assert!(
+        why.contains("too far apart") && why.contains("mm apart"),
+        "{why}"
+    );
+    let w = &ins["wire"];
+    assert_eq!(w["reason"], "far", "{ins}");
+    assert!(
+        w["length_nm"].as_i64().unwrap() > w["limit_nm"].as_i64().unwrap(),
+        "{ins}"
+    );
+}
+
+/// ryueda 15.E (#1481 item 4): `net N wire force` draws the wire the
+/// limits refused, lists it with its `force`, and a later place keeps it.
+#[test]
+fn net_wire_force_draws_a_long_wire_and_keeps_it() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let held = |v: &Value| {
+        let ins = v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["text"] == "net SDA wire force")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(ins["state"], "held", "{ins}");
+    };
+    let v = p.ok(&["place", "breakout", "net SDA wire force"]);
+    held(&v);
+    let v = p.ok(&["place", "breakout", "--move", "shift J1 up 1"]);
+    held(&v);
+}

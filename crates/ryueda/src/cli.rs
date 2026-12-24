@@ -484,12 +484,16 @@ enum Command {
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
-    /// STEPS" (a move only), "release X...|ID|net:N", "region TITLE X...",
-    /// "region none X...", "region REGION title TITLE" ("region rename
+    /// STEPS" (a move only; a step is 1.27 mm, half the 2.54 mm pin
+    /// pitch, or a length of whole steps: 10.16mm), "release
+    /// X...|ID|net:N", "region TITLE X...", "region none X...", "region REGION title TITLE" ("region rename
     /// REGION TITLE" reads so), "paper SHEET SIZE [landscape|portrait]".
     /// X is a part by designator (U3), unit (U1:2), instance
     /// (instance:<id>), port (port:SDA) or region (region:r2 or its
-    /// title); pins as U3.VDD or U3.4; nets by name or rail:<name>.
+    /// title); pins as U3.VDD, U3.4 or U3/4; nets by name or
+    /// rail:<name>. align's first part is the lead and stays, the others
+    /// move onto its line: by pins (align U1.5 J1.3 row puts J1.3 level
+    /// with U1.5) or by body middles.
     Place {
         block: String,
         instructions: Vec<String>,
@@ -1891,7 +1895,9 @@ enum PropsCmd {
 #[derive(Subcommand)]
 enum PartsCmd {
     /// Parts by category and conditions: name=value, name>=value,
-    /// name<=value or name~text, each name in the part vocabulary.
+    /// name<=value or name~text, each name in the part vocabulary; and the
+    /// text fields, without regard to case: mpn=, mpn~ and mpn^ (starts
+    /// with), manufacturer= and manufacturer~, description~.
     Search {
         /// A category first if wanted (capacitor), then conditions.
         terms: Vec<String>,
@@ -2530,7 +2536,7 @@ enum RulesCmd {
         #[arg(long)]
         builtin: bool,
     },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
     #[command(allow_missing_positional = true)]
     Set {
         /// The board's ID; the project's only board when left out.
@@ -2928,7 +2934,9 @@ enum BoardCmd {
     },
     /// A board: its file, each occurrence's placement, with --pads every
     /// pad, with --pours every pour as filled, with --tracks every track
-    /// (with its ends) and with --vias every via.
+    /// (its corners in nm as `points`, their count as `point_count`, a
+    /// path's arcs by their mids as `arcs`, and its ends) and with --vias
+    /// every via.
     Show {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -2944,6 +2952,14 @@ enum BoardCmd {
         /// or pad's (C4/1) copper, as you'd delete them to re-route it.
         #[arg(long = "ref", value_name = "REF", requires = "tracks")]
         at: Option<String>,
+        /// With --tracks: only the tracks on this net (SDA, rail:3V3,
+        /// breakout/sda).
+        #[arg(long, value_name = "NET", requires = "tracks")]
+        net: Option<String>,
+        /// With --tracks: only the tracks with a point within this part's
+        /// courtyard or on its pads (R1, main:R1).
+        #[arg(long, value_name = "REF", requires = "tracks")]
+        near: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -5501,6 +5517,11 @@ enum LintCmd {
     /// and preferred styles (resistor=us|iec, local_nets=wires|labels|grouped);
     /// `default` for a value puts it back; repeat each.
     Configure {
+        /// A rule's weight: how much its findings count in the score of
+        /// the drawn sheet. Weights don't steer the router or the layout:
+        /// to draw a net another way, give `place` an instruction (`net
+        /// N wire force` draws a wire the crowding and length limits
+        /// refused).
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]
         weight: Vec<(String, String)>,
         #[arg(long = "severity", value_parser = pair, value_name = "CODE=LEVEL")]
@@ -7307,7 +7328,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }) => {
             // A first word with no operator in it is the category.
             let (category, conditions) = match terms.split_first() {
-                Some((first, rest)) if !first.contains(['=', '<', '>', '~']) => {
+                Some((first, rest)) if !first.contains(['=', '<', '>', '~', '^']) => {
                     (Some(first.clone()), rest.to_vec())
                 }
                 _ => (None, terms.clone()),
@@ -8583,6 +8604,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks,
             vias,
             at,
+            net,
+            near,
             rev,
         }) => Request::BoardShow {
             board: board.clone().into(),
@@ -8591,6 +8614,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: *tracks,
             vias: *vias,
             at: at.clone(),
+            net: net.clone(),
+            near: near.clone(),
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {

@@ -1431,9 +1431,23 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
-        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias, at.as_deref())
-            .map(Answer::json),
+        } => crate::board::cmd::show(
+            p,
+            &board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
+        )
+        .map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -3719,6 +3733,8 @@ fn dispatch(
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
         } => crate::board::cmd::show(
             session.project(),
@@ -3727,7 +3743,11 @@ fn dispatch(
             pours,
             tracks,
             vias,
-            at.as_deref(),
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
         ),
         Request::BlockCreate {
             name,

@@ -1334,6 +1334,11 @@ details! {
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),
         key("by", Any, "The instruction it gave way to, by ID; null where it couldn't hold at all."),
+        key("set", Num, "For a set rule the solve gave way: the value set, in nanometres."),
+        key("used", Num, "The value used instead, in nanometres."),
+        key("source", Str, "What the used value came from, such as `impedance:coupled-coated-microstrip`."),
+        key("net", Str, "The net it was solved for."),
+        key("layer", Str, "The copper layer it was solved on."),
     ],
     HarnessInvalid => [
         key("harness", Str, "The harness type, by its reference."),
@@ -1542,6 +1547,11 @@ details! {
         key("segment", Num, "The segment's index."),
         key("available_nm", Num, "The length the legal meanders could add."),
         key("by", Str, "What blocked the next meander, by its board reference."),
+        key(
+            "fits",
+            Arr,
+            "What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).",
+        ),
     ],
     TuneShort => [
         key("track", Str, "The track, by its board reference."),
@@ -1663,6 +1673,8 @@ details! {
             Str,
             "Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.",
         ),
+        key("gap_nm", Num, "The connection's thermal gap (ryueda 15.E)."),
+        key("spoke_nm", Num, "The connection's spoke width (ryueda 15.E)."),
     ],
     PourNeck => [
         key("net", Str, "The pour's net."),

@@ -57,8 +57,8 @@ fn refused(reason: &str, message: &str) -> Error {
         .with("reason", reason)
 }
 
-/// The words a keyword search sends: the category's, then each `=` and
-/// `~` condition's value as asked. `>=` and `<=` are judged here only.
+/// The words a keyword search sends: the category's, then each `=`, `~`
+/// and `^` condition's value as asked. `>=` and `<=` are judged here only.
 pub fn keywords(q: &Query) -> String {
     let mut words: Vec<String> = Vec::new();
     match q.category {
@@ -67,7 +67,7 @@ pub fn keywords(q: &Query) -> String {
         Some(c) => words.push(c.as_str().to_owned()),
     }
     for c in &q.conditions {
-        if matches!(c.op, Op::Eq | Op::Contains) {
+        if matches!(c.op, Op::Eq | Op::Contains | Op::Prefix) {
             words.push(c.text.trim().to_owned());
         }
     }
@@ -526,5 +526,6 @@ mod tests {
             "ferrite bead 0603"
         );
         assert_eq!(keywords(&q(None, &[])), "");
+        assert_eq!(keywords(&q(None, &["mpn^RC0402"])), "RC0402");
     }
 }

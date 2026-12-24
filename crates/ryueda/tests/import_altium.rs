@@ -462,7 +462,7 @@ fn minimal_clean_matches_its_odb() {
             .unwrap()
             .iter()
             .filter(|t| t["layer"] == *layer)
-            .map(|t| t["points"].as_u64().unwrap() as usize - 1)
+            .map(|t| t["point_count"].as_u64().unwrap() as usize - 1)
             .sum();
         ours.insert(side.to_owned(), (pads + vias + left_out, tracks, 0));
     }

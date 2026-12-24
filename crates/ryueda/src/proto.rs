@@ -1442,6 +1442,13 @@ pub enum Request {
         /// pad's (`C4/1`) copper.
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         at: Option<String>,
+        /// With `tracks`: only those on this net (ryueda 15.E).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
+        /// With `tracks`: only those with a point within this part's
+        /// courtyard or pads (ryueda 15.E).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        near: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -4547,6 +4554,8 @@ mod tests {
                 tracks: true,
                 vias: true,
                 at: None,
+                net: None,
+                near: None,
                 rev: None,
             },
             Request::BoardTrackAdd {
