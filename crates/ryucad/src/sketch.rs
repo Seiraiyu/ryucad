@@ -3288,6 +3288,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_ring_face_centres_on_its_bore() {
+        // The top of the box with a bore through its middle: a face with an
+        // inner loop, whose box (and so its centre) is the outer loop's.
+        let (_dir, mut s, _body) = with_box();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "cylinder", "id": "bore",
+                   "params": {"radius": 2, "height": 5},
+                   "placement": {"origin": [10, 5, 0]},
+                   "operation": "cut", "targets": ["b"]}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "s",
+                   "face": "query:face normal=+z z=max one", "face_origin": "centre"}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        close(&g["frame"]["origin"], [0.01, 0.005, 0.005]);
+        let faces = call(
+            &mut s,
+            "inspect",
+            json!({"part": "p", "faces": "type=cylinder radius=2mm"}),
+        )
+        .unwrap();
+        assert_eq!(faces["count"], 1, "{faces}");
+    }
+
+    #[test]
     fn a_body_on_a_face_follows_it() {
         let (_dir, mut s, body) = with_box();
         let top = format!("p/b/{}", face_along(&body, [0.0, 0.0, 1.0]));

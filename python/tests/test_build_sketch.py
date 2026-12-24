@@ -14,6 +14,7 @@ from ryucad.build import (
     NotSupported,
     Param,
     Plane,
+    PolarLocations,
     Polygon,
     Polyline,
     Rectangle,
@@ -249,6 +250,22 @@ class Shapes(unittest.TestCase):
         with self.assertRaises(NotSupported):
             sketch_of(lambda p: Circle(3, mode=Mode.INTERSECT))
 
+    def test_circles_on_a_polar_bolt_circle(self):
+        def body(p):
+            with PolarLocations(20, 6):
+                Circle(3)
+        s = sketch_of(body)
+        centres = [o["at"] for o in s["ops"] if o["type"] == "point"][1:]
+        self.assertEqual(len(centres), 6)
+        self.assertEqual(centres[0], ["20 mm", "0 mm"])
+        self.assertEqual(centres[1], ["(20 mm * cos(60 deg))", "(20 mm * sin(60 deg))"])
+
+        def turned(p):
+            with PolarLocations(20, 6):
+                Rectangle(2, 4)
+        with self.assertRaises(NotSupported):
+            sketch_of(turned)
+
     def test_shapes_at_sketch_locations(self):
         def body(p):
             with Locations((10, 0), (-10, 0)):
@@ -283,6 +300,22 @@ class Extrude(unittest.TestCase):
                          {"id": "pocket", "type": "extrude", "sketch": "sketch1",
                           "extent": {"length": "8 mm"}, "reverse": True, "operation": "cut",
                           "targets": ["box1"]})
+
+    def test_a_negated_param_reverses_too(self):
+        def body(p):
+            Box(20, 20, 20)
+            t = Param("t", 8)
+            with BuildSketch(p.faces().sort_by(Axis.Z).last):
+                Circle(3)
+            extrude(amount=-t, mode=Mode.SUBTRACT)
+            with BuildSketch(p.faces().sort_by(Axis.Z).first):
+                Circle(2)
+            extrude(amount=-(t + 2) * 1, mode=Mode.SUBTRACT)
+        f = features(body)
+        self.assertEqual((f[2]["extent"], f[2].get("reverse")), ({"length": "t"}, True))
+        # A sign inside a larger expression is ryucad's to evaluate: as written.
+        self.assertEqual((f[4]["extent"], f[4].get("reverse")),
+                         ({"length": "((-(t + 2 mm)) * 1)"}, None))
 
     def test_both_is_symmetric_twice_the_amount(self):
         def body(p):

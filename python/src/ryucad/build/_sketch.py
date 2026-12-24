@@ -284,6 +284,9 @@ def Circle(radius: Any, align: Any = (Align.CENTER, Align.CENTER),
     rt = text(r, s.unit)
     for loc in s.locations():
         base = s.name("circle")
+        # A turn (a PolarLocations' rotate) can't change a centred circle.
+        if zero(cx) and zero(cy):
+            loc = Loc(loc.face, loc.x, loc.y, loc.z, 0)
         (x, y), = _place(s, [(cx, cy)], 0, loc)
         c = s.point(f"{base}-c", x, y)
         s.ops.append(_op("circle", base, center=c, r=rt))
@@ -377,8 +380,11 @@ def extrude(to_extrude: Any = None, amount: Any = None, dir: Any = None, until: 
     if amount is None:
         raise NotSupported("extrude needs amount=")
     a = coord(amount, p.unit)
-    reverse = isinstance(a, (int, float)) and a < 0
-    if reverse:
+    negated = _negated(a)
+    reverse = isinstance(a, (int, float)) and a < 0 or negated is not None
+    if negated is not None:
+        a = negated
+    elif reverse:
         a = neg(a)
     feature: dict[str, Any] = {"id": p.next_id("extrude", label), "type": "extrude",
                                "sketch": sketch["id"]}
@@ -391,6 +397,21 @@ def extrude(to_extrude: Any = None, amount: Any = None, dir: Any = None, until: 
     combine(p, feature, mode)
     p.pending = None
     return p.append(feature)  # type: ignore[no-any-return]
+
+
+def _negated(a: Coord) -> Expr | None:
+    """``e`` where ``a`` is ``-e`` (an expression's own negation, ``(-e)``),
+    so ``extrude(amount=-t)`` reverses as a number does; else ``None``. A
+    sign inside a larger expression isn't known until ryucad evaluates it."""
+    if not isinstance(a, Expr) or not (a.text.startswith("(-") and a.text.endswith(")")):
+        return None
+    inner = a.text[2:-1]
+    depth = 0
+    for ch in inner:
+        depth += {"(": 1, ")": -1}.get(ch, 0)
+        if depth < 0:
+            return None
+    return Expr(inner, a.unit) if depth == 0 and inner else None
 
 
 def _dot(a: Sequence[Any], b: Sequence[int]) -> Any:

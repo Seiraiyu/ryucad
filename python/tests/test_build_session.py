@@ -15,6 +15,7 @@ from ryucad.build import (
     BuildFailed,
     BuildPart,
     BuildSketch,
+    Circle,
     CounterBoreHole,
     Cylinder,
     GeomType,
@@ -25,6 +26,7 @@ from ryucad.build import (
     Mode,
     Param,
     Plane,
+    PolarLocations,
     Polygon,
     RectangleRounded,
     Select,
@@ -301,6 +303,16 @@ class Sketched(unittest.TestCase):
                 revolve(axis=Axis.Z)
             # Pappus, or two cylinders: R10 x 20 and R5 x 20.
             self.assertAlmostEqual(mm3(p.report), math.pi * (100 * 20 + 25 * 20), delta=0.01)
+
+    def test_circles_on_a_bolt_circle_in_a_sketch(self):
+        with self.connect() as cad:
+            with self.part(cad, "flange", strict=True) as p:
+                with BuildSketch():
+                    Circle(50)
+                    with PolarLocations(40, 6):
+                        Circle(4, mode=Mode.SUBTRACT)
+                extrude(amount=10)
+            self.assertAlmostEqual(mm3(p.report), math.pi * (2500 - 6 * 16) * 10, delta=0.01)
 
     def test_a_rounded_pocket(self):
         with self.connect() as cad:

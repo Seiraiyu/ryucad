@@ -91,7 +91,8 @@ print(p.report.volume)                           # 7853.981634 mm^3
   `Polyline(..., close=True)`. Every size can be a `Param`. `Mode.SUBTRACT`
   draws an inner loop.
 - **`extrude`** goes along the sketch's normal. On a face that is outward,
-  so a pocket takes a negative `amount`. `both=True` goes `amount` each way.
+  so a pocket takes a negative `amount` (`-t` for a Param too; a sign
+  inside a larger expression, such as `(t - 20)`, is written as it is). `both=True` goes `amount` each way.
 - **`revolve`'s axis must lie in the sketch's plane.** The layer draws it in
   the sketch as a construction line, `axis`.
 
