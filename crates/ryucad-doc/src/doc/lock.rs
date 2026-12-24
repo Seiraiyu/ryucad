@@ -60,6 +60,7 @@ mod tests {
                 release_branch: "main".into(),
                 via: vec![],
                 labels: labels.clone(),
+                style: None,
             },
         );
         projects.insert(
@@ -70,6 +71,7 @@ mod tests {
                 release_branch: "release".into(),
                 via: vec![a],
                 labels,
+                style: None,
             },
         );
         Lock { projects }

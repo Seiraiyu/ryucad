@@ -54,7 +54,7 @@ pub struct LeftOut {
 }
 
 impl LeftOut {
-    fn json(&self) -> serde_json::Value {
+    pub(crate) fn json(&self) -> serde_json::Value {
         let mut v = json!({"component": self.component, "how": self.how});
         if let Some(r) = &self.refdes {
             v["refdes"] = json!(r);

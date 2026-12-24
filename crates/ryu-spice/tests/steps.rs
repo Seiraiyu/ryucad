@@ -91,3 +91,105 @@ fn a_switchs_flip_falls_where_ngspices_does() {
     assert!((out[at(7.428e-4)] - 0.999001).abs() < 1e-6);
     assert!((out[at(7.528e-4)] - 0.00990099).abs() < 1e-8);
 }
+
+/// What an early stop's tests ask (ryueda 22.E): stop once `v(out)`
+/// passes `level`, recording every point asked about and its `since`.
+struct Past {
+    level: f64,
+    asked: Vec<(f64, f64)>,
+    /// Each asked point's `ahead`.
+    ahead: Vec<Option<f64>>,
+}
+
+impl ryu_spice::analysis::Until for Past {
+    fn stop(&mut self, at: &ryu_spice::analysis::Partial) -> bool {
+        self.asked.push((at.time, at.since));
+        self.ahead.push(at.ahead);
+        let v = at.column("V(OUT)").expect("v(out) so far");
+        assert_eq!(v.len(), at.x.len());
+        assert_eq!(at.x.last(), Some(&at.time));
+        v.last().is_some_and(|v| *v > self.level)
+    }
+}
+
+fn simulator(text: &str) -> Simulator {
+    let no_files = |_: &str, _: Option<&str>| None;
+    let c = parse(
+        text.as_bytes(),
+        &ParseOptions {
+            title: true,
+            include: &no_files,
+        },
+    )
+    .unwrap();
+    Simulator::new(
+        flatten(&c, &Overrides::default()).unwrap(),
+        Options::default(),
+    )
+}
+
+const RC_STEP: &str = "rc\nV1 in 0 PULSE(0 1 1u 1n 1n 1 2)\nR1 in out 1k\nC1 out 0 1n\n";
+
+fn spec(step: f64, stop: f64) -> TranSpec {
+    TranSpec {
+        step,
+        stop,
+        start: 0.0,
+        max_step: None,
+        uic: false,
+    }
+}
+
+/// A transient asked at each print point stops at the first one whose
+/// answer says so: its waveforms end there, and it is the same points
+/// as the whole run's up to there. `since` is the pulse's last corner, its rise's end at 1.001 µs.
+#[test]
+fn a_transient_stops_where_its_rule_says() {
+    let s = simulator(RC_STEP);
+    let mut past = Past {
+        level: 0.99,
+        asked: Vec::new(),
+        ahead: Vec::new(),
+    };
+    let (w, stopped) = s
+        .tran_until(&spec(0.5e-6, 100e-6), &Work::default(), &mut past)
+        .unwrap();
+    let at = stopped.expect("it stops");
+    // 0.99 of the step is 4.6 time constants after the corner at 1 µs.
+    assert!(at > 5.6e-6 && at < 7e-6, "{at:e}");
+    assert_eq!(w.x.last(), Some(&at));
+    let whole = s.run(&tran(0.5e-6, 100e-6), &Work::default()).unwrap();
+    assert_eq!(&whole.x[..w.x.len()], &w.x[..]);
+    assert_eq!(&get(&whole, "v(out)")[..w.x.len()], get(&w, "v(out)"));
+    // Asked once a print point, at the first point past it, in order.
+    for pair in past.asked.windows(2) {
+        assert!(pair[0].0 < pair[1].0);
+        assert!((pair[1].0 / 0.5e-6).floor() > (pair[0].0 / 0.5e-6).floor());
+    }
+    let (last, since) = *past.asked.last().unwrap();
+    assert_eq!(last, at);
+    assert!((since - 1.001e-6).abs() < 1e-15, "{since:e}");
+    // Before the pulse its delay is ahead; past its corners nothing is
+    // (its fall is at 1 s, past the stop).
+    assert!(past.asked[0].0 < 1e-6);
+    assert_eq!(past.ahead[0], Some(1e-6));
+    assert_eq!(past.ahead.last(), Some(&None));
+}
+
+/// A rule that never says stop runs to the stop, and answers what
+/// `run` answers.
+#[test]
+fn a_rule_that_never_stops_runs_it_all() {
+    let s = simulator(RC_STEP);
+    let mut never = Past {
+        level: f64::INFINITY,
+        asked: Vec::new(),
+        ahead: Vec::new(),
+    };
+    let (w, stopped) = s
+        .tran_until(&spec(0.5e-6, 20e-6), &Work::default(), &mut never)
+        .unwrap();
+    assert_eq!(stopped, None);
+    assert_eq!(w, s.run(&tran(0.5e-6, 20e-6), &Work::default()).unwrap());
+    assert_eq!(never.asked.len(), 39, "every print point but the stop's");
+}

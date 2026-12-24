@@ -6,6 +6,7 @@ use super::OffsetSpec;
 use super::edges::moved_point;
 use super::inverted::{Inversion, inverted};
 use crate::blend::convex::{Bend, BendFail, bend};
+use crate::geom::offset::Turn;
 use crate::geom::{Point3, Surface, Vector3};
 use crate::intersect::face_rect;
 use crate::name::Name;
@@ -110,6 +111,21 @@ impl<'a> Plan<'a> {
     /// The plan in `mode`: an envelope's fails as a local plan does but
     /// where its rules differ (see [`Mode::Envelope`]).
     pub(crate) fn with_mode(body: &'a Body, spec: &OffsetSpec, mode: Mode) -> Result<Self, Error> {
+        Self::with_ways(body, spec, mode, &BTreeMap::new())
+    }
+
+    /// [`Self::with_mode`] where some faces are parts of a face split
+    /// along its offset's folds, each with its way
+    /// ([`super::fold::split`], ryukei 31.D): a part is offset one way up
+    /// to its folds ([`crate::geom::Offset::part_new`]), and in an
+    /// envelope a part past a fold is kept as a face past its focal
+    /// surface whole is.
+    pub(crate) fn with_ways(
+        body: &'a Body,
+        spec: &OffsetSpec,
+        mode: Mode,
+        ways: &BTreeMap<FaceId, Turn>,
+    ) -> Result<Self, Error> {
         let mut faces: Vec<FaceId> = body.faces().collect();
         if faces.is_empty() {
             return Err(OffsetError::BadDistance.into());
@@ -131,7 +147,7 @@ impl<'a> Plan<'a> {
         if !distance.values().all(|&d| usable(d)) || distance.values().all(|&d| d == 0.0) {
             return Err(OffsetError::BadDistance.into());
         }
-        Self::with_distances_in(body, distance, mode)
+        Self::with_distances_in(body, distance, mode, ways)
     }
 
     /// The plan for each face's own distance, every one usable (checked
@@ -141,7 +157,7 @@ impl<'a> Plan<'a> {
         body: &'a Body,
         distance: BTreeMap<FaceId, f64>,
     ) -> Result<Self, Error> {
-        Self::with_distances_in(body, distance, Mode::Local)
+        Self::with_distances_in(body, distance, Mode::Local, &BTreeMap::new())
     }
 
     /// A tweak's plan: each changed face's motion and every face's new
@@ -189,12 +205,16 @@ impl<'a> Plan<'a> {
         body: &'a Body,
         distance: BTreeMap<FaceId, f64>,
         mode: Mode,
+        ways: &BTreeMap<FaceId, Turn>,
     ) -> Result<Self, Error> {
         let mut faces: Vec<FaceId> = body.faces().collect();
         faces.sort_by_key(|&f| body.faces[f].name);
         let found: Vec<(FaceId, Surface, Option<Inversion>)> = faces
             .par_iter()
-            .map(|&f| envelope_surface(body, f, distance[&f], mode).map(|(s, i)| (f, s, i)))
+            .map(|&f| match ways.get(&f) {
+                Some(&way) => part_surface(body, f, distance[&f], way).map(|(s, i)| (f, s, i)),
+                None => envelope_surface(body, f, distance[&f], mode).map(|(s, i)| (f, s, i)),
+            })
             .collect::<Result<_, Error>>()?;
         let mut surface: BTreeMap<FaceId, Surface> = BTreeMap::new();
         let mut inversions: BTreeMap<FaceId, Inversion> = BTreeMap::new();
@@ -449,6 +469,142 @@ fn envelope_surface(
         }
     }
     offset_surface(body, f, d).map(|s| (s, None))
+}
+
+/// A part's offset ([`Plan::with_ways`]): one way up to its folds, over
+/// its face's box grown as [`offset_surface`] grows it, or the box alone;
+/// a part past a fold kept as an inversion that maps nothing.
+fn part_surface(
+    body: &Body,
+    f: FaceId,
+    d: f64,
+    way: Turn,
+) -> Result<(Surface, Option<Inversion>), Error> {
+    let face = &body.faces[f];
+    let s = &body.surfaces[face.surface];
+    let dn = if face.sense == Sense::Forward { d } else { -d };
+    let collapses = || -> Error { OffsetError::FaceCollapses { face: face.name }.into() };
+    let rect = part_rect(body, f)
+        .or_else(|| face_rect(body, f))
+        .filter(|r| r.iter().flatten().all(|x| x.is_finite()))
+        .unwrap_or_else(|| s.domain());
+    // Past a fold, either way past it: the part is dropped untested.
+    let o = match way {
+        Turn::Regular => crate::geom::Offset::part_new(s.clone(), dn, rect, way),
+        _ => crate::geom::Offset::part_new(s.clone(), dn, rect, Turn::Turned)
+            .or_else(|_| crate::geom::Offset::part_new(s.clone(), dn, rect, Turn::Inverted)),
+    }
+    .map_err(|_| collapses())?;
+    let inversion = (way != Turn::Regular).then_some(Inversion {
+        map: None,
+        flip: false,
+    });
+    Ok((Surface::Offset(std::sync::Arc::new(o)), inversion))
+}
+
+/// A part's box in its surface's parameters, tight in a periodic
+/// direction too ([`face_rect`] gives that direction's whole period): the
+/// complement of the widest gap its pcurves leave round the period, so a
+/// regular part's offset isn't asked to hold over the folds beside it.
+/// Grown by a ten-thousandth of its size. `None` where a fin has no
+/// pcurve.
+fn part_rect(body: &Body, f: FaceId) -> Option<[[f64; 2]; 2]> {
+    let surface = &body.surfaces[body.faces[f].surface];
+    let (pu, pv) = surface.periods();
+    let periods = [pu, pv];
+    let mut spans: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+    for l in body.face_loops(f) {
+        for fin in body.loop_fins(l) {
+            let fi = &body.fins[fin];
+            let pc = fi.pcurve?;
+            let [s0, s1] = body.edges[fi.edge].interval.map(|t| pc.param(t));
+            let range = [s0.min(s1), s0.max(s1)];
+            let c2 = &body.curves2[pc.curve];
+            let b = match c2 {
+                crate::geom::Curve2::Nurbs2(n) => n.clipped_bounds(range),
+                _ => c2.bounds(range),
+            };
+            spans[0].push([b.min().x, b.max().x]);
+            spans[1].push([b.min().y, b.max().y]);
+        }
+    }
+    let mut rect = [[0.0; 2]; 2];
+    for k in 0..2 {
+        let s = &mut spans[k];
+        if s.is_empty() {
+            return None;
+        }
+        let lo = s.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+        let hi = s.iter().map(|r| r[1]).fold(f64::NEG_INFINITY, f64::max);
+        rect[k] = [lo, hi];
+        if let Some(p) = periods[k] {
+            // Spans reduced to one period, merged in order; the widest gap
+            // between them (round the period too) is where the part isn't.
+            let base = surface.domain()[k][0];
+            let mut r: Vec<[f64; 2]> = s
+                .iter()
+                .map(|&[a, b]| {
+                    let shift = ((a - base) / p).floor() * p;
+                    [a - shift, b - shift]
+                })
+                .collect();
+            r.sort_by(|x, y| x[0].total_cmp(&y[0]));
+            let mut merged: Vec<[f64; 2]> = Vec::new();
+            for x in r {
+                match merged.last_mut() {
+                    Some(m) if x[0] <= m[1] => m[1] = m[1].max(x[1]),
+                    _ => merged.push(x),
+                }
+            }
+            let n = merged.len();
+            let mut best = (merged[0][0] + p - merged[n - 1][1], 0usize);
+            for i in 1..n {
+                let gap = merged[i][0] - merged[i - 1][1];
+                if gap > best.0 {
+                    best = (gap, i);
+                }
+            }
+            if best.0 > 0.0 {
+                let start = merged[best.1][0];
+                let end = merged[(best.1 + n - 1) % n][1];
+                rect[k] = [start, if end < start { end + p } else { end }];
+            } else {
+                rect[k] = surface.domain()[k];
+            }
+        }
+        let grow = 1e-4 * (rect[k][1] - rect[k][0]);
+        rect[k] = [rect[k][0] - grow, rect[k][1] + grow];
+    }
+    // A face bounded only by holes (a closed surface's part about its
+    // poles) reaches past them: its surface's whole domain.
+    let domain = surface.domain();
+    if domain.iter().flatten().all(|x| x.is_finite()) {
+        const N: usize = 16;
+        let at = |k: usize, i: usize| {
+            domain[k][0] + (domain[k][1] - domain[k][0]) * (i as f64 + 0.5) / N as f64
+        };
+        let outside = |k: usize, x: f64| {
+            let x = match periods[k] {
+                Some(p) if x < rect[k][0] => x + p,
+                _ => x,
+            };
+            x < rect[k][0] || x > rect[k][1]
+        };
+        for i in 0..N {
+            for j in 0..N {
+                let (u, v) = (at(0, i), at(1, j));
+                if (outside(0, u) || outside(1, v))
+                    && matches!(
+                        crate::intersect::point_in_face(body, f, crate::geom::Point2::new(u, v)),
+                        Ok(crate::intersect::Place::Inside)
+                    )
+                {
+                    return Some(domain);
+                }
+            }
+        }
+    }
+    Some(rect)
 }
 
 /// Whether a surface's offset is an [`crate::geom::Offset`], which may

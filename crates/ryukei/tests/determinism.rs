@@ -4664,6 +4664,7 @@ sections! {
     partial_deletes => partial_deletes_section,
     folding_fills => folding_fills_section,
     pole_offsets => pole_offsets_section,
+    fold_offsets => fold_offsets_section,
 }
 
 /// Offsets past their focal surfaces (design 484, plan 17.A): a spline
@@ -6707,5 +6708,26 @@ fn pole_offsets_section(golden: &mut Golden) {
                 s.f64(x);
             }
         }
+    }
+}
+
+/// Offsets through a fold (ryukei 31.D, #1720): the elliptic prism
+/// (`1 × 0.6`, 1 tall) shrunk past its ends' radius of curvature (0.36)
+/// by 0.42 and 0.45, its side split beside its folds and the parts past
+/// them dropped; each result's body and journal, and its volume at a
+/// fixed chord.
+fn fold_offsets_section(golden: &mut Golden) {
+    use ryukei::offset::{OffsetSpec, offset_body};
+    let mut s = golden.section("fold_offsets");
+    let p = ryukei_testkit::folds::elliptic_prism(OpKey(0x31d1), 1.0, 0.6, 1.0).unwrap();
+    for d in [0.42, 0.45] {
+        let spec = OffsetSpec {
+            distance: -d,
+            faces: Vec::new(),
+        };
+        let (o, j) = offset_body(OpKey(0x31d2), &p, &spec).unwrap();
+        hash_body(&mut s, &o, &j);
+        let m = ryukei::mesh::tessellate(&o, &ryukei::mesh::MeshParams::new(1e-3, 0.2)).unwrap();
+        s.f64(mesh::volume_and_area(&m).0);
     }
 }

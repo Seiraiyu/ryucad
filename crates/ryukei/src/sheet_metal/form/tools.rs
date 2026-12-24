@@ -711,11 +711,74 @@ fn flat_drawn(width: f64, depth: f64, h: f64, sign: f64, from_axis: bool) -> Vec
 /// How far a bead's sweep stops short of a ramp end (ryucad 45.B), the
 /// ramp's piece carrying the floor's bend from there: the bend's whole
 /// tangent behind the kink, and a sheet's thickness.
-fn ramp_back(s: &FormSpec, t: f64, run: f64) -> f64 {
+pub(crate) fn ramp_back(s: &FormSpec, t: f64, run: f64) -> f64 {
     let FormShape::Bead { depth, .. } = s.shape else {
         return 0.0;
     };
     (s.radius + t) * crate::math::tan(0.5 * crate::math::atan2(depth, run)) + t
+}
+
+/// The straight lead-out at each end of a bead's path that ends in an arc
+/// (#1715, question 2034), start and end of its forward chain: a sheet's
+/// thickness before a square end, and a ramp's [`ramp_back`] besides.
+/// None at a round or open end, after a line, or for another form.
+pub(crate) fn lead_outs(s: &FormSpec, t: f64) -> [Option<f64>; 2] {
+    let FormShape::Bead { ends, .. } = s.shape else {
+        return [None, None];
+    };
+    let Some(c) = chain::forward(&s.chain) else {
+        return [None, None];
+    };
+    let (Some(first), Some(last)) = (c.first(), c.last()) else {
+        return [None, None];
+    };
+    let arc = |g: &Segment| !matches!(g.curve, crate::geom::Curve2::Line2(_));
+    let run_on = |e: BeadEnd| match e {
+        BeadEnd::Square => Some(t),
+        BeadEnd::Ramp { run } => Some(t + ramp_back(s, t, run)),
+        _ => None,
+    };
+    [
+        run_on(ends[0]).filter(|_| arc(first)),
+        run_on(ends[1]).filter(|_| arc(last)),
+    ]
+}
+
+/// A bead's spec with its [`lead_outs`] drawn on (#1715): its forward
+/// chain run straight on along the arc's tangent, so the end's pieces
+/// meet the sweep on a straight run's cylinders and planes, never tangent
+/// to its tori. Lines keyed 93 (before the start) and 94 (after the end).
+/// Any other spec as it is.
+pub(crate) fn bead_lead_out(s: &FormSpec, t: f64) -> FormSpec {
+    let [before, after] = lead_outs(s, t);
+    if before.is_none() && after.is_none() {
+        return s.clone();
+    }
+    let Some(mut c) = chain::forward(&s.chain) else {
+        return s.clone();
+    };
+    if let Some(e) = after {
+        let g = &c[c.len() - 1];
+        let b = chain::ends(g).1;
+        if let Some(l) =
+            chain::tangent(g, g.t1).and_then(|tb| super::section::line(94, b, b + tb * e))
+        {
+            c.push(l);
+        }
+    }
+    if let Some(e) = before {
+        let g = &c[0];
+        let a = chain::ends(g).0;
+        if let Some(l) =
+            chain::tangent(g, g.t0).and_then(|ta| super::section::line(93, a - ta * e, a))
+        {
+            c.insert(0, l);
+        }
+    }
+    FormSpec {
+        chain: c,
+        ..s.clone()
+    }
 }
 
 /// The region under a chain running right to left (ryucad 45.B): the
@@ -917,6 +980,8 @@ fn bead(
     t: f64,
     sign: f64,
 ) -> Result<(Body, Body, f64), Error> {
+    // A square or ramp end after an arc runs on straight first (#1715).
+    let s = &bead_lead_out(s, t);
     let FormShape::Bead {
         width,
         depth,
@@ -949,22 +1014,6 @@ fn bead(
     });
     if spindle && bead_ends.contains(&super::super::BeadEnd::Round) {
         return Err(bad(FormSize::Width, s));
-    }
-    // A square or ramp end after an arc would meet the sweep's tori
-    // tangent along its section, which the union can't settle (question
-    // 2034): refused as the form's length, the path to end in a line.
-    let after_arc = |k: usize| {
-        let g = if k == 0 {
-            s.chain.first()
-        } else {
-            s.chain.last()
-        };
-        g.is_some_and(|g| !matches!(g.curve, crate::geom::Curve2::Line2(_)))
-    };
-    for (k, e) in bead_ends.iter().enumerate() {
-        if matches!(e, BeadEnd::Square | BeadEnd::Ramp { .. }) && after_arc(k) {
-            return Err(bad(FormSize::Length, s));
-        }
     }
     let (path, ends) = path_of(s)?;
     let z = s.frame.z().get();

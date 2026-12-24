@@ -70,6 +70,7 @@ class Code(str, Enum):
     REVISION_SCHEME_LOCKED = "revision_scheme_locked"
     OPERATION_NO_EFFECT = "operation_no_effect"
     FEATURE_NO_EFFECT = "feature_no_effect"
+    BEAD_END_LED_OUT = "bead_end_led_out"
     BODY_EMPTIED = "body_emptied"
     BOOLEAN_FAILED = "boolean_failed"
     BODY_CONSUMED = "body_consumed"
@@ -671,6 +672,8 @@ class Code(str, Enum):
     SIM_FAILED = "sim_failed"
     SIM_MODEL_MISSING = "sim_model_missing"
     SIM_NET_NOT_FOUND = "sim_net_not_found"
+    SIM_NET_TIED = "sim_net_tied"
+    SIM_UNSETTLED = "sim_unsettled"
     SI_TOUCHSTONE_PARSE = "si_touchstone_parse"
     SI_TOUCHSTONE_UNSUPPORTED = "si_touchstone_unsupported"
     SI_NETWORK_INVALID = "si_network_invalid"
@@ -714,6 +717,9 @@ class Code(str, Enum):
     FIELD_TOO_LARGE = "field_too_large"
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
     ENSURE_EMPTIES_PART = "ensure_empties_part"
+    NOTE_TOO_LONG = "note_too_long"
+    TITLE_BLOCK_PROPERTY_UNSET = "title_block_property_unset"
+    RELEASE_BRANCH_MISSING = "release_branch_missing"
     REFERENCE_QUERY_EMPTY = "reference_query_empty"
     REFERENCE_QUERY_AMBIGUOUS = "reference_query_ambiguous"
     MANUFACTURE_NOT_SHEET = "manufacture_not_sheet"
@@ -726,6 +732,8 @@ class Code(str, Enum):
     FONT_UNSUPPORTED = "font_unsupported"
     GLYPH_MISSING = "glyph_missing"
     TEXT_ISLANDS = "text_islands"
+    AMBIGUOUS_REF = "ambiguous_ref"
+    REF_SPELLING = "ref_spelling"
 
 
 #: Each code's exit class.
@@ -789,6 +797,7 @@ EXIT: dict[Code, int] = {
     Code.REVISION_SCHEME_LOCKED: 1,
     Code.OPERATION_NO_EFFECT: 1,
     Code.FEATURE_NO_EFFECT: 1,
+    Code.BEAD_END_LED_OUT: 1,
     Code.BODY_EMPTIED: 1,
     Code.BOOLEAN_FAILED: 1,
     Code.BODY_CONSUMED: 1,
@@ -1390,6 +1399,8 @@ EXIT: dict[Code, int] = {
     Code.SIM_FAILED: 1,
     Code.SIM_MODEL_MISSING: 1,
     Code.SIM_NET_NOT_FOUND: 1,
+    Code.SIM_NET_TIED: 1,
+    Code.SIM_UNSETTLED: 1,
     Code.SI_TOUCHSTONE_PARSE: 1,
     Code.SI_TOUCHSTONE_UNSUPPORTED: 1,
     Code.SI_NETWORK_INVALID: 1,
@@ -1433,6 +1444,9 @@ EXIT: dict[Code, int] = {
     Code.FIELD_TOO_LARGE: 1,
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
     Code.ENSURE_EMPTIES_PART: 1,
+    Code.NOTE_TOO_LONG: 1,
+    Code.TITLE_BLOCK_PROPERTY_UNSET: 1,
+    Code.RELEASE_BRANCH_MISSING: 1,
     Code.REFERENCE_QUERY_EMPTY: 1,
     Code.REFERENCE_QUERY_AMBIGUOUS: 1,
     Code.MANUFACTURE_NOT_SHEET: 1,
@@ -1445,4 +1459,6 @@ EXIT: dict[Code, int] = {
     Code.FONT_UNSUPPORTED: 1,
     Code.GLYPH_MISSING: 1,
     Code.TEXT_ISLANDS: 1,
+    Code.AMBIGUOUS_REF: 1,
+    Code.REF_SPELLING: 1,
 }

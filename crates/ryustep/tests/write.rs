@@ -1212,3 +1212,49 @@ fn grown_spline_cylinders_come_back() {
         grown_spline_cylinder_comes_back(r, d);
     }
 }
+
+/// Ryukei 31.D (#1720): the elliptic prism shrunk past its ends' radius
+/// of curvature is written, its side's kept faces on an offset of the
+/// extrusion, but not read back yet: the reader offsets the extrusion
+/// over the face's box, whose periodic direction is the whole period and
+/// holds the folds, and the faces' points sit on the swallowtail's
+/// crossing, where they project to either side (no pcurves are written on
+/// offset faces). Pinned as the typed refusal until the follow-up reads
+/// it; the day it reads, this fails.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_shrunk_elliptic_prism_is_written_but_not_read_back_yet() {
+    use ryukei::offset::{OffsetSpec, offset_body};
+    let p = ryukei_testkit::folds::elliptic_prism(OpKey(1), 1.0, 0.6, 1.0).unwrap();
+    let spec = OffsetSpec {
+        distance: -0.45,
+        faces: Vec::new(),
+    };
+    let (o, _) = offset_body(OpKey(2), &p, &spec).unwrap();
+    let bytes = one(&o, &opts(LengthUnit::Meter));
+    assert_eq!(
+        String::from_utf8_lossy(&bytes)
+            .matches("OFFSET_SURFACE")
+            .count(),
+        2,
+        "the two kept pieces of the side"
+    );
+    let m = read(
+        &bytes,
+        &ReadOptions {
+            key: OpKey(5),
+            heal: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(m.bodies.len(), 1);
+    let r = &m.bodies[0].result;
+    assert!(
+        matches!(r, Err(ryustep::ImportError::InvalidGeometry { .. })),
+        "{:?}",
+        r.as_ref().map(|_| ())
+    );
+}

@@ -160,6 +160,8 @@ not_found exit 1 "Not found"
   solids any The solids there are.
   reference str The reference that resolved to nothing, as text.
   ref str An older spelling of `reference`, carried beside it.
+  closest arr The reference paths nearest it, nearest first (ryueda 15.D).
+  forms str The forms the argument takes (ryueda 15.D).
   entity str The entity reference asked for.
   param str The parameter asked for, or the request parameter that named it.
   parameter str An older spelling of `param`, carried beside it.
@@ -324,6 +326,14 @@ feature_no_effect exit 1 "Feature no effect"
   operation str The operation (`join`, `cut`, `intersect`).
   tool str The tool that touched nothing.
   point str A hole's point or place whose tool it was.
+  seed str A pattern's seed whose instance it was.
+  instance any A pattern's instance (`[i]` or `[i, j]`).
+
+bead_end_led_out exit 1 "Bead end led out"
+  part str The part.
+  feature str The feature whose bead was led out.
+  end str Which end of the path: `start` or `end`.
+  length str The lead-out's length, in the project's unit.
   seed str A pattern's seed whose instance it was.
   instance any A pattern's instance (`[i]` or `[i, j]`).
 
@@ -849,6 +859,8 @@ pcba_format_too_new exit 1 "Pcba format too new"
 pcba_model_missing exit 1 "Pcba model missing"
   occurrence str The part whose model it is.
   file str The file the document names.
+  footprint str The footprint whose model it is, as the design names it (ryueda's `board mcad`).
+  model str The model's path in its library (ryueda's `board mcad`).
 
 pcba_model_changed exit 1 "Pcba model changed"
   occurrence str The part whose model it is.
@@ -1274,6 +1286,11 @@ silk_overlap exit 1 "Silk overlap"
   uncertain bool Whether the verdict is uncertain.
   fixes arr Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`.
   fixes_none str Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules).
+  moved str The designator the advice moves, by its reference (#1488).
+  ref_at_nm arr Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres.
+  part_at_nm arr Its part's place on the board, in nanometres.
+  part_rotation_mdeg num Its part's rotation, in millidegrees: what `--ref-at` turns with.
+  bottom bool Whether its part is on the bottom, so `--ref-at` is mirrored.
 
 silk_text_small exit 1 "Silk text small"
   layer str The silk layer.
@@ -1966,6 +1983,19 @@ sim_net_not_found exit 1 "Sim net not found"
   net str The reference as written.
   sim str The testbench.
   design str The design it was looked for in.
+  closest arr Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E).
+  forms arr For a `node:` reference, the testbench's own nodes (`node:drv`).
+
+sim_net_tied exit 1 "Sim net tied"
+  sim str The testbench.
+  net str The net tied, as a testbench writes it (`rail:vin`).
+  left_out arr The parts left out that touched it: `{component, refdes, how}`.
+  ohms num The tie's resistance to ground.
+
+sim_unsettled exit 1 "Sim unsettled"
+  sim str The testbench.
+  analysis str The transient.
+  max num Where it stopped, its `max`, in seconds.
 
 si_touchstone_parse exit 1 "Si touchstone parse"
   line num The line at fault.
@@ -2210,6 +2240,22 @@ ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
 
+note_too_long exit 1 "Note too long"
+  limit num The most characters a note holds.
+  length num The note's characters.
+  instruction str The instruction as written.
+
+title_block_property_unset exit 1 "Title block property unset"
+  field str The title-block field: `title`, `number`, `revision`, `date` or `organisation`.
+  property str The `{property}` its template names that nothing sets.
+  layer str The style that set the field: `project` or `organisation`.
+  template str The field's template as the style writes it.
+
+release_branch_missing exit 1 "Release branch missing"
+  release_branch str The release branch the PDM settings name.
+  current str The branch checked out, if any.
+  branches arr The local and remote branches the repository has.
+
 reference_query_empty exit 1 "Reference query empty"
   query str The query, after `query:`; `pointer` is the field that held it.
 
@@ -2271,3 +2317,12 @@ text_islands exit 1 "Text islands"
   entities arr The text entities in its profile.
   lumps_before num The target's lumps before the cut.
   lumps_after num Its lumps after it.
+
+ambiguous_ref exit 1 "Ambiguous ref"
+  given str The reference as given.
+  candidates arr Each object it names, in the form the command reads.
+  param str The parameter it was given for, when one: `board` for a value that names a board and an item.
+
+ref_spelling exit 1 "Ref spelling"
+  given str The reference as given.
+  canonical str The object's own spelling, which it was read as.

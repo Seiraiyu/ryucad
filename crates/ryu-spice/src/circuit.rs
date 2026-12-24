@@ -361,6 +361,72 @@ impl Wave {
     }
 }
 
+impl Flat {
+    /// The nodes with no DC path to ground, in index order (ryueda
+    /// 22.E): the matrix of a circuit with one is singular at its
+    /// operating point. Resistors, inductors, voltage sources (`V`, `E`,
+    /// `H`, a voltage `B`), switches, junctions (a diode; a BJT's
+    /// base to collector and to emitter; a MOSFET's drain and source to
+    /// its bulk) and a line's two conductors conduct; capacitors,
+    /// current sources (`I`, `F`, `G`, a current `B`), a BJT's substrate
+    /// and a MOSFET's gate don't.
+    pub fn floating(&self) -> Vec<Node> {
+        let mut up: Vec<usize> = (0..self.nodes.len()).collect();
+        fn root(up: &mut [usize], mut x: usize) -> usize {
+            while up[x] != x {
+                up[x] = up[up[x]];
+                x = up[x];
+            }
+            x
+        }
+        fn join(up: &mut [usize], a: Node, b: Node) {
+            let (ra, rb) = (root(up, a), root(up, b));
+            if ra != rb {
+                up[ra.max(rb)] = ra.min(rb);
+            }
+        }
+        for e in &self.elements {
+            match &e.kind {
+                FlatKind::R { a, b, .. } | FlatKind::L { a, b, .. } => join(&mut up, *a, *b),
+                FlatKind::V { p, n, .. }
+                | FlatKind::E { p, n, .. }
+                | FlatKind::H { p, n, .. }
+                | FlatKind::S { p, n, .. }
+                | FlatKind::W { p, n, .. } => join(&mut up, *p, *n),
+                FlatKind::B {
+                    p,
+                    n,
+                    voltage: true,
+                    ..
+                } => join(&mut up, *p, *n),
+                FlatKind::D { a, k, .. } => join(&mut up, *a, *k),
+                FlatKind::Q { c, b, e, .. } => {
+                    join(&mut up, *b, *c);
+                    join(&mut up, *b, *e);
+                }
+                FlatKind::M { d, s, b, .. } => {
+                    join(&mut up, *d, *b);
+                    join(&mut up, *s, *b);
+                }
+                FlatKind::T { a1, b1, a2, b2, .. } => {
+                    join(&mut up, *a1, *a2);
+                    join(&mut up, *b1, *b2);
+                }
+                FlatKind::C { .. }
+                | FlatKind::I { .. }
+                | FlatKind::F { .. }
+                | FlatKind::G { .. }
+                | FlatKind::B { .. }
+                | FlatKind::K { .. } => {}
+            }
+        }
+        let ground = root(&mut up, 0);
+        (1..self.nodes.len())
+            .filter(|i| root(&mut up, *i) != ground)
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

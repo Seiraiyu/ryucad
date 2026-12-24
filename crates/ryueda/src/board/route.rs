@@ -77,6 +77,34 @@ pub fn net_refs(p: &Project, design: &Id, board: &str, refs: &[&str]) -> Result<
         } else if let Some(t) = r.strip_prefix(board).and_then(|x| x.strip_prefix(":net:")) {
             (format!("{board}:net:"), t)
         } else {
+            // A component or pin in a form the board doesn't read, as
+            // the board names it (ryueda 15.D).
+            if let Some(x) = crate::refs::board_part(p, design, board, r)? {
+                out.push(x);
+                continue;
+            }
+            // Net text with no `net:` (`SDA`, `rail:3V3`, `breakout/sda`),
+            // where it names no placed part.
+            if !r.contains(':') || r.starts_with("rail:") || r.contains("/rail:") {
+                let head = r.split('/').next().unwrap_or(r);
+                let part = crate::netlist::flattened(p, design).is_ok_and(|nl| {
+                    nl.occurrences
+                        .iter()
+                        .any(|o| o.refdes.as_deref() == Some(head))
+                });
+                if !part {
+                    if nets_read.is_none() {
+                        nets_read = Some(nets(p, design)?);
+                    }
+                    let n = nets_read.as_ref().expect("read above");
+                    if let Some(id) = net_named(n, design, r)? {
+                        let c = format!("net:{id}");
+                        crate::refs::note(r, &c, None);
+                        out.push(c);
+                        continue;
+                    }
+                }
+            }
             out.push((*r).to_owned());
             continue;
         };

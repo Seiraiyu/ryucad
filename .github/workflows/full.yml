@@ -244,6 +244,9 @@ jobs:
         name: Global offset properties (release)
         run: cargo test -p ryukei --release --test global_offset_props -- --nocapture
       - if: matrix.part != 2
+        name: Fold offset census (release)
+        run: cargo test -p ryukei --release --test fold_offset_props -- --nocapture
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test tolerant_blends
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test tolerant_blend_props

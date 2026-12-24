@@ -14,6 +14,209 @@ use crate::units::Unit;
 use crate::write::{Writes, commit, new_id};
 use serde_json::{Value, json};
 
+/// The board a command names, or the project's only board when it names
+/// none (ryueda 15.D, #1551), as `import::request::the_import` picks an
+/// import: a name is looked up as [`find`] looks it up; with none, no
+/// board is `not_found` saying how to make one, and several are
+/// `invalid_param` naming each.
+pub fn one_board(p: &Project, given: Option<&str>) -> Result<Id> {
+    if let Some(text) = given {
+        return Ok(find(p, text)?.id.clone());
+    }
+    let all: Vec<&BoardFiles> = p.boards.values().collect();
+    match all.as_slice() {
+        [one] => Ok(one.id.clone()),
+        [] => Err(Error::new(
+            Code::NotFound,
+            "the project has no board; `ryueda board create` makes one",
+        )
+        .with("param", "board")),
+        many => {
+            let named: Vec<String> = many
+                .iter()
+                .map(|b| match b.board.item.as_ref() {
+                    Ok(x) => format!("{} ({})", b.id, x.name),
+                    Err(_) => b.id.to_string(),
+                })
+                .collect();
+            Err(Error::new(
+                Code::InvalidParam,
+                format!(
+                    "the project has {} boards: name one ({})",
+                    many.len(),
+                    named.join(", ")
+                ),
+            )
+            .with("param", "board")
+            .with(
+                "boards",
+                many.iter().map(|b| b.id.to_string()).collect::<Vec<_>>(),
+            ))
+        }
+    }
+}
+
+/// A board request with its board filled in (ryueda 15.D): the board it
+/// names, else the project's only board ([`one_board`]). Where a board
+/// is followed by a list or an optional single (`board track delete
+/// [BOARD] <TRACKS>...`), the command line can't tell a missing board
+/// from the list's first item, so the ID rule decides (question 2374):
+/// a first value that names no board is the list's first item; one that
+/// names a board and an item of the list's kind is `ambiguous_ref`.
+pub fn fill(req: &mut crate::proto::Request, p: &Project) -> Result<()> {
+    use crate::proto::{BoardArg, Request};
+    fn items<'a>(
+        p: &'a Project,
+        of: impl Fn(&'a BoardFiles) -> Vec<&'a Id> + 'a,
+    ) -> impl Fn(&str) -> bool + 'a {
+        move |t: &str| {
+            p.boards
+                .values()
+                .any(|b| of(b).iter().any(|k| k.as_str() == t))
+        }
+    }
+    /// The board's text when it names no board but should be the list's.
+    fn shift(
+        p: &Project,
+        board: &mut BoardArg,
+        is_item: &dyn Fn(&str) -> bool,
+    ) -> Result<Option<String>> {
+        let Some(text) = board.0.clone() else {
+            return Ok(None);
+        };
+        if find(p, &text).is_err() {
+            board.0 = None;
+            return Ok(Some(text));
+        }
+        if is_item(&text) {
+            return Err(crate::refs::ambiguous_board(&text));
+        }
+        Ok(None)
+    }
+    fn list(
+        p: &Project,
+        board: &mut BoardArg,
+        v: &mut Vec<String>,
+        is_item: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
+        if let Some(t) = shift(p, board, is_item)? {
+            v.insert(0, t);
+        } else if board.is_none()
+            && let Some(first) = v.first()
+            && find(p, first).is_ok()
+        {
+            // The other way round (`rules set main --class c k=v`: a flag
+            // between them, clap reads both as the list's): a first item
+            // naming a board, and no board given, is the board.
+            if is_item(first) {
+                return Err(crate::refs::ambiguous_board(first));
+            }
+            board.0 = Some(v.remove(0));
+        }
+        Ok(())
+    }
+    fn single(
+        p: &Project,
+        board: &mut BoardArg,
+        v: &mut Option<String>,
+        is_item: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
+        if v.is_none()
+            && let Some(t) = shift(p, board, is_item)?
+        {
+            *v = Some(t);
+        }
+        Ok(())
+    }
+    let none = |_: &str| false;
+    let named = |t: &str| crate::refs::reads(p, t);
+    match req {
+        Request::BoardTrackDelete { board, tracks, .. } => {
+            list(p, board, tracks, &items(p, |b| b.tracks.keys().collect()))?
+        }
+        Request::BoardViaDelete { board, vias, .. } => {
+            list(p, board, vias, &items(p, |b| b.vias.keys().collect()))?
+        }
+        Request::BoardHoleDelete { board, holes, .. } => {
+            list(p, board, holes, &items(p, |b| b.holes.keys().collect()))?
+        }
+        Request::BoardKeepoutDelete {
+            board, keepouts, ..
+        } => list(
+            p,
+            board,
+            keepouts,
+            &items(p, |b| b.keepouts.keys().collect()),
+        )?,
+        Request::BoardRoomDelete { board, rooms, .. } => {
+            list(p, board, rooms, &items(p, |b| b.rooms.keys().collect()))?
+        }
+        Request::BoardPourDelete { board, pours, .. } => {
+            list(p, board, pours, &items(p, |b| b.pours.keys().collect()))?
+        }
+        Request::BoardDrawingDelete {
+            board, drawings, ..
+        } => list(
+            p,
+            board,
+            drawings,
+            &items(p, |b| b.drawings.keys().collect()),
+        )?,
+        Request::BoardDocumentDelete {
+            board, documents, ..
+        } => list(
+            p,
+            board,
+            documents,
+            &items(p, |b| b.documents.keys().collect()),
+        )?,
+        Request::BoardSiChannelDelete {
+            board, channels, ..
+        } => list(
+            p,
+            board,
+            channels,
+            &items(p, |b| b.channels.keys().collect()),
+        )?,
+        Request::BoardRulesSet { board, set: v, .. }
+        | Request::BoardRulesUnset { board, keys: v, .. }
+        | Request::BoardRulesSeverity { board, set: v, .. } => list(p, board, v, &none)?,
+        Request::BoardRulesRemove { board, ids, .. } => {
+            let scoped = |t: &str| {
+                p.boards.values().any(|b| {
+                    b.rules
+                        .as_ref()
+                        .and_then(|r| r.item.as_ref().ok())
+                        .is_some_and(|r| r.scoped.keys().any(|k| k.as_str() == t))
+                })
+            };
+            list(p, board, ids, &scoped)?
+        }
+        Request::BoardRulesExplain { board, refs: v, .. }
+        | Request::BoardDescribe { board, refs: v, .. }
+        | Request::BoardUnroute { board, what: v, .. }
+        | Request::BoardFanout {
+            board, parts: v, ..
+        } => list(p, board, v, &named)?,
+        Request::BoardPlace { board, r#ref, .. } => single(p, board, r#ref, &named)?,
+        Request::BoardDocumentLint {
+            board, document, ..
+        } => single(
+            p,
+            board,
+            document,
+            &items(p, |b| b.documents.keys().collect()),
+        )?,
+        _ => {}
+    }
+    if let Some(b) = req.board_arg_mut()
+        && b.is_none()
+    {
+        *b = one_board(p, None)?.to_string().into();
+    }
+    Ok(())
+}
+
 /// The board `text` names: its ID, else its unique name.
 pub fn find<'a>(p: &'a Project, text: &str) -> Result<&'a BoardFiles> {
     if let Ok(id) = Id::parse(text, "board")
@@ -638,7 +841,11 @@ pub fn near(
         let [x, y] = crate::coord::point(at, unit)?;
         From::Point(ryu_board::geom::Point::new(x, y))
     } else {
-        From::Ref(at.as_str().unwrap_or_default().to_owned())
+        // Any form of a part, pad or net (ryueda 15.D).
+        let p = session.project();
+        let design = board_of(&p.boards[&id])?.design.clone();
+        let r = at.as_str().unwrap_or_default();
+        From::Ref(super::route::net_ref(p, &design, id.as_str(), r)?)
     };
     let nets = {
         let p = session.project();
@@ -703,10 +910,19 @@ pub fn describe(
     nets: &[String],
 ) -> Result<Value> {
     let id = find(session.project(), board)?.id.clone();
-    let nets = {
+    let (nets, read) = {
         let p = session.project();
-        super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
+        let design = board_of(&p.boards[&id])?.design.clone();
+        // A part in any form, as the board names it (ryueda 15.D).
+        let mut read = Vec::with_capacity(refs.len());
+        for r in refs {
+            read.push(
+                crate::refs::board_part(p, &design, id.as_str(), r)?.unwrap_or_else(|| r.clone()),
+            );
+        }
+        (super::route::nets_named(p, &design, nets)?, read)
     };
+    let refs = read.as_slice();
     let nets = nets.as_slice();
     let c = session.board_check(&id)?;
     let mut parts = super::describe::parts(&c.conn, &c.shapes, refs);
@@ -910,6 +1126,33 @@ pub fn list(p: &Project) -> Value {
 /// A rotation in millidegrees, within a turn: degrees as text (`"90"`),
 /// whole millidegrees as a JSON integer (as `coord` reads angles), none
 /// for 0.
+/// A board point in a placement's frame: the inverse of how the part is
+/// placed (mirrored for the bottom, turned, moved), so `--ref-at-board`
+/// stores what `--ref-at` would (#1488). Quarter turns are exact; other
+/// angles round to the nanometre.
+fn part_frame(pl: &Placement, p: [i64; 2]) -> [i64; 2] {
+    let (dx, dy) = (p[0] - pl.at[0], p[1] - pl.at[1]);
+    let (x, y) = match pl.rotation_mdeg.rem_euclid(360_000) {
+        0 => (dx, dy),
+        90_000 => (dy, -dx),
+        180_000 => (-dx, -dy),
+        270_000 => (-dy, dx),
+        m => {
+            let (s, c) = ryu_math::sin_cos(-(m as f64) / 1000.0 * core::f64::consts::PI / 180.0);
+            let (fx, fy) = (dx as f64, dy as f64);
+            (
+                (fx * c - fy * s).round() as i64,
+                (fx * s + fy * c).round() as i64,
+            )
+        }
+    };
+    if pl.side == PlacementSide::Bottom {
+        [-x, y]
+    } else {
+        [x, y]
+    }
+}
+
 fn rotation(v: Option<&Value>) -> Result<i64> {
     match v {
         None | Some(Value::Null) => Ok(0),
@@ -1258,6 +1501,21 @@ pub fn place(
             )
             .with("ref", r_text));
         }
+        // A designator given on the board (#1488): turned into the part's
+        // frame at its final place, rotation and side, and stored as
+        // `--ref-at` is.
+        if let Some(at) = given(a, "ref_at_board") {
+            if given(a, "ref_at").is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "give the designator's place once: --ref-at (in the part's frame) or --ref-at-board",
+                )
+                .with("param", "ref_at_board"));
+            }
+            let local = part_frame(&pl, coord::point(at, unit)?);
+            let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
+            r.at = Some(local);
+        }
         w.put(placement_path(&id, &o.reference), &pl, PLACEMENT_KIND);
         let mut entry = placement_json(&pl);
         entry["occurrence"] = json!(o.reference);
@@ -1372,6 +1630,10 @@ pub fn show(
     let Ok(file) = board_of(b) else {
         return Ok(v);
     };
+    // Each net's name by its ID (#1587), when the design flattens.
+    if let Ok(n) = super::route::nets(p, &file.design) {
+        v["nets"] = json!(n.names());
+    }
     if file.stackup.is_some() {
         let n = super::stackup::copper_count(&p.presets, file);
         v["layers"] = json!(
@@ -1858,12 +2120,10 @@ pub fn render_of(
     } else {
         Vec::new()
     };
-    // A net by its ID or name, a rail by `rail:<name>`, as board commands
-    // take them (ryueda 11.F, round gate-altium-1: `--net rail:GBVDD`
-    // said no pad was on it). A text no net is passes through, to be
-    // refused by name below.
-    // A name two nets share is refused by name, as board commands refuse
-    // it (review of PR #1598).
+    // A net by its ID or name, a rail by `rail:<name>` or `rail:<id>`, as
+    // board commands take them (#1476). A text no net is passes through,
+    // to be refused by name below; a name two nets share is refused
+    // (net_ambiguous).
     let net: Option<String> = match (ask.net, board_of(b)) {
         (Some(t), Ok(file)) => match super::route::nets(p, &file.design) {
             Ok(n) => {
@@ -1889,4 +2149,132 @@ pub fn render_of(
     v["notices"] = fault::list(&shapes.notices);
     v["revision"] = json!(b.revision);
     Ok(ryu_session::rpc::Answer::bytes(v, mime, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_board_takes_the_only_board() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        assert_eq!(one_board(&p, None).unwrap(), id);
+    }
+
+    #[test]
+    fn one_board_refuses_none_and_names_several() {
+        let (_d, mut p, id) = crate::board::shapes::tests::placed();
+        let mut second = p.boards[&id].clone();
+        second.id = Id::parse("c", "board").unwrap();
+        p.boards.insert(second.id.clone(), second);
+        let e = one_board(&p, None).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert!(e.message.contains("b (B), c (B)"), "{}", e.message);
+        assert_eq!(e.details["boards"], serde_json::json!(["b", "c"]));
+        p.boards.clear();
+        let e = one_board(&p, None).unwrap_err();
+        assert_eq!(e.code, Code::NotFound, "{e:?}");
+        assert!(e.message.contains("`ryueda board create`"), "{}", e.message);
+    }
+
+    /// The least value `schema` takes, following `$ref`s into `defs`.
+    fn least(schema: &serde_json::Value, defs: &serde_json::Value) -> serde_json::Value {
+        use serde_json::{Value, json};
+        if let Some(r) = schema["$ref"].as_str() {
+            let name = r.rsplit('/').next().unwrap_or_default();
+            return least(&defs[name], defs);
+        }
+        if let Some(c) = schema.get("const") {
+            return c.clone();
+        }
+        if let Some(e) = schema["enum"].as_array() {
+            return e[0].clone();
+        }
+        for k in ["oneOf", "anyOf"] {
+            if let Some(v) = schema[k].as_array() {
+                let pick = v.iter().find(|x| x["type"] != "null").unwrap_or(&v[0]);
+                return least(pick, defs);
+            }
+        }
+        let ty = match &schema["type"] {
+            Value::Array(t) => t
+                .iter()
+                .find(|x| *x != "null")
+                .cloned()
+                .unwrap_or(Value::Null),
+            t => t.clone(),
+        };
+        match ty.as_str() {
+            Some("string") => json!("x"),
+            Some("integer" | "number") => json!(0),
+            Some("boolean") => json!(false),
+            Some("array") => {
+                let n = schema["minItems"].as_u64().unwrap_or(0) as usize;
+                Value::Array(vec![least(&schema["items"], defs); n])
+            }
+            Some("object") => {
+                let mut o = serde_json::Map::new();
+                for r in schema["required"].as_array().into_iter().flatten() {
+                    let k = r.as_str().unwrap();
+                    o.insert(k.into(), least(&schema["properties"][k], defs));
+                }
+                Value::Object(o)
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// ryueda 15.D: every board request may leave its board out, and
+    /// `fill` gives it the project's only board, so no handler meets an
+    /// unfilled one.
+    #[test]
+    fn every_board_request_is_filled() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let mut filled = Vec::new();
+        let mut bad = Vec::new();
+        for (method, params) in crate::schema::PARAMS.iter() {
+            if params["properties"].get("board").is_none() || !method.starts_with("board.") {
+                continue;
+            }
+            let required: Vec<&str> = params["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.as_str())
+                .collect();
+            if required.contains(&"board") {
+                bad.push(format!("{method}: board is required"));
+                continue;
+            }
+            let v = least(params, &params["$defs"]);
+            let req = serde_json::json!({"method": method, "params": v});
+            let mut req: crate::proto::Request = match serde_json::from_value(req.clone()) {
+                Ok(r) => r,
+                Err(e) => {
+                    bad.push(format!("{method}: {e} ({req})"));
+                    continue;
+                }
+            };
+            fill(&mut req, &p).unwrap();
+            match req.board_arg_mut() {
+                Some(b) => assert_eq!(b.get(), id.as_str(), "{method}"),
+                None => bad.push(format!("{method}: no board_arg_mut arm")),
+            }
+            filled.push(method.clone());
+        }
+        assert!(bad.is_empty(), "{bad:#?}");
+        assert!(filled.len() >= 75, "{filled:?}");
+    }
+
+    #[test]
+    fn a_named_board_is_used_as_given() {
+        let (_d, mut p, id) = crate::board::shapes::tests::placed();
+        let mut second = p.boards[&id].clone();
+        second.id = Id::parse("c", "board").unwrap();
+        p.boards.insert(second.id.clone(), second);
+        assert_eq!(one_board(&p, Some("c")).unwrap().as_str(), "c");
+        assert_eq!(one_board(&p, Some("b")).unwrap(), id);
+        let e = one_board(&p, Some("nope")).unwrap_err();
+        assert_eq!(e.code, Code::BoardNotFound, "{e:?}");
+    }
 }

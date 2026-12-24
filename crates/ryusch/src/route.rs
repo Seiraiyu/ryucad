@@ -227,6 +227,18 @@ impl Field {
         }
     }
 
+    /// The other nets whose wires a path of `net` crosses (#1482: the
+    /// refusal names them).
+    pub fn crossed(&self, net: usize, path: &[Node]) -> BTreeSet<usize> {
+        path.iter()
+            .filter_map(|n| self.at(*n))
+            .filter(|c| c.arms != 0)
+            .flat_map(|c| [c.h, c.v])
+            .flatten()
+            .filter(|o| *o != net)
+            .collect()
+    }
+
     /// How many other nets' wires a path of `net` crosses.
     pub fn crossings(&self, net: usize, path: &[Node]) -> usize {
         path.iter()

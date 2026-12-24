@@ -94,6 +94,153 @@ pub struct Resolution {
     pub repair: Option<String>,
 }
 
+/// A board request's board (ryueda 15.D, #1551): optional on the wire,
+/// where it defaults to the project's only board, and filled by
+/// `board::cmd::fill` before any handler reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+pub struct BoardArg(pub Option<String>);
+
+impl BoardArg {
+    /// The board, once filled.
+    pub fn get(&self) -> &str {
+        self.0
+            .as_deref()
+            .expect("board::cmd::fill fills every board request's board")
+    }
+
+    pub fn as_str(&self) -> &str {
+        self.get()
+    }
+
+    pub fn is_none(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl std::ops::Deref for BoardArg {
+    type Target = str;
+    fn deref(&self) -> &str {
+        self.get()
+    }
+}
+
+impl std::fmt::Display for BoardArg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.as_deref().unwrap_or_default())
+    }
+}
+
+impl From<String> for BoardArg {
+    fn from(s: String) -> BoardArg {
+        BoardArg(Some(s))
+    }
+}
+
+impl From<&str> for BoardArg {
+    fn from(s: &str) -> BoardArg {
+        BoardArg(Some(s.to_owned()))
+    }
+}
+
+impl From<Option<String>> for BoardArg {
+    fn from(s: Option<String>) -> BoardArg {
+        BoardArg(s)
+    }
+}
+
+impl Request {
+    /// The board a board request names, for `board::cmd::fill`; `None`
+    /// for any other request.
+    pub fn board_arg_mut(&mut self) -> Option<&mut BoardArg> {
+        match self {
+            Request::BoardEnvelopeApply { board, .. }
+            | Request::BoardRoomAdd { board, .. }
+            | Request::BoardRoomEdit { board, .. }
+            | Request::BoardRoomDelete { board, .. }
+            | Request::BoardEnvelopeDetach { board, .. }
+            | Request::BoardEdit { board, .. }
+            | Request::BoardDelete { board, .. }
+            | Request::BoardPlace { board, .. }
+            | Request::BoardUnplace { board, .. }
+            | Request::BoardRender { board, .. }
+            | Request::BoardScene { board, .. }
+            | Request::BoardShow { board, .. }
+            | Request::BoardRoute { board, .. }
+            | Request::BoardPair { board, .. }
+            | Request::BoardTune { board, .. }
+            | Request::BoardTrackDrag { board, .. }
+            | Request::BoardViaMove { board, .. }
+            | Request::BoardTrackAdd { board, .. }
+            | Request::BoardTrackEdit { board, .. }
+            | Request::BoardSwap { board, .. }
+            | Request::BoardUnroute { board, .. }
+            | Request::BoardFanout { board, .. }
+            | Request::BoardTrackDelete { board, .. }
+            | Request::BoardViaAdd { board, .. }
+            | Request::BoardViaEdit { board, .. }
+            | Request::BoardViaDelete { board, .. }
+            | Request::BoardHoleAdd { board, .. }
+            | Request::BoardHoleDelete { board, .. }
+            | Request::BoardDrc { board, .. }
+            | Request::BoardRulesShow { board, .. }
+            | Request::BoardRulesSet { board, .. }
+            | Request::BoardRulesUnset { board, .. }
+            | Request::BoardRulesExplain { board, .. }
+            | Request::BoardRulesAdd { board, .. }
+            | Request::BoardRulesEdit { board, .. }
+            | Request::BoardRulesRemove { board, .. }
+            | Request::BoardRulesSeverity { board, .. }
+            | Request::BoardTextAdd { board, .. }
+            | Request::BoardDrawingAdd { board, .. }
+            | Request::BoardDrawingEdit { board, .. }
+            | Request::BoardDrawingDelete { board, .. }
+            | Request::BoardDocumentCreate { board, .. }
+            | Request::BoardDocumentList { board, .. }
+            | Request::BoardDocumentShow { board, .. }
+            | Request::BoardDocumentDescribe { board, .. }
+            | Request::BoardDocumentLint { board, .. }
+            | Request::BoardDocumentEdit { board, .. }
+            | Request::BoardDocumentLayout { board, .. }
+            | Request::BoardDocumentRender { board, .. }
+            | Request::BoardDocumentExport { board, .. }
+            | Request::BoardDocumentDelete { board, .. }
+            | Request::BoardDocumentRename { board, .. }
+            | Request::BoardSiChannelList { board, .. }
+            | Request::BoardSiChannelShow { board, .. }
+            | Request::BoardSiChannelAdd { board, .. }
+            | Request::BoardSiChannelEdit { board, .. }
+            | Request::BoardSiChannelDelete { board, .. }
+            | Request::BoardSiRun { board, .. }
+            | Request::BoardPiRun { board, .. }
+            | Request::BoardKeepoutAdd { board, .. }
+            | Request::BoardKeepoutEdit { board, .. }
+            | Request::BoardKeepoutDelete { board, .. }
+            | Request::BoardPourAdd { board, .. }
+            | Request::BoardPourEdit { board, .. }
+            | Request::BoardPourDelete { board, .. }
+            | Request::BoardGroupList { board, .. }
+            | Request::BoardGroupMove { board, .. }
+            | Request::BoardGroupFlip { board, .. }
+            | Request::BoardRatsnest { board, .. }
+            | Request::BoardLength { board, .. }
+            | Request::BoardStackup { board, .. }
+            | Request::BoardImpedance { board, .. }
+            | Request::BoardMeasure { board, .. }
+            | Request::BoardNear { board, .. }
+            | Request::BoardOverlaps { board, .. }
+            | Request::BoardDescribe { board, .. }
+            | Request::BoardFindSite { board, .. }
+            | Request::BoardWaive { board, .. }
+            | Request::BoardWaiveImport { board, .. }
+            | Request::BoardStatus { board, .. }
+            | Request::BoardMcad { board, .. }
+            | Request::BoardExport { board, .. } => Some(board),
+            _ => None,
+        }
+    }
+}
+
 /// Every request a session answers, by JSON-RPC method name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "method", content = "params", deny_unknown_fields)]
@@ -235,6 +382,10 @@ pub enum Request {
         latest: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         working: bool,
+        /// Pin the organisation style of the one alias in `components`
+        /// (#1472).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        style: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -341,6 +492,9 @@ pub enum Request {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// A footprint of any library to copy before the ops (#1574).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
         /// `smd`, `through` or `unspecified` (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mount: Option<String>,
@@ -534,6 +688,16 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A design's nets as a testbench writes them (22.E).
+    #[serde(rename = "sim.nets")]
+    SimNets {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        design: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
     /// A testbench of a design (`sims/<id>.json`), filled by ops.
     #[serde(rename = "sim.create")]
     SimCreate {
@@ -586,6 +750,11 @@ pub enum Request {
         /// for the CLI's `--out` to write.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         files: bool,
+        /// For each failing timing measure, the one resistor (else
+        /// capacitor) on its net and the nearest E24 value that passes,
+        /// verified by re-running (22.E).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        suggest: bool,
     },
     /// The SPICE text a testbench's run runs, its includes absolute.
     #[serde(rename = "sim.netlist")]
@@ -1057,7 +1226,8 @@ pub enum Request {
     /// `check`, whether it already is (`envelope_unapplied`).
     #[serde(rename = "board.envelope.apply")]
     BoardEnvelopeApply {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// The envelope's file.
         file: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1068,13 +1238,15 @@ pub enum Request {
     /// Take an envelope's marks off a board, keeping its shapes (ryueda 9.C).
     #[serde(rename = "board.envelope.detach")]
     BoardEnvelopeDetach {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.edit")]
     BoardEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1098,7 +1270,8 @@ pub enum Request {
     },
     #[serde(rename = "board.delete")]
     BoardDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1107,7 +1280,8 @@ pub enum Request {
     /// several, all or nothing.
     #[serde(rename = "board.place")]
     BoardPlace {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         r#ref: Option<String>,
         /// `[x, y]`, lengths.
@@ -1143,6 +1317,10 @@ pub enum Request {
         /// The designator's place relative to the part, `[dx, dy]` lengths.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_at: Option<[String; 2]>,
+        /// The designator's place on the board, `[x, y]` lengths, turned
+        /// into the part's frame (#1488).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_at_board: Option<[String; 2]>,
         /// The designator's rotation, degrees.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ref_rotation: Option<String>,
@@ -1151,7 +1329,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ref_show: bool,
         /// `[{ref, at?, rotation?, side?, near?, edge?, within?, hold_side?,
-        /// unconstrain?, group?, ungroup?, ref_at?, ref_rotation?,
+        /// unconstrain?, group?, ungroup?, ref_at?, ref_at_board?, ref_rotation?,
         /// ref_hide?, ref_show?, constraints?, fields?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::PlaceAsk>>,
@@ -1161,7 +1339,8 @@ pub enum Request {
     },
     #[serde(rename = "board.unplace")]
     BoardUnplace {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         r#ref: String,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1170,7 +1349,8 @@ pub enum Request {
     /// A board's layers as PNG or SVG.
     #[serde(rename = "board.render")]
     BoardRender {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// Layers bottom first; the side's copper, mask, silk, then drill
         /// and outline by default.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1217,7 +1397,8 @@ pub enum Request {
     /// in `have` are sent without their polygons.
     #[serde(rename = "board.scene")]
     BoardScene {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// Only these layers; every layer by default.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         layers: Vec<String>,
@@ -1247,7 +1428,8 @@ pub enum Request {
     },
     #[serde(rename = "board.show")]
     BoardShow {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pads: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1271,7 +1453,8 @@ pub enum Request {
     /// mode?, id?, search?, candidates?}`, or a list of exactly one.
     #[serde(rename = "board.route")]
     BoardRoute {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ask: crate::input::One<crate::board::asks::RouteAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1282,7 +1465,8 @@ pub enum Request {
     /// (or pads of them).
     #[serde(rename = "board.pair")]
     BoardPair {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ask: crate::input::One<crate::board::asks::PairAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1292,7 +1476,8 @@ pub enum Request {
     /// amplitude?, spacing?, side?, pair?, skew?}`.
     #[serde(rename = "board.tune")]
     BoardTune {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1301,7 +1486,8 @@ pub enum Request {
     /// `ask` is `{track, segment?, by? | to?, mode?}`.
     #[serde(rename = "board.track.drag")]
     BoardTrackDrag {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1310,14 +1496,16 @@ pub enum Request {
     /// is `{via, to, mode?}`.
     #[serde(rename = "board.via.move")]
     BoardViaMove {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ask: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.track.add")]
     BoardTrackAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1337,7 +1525,8 @@ pub enum Request {
     },
     #[serde(rename = "board.track.edit")]
     BoardTrackEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         track: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1360,7 +1549,8 @@ pub enum Request {
     /// 17.A, #1546).
     #[serde(rename = "board.swap")]
     BoardSwap {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         reference: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         of: Option<String>,
@@ -1373,7 +1563,8 @@ pub enum Request {
     /// (ryueda 17.A).
     #[serde(rename = "board.unroute")]
     BoardUnroute {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         what: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1387,7 +1578,8 @@ pub enum Request {
     /// rest answered under `left`.
     #[serde(rename = "board.fanout")]
     BoardFanout {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         parts: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1405,7 +1597,8 @@ pub enum Request {
     },
     #[serde(rename = "board.track.delete")]
     BoardTrackDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         tracks: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1413,7 +1606,8 @@ pub enum Request {
     /// Vias: one (`net`, `at`, `drill`, `diameter`, `id`) or `ops`.
     #[serde(rename = "board.via.add")]
     BoardViaAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1447,7 +1641,8 @@ pub enum Request {
     /// per-layer diameters and unused rule (ryueda 22.B).
     #[serde(rename = "board.via.edit")]
     BoardViaEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         via: String,
         /// Another net to move it to (ryueda 15.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1464,7 +1659,8 @@ pub enum Request {
     },
     #[serde(rename = "board.via.delete")]
     BoardViaDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         vias: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1472,7 +1668,8 @@ pub enum Request {
     /// Unplated holes: one (`at`, `drill`, `id`) or `ops`.
     #[serde(rename = "board.hole.add")]
     BoardHoleAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1498,7 +1695,8 @@ pub enum Request {
     },
     #[serde(rename = "board.hole.delete")]
     BoardHoleDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         holes: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1509,7 +1707,8 @@ pub enum Request {
         /// Answer with counts and the first findings (ryueda 8.A).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         brief: bool,
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// Only findings of these codes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         codes: Vec<String>,
@@ -1522,7 +1721,8 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.show")]
     BoardRulesShow {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// The rules ryueda adds of its own, too (ryueda 16.E).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         builtin: bool,
@@ -1530,7 +1730,8 @@ pub enum Request {
     /// `key=value` rules set on the board's defaults, or on a class.
     #[serde(rename = "board.rules.set")]
     BoardRulesSet {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<String>,
         set: Vec<String>,
@@ -1539,7 +1740,8 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.unset")]
     BoardRulesUnset {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         class: Option<String>,
         keys: Vec<String>,
@@ -1547,7 +1749,11 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.rules.explain")]
-    BoardRulesExplain { board: String, refs: Vec<String> },
+    BoardRulesExplain {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        refs: Vec<String>,
+    },
     /// The rule catalogue (ryueda 16.A).
     #[serde(rename = "board.rules.kinds")]
     BoardRulesKinds {
@@ -1557,7 +1763,8 @@ pub enum Request {
     /// A scoped rule (ryueda 16.A).
     #[serde(rename = "board.rules.add")]
     BoardRulesAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         id: String,
         /// Where it applies: a query (`{"net": "GND"}`, `{"all": [...]}`).
         scope: crate::query::Query,
@@ -1573,7 +1780,8 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.edit")]
     BoardRulesEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scope: Option<crate::query::Query>,
@@ -1594,14 +1802,16 @@ pub enum Request {
     },
     #[serde(rename = "board.rules.remove")]
     BoardRulesRemove {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ids: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.rules.severity")]
     BoardRulesSeverity {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         set: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1609,7 +1819,8 @@ pub enum Request {
     /// Text on a non-copper layer, centred on `at`, mirrored on a bottom layer.
     #[serde(rename = "board.text.add")]
     BoardTextAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         layer: String,
         at: [String; 2],
         text: String,
@@ -1630,7 +1841,8 @@ pub enum Request {
     /// graphics; one alone is a list of one.
     #[serde(rename = "board.drawing.add")]
     BoardDrawingAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         ops: crate::input::Ops<crate::board::asks::DrawingAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1639,7 +1851,8 @@ pub enum Request {
     /// one; design 1366).
     #[serde(rename = "board.drawing.edit")]
     BoardDrawingEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         drawing: String,
         ops: crate::input::One<crate::board::asks::DrawingEditAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1647,7 +1860,8 @@ pub enum Request {
     },
     #[serde(rename = "board.drawing.delete")]
     BoardDrawingDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         drawings: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1655,7 +1869,8 @@ pub enum Request {
     /// A board document (ryueda 20.D): `type` fabrication or custom.
     #[serde(rename = "board.document.create")]
     BoardDocumentCreate {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(rename = "type")]
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1672,25 +1887,34 @@ pub enum Request {
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.document.list")]
-    BoardDocumentList { board: String },
+    BoardDocumentList {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+    },
     /// With `items`, each sheet's items as `ryu_draw::json` writes them,
     /// each view's and annotation's ranges into them and where each
     /// stands (ryueda 20.F: what the app's Documents tile paints).
     #[serde(rename = "board.document.show")]
     BoardDocumentShow {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         document: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         items: bool,
     },
     #[serde(rename = "board.document.describe")]
-    BoardDocumentDescribe { board: String, document: String },
+    BoardDocumentDescribe {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        document: String,
+    },
     /// The drawing lint's findings and each sheet's score, for one
     /// document or every one of the board's; with `explain`, one rule
     /// (ryueda 20.E).
     #[serde(rename = "board.document.lint")]
     BoardDocumentLint {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1699,7 +1923,8 @@ pub enum Request {
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         document: String,
         ops: Value,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1707,7 +1932,8 @@ pub enum Request {
     },
     #[serde(rename = "board.document.layout")]
     BoardDocumentLayout {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         document: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1715,7 +1941,8 @@ pub enum Request {
     /// One sheet as `png` or `svg`.
     #[serde(rename = "board.document.render")]
     BoardDocumentRender {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         document: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sheet: Option<String>,
@@ -1727,7 +1954,8 @@ pub enum Request {
     /// The document as `pdf`, or one sheet as `svg` or `dxf`.
     #[serde(rename = "board.document.export")]
     BoardDocumentExport {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         document: String,
         format: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1735,14 +1963,16 @@ pub enum Request {
     },
     #[serde(rename = "board.document.delete")]
     BoardDocumentDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         documents: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     #[serde(rename = "board.document.rename")]
     BoardDocumentRename {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         document: String,
         to: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1752,14 +1982,16 @@ pub enum Request {
     /// faults.
     #[serde(rename = "board.si.channel.list")]
     BoardSiChannelList {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
     /// A channel's document and faults.
     #[serde(rename = "board.si.channel.show")]
     BoardSiChannelShow {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         channel: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
@@ -1769,7 +2001,8 @@ pub enum Request {
     /// net and pair without one.
     #[serde(rename = "board.si.channel.add")]
     BoardSiChannelAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1804,7 +2037,8 @@ pub enum Request {
     /// A channel's fields replaced: each given one.
     #[serde(rename = "board.si.channel.edit")]
     BoardSiChannelEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         channel: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
@@ -1834,7 +2068,8 @@ pub enum Request {
     },
     #[serde(rename = "board.si.channel.delete")]
     BoardSiChannelDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         channels: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1843,7 +2078,8 @@ pub enum Request {
     /// TDR and TDT, and the SI findings with the board's waivers.
     #[serde(rename = "board.si.run")]
     BoardSiRun {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<String>,
         /// Each channel's Touchstone, CSV and SVG files as text in
@@ -2023,7 +2259,8 @@ pub enum Request {
     /// currents against capacity, and its decoupling loops (ryueda 12.E).
     #[serde(rename = "board.pi.run")]
     BoardPiRun {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rail: Option<String>,
         /// Each rail's CSV and drop maps as text in `files`, for the CLI's
@@ -2042,7 +2279,8 @@ pub enum Request {
     /// A keepout: an area on copper layers keeping kinds of item out.
     #[serde(rename = "board.keepout.add")]
     BoardKeepoutAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// `{start, edges}` as an outline is written.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contour: Option<crate::board::asks::ContourAsk>,
@@ -2072,7 +2310,8 @@ pub enum Request {
     /// A keepout's contour, layers or kinds replaced.
     #[serde(rename = "board.keepout.edit")]
     BoardKeepoutEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         keepout: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contour: Option<crate::board::asks::ContourAsk>,
@@ -2093,7 +2332,8 @@ pub enum Request {
     },
     #[serde(rename = "board.keepout.delete")]
     BoardKeepoutDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         keepouts: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -2102,7 +2342,8 @@ pub enum Request {
     /// the sides it lists, and, strict, keeping every other part out.
     #[serde(rename = "board.room.add")]
     BoardRoomAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// `{start, edges}` as an outline is written.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contour: Option<Value>,
@@ -2129,7 +2370,8 @@ pub enum Request {
     /// A room's contour, sides, parts or strictness replaced.
     #[serde(rename = "board.room.edit")]
     BoardRoomEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         room: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         contour: Option<Value>,
@@ -2147,7 +2389,8 @@ pub enum Request {
     },
     #[serde(rename = "board.room.delete")]
     BoardRoomDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         rooms: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -2156,7 +2399,8 @@ pub enum Request {
     /// or the whole board on one layer; or, with `ops`, several.
     #[serde(rename = "board.pour.add")]
     BoardPourAdd {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2196,7 +2440,8 @@ pub enum Request {
     /// A pour's fields given replaced.
     #[serde(rename = "board.pour.edit")]
     BoardPourEdit {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         pour: String,
         /// Another net to move it to (ryueda 15.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2235,19 +2480,24 @@ pub enum Request {
     },
     #[serde(rename = "board.pour.delete")]
     BoardPourDelete {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         pours: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
     /// Each group of a board and its members.
     #[serde(rename = "board.group.list")]
-    BoardGroupList { board: String },
+    BoardGroupList {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+    },
     /// A group's members moved `by` [dx, dy], or turned `rotate` degrees
     /// about `about` (the members' box's centre when absent).
     #[serde(rename = "board.group.move")]
     BoardGroupMove {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         group: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<[String; 2]>,
@@ -2261,7 +2511,8 @@ pub enum Request {
     /// A group's members turned over about its box's vertical centre line.
     #[serde(rename = "board.group.flip")]
     BoardGroupFlip {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         group: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -2270,7 +2521,8 @@ pub enum Request {
     /// nearest links that would join each net's islands.
     #[serde(rename = "board.ratsnest")]
     BoardRatsnest {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
         /// More nets, each's connections (ryueda 17.D's round).
@@ -2285,7 +2537,8 @@ pub enum Request {
     /// net's.
     #[serde(rename = "board.length")]
     BoardLength {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         net: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2295,18 +2548,24 @@ pub enum Request {
     /// written nowhere (ryueda 19.D).
     #[serde(rename = "board.stackup")]
     BoardStackup {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stackup: Option<Value>,
     },
     /// A net's impedance, layer by layer, or the calculator (ryueda 8.C):
     /// `ask` is `{net?, layer?, calc?, width?, gap?}`.
     #[serde(rename = "board.impedance")]
-    BoardImpedance { board: String, ask: Value },
+    BoardImpedance {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        ask: Value,
+    },
     /// The exact distance between two items of a board, per copper layer.
     #[serde(rename = "board.measure")]
     BoardMeasure {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         a: String,
         b: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2317,7 +2576,8 @@ pub enum Request {
     /// mask openings, nearest first.
     #[serde(rename = "board.near")]
     BoardNear {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// `[x, y]`, or a reference as `board.measure` takes it.
         at: Value,
         within: Value,
@@ -2332,7 +2592,8 @@ pub enum Request {
     /// via-pad, track-split.
     #[serde(rename = "board.overlaps")]
     BoardOverlaps {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         kind: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
@@ -2340,7 +2601,8 @@ pub enum Request {
     /// The board in words (ryueda 17.A): parts, nets and a summary.
     #[serde(rename = "board.describe")]
     BoardDescribe {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refs: Vec<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2350,11 +2612,16 @@ pub enum Request {
     /// `ask` is `{kind, count?, net?, for?, near?, within?, to_layer?,
     /// designator?, part?}`. Nothing is written.
     #[serde(rename = "board.find_site")]
-    BoardFindSite { board: String, ask: Value },
+    BoardFindSite {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        ask: Value,
+    },
     /// A finding waived with a reason, or (`remove`) its waiver removed.
     #[serde(rename = "board.waive")]
     BoardWaive {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         finding: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
@@ -2367,7 +2634,8 @@ pub enum Request {
     /// worse, waived (ryueda 22.C, #1552).
     #[serde(rename = "board.waive_import")]
     BoardWaiveImport {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         import: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         codes: Vec<String>,
@@ -2376,7 +2644,10 @@ pub enum Request {
     },
     /// A board's counts: parts placed, nets routed and open, findings.
     #[serde(rename = "board.status")]
-    BoardStatus { board: String },
+    BoardStatus {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+    },
     /// The fabrication package (design 732): Gerber X2 per layer,
     /// Excellon drills, the BOM and pick and place (and both in the
     /// preset's assembly form) and `manifest.json`, each file's `text` in
@@ -2388,7 +2659,8 @@ pub enum Request {
     /// written now.
     #[serde(rename = "board.mcad")]
     BoardMcad {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         vias: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2396,7 +2668,8 @@ pub enum Request {
     },
     #[serde(rename = "board.export")]
     BoardExport {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         /// `gerber`, `ipc2581`, or both; `gerber` alone when empty
         /// (ryueda 9.A).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3022,6 +3295,12 @@ pub enum Request {
         refs: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
+        /// Text that isn't a thread anchor is answered with the form
+        /// ryueda reads it as (ryueda 15.D, `refs::any`): `{ref, stands,
+        /// canonical, kind}`. Without it, such text is refused, as the
+        /// review service relies on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        any: bool,
     },
     /// What a query selects (ryueda 19.C, #1584): `query` the text form
     /// or the JSON form; over `board`'s owners or `block`'s sheet items
@@ -3421,6 +3700,7 @@ impl Request {
             | Request::SimModelCheck { rev, .. }
             | Request::SimList { rev }
             | Request::SimShow { rev, .. }
+            | Request::SimNets { rev, .. }
             | Request::SimNetlist { rev, .. }
             | Request::BoardSiChannelList { rev, .. }
             | Request::BoardSiChannelShow { rev, .. }
@@ -4290,6 +4570,7 @@ mod tests {
                 label: Some("B".into()),
                 latest: false,
                 working: false,
+                style: false,
                 expected_revision: None,
             },
             Request::LibUpdate {

@@ -292,6 +292,8 @@ details! {
         key("solids", Any, "The solids there are."),
         key("reference", Str, "The reference that resolved to nothing, as text."),
         alias("ref", "reference"),
+        key("closest", Arr, "The reference paths nearest it, nearest first (ryueda 15.D)."),
+        key("forms", Str, "The forms the argument takes (ryueda 15.D)."),
         key("entity", Str, "The entity reference asked for."),
         key("param", Str, "The parameter asked for, or the request parameter that named it."),
         alias("parameter", "param"),
@@ -497,6 +499,14 @@ details! {
         key("operation", Str, "The operation (`join`, `cut`, `intersect`)."),
         key("tool", Str, "The tool that touched nothing."),
         key("point", Str, "A hole's point or place whose tool it was."),
+        key("seed", Str, "A pattern's seed whose instance it was."),
+        key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
+    ],
+    BeadEndLedOut => [
+        key("part", Str, "The part."),
+        key("feature", Str, "The feature whose bead was led out."),
+        key("end", Str, "Which end of the path: `start` or `end`."),
+        key("length", Str, "The lead-out's length, in the project's unit."),
         key("seed", Str, "A pattern's seed whose instance it was."),
         key("instance", Any, "A pattern's instance (`[i]` or `[i, j]`)."),
     ],
@@ -1091,6 +1101,11 @@ details! {
         key("uncertain", Bool, "Whether the verdict is uncertain."),
         key("fixes", Arr, "Up to three `board place … --ref-at … --ref-rotation …` commands that land the designator clean, in the part's frame (#1488), each with `ref_at`, `ref_rotation_mdeg` and `board_at`."),
         key("fixes_none", Str, "Why there are no fixes: `no_room` (no site within 3 mm clears the silk rules)."),
+        key("moved", Str, "The designator the advice moves, by its reference (#1488)."),
+        key("ref_at_nm", Arr, "Its field's offset from its part, in the part's frame (`--ref-at`), in nanometres."),
+        key("part_at_nm", Arr, "Its part's place on the board, in nanometres."),
+        key("part_rotation_mdeg", Num, "Its part's rotation, in millidegrees: what `--ref-at` turns with."),
+        key("bottom", Bool, "Whether its part is on the bottom, so `--ref-at` is mirrored."),
     ],
     SilkTextSmall => [
         key("layer", Str, "The silk layer."),
@@ -1139,6 +1154,8 @@ details! {
     PcbaModelMissing => [
         key("occurrence", Str, "The part whose model it is."),
         key("file", Str, "The file the document names."),
+        key("footprint", Str, "The footprint whose model it is, as the design names it (ryueda's `board mcad`)."),
+        key("model", Str, "The model's path in its library (ryueda's `board mcad`)."),
     ],
     PcbaModelChanged => [
         key("occurrence", Str, "The part whose model it is."),
@@ -1303,6 +1320,15 @@ details! {
     ],
     RuleInvalid => [
         key("rule", Str, "The rule's full layered ID, when its file names one."),
+    ],
+    AmbiguousRef => [
+        key("given", Str, "The reference as given."),
+        key("candidates", Arr, "Each object it names, in the form the command reads."),
+        key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
+    ],
+    RefSpelling => [
+        key("given", Str, "The reference as given."),
+        key("canonical", Str, "The object's own spelling, which it was read as."),
     ],
     RuleOverridden => [
         key("rule", Str, "The rule whose derived instruction gave way."),
@@ -1984,6 +2010,23 @@ details! {
         key("layers", Arr, "The copper layers it lies on."),
         key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
     ],
+    // ryueda-release 3p2.C.
+    NoteTooLong => [
+        key("limit", Num, "The most characters a note holds."),
+        key("length", Num, "The note's characters."),
+        key("instruction", Str, "The instruction as written."),
+    ],
+    TitleBlockPropertyUnset => [
+        key("field", Str, "The title-block field: `title`, `number`, `revision`, `date` or `organisation`."),
+        key("property", Str, "The `{property}` its template names that nothing sets."),
+        key("layer", Str, "The style that set the field: `project` or `organisation`."),
+        key("template", Str, "The field's template as the style writes it."),
+    ],
+    ReleaseBranchMissing => [
+        key("release_branch", Str, "The release branch the PDM settings name."),
+        key("current", Str, "The branch checked out, if any."),
+        key("branches", Arr, "The local and remote branches the repository has."),
+    ],
     // ryueda's design import (design 1145). Shared with ryueda 12, which
     // raises it for library fields it can't map: whichever lands second
     // reuses it.
@@ -2230,6 +2273,19 @@ details! {
         key("net", Str, "The reference as written."),
         key("sim", Str, "The testbench."),
         key("design", Str, "The design it was looked for in."),
+        key("closest", Arr, "Up to three of the design's nets nearest it by edit distance, as a testbench writes them (22.E)."),
+        key("forms", Arr, "For a `node:` reference, the testbench's own nodes (`node:drv`)."),
+    ],
+    SimNetTied => [
+        key("sim", Str, "The testbench."),
+        key("net", Str, "The net tied, as a testbench writes it (`rail:vin`)."),
+        key("left_out", Arr, "The parts left out that touched it: `{component, refdes, how}`."),
+        key("ohms", Num, "The tie's resistance to ground."),
+    ],
+    SimUnsettled => [
+        key("sim", Str, "The testbench."),
+        key("analysis", Str, "The transient."),
+        key("max", Num, "Where it stopped, its `max`, in seconds."),
     ],
     // Signal integrity (ryueda 12.D, design 1144): Touchstone files,
     // channels from the routed board, and their findings.
@@ -3114,6 +3170,10 @@ mod tests {
             Code::ReviewSelfNotAllowed,
             Code::RequestTemplateDiffers,
             Code::CopperDangling,
+            Code::NetAmbiguous,
+            Code::NoteTooLong,
+            Code::TitleBlockPropertyUnset,
+            Code::ReleaseBranchMissing,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

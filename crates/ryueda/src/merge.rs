@@ -250,13 +250,22 @@ fn ref_key(r: &Value) -> Option<String> {
 /// their order; `None` unless the list is of distinct footprints. No
 /// list is an empty one.
 fn keyed(list: Option<&Value>) -> Option<(Map<String, Value>, Vec<String>)> {
+    keyed_by(list, |u| ref_key(u.get("footprint")?))
+}
+
+/// A list as an object by each entry's key and their order; `None`
+/// unless every entry has a key and no two share one.
+fn keyed_by(
+    list: Option<&Value>,
+    key: impl Fn(&Value) -> Option<String>,
+) -> Option<(Map<String, Value>, Vec<String>)> {
     let mut map = Map::new();
     let mut order = Vec::new();
     let Some(list) = list else {
         return Some((map, order));
     };
     for u in list.as_array()? {
-        let k = ref_key(u.get("footprint")?)?;
+        let k = key(u)?;
         if map.insert(k.clone(), u.clone()).is_some() {
             return None;
         }
@@ -280,20 +289,44 @@ fn unkeyed(map: &Map<String, Value>, order: &[String]) -> Option<Value> {
 
 /// A library component: per key, its `footprints` by footprint in order.
 fn libcomp(walk: &mut Walk, base: &Value, ours: &Value, theirs: &Value) -> Value {
+    by_identity(walk, base, ours, theirs, "footprints", |u| {
+        ref_key(u.get("footprint")?)
+    })
+}
+
+/// A testbench: per key, its `nodes` by ID in order (22.E).
+fn bench(walk: &mut Walk, base: &Value, ours: &Value, theirs: &Value) -> Value {
+    by_identity(walk, base, ours, theirs, "nodes", |u| {
+        Some(u.get("id")?.as_str()?.to_owned())
+    })
+}
+
+/// An object merged per key, its list `field` by each entry's `key` in
+/// order ([`value::order`]); a list that isn't one of distinct keys is
+/// one value.
+fn by_identity(
+    walk: &mut Walk,
+    base: &Value,
+    ours: &Value,
+    theirs: &Value,
+    field: &str,
+    key: impl Fn(&Value) -> Option<String> + Copy,
+) -> Value {
     let obj = |v: &Value| v.as_object().cloned().unwrap_or_default();
     let (b, o, t) = (obj(base), obj(ours), obj(theirs));
-    let mut out = walk.object("", &b, &o, &t, &["footprints"]);
+    let mut out = walk.object("", &b, &o, &t, &[field]);
+    let at = format!("/{field}");
     let lists = (
-        keyed(b.get("footprints")),
-        keyed(o.get("footprints")),
-        keyed(t.get("footprints")),
+        keyed_by(b.get(field), key),
+        keyed_by(o.get(field), key),
+        keyed_by(t.get(field), key),
     );
-    let footprints = match lists {
+    let merged = match lists {
         (Some((bm, bl)), Some((om, ol)), Some((tm, tl))) => {
-            let list = value::order(walk, "/footprints", &bl, &ol, &tl);
+            let list = value::order(walk, &at, &bl, &ol, &tl);
             let map = walk
                 .value(
-                    "/footprints",
+                    &at,
                     Some(&Value::Object(bm)),
                     Some(&Value::Object(om)),
                     Some(&Value::Object(tm)),
@@ -302,16 +335,10 @@ fn libcomp(walk: &mut Walk, base: &Value, ours: &Value, theirs: &Value) -> Value
                 .unwrap_or_default();
             unkeyed(&map, &list)
         }
-        // A list that isn't one of distinct footprints is one value.
-        _ => walk.value(
-            "/footprints",
-            b.get("footprints"),
-            o.get("footprints"),
-            t.get("footprints"),
-        ),
+        _ => walk.value(&at, b.get(field), o.get(field), t.get(field)),
     };
-    if let Some(f) = footprints {
-        out.insert("footprints".to_owned(), f);
+    if let Some(f) = merged {
+        out.insert(field.to_owned(), f);
     }
     Value::Object(out)
 }
@@ -327,7 +354,8 @@ fn format_of(kind: &str, v: &Value, ours: &Value, theirs: &Value) -> u64 {
         | conn::NET_KIND
         | conn::INSTANCE_KIND
         | conn::RAIL_KIND
-        | conn::CLASS_KIND => conn::format_of(kind, v),
+        | conn::CLASS_KIND
+        | crate::sim::bench::KIND => conn::format_of(kind, v),
         crate::symbol::KIND => {
             if v.get("class").is_some() {
                 2
@@ -388,6 +416,7 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
         // A release or obsolete record is one value: two at one path conflict whole.
         Some(b) if ryupdm::git::whole(&kind) => walk.whole(Some(b), &o, &t),
         Some(b) if kind == crate::libcomp::KIND => libcomp(&mut walk, b, &o, &t),
+        Some(b) if kind == crate::sim::bench::KIND => bench(&mut walk, b, &o, &t),
         Some(b) => walk
             .value("", Some(b), Some(&o), Some(&t))
             .unwrap_or_else(|| o.clone()),
@@ -920,6 +949,33 @@ mod tests {
     fn libcomp(footprints: Value) -> Value {
         json!({"kind": "ryueda.libcomp", "format": 1, "symbol": {"id": "r"}, "prefix": "R",
                "footprints": footprints})
+    }
+
+    /// Testbench nodes merge by ID (22.E): one side's `drv` and the
+    /// other's `mid` are both kept, in base's order then ours, and the
+    /// result is at format 2.
+    #[test]
+    fn testbench_nodes_merge_by_id() {
+        let bench = |nodes: Value| {
+            let mut v = crate::sim::bench::tests::i2c();
+            if !nodes.as_array().unwrap().is_empty() {
+                v["format"] = json!(2);
+                v["nodes"] = nodes;
+            }
+            v
+        };
+        let base = bench(json!([]));
+        let ours = bench(json!([{"id": "drv"}]));
+        let theirs = bench(json!([{"id": "mid"}]));
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(
+            m.value["nodes"],
+            json!([{"id": "drv"}, {"id": "mid"}]),
+            "{}",
+            m.value
+        );
+        assert_eq!(m.value["format"], 2);
     }
 
     #[test]

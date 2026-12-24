@@ -129,6 +129,11 @@ impl Names<'_> {
         if let Ok(id) = self.region(text) {
             return Ok(format!("region:{id}"));
         }
+        // Any other form ryueda prints of a component of this block
+        // (ryueda 15.D): `mitayi/c17`, `pico:c17`, `<board>:C17`.
+        if let Some(id) = self.of_block(text, crate::refs::Want::Component) {
+            return Ok(id);
+        }
         Err(not_found(
             "part (by designator, unit, instance, port: or as drawn)",
             text,
@@ -276,7 +281,34 @@ impl Names<'_> {
         if let Some(n) = input.nets.iter().find(|n| n.name == text) {
             return Ok(n.key.clone());
         }
+        // Any other form ryueda prints (ryueda 15.D): a net's ID in
+        // another case, its full reference, a rail by name alone.
+        let full = if text.contains('/') {
+            text.to_owned()
+        } else {
+            format!("{}/{text}", self.b.id)
+        };
+        if let Ok(c) = crate::refs::any(self.p, &full, crate::refs::Want::Node) {
+            let rest = c.split_once('/').map_or(c.as_str(), |(_, r)| r);
+            if let Some(r) = c
+                .strip_prefix("rail:")
+                .or_else(|| rest.strip_prefix("rail:"))
+            {
+                return Ok(format!("rail:{r}"));
+            }
+            if let Some(id) = self.of_block(&c, crate::refs::Want::Net) {
+                return Ok(id);
+            }
+        }
         Err(not_found("net", text, self.b))
+    }
+
+    /// The ID `text` names in this block when [`crate::refs::any`] reads
+    /// it as `<this block>/<id>`.
+    fn of_block(&self, text: &str, want: crate::refs::Want) -> Option<String> {
+        let c = crate::refs::any(self.p, text, want).ok()?;
+        let (blk, id) = c.split_once('/')?;
+        (blk == self.b.id.as_str() && !id.contains('/')).then(|| id.to_owned())
     }
 
     /// The bus `text` names (plan 2.C): `bus:<name or id>`, or a bus's
@@ -753,10 +785,18 @@ impl Names<'_> {
                     return Err(usage(text, "note REGION|SHEET TEXT"));
                 };
                 let note = words.join(" ");
-                if note.trim().is_empty()
-                    || note.chars().count() > ryusch::layout::NOTE_MAX
-                    || note.contains(['\n', '\r'])
-                {
+                let length = note.chars().count();
+                if length > ryusch::layout::NOTE_MAX {
+                    let limit = ryusch::layout::NOTE_MAX;
+                    return Err(Error::new(
+                        Code::NoteTooLong,
+                        format!("a note holds at most {limit} characters; this one has {length}"),
+                    )
+                    .with("limit", limit)
+                    .with("length", length)
+                    .with("instruction", text));
+                }
+                if note.trim().is_empty() || note.contains(['\n', '\r']) {
                     return Err(usage(
                         text,
                         "note REGION|SHEET TEXT (one line of 1 to 120 characters)",
@@ -1193,12 +1233,15 @@ mod tests {
             }
         );
         assert_eq!(names.text(&i), format!("note {sid} \"Rev {{rev}}\""));
-        // Too long, or empty: refused.
+        // Too long (#1476), or empty: refused.
         let long = "x".repeat(121);
+        let e = names.read(&format!("note {sid} {long}")).unwrap_err();
+        assert_eq!(e.code, Code::NoteTooLong, "{}", e.message);
         assert_eq!(
-            names.read(&format!("note {sid} {long}")).unwrap_err().code,
-            Code::InvalidParam
+            (&e.details["limit"], &e.details["length"]),
+            (&serde_json::json!(120), &serde_json::json!(121))
         );
+        crate::error::details::check(&e);
         assert_eq!(
             names.read(&format!("note {sid}")).unwrap_err().code,
             Code::InvalidParam
