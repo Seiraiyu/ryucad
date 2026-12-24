@@ -521,6 +521,76 @@ pub struct BoardShapes {
     /// Each net's flattened name by its local ID, for the scene and the
     /// app (#1587); read fresh with every build, in no hash.
     pub net_names: std::sync::Arc<BTreeMap<String, String>>,
+    /// What [`flash`] left out, so [`unflash`] can put it back (ryueda
+    /// 25.A): an edit splices the lists as its pieces hold them.
+    pub(crate) flashed_off: Vec<FlashedOff>,
+}
+
+/// A via's or pad's copper on one layer that [`flash`] left out (ryueda
+/// 25.A): its layer's list, where it stood there before anything was
+/// taken off (pour regions not counted), its entry, and its slot.
+#[derive(Clone, Debug)]
+pub(crate) struct FlashedOff {
+    layer: String,
+    index: usize,
+    owner: String,
+    shape: Arc<Shape>,
+    slot: Slot,
+    key: FlashKey,
+}
+
+/// Whose copper a [`FlashedOff`] is, by reference: kept across edits,
+/// where the slots' indices are not.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum FlashKey {
+    Via(crate::id::Id),
+    /// A pad by occurrence and name, the board hole it rings, if any,
+    /// and its reference.
+    Pad(String, String, Option<crate::id::Id>, String),
+}
+
+/// The vias and pads of a board's shapes that [`flash`] left copper out
+/// of, as flashed (ryueda 25.A); every other via and pad has all the
+/// copper its piece gives it.
+#[derive(Clone, Debug, Default)]
+pub struct FlashedCopper {
+    pub vias: BTreeMap<crate::id::Id, ViaInfo>,
+    pub pads: BTreeMap<(String, String), PadInfo>,
+}
+
+impl FlashedCopper {
+    /// `None` when `s` left nothing out.
+    pub fn of(s: &BoardShapes) -> Option<FlashedCopper> {
+        if s.flashed_off.is_empty() {
+            return None;
+        }
+        let mut out = FlashedCopper::default();
+        for f in &s.flashed_off {
+            match f.slot {
+                Slot::Via(i, _) => {
+                    if let Some(v) = s.vias.get(i) {
+                        out.vias.entry(v.id.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+                Slot::Pad(i, _) => {
+                    if let Some(p) = s.pads.get(i) {
+                        out.pads
+                            .entry((p.occurrence.clone(), p.pad.clone()))
+                            .or_insert_with(|| p.clone());
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+}
+
+/// The via (by index in `vias`, and its layer slot from `from`) or the
+/// pad (by index in `pads`, and its layer) a [`FlashedOff`] came from.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    Via(usize, usize),
+    Pad(usize, usize),
 }
 
 impl BoardShapes {
@@ -2055,8 +2125,13 @@ fn flash_with(
             ))
         })
         .collect();
-    let mut gone: Vec<(String, String, Arc<Shape>)> = Vec::new();
-    for v in out.vias.iter_mut().filter(|v| v.unused != Unused::Keep) {
+    let mut gone: Vec<(String, String, Arc<Shape>, Slot, FlashKey)> = Vec::new();
+    for (vi, v) in out
+        .vias
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, v)| v.unused != Unused::Keep)
+    {
         let (from, to) = (v.from, v.to);
         for (k, name) in names[from..=to].iter().enumerate() {
             let l = from + k;
@@ -2074,11 +2149,22 @@ fn flash_with(
                 v.at,
             ) {
                 v.layers[k] = None;
-                gone.push((name.clone(), format!("{}:via/{}", out.id, v.id), s));
+                gone.push((
+                    name.clone(),
+                    format!("{}:via/{}", out.id, v.id),
+                    s,
+                    Slot::Via(vi, k),
+                    FlashKey::Via(v.id.clone()),
+                ));
             }
         }
     }
-    for p in out.pads.iter_mut().filter(|p| p.unused != Unused::Keep) {
+    for (pi, p) in out
+        .pads
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, p)| p.unused != Unused::Keep)
+    {
         // Its copper sits in the layer lists under its occurrence; a
         // plated hole's ring under the hole (#1383).
         let owner = if p.hole.is_some() {
@@ -2103,15 +2189,84 @@ fn flash_with(
                 p.at,
             ) {
                 p.layers[l] = None;
-                gone.push((name.clone(), owner.clone(), s));
+                gone.push((
+                    name.clone(),
+                    owner.clone(),
+                    s,
+                    Slot::Pad(pi, l),
+                    FlashKey::Pad(
+                        p.occurrence.clone(),
+                        p.pad.clone(),
+                        p.hole.clone(),
+                        p.reference.clone(),
+                    ),
+                ));
             }
         }
     }
-    for (layer, owner, s) in gone {
-        if let Some(list) = out.layers.get_mut(&layer)
-            && let Some(i) = list.iter().position(|(o, x)| *o == owner && *x == s)
-        {
-            list.remove(i);
+    // Each entry's place in its list as it stands, the first equal one
+    // not already taken, then all taken off from the back, so
+    // [`unflash`] can put each back where it was.
+    let mut taken: BTreeMap<String, std::collections::BTreeSet<usize>> = BTreeMap::new();
+    for (layer, owner, shape, slot, key) in gone {
+        let Some(list) = out.layers.get(&layer) else {
+            continue;
+        };
+        let mine = taken.entry(layer.clone()).or_default();
+        let Some(index) = (0..list.len())
+            .find(|i| !mine.contains(i) && list[*i].0 == owner && list[*i].1 == shape)
+        else {
+            continue;
+        };
+        mine.insert(index);
+        out.flashed_off.push(FlashedOff {
+            layer,
+            index,
+            owner,
+            shape,
+            slot,
+            key,
+        });
+    }
+    for (layer, at) in taken {
+        if let Some(list) = out.layers.get_mut(&layer) {
+            for i in at.into_iter().rev() {
+                list.remove(i);
+            }
+        }
+    }
+}
+
+/// [`flash`] undone (ryueda 25.A): every entry it left out put back where
+/// it stood in its layer's list (after the pours' regions at the head,
+/// when they're there), and each via's and pad's slot given its copper
+/// again. The shapes are then their pieces' as concatenated.
+pub(crate) fn unflash(out: &mut BoardShapes) {
+    let names = super::stackup::names(out.n());
+    let mut heads: BTreeMap<&str, usize> = BTreeMap::new();
+    for f in &out.pours {
+        if let Some(name) = names.get(f.layer) {
+            *heads.entry(name.as_str()).or_default() += f.regions.len();
+        }
+    }
+    let mut off = std::mem::take(&mut out.flashed_off);
+    off.sort_by(|a, b| (&a.layer, a.index).cmp(&(&b.layer, b.index)));
+    for f in off {
+        let head = heads.get(f.layer.as_str()).copied().unwrap_or(0);
+        let list = out.layers.entry(f.layer).or_default();
+        let at = (head + f.index).min(list.len());
+        list.insert(at, (f.owner, f.shape.clone()));
+        match f.slot {
+            Slot::Via(i, k) => {
+                if let Some(slot) = out.vias.get_mut(i).and_then(|v| v.layers.get_mut(k)) {
+                    *slot = Some(f.shape);
+                }
+            }
+            Slot::Pad(i, l) => {
+                if let Some(slot) = out.pads.get_mut(i).and_then(|p| p.layers.get_mut(l)) {
+                    *slot = Some(f.shape);
+                }
+            }
         }
     }
 }
@@ -2260,7 +2415,7 @@ impl Spans {
     }
 
     /// Whether these are `ps`'s chunks, each the same one.
-    fn fits(&self, ps: &Pieces) -> bool {
+    pub(crate) fn fits(&self, ps: &Pieces) -> bool {
         self.0.len() == ps.by.chunks().len()
             && self
                 .0
@@ -2406,10 +2561,51 @@ pub fn assemble_edit(
     b: &BoardFiles,
     was: &Pieces,
     now: &Pieces,
-    mut old: BoardShapes,
+    old: BoardShapes,
     spans: &Spans,
 ) -> Result<(BoardShapes, Vec<super::pour::PourInfo>, Spans)> {
+    assemble_edit_with(p, b, was, now, old, spans).map(|(s, pours, spans, _)| (s, pours, spans))
+}
+
+/// A via or pad whose copper [`flash`] gave other layers after an edit
+/// than before it (ryueda 25.A): its owner, its reference in the layout
+/// (a via's ID, or a pad's occurrence and name), and the box of its copper.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reflashed {
+    pub obj: Obj,
+    /// As findings name it: `<board>:via/<id>`, or the pad's reference.
+    pub reference: String,
+    pub via: Option<crate::id::Id>,
+    pub pad: Option<(String, String)>,
+    pub bounds: Option<ryu_board::geom::Rect>,
+}
+
+/// [`assemble_edit`], also naming each via and pad present before and
+/// after whose flashed layers moved (ryueda 25.A): on a board that leaves
+/// unused copper out, an edit's copper can flash another object's, and
+/// that object's copper changed too.
+pub fn assemble_edit_with(
+    p: &Project,
+    b: &BoardFiles,
+    was: &Pieces,
+    now: &Pieces,
+    mut old: BoardShapes,
+    spans: &Spans,
+) -> Result<(
+    BoardShapes,
+    Vec<super::pour::PourInfo>,
+    Spans,
+    Vec<Reflashed>,
+)> {
     let (file, preset, n) = base_of(p, b)?;
+    // The lists are spliced as the pieces hold them: what flash left out
+    // goes back first, and finish flashes the result again.
+    let before: Vec<(FlashKey, String, Arc<Shape>)> = old
+        .flashed_off
+        .iter()
+        .map(|f| (f.key.clone(), f.layer.clone(), f.shape.clone()))
+        .collect();
+    unflash(&mut old);
     let concat = crate::profile::stage("assemble.concat");
     let made;
     let spans = if spans.fits(was) {
@@ -2545,7 +2741,71 @@ pub fn assemble_edit(
     );
     drop(concat);
     let out = finish(p, b, now, &pours, file, &preset, n, out, notices)?;
-    Ok((out, pours, next))
+    let reflashed = reflashed(&out.id, &before, &out.flashed_off);
+    Ok((out, pours, next, reflashed))
+}
+
+/// The vias and pads whose flashed layers differ between `old` and
+/// `new`, shapes of one board (ryueda 25.A): what an edit assembled
+/// whole re-flashed.
+pub fn reflashed_between(old: &BoardShapes, new: &BoardShapes) -> Vec<Reflashed> {
+    let before: Vec<(FlashKey, String, Arc<Shape>)> = old
+        .flashed_off
+        .iter()
+        .map(|f| (f.key.clone(), f.layer.clone(), f.shape.clone()))
+        .collect();
+    reflashed(&new.id, &before, &new.flashed_off)
+}
+
+/// The vias and pads whose copper [`flash`] left out on other layers
+/// after an edit than before it (`before`: the old shapes' entries), each
+/// once, with the box of the copper that came or went.
+fn reflashed(
+    board: &str,
+    before: &[(FlashKey, String, Arc<Shape>)],
+    after: &[FlashedOff],
+) -> Vec<Reflashed> {
+    let was: std::collections::BTreeSet<(&FlashKey, &str)> =
+        before.iter().map(|(k, l, _)| (k, l.as_str())).collect();
+    let now: std::collections::BTreeSet<(&FlashKey, &str)> =
+        after.iter().map(|f| (&f.key, f.layer.as_str())).collect();
+    let mut moved: BTreeMap<&FlashKey, Option<ryu_board::geom::Rect>> = BTreeMap::new();
+    let shapes = before
+        .iter()
+        .map(|(k, l, s)| (k, l.as_str(), s))
+        .chain(after.iter().map(|f| (&f.key, f.layer.as_str(), &f.shape)));
+    for (k, l, s) in shapes {
+        if was.contains(&(k, l)) == now.contains(&(k, l)) {
+            continue;
+        }
+        let b = moved.entry(k).or_insert(None);
+        *b = match (*b, s.bounds()) {
+            (Some(x), Some(y)) => Some(x.union(y)),
+            (x, y) => x.or(y),
+        };
+    }
+    moved
+        .into_iter()
+        .map(|(k, bounds)| match k {
+            FlashKey::Via(id) => Reflashed {
+                obj: Obj::Via(id.clone()),
+                reference: format!("{board}:via/{id}"),
+                via: Some(id.clone()),
+                pad: None,
+                bounds,
+            },
+            FlashKey::Pad(occ, pad, hole, reference) => Reflashed {
+                obj: match hole {
+                    Some(id) => Obj::Hole(id.clone()),
+                    None => Obj::Placement(occ.clone()),
+                },
+                reference: reference.clone(),
+                via: None,
+                pad: Some((occ.clone(), pad.clone())),
+                bounds,
+            },
+        })
+        .collect()
 }
 
 /// What [`assemble`] and [`assemble_edit`] do after the concatenation:
@@ -3053,6 +3313,77 @@ pub(crate) mod tests {
         let on = |l: &str| s.layers[l].iter().any(|(o, _)| o.ends_with("via/v1"));
         assert!(!on("copper.top") && !on("copper.in1") && on("copper.in2"));
         assert_eq!(v.smallest_flashed(), Some(600_000));
+    }
+
+    /// ryueda 25.A: [`unflash`] gives back the shapes as their pieces
+    /// hold them. The same board with every via `keep` has the same
+    /// entries (pours aside) and every via's copper on its whole span.
+    #[test]
+    fn unflash_gives_back_the_shapes_before_flash() {
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let files = |a: &str, b: &str| -> Vec<(String, String)> {
+            let via = |id: &str, x: i64, unused: &str| {
+                (
+                    format!("boards/b/vias/{id}.json"),
+                    format!(
+                        r#"{{"at":[{x},1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"{unused}"}}"#
+                    ),
+                )
+            };
+            let mut pour = crate::board::pour::Pour::whole(&net, CopperLayer::Inner(2));
+            pour.clearance_nm = Some(200_000);
+            vec![
+                via("v1", 4_000_000, a),
+                via("v2", 8_000_000, b),
+                via("v3", 12_000_000, a),
+                (
+                    "boards/b/tracks/t1.json".into(),
+                    format!(
+                        r#"{{"format":2,"kind":"ryueda.track","layer":"in1","net":"{net}","points":[[4000000,1000000],[6000000,1000000]],"width_nm":200000}}"#
+                    ),
+                ),
+                (
+                    "boards/b/pours/p1.json".into(),
+                    crate::doc::to_string(&pour, crate::board::file::POUR_KIND, 1),
+                ),
+            ]
+        };
+        let (_d1, p1, id) = placed_on(4, &files("remove_keep_ends", "remove"));
+        let (_d2, p2, _) = placed_on(4, &files("keep", "keep"));
+        let mut flashed = build(&p1, &p1.boards[&id]).unwrap();
+        let kept = build(&p2, &p2.boards[&id]).unwrap();
+        assert!(
+            !flashed.flashed_off.is_empty(),
+            "the vias left copper out: {:?}",
+            flashed.vias.iter().map(|v| &v.layers).collect::<Vec<_>>()
+        );
+        assert!(kept.flashed_off.is_empty());
+        unflash(&mut flashed);
+        assert!(flashed.flashed_off.is_empty());
+        let not_pours = |s: &BoardShapes| -> BTreeMap<String, Vec<(String, Arc<Shape>)>> {
+            s.layers
+                .iter()
+                .map(|(k, v)| {
+                    let v: Vec<_> = v
+                        .iter()
+                        .filter(|(o, _)| !o.contains(":pour/"))
+                        .cloned()
+                        .collect();
+                    (k.clone(), v)
+                })
+                .filter(|(_, v)| !v.is_empty())
+                .collect()
+        };
+        assert_eq!(not_pours(&flashed), not_pours(&kept));
+        let masks = |s: &BoardShapes| -> Vec<Vec<bool>> {
+            s.vias
+                .iter()
+                .map(|v| v.layers.iter().map(Option::is_some).collect())
+                .collect()
+        };
+        assert_eq!(masks(&flashed), masks(&kept));
+        assert!(masks(&flashed).iter().flatten().all(|x| *x));
     }
 
     /// A through pad removing unused layers, with a track of its net
@@ -3576,6 +3907,89 @@ pub(crate) mod tests {
             assert_eq!(format!("{edited:?}"), format!("{whole:?}"), "{what}");
             assert_eq!(format!("{again:?}"), format!("{whole:?}"), "{what}");
             assert_eq!(pours, old.pours, "{what}");
+        }
+    }
+
+    /// ryueda 25.A: on a board whose vias leave unused copper out, an
+    /// edit gives what assembling whole gives, and names the vias whose
+    /// copper it flashed on or off; a hole off the board names none.
+    #[test]
+    fn an_edit_of_a_flashing_board_equals_assemble() {
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let via = |vid: &str, x: i64| {
+            (
+                format!("boards/b/vias/{vid}.json"),
+                format!(
+                    r#"{{"at":[{x},1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"remove_keep_ends"}}"#
+                ),
+            )
+        };
+        let mut pour = super::super::pour::Pour::whole(&net, CopperLayer::Inner(2));
+        pour.clearance_nm = Some(200_000);
+        let base: Vec<(String, String)> = vec![
+            via("v1", 4_000_000),
+            via("v2", 12_000_000),
+            (
+                "boards/b/pours/p1.json".into(),
+                crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1),
+            ),
+        ];
+        let in1 = (
+            "boards/b/tracks/t1.json".to_owned(),
+            format!(
+                r#"{{"format":2,"kind":"ryueda.track","layer":"in1","net":"{net}","points":[[4000000,1000000],[6000000,1000000]],"width_nm":200000}}"#
+            ),
+        );
+        let hole = (
+            "boards/b/holes/h1.json".to_owned(),
+            r#"{"at":[-90000000,-90000000],"drill_nm":1000000,"format":1,"kind":"ryueda.hole"}"#
+                .to_owned(),
+        );
+        let with = |add: &[(String, String)]| -> Vec<(String, String)> {
+            base.iter().chain(add).cloned().collect()
+        };
+        // Each edit from the state before it: its files, and the vias it
+        // should name.
+        let steps: Vec<(&str, Vec<(String, String)>, Vec<&str>)> = vec![
+            (
+                "a track on in1 meeting v1",
+                with(std::slice::from_ref(&in1)),
+                vec!["v1"],
+            ),
+            ("the track gone again", with(&[]), vec!["v1"]),
+            (
+                "a hole off the board",
+                with(std::slice::from_ref(&hole)),
+                vec![],
+            ),
+        ];
+        let (_d, p, _) = placed_on(4, &base);
+        let b = &p.boards[&id];
+        let mut was = pieces(&p, b, None).unwrap();
+        let mut old = assemble(&p, b, &was, &[]).unwrap();
+        assert!(!old.flashed_off.is_empty(), "the vias leave copper out");
+        let mut dirs = Vec::new();
+        for (what, files, named) in steps {
+            let (d2, p2, _) = placed_on(4, &files);
+            let b2 = &p2.boards[&id];
+            let now = pieces(&p2, b2, Some(&was)).unwrap();
+            let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
+            let (mut edited, _, _, reflashed) =
+                assemble_edit_with(&p2, b2, &was, &now, old.clone(), &Spans::of(&was)).unwrap();
+            let got: Vec<String> = reflashed
+                .iter()
+                .filter_map(|r| r.via.as_ref().map(|v| v.to_string()))
+                .collect();
+            assert_eq!(got, named, "{what}");
+            assert!(edited.pours == whole.pours, "{what}");
+            let mut whole_rest = whole.clone();
+            edited.pours.clear();
+            whole_rest.pours.clear();
+            assert_eq!(format!("{edited:?}"), format!("{whole_rest:?}"), "{what}");
+            was = now;
+            old = whole;
+            dirs.push((d2, p2));
         }
     }
 

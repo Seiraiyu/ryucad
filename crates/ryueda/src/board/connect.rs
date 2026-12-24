@@ -5,7 +5,7 @@
 use super::kept::{Courtyards, PadBodies};
 use super::layout::{self, Built, Key};
 use super::pour::PourInfo;
-use super::shapes::{BoardShapes, Obj, ObjShapes, Pieces};
+use super::shapes::{BoardShapes, FlashedCopper, Obj, ObjShapes, Pieces};
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
 use ryu_copper::connect::{Copper, IslandId, IslandView, Landing, Node, Placement};
@@ -108,6 +108,13 @@ pub struct Delta<'a> {
     pub was: &'a Pieces,
     pub now: &'a Pieces,
     pub old_pours: &'a [PourInfo],
+    /// The vias and pads the shapes before left copper out of (ryueda
+    /// 25.A): a changed object's are put as flashed, not as its pieces
+    /// hold them. `None` when nothing was left out.
+    pub old_flashed: Option<&'a FlashedCopper>,
+    /// The vias and pads whose flashed layers the edit moved, put either
+    /// side whether or not their own object changed.
+    pub reflashed: &'a [super::shapes::Reflashed],
 }
 
 /// The items and holes of one side of a delta's changed objects.
@@ -118,10 +125,58 @@ struct Part {
 }
 
 impl Part {
-    fn of_piece(&mut self, n: usize, p: &ObjShapes) {
-        layout::put_items(n, &p.pads, &p.tracks, &p.vias, &mut self.items);
+    /// The piece's items and holes; a via or pad `flashed` holds put as
+    /// flashed there (ryueda 25.A), every other as the piece holds it.
+    fn of_piece(&mut self, n: usize, p: &ObjShapes, flashed: Option<&FlashedCopper>) {
+        match flashed {
+            None => layout::put_items(n, &p.pads, &p.tracks, &p.vias, &mut self.items),
+            Some(f) => {
+                let vias: Vec<super::shapes::ViaInfo> = p
+                    .vias
+                    .iter()
+                    .map(|v| f.vias.get(&v.id).unwrap_or(v).clone())
+                    .collect();
+                let pads: Vec<super::shapes::PadInfo> = p
+                    .pads
+                    .iter()
+                    .map(|pd| {
+                        f.pads
+                            .get(&(pd.occurrence.clone(), pd.pad.clone()))
+                            .unwrap_or(pd)
+                            .clone()
+                    })
+                    .collect();
+                layout::put_items(n, &pads, &p.tracks, &vias, &mut self.items);
+            }
+        }
         layout::put_graphics(n, &p.copper_graphics, &mut self.items);
         layout::put_holes(n, &p.holes, &mut self.holes);
+    }
+
+    /// One re-flashed via or pad on this side: as `flashed` holds it, else
+    /// as its object's piece in `pieces` does (all its copper), else none
+    /// (its object isn't on this side).
+    fn of_reflashed(
+        &mut self,
+        n: usize,
+        r: &super::shapes::Reflashed,
+        flashed: Option<&FlashedCopper>,
+        pieces: &Pieces,
+    ) {
+        let piece = pieces.by.get(&r.obj).map(|(_, p)| p);
+        let via = r.via.as_ref().and_then(|id| {
+            flashed
+                .and_then(|f| f.vias.get(id))
+                .or_else(|| piece.and_then(|p| p.vias.iter().find(|v| &v.id == id)))
+        });
+        let pad = r.pad.as_ref().and_then(|k| {
+            flashed.and_then(|f| f.pads.get(k)).or_else(|| {
+                piece.and_then(|p| p.pads.iter().find(|x| x.occurrence == k.0 && x.pad == k.1))
+            })
+        });
+        let vias: Vec<super::shapes::ViaInfo> = via.cloned().into_iter().collect();
+        let pads: Vec<super::shapes::PadInfo> = pad.cloned().into_iter().collect();
+        layout::put_items(n, &pads, &[], &vias, &mut self.items);
     }
 }
 
@@ -172,9 +227,15 @@ impl Connectivity {
                     .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
                     .map(|(k, _, _)| k)
                     .collect();
+                let flashed_now = FlashedCopper::of(s);
+                let flashed_was = d.old_flashed;
+                for r in d.reflashed {
+                    before.of_reflashed(n, r, flashed_was, d.was);
+                    after.of_reflashed(n, r, flashed_now.as_ref(), d.now);
+                }
                 for o in objs {
                     if let Some((_, p)) = d.was.by.get(o) {
-                        before.of_piece(n, p);
+                        before.of_piece(n, p, flashed_was);
                         yards_gone.extend(p.courtyards.iter().map(|x| x.occurrence.as_str()));
                         pads_gone.extend(
                             p.pads
@@ -183,7 +244,7 @@ impl Connectivity {
                         );
                     }
                     if let Some((_, p)) = d.now.by.get(o) {
-                        after.of_piece(n, p);
+                        after.of_piece(n, p, flashed_now.as_ref());
                         pad_infos.extend(&p.pads);
                         yards_new.extend(&p.courtyards);
                         pads_new.extend(p.pads.iter().map(|pd| {
@@ -855,6 +916,92 @@ pub fn connection_json(c: &Connectivity, x: &Connection) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 25.A: on a board whose vias leave unused copper out, the
+    /// delta's layout, report and islands equal a connectivity built from
+    /// the edited shapes, for edits that flash a via's inner copper on and
+    /// off and move a track off it.
+    #[test]
+    fn a_delta_on_a_flashing_board_equals_apply() {
+        use super::super::file::CopperLayer;
+        use super::super::shapes::{
+            self, Spans,
+            tests::{a_net, placed, placed_on},
+        };
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let via = |vid: &str, x: i64| {
+            (
+                format!("boards/b/vias/{vid}.json"),
+                format!(
+                    r#"{{"at":[{x},1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"remove_keep_ends"}}"#
+                ),
+            )
+        };
+        let track = |x0: i64| {
+            (
+                "boards/b/tracks/t1.json".to_owned(),
+                format!(
+                    r#"{{"format":2,"kind":"ryueda.track","layer":"in1","net":"{net}","points":[[{x0},1000000],[{},1000000]],"width_nm":200000}}"#,
+                    x0 + 2_000_000
+                ),
+            )
+        };
+        let mut pour = super::super::pour::Pour::whole(&net, CopperLayer::Inner(2));
+        pour.clearance_nm = Some(200_000);
+        let base: Vec<(String, String)> = vec![
+            via("v1", 4_000_000),
+            via("v2", 12_000_000),
+            (
+                "boards/b/pours/p1.json".into(),
+                crate::doc::to_string(&pour, super::super::file::POUR_KIND, 1),
+            ),
+        ];
+        let with = |add: Vec<(String, String)>| -> Vec<(String, String)> {
+            base.iter().cloned().chain(add).collect()
+        };
+        let steps = vec![
+            ("a track on in1 meeting v1", with(vec![track(4_000_000)])),
+            ("the track moved off v1", with(vec![track(6_000_000)])),
+            ("the track back on v1", with(vec![track(4_000_000)])),
+            ("the track gone", with(vec![])),
+        ];
+        let (_d, p, _) = placed_on(4, &base);
+        let b = &p.boards[&id];
+        let mut was = shapes::pieces(&p, b, None).unwrap();
+        let mut old = shapes::assemble(&p, b, &was, &[]).unwrap();
+        let mut conn = connect("b", &old);
+        let mut keep = Vec::new();
+        for (what, files) in steps {
+            let (d2, p2, _) = placed_on(4, &files);
+            let b2 = &p2.boards[&id];
+            let now = shapes::pieces(&p2, b2, Some(&was)).unwrap();
+            let old_flashed = FlashedCopper::of(&old);
+            let (s, _, _, reflashed) =
+                shapes::assemble_edit_with(&p2, b2, &was, &now, old.clone(), &Spans::of(&was))
+                    .unwrap();
+            let delta = Delta {
+                was: &was,
+                now: &now,
+                old_pours: &old.pours,
+                old_flashed: old_flashed.as_ref(),
+                reflashed: &reflashed,
+            };
+            conn.apply_delta("b", &s, Some(&delta)).expect(what);
+            let fresh = connect("b", &s);
+            assert_eq!(conn.built.layout.items, fresh.built.layout.items, "{what}");
+            assert_eq!(conn.built.layout.holes, fresh.built.layout.holes, "{what}");
+            assert_eq!(conn.report, fresh.report, "{what}");
+            assert_eq!(
+                format!("{:?}", conn.copper.islands()),
+                format!("{:?}", fresh.copper.islands()),
+                "{what}"
+            );
+            was = now;
+            old = s;
+            keep.push((d2, p2));
+        }
+    }
 
     /// 7.D's connections: every pair of islands measured first.
     fn connections_all_pairs(c: &Connectivity, open: &Open<Key>) -> Vec<Connection> {

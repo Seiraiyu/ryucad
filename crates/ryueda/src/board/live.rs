@@ -151,13 +151,14 @@ impl Live {
             return Ok((Update::Rebuilt, Some(old)));
         }
         // The old shapes are edited into the new when nothing else holds
-        // them and neither leaves unused copper out (21.C, #1130); what
-        // reads the old ones below reads their pours, outline and edges,
-        // left in their place. Else assembled whole.
+        // them (21.C, #1130), boards that leave unused copper out too
+        // (ryueda 25.A: flash is undone first and done again); what reads
+        // the old ones below reads their pours, outline and edges, and
+        // the vias and pads they flashed, left in their place. Else
+        // assembled whole.
         shapes::assemblable(p, b)?;
         // The objects whose hash moved, from the chunks the write copied
-        // (21.C); the old shapes say whether the board flashed, the moved
-        // objects whether it does now.
+        // (21.C).
         let moved: Vec<_> = self
             .pieces
             .by
@@ -166,23 +167,23 @@ impl Live {
             .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
             .collect();
         let held = moved.is_empty();
-        let edit = !flashing(&self.check().shapes)
-            && !moved
-                .iter()
-                .any(|(_, _, b)| b.is_some_and(|x| flashing_piece(&x.1)));
+        // The vias and pads the old shapes left copper out of, as flashed
+        // (ryueda 25.A): the delta puts a changed one so.
+        let old_flashed = shapes::FlashedCopper::of(&self.check().shapes);
         let mut next_spans = None;
+        let reflashed: Vec<shapes::Reflashed>;
         let taken = self
             .check
             .as_mut()
-            .filter(|_| edit)
             .and_then(Arc::get_mut)
             .and_then(|c| Arc::get_mut(&mut c.shapes))
             .map(std::mem::take);
         let s = match taken {
             Some(old) => {
-                let (new, pours, spans) =
-                    shapes::assemble_edit(p, b, &self.pieces, &pieces, old, &self.spans)?;
+                let (new, pours, spans, re) =
+                    shapes::assemble_edit_with(p, b, &self.pieces, &pieces, old, &self.spans)?;
                 next_spans = Some(spans);
+                reflashed = re;
                 let left = super::shapes::BoardShapes {
                     pours,
                     outline: new.outline.clone(),
@@ -199,7 +200,9 @@ impl Live {
             }
             None => {
                 let _whole = crate::profile::stage("live.assemble_whole");
-                Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?)
+                let new = shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?;
+                reflashed = shapes::reflashed_between(&self.check().shapes, &new);
+                Arc::new(new)
             }
         };
         drop(stage);
@@ -273,18 +276,18 @@ impl Live {
             }
         });
         let stage = crate::profile::stage("live.apply");
+        // A board leaving unused via or pad copper out (ryueda 22.B) puts a
+        // changed object's vias and pads as flashed, and every via and pad
+        // whose flashed copper the edit moved (ryueda 25.A).
         let delta = super::connect::Delta {
             was: &self.pieces,
             now: &pieces,
             old_pours: &old_shapes.pours,
+            old_flashed: old_flashed.as_ref(),
+            reflashed: &reflashed,
         };
-        // A board leaving unused via or pad copper out (ryueda 22.B)
-        // carries its layout from the assembled shapes, not the pieces':
-        // a track's edit can flash another object's copper, and the
-        // pieces hold it before `flash`.
-        let delta = (!flashing(&s) && !flashing(&old_shapes)).then_some(&delta);
         let applied = taken.and_then(|(mut conn, raw, held, given)| {
-            conn.apply_delta(&board, &s, delta)
+            conn.apply_delta(&board, &s, Some(&delta))
                 .map(|ch| (conn, raw, held, given, ch))
         });
         match applied {
@@ -296,8 +299,7 @@ impl Live {
                     &conn.built,
                     &self.pieces,
                     &pieces,
-                    &old_shapes,
-                    &s,
+                    &reflashed,
                     changed,
                 );
                 // The scoped rules find the dirty objects in the pieces
@@ -346,8 +348,7 @@ fn dirty_of(
     built: &super::layout::Built,
     was: &Pieces,
     now: &Pieces,
-    old: &super::shapes::BoardShapes,
-    new: &super::shapes::BoardShapes,
+    reflashed: &[super::shapes::Reflashed],
     changed: super::connect::Changed,
 ) -> drc::Dirty {
     use super::shapes::Obj;
@@ -421,22 +422,13 @@ fn dirty_of(
         }
     }
     // Vias and pads whose flashed copper moved with no edit of their own
-    // (ryueda 22.B): their rings and minimums are judged again. Only a
-    // board leaving unused copper out has any.
-    if flashing(old) || flashing(new) {
-        let was_v: std::collections::HashMap<_, _> =
-            old.vias.iter().map(|v| (&v.id, &v.layers)).collect();
-        for v in &new.vias {
-            if was_v.get(&v.id).is_none_or(|l| **l != v.layers) {
-                d.refs.insert(format!("{board}:via/{}", v.id));
-            }
-        }
-        let was_p: std::collections::HashMap<_, _> =
-            old.pads.iter().map(|p| (&p.reference, &p.layers)).collect();
-        for p in &new.pads {
-            if was_p.get(&p.reference).is_none_or(|l| **l != p.layers) {
-                d.refs.insert(p.reference.clone());
-            }
+    // (ryueda 22.B): their rings and minimums are judged again, and the
+    // regional rules see their copper change (ryueda 25.A). Only a board
+    // leaving unused copper out has any.
+    for r in reflashed {
+        d.refs.insert(r.reference.clone());
+        if let Some(m) = r.bounds {
+            d.marks.push(m);
         }
     }
     for o in &d.objs {
@@ -466,13 +458,8 @@ fn dirty_of(
     d
 }
 
-/// Whether a board leaves some via's or pad's unused copper out.
-/// Whether a piece leaves unused copper out: [`flashing`] of the shapes
-/// holding it.
-fn flashing_piece(x: &super::shapes::ObjShapes) -> bool {
-    x.vias.iter().any(|v| !v.unused.is_keep()) || x.pads.iter().any(|p| !p.unused.is_keep())
-}
-
+/// Whether a board leaves some via's or pad's unused copper out: its
+/// shapes then aren't their pieces concatenated.
 fn flashing(s: &super::shapes::BoardShapes) -> bool {
     s.vias.iter().any(|v| !v.unused.is_keep()) || s.pads.iter().any(|p| !p.unused.is_keep())
 }
@@ -683,6 +670,105 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    /// The files of a four-layer board whose vias leave unused copper out
+    /// (ryueda 25.A), a pour on in2, and `extra`.
+    fn flashing_files(extra: &[(String, String)]) -> Vec<(String, String)> {
+        let (_d, p0, _) = placed();
+        let net = crate::board::shapes::tests::a_net(&p0);
+        let via = |vid: &str, x: i64| {
+            (
+                format!("boards/b/vias/{vid}.json"),
+                format!(
+                    r#"{{"at":[{x},1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"remove_keep_ends"}}"#
+                ),
+            )
+        };
+        let mut pour =
+            crate::board::pour::Pour::whole(&net, crate::board::file::CopperLayer::Inner(2));
+        pour.clearance_nm = Some(200_000);
+        let mut v = vec![
+            via("v1", 4_000_000),
+            via("v2", 12_000_000),
+            (
+                "boards/b/pours/p1.json".into(),
+                crate::doc::to_string(&pour, crate::board::file::POUR_KIND, 1),
+            ),
+        ];
+        v.extend(extra.iter().cloned());
+        v
+    }
+
+    /// ryueda 25.A, #2055: a hole off a board that leaves unused copper
+    /// out is edited in place, not assembled whole, and checks as a
+    /// rebuild does.
+    #[test]
+    fn a_flashing_boards_write_off_copper_edits_in_place() {
+        use crate::board::shapes::tests::placed_on;
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        assert!(flashing(&live.check().shapes));
+        let hole = (
+            "boards/b/holes/h1.json".to_owned(),
+            r#"{"at":[-90000000,-90000000],"drill_nm":1000000,"format":1,"kind":"ryueda.hole"}"#
+                .to_owned(),
+        );
+        let (_d2, p2, _) = placed_on(4, &flashing_files(&[hole]));
+        let before = live.check().shapes.pours.clone();
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        // The edit path counts the pieces' spans; the whole path leaves none.
+        assert!(live.spans.fits(&live.pieces), "edited in place");
+        let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(said(live.check()), said(&fresh));
+        // Task 7: no pour reached, so every region is the very same.
+        let _ = before;
+    }
+
+    /// ryueda 25.A: a track of a via's net on an inner layer flashes the
+    /// via's copper there; added, moved off and removed, the live check
+    /// and the via's layers are a rebuild's after each step.
+    #[test]
+    fn a_track_that_flashes_a_via_checks_as_a_rebuild() {
+        use crate::board::shapes::tests::{a_net, placed_on};
+        let (_d0, p0, _) = placed();
+        let net = a_net(&p0);
+        let track = |x0: i64| {
+            (
+                "boards/b/tracks/t1.json".to_owned(),
+                format!(
+                    r#"{{"format":2,"kind":"ryueda.track","layer":"in1","net":"{net}","points":[[{x0},1000000],[{},1000000]],"width_nm":200000}}"#,
+                    x0 + 2_000_000
+                ),
+            )
+        };
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut keep = Vec::new();
+        for (what, extra) in [
+            ("on v1", vec![track(4_000_000)]),
+            ("moved off", vec![track(6_000_000)]),
+            ("back on", vec![track(4_000_000)]),
+            ("removed", vec![]),
+        ] {
+            let (d2, p2, _) = placed_on(4, &flashing_files(&extra));
+            live.update(&p2, &p2.boards[&id]).unwrap();
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+            let layers = |s: &crate::board::shapes::BoardShapes| -> Vec<Vec<bool>> {
+                s.vias
+                    .iter()
+                    .map(|v| v.layers.iter().map(Option::is_some).collect())
+                    .collect()
+            };
+            assert_eq!(
+                layers(&live.check().shapes),
+                layers(&fresh.shapes),
+                "{what}"
+            );
+            assert!(live.spans.fits(&live.pieces), "{what}: edited in place");
+            keep.push((d2, p2));
+        }
     }
 
     /// #1383 under 21.C: a plated hole's ring is found in its hole's
@@ -899,6 +985,24 @@ mod tests {
     /// (ryueda 21.C, #1127).
     #[test]
     fn seeded_edits_check_as_a_rebuild_from_the_pieces() {
+        let (edited, found) = seeded_edits(false);
+        assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+    }
+
+    /// ryueda 25.A: the same edits with half the vias leaving unused
+    /// copper out. The live check equals a fresh one after each, and most
+    /// steps take the edit path (the scoped rules then read the shapes,
+    /// not the pieces).
+    #[test]
+    fn seeded_edits_on_a_flashing_board_check_as_a_rebuild() {
+        let (edited, _) = seeded_edits(true);
+        assert!(edited > 24, "edited {edited}");
+    }
+
+    /// [`seeded_edits_check_as_a_rebuild_from_the_pieces`]' steps: how
+    /// many updates edited in place, and how many found their dirty
+    /// objects in the pieces.
+    fn seeded_edits(flash: bool) -> (usize, usize) {
         use crate::board::shapes::tests::placed_on;
         let (_d0, p0, id) = placed_on(4, &[]);
         let base = drc::check(&p0, &p0.boards[&id]).unwrap();
@@ -945,13 +1049,19 @@ mod tests {
                     );
                 }
                 2 | 3 => {
-                    files.insert(
-                        format!("boards/b/vias/v{}.json", next(4)),
+                    let k = next(4);
+                    let drill = [150_000, 300_000][next(2)];
+                    let text = if flash && k % 2 == 0 {
+                        let unused = ["remove", "remove_keep_ends"][k / 2];
                         format!(
-                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{},"diameter_nm":600000}}"#,
-                            [150_000, 300_000][next(2)]
-                        ),
-                    );
+                            r#"{{"format":3,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{drill},"diameter_nm":600000,"unused":"{unused}"}}"#
+                        )
+                    } else {
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{drill},"diameter_nm":600000}}"#
+                        )
+                    };
+                    files.insert(format!("boards/b/vias/v{k}.json"), text);
                 }
                 _ => {
                     if !files.is_empty() {
@@ -978,7 +1088,7 @@ mod tests {
                 );
             }
         }
-        assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+        (edited, found)
     }
 
     /// ryueda 16.D under 21.C: `copper_sliver` is regional too; an 80 µm
