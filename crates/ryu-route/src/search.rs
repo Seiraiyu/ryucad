@@ -652,6 +652,7 @@ mod tests {
             via_diameter: 600_000,
             grid: 50_000,
             via_search: 2 * MM,
+            via_prefer: None,
             detour_factor: 3,
             mode: Mode::Walkaround,
             caps: crate::shove::Caps::DEFAULT,

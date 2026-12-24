@@ -3863,6 +3863,8 @@ mod tests {
         assert!(has(Code::DrcLength, "length_nm"));
         assert!(has(Code::DrcImpedance, "impedance_mohm"));
         assert!(has(Code::RouteBlocked, "at"));
+        assert!(has(Code::RouteBlocked, "shortfall"));
+        assert!(has(Code::RouteBlocked, "vias"));
         assert!(has(Code::RouteAmbiguous, "at"));
     }
 

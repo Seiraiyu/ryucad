@@ -1096,6 +1096,40 @@ pub fn severity(
 
 /// The nets a reference's copper claims: a pad's, a track's, a via's, or
 /// `net:<name>`'s own.
+/// The hole a reference names (ryueda 23.D): a pad's or a via's by
+/// `#hole`, a board hole by its own reference, an unplated pad by its
+/// name; with its full reference.
+fn hole_of<'a>(
+    s: &'a super::shapes::BoardShapes,
+    board: &str,
+    r: &str,
+) -> Option<(String, &'a super::shapes::HoleInfo)> {
+    if r.starts_with("net:") {
+        return None;
+    }
+    let full = if r.contains(':') {
+        r.to_owned()
+    } else {
+        format!("{board}:{r}")
+    };
+    if let Some(owner) = full.strip_suffix("#hole") {
+        return s
+            .holes
+            .iter()
+            .find(|h| h.owner == owner)
+            .map(|h| (full.clone(), h));
+    }
+    let h = s.holes.iter().find(|h| {
+        h.owner == full
+            && match h.of {
+                super::shapes::HoleOf::Hole(_) => true,
+                super::shapes::HoleOf::Pad { .. } => !s.pads.iter().any(|p| p.reference == full),
+                super::shapes::HoleOf::Via(_) => false,
+            }
+    })?;
+    Some((full, h))
+}
+
 fn nets_of(
     s: &super::shapes::BoardShapes,
     board: &str,
@@ -1278,10 +1312,26 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
     let mut nets = Vec::new();
     let mut all_facts = Vec::new();
     for x in &refs {
+        // A hole (ryueda 23.D, #1705): its own clearance, its kind's
+        // preset floor raised by a hole rule of its net.
+        if let Some((full, h)) = hole_of(&shapes, id.as_str(), x) {
+            let (kind, net) = super::near::hole_kind_net(&shapes, h);
+            let ns: Vec<&str> = net.iter().map(String::as_str).collect();
+            items.push(json!({
+                "reference": full,
+                "kind": "hole",
+                "net": net,
+                "hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, false, &ns)),
+                "inner_hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, true, &ns)),
+            }));
+            all_facts.push(facts_of(&shapes, id.as_str(), &full));
+            nets.push(net);
+            continue;
+        }
         let (full, net) = nets_of(&shapes, id.as_str(), x).ok_or_else(|| {
             Error::new(
                 Code::NotFound,
-                format!("board {id} has no pad, track, via or net {x}"),
+                format!("board {id} has no pad, track, via, hole or net {x}"),
             )
             .with("ref", x)
         })?;
@@ -1297,6 +1347,14 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
             "edge_clearance_nm": r.edge_clearance_for(&sub),
             "hole_clearance_nm": r.hole_clearance(net.as_deref()),
         });
+        // ryueda 23.D: a pad with a hole says its hole's clearance too.
+        if let Some(h) = shapes
+            .holes
+            .iter()
+            .find(|h| h.owner == full && matches!(h.of, super::shapes::HoleOf::Pad { .. }))
+        {
+            item["hole_clearance"] = super::near::hole_clearance_json(&shapes, &r, h);
+        }
         // ryueda 16.A: the scoped rules, only when the board has some.
         let scoped = scoped_json(&r, &sub);
         if !scoped.is_empty() {

@@ -3542,6 +3542,7 @@ fn the_router_alone_is_within_its_bar() {
         via_diameter: spec.via.1,
         grid: ROUTING_GRID_NM,
         via_search: VIA_SEARCH_NM,
+        via_prefer: None,
         detour_factor: DETOUR_FACTOR,
         mode: ryu_route::route::Mode::Walkaround,
         caps: ryu_route::shove::Caps::DEFAULT,

@@ -1472,6 +1472,8 @@ details! {
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
         key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
+        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
+        key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -1590,6 +1592,7 @@ details! {
         key("layer", Str, "The track's layer."),
         key("reference", Str, "The reference layer that doesn't cover it."),
         key("uncertain", Bool, "Whether the cover is within the fill's error bound."),
+        key("by", Arr, "The other nets' vias whose holes made the void, by board reference (ryueda 17.D)."),
     ],
     DrcReferenceSplit => [
         key("track", Str, "The track, by ID."),
