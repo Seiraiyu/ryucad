@@ -1075,6 +1075,22 @@ fn queries_pick_edges_and_faces_from_the_cli() {
         "query_invalid",
         1,
     );
+    // `one` refuses a tie even where a list is taken (ryucad 54.A).
+    let e = p.fails(
+        &[
+            "feature",
+            "add",
+            "housing",
+            "fillet",
+            "--radius",
+            "2",
+            "--edge",
+            "query:parallel=z feature=flange one",
+        ],
+        "reference_query_ambiguous",
+        1,
+    );
+    assert_eq!(e["details"]["matches"].as_array().unwrap().len(), 4);
     // Edited to a query: written as the names it matches.
     let e = p.ok(&[
         "feature",
@@ -13280,4 +13296,69 @@ fn components_are_placed_from_the_cli() {
     assert_eq!(u["changed"], serde_json::json!(["length"]));
     let f = p.ok(&["components", "families"]);
     assert_eq!(f["families"].as_array().unwrap().len(), 8);
+}
+
+/// ryueda 19.F: `mesh --step` meshes a STEP file with no project,
+/// flattened and placed as `import --flatten` makes it, its colours
+/// answered as `appearance.get`'s solids.
+#[test]
+fn a_step_file_is_meshed_with_its_colours() {
+    let p = Pair::new();
+    let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../ryustep/tests/data/styles/painted_assembly.stp")
+        .canonicalize()
+        .unwrap();
+    let out = p.run.with_extension("mesh");
+    let (file, out_s) = (file.to_str().unwrap(), out.to_str().unwrap());
+    let v = p.ok(&["mesh", "--step", file, "--out", out_s]);
+    assert_eq!(
+        (&v["bodies"], &v["encoding"]),
+        (&json!(3), &json!("ryucad.mesh.1"))
+    );
+    let bodies = ryucad::mesh::decode(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        bodies
+            .iter()
+            .all(|b| b.mesh.as_ref().is_ok_and(|m| !m.triangles.is_empty()))
+    );
+    let colours: Vec<_> = v["looks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["colour"].clone())
+        .collect();
+    assert_eq!(
+        colours,
+        [json!("#ff0000"), json!("#00ff00"), json!("#0000ff")]
+    );
+    assert_eq!(v["looks"][2]["opacity"], 0.5);
+    // Compact, half the size or so; the same bodies.
+    let v = p.ok(&["mesh", "--step", file, "--out", out_s, "--compact"]);
+    assert_eq!(v["encoding"], "ryucad.mesh.2");
+    assert_eq!(
+        ryucad::mesh::decode(&fs::read(&out).unwrap())
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn a_step_mesh_refuses_a_part_a_revision_and_a_file_that_is_not_step() {
+    let p = Pair::new();
+    p.write("not.step", "hello");
+    p.fails(&["mesh", "p", "--step", "x.step", "--out", "x"], "usage", 2);
+    p.fails(&["mesh", "--step", "x.step"], "usage", 2);
+    p.fails(
+        &["mesh", "--step", "not.step", "--out", "x", "--rev", "HEAD"],
+        "usage",
+        2,
+    );
+    p.fails(&["mesh", "--step", "missing.step", "--out", "x"], "io", 4);
+    p.fails(
+        &["mesh", "--step", "not.step", "--out", "x"],
+        "step_unreadable",
+        1,
+    );
 }

@@ -23,6 +23,7 @@ invalid_document exit 1 "Invalid document"
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
+  from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
   series str A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
@@ -151,6 +152,7 @@ duplicate_id exit 1 "Duplicate ID"
   rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
+  from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
   part str The part asked for.
@@ -707,6 +709,11 @@ rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
   instruction str That instruction, in the agent's words.
   by any The instruction it gave way to, by ID; null where it couldn't hold at all.
+  set num For a set rule the solve gave way: the value set, in nanometres.
+  used num The value used instead, in nanometres.
+  source str What the used value came from, such as `impedance:coupled-coated-microstrip`.
+  net str The net it was solved for.
+  layer str The copper layer it was solved on.
 
 title_block_invalid exit 1 "Title block invalid"
 
@@ -849,6 +856,14 @@ model_project_missing exit 1 "Model project missing"
   occurrence str The placed part whose model it is (`board mcad`).
   project str The project path the model names.
   reason str `absolute`, `outside` or `missing`.
+
+mesher_not_installed exit 4 "Mesher not installed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+
+mesher_failed exit 1 "Mesher failed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+  error obj ryucad's own error, when it gave one.
+  reason str `timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error.
 
 pcba_unreadable exit 1 "Pcba unreadable"
   reason str Why.
@@ -1128,6 +1143,8 @@ pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
   wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
   rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+  gap_nm num The connection's thermal gap (ryueda 15.E).
+  spoke_nm num The connection's spoke width (ryueda 15.E).
 
 pour_neck exit 1 "Pour neck"
   net str The pour's net.
@@ -1332,6 +1349,7 @@ tune_no_room exit 1 "Tune no room"
   segment num The segment's index.
   available_nm num The length the legal meanders could add.
   by str What blocked the next meander, by its board reference.
+  fits arr What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).
 
 tune_short exit 1 "Tune short"
   track str The track, by its board reference.
@@ -2117,6 +2135,7 @@ pi_decoupling_far exit 1 "Pi decoupling far"
 pi_no_data exit 1 "Pi no data"
   rail str The rail.
   reason str Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`.
+  setup bool Always true: the board's setup lacks it, not its copper (ryueda 22.F).
 
 pi_unconverged exit 1 "Pi unconverged"
   rail str The rail.
@@ -2187,6 +2206,11 @@ review_stale exit 1 "Review stale"
   review str The review.
   finding str The finding.
   refs arr Its references that no longer resolve.
+
+review_not_ready exit 1 "Review not ready"
+  review str The review whose verdict it is.
+  summary str The verdict's summary.
+  stale bool Whether the files moved since the verdict was given.
 
 review_record_not_found exit 1 "Review record not found"
   review str The review asked for.

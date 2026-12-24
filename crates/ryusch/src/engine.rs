@@ -1774,11 +1774,42 @@ fn relate(
         lay(st, &list, centre, onto, None);
         moved_sheet(st, p, own);
     }
+    // Each part a pin align has lined up, by axis: the align, as written
+    // (ryueda 15.E, #1481). A later pin align that would move it off that
+    // line conflicts, and is refused naming both.
+    let mut lined: BTreeMap<(usize, bool), String> = BTreeMap::new();
     for (list, axis) in &r.align {
         let text = |(p, k): (usize, Option<usize>)| match k {
             Some(k) => format!("{}/{}", key(p), st.block.parts[p].pins[k].number),
             None => key(p),
         };
+        let shown = {
+            let block = st.block;
+            let words: Vec<String> = list
+                .iter()
+                .map(|&(p, k)| {
+                    let who = crate::lint::who(&block.parts[p]);
+                    match k {
+                        Some(k) => {
+                            let pin = &block.parts[p].pins[k];
+                            let n = if pin.name.is_empty() {
+                                &pin.number
+                            } else {
+                                &pin.name
+                            };
+                            format!("{who}.{n}")
+                        }
+                        None => who,
+                    }
+                })
+                .collect();
+            let a = match axis {
+                crate::layout::Axis::Row => "row",
+                crate::layout::Axis::Column => "column",
+            };
+            format!("align {} {a}", words.join(" "))
+        };
+        let row = *axis == crate::layout::Axis::Row;
         if holds(
             st,
             Instruction::Align {
@@ -1786,6 +1817,11 @@ fn relate(
                 axis: *axis,
             },
         ) {
+            for &(p, k) in &list[1..] {
+                if k.is_some() {
+                    lined.entry((p, row)).or_insert_with(|| shown.clone());
+                }
+            }
             continue;
         }
         // The line: the lead pin's end, else the lead body's middle.
@@ -1815,6 +1851,18 @@ fn relate(
                 crate::layout::Axis::Row => [0, lc[1] - c[1]],
                 crate::layout::Axis::Column => [lc[0] - c[0], 0],
             };
+            if k.is_some() && shift != [0, 0] {
+                if let Some(first) = lined.get(&(p, row)) {
+                    let why = format!(
+                        "it conflicts with {first}, which lines {} up {} away: the two can't both hold; release one, or name pins as far apart on each part",
+                        crate::lint::who(&st.block.parts[p]),
+                        crate::geom::mm(shift[0].abs() + shift[1].abs()),
+                    );
+                    st.blocked.insert(st.block.parts[p].key.clone(), why);
+                    continue;
+                }
+                lined.insert((p, row), shown.clone());
+            }
             let m = mine.center();
             lay(
                 st,
@@ -3290,7 +3338,9 @@ fn draw(
     let mut fallbacks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut crowded: BTreeSet<usize> = BTreeSet::new();
     // Nets asked for as wires that are drawn by labels all the same, and why.
-    let mut not_held: BTreeMap<usize, (String, &'static str)> = BTreeMap::new();
+    // Why each net asked for as wires isn't, its reason's code, and what
+    // the reason names (ryueda 15.E: nets, crossings, lengths, blockers).
+    let mut not_held: BTreeMap<usize, (String, &'static str, serde_json::Value)> = BTreeMap::new();
     for (id, s) in &st.sheets {
         layout.sheets.insert(id.clone(), s.clone());
     }
@@ -3506,9 +3556,27 @@ fn draw(
         // wire from the start, and those whose wires didn't fit.
         // Why each net's wires were given up (#1482).
         let mut gave_up: BTreeMap<usize, GaveUp> = BTreeMap::new();
+        // Nets asked for as wires with `force` (ryueda 15.E): drawn past
+        // the crowding and length limits, never through a part.
+        let forced: BTreeSet<usize> = block
+            .instructions
+            .values()
+            .chain(&block.moves)
+            .filter_map(|i| match i {
+                Instruction::Net {
+                    net,
+                    style: NetStyle::Wire,
+                    force: true,
+                    ..
+                } => block.net(net),
+                _ => None,
+            })
+            .collect();
         let mut instead: BTreeSet<usize> = styles
             .iter()
-            .filter(|(n, s)| **s == NetStyle::Wire && spanning(&ends_of(**n)) > long)
+            .filter(|(n, s)| {
+                **s == NetStyle::Wire && !forced.contains(n) && spanning(&ends_of(**n)) > long
+            })
             .map(|(n, _)| *n)
             .collect();
         let prev_labels = |n: usize| -> Vec<Label> {
@@ -3775,7 +3843,7 @@ fn draw(
                 let run = match kept {
                     Some(run) => run,
                     None if !search => continue,
-                    None => match route_net(&guard(&field), b.net, &ends, bypass_long) {
+                    None => match route_net(&guard(&field), b.net, &ends, bypass_long, false) {
                         Ok((_, mut runs))
                             if runs.len() == 1 && tried.mark(b.net, &runs[0]).is_ok() =>
                         {
@@ -3963,7 +4031,8 @@ fn draw(
                     {
                         kept
                     } else {
-                        let Ok((_, runs)) = route_net(&others(&field), *n, &ends, long) else {
+                        let Ok((_, runs)) = route_net(&others(&field), *n, &ends, long, false)
+                        else {
                             continue;
                         };
                         tried = field.clone();
@@ -4051,7 +4120,7 @@ fn draw(
                     (pin.end, pin.side)
                 };
                 if let Ok((_, runs)) =
-                    route_net(&field, n, &[end((p, k)), end((f, 0))], LOCAL_REACH)
+                    route_net(&field, n, &[end((p, k)), end((f, 0))], LOCAL_REACH, false)
                     && let [run] = runs.as_slice()
                     && route::length(run) <= LOCAL_REACH
                     && field.mark(n, run).is_ok()
@@ -4109,7 +4178,7 @@ fn draw(
             // The rest, shortest first.
             let mut failed = Vec::new();
             for n in to_route {
-                match route_net(&field, n, &ends_of(n), long) {
+                match route_net(&field, n, &ends_of(n), long, forced.contains(&n)) {
                     Ok((f, runs)) => {
                         field = f;
                         routes.insert(n, runs);
@@ -4251,6 +4320,7 @@ fn draw(
                         "a stacked pin's net is drawn by labels: one label names each layer's net"
                             .into(),
                         "stacked",
+                        serde_json::json!({}),
                     ),
                 );
             } else if instead.contains(n) {
@@ -4266,51 +4336,27 @@ fn draw(
                         })
                         .unwrap_or_else(|| "a pin".into())
                 };
-                let mm = |v: Nm| format!("{:.1} mm", v as f64 / 1e6);
-                let why = match gave_up.get(n) {
-                    _ if spanning(&ends_of(*n)) > long => {
-                        ("its pins are too far apart to wire".into(), "far")
-                    }
-                    Some(GaveUp::NoWay { from }) => (
-                        format!(
-                            "no way from {} to the rest of its wires round the parts, their text and the labels",
-                            pin_at(*from)
-                        ),
-                        "no_way",
-                    ),
-                    Some(GaveUp::Crowded { crossed }) => (
-                        format!(
-                            "its wires would cross {} other nets' ({}), more than {CROWDED}",
-                            crossed.len(),
-                            crossed
-                                .iter()
-                                .map(|o| block.nets[*o].name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                        "crowded",
-                    ),
-                    Some(GaveUp::TooLong { total, long }) => (
-                        format!(
-                            "its wires would run {}, past the {} a net's wires may on this sheet",
-                            mm(*total),
-                            mm(*long)
-                        ),
-                        "too_long",
-                    ),
-                    Some(GaveUp::Clash { at }) => (
-                        format!(
-                            "its wire would touch another net's at ({}, {})",
-                            mm(at[0]),
-                            mm(at[1])
-                        ),
-                        "clash",
-                    ),
-                    None => (
-                        "the previous layout drew it by labels and its pins haven't moved".into(),
-                        "kept",
-                    ),
+                let span = spanning(&ends_of(*n));
+                // What closes a pin in (ryueda 15.E): the parts standing
+                // within a few steps of its end, its own among them.
+                let closing = |from: Point| -> Vec<String> {
+                    let mut by: Vec<String> = (0..block.parts.len())
+                        .filter(|q| st.place[*q].is_some_and(|x| x.0 == s))
+                        .filter(|q| {
+                            st.shape(*q).is_some_and(|sh| {
+                                let e = sh.extent.grow(4 * GRID);
+                                (e.min[0]..=e.max[0]).contains(&from[0])
+                                    && (e.min[1]..=e.max[1]).contains(&from[1])
+                            })
+                        })
+                        .map(|q| crate::lint::who(&block.parts[q]))
+                        .collect();
+                    by.sort();
+                    by.dedup();
+                    by
                 };
+                let limit = if forced.contains(n) { Nm::MAX } else { long };
+                let why = why_not_wired(block, gave_up.get(n), span, limit, &pin_at, &closing);
                 not_held.insert(*n, why);
             }
         }
@@ -4517,14 +4563,19 @@ fn draw(
     let mut notes = st.notes;
     notes.extend(bus_notes);
     notes.extend(label_notes);
-    for (n, (why, reason)) in not_held {
+    for (n, (why, reason, more)) in not_held {
+        let mut details =
+            serde_json::json!({"net": block.nets[n].key, "why": why, "reason": reason});
+        if let (Some(d), Some(m)) = (details.as_object_mut(), more.as_object()) {
+            d.extend(m.clone());
+        }
         notes.push(Note {
             code: "net_style_not_held".into(),
             message: format!(
                 "{} is drawn by labels, not wires: {why}",
                 block.nets[n].name
             ),
-            details: serde_json::json!({"net": block.nets[n].key, "why": why, "reason": reason}),
+            details,
         });
     }
     // Titles the agent gave (plan 3.A): by ID, once the regions are made.
@@ -4873,6 +4924,85 @@ fn mark_all(field: &mut Field, net: usize, runs: &[Vec<Point>]) -> bool {
     field.mark_all(net, runs)
 }
 
+/// A wire ask's `net_style_not_held`: why, its reason's code, and what the
+/// reason names (#1482; ryueda 15.E: the nets crossed and how many, the
+/// length and its limit, the pin and the parts closing it in, the point).
+fn why_not_wired(
+    block: &Block,
+    gave_up: Option<&GaveUp>,
+    span: Nm,
+    long: Nm,
+    pin_at: &dyn Fn(Point) -> String,
+    closing: &dyn Fn(Point) -> Vec<String>,
+) -> (String, &'static str, serde_json::Value) {
+    let mm = |v: Nm| format!("{:.1} mm", v as f64 / 1e6);
+    match gave_up {
+        _ if span > long => (
+            format!(
+                "its pins are too far apart to wire ({} apart, past the {} a net's wires may run on this sheet)",
+                mm(span),
+                mm(long)
+            ),
+            "far",
+            serde_json::json!({"length_nm": span, "limit_nm": long}),
+        ),
+        Some(GaveUp::NoWay { from }) => {
+            let by = closing(*from);
+            (
+                format!(
+                    "no way from {} to the rest of its wires round the parts, their text and the labels{}",
+                    pin_at(*from),
+                    if by.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} close it in)", by.join(", "))
+                    }
+                ),
+                "no_way",
+                serde_json::json!({"from": pin_at(*from), "by": by}),
+            )
+        }
+        Some(GaveUp::Crowded { crossed }) => {
+            let names: Vec<&str> = crossed
+                .iter()
+                .map(|o| block.nets[*o].name.as_str())
+                .collect();
+            (
+                format!(
+                    "its wires would cross {} other nets' ({}), more than {CROWDED}",
+                    crossed.len(),
+                    names.join(", ")
+                ),
+                "crowded",
+                serde_json::json!({"nets": names, "crossings": crossed.len(), "limit": CROWDED}),
+            )
+        }
+        Some(GaveUp::TooLong { total, long }) => (
+            format!(
+                "its wires would run {}, past the {} a net's wires may on this sheet",
+                mm(*total),
+                mm(*long)
+            ),
+            "too_long",
+            serde_json::json!({"length_nm": total, "limit_nm": long}),
+        ),
+        Some(GaveUp::Clash { at }) => (
+            format!(
+                "its wire would touch another net's at ({}, {})",
+                mm(at[0]),
+                mm(at[1])
+            ),
+            "clash",
+            serde_json::json!({"at": at}),
+        ),
+        None => (
+            "the previous layout drew it by labels and its pins haven't moved".into(),
+            "kept",
+            serde_json::json!({}),
+        ),
+    }
+}
+
 /// Why a net's wires were given up (#1482): what its `net_style_not_held`
 /// note says, never one message for every case.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4896,6 +5026,7 @@ fn route_net(
     net: usize,
     ends: &[(Point, Side)],
     long: Nm,
+    force: bool,
 ) -> Result<(Field, Vec<Vec<Point>>), GaveUp> {
     let mut f = field.clone();
     let mut runs = Vec::new();
@@ -4921,14 +5052,14 @@ fn route_net(
         let path = f
             .search(net, from, side, &tree)
             .ok_or(GaveUp::NoWay { from })?;
-        if f.crossings(net, &path) > CROWDED {
+        if !force && f.crossings(net, &path) > CROWDED {
             return Err(GaveUp::Crowded {
                 crossed: f.crossed(net, &path),
             });
         }
         let run = route::run_of(&path);
         total += route::length(&run);
-        if total > long {
+        if !force && total > long {
             return Err(GaveUp::TooLong { total, long });
         }
         f.mark(net, &run).map_err(|c| GaveUp::Clash {
@@ -7424,6 +7555,63 @@ mod tests {
         assert!(crate::instr::judge(&block, l, &align).is_ok());
     }
 
+    /// Two pin aligns that would put one part on two lines: the first
+    /// holds, the second is refused naming the first (ryueda 15.E, #1481:
+    /// it said only that the sheet had no free place).
+    #[test]
+    fn conflicting_pin_aligns_are_not_held() {
+        use crate::input::{Net, PinKind};
+        use crate::layout::Axis;
+        use crate::testing::{connector, ic, net};
+        let nets: Vec<Net> = vec![
+            net("rail:v", "3V3", NetKind::Supply),
+            net("rail:gnd", "GND", NetKind::Ground),
+            net("scl", "SCL", NetKind::Signal),
+            net("sda", "SDA", NetKind::Signal),
+            net("int", "INT", NetKind::Signal),
+        ];
+        let mut block = Block {
+            parts: vec![
+                connector("j1", "J1", &[Some(3), Some(4), Some(2)]),
+                ic(
+                    "u2",
+                    "U2",
+                    "SENSOR",
+                    &[
+                        ("VDD", PinKind::PowerIn, Some(0)),
+                        ("SCL", PinKind::Input, Some(2)),
+                        ("SDA", PinKind::Bidirectional, Some(3)),
+                        ("INT", PinKind::Output, Some(4)),
+                        ("GND", PinKind::PowerIn, Some(1)),
+                    ],
+                    &[],
+                ),
+            ],
+            nets,
+            sheet: [400_000_000, 277_000_000],
+            ..Block::default()
+        };
+        block.previous = Some(lay(&block).layout);
+        let one = Instruction::Align {
+            parts: vec!["j1/3".into(), "u2/2".into()],
+            axis: Axis::Row,
+        };
+        let two = Instruction::Align {
+            parts: vec!["j1/3".into(), "u2/4".into()],
+            axis: Axis::Row,
+        };
+        block.instructions.insert("i1".into(), one.clone());
+        block.instructions.insert("i2".into(), two.clone());
+        let out = lay(&block);
+        assert!(crate::instr::judge(&block, &out.layout, &one).is_ok());
+        assert!(crate::instr::judge(&block, &out.layout, &two).is_err());
+        let why = out.blocked.get("u2").expect("a reason for U2");
+        assert!(
+            why.contains("conflicts with align J1.3 U2.SCL row"),
+            "{why}"
+        );
+    }
+
     /// `shift` nudges a part by whole grid steps, held there (round 1, F3).
     #[test]
     fn a_shift_nudges_a_part() {
@@ -7952,6 +8140,7 @@ mod tests {
                     net: (*n).into(),
                     style: NetStyle::Wire,
                     bus: None,
+                    force: false,
                 },
             );
         }
@@ -7963,6 +8152,101 @@ mod tests {
             },
         );
         b
+    }
+
+    /// ryueda 15.E (#1481 item 3): each reason a wire is given up names
+    /// what to act on, in its words and its details.
+    fn why_of(g: Option<&GaveUp>, span: Nm, long: Nm) -> (String, &'static str, serde_json::Value) {
+        let b = ltc2955_block();
+        why_not_wired(&b, g, span, long, &|_| "U1.ON".into(), &|_| {
+            vec!["J1".into(), "R2".into()]
+        })
+    }
+
+    #[test]
+    fn a_crowded_wire_names_the_nets_it_would_cross() {
+        let crossed: BTreeSet<usize> = [2, 4].into();
+        let (why, code, d) = why_of(Some(&GaveUp::Crowded { crossed }), 0, 100);
+        assert_eq!(code, "crowded");
+        assert!(why.contains("PB#, KILL#"), "{why}");
+        assert_eq!(d["nets"], serde_json::json!(["PB#", "KILL#"]));
+        assert_eq!(d["crossings"], 2);
+        assert_eq!(d["limit"], CROWDED);
+    }
+
+    #[test]
+    fn a_long_wire_names_its_length_and_limit() {
+        let (why, code, d) = why_of(
+            Some(&GaveUp::TooLong {
+                total: 80_000_000,
+                long: 74_250_000,
+            }),
+            10,
+            74_250_000,
+        );
+        assert_eq!(code, "too_long");
+        assert!(why.contains("80.0 mm") && why.contains("74.2 mm"), "{why}");
+        assert_eq!(
+            (d["length_nm"].as_i64(), d["limit_nm"].as_i64()),
+            (Some(80_000_000), Some(74_250_000))
+        );
+        // Pins too far apart say so with the same two numbers.
+        let (why, code, d) = why_of(None, 90_000_000, 74_250_000);
+        assert_eq!(code, "far");
+        assert!(why.contains("90.0 mm apart"), "{why}");
+        assert_eq!(d["length_nm"], 90_000_000);
+    }
+
+    #[test]
+    fn a_wire_with_no_path_names_what_closes_it() {
+        let (why, code, d) = why_of(Some(&GaveUp::NoWay { from: [0, 0] }), 0, 100);
+        assert_eq!(code, "no_way");
+        assert!(
+            why.contains("from U1.ON") && why.contains("J1, R2 close it in"),
+            "{why}"
+        );
+        assert_eq!(d["by"], serde_json::json!(["J1", "R2"]));
+        assert_eq!(d["from"], "U1.ON");
+    }
+
+    /// ryueda 15.E (#1481 item 4): `net N wire force` draws past the
+    /// length limit, and still never through a part.
+    #[test]
+    fn a_forced_wire_runs_long_but_never_through_a_part() {
+        let field = Field::new([100 * GRID, 100 * GRID]);
+        let ends = [
+            ([10 * GRID, 10 * GRID], Side::Right),
+            ([90 * GRID, 90 * GRID], Side::Left),
+        ];
+        let long = 20 * GRID;
+        assert!(matches!(
+            route_net(&field, 1, &ends, long, false),
+            Err(GaveUp::TooLong { .. })
+        ));
+        let (_, runs) = route_net(&field, 1, &ends, long, true).expect("forced");
+        assert!(runs.iter().map(|r| route::length(r)).sum::<Nm>() > long);
+        // The first pin walled in: no way, forced or not.
+        let mut walled = field.clone();
+        for (a, b) in [
+            ([8, 8], [8, 12]),
+            ([12, 8], [12, 12]),
+            ([8, 8], [12, 8]),
+            ([8, 12], [12, 12]),
+        ] {
+            walled.block(Rect::new(
+                [a[0] * GRID, a[1] * GRID],
+                [b[0] * GRID, b[1] * GRID],
+            ));
+        }
+        for force in [false, true] {
+            assert!(
+                matches!(
+                    route_net(&walled, 1, &ends, Nm::MAX, force),
+                    Err(GaveUp::NoWay { .. })
+                ),
+                "force {force}"
+            );
+        }
     }
 
     #[test]
@@ -8013,6 +8297,7 @@ mod tests {
                 net: "on".into(),
                 style: NetStyle::Label,
                 bus: None,
+                force: false,
             },
         );
         let mut before = lay(&labelled).layout;
@@ -8024,6 +8309,7 @@ mod tests {
                 net: "on".into(),
                 style: NetStyle::Wire,
                 bus: None,
+                force: false,
             },
         );
         let mut again = b.clone();
@@ -8088,6 +8374,7 @@ mod tests {
                 net: "q".into(),
                 style: NetStyle::Label,
                 bus: None,
+                force: false,
             },
         );
         let before = lay(&labelled).layout;
@@ -8096,6 +8383,7 @@ mod tests {
             net: "q".into(),
             style: NetStyle::Wire,
             bus: None,
+            force: false,
         };
         for lasting in [true, false] {
             let mut b = block.clone();
@@ -8182,6 +8470,7 @@ mod tests {
             net: "in_a".into(),
             style: NetStyle::Wire,
             bus: None,
+            force: false,
         }];
         let out = lay(&asked);
         let note = out
@@ -8213,6 +8502,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Label,
                 bus: None,
+                force: false,
             },
             Instruction::Orient {
                 parts: vec!["c0".into()],
@@ -8410,6 +8700,7 @@ mod tests {
             "i1".into(),
             Instruction::Net {
                 net: "bus:q".into(),
+                force: false,
                 style: NetStyle::Label,
                 bus: None,
             },
@@ -8758,6 +9049,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
                 bus: None,
+                force: false,
             },
         );
         b.previous = Some(first.clone());

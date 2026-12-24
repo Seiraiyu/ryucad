@@ -95,8 +95,55 @@ fn codes(brief: &Value) -> Vec<(String, String)> {
     };
     take(&brief["checklists"]["findings"]);
     take(&brief["board"]["si"]);
-    take(&brief["board"]["pi"]);
+    take(&brief["board"]["pi"]["findings"]);
     out
+}
+
+/// What the clean RP2040's brief says passed (ryueda 22.F, #1558): each
+/// built-in check's passed references, ERC's nets and pins judged, and
+/// with its board, PI's rails and each unsolved one's setup. Run on the round's clean brief, so
+/// the project is built once.
+fn the_brief_says_what_passed(clean: &Value) {
+    let cov = |code: &str| -> Value {
+        clean["checklists"]["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == code)
+            .cloned()
+            .unwrap_or_else(|| panic!("{code}: {clean}"))
+    };
+    let regs = cov("review_regulator_caps");
+    assert_eq!(regs["passed"].as_array().unwrap().len(), 1, "{regs}");
+    assert_eq!(regs["findings"], 0, "{regs}");
+    let esd = cov("review_connector_esd");
+    assert_eq!(esd["findings"], 6, "{esd}");
+    for c in clean["checklists"]["coverage"].as_array().unwrap() {
+        assert_eq!(
+            c["judged"].as_u64().unwrap(),
+            c["passed"].as_array().unwrap().len() as u64 + c["findings"].as_u64().unwrap(),
+            "{c}"
+        );
+    }
+    let all = &clean["coverage"];
+    assert_eq!(
+        all["erc"]["nets_judged"].as_u64().unwrap(),
+        clean["nets"].as_array().unwrap().len() as u64,
+        "{all}"
+    );
+    assert!(all["erc"]["pins_judged"].as_u64().unwrap() > 0, "{all}");
+    assert_eq!(all["checklists"]["findings"], 6, "{all}");
+    // The RP2040's board has no PI intent: no rail is solved, and each
+    // unsolved rail is setup to do, not a finding on the board.
+    let pi = &all["board"]["pi"];
+    let (rails, solved) = (
+        pi["rails"].as_u64().unwrap(),
+        pi["solved"].as_u64().unwrap(),
+    );
+    assert!(rails > 0 && solved <= rails, "{all}");
+    let setup = clean["board"]["pi"]["setup"].as_array().unwrap();
+    assert_eq!(setup.len() as u64, rails - solved, "{setup:?}");
+    assert!(all["board"]["drc"]["pads"].as_u64().unwrap() > 0, "{all}");
 }
 
 #[test]
@@ -139,6 +186,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     ] {
         assert_eq!(judged(code), n, "{code}");
     }
+    the_brief_says_what_passed(&clean);
     // RUN has the RP2040's on-chip pull-up: skipped, and said so.
     let reset = clean["checklists"]["coverage"]
         .as_array()
@@ -147,7 +195,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
         .find(|c| c["code"] == "review_reset_floating")
         .unwrap();
     assert_eq!(reset["skipped"][0]["ref"], "pico:u3/26", "{reset}");
-    let pi_clean: Vec<String> = clean["board"]["pi"]
+    let pi_clean: Vec<String> = clean["board"]["pi"]["findings"]
         .as_array()
         .unwrap()
         .iter()
@@ -259,7 +307,7 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     }
     ryueda(&rp, &["board", "via", "delete", id, "stubv"]);
     let c = envelope(&rp, &["check"]);
-    let review = &c["error"]["details"]["report"]["review"];
+    let review = &c["result"]["review"];
     assert!(
         review
             .as_array()
@@ -267,5 +315,154 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
             .iter()
             .any(|f| f["code"] == "review_stale" && f["details"]["refs"] == json!([via])),
         "{c}"
+    );
+}
+
+/// `near` on the RP2040 (ryueda 22.F, #1559): each IOVDD pin of U3 has a
+/// 100 nF capacitor on its net within 8 mm by its loop on the routed
+/// board (its loops, the way back to a ground via included, are 4.9 to
+/// 7.2 mm); C9 moved 20 mm away lengthens U3/42's loop, another capacitor
+/// on the net standing in; without a board the check is skipped
+/// `no_board`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn the_rp2040s_decoupling_is_near_its_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let rp = rp2040_project(dir.path());
+    let id = rp2040_board::BOARD;
+    std::fs::create_dir_all(rp.join("review/checklists")).unwrap();
+    std::fs::write(
+        rp.join("review/checklists/decoupling.json"),
+        json!({"kind": "ryueda.checklist", "format": 1, "name": "Decoupling", "checks": [
+            {"id": "vdd_near", "message": "IOVDD has 100 nF within 8 mm by its loop",
+             "select": {"refdes": "U3", "pin_name": "IOVDD"},
+             "require": {"near": {"category": "capacitor", "min": "100nF", "max": "100nF",
+                                  "on": "same_net", "within_mm": "8", "by": "loop"}}},
+            // Tighter than any loop: its findings say each pin's distance.
+            {"id": "tight", "message": "IOVDD has 100 nF within 1 mm by its loop",
+             "select": {"refdes": "U3", "pin_name": "IOVDD"},
+             "require": {"near": {"category": "capacitor", "min": "100nF", "max": "100nF",
+                                  "on": "same_net", "within_mm": "1", "by": "loop"}}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let cov = |v: &Value| -> Value {
+        v["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == "review_checklist:decoupling/vdd_near")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let near = |v: &Value| -> Vec<Value> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["details"]["check"] == "vdd_near")
+            .cloned()
+            .collect()
+    };
+    let unmeasured = ryueda(&rp, &["review", "checklist", "run"]);
+    let c = cov(&unmeasured);
+    assert_eq!(c["judged"], 0, "{c}");
+    let skipped = c["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 6, "{c}");
+    assert!(skipped.iter().all(|s| s["reason"] == "no_board"), "{c}");
+    let measured = ryueda(&rp, &["review", "checklist", "run", "--board", id]);
+    let c = cov(&measured);
+    assert_eq!(c["judged"], 6, "{c}");
+    assert_eq!(near(&measured), Vec::<Value>::new(), "{c}");
+    // U3/42's loop to its nearest capacitor, from the tight check.
+    let pin42 = |v: &Value| -> Value {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["details"]["check"] == "tight"
+                    && f["message"].as_str().unwrap().contains("(U3/42:")
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let before = pin42(&measured);
+    assert_eq!(before["details"]["nearest"], "pico:c9", "{before}");
+    // C9 serves U3/42: 20 mm away, its pin's loop is long. Every IOVDD
+    // capacitor is on the one net, so the nearest other one stands in.
+    ryueda(
+        &rp,
+        &[
+            "board",
+            "place",
+            id,
+            "C9",
+            "--at",
+            "41.6,15.4",
+            "--allow-errors",
+        ],
+    );
+    let moved = ryueda(&rp, &["review", "checklist", "run", "--board", id]);
+    let after = pin42(&moved);
+    assert_ne!(after["details"]["nearest"], "pico:c9", "{after}");
+    let mm = |f: &Value| f["details"]["distance_mm"].as_f64().unwrap();
+    assert!(mm(&after) > mm(&before), "{before} {after}");
+    assert_eq!(after["details"]["by"], "loop", "{after}");
+    // Another stands in within 8 mm: the looser check still holds.
+    assert_eq!(near(&moved), Vec::<Value>::new());
+}
+
+/// A rail its setup can't solve (ryueda 22.F, #1559's neighbour): the
+/// buck's board before its PI intent has rails with no sources, listed
+/// under `board.pi.setup` with the command that supplies them, apart from
+/// `board.pi.findings`; given the intent, none is left.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn pi_setup_findings_stand_apart_in_the_brief() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("buck");
+    projects::make_buck(&board, &|d, a| {
+        ryueda(d, a);
+    });
+    let id = buck_board::BOARD;
+    let b = ryueda(&board, &["review", "brief", "--board", id]);
+    let setup = b["board"]["pi"]["setup"].as_array().unwrap();
+    assert!(!setup.is_empty(), "{}", b["board"]["pi"]);
+    for f in setup {
+        assert_eq!(f["code"], "pi_no_data", "{f}");
+        assert_eq!(f["details"]["setup"], true, "{f}");
+        let hint = f["details"]["hint"].as_str().unwrap();
+        assert!(hint.contains("ryueda "), "{f}");
+    }
+    assert!(
+        setup.iter().any(|f| f["details"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("pi.sources")),
+        "{setup:?}"
+    );
+    assert!(
+        b["board"]["pi"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["code"] != "pi_no_data"),
+        "{}",
+        b["board"]["pi"]
+    );
+    run(&board, buck_board::pi());
+    let b = ryueda(&board, &["review", "brief", "--board", id]);
+    assert_eq!(
+        b["board"]["pi"]["setup"],
+        serde_json::json!([]),
+        "{}",
+        b["board"]["pi"]
     );
 }

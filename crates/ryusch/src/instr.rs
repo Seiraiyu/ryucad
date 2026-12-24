@@ -1754,6 +1754,7 @@ mod tests {
             net: "in0_0".into(),
             style: NetStyle::Port,
             bus: None,
+            force: false,
         }];
         assert_eq!(resolve(&b).unwrap_err().code, "layout_rule");
     }
@@ -1992,6 +1993,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
                 bus: None,
+                force: false,
             },
         );
         let r = resolve(&b).unwrap();

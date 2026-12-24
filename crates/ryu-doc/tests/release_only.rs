@@ -296,6 +296,12 @@ const TIMING_BARS: &[(&str, &str, &str, &str)] = &[
     (
         "ryueda",
         "bar",
+        "ten_thousand_occurrences_flatten_and_check_within_the_bars",
+        "RYUEDA_BARS",
+    ),
+    (
+        "ryueda",
+        "bar",
         "a_scale_board_is_checked_and_edited_within_its_bars",
         "RYUEDA_BARS",
     ),

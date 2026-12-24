@@ -172,6 +172,7 @@ details! {
     ],
     InvalidParam => [
         key("param", Str, "The parameter at fault, by its name in the request or the file."),
+        key("from", Str, "The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F)."),
         key("family", Str, "A component's family."),
         key("series", Str, "A component series in components.json."),
         key("datasheet", Str, "A component series' catalogue PDF, where the numbers it needs are."),
@@ -415,6 +416,7 @@ details! {
         key("rule", Str, "The user rule's full layered ID taken (ryueda 18.D)."),
         key("project", Str, "The project ID taken."),
         key("view", Str, "The view taken."),
+        key("from", Str, "The check finding's ID a review already adopted, under `id` (ryueda 22.F)."),
     ],
     Internal => [
         key("kernel", Str, "What ryukei said, as text."),
@@ -1145,6 +1147,14 @@ details! {
         key("project", Str, "The project path the model names."),
         key("reason", Str, "`absolute`, `outside` or `missing`."),
     ],
+    MesherNotInstalled => [
+        key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
+    ],
+    MesherFailed => [
+        key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
+        key("error", Obj, "ryucad's own error, when it gave one."),
+        key("reason", Str, "`timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error."),
+    ],
     PcbaUnreadable => [
         key("reason", Str, "Why."),
     ],
@@ -1334,6 +1344,11 @@ details! {
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),
         key("by", Any, "The instruction it gave way to, by ID; null where it couldn't hold at all."),
+        key("set", Num, "For a set rule the solve gave way: the value set, in nanometres."),
+        key("used", Num, "The value used instead, in nanometres."),
+        key("source", Str, "What the used value came from, such as `impedance:coupled-coated-microstrip`."),
+        key("net", Str, "The net it was solved for."),
+        key("layer", Str, "The copper layer it was solved on."),
     ],
     HarnessInvalid => [
         key("harness", Str, "The harness type, by its reference."),
@@ -1542,6 +1557,11 @@ details! {
         key("segment", Num, "The segment's index."),
         key("available_nm", Num, "The length the legal meanders could add."),
         key("by", Str, "What blocked the next meander, by its board reference."),
+        key(
+            "fits",
+            Arr,
+            "What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).",
+        ),
     ],
     TuneShort => [
         key("track", Str, "The track, by its board reference."),
@@ -1663,6 +1683,8 @@ details! {
             Str,
             "Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.",
         ),
+        key("gap_nm", Num, "The connection's thermal gap (ryueda 15.E)."),
+        key("spoke_nm", Num, "The connection's spoke width (ryueda 15.E)."),
     ],
     PourNeck => [
         key("net", Str, "The pour's net."),
@@ -2411,6 +2433,7 @@ details! {
     PiNoData => [
         key("rail", Str, "The rail."),
         key("reason", Str, "Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`."),
+        key("setup", Bool, "Always true: the board's setup lacks it, not its copper (ryueda 22.F)."),
     ],
     PiUnconverged => [
         key("rail", Str, "The rail."),
@@ -2481,6 +2504,11 @@ details! {
         key("review", Str, "The review."),
         key("finding", Str, "The finding."),
         key("refs", Arr, "Its references that no longer resolve."),
+    ],
+    ReviewNotReady => [
+        key("review", Str, "The review whose verdict it is."),
+        key("summary", Str, "The verdict's summary."),
+        key("stale", Bool, "Whether the files moved since the verdict was given."),
     ],
     ReviewRecordNotFound => [
         key("review", Str, "The review asked for."),
@@ -3096,6 +3124,8 @@ mod tests {
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
+            Code::MesherNotInstalled,
+            Code::MesherFailed,
             Code::PcbaUnreadable,
             Code::PcbaFormatTooNew,
             Code::PcbaModelMissing,

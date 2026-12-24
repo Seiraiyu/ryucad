@@ -906,7 +906,24 @@ pub fn set(
     write(session, &id, &f, &format!("board {id} rules"))?;
     let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
+    let p = session.project();
+    let w = overridden_warnings(&rules::of(p, &p.boards[&id])?);
+    if !w.is_empty() {
+        v["warnings"] = json!(w);
+    }
     Ok(v)
+}
+
+/// The `rule_overridden` warnings for every set `pair.width` the
+/// impedance solve gives way (ryueda 15.E, #1266).
+fn overridden_warnings(r: &rules::Rules) -> Vec<Value> {
+    r.overridden()
+        .iter()
+        .map(|o| {
+            let layer = super::file::CopperLayer::at(o.layer, r.copper).short();
+            serde_json::to_value(o.warning(&layer)).unwrap_or(Value::Null)
+        })
+        .collect()
 }
 
 fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
@@ -1371,9 +1388,14 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
                     let name = super::file::CopperLayer::at(l, r.copper).short();
                     let v = if let Some((q, pol)) = r.pair_of.get(n) {
                         let pr = r.pair_on(n, l);
-                        json!({"pair": {"with": q, "polarity": pol}, "width_nm": pr.width,
+                        let mut v = json!({"pair": {"with": q, "polarity": pol}, "width_nm": pr.width,
                                "gap_nm": pr.gap, "via_pitch_nm": pr.via_pitch,
-                               "uncoupled_max_nm": pr.uncoupled_max, "skew_max_nm": pr.skew_max})
+                               "uncoupled_max_nm": pr.uncoupled_max, "skew_max_nm": pr.skew_max});
+                        // ryueda 15.E (#1266): the set width the solve gave way.
+                        if r.width_overridden(n, l).is_some() {
+                            v["overrides"] = json!("pair.width");
+                        }
+                        v
                     } else {
                         json!({"width_nm": r.track_width_on(Some(n), l)})
                     };
@@ -1425,6 +1447,10 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
                 v["pair"]["pair_rules"] = json!(pair_rules);
             }
         }
+    }
+    let w = overridden_warnings(&r);
+    if !w.is_empty() {
+        v["warnings"] = json!(w);
     }
     Ok(v)
 }

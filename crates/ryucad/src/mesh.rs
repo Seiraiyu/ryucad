@@ -18,6 +18,18 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+// The wire format lives in ryu-mcad (ryueda 19.F), so ryueda reads it
+// without the kernel; its paths here are unchanged.
+#[cfg(test)]
+use ryu_mcad::mesh::unoct;
+pub use ryu_mcad::mesh::{COMPACT, ENCODING, WireBody, WireFace, WireMesh, name_hex};
+use ryu_mcad::mesh::{COMPACT_VERSION, MAGIC, VERSION, Writer, name_bytes, oct, wide};
+
+/// Decodes `ryucad.mesh.1` or `ryucad.mesh.2`, checking every index.
+pub fn decode(bytes: &[u8]) -> Result<Vec<WireBody>> {
+    ryu_mcad::mesh::decode(bytes).map_err(|e| Error::new(Code::InvalidDocument, e.to_string()))
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Quality {
     Coarse,
@@ -830,66 +842,6 @@ pub fn to_json(body: &Body, m: &DisplayMesh) -> Value {
     })
 }
 
-/// The binary encoding's name and magic.
-pub const ENCODING: &str = "ryucad.mesh.1";
-/// The compact encoding: `ryucad.mesh.1`'s layout with indices in two
-/// bytes where they fit and normals in four ([`encode_compact`]).
-pub const COMPACT: &str = "ryucad.mesh.2";
-const MAGIC: &[u8; 4] = b"RYMS";
-const VERSION: u32 = 1;
-const COMPACT_VERSION: u32 = 2;
-
-/// Whether indices into `n` items need four bytes: two hold up to 65,536.
-fn wide(n: usize) -> bool {
-    n > 1 << 16
-}
-
-/// `v` in `[-1, 1]` as an `i16`, to the nearest of 65,535 steps.
-fn snorm(v: f64) -> i16 {
-    (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
-}
-
-fn sign(v: f64) -> f64 {
-    if v < 0.0 { -1.0 } else { 1.0 }
-}
-
-/// A unit normal in two `i16`s, octahedrally: projected onto the
-/// octahedron `|x| + |y| + |z| = 1`, the lower half folded out over the
-/// upper. Decoded ([`unoct`]) it turns by at most about 1e-4 rad.
-fn oct(n: [f64; 3]) -> [i16; 2] {
-    let s = n[0].abs() + n[1].abs() + n[2].abs();
-    let (x, y) = (n[0] / s, n[1] / s);
-    if n[2] < 0.0 {
-        [
-            snorm((1.0 - y.abs()) * sign(x)),
-            snorm((1.0 - x.abs()) * sign(y)),
-        ]
-    } else {
-        [snorm(x), snorm(y)]
-    }
-}
-
-/// The unit normal [`oct`] encoded.
-fn unoct(e: [i16; 2]) -> [f32; 3] {
-    let (x, y) = (f32::from(e[0]) / 32767.0, f32::from(e[1]) / 32767.0);
-    let z = 1.0 - x.abs() - y.abs();
-    let (x, y) = if z < 0.0 {
-        let s = |v: f32| if v < 0.0 { -1.0 } else { 1.0 };
-        ((1.0 - y.abs()) * s(x), (1.0 - x.abs()) * s(y))
-    } else {
-        (x, y)
-    };
-    let l = (x * x + y * y + z * z).sqrt();
-    [x / l, y / l, z / l]
-}
-
-/// A stable name as 16 bytes.
-fn name_bytes(hex: &str) -> [u8; 16] {
-    u128::from_str_radix(hex, 16)
-        .expect("names are hex")
-        .to_be_bytes()
-}
-
 /// A body's centre: positions are sent as f32 offsets from it, which keeps
 /// display error far below a pixel anywhere in the ±500 m size box.
 fn centre(positions: &[ryukei::geom::Point3]) -> [f64; 3] {
@@ -905,45 +857,6 @@ fn centre(positions: &[ryukei::geom::Point3]) -> [f64; 3] {
         return [0.0; 3];
     }
     [0, 1, 2].map(|k| lo[k] + (hi[k] - lo[k]) / 2.0)
-}
-
-struct Writer(Vec<u8>);
-
-impl Writer {
-    fn u8(&mut self, x: u8) {
-        self.0.push(x);
-    }
-    fn u16(&mut self, x: u16) {
-        self.0.extend_from_slice(&x.to_le_bytes());
-    }
-    fn u32(&mut self, x: u32) {
-        self.0.extend_from_slice(&x.to_le_bytes());
-    }
-    fn f32(&mut self, x: f32) {
-        self.0.extend_from_slice(&x.to_le_bytes());
-    }
-    fn f64(&mut self, x: f64) {
-        self.0.extend_from_slice(&x.to_le_bytes());
-    }
-    fn str16(&mut self, s: &str) {
-        self.u16(s.len() as u16);
-        self.0.extend_from_slice(s.as_bytes());
-    }
-    fn str32(&mut self, s: &str) {
-        self.u32(s.len() as u32);
-        self.0.extend_from_slice(s.as_bytes());
-    }
-    fn len(&mut self, n: usize) {
-        self.u32(u32::try_from(n).expect("fewer than 2^32 items"));
-    }
-    /// An index, in two bytes unless `wide`.
-    fn index(&mut self, i: u32, wide: bool) {
-        if wide {
-            self.u32(i);
-        } else {
-            self.u16(u16::try_from(i).expect("an index that fits"));
-        }
-    }
 }
 
 /// Encodes a part's display meshes as `ryucad.mesh.1` (little endian):
@@ -1096,235 +1009,6 @@ fn encode_as<K: AsRef<str>>(bodies: &[(K, Result<Meshed>)], compact: bool) -> Ve
         }
     }
     w.0
-}
-
-/// One body of a decoded `ryucad.mesh.1` or `ryucad.mesh.2`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WireBody {
-    pub feature: String,
-    pub hash: String,
-    /// The mesh, or the error (as JSON) why there is none.
-    pub mesh: core::result::Result<WireMesh, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct WireMesh {
-    pub origin: [f64; 3],
-    pub chord: f64,
-    pub angle: f64,
-    pub positions: Vec<[f32; 3]>,
-    pub corners: Vec<(u32, [f32; 3])>,
-    pub triangles: Vec<[u32; 3]>,
-    pub faces: Vec<WireFace>,
-    pub edges: Vec<([u8; 16], Vec<u32>)>,
-    pub vertices: Vec<([u8; 16], u32)>,
-    pub faults: Vec<([u8; 16], String)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct WireFace {
-    pub name: [u8; 16],
-    pub corners: (u32, u32),
-    pub triangles: (u32, u32),
-}
-
-/// The 32 hex digits of a 16-byte name.
-pub fn name_hex(name: &[u8; 16]) -> String {
-    format!("{:032x}", u128::from_be_bytes(*name))
-}
-
-struct Reader<'a>(&'a [u8]);
-
-fn corrupt(why: &str) -> Error {
-    Error::new(Code::InvalidDocument, format!("bad {ENCODING} data: {why}"))
-}
-
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if self.0.len() < n {
-            return Err(corrupt("truncated"));
-        }
-        let (a, b) = self.0.split_at(n);
-        self.0 = b;
-        Ok(a)
-    }
-    fn u8(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(
-            self.take(2)?.try_into().expect("2 bytes"),
-        ))
-    }
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().expect("4 bytes"),
-        ))
-    }
-    fn f32(&mut self) -> Result<f32> {
-        Ok(f32::from_le_bytes(
-            self.take(4)?.try_into().expect("4 bytes"),
-        ))
-    }
-    fn f64(&mut self) -> Result<f64> {
-        Ok(f64::from_le_bytes(
-            self.take(8)?.try_into().expect("8 bytes"),
-        ))
-    }
-    /// An index, two bytes unless `wide`.
-    fn index(&mut self, wide: bool) -> Result<u32> {
-        if wide {
-            self.u32()
-        } else {
-            Ok(u32::from(self.u16()?))
-        }
-    }
-    fn name(&mut self) -> Result<[u8; 16]> {
-        Ok(self.take(16)?.try_into().expect("16 bytes"))
-    }
-    fn string(&mut self, n: usize) -> Result<String> {
-        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| corrupt("text is not UTF-8"))
-    }
-    fn str16(&mut self) -> Result<String> {
-        let n = self.u16()? as usize;
-        self.string(n)
-    }
-    fn str32(&mut self) -> Result<String> {
-        let n = self.u32()? as usize;
-        self.string(n)
-    }
-    /// A count of items at least `min` bytes each, refused if the data
-    /// can't hold them (so a corrupt count can't ask for a huge buffer).
-    fn count(&mut self, min: usize) -> Result<usize> {
-        let n = self.u32()? as usize;
-        if n.saturating_mul(min) > self.0.len() {
-            return Err(corrupt("a count larger than the data"));
-        }
-        Ok(n)
-    }
-}
-
-/// Decodes `ryucad.mesh.1` or `ryucad.mesh.2`, checking every index.
-pub fn decode(bytes: &[u8]) -> Result<Vec<WireBody>> {
-    let mut r = Reader(bytes);
-    if r.take(4)? != MAGIC {
-        return Err(corrupt("not mesh data"));
-    }
-    let version = r.u32()?;
-    if version != VERSION && version != COMPACT_VERSION {
-        return Err(corrupt(&format!(
-            "version {version}, expected {VERSION} or {COMPACT_VERSION}"
-        )));
-    }
-    let compact = version == COMPACT_VERSION;
-    let n = r.count(5)?;
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let feature = r.str16()?;
-        let hash = r.str16()?;
-        let mesh = match r.u8()? {
-            0 => Ok(decode_mesh(&mut r, compact)?),
-            1 => Err(serde_json::from_str(&r.str32()?).map_err(|_| corrupt("bad error JSON"))?),
-            _ => return Err(corrupt("bad status")),
-        };
-        out.push(WireBody {
-            feature,
-            hash,
-            mesh,
-        });
-    }
-    if !r.0.is_empty() {
-        return Err(corrupt("trailing bytes"));
-    }
-    Ok(out)
-}
-
-fn decode_mesh(r: &mut Reader, compact: bool) -> Result<WireMesh> {
-    let origin = [r.f64()?, r.f64()?, r.f64()?];
-    let (chord, angle) = (r.f64()?, r.f64()?);
-    let mut positions = Vec::new();
-    for _ in 0..r.count(12)? {
-        positions.push([r.f32()?, r.f32()?, r.f32()?]);
-    }
-    let np = positions.len() as u32;
-    let wp = !compact || wide(positions.len());
-    let ip = if wp { 4 } else { 2 };
-    let mut corners = Vec::new();
-    for _ in 0..r.count(ip + if compact { 4 } else { 12 })? {
-        let p = r.index(wp)?;
-        if p >= np {
-            return Err(corrupt("a corner past the positions"));
-        }
-        let n = if compact {
-            unoct([r.u16()? as i16, r.u16()? as i16])
-        } else {
-            [r.f32()?, r.f32()?, r.f32()?]
-        };
-        corners.push((p, n));
-    }
-    let nc = corners.len() as u32;
-    let wc = !compact || wide(corners.len());
-    let ic = if wc { 4 } else { 2 };
-    let mut triangles = Vec::new();
-    for _ in 0..r.count(3 * ic)? {
-        let t = [r.index(wc)?, r.index(wc)?, r.index(wc)?];
-        if t.iter().any(|i| *i >= nc) {
-            return Err(corrupt("a triangle past the corners"));
-        }
-        triangles.push(t);
-    }
-    let nt = triangles.len() as u32;
-    let mut faces = Vec::new();
-    for _ in 0..r.count(32)? {
-        let name = r.name()?;
-        let (cs, ce, ts, te) = (r.u32()?, r.u32()?, r.u32()?, r.u32()?);
-        if cs > ce || ce > nc || ts > te || te > nt {
-            return Err(corrupt("a face range past the data"));
-        }
-        faces.push(WireFace {
-            name,
-            corners: (cs, ce),
-            triangles: (ts, te),
-        });
-    }
-    let mut edges = Vec::new();
-    for _ in 0..r.count(20)? {
-        let name = r.name()?;
-        let mut ps = Vec::new();
-        for _ in 0..r.count(ip)? {
-            let p = r.index(wp)?;
-            if p >= np {
-                return Err(corrupt("an edge point past the positions"));
-            }
-            ps.push(p);
-        }
-        edges.push((name, ps));
-    }
-    let mut vertices = Vec::new();
-    for _ in 0..r.count(16 + ip)? {
-        let name = r.name()?;
-        let p = r.index(wp)?;
-        if p >= np {
-            return Err(corrupt("a vertex past the positions"));
-        }
-        vertices.push((name, p));
-    }
-    let mut faults = Vec::new();
-    for _ in 0..r.count(18)? {
-        faults.push((r.name()?, r.str16()?));
-    }
-    Ok(WireMesh {
-        origin,
-        chord,
-        angle,
-        positions,
-        corners,
-        triangles,
-        faces,
-        edges,
-        vertices,
-        faults,
-    })
 }
 
 #[cfg(test)]

@@ -71,6 +71,7 @@ pub fn instructions(item: &Item, req: &Require, s: &Subjects) -> Vec<Instruction
                 net: item.key.clone(),
                 style,
                 bus: None,
+                force: false,
             })
             .into_iter()
             .collect(),

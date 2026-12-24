@@ -91,7 +91,7 @@ board.place.legalised 522671791f5684a5e0deaf198aab83eb
 board.place.show 91d0ed897ec8b015a7f30ebf5e03450d
 board.place.silk.bottom.svg 77f57657c588e11bf0e68853ca46b9c8
 board.pour.bottom.svg 65dc4f76b9ae657308a1d03c40b8badb
-board.pour.drc 3ce638086a65779444ef93921471992b
+board.pour.drc 227de80793b304e4d390f9ed2fae727d
 board.pour.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
 board.pour.export.breakout-bom.csv 4945c2859f6f0d99ddb29a40404b044c
 board.pour.export.breakout-copper-bottom.gbl ef1347b27bccb87dee495321986d6c53

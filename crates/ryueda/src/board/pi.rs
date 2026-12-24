@@ -78,6 +78,28 @@ pub struct RailRun {
     pub vias: Vec<(String, i64, i64)>,
 }
 
+/// What a rail that isn't solved for want of data (`reason`, as
+/// `pi_no_data` gives it) needs, as the command that supplies it (ryueda
+/// 22.F): its voltage on the rail, its source pads and its loads in the
+/// board's rules.
+pub fn setup_hint(reason: &str, board: &str, rail: &str) -> String {
+    match reason {
+        "no_voltage" => {
+            format!("give the rail its voltage: `ryueda rail edit {rail} --voltage \"3.3 V\"`")
+        }
+        "no_source" => format!(
+            "name the pads that feed the rail (a regulator's output, a connector's supply pin): `ryueda board rules set {board} pi.sources=<REF/PAD>,…`"
+        ),
+        "no_load" => format!(
+            "name the pads that draw from the rail: `ryueda board rules set {board} pi.loads=<REF/PAD=CURRENT>,…`, or give its parts a pi.current parameter"
+        ),
+        "no_current" => format!(
+            "give the rail its current (`ryueda rail edit {rail} --current \"500 mA\"`), or each load its own: `ryueda board rules set {board} pi.loads=<REF/PAD=CURRENT>,…`"
+        ),
+        _ => format!("see `ryueda board pi run {board} --rail {rail}`"),
+    }
+}
+
 /// Why a rail wasn't solved.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NotRun {
@@ -605,6 +627,24 @@ pub fn rail_volts(text: Option<&str>) -> Option<f64> {
 pub fn is_ground(name: &str, volts: Option<f64>) -> bool {
     volts == Some(0.0)
         || ["GND", "AGND", "DGND", "PGND"].contains(&name.to_ascii_uppercase().as_str())
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::setup_hint;
+
+    #[test]
+    fn a_rail_with_no_data_says_how_to_set_it_up() {
+        for (reason, command) in [
+            ("no_voltage", "ryueda rail edit +3V3 --voltage"),
+            ("no_source", "ryueda board rules set main pi.sources="),
+            ("no_load", "ryueda board rules set main pi.loads="),
+            ("no_current", "ryueda rail edit +3V3 --current"),
+        ] {
+            let h = setup_hint(reason, "main", "+3V3");
+            assert!(h.contains(command), "{reason}: {h}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -32,6 +32,8 @@ mod breakout_sim;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_models.rs"]
+mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -54,6 +56,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/rules.rs"]
 mod rules;
+#[path = "support/ryucad.rs"]
+mod ryucad;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -5359,4 +5363,80 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
         "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
     );
     assert!(got < bar(Duration::from_secs(1)), "{got:?}");
+}
+
+/// Design 1361's mesh bars (ryueda 19.F), through a warm daemon whose
+/// parts cache starts empty, the models meshed by the built ryucad: the
+/// buck's models meshed cold (reported only), then a cached mesh served
+/// by `board model-mesh` in 20 ms, worst of five after a first. The
+/// times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_cached_mesh_is_served_within_its_bar() {
+    let ryucad = ryucad::ryucad_exe();
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let env = vec![
+        ("RYUCAD_EXE".to_owned(), ryucad.display().to_string()),
+        (
+            "RYUEDA_CACHE_DIR".to_owned(),
+            dir.path().join("cache").display().to_string(),
+        ),
+    ];
+    let ryueda = warm_with(&board, &run, dir.path(), env);
+    ryueda(&["init"]);
+    for (path, text) in buck_models::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for (path, bytes) in buck_models::models() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    // Cold: `--out` waits for every model's mesh.
+    let t = Instant::now();
+    let a = ryueda(&["board", "model3d", buck_board::BOARD, "--out", "m3"]);
+    let cold = t.elapsed();
+    let meshes = a["meshes"].as_array().unwrap();
+    assert!(
+        !meshes.is_empty() && meshes.iter().all(|m| m["state"] == "cached"),
+        "{a}"
+    );
+    let key = meshes[0]["key"].as_str().unwrap().to_owned();
+    let ask = ["board", "model-mesh", key.as_str(), "--out", "one.mesh"];
+    ryueda(&ask);
+    let bytes = std::fs::read(board.join("one.mesh")).unwrap();
+    assert!(!bytes.is_empty());
+    let mut rounds = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        ryueda(&ask);
+        rounds.push(t.elapsed());
+        assert_eq!(std::fs::read(board.join("one.mesh")).unwrap(), bytes);
+    }
+    println!(
+        "the buck's {} models meshed cold by {}: {cold:?} (reported only); a cached mesh through a warm daemon: worst {:?}, rounds {rounds:?}",
+        meshes.len(),
+        ryucad.display(),
+        rounds.iter().max().unwrap()
+    );
+    ryueda(&["daemon", "stop"]);
+    let judged = judged(&rounds, strict());
+    assert!(judged <= bar(Duration::from_millis(20)), "{rounds:?}");
 }
