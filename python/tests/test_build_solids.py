@@ -25,7 +25,7 @@ MIN, CEN, MAX = Align.MIN, Align.CENTER, Align.MAX
 
 
 def features(body):
-    p = BuildPart("p", session=Recorder())
+    p = BuildPart("p", session=Recorder(), take_over=True)
     with p:
         body(p)
     return p.features

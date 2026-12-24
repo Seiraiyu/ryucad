@@ -22,7 +22,7 @@ from build_support import Recorder
 
 class Selectors(unittest.TestCase):
     def setUp(self):
-        self.p = BuildPart("p", session=Recorder())
+        self.p = BuildPart("p", session=Recorder(), take_over=True)
 
     def test_the_designs_table(self):
         e, f = self.p.edges(), self.p.faces()

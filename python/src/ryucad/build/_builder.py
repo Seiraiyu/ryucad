@@ -9,10 +9,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from .. import _session
-from .._errors import RyucadError
+from .._errors import Conflict, RyucadError
+from . import _record
 from ._context import _current, active
 from ._enums import Select
-from ._errors import NotSupported
+from ._errors import HandEdited, NotSupported
 from ._param import LENGTH_UNITS
 from ._select import Selection, render
 
@@ -192,13 +193,57 @@ def build_all(builders: list[BuildPart]) -> list[Any]:
     if own:
         session = _session.connect(os.path.expanduser(builders[0].project))
     try:
+        expected = {b.part: _guard(b, session) for b in builders}
         try:
-            answer = session.batch([b.ensure_op() for b in builders])
+            answer = session.batch([b.ensure_op(expected[b.part]) for b in builders])
+        except Conflict as e:
+            at = e.op if e.op is not None and e.op < len(builders) else 0
+            raise _hand_edited(builders[at], session) from None
         except RyucadError as e:
             raise _named(e, builders) from None
         for b in builders:
+            revision = answer.get("parts", {}).get(b.part, {}).get("revision")
+            if isinstance(revision, str):
+                _record.write(b.project, _record.Record(b.part, revision,
+                                                        [f["id"] for f in b.features]))
             b.report = answer
         return [answer for _ in builders]
     finally:
         if own:
             session.close()
+
+
+def _guard(b: BuildPart, session: Any) -> str | None:
+    """The revision the build expects: the record's. With no record, a
+    dry run must show the build would make the part or change nothing."""
+    if b.take_over:
+        return None
+    record = _record.read(b.project, b.part)
+    if record is not None:
+        return record.revision
+    dry = session.batch([b.ensure_op()], dry_run=True)
+    status = dry.get("parts", {}).get(b.part, {}).get("status")
+    if status in ("created", "unchanged"):
+        return None
+    raise _edited(b, dry, record=None)
+
+
+def _hand_edited(b: BuildPart, session: Any) -> HandEdited:
+    return _edited(b, session.batch([b.ensure_op()], dry_run=True),
+                   record=_record.read(b.project, b.part))
+
+
+def _edited(b: BuildPart, dry: Any, record: _record.Record | None) -> HandEdited:
+    ops = dry.get("ops") or [{}]
+    statuses = (ops[0].get("result") or {}).get("features") or {}
+    changed = {k: v for k, v in sorted(statuses.items()) if v != "unchanged"}
+    ours = set(record.features) if record else set()
+    said = [f"{k} would be {v}" + ("" if k in ours or v == "created" else " (not the script's)")
+            for k, v in changed.items()]
+    why = ("since this script last built it" if record
+           else "and this script has no record of building it")
+    return HandEdited(
+        f"part {b.part} changed outside this script {why}: "
+        f"{'; '.join(said) or 'its files differ'}. Build with take_over=True to make it "
+        f"exactly what the script says (undo takes that back), or fold the edits into "
+        f"the script", changed)
