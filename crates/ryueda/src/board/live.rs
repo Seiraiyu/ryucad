@@ -71,6 +71,7 @@ impl Live {
             index: c.index.clone(),
             gaps: c.gaps.clone(),
             out: c.out.clone(),
+            lint: c.lint.clone(),
             off: c.off.clone(),
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),

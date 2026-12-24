@@ -18549,6 +18549,20 @@ fn severities_are_for_codes_drc_raises() {
         "{e}"
     );
     assert!(!p.direct.join("board/boards/main/rules.json").exists());
+    // Board lint's codes are its own file's (ryueda 16.H).
+    let e = p.fails(
+        &["board", "rules", "severity", "main", "pcb_jog=off"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("board lint configure"),
+        "{e}"
+    );
+    assert!(!p.direct.join("board/boards/main/rules.json").exists());
     p.ok(&["board", "rules", "severity", "main", "drc_keepout=warning"]);
 }
 

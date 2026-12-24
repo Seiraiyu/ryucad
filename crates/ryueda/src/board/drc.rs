@@ -4657,6 +4657,10 @@ pub struct BoardCheck {
     /// last check's finding back, moved, where it holds the same one
     /// (ryueda 21.C).
     pub(crate) out: Vec<Arc<Finding>>,
+    /// Board lint's findings (ryueda 16.H), sorted, unpriced: never
+    /// counted, severed or waived as DRC's; `board::lint::lint` prices
+    /// them.
+    pub lint: Vec<Arc<Finding>>,
     /// Codes the board's severities turned off (ryueda 16.A).
     pub off: Vec<String>,
     /// The findings past [`CAP`] of a code, left out of `findings` and
@@ -6627,28 +6631,30 @@ fn route_layers_in(
 }
 
 /// What every rule reads.
-struct Ctx<'a> {
-    board: &'a str,
-    files: &'a BoardFiles,
-    occs: &'a [Occ<'a>],
-    shapes: &'a BoardShapes,
-    conn: &'a Connectivity,
-    preset: &'a Preset,
-    rules: &'a Rules,
-    incomplete: bool,
+pub(crate) struct Ctx<'a> {
+    pub(crate) board: &'a str,
+    pub(crate) files: &'a BoardFiles,
+    pub(crate) occs: &'a [Occ<'a>],
+    pub(crate) shapes: &'a BoardShapes,
+    pub(crate) conn: &'a Connectivity,
+    pub(crate) preset: &'a Preset,
+    pub(crate) rules: &'a Rules,
+    pub(crate) incomplete: bool,
     /// Which objects the scoped rules judge (ryueda 7.E).
-    scope: Scope<'a>,
+    pub(crate) scope: Scope<'a>,
     /// The board's stackup (ryueda 8.C's lengths read its barrels).
-    stackup: super::stackup::Stackup,
+    pub(crate) stackup: super::stackup::Stackup,
     /// In a dirty scope, the controlled nets judged again (ryueda 21.C).
-    impedance: Option<BTreeSet<String>>,
+    pub(crate) impedance: Option<BTreeSet<String>>,
     /// The pour gaps clearance and hole clearance read and make (plan
     /// 1478 addendum 7).
     pours: PourCache,
     /// The board's design, and `erc.json`: `pin_unconnected` on the board
     /// keeps ERC's severity and waivers (ryueda 16.F).
-    design: &'a crate::id::Id,
-    erc: crate::erc::Config,
+    pub(crate) design: &'a crate::id::Id,
+    pub(crate) erc: crate::erc::Config,
+    /// The board's lint preferences (ryueda 16.H): its rules' thresholds.
+    pub(crate) lint: super::lint::Prefs,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -6665,7 +6671,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 52] = [
+const RULES: [Rule; 56] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6806,6 +6812,11 @@ const RULES: [Rule; 52] = [
     |c| super::testpoint::style_findings(c.shapes, c.board, c.rules),
     // Whole-board: per net, counted over the board.
     |c| super::testpoint::usage_findings(c.shapes, &c.stackup, c.board, c.rules),
+    // Board lint's rules (ryueda 16.H): set apart from DRC's in `merged`.
+    super::lint::placement::run,
+    super::lint::routing::run,
+    super::lint::planes::run,
+    super::lint::silk::run,
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -7148,6 +7159,7 @@ pub(crate) fn check_edit(
         },
         design: &file.design,
         erc: crate::erc::config(p),
+        lint: super::lint::prefs(b),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -7206,6 +7218,10 @@ pub(crate) fn check_edit(
         "rule.pins_unconnected",
         "rule.testpoint_style",
         "rule.testpoint_usage",
+        "lint.placement",
+        "lint.routing",
+        "lint.planes",
+        "lint.silk",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -7268,6 +7284,7 @@ pub(crate) fn check_edit(
     };
     let Merged {
         out,
+        lint,
         off,
         truncated,
         findings,
@@ -7298,6 +7315,7 @@ pub(crate) fn check_edit(
         index,
         gaps,
         out,
+        lint,
         off,
         truncated,
         notes,
@@ -7307,6 +7325,9 @@ pub(crate) fn check_edit(
 /// A check's findings from its raw ones, as one rules file judges them.
 struct Merged {
     out: Vec<Arc<Finding>>,
+    /// Board lint's findings (ryueda 16.H), set apart before severities
+    /// and waivers: never DRC's.
+    lint: Vec<Arc<Finding>>,
     off: Vec<String>,
     truncated: BTreeMap<String, Truncated>,
     findings: Vec<Finding>,
@@ -7322,7 +7343,9 @@ fn merged(
     given: Option<Given>,
 ) -> Merged {
     let uniq = crate::profile::stage("check.unique");
-    let mut out = unique_arcs(raw);
+    let (lint, mut out): (Vec<Arc<Finding>>, Vec<Arc<Finding>>) = unique_arcs(raw)
+        .into_iter()
+        .partition(|f| super::lint::is_lint(f.code));
     drop(uniq);
     let severing = crate::profile::stage("check.severity");
     // The board's severities (ryueda 16.A), before the waivers. A code's
@@ -7358,6 +7381,7 @@ fn merged(
     drop(publishing);
     Merged {
         out,
+        lint,
         off,
         truncated,
         findings,
@@ -11675,6 +11699,36 @@ mod tests {
             f[0].details["diameter_nm"],
             json!(P.via_diameter_min_nm - 1)
         );
+    }
+
+    /// Board lint's findings are set apart before severities and waivers
+    /// (ryueda 16.H): never DRC's findings, counts or delta.
+    #[test]
+    fn lint_findings_are_set_apart_from_drcs() {
+        let jog = finding(
+            Code::PcbJog,
+            Severity::Warning,
+            "b",
+            vec!["b:track/t1".into()],
+            "a jog".into(),
+            json!({"lint": true, "units": 1}),
+        );
+        let drill = finding(
+            Code::DrcDrill,
+            Severity::Error,
+            "b",
+            vec!["x".into()],
+            "a drill".into(),
+            Value::Null,
+        );
+        let mut raw = vec![jog, drill];
+        sort(&mut raw);
+        let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
+        let m = merged(&raw, &super::super::rules::RulesFile::default(), "b", None);
+        assert_eq!(m.findings.len(), 1);
+        assert_eq!(m.findings[0].code, Code::DrcDrill);
+        assert_eq!(m.lint.len(), 1);
+        assert_eq!(m.lint[0].code, Code::PcbJog);
     }
 
     #[test]

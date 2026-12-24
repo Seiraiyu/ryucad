@@ -6,12 +6,17 @@
 //! board's preferences, `boards/<b>/lint.json`. DRC holds the hard rules;
 //! lint never fails `check` unless a preference makes a rule an error.
 
+pub(crate) mod placement;
+pub(crate) mod planes;
+pub(crate) mod routing;
+pub(crate) mod silk;
+
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
 use ryusch::lint::{Rule, Severity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The board's lint preferences: `boards/<b>/lint.json`.
 pub const FILE: &str = "lint.json";
@@ -572,15 +577,48 @@ pub fn rule(code: &str) -> Option<&'static BoardRule> {
     RULES.iter().find(|r| r.code() == code)
 }
 
+/// The rules' codes, in [`RULES`]' order.
+pub const CODES: [Code; 27] = [
+    Code::PcbDecapFar,
+    Code::PcbIdiomApart,
+    Code::PcbRotationMixed,
+    Code::PcbPin1Inconsistent,
+    Code::PcbOffGrid,
+    Code::PcbOutOfLine,
+    Code::PcbConnectorInward,
+    Code::PcbCrowded,
+    Code::PcbAccessBlocked,
+    Code::PcbDetour,
+    Code::PcbBends,
+    Code::PcbJog,
+    Code::PcbRightAngle,
+    Code::PcbOffaxisEntry,
+    Code::PcbUnderPart,
+    Code::PcbViasPerNet,
+    Code::PcbSplitCrossing,
+    Code::PcbUnreferenced,
+    Code::PcbWidthForCurrent,
+    Code::PcbPlaneFragmented,
+    Code::PcbSwissCheese,
+    Code::PcbCopperImbalance,
+    Code::PcbStitchingSparse,
+    Code::PcbDesignatorFar,
+    Code::PcbDesignatorStyle,
+    Code::PcbPolarityMarkMissing,
+    Code::PcbBoardTextMissing,
+];
+
 /// Whether `code` is a board lint code.
 pub fn is_lint(code: Code) -> bool {
-    code_name(code).is_some_and(|n| rule(&n).is_some())
+    CODES.contains(&code)
 }
 
-fn code_name(code: Code) -> Option<String> {
+/// The code's name, as files write it.
+pub fn name(code: Code) -> String {
     serde_json::to_value(code)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// Where a parameter's value came from.
@@ -744,6 +782,329 @@ pub fn prefs(b: &super::load::BoardFiles) -> Prefs {
     }
 }
 
+/// A finding of rule `code` (`board::lint`'s rules make theirs here):
+/// its common details (`lint`, `units`, `measured`, `limit`, `unit`,
+/// `params`) and `extra`, the rule's own. Its points and severity are
+/// [`lint`]'s, under the board's preferences.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn found(
+    c: &super::drc::Ctx,
+    code: Code,
+    refs: Vec<String>,
+    message: String,
+    units: i64,
+    measured: i64,
+    limit: i64,
+    unit: &str,
+    extra: Value,
+) -> Finding {
+    let n = name(code);
+    let mut d = json!({
+        "lint": true,
+        "units": units.max(1),
+        "measured": measured,
+        "limit": limit,
+        "unit": unit,
+        "params": c.lint.params_json(&n),
+    });
+    if let (Some(m), Value::Object(x)) = (d.as_object_mut(), extra) {
+        m.extend(x);
+    }
+    super::drc::finding(
+        code,
+        crate::fault::Severity::Warning,
+        c.board,
+        refs,
+        message,
+        d,
+    )
+}
+
+use super::drc::{BoardCheck, Finding};
+
+/// A region of the board its own score is kept for: a room, or a
+/// schematic block's parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// `room:<id>` or `block:<path>`.
+    pub id: String,
+    /// Its parts, by owner (`<board>:<label>`).
+    pub parts: BTreeSet<String>,
+    /// For a room, its reference (`<board>:room/<id>`): items the check's
+    /// membership puts inside are in it.
+    pub room: Option<String>,
+}
+
+/// The board's regions and its parts.
+#[derive(Clone, Debug, Default)]
+pub struct Regions {
+    pub regions: Vec<Region>,
+    /// Every part, by owner.
+    pub parts: BTreeSet<String>,
+}
+
+impl Regions {
+    /// The rooms, then the blocks when the design has more than one: a
+    /// part's block is its occurrence's path less its last step.
+    pub fn of(c: &BoardCheck) -> Regions {
+        let s = &c.shapes;
+        let mut parts = BTreeSet::new();
+        let mut blocks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut add = |owner: &str, occurrence: &str| {
+            parts.insert(owner.to_owned());
+            let block = occurrence.rsplit_once('/').map_or("", |(b, _)| b);
+            blocks
+                .entry(block.to_owned())
+                .or_default()
+                .insert(owner.to_owned());
+        };
+        for cy in &s.courtyards {
+            add(&cy.owner, &cy.occurrence);
+        }
+        for p in &s.pads {
+            if let Some((owner, _)) = p.reference.rsplit_once('/') {
+                add(owner, &p.occurrence);
+            }
+        }
+        let mut regions = Vec::new();
+        for r in &s.rooms {
+            let inside: BTreeSet<String> = parts
+                .iter()
+                .filter(|o| {
+                    c.rules
+                        .rooms
+                        .by
+                        .get(*o)
+                        .is_some_and(|m| m.inside.contains(&r.reference))
+                })
+                .cloned()
+                .collect();
+            regions.push(Region {
+                id: format!("room:{}", r.id),
+                parts: inside,
+                room: Some(r.reference.clone()),
+            });
+        }
+        if blocks.len() > 1 {
+            for (b, ps) in blocks {
+                let id = if b.is_empty() {
+                    "block:/".to_owned()
+                } else {
+                    format!("block:{b}")
+                };
+                regions.push(Region {
+                    id,
+                    parts: ps,
+                    room: None,
+                });
+            }
+        }
+        Regions { regions, parts }
+    }
+
+    /// The region of `id` (`room:<id>`, `block:<path>`, or a bare room
+    /// ID).
+    pub fn get(&self, id: &str) -> Option<&Region> {
+        self.regions
+            .iter()
+            .find(|r| r.id == id || r.id == format!("room:{id}"))
+    }
+}
+
+/// The owner a reference names, when it is a part or one of its pads
+/// (`b:R1`, `b:R1/2`) rather than a track, via or other object.
+fn owner_of<'a>(r: &'a str, parts: &BTreeSet<String>) -> Option<&'a str> {
+    if parts.contains(r) {
+        return Some(r);
+    }
+    let (o, _) = r.rsplit_once('/')?;
+    parts.contains(o).then_some(o)
+}
+
+impl Region {
+    /// Whether `f` is in it: a part it names is, or (in a room) an item
+    /// it names lies inside.
+    fn holds(&self, f: &Finding, c: &BoardCheck, parts: &BTreeSet<String>) -> bool {
+        f.refs.iter().any(|r| {
+            owner_of(r, parts).is_some_and(|o| self.parts.contains(o))
+                || self.room.as_ref().is_some_and(|room| {
+                    c.rules
+                        .rooms
+                        .by
+                        .get(r)
+                        .is_some_and(|m| m.inside.contains(room))
+                })
+        })
+    }
+}
+
+/// A score: 100 less the points, spread over the parts (question 1895).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Score {
+    pub value: u32,
+    pub points: i64,
+    pub parts: usize,
+    pub normalise_per: u32,
+}
+
+impl Score {
+    pub fn of(points: i64, parts: usize, normalise_per: u32) -> Score {
+        let d = (parts as i64).max(normalise_per as i64).max(1);
+        // Rounded to the nearest, half up.
+        let penalty = (points * 20 + d) / (2 * d);
+        Score {
+            value: (100 - penalty).clamp(0, 100) as u32,
+            points,
+            parts,
+            normalise_per,
+        }
+    }
+}
+
+/// A region's score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RegionScore {
+    pub region: String,
+    #[serde(flatten)]
+    pub score: Score,
+    pub findings: usize,
+}
+
+/// The board linted: its findings priced, its score and its regions'.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linted {
+    /// By points, most first, then by ID.
+    pub findings: Vec<Finding>,
+    pub score: Score,
+    pub per_region: Vec<RegionScore>,
+    /// Rules a preference turned off.
+    pub notes: Vec<String>,
+}
+
+/// The DRC codes board lint prices, and the lint code each becomes.
+const PRICED: [(Code, Code); 3] = [
+    (Code::DrcUnderPart, Code::PcbUnderPart),
+    (Code::DrcReferenceSplit, Code::PcbSplitCrossing),
+    (Code::DrcReferenceVoid, Code::PcbUnreferenced),
+];
+
+/// The board's lint: the check's lint findings and the DRC findings it
+/// prices (before `rules.json`'s severities drop any), each priced at its
+/// weight times its units with its severity, those a preference turns
+/// off left out and named; the score over the board's parts, and each
+/// region's over its own.
+pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
+    let mut all: Vec<Finding> = c.lint.iter().map(|f| (**f).clone()).collect();
+    let board = c
+        .raw
+        .first()
+        .map(|f| f.board.clone())
+        .unwrap_or_else(|| c.shapes.id.clone());
+    for f in c.raw.iter() {
+        let Some((_, to)) = PRICED.iter().find(|(from, _)| *from == f.code) else {
+            continue;
+        };
+        let n = name(*to);
+        all.push(super::drc::finding(
+            *to,
+            crate::fault::Severity::Warning,
+            &board,
+            f.refs.clone(),
+            f.message.clone(),
+            json!({
+                "lint": true,
+                "units": 1,
+                "measured": 1,
+                "limit": 0,
+                "unit": "count",
+                "params": prefs.params_json(&n),
+                "drc": f.id,
+                "drc_details": f.details,
+            }),
+        ));
+    }
+    let mut off = BTreeSet::new();
+    let mut findings = Vec::new();
+    for mut f in all {
+        let n = name(f.code);
+        let (sev, _) = prefs.severity(&n);
+        if sev == Severity::Off {
+            off.insert(n);
+            continue;
+        }
+        let (w, _) = prefs.weight(&n);
+        let units = f.details["units"].as_i64().unwrap_or(1);
+        f.details["points"] = json!(w * units);
+        f.severity = match sev {
+            Severity::Error => crate::fault::Severity::Error,
+            _ => crate::fault::Severity::Warning,
+        };
+        findings.push(f);
+    }
+    let points = |f: &Finding| f.details["points"].as_i64().unwrap_or(0);
+    findings.sort_by(|a, b| points(b).cmp(&points(a)).then_with(|| a.id.cmp(&b.id)));
+    let norm = prefs.normalise_per();
+    let total: i64 = findings.iter().map(points).sum();
+    let per_region = regions
+        .regions
+        .iter()
+        .map(|r| {
+            let mine: Vec<&Finding> = findings
+                .iter()
+                .filter(|f| r.holds(f, c, &regions.parts))
+                .collect();
+            RegionScore {
+                region: r.id.clone(),
+                score: Score::of(mine.iter().map(|f| points(f)).sum(), r.parts.len(), norm),
+                findings: mine.len(),
+            }
+        })
+        .collect();
+    Linted {
+        score: Score::of(total, regions.parts.len(), norm),
+        findings,
+        per_region,
+        notes: off
+            .into_iter()
+            .map(|n| format!("{n} is off (severity.{n} = off in lint.json)"))
+            .collect(),
+    }
+}
+
+impl Linted {
+    /// Narrowed to `region`'s findings and score.
+    pub fn in_region(mut self, r: &Region, c: &BoardCheck, regions: &Regions) -> Linted {
+        self.findings.retain(|f| r.holds(f, c, &regions.parts));
+        if let Some(s) = self.per_region.iter().find(|s| s.region == r.id) {
+            self.score = s.score.clone();
+        }
+        self.per_region.retain(|s| s.region == r.id);
+        self
+    }
+
+    /// The score's JSON: its terms and the formula.
+    pub fn score_json(&self) -> Value {
+        json!({
+            "value": self.score.value,
+            "points": self.score.points,
+            "parts": self.score.parts,
+            "normalise_per": self.score.normalise_per,
+            "formula": "100 - round(points * 10 / max(normalise_per, parts)), floored at 0",
+            "per_region": self.per_region,
+        })
+    }
+
+    /// How many findings are errors, and how many warnings.
+    pub fn counts(&self) -> (usize, usize) {
+        let e = self
+            .findings
+            .iter()
+            .filter(|f| f.severity == crate::fault::Severity::Error)
+            .count();
+        (e, self.findings.len() - e)
+    }
+}
+
 /// The error a request naming an unknown rule gets.
 pub fn unknown_rule(code: &str) -> Error {
     Error::new(
@@ -765,6 +1126,7 @@ mod tests {
                 panic!("{} isn't a code: {e}", r.code());
             });
             assert!(is_lint(code), "{}", r.code());
+            assert_eq!(name(code), r.code());
             assert!(r.rule.weight > 0, "{}", r.code());
             assert!(!r.rule.unit.is_empty() && !r.rule.what.is_empty());
             for p in r.params {
@@ -781,6 +1143,9 @@ mod tests {
         codes.dedup();
         assert_eq!(codes.len(), RULES.len(), "codes are unique");
         assert!(!is_lint(Code::DrcClearance));
+        for (r, c) in RULES.iter().zip(CODES) {
+            assert_eq!(name(c), r.code(), "CODES in RULES' order");
+        }
     }
 
     #[test]
@@ -843,5 +1208,44 @@ mod tests {
         assert_eq!(p.severity("pcb_jog").0, Severity::Error);
         assert_eq!(p.normalise_per(), 20);
         assert!(Prefs::default().is_empty());
+    }
+    #[test]
+    fn the_score_spreads_points_over_at_least_ten_parts() {
+        // 100 less points × 10 / max(10, parts), rounded, floored at 0.
+        assert_eq!(Score::of(0, 0, 10).value, 100);
+        assert_eq!(Score::of(5, 0, 10).value, 95);
+        assert_eq!(Score::of(5, 10, 10).value, 95);
+        assert_eq!(
+            Score::of(5, 20, 10).value,
+            97,
+            "a penalty of 2.5 rounds up to 3"
+        );
+        assert_eq!(Score::of(4, 20, 10).value, 98);
+        assert_eq!(Score::of(3, 20, 10).value, 98, "1.5 rounds up to 2");
+        assert_eq!(Score::of(11, 11, 10).value, 90);
+        assert_eq!(Score::of(500, 10, 10).value, 0, "floored");
+        assert_eq!(Score::of(10, 10, 20).value, 95, "normalise_per");
+    }
+
+    #[test]
+    fn a_placed_board_lints_with_its_parts_counted() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let r = Regions::of(&c);
+        assert!(!r.parts.is_empty());
+        let l = lint(&c, &Prefs::default(), &r);
+        assert_eq!(l.score.parts, r.parts.len());
+        let points: i64 = l
+            .findings
+            .iter()
+            .map(|f| f.details["points"].as_i64().unwrap())
+            .sum();
+        assert_eq!(l.score.points, points);
+        for f in &l.findings {
+            assert!(is_lint(f.code), "{f:?}");
+        }
+        for f in &c.findings {
+            assert!(!is_lint(f.code), "DRC's findings hold no lint: {f:?}");
+        }
     }
 }
