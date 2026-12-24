@@ -29,6 +29,7 @@ pub struct BoardDelta {
 /// 112-117 ms of a scale-board write).
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     let _s = crate::profile::stage("checks.boards");
+    let gathering = crate::profile::stage("checks.befores");
     let mut befores: Vec<(crate::id::Id, Vec<Arc<Finding>>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
@@ -43,6 +44,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             befores.push((id, now.into_iter().map(Arc::new).collect()));
         }
     }
+    drop(gathering);
     let mut out = Vec::new();
     for (id, before) in befores {
         // A board the write deleted has nothing to say.
@@ -56,6 +58,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             .map(|b| b.revision.clone());
         let (added, drc) = match session.board_check(&id) {
             Ok(c) => {
+                let sets = crate::profile::stage("checks.sets");
                 let was: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
                 let is: BTreeSet<&str> = c.findings.iter().map(|f| f.id.as_str()).collect();
                 let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
@@ -65,6 +68,8 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
                     .filter(|f| !was.contains(f.id.as_str()))
                     .cloned()
                     .collect();
+                drop(sets);
+                let answering = crate::profile::stage("checks.json");
                 // A brief answer shows the added without their fixes.
                 let brief = (!session.batching && session.brief)
                     .then(|| drc::delta_json(&c, &added, &removed, true));
@@ -76,6 +81,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
                 } else {
                     brief.unwrap_or_else(|| drc::delta_json(&c, &added, &removed, false))
                 };
+                drop(answering);
                 (added, drc)
             }
             Err(e) if !session.batching => (Vec::new(), json!({"error": e})),

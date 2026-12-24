@@ -6341,7 +6341,9 @@ pub(crate) fn check_edit(
     RULES_RAN.set(ran);
     debug_assert_eq!(ran, RULES.len(), "a rule left unrun");
     let merge = crate::profile::stage("check.merge");
+    let sorting = crate::profile::stage("check.sort");
     sort(&mut raw);
+    drop(sorting);
     let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
     let index: Vec<Kept> = raw.iter().map(|f| Kept::of(f)).collect();
     let (raw, index): (Vec<Arc<Finding>>, Vec<Kept>) = match (prev, dirty_set) {
@@ -6383,7 +6385,10 @@ pub(crate) fn check_edit(
         }
         _ => (raw, index),
     };
+    let uniq = crate::profile::stage("check.unique");
     let mut out = unique_arcs(&raw);
+    drop(uniq);
+    let severing = crate::profile::stage("check.severity");
     // The board's severities (ryueda 16.A), before the waivers. A code's
     // order doesn't turn on its severity, so `out` stays sorted; without
     // severities every finding stays the same one.
@@ -6395,6 +6400,8 @@ pub(crate) fn check_edit(
         out = v.into_iter().map(Arc::new).collect();
         off
     };
+    drop(severing);
+    let waiving = crate::profile::stage("check.waivers");
     // Waivers judge only the findings they name: those are made again,
     // every other one stays the same finding.
     let named: Vec<usize> = (0..out.len())
@@ -6407,9 +6414,12 @@ pub(crate) fn check_edit(
     }
     sort(&mut unused);
     let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
+    drop(waiving);
+    let publishing = crate::profile::stage("check.public");
     // Capped last (#1358): `findings` and `out` stay one list.
     let truncated = cap(&mut out);
     let findings = public(&out, given);
+    drop(publishing);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
     let mut notes = Vec::new();
