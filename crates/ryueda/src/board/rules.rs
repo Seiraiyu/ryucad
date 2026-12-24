@@ -2068,10 +2068,15 @@ impl Rules {
 
     /// The width a track of `net` takes on layer `l` (ryueda 8.C): the
     /// class's per-layer width, else the solve for a controlled unpaired
-    /// net, else [`Rules::track_width_default`].
+    /// net, else the board's per-layer width (ryueda 15.E), else
+    /// [`Rules::track_width_default`].
     pub fn track_width_on(&self, net: Option<&str>, l: usize) -> Resolved {
-        if let Some(r) = self.layer_value(net, l, |r| r.track_width_nm, |s| s.track_width_nm) {
-            return r;
+        // A class's layer width outranks the solve; the board's layer
+        // width ranks below it, as the board's plain width does (15.E's
+        // review).
+        let layer = self.layer_value(net, l, |r| r.track_width_nm, |s| s.track_width_nm);
+        if let Some(r) = layer.as_ref().filter(|r| r.source != "board") {
+            return r.clone();
         }
         if let Some(n) = net
             && let Some(Solved::Single { width, model }) = self.solved.get(&(n.to_owned(), l))
@@ -2081,7 +2086,7 @@ impl Rules {
                 source: format!("impedance:{model}"),
             };
         }
-        self.track_width_default(net)
+        layer.unwrap_or_else(|| self.track_width_default(net))
     }
 
     /// The set `pair.width` the impedance solve gives way on layer `l`
@@ -5163,6 +5168,32 @@ mod tests {
         );
         // Coated (#1246).
         assert_eq!(r.track_width_on(Some("sig"), 3).value, 359_000);
+    }
+
+    #[test]
+    fn the_solve_wins_over_a_board_layer_width() {
+        // 15.E's review: a board default's layer width ranks below a
+        // controlled net's solve, as its plain width does; an
+        // uncontrolled net takes it.
+        let mut r = controlled();
+        r.file.defaults.layers.insert(
+            "top".into(),
+            LayerRule {
+                track_width_nm: Some(150_000),
+                ..LayerRule::default()
+            },
+        );
+        let r = r.with_stackup(&stack());
+        let w = r.track_width_on(Some("sig"), 0);
+        assert!(w.source.starts_with("impedance:"), "{w:?}");
+        assert_ne!(w.value, 150_000);
+        assert_eq!(
+            r.track_width_on(Some("other"), 0),
+            Resolved {
+                value: 150_000,
+                source: "board".into()
+            }
+        );
     }
 
     #[test]

@@ -1626,14 +1626,18 @@ pub fn show(
         if let Some(r) = only.near {
             let boxes = near_boxes(p, b, r)?;
             keep_tracks(&mut t, |x| {
-                x["points"].as_array().into_iter().flatten().any(|q| {
-                    let (Some(x), Some(y)) = (q[0].as_i64(), q[1].as_i64()) else {
-                        return false;
-                    };
-                    boxes
-                        .iter()
-                        .any(|b| b.contains(ryu_board::geom::Point::new(x, y)))
-                })
+                let pts: Vec<ryu_board::geom::Point> = x["points"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|q| {
+                        Some(ryu_board::geom::Point::new(q[0].as_i64()?, q[1].as_i64()?))
+                    })
+                    .collect();
+                let one = pts.iter().map(|&p| (p, p));
+                let legs = pts.windows(2).map(|w| (w[0], w[1]));
+                one.chain(legs)
+                    .any(|(a, z)| boxes.iter().any(|b| segment_meets(a, z, b)))
             });
         }
         v["tracks"] = t;
@@ -1713,11 +1717,9 @@ pub fn show(
     Ok(v)
 }
 
-/// The pads `board show --tracks --ref` names: a part's (`C4`) or one pad
-/// (`C4/1`), each as its copper's bounds and the copper layers it is on.
 /// What `board show --tracks` keeps (ryueda 11.F, 15.E): tracks with an
 /// end on a part's or pad's copper (`ref`), on a net (`net`, any form the
-/// netlist reads), or with a point within a part's courtyard box or its
+/// netlist reads), or with a leg touching a part's courtyard box or its
 /// pads' copper boxes (`near`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TrackFilter<'a> {
@@ -1733,6 +1735,43 @@ impl TrackFilter<'_> {
             .into_iter()
             .find_map(|(k, v)| v.map(|_| k))
     }
+}
+
+/// Whether the segment `a`–`z` touches the closed box `r` (15.E's
+/// review: `--near` judges a track's legs, not only its corners, so a
+/// leg crossing a courtyard counts). An arc is judged by its chord.
+fn segment_meets(
+    a: ryu_board::geom::Point,
+    z: ryu_board::geom::Point,
+    r: &ryu_board::geom::Rect,
+) -> bool {
+    use ryu_board::geom::Point;
+    if r.contains(a) || r.contains(z) {
+        return true;
+    }
+    let side = |p: Point, q: Point, s: Point| -> i32 {
+        let v = (q.x as i128 - p.x as i128) * (s.y as i128 - p.y as i128)
+            - (q.y as i128 - p.y as i128) * (s.x as i128 - p.x as i128);
+        v.signum() as i32
+    };
+    let within = |p: Point, q: Point, s: Point| {
+        p.x.min(q.x) <= s.x && s.x <= p.x.max(q.x) && p.y.min(q.y) <= s.y && s.y <= p.y.max(q.y)
+    };
+    let crosses = |p: Point, q: Point, s: Point, t: Point| {
+        let (d1, d2, d3, d4) = (side(s, t, p), side(s, t, q), side(p, q, s), side(p, q, t));
+        (d1 * d2 < 0 && d3 * d4 < 0)
+            || (d1 == 0 && within(s, t, p))
+            || (d2 == 0 && within(s, t, q))
+            || (d3 == 0 && within(p, q, s))
+            || (d4 == 0 && within(p, q, t))
+    };
+    let c = [
+        r.min,
+        Point::new(r.max.x, r.min.y),
+        r.max,
+        Point::new(r.min.x, r.max.y),
+    ];
+    (0..4).any(|i| crosses(a, z, c[i], c[(i + 1) % 4]))
 }
 
 fn keep_tracks(t: &mut Value, keep: impl Fn(&Value) -> bool) {
@@ -1777,6 +1816,8 @@ fn near_boxes(p: &Project, b: &BoardFiles, r: &str) -> Result<Vec<ryu_board::geo
     Ok(boxes)
 }
 
+/// The pads `board show --tracks --ref` names: a part's (`C4`) or one pad
+/// (`C4/1`), each as its copper's bounds and the copper layers it is on.
 pub struct PadsAt {
     n: usize,
     pads: Vec<(ryu_board::geom::Rect, Vec<usize>)>,
@@ -2264,6 +2305,25 @@ pub fn render_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 15.E's review: `--near` judges a track's legs, so a straight leg
+    /// through a courtyard with both ends outside it counts.
+    #[test]
+    fn a_leg_through_a_box_meets_it() {
+        use ryu_board::geom::{Point, Rect};
+        let r = Rect {
+            min: Point::new(0, 0),
+            max: Point::new(10, 10),
+        };
+        let p = Point::new;
+        assert!(segment_meets(p(-5, 5), p(15, 5), &r), "straight through");
+        assert!(segment_meets(p(-5, -5), p(15, 15), &r), "diagonal through");
+        assert!(segment_meets(p(-5, 10), p(15, 10), &r), "along an edge");
+        assert!(segment_meets(p(5, 5), p(5, 5), &r), "a point inside");
+        assert!(!segment_meets(p(-5, 11), p(15, 11), &r), "just past");
+        assert!(!segment_meets(p(-5, 4), p(4, -5), &r), "past a corner");
+        assert!(segment_meets(p(-5, 5), p(5, -5), &r), "through the corner");
+    }
 
     #[test]
     fn one_board_takes_the_only_board() {
