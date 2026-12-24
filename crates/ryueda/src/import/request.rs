@@ -521,13 +521,17 @@ pub fn update_with(
         model,
         files,
         mut planned,
-    } = again(session, &id, &r, job, read)?;
+    } = {
+        let _s = crate::profile::stage("import.again");
+        again(session, &id, &r, job, read)?
+    };
     // The same waivers the import wrote (ryueda 23.C), before the source's
     // files are compared with ours.
     let built = {
         let _s = crate::profile::stage("import.via_in_pad");
         super::carried::via_in_pad(session, &id, &model, &r.options, &mut planned)?
     };
+    let compare = crate::profile::stage("import.compare");
     let attrs = crate::project::ATTRIBUTES;
     // What the source plans now: texts (the baseline's deletes dropped),
     // and models' bytes apart. `.gitattributes` isn't the import's to
@@ -615,6 +619,7 @@ pub fn update_with(
     ) {
         w.0.push((attrs.to_owned(), Some(text)));
     }
+    drop(compare);
     // ryueda 23.E (#1686): the source planned what the record says it
     // wrote, layouts aside (no check reads them), so the boards are as the
     // record judged them: its findings are kept.
@@ -658,7 +663,10 @@ pub fn update_with(
     let faults = if !moved {
         Vec::new()
     } else {
-        w.put(rec_path.clone(), &rec, record::KIND);
+        {
+            let _s = crate::profile::stage("import.record");
+            w.put(rec_path.clone(), &rec, record::KIND);
+        }
         if ask.dry_run {
             let after = crate::write::proposed_with(session, &w, &blobs)?;
             let added_errors =
@@ -672,6 +680,7 @@ pub fn update_with(
             after_faults(&after)
         } else {
             job.writing();
+            let _s = crate::profile::stage("import.commit");
             crate::write::commit_with(session, &format!("import update {id}"), w, blobs)?;
             after_faults(session.project())
         }

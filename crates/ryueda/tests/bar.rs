@@ -1141,6 +1141,54 @@ fn a_kicad_project_imports_and_updates_within_its_bars() {
     );
 }
 
+/// ryueda 23.E's bar (#1769): the same 3,000-part project with its
+/// designators shown on silk, so the board carries tens of thousands of
+/// findings (each round asserts at least 30,000), updated after one value
+/// changed through a warm daemon within 2 s, judged like
+/// `a_kicad_project_imports_and_updates_within_its_bars`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_dense_kicad_board_updates_within_its_bar() {
+    let mut updates = Vec::new();
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let pro = kicad_gen::write_with(&src, 10, 300, kicad_gen::Shown::Designators);
+        let board = dir.path().join("p");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        ryueda(&["info"]);
+        ryueda(&["import", "design", pro.to_str().unwrap()]);
+        let list = ryueda(&["board", "list"]);
+        let id = list["boards"][0]["id"].as_str().unwrap().to_owned();
+        let status = ryueda(&["board", "status", &id]);
+        let findings = status["errors"].as_u64().unwrap() + status["warnings"].as_u64().unwrap();
+        assert!(findings >= 30_000, "a dense board: {status}");
+        let cell = src.join("cell.kicad_sch");
+        let text = std::fs::read_to_string(&cell).unwrap();
+        std::fs::write(
+            &cell,
+            text.replacen(kicad_gen::FIRST_VALUE, "(property \"Value\" \"22k\"", 1),
+        )
+        .unwrap();
+        let t = Instant::now();
+        let u = ryueda(&["import", "update", "gen"]);
+        updates.push(t.elapsed());
+        assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+        ryueda(&["daemon", "stop"]);
+    }
+    println!("a dense 3,000-part board updated after one value changed: {updates:?}");
+    assert!(
+        judged(&updates, strict()) < bar(Duration::from_secs(2)),
+        "{updates:?}"
+    );
+}
+
 /// Design 688's bar: a compare scene of the RP2040's largest sheet
 /// against HEAD through a warm daemon, under 100 ms with the revision's
 /// lay-out kept (another sheet of the block asked first: the working
