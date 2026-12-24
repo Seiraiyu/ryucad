@@ -51,6 +51,75 @@ fn within_or(what: &str, took: Duration, limit: Duration, loose: Duration) {
     assert!(took <= bar, "{what} took {took:?}, over {bar:?}");
 }
 
+/// A timed section's watchdog (#2070). A section that never returns can
+/// never be asserted, so a quadratic regression ran the nightly into its
+/// 330-minute limit with no test named. Started where the clock starts;
+/// if the section is still running at twice its active bar (strict or
+/// loose, as [`within_or`] picks) plus a second, it says which bar and
+/// ends the process red. A bar narrowly missed still fails as a panic in
+/// [`Deadline::check`], beside the other tests.
+struct Deadline {
+    what: String,
+    start: Instant,
+    limit: Duration,
+    loose: Duration,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Deadline {
+    /// [`within`]'s bars: `limit`, or ten times it when not strict.
+    fn start(what: &str, limit: Duration) -> Deadline {
+        Deadline::start_or(what, limit, bar(limit))
+    }
+
+    /// [`within_or`]'s bars.
+    fn start_or(what: &str, limit: Duration, loose: Duration) -> Deadline {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let active = if strict() { limit } else { loose };
+        let after = active * 2 + Duration::from_secs(1);
+        let done = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, label) = (done.clone(), what.to_owned());
+        let start = Instant::now();
+        let end = start + after;
+        std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                let now = Instant::now();
+                if now >= end {
+                    eprintln!("{label} still running after {after:?}, over its bar {active:?}");
+                    std::process::exit(101);
+                }
+                std::thread::sleep((end - now).min(Duration::from_millis(100)));
+            }
+        });
+        Deadline {
+            what: what.to_owned(),
+            start,
+            limit,
+            loose,
+            done,
+        }
+    }
+
+    /// The time since the start, the watchdog stood down, unasserted
+    /// (for sections whose bar is a loop's worst, or only said).
+    fn took(self) -> Duration {
+        self.start.elapsed()
+    }
+
+    /// Stands the watchdog down and asserts the bar as [`within_or`] does.
+    fn check(self) -> Duration {
+        let took = self.start.elapsed();
+        within_or(&self.what, took, self.limit, self.loose);
+        took
+    }
+}
+
+impl Drop for Deadline {
+    fn drop(&mut self) {
+        self.done.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// `n` items written to `root` as a catalogue: `ryuplm init`'s manifest,
 /// then each seeded item's file as it is. The seed shares thirteen numbers
 /// out among three in seven items, so at 100,000 items about 43,000 of
@@ -133,7 +202,7 @@ fn a_hundred_thousand_items() {
     write_catalogue(&root, "bar", 100_000);
     let run = d.path().join("run");
     // A cold daemon: started, the catalogue read, the answer printed.
-    let t = Instant::now();
+    let t = Deadline::start("cold daemon load of 100,000 items", Duration::from_secs(2));
     let out = Command::cargo_bin("ryuplm")
         .unwrap()
         .current_dir(&root)
@@ -143,11 +212,7 @@ fn a_hundred_thousand_items() {
         .arg("info")
         .output()
         .unwrap();
-    within(
-        "cold daemon load of 100,000 items",
-        t.elapsed(),
-        Duration::from_secs(2),
-    );
+    t.check();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["result"]["items"], 100_000, "{v}");
     let _ = Command::cargo_bin("ryuplm")
@@ -159,7 +224,7 @@ fn a_hundred_thousand_items() {
     // check, warm.
     let mut slot = None;
     ask(&mut slot, &root, Request::ProjectInfo {});
-    let t = Instant::now();
+    let t = Deadline::start("check of 100,000 items", Duration::from_secs(1));
     let _ = ryuplm::server::handle_safely(
         &mut slot,
         None,
@@ -171,11 +236,7 @@ fn a_hundred_thousand_items() {
             as_of: None,
         },
     );
-    within(
-        "check of 100,000 items",
-        t.elapsed(),
-        Duration::from_secs(1),
-    );
+    t.check();
 }
 
 #[test]
@@ -229,23 +290,18 @@ fn a_hundred_thousand_row_import() {
         numbers: Default::default(),
         expected_revision: None,
     };
-    let t = Instant::now();
+    let t = Deadline::start("first import of 100,000 rows", Duration::from_secs(20));
     let first = ask(&mut slot, &root, req());
-    within(
-        "first import of 100,000 rows",
-        t.elapsed(),
-        Duration::from_secs(20),
-    );
+    t.check();
     assert_eq!(first["created"]["count"], 100_000);
     // Re-import, cold: a fresh session, as a new process would have.
     let mut cold = None;
-    let t = Instant::now();
-    let again = ask(&mut cold, &root, req());
-    within(
+    let t = Deadline::start(
         "unchanged re-import of 100,000 rows",
-        t.elapsed(),
         Duration::from_secs(5),
     );
+    let again = ask(&mut cold, &root, req());
+    t.check();
     assert_eq!(
         (again["unchanged"].clone(), again["written"].clone()),
         (json!(100_000), json!(0))
@@ -279,13 +335,9 @@ fn a_bom_of_two_hundred_thousand_children() {
             "bom": {"level": "#level", "quantity": "@qty"}}),
     )
     .unwrap();
-    let t = Instant::now();
+    let t = Deadline::start("a BOM of 200,000 xml children read", Duration::from_secs(2));
     let table = ryuplm::import::read_table(xml.as_bytes(), &m.reader).unwrap();
-    within(
-        "a BOM of 200,000 xml children read",
-        t.elapsed(),
-        Duration::from_secs(2),
-    );
+    t.check();
     assert_eq!(table.rows.len(), 200_001);
 }
 
@@ -325,14 +377,14 @@ fn a_deep_bom_of_two_hundred_linked_parts() {
         );
     }
     let show = |slot: &mut Option<ryuplm::session::Session>, depth: usize| {
-        let t = Instant::now();
+        let t = Deadline::start("a bom.get of 200 linked parts", Duration::from_secs(1));
         let v = rpc(
             slot,
             &plm,
             "bom.get",
             json!({"item": "ASM-1", "depth": depth, "within": [folder]}),
         );
-        (t.elapsed(), v)
+        (t.took(), v)
     };
     show(&mut slot, 1); // the session open and warm
     let (one, v) = show(&mut slot, 1);
@@ -428,23 +480,18 @@ fn a_history_of_half_a_million_rows() {
         run(&mut slot, "erp", "master.csv")["created"]["count"],
         100_000
     );
-    let t = Instant::now();
-    let first = run(&mut slot, "history", "history.csv");
-    within(
+    let t = Deadline::start(
         "a history of 500,000 rows imported onto 100,000 items",
-        t.elapsed(),
         Duration::from_secs(45),
     );
+    let first = run(&mut slot, "history", "history.csv");
+    t.check();
     assert_eq!(first["adopted"]["count"], 100_000);
     // Again, cold: a fresh session, as a new process would have.
     let mut cold = None;
-    let t = Instant::now();
+    let t = Deadline::start("the same history imported again", Duration::from_secs(10));
     let again = run(&mut cold, "history", "history.csv");
-    within(
-        "the same history imported again",
-        t.elapsed(),
-        Duration::from_secs(10),
-    );
+    t.check();
     assert_eq!(
         (again["unchanged"].clone(), again["written"].clone()),
         (json!(100_000), json!(0))
@@ -482,13 +529,12 @@ fn a_hundred_thousand_tree_records() {
         (ReaderKind::Xml, "xml", xml_text.into_bytes()),
     ] {
         let m = ryuplm::testing::tree_mapping(&erp, kind);
-        let t = Instant::now();
-        let table = ryuplm::import::read_table(&bytes, &m.reader).unwrap();
-        within(
+        let t = Deadline::start(
             &format!("100,000 {ext} records read"),
-            t.elapsed(),
             Duration::from_secs(2),
         );
+        let table = ryuplm::import::read_table(&bytes, &m.reader).unwrap();
+        t.check();
         assert_eq!(table.rows.len(), 100_000);
         #[cfg(target_os = "linux")]
         if let Ok(s) = std::fs::read_to_string("/proc/self/status")
@@ -516,7 +562,13 @@ fn a_hundred_thousand_tree_records() {
         std::fs::write(&src, &bytes).unwrap();
         std::fs::create_dir_all(root.join("imports")).unwrap();
         std::fs::write(root.join("imports/erp.json"), m.to_text()).unwrap();
-        let t = Instant::now();
+        // Strict: 20 s. Loose (#1528): windows-latest took 217 s against
+        // ten times that (release 12.B's dry run 48746208082), so 400 s.
+        let t = Deadline::start_or(
+            &format!("first import of 100,000 {ext} records"),
+            Duration::from_secs(20),
+            Duration::from_secs(400),
+        );
         let first = ask(
             &mut slot,
             &root,
@@ -530,14 +582,7 @@ fn a_hundred_thousand_tree_records() {
                 expected_revision: None,
             },
         );
-        // Strict: 20 s. Loose (#1528): windows-latest took 217 s against
-        // ten times that (release 12.B's dry run 48746208082), so 400 s.
-        within_or(
-            &format!("first import of 100,000 {ext} records"),
-            t.elapsed(),
-            Duration::from_secs(20),
-            Duration::from_secs(400),
-        );
+        t.check();
         assert_eq!(first["created"]["count"], 100_000);
     }
 }
@@ -578,7 +623,14 @@ fn where_used_across_ten_checkouts() {
         .as_str()
         .unwrap()
         .to_owned();
-    let t = Instant::now();
+    // Strict: 1 s. Loose (#1528): windows-latest took 13.07 s (release
+    // 12.B's dry run 48746208082) and macos-latest 12.57 s (#1148)
+    // against ten times that, so 25 s.
+    let t = Deadline::start_or(
+        "where-used across 10 checkouts of 10,000 items",
+        Duration::from_secs(1),
+        Duration::from_secs(25),
+    );
     let v = ask(
         &mut slot,
         &here,
@@ -589,15 +641,7 @@ fn where_used_across_ten_checkouts() {
             working: false,
         },
     );
-    // Strict: 1 s. Loose (#1528): windows-latest took 13.07 s (release
-    // 12.B's dry run 48746208082) and macos-latest 12.57 s (#1148)
-    // against ten times that, so 25 s.
-    within_or(
-        "where-used across 10 checkouts of 10,000 items",
-        t.elapsed(),
-        Duration::from_secs(1),
-        Duration::from_secs(25),
-    );
+    t.check();
     assert_eq!(
         v["searched"].as_array().unwrap().len(),
         9,
@@ -627,7 +671,7 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
     ask(&mut slot, &root, Request::ProjectInfo {});
     // The index, warm: judged, joined and written.
     let out = d.path().join("index.jsonl");
-    let t = Instant::now();
+    let t = Deadline::start("index of 100,000 items", Duration::from_secs(10));
     let v = ask(
         &mut slot,
         &root,
@@ -637,11 +681,7 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
             within: vec![],
         },
     );
-    within(
-        "index of 100,000 items",
-        t.elapsed(),
-        Duration::from_secs(10),
-    );
+    t.check();
     assert_eq!(v["items"], 100_000, "{v}");
     assert_eq!(
         std::fs::read_to_string(&out).unwrap().lines().count(),
@@ -656,18 +696,21 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
             Request::from_rpc("item.list", Some(ask_)).unwrap(),
         )
     };
-    let t = Instant::now();
+    let t = Deadline::start(
+        "the listing built and its first window",
+        Duration::from_secs(10),
+    );
     let first = list(&mut slot, json!({"limit": 200}));
-    println!("the listing built and its first window: {:?}", t.elapsed());
+    println!("the listing built and its first window: {:?}", t.took());
     assert_eq!(
         (first["total"].clone(), first["count"].clone()),
         (json!(100_000), json!(200))
     );
     // Each sort's first window sorts once; said, not barred.
     for sort in ["number", "name", "class"] {
-        let t = Instant::now();
+        let t = Deadline::start(&format!("first window by {sort}"), Duration::from_secs(10));
         list(&mut slot, json!({"sort": sort, "limit": 200}));
-        println!("first window by {sort}: {:?}", t.elapsed());
+        println!("first window by {sort}: {:?}", t.took());
     }
     // The bar: any window of 200, any sort and filter, from a warm daemon.
     let windows = [
@@ -686,17 +729,20 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
     let full_before = full(&slot);
     let mut worst = Duration::ZERO;
     for w in &windows {
-        let t = Instant::now();
+        let t = Deadline::start(
+            "a 200-row window of 100,000 items, warm",
+            Duration::from_millis(20),
+        );
         let v = list(&mut slot, w.clone());
-        let took = t.elapsed();
+        let took = t.took();
         println!("window {w}: {took:?}, {} of {}", v["count"], v["total"]);
         worst = worst.max(took);
     }
     // The freshness check alone, warm (#1018): what every request pays
     // before its own work.
-    let t = Instant::now();
+    let t = Deadline::start("a warm freshness check alone", Duration::from_millis(20));
     slot.as_mut().unwrap().refresh_changes().unwrap();
-    println!("a warm freshness check alone: {:?}", t.elapsed());
+    println!("a warm freshness check alone: {:?}", t.took());
     // The guard (as ryucad's scale_bar): measure a watched session, not
     // a fallback. At most one full check over the windows (the 60 s net).
     let w = slot.as_ref().unwrap().watch_status().unwrap();
@@ -719,9 +765,12 @@ fn the_index_and_list_windows_of_a_hundred_thousand_items() {
     list(&mut slot, text.clone());
     let mut fastest = Duration::MAX;
     for _ in 0..5 {
-        let t = Instant::now();
+        let t = Deadline::start(
+            "a text-filtered window of 100,000 items, warm",
+            Duration::from_millis(5),
+        );
         list(&mut slot, text.clone());
-        fastest = fastest.min(t.elapsed());
+        fastest = fastest.min(t.took());
     }
     within(
         "a text-filtered window of 100,000 items, warm",
@@ -778,13 +827,16 @@ fn a_write_among_a_hundred_thousand_items() {
     let (mut edit, mut read) = (Duration::ZERO, Duration::ZERO);
     for (k, row) in first["items"].as_array().unwrap().iter().enumerate() {
         let id = row["id"].as_str().unwrap();
-        let t = Instant::now();
+        let t = Deadline::start(
+            "one item edit among 100,000 items, warm",
+            Duration::from_millis(50),
+        );
         let v = ask(
             &mut slot,
             "item.edit",
             json!({"item": id, "name": format!("Bracket {k}")}),
         );
-        let took = t.elapsed();
+        let took = t.took();
         let s = slot.as_ref().unwrap();
         println!("edit {k}: {took:?}");
         edit = edit.max(took);
@@ -793,9 +845,12 @@ fn a_write_among_a_hundred_thousand_items() {
             s.last_write().is_some(),
             "the edit was taken in, not read again"
         );
-        let t = Instant::now();
+        let t = Deadline::start(
+            "the first text-filtered window after an edit",
+            Duration::from_millis(20),
+        );
         let v = ask(&mut slot, "item.list", text.clone());
-        let took = t.elapsed();
+        let took = t.took();
         println!(
             "the window after edit {k}: {took:?}, {} of {}",
             v["count"], v["total"]
@@ -884,13 +939,12 @@ fn a_hundred_thousand_numbers_from_the_ledger() {
         expected_revision: None,
         numbers: Default::default(),
     };
-    let t = Instant::now();
-    let v = ryuplm::ledger::import_run(&mut send, &open, req, &mut Vec::new()).unwrap();
-    within(
+    let t = Deadline::start(
         "first import of 100,000 rows, numbers from the ledger",
-        t.elapsed(),
         Duration::from_secs(20),
     );
+    let v = ryuplm::ledger::import_run(&mut send, &open, req, &mut Vec::new()).unwrap();
+    t.check();
     assert_eq!(
         (&v["created"]["count"], &v["ledger"]["requests"]),
         (&json!(100_000), &json!(1))
@@ -898,7 +952,10 @@ fn a_hundred_thousand_numbers_from_the_ledger() {
     assert_eq!(state.lock().unwrap().next_calls, 1);
     // The request alone: 100,000 more numbers asked and read.
     let l = ryuplm::ledger::Ledger::at(&fake.url, "t", "acme/widgets");
-    let t = Instant::now();
+    let t = Deadline::start(
+        "100,000 numbers asked of the ledger",
+        Duration::from_secs(2),
+    );
     let more = l
         .next(
             "0123456789abcdef0123456789abcdef",
@@ -908,11 +965,7 @@ fn a_hundred_thousand_numbers_from_the_ledger() {
             None,
         )
         .unwrap();
-    within(
-        "100,000 numbers asked of the ledger",
-        t.elapsed(),
-        Duration::from_secs(2),
-    );
+    t.check();
     assert_eq!(more["numbers"][0], "MECH-100001");
 }
 
@@ -967,7 +1020,10 @@ fn ten_thousand_documents() {
     write_catalogue(&root, "bar", 100_000);
     write_documents(&root, 10_000, 64 << 10, 0);
     let run = d.path().join("run");
-    let t = Instant::now();
+    let t = Deadline::start(
+        "cold daemon load of 100,000 items and 10,000 documents (640 MiB)",
+        Duration::from_millis(2500),
+    );
     let out = Command::cargo_bin("ryuplm")
         .unwrap()
         .current_dir(&root)
@@ -977,11 +1033,7 @@ fn ten_thousand_documents() {
         .arg("info")
         .output()
         .unwrap();
-    within(
-        "cold daemon load of 100,000 items and 10,000 documents (640 MiB)",
-        t.elapsed(),
-        Duration::from_millis(2500),
-    );
+    t.check();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["result"]["documents"], 10_000, "{v}");
     let _ = Command::cargo_bin("ryuplm")
@@ -992,7 +1044,10 @@ fn ten_thousand_documents() {
         .output();
     // A cold check: a fresh process's session, every file hashed.
     let mut slot = None;
-    let t = Instant::now();
+    let t = Deadline::start(
+        "cold check hashing 10,000 documents",
+        Duration::from_secs(3),
+    );
     ask(&mut slot, &root, Request::ProjectInfo {});
     let _ = ryuplm::server::handle_safely(
         &mut slot,
@@ -1005,13 +1060,12 @@ fn ten_thousand_documents() {
             as_of: None,
         },
     );
-    within(
-        "cold check hashing 10,000 documents",
-        t.elapsed(),
-        Duration::from_secs(3),
-    );
+    t.check();
     // Warm: nothing hashed again.
-    let t = Instant::now();
+    let t = Deadline::start(
+        "warm check of 100,000 items and 10,000 documents",
+        Duration::from_secs(1),
+    );
     let _ = ryuplm::server::handle_safely(
         &mut slot,
         None,
@@ -1023,11 +1077,7 @@ fn ten_thousand_documents() {
             as_of: None,
         },
     );
-    within(
-        "warm check of 100,000 items and 10,000 documents",
-        t.elapsed(),
-        Duration::from_secs(1),
-    );
+    t.check();
 }
 
 #[test]
@@ -1061,7 +1111,10 @@ fn document_where_used_across_ten_checkouts() {
     }
     let mut slot = None;
     ask(&mut slot, &here, Request::ProjectInfo {});
-    let t = Instant::now();
+    let t = Deadline::start(
+        "document where-used across 10 checkouts of 10,000 items",
+        Duration::from_secs(1),
+    );
     let v = ask(
         &mut slot,
         &here,
@@ -1072,11 +1125,7 @@ fn document_where_used_across_ten_checkouts() {
             working: false,
         },
     );
-    within(
-        "document where-used across 10 checkouts of 10,000 items",
-        t.elapsed(),
-        Duration::from_secs(1),
-    );
+    t.check();
     assert_eq!(
         v["working"].as_array().unwrap().len(),
         1000,
@@ -1124,7 +1173,10 @@ fn ten_thousand_ecos() {
         std::fs::write(at, e.to_text()).unwrap();
     }
     let run = d.path().join("run");
-    let t = Instant::now();
+    let t = Deadline::start(
+        "cold daemon load of 100,000 items and 10,000 ECOs",
+        Duration::from_millis(2_500),
+    );
     let out = Command::cargo_bin("ryuplm")
         .unwrap()
         .current_dir(&root)
@@ -1134,11 +1186,7 @@ fn ten_thousand_ecos() {
         .arg("info")
         .output()
         .unwrap();
-    within(
-        "cold daemon load of 100,000 items and 10,000 ECOs",
-        t.elapsed(),
-        Duration::from_millis(2_500),
-    );
+    t.check();
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(v["result"]["items"], 100_000, "{v}");
     let _ = Command::cargo_bin("ryuplm")
@@ -1156,7 +1204,10 @@ fn ten_thousand_ecos() {
             .with_watch(&marks.path().join("m")),
     );
     ask(&mut slot, &root, Request::ProjectInfo {});
-    let t = Instant::now();
+    let t = Deadline::start(
+        "eco list over 10,000 ECOs, warm",
+        Duration::from_millis(100),
+    );
     let l = ask(
         &mut slot,
         &root,
@@ -1166,11 +1217,7 @@ fn ten_thousand_ecos() {
             item: None,
         },
     );
-    within(
-        "eco list over 10,000 ECOs, warm",
-        t.elapsed(),
-        Duration::from_millis(100),
-    );
+    t.check();
     let w = slot.as_ref().unwrap().watch_status().unwrap();
     assert_eq!(
         w["watching"], true,
@@ -1191,7 +1238,10 @@ fn ten_thousand_ecos() {
     }
     let now_cat = ryuplm::load::Catalogue::load(&now).unwrap();
     let mut reps = ryuplm::reps::Fixed::default();
-    let t = Instant::now();
+    let t = Deadline::start(
+        "coverage of 1,000 controlled items among 100,000",
+        Duration::from_secs(2),
+    );
     let c = cover(
         &Input {
             base_files: &base,
@@ -1207,11 +1257,7 @@ fn ten_thousand_ecos() {
         },
         &mut reps,
     );
-    within(
-        "coverage of 1,000 controlled items among 100,000",
-        t.elapsed(),
-        Duration::from_secs(2),
-    );
+    t.check();
     assert_eq!(c.judged.len(), 1_000);
     // eco impact of an ECO affecting 100 items, warm.
     let eco = ask(
@@ -1255,13 +1301,9 @@ fn ten_thousand_ecos() {
         no_dependents: true,
     };
     ask(&mut slot, &root, impact());
-    let t = Instant::now();
+    let t = Deadline::start("eco impact of 100 items", Duration::from_secs(1));
     let v = ask(&mut slot, &root, impact());
-    within(
-        "eco impact of 100 items",
-        t.elapsed(),
-        Duration::from_secs(1),
-    );
+    t.check();
     assert_eq!(v["affected"].as_array().unwrap().len(), 100);
 }
 
@@ -1347,7 +1389,10 @@ fn compliance_of_a_hundred_thousand_items() {
             .with_watch(&marks.path().join("m")),
     );
     ask(&mut slot, &root, Request::ProjectInfo {});
-    let t = Instant::now();
+    let t = Deadline::start(
+        "check of 100,000 items with two regulations",
+        Duration::from_millis(1500),
+    );
     let _ = ryuplm::server::handle_safely(
         &mut slot,
         None,
@@ -1359,11 +1404,7 @@ fn compliance_of_a_hundred_thousand_items() {
             as_of: Some("2026-06-15".into()),
         },
     );
-    within(
-        "check of 100,000 items with two regulations",
-        t.elapsed(),
-        Duration::from_millis(1500),
-    );
+    t.check();
     let list = Request::ComplianceList {
         regulation: Some("rohs".into()),
         status: Some("unknown".into()),
@@ -1375,13 +1416,9 @@ fn compliance_of_a_hundred_thousand_items() {
         within: vec![],
     };
     ask(&mut slot, &root, list.clone());
-    let t = Instant::now();
+    let t = Deadline::start("compliance list, warm", Duration::from_millis(100));
     ask(&mut slot, &root, list);
-    within(
-        "compliance list, warm",
-        t.elapsed(),
-        Duration::from_millis(100),
-    );
+    t.check();
     // 1,000 leaves turned not_compliant against HEAD.
     let (edited, _) = ryuplm::testing::compliance_edited("bar", 100_000);
     let mut changed = 0;
@@ -1394,7 +1431,10 @@ fn compliance_of_a_hundred_thousand_items() {
             changed += 1;
         }
     }
-    let t = Instant::now();
+    let t = Deadline::start(
+        "compliance diff of 1,000 changed leaves",
+        Duration::from_secs(2),
+    );
     ask(
         &mut slot,
         &root,
@@ -1405,11 +1445,7 @@ fn compliance_of_a_hundred_thousand_items() {
             within: vec![],
         },
     );
-    within(
-        "compliance diff of 1,000 changed leaves",
-        t.elapsed(),
-        Duration::from_secs(2),
-    );
+    t.check();
     // The guard: a watched session was measured, not a fallback.
     let w = slot.as_ref().unwrap().watch_status().unwrap();
     assert_eq!(
@@ -1466,13 +1502,12 @@ fn a_rolled_bom_of_ten_thousand_lines() {
         "{}",
         cold["sum"]
     );
-    let t = Instant::now();
-    let warm = ask(&mut slot, &root, ask_tree());
-    within(
+    let t = Deadline::start(
         "bom show --cost --rolled of 10,010 lines over ten levels, warm",
-        t.elapsed(),
         Duration::from_millis(200),
     );
+    let warm = ask(&mut slot, &root, ask_tree());
+    t.check();
     assert_eq!(warm["sum"], cold["sum"]);
     let w = slot.as_ref().unwrap().watch_status().unwrap();
     assert_eq!(
@@ -1524,12 +1559,8 @@ fn a_long_request_is_read() {
         "every one resolves"
     );
     assert_eq!(first["truncated"], false);
-    let t = Instant::now();
+    let t = Deadline::start("a long request read", Duration::from_millis(50));
     let again = read();
-    within(
-        "a long request read",
-        t.elapsed(),
-        Duration::from_millis(50),
-    );
+    t.check();
     assert_eq!(first, again);
 }
