@@ -162,23 +162,22 @@ fn applies_tools(f: &Feature) -> bool {
 
 /// Refuses writing feature `fid` (`f`) at `list` of part `pid` when it
 /// would change nothing at all (#1944, design 1685): `operation_no_effect`
-/// with each skipped tool's warning in `skipped`. `had_effect` is false
-/// for an edit of a feature that already changed nothing (or failed),
-/// which is never refused. Judged on the part as proposed, as
-/// `mate::refuse_overconstrained` judges mates; in a batch, noted and
-/// judged at its end (`batch::refuse_no_effect`).
+/// with each skipped tool's warning in `skipped`. An `edit` of a feature
+/// that already changed nothing (or failed) is never refused. Judged on
+/// the part as proposed, as `mate::refuse_overconstrained` judges mates;
+/// in a batch, noted and judged at its end (`batch::refuse_no_effect`).
 pub(crate) fn refuse_no_effect(
     session: &mut Session,
     pid: &Id,
     list: &[Id],
     fid: &Id,
     f: &Feature,
-    had_effect: bool,
+    edit: bool,
 ) -> Result<()> {
-    if !applies_tools(f) || !had_effect {
+    if !applies_tools(f) || session.note_no_effect(pid, fid) {
         return Ok(());
     }
-    if session.note_no_effect(pid, fid) {
+    if edit && !has_effect(session, pid, fid) {
         return Ok(());
     }
     let q = proposed(session.project().part(pid)?, list, &[(fid, f)]);
@@ -223,7 +222,7 @@ pub(crate) fn no_effect_error(
 
 /// Whether feature `fid` of part `pid` changes something as the part now
 /// rebuilds: false when it changes nothing, failed or isn't there.
-fn has_effect(session: &mut Session, pid: &Id, fid: &Id) -> bool {
+pub(crate) fn has_effect(session: &mut Session, pid: &Id, fid: &Id) -> bool {
     session
         .rebuilt(pid)
         .ok()
@@ -392,7 +391,7 @@ pub(crate) fn feature_add(
         crate::mate::refuse_overconstrained(session, q)?;
     }
     if !allow_no_effect {
-        refuse_no_effect(session, &pid, &list, &fid, &f, true)?;
+        refuse_no_effect(session, &pid, &list, &fid, &f, false)?;
     }
     if dry_run {
         return dry(session, &pid, &fid, &f);
@@ -575,8 +574,7 @@ pub(crate) fn feature_edit(
         crate::mate::refuse_overconstrained(session, q)?;
     }
     if !allow_no_effect {
-        let had = has_effect(session, &pid, &fid);
-        refuse_no_effect(session, &pid, &list, &fid, &f, had)?;
+        refuse_no_effect(session, &pid, &list, &fid, &f, true)?;
     }
     if dry_run {
         return dry(session, &pid, &fid, &f);

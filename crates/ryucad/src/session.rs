@@ -818,6 +818,29 @@ impl Session {
         true
     }
 
+    /// Gives op `op` the features noted since the last op
+    /// ([`Session::note_no_effect`]).
+    pub(crate) fn stamp_no_effect(&mut self, op: usize) {
+        if let Sink::Capture {
+            deferred: Some(d), ..
+        } = &mut self.sink
+        {
+            for j in d.judge.iter_mut().filter(|j| j.op == usize::MAX) {
+                j.op = op;
+            }
+        }
+    }
+
+    /// The features noted to be judged for having no effect, taken.
+    pub(crate) fn take_no_effect(&mut self) -> Vec<crate::mate::Judge> {
+        match &mut self.sink {
+            Sink::Capture {
+                deferred: Some(d), ..
+            } => std::mem::take(&mut d.judge),
+            _ => Vec::new(),
+        }
+    }
+
     /// What it noted, and solving as it goes again.
     pub(crate) fn take_deferred(&mut self) -> Option<crate::mate::Deferred> {
         match &mut self.sink {

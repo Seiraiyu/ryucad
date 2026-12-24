@@ -27,7 +27,7 @@ mod assembly;
 mod cache;
 mod components;
 mod ensure;
-mod feature;
+pub(crate) mod feature;
 mod git;
 mod part;
 mod pdm;

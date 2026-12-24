@@ -62,12 +62,15 @@ pub fn run(
         }
         let result = crate::server::dispatch(&mut capture, live.as_deref_mut(), me, req)
             .map_err(|e| at_op(e, i, &op.method))?;
+        capture.stamp_no_effect(i);
         answers.push(json!({"method": op.method, "result": result}));
     }
     if ask.prune {
         prune(&mut capture, live, me, &kept)?;
     }
+    let judge = capture.take_no_effect();
     let (assemblies, warnings) = solve_deferred(session, &mut capture)?;
+    refuse_no_effect(session, &mut capture, &judge, &ask.ops)?;
     session.job().check()?;
     let writes = changed(&working, capture.captured());
     let parts = statuses(&named, &working, &writes);
@@ -163,6 +166,48 @@ fn placed_by_another(project: &crate::doc::project::Project, part: &Id) -> bool 
                 _ => false,
             })
         })
+}
+
+/// Refuses the batch, at the op that wrote it, for the first feature
+/// the ops wrote that changes nothing as the batch leaves its part
+/// (#1944, design 1685), as `feature.add` and `feature.edit` refuse it
+/// alone. A feature that was there before the batch and changed nothing
+/// then (or failed) is let be, as an edit of it is alone; one a later op
+/// deleted is gone. An op's `allow_no_effect` never noted its feature.
+fn refuse_no_effect(
+    working: &mut Session,
+    capture: &mut Session,
+    judge: &[crate::mate::Judge],
+    ops: &[BatchOp],
+) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for j in judge {
+        if !seen.insert((&j.part, &j.feature)) {
+            continue;
+        }
+        let Ok(p) = capture.project().part(&j.part) else {
+            continue;
+        };
+        let Some(Ok(f)) = p.features.get(&j.feature) else {
+            continue;
+        };
+        let f = f.clone();
+        let existed = working
+            .project()
+            .part(&j.part)
+            .is_ok_and(|p| p.features.contains_key(&j.feature));
+        if existed && !crate::server::feature::has_effect(working, &j.part, &j.feature) {
+            continue;
+        }
+        let Ok(r) = capture.rebuilt(&j.part) else {
+            continue;
+        };
+        if let Some(e) = crate::server::feature::no_effect_error(&j.part, &j.feature, &f, r) {
+            let method = ops.get(j.op).map_or("", |o| o.method.as_str());
+            return Err(at_op(e, j.op, method));
+        }
+    }
+    Ok(())
 }
 
 /// The solves the ops deferred (plan 31.C), each assembly once: every
@@ -693,6 +738,73 @@ mod tests {
         assert_eq!(e.details["op"], 1);
         assert_eq!(e.details["method"], "feature.edit");
         assert_eq!(on_disk(dir.path()), before);
+    }
+
+    /// #1944 (design 1685): a batch judges each feature it wrote at its
+    /// end: one that changes nothing then refuses the batch at its op,
+    /// nothing written; the op's `allow_no_effect` writes it; a later op
+    /// that gives it something to cut lets it be.
+    #[test]
+    fn no_effect_a_batch_adding_a_hole_that_misses_is_refused_at_its_op() {
+        let (dir, mut s) = crate::hole::tests::drilled();
+        let before = on_disk(dir.path());
+        let hole = |allow: bool| {
+            let mut h = json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
+                               "points": ["p5"], "diameter": 2, "depth": {"blind": 3}});
+            if allow {
+                h["allow_no_effect"] = json!(true);
+            }
+            json!({"method": "feature.add", "params": h})
+        };
+        let point = json!({"method": "sketch.edit", "params": {"part": "p", "sketch": "s",
+            "ops": [{"op": "add", "id": "p5", "type": "point", "at": [40, 5]}]}});
+        let e = call(&mut s, "batch", json!({"ops": [point, hole(false)]})).unwrap_err();
+        assert_eq!(
+            (
+                e.code,
+                &e.details["op"],
+                &e.details["method"],
+                &e.details["feature"]
+            ),
+            (
+                Code::OperationNoEffect,
+                &json!(1),
+                &json!("feature.add"),
+                &json!("h")
+            ),
+            "{e}"
+        );
+        assert_eq!(e.details["skipped"][0]["point"], "p5", "{e}");
+        assert_eq!(on_disk(dir.path()), before);
+        // A dry run is refused the same way.
+        let e = call(
+            &mut s,
+            "batch",
+            json!({"ops": [point, hole(false)], "dry_run": true}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        // The op says so: written.
+        call(&mut s, "batch", json!({"ops": [point, hole(true)]})).unwrap();
+        assert!(dir.path().join("parts/p/features/h.json").exists());
+    }
+
+    #[test]
+    fn no_effect_a_later_op_that_gives_it_a_target_is_not_refused() {
+        let (dir, mut s) = crate::hole::tests::drilled();
+        call(
+            &mut s,
+            "batch",
+            json!({"ops": [
+                {"method": "sketch.edit", "params": {"part": "p", "sketch": "s",
+                    "ops": [{"op": "add", "id": "p5", "type": "point", "at": [40, 5]}]}},
+                {"method": "feature.add", "params": {"part": "p", "type": "hole", "id": "h",
+                    "sketch": "s", "points": ["p5"], "diameter": 2, "depth": {"blind": 3}}},
+                {"method": "feature.edit", "params": {"part": "p", "id": "b", "params": {"x": 50}}}
+            ]}),
+        )
+        .unwrap();
+        assert!(dir.path().join("parts/p/features/h.json").exists());
     }
 
     #[test]
