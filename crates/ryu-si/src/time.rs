@@ -133,6 +133,102 @@ impl Step {
     }
 }
 
+impl Step {
+    /// The step seen through a linear ramp whose 10–90 % rise is `rise_s`
+    /// (ryueda 16.G: a driver's edge): each sample the mean over a window
+    /// `rise_s / 0.8` wide centred on it, so a symmetric edge keeps its
+    /// 50 % point. Before `t = 0` the step is its first value, after its
+    /// last sample its last. A rise of 0 (or less) changes nothing.
+    pub fn ramped(&self, rise_s: f64) -> Step {
+        let n = self.values.len();
+        if rise_s.is_nan() || rise_s <= 0.0 || n < 2 || self.dt <= 0.0 {
+            return self.clone();
+        }
+        let w = rise_s / 0.8;
+        let dt = self.dt;
+        let v = &self.values;
+        // The integral from 0 to each sample, by trapezoids.
+        let mut c = Vec::with_capacity(n);
+        c.push(0.0);
+        for k in 1..n {
+            c.push(c[k - 1] + 0.5 * (v[k - 1] + v[k]) * dt);
+        }
+        let end = (n - 1) as f64 * dt;
+        let integral = |t: f64| -> f64 {
+            if t <= 0.0 {
+                return v[0] * t;
+            }
+            if t >= end {
+                return c[n - 1] + v[n - 1] * (t - end);
+            }
+            let k = ((t / dt) as usize).min(n - 2);
+            let u = t - k as f64 * dt;
+            let slope = (v[k + 1] - v[k]) / dt;
+            c[k] + v[k] * u + 0.5 * slope * u * u
+        };
+        let values = (0..n)
+            .map(|k| {
+                let t = k as f64 * dt;
+                (integral(t + w / 2.0) - integral(t - w / 2.0)) / w
+            })
+            .collect();
+        Step { dt, values }
+    }
+}
+
+/// An edge's measures (ryueda 16.G): the step from `start` towards `end`,
+/// its 10, 50 and 90 % crossings (seconds), and its furthest past `end`
+/// after the 50 % crossing (`peak`) and back towards `start` after that
+/// (`ringback`), in the step's own units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Edge {
+    pub t10: f64,
+    pub t50: f64,
+    pub t90: f64,
+    pub peak: f64,
+    pub ringback: f64,
+}
+
+impl Edge {
+    /// The edge of `s` from `start` to `end`; `None` when `start` and
+    /// `end` are equal or the step never reaches half way.
+    pub fn of(s: &Step, start: f64, end: f64) -> Option<Edge> {
+        let span = end - start;
+        if span == 0.0 || span.is_nan() || s.values.len() < 2 {
+            return None;
+        }
+        // Progress towards `end`, 0 at `start` and 1 at `end`.
+        let p: Vec<f64> = s.values.iter().map(|v| (v - start) / span).collect();
+        let cross = |level: f64| -> Option<(usize, f64)> {
+            for k in 1..p.len() {
+                let (a, b) = (p[k - 1], p[k]);
+                if a < level && b >= level {
+                    return Some((k, s.dt * ((k - 1) as f64 + (level - a) / (b - a))));
+                }
+            }
+            None
+        };
+        let (k50, t50) = cross(0.5)?;
+        let t10 = cross(0.1).map_or(t50, |x| x.1);
+        let t90 = cross(0.9).map_or(t50, |x| x.1);
+        let (mut kp, mut best) = (k50, p[k50]);
+        for (k, x) in p.iter().enumerate().skip(k50) {
+            if *x > best {
+                (kp, best) = (k, *x);
+            }
+        }
+        let back = p[kp..].iter().copied().fold(best, f64::min);
+        let value = |x: f64| start + x * span;
+        Some(Edge {
+            t10,
+            t50,
+            t90,
+            peak: value(best),
+            ringback: value(back),
+        })
+    }
+}
+
 /// The step response of a trace on the grid `k·df`, `k = 0..N`, from DC.
 pub fn step(trace: &[C64], df: f64) -> Result<Step, Error> {
     let n = trace.len();
@@ -262,6 +358,82 @@ mod tests {
             delay(&t)
         );
         assert!((t.values.last().unwrap() - 1.0).abs() < 1e-9);
+    }
+
+    /// ryueda 16.G: a ramp keeps a symmetric edge's half and widens its
+    /// 10–90 % rise to about the root sum of squares of the two.
+    #[test]
+    fn ramped_keeps_its_half_and_widens_by_its_rise() {
+        let f = uniform(20e9, 2001).unwrap();
+        let t = tdt(&line(&f, 50.0, 1e-9), 1, 0).unwrap();
+        let band = Edge::of(&t, 0.0, 1.0).unwrap();
+        for rise in [100e-12, 300e-12, 1e-9] {
+            let r = t.ramped(rise);
+            let e = Edge::of(&r, 0.0, 1.0).unwrap();
+            assert!((e.t50 - 1e-9).abs() < 1e-13, "{rise}: {}", e.t50);
+            let b = band.t90 - band.t10;
+            let want = ryu_math::sqrt(rise * rise + b * b);
+            let got = e.t90 - e.t10;
+            assert!(
+                (got - want).abs() < 0.05 * want,
+                "{rise}: {got} against {want}"
+            );
+        }
+        assert_eq!(t.ramped(0.0), t);
+    }
+
+    /// A step that rings: its peak, ringback and crossings as built.
+    #[test]
+    fn an_edge_of_a_known_ring() {
+        let values = vec![0.0, 0.0, 0.4, 1.2, 0.9, 1.05, 1.0, 1.0];
+        let s = Step { dt: 1.0, values };
+        let e = Edge::of(&s, 0.0, 1.0).unwrap();
+        assert!((e.t10 - 1.25).abs() < 1e-12, "{}", e.t10);
+        assert!((e.t50 - 2.125).abs() < 1e-12, "{}", e.t50);
+        assert!((e.t90 - 2.625).abs() < 1e-12, "{}", e.t90);
+        assert_eq!((e.peak, e.ringback), (1.2, 0.9));
+        // Falling, the same measures mirrored.
+        let down = Step {
+            dt: 1.0,
+            values: s.values.iter().map(|v| 1.0 - v).collect(),
+        };
+        let d = Edge::of(&down, 1.0, 0.0).unwrap();
+        assert!((d.t50 - e.t50).abs() < 1e-12);
+        assert!((d.peak - (1.0 - 1.2)).abs() < 1e-12 && (d.ringback - 0.1).abs() < 1e-12);
+        assert!(Edge::of(&s, 0.0, 5.0).is_none(), "never half way");
+        assert!(Edge::of(&s, 1.0, 1.0).is_none());
+    }
+
+    /// ryueda 16.G: a 50 Ω line from a 25 Ω source into an open: the far
+    /// end steps to 4/3 of the source's swing, then 8/9, as the bounce
+    /// diagram gives.
+    #[test]
+    fn a_lattice_diagram() {
+        let f = uniform(20e9, 2001).unwrap();
+        let tau = 1e-9;
+        let (zs, zl) = (25.0, 1e9);
+        let l = line(&f, 50.0, tau).renormalize(&[zs, zl]).unwrap();
+        let mut t = tdt(&l, 1, 0).unwrap();
+        let k = ryu_math::sqrt(zl / zs) / 2.0;
+        for v in &mut t.values {
+            *v *= k;
+        }
+        let at = |x: f64| t.values[(x / t.dt) as usize];
+        assert!(
+            (at(2.0 * tau) - 4.0 / 3.0).abs() < 1e-3,
+            "{}",
+            at(2.0 * tau)
+        );
+        assert!(
+            (at(4.0 * tau) - 8.0 / 9.0).abs() < 1e-3,
+            "{}",
+            at(4.0 * tau)
+        );
+        let e = Edge::of(&t, 0.0, *t.values.last().unwrap()).unwrap();
+        // Half the final value is crossed on the way to 4/3: inside the
+        // first edge, a little before its middle.
+        assert!(e.t50 < tau && tau - e.t50 < 2e-11, "{}", e.t50);
+        assert!((e.peak - 4.0 / 3.0).abs() < 2e-2, "{}", e.peak);
     }
 
     #[test]
