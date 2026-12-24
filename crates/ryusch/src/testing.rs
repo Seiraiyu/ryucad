@@ -1543,8 +1543,32 @@ pub fn permuted_draws_the_same(b: &Block, seed: u64) -> Result<(), String> {
             s2.iter().map(|s| s.score).collect::<Vec<_>>()
         ));
     }
-    if serde_json::to_value(&f1).unwrap() != json(serde_json::to_value(&f2).unwrap()) {
-        return Err("the findings differ".to_owned());
+    // The same findings: each one's refs, and the list, in an order of
+    // their own (lint lists them by key, and the keys differ).
+    let set = |v: serde_json::Value| -> Vec<String> {
+        let mut out: Vec<String> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let mut f = f.clone();
+                if let Some(r) = f["refs"].as_array_mut() {
+                    r.sort_by_key(|x| x.to_string());
+                }
+                f.to_string()
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let (g1, g2) = (
+        set(serde_json::to_value(&f1).unwrap()),
+        set(json(serde_json::to_value(&f2).unwrap())),
+    );
+    if g1 != g2 {
+        let only: Vec<&String> = g1.iter().filter(|f| !g2.contains(f)).collect();
+        let other: Vec<&String> = g2.iter().filter(|f| !g1.contains(f)).collect();
+        return Err(format!("the findings differ: {only:?} / {other:?}"));
     }
     Ok(())
 }

@@ -424,6 +424,81 @@ impl Block {
             })
     }
 
+    /// Each net's place in the engine's own order (ryueda 23.F, #1747):
+    /// by kind (signals, supplies, grounds), then name, then the sorted
+    /// list of its pins as `<designator>.<pin number>` (what a designer
+    /// reads, never an ID), then its key last, which only decides between
+    /// two nets of one name on the same pins.
+    pub fn net_rank(&self) -> Vec<usize> {
+        let mut pins: Vec<Vec<String>> = vec![Vec::new(); self.nets.len()];
+        for part in &self.parts {
+            for pin in &part.pins {
+                for n in pin.nets() {
+                    if let Some(list) = pins.get_mut(n) {
+                        list.push(format!("{}.{}", part.refdes, pin.number));
+                    }
+                }
+            }
+        }
+        for list in &mut pins {
+            list.sort();
+        }
+        let kind = |k: NetKind| match k {
+            NetKind::Signal => 0,
+            NetKind::Supply => 1,
+            NetKind::Ground => 2,
+        };
+        let mut order: Vec<usize> = (0..self.nets.len()).collect();
+        order.sort_by(|&a, &b| {
+            let (x, y) = (&self.nets[a], &self.nets[b]);
+            (kind(x.kind), &x.name, &pins[a], &x.key).cmp(&(
+                kind(y.kind),
+                &y.name,
+                &pins[b],
+                &y.key,
+            ))
+        });
+        let mut rank = vec![0; self.nets.len()];
+        for (place, n) in order.into_iter().enumerate() {
+            rank[n] = place;
+        }
+        rank
+    }
+
+    /// The block with its nets in [`Block::net_rank`]'s order, every
+    /// index that names a net following: what the engine and lint work
+    /// on, so nothing they do in index order reads an ID. Borrowed when
+    /// already in that order.
+    pub fn ranked(&self) -> std::borrow::Cow<'_, Block> {
+        let rank = self.net_rank();
+        if rank.iter().enumerate().all(|(i, r)| i == *r) {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut b = self.clone();
+        for (i, net) in self.nets.iter().enumerate() {
+            b.nets[rank[i]] = net.clone();
+        }
+        for part in &mut b.parts {
+            for pin in &mut part.pins {
+                pin.net = pin.net.map(|n| rank[n]);
+                for l in &mut pin.layers {
+                    *l = l.map(|n| rank[n]);
+                }
+            }
+        }
+        for bus in &mut b.buses {
+            for m in &mut bus.members {
+                *m = rank[*m];
+            }
+        }
+        for h in &mut b.harnesses {
+            for (_, m) in &mut h.leaves {
+                *m = rank[*m];
+            }
+        }
+        std::borrow::Cow::Owned(b)
+    }
+
     /// The bus keyed `key`.
     pub fn bus(&self, key: &str) -> Option<usize> {
         self.buses.iter().position(|b| b.key == key)
