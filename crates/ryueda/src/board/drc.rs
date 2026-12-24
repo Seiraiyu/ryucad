@@ -9628,6 +9628,7 @@ mod tests {
             thermals: vec![],
             tiled: Default::default(),
             grown: Default::default(),
+            source: [0; 32],
         };
         let mut s = board(20 * MM, 10 * MM);
         s.layers(4)

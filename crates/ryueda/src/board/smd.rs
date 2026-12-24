@@ -762,6 +762,7 @@ mod tests {
                 thermals: vec![],
                 tiled: Default::default(),
                 grown: Default::default(),
+                source: [0; 32],
             });
             s.id = "b".into();
             r.parts.insert(

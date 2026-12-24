@@ -325,7 +325,102 @@ pub struct PourInfo {
     /// What the fill grew: the next fill reuses each obstacle whose shape
     /// and growth held. Derived; never compared.
     pub grown: std::sync::Arc<Grown>,
+    /// A hash of the pour's file and its resolved rules (ryueda 25.A):
+    /// an edit keeps the fill whole only while it holds.
+    pub source: [u8; 32],
 }
+
+/// The hash a fill's [`PourInfo::source`] holds: the pour as its file
+/// says it and the rules it resolved.
+fn source_of(p: &Pour, r: &PourRules) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(&serde_json::to_vec(p).expect("a pour serializes"));
+    h.update(format!("{r:?}").as_bytes());
+    *h.finalize().as_bytes()
+}
+
+/// Where an edit's copper lay (ryueda 25.A): a box, before or after the
+/// edit, on one copper layer by index, or on all (`None`: a hole, or
+/// copper whose layers aren't told).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reached {
+    pub rect: Rect,
+    pub layer: Option<usize>,
+}
+
+/// How far from its area's box copper can lie and still change a pour's
+/// fill (ryueda 25.A): a bound, wider than any need the fill asks, so a
+/// pour no edit came this near is kept whole. Each term is the widest the
+/// fill can grow by:
+/// - another net's copper is cut out by the pair's need: the widest
+///   clearance any rule sets (plane clearances among them), or the
+///   pour's own, which nothing floors it under;
+/// - a hole's wall by its hole clearance, a rule's or the preset's;
+/// - a thermal pad's spokes leave its copper by the gap (never under the
+///   clearance) and run a spoke (never under the least width) further,
+///   past the area's edge for a pad beside it: so a pad a thermal off the
+///   area has spokes into it, and copper by those spokes cuts them. Two
+///   thermals and the widest need bound it.
+///
+/// The pads' own thermals are read from `s`, the shapes the fill reads.
+pub fn keep_reach(rules: &Rules, preset: &Preset, s: &BoardShapes, p: &Pour) -> i64 {
+    let r = rules.pour(p);
+    let clearance = rules.widest_clearance().max(r.clearance.value);
+    let hole = [HoleKind::Via, HoleKind::Pth, HoleKind::Npth]
+        .into_iter()
+        .flat_map(|k| {
+            [
+                preset.hole_clearance(k, false),
+                preset.hole_clearance(k, true),
+            ]
+        })
+        .chain(rules.widest_of(|x| x.hole_clearance_nm))
+        .max()
+        .unwrap_or(0);
+    let (pad_gap, pad_spoke) = s
+        .pads
+        .iter()
+        .filter_map(|x| x.thermal)
+        .fold((0, 0), |(g, k), (a, b)| (g.max(a), k.max(b)));
+    let gap = [
+        r.gap.value,
+        THERMAL_NM_DEFAULT,
+        pad_gap,
+        clearance,
+        rules
+            .widest_of(|x| x.connect.as_ref().and_then(|c| c.gap_nm))
+            .unwrap_or(0),
+        rules
+            .widest_of(|x| x.pour.as_ref().and_then(|c| c.thermal_gap_nm))
+            .unwrap_or(0),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    let spoke = [
+        r.spoke.value,
+        r.min_width.value,
+        THERMAL_NM_DEFAULT,
+        pad_spoke,
+        preset.track_width_min_nm,
+        rules.widest_of(|x| x.track_width_nm).unwrap_or(0),
+        rules
+            .widest_of(|x| x.connect.as_ref().and_then(|c| c.spoke_nm))
+            .unwrap_or(0),
+        rules
+            .widest_of(|x| x.pour.as_ref().and_then(|c| c.thermal_spoke_nm))
+            .unwrap_or(0),
+        rules
+            .widest_of(|x| x.pour.as_ref().and_then(|c| c.min_width_nm))
+            .unwrap_or(0),
+    ]
+    .into_iter()
+    .max()
+    .unwrap_or(0);
+    reach(2 * (reach(gap) + spoke) + clearance.max(hole)) + 1
+}
+
+const THERMAL_NM_DEFAULT: i64 = super::rules::THERMAL_NM;
 
 /// What a fill grows into an obstacle: a shape, or a hole's wall, by how
 /// far.
@@ -852,6 +947,7 @@ fn fill_one(
         .iter()
         .filter_map(|u| pieces.iter().position(|x| x == u))
         .collect();
+    let source = source_of(p, &r);
     PourInfo {
         id: id.clone(),
         net: p.net.clone(),
@@ -878,6 +974,7 @@ fn fill_one(
         drawn,
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
+        source,
     }
 }
 
@@ -964,11 +1061,55 @@ pub fn fill_all(
     preset: &Preset,
     prev: &[PourInfo],
 ) -> Vec<PourInfo> {
+    fill_all_reached(pours, s, rules, preset, prev, None)
+}
+
+/// [`fill_all`], keeping whole each pour an edit didn't reach (ryueda
+/// 25.A): `reached` holds where the edit's copper lay, before and after.
+/// A pour is kept, its last fill cloned, when its last fill is of the
+/// same file and rules ([`PourInfo::source`]), every pour it waits for
+/// was kept, and no box of `reached` on its layer comes within
+/// [`keep_reach`] of its area's box. `None` fills every pour. The board's
+/// outline, rules and preset are the last fill's: the caller assembles
+/// whole when one moved.
+pub fn fill_all_reached(
+    pours: &[(Id, Pour)],
+    s: &BoardShapes,
+    rules: &Rules,
+    preset: &Preset,
+    prev: &[PourInfo],
+    reached: Option<&[Reached]>,
+) -> Vec<PourInfo> {
     let outline = flat(&s.outline);
     let list = order(pours, s.n());
     let d = deps(&list, &outline, rules);
     let wave = waves(&d);
     let mut done: Vec<Option<PourInfo>> = (0..list.len()).map(|_| None).collect();
+    // Each pour's last fill, if it may be kept: of the same file and
+    // rules, and no box of the edit within its reach.
+    let keepable: Vec<Option<&PourInfo>> = list
+        .iter()
+        .map(|&(l, id, p)| {
+            let rects = reached?;
+            let old = prev.iter().find(|x| &x.id == id && x.layer == l)?;
+            if old.source != source_of(p, &rules.pour(p)) {
+                return None;
+            }
+            let Some(b) = area_box(p, &outline) else {
+                return Some(old);
+            };
+            let g = keep_reach(rules, preset, s, p);
+            let near = rects.iter().any(|x| {
+                x.layer.is_none_or(|k| k == l)
+                    && x.rect.min.x - g <= b.max.x
+                    && x.rect.max.x + g >= b.min.x
+                    && x.rect.min.y - g <= b.max.y
+                    && x.rect.max.y + g >= b.min.y
+            });
+            (!near).then_some(old)
+        })
+        .collect();
+    let mut kept = vec![false; list.len()];
     let shared: std::sync::Mutex<Grown> = Default::default();
     for w in 0..=wave.iter().copied().max().unwrap_or(0) {
         let now: Vec<usize> = (0..list.len()).filter(|&j| wave[j] == w).collect();
@@ -980,6 +1121,17 @@ pub fn fill_all(
             "pour.wave4+",
         ];
         let _wave = crate::profile::stage(WAVES[w.min(4)]);
+        // Kept in wave order: a pour waits for earlier waves only.
+        for &j in &now {
+            if let Some(old) = keepable[j]
+                && d[j].iter().all(|&i| kept[i])
+            {
+                drop(crate::profile::stage("pour.kept"));
+                kept[j] = true;
+                done[j] = Some(old.clone());
+            }
+        }
+        let now: Vec<usize> = now.into_iter().filter(|&j| !kept[j]).collect();
         let fill = || -> Vec<PourInfo> {
             now.par_iter()
                 .map(|&j| {
@@ -998,7 +1150,11 @@ pub fn fill_all(
         // While the first wave fills, the later waves' pours grow their
         // obstacles into the shared cache: those don't wait for any fill.
         let filled = if w == 0 {
-            let later: Vec<usize> = (0..list.len()).filter(|&j| wave[j] > 0).collect();
+            // A pour that may be kept isn't warmed: warming is only a
+            // head start, and one left cold still fills the same.
+            let later: Vec<usize> = (0..list.len())
+                .filter(|&j| wave[j] > 0 && keepable[j].is_none())
+                .collect();
             rayon::join(fill, || {
                 later.par_iter().for_each(|&j| {
                     let (l, id, p) = list[j];
@@ -2209,6 +2365,153 @@ mod tests {
             "{}",
             k.about
         );
+    }
+
+    /// Two boxed pours on top, a plane under them that waits for both,
+    /// and a plane on the bottom: ryueda 25.A's keep tests' board.
+    fn kept_board() -> (crate::board::shapes::BoardShapes, Vec<(Id, Pour)>) {
+        let mut s = board(40 * MM, 20 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("r1", "2", (25 * MM, 5 * MM), (MM, MM), Some("b"))
+            .smd("r2", "1", (35 * MM, 15 * MM), (MM, MM), Some("gnd"));
+        let pours = vec![
+            (Id::parse("pa", "pour").unwrap(), boxed("a", MM, 2)),
+            (Id::parse("pb", "pour").unwrap(), boxed("b", 21 * MM, 1)),
+            (Id::parse("pg", "pour").unwrap(), plane("gnd")),
+            (
+                Id::parse("ph", "pour").unwrap(),
+                Pour::whole("gnd", CopperLayer::Bottom),
+            ),
+        ];
+        (s, pours)
+    }
+
+    /// Whether `a` is `b` kept: its very regions, and its very grown
+    /// obstacles, which a refill (reusing tiles) makes anew.
+    fn same_regions(a: &PourInfo, b: &PourInfo) -> bool {
+        std::sync::Arc::ptr_eq(&a.grown, &b.grown)
+            && a.regions.len() == b.regions.len()
+            && a.regions
+                .iter()
+                .zip(&b.regions)
+                .all(|(x, y)| std::sync::Arc::ptr_eq(x, y))
+    }
+
+    #[test]
+    fn a_pour_nothing_reached_is_kept() {
+        let (s, pours) = kept_board();
+        let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let off = [Reached {
+            rect: Rect::new(
+                Point::new(-90 * MM, -90 * MM),
+                Point::new(-89 * MM, -89 * MM),
+            ),
+            layer: None,
+        }];
+        let again = fill_all_reached(&pours, &s, &rules(), &JLC_2L, &first, Some(&off));
+        assert_eq!(again, first);
+        for (a, b) in again.iter().zip(&first) {
+            assert!(same_regions(a, b), "{} kept whole", a.id);
+        }
+        // Nothing reached is no keep: `None` fills every pour.
+        let fresh = fill_all_reached(&pours, &s, &rules(), &JLC_2L, &first, None);
+        assert_eq!(fresh, first);
+    }
+
+    #[test]
+    fn a_pour_reached_is_filled_again() {
+        let (mut s, pours) = kept_board();
+        let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        // Another net's track across pa's edge, on top.
+        s.track(
+            "t1",
+            "x",
+            CopperLayer::Top,
+            300 * UM,
+            &[(5 * MM, 0), (5 * MM, 6 * MM)],
+        );
+        let rect = s.tracks.last().unwrap().shape.bounds().unwrap();
+        let reached = [Reached {
+            rect,
+            layer: Some(0),
+        }];
+        let again = fill_all_reached(&pours, &s, &rules(), &JLC_2L, &first, Some(&reached));
+        let fresh = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        same_fill(&again, &fresh);
+        let by =
+            |f: &[PourInfo], id: &str| f.iter().find(|x| x.id.as_str() == id).cloned().unwrap();
+        assert_ne!(
+            by(&again, "pa").polygons,
+            by(&first, "pa").polygons,
+            "pa cut"
+        );
+        assert!(
+            !same_regions(&by(&again, "pa"), &by(&first, "pa")),
+            "pa refilled"
+        );
+        assert!(
+            same_regions(&by(&again, "pb"), &by(&first, "pb")),
+            "pb kept"
+        );
+        assert!(
+            same_regions(&by(&again, "ph"), &by(&first, "ph")),
+            "the bottom kept"
+        );
+        assert_ne!(
+            by(&again, "pg").polygons,
+            by(&first, "pg").polygons,
+            "the plane cut"
+        );
+    }
+
+    #[test]
+    fn a_kept_fill_equals_a_fresh_one() {
+        let mut kept = 0;
+        for seed in 0..32u64 {
+            let (mut s, pours) = kept_board();
+            let first = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            let mut g = ryu_board::testing::Lcg::new(seed);
+            let mut reached = Vec::new();
+            for k in 0..g.range(1, 3) {
+                let (x, y) = (g.range(-10, 50) * MM, g.range(-10, 30) * MM);
+                let net = ["a", "b", "gnd", "x"][g.range(0, 3) as usize];
+                let bottom = g.coin();
+                if g.coin() {
+                    let layer = if bottom {
+                        CopperLayer::Bottom
+                    } else {
+                        CopperLayer::Top
+                    };
+                    let (dx, dy) = (g.range(-3, 3) * MM, g.range(-3, 3) * MM);
+                    s.track(
+                        &format!("t{k}"),
+                        net,
+                        layer,
+                        250 * UM,
+                        &[(x, y), (x + dx + 1, y + dy)],
+                    );
+                    reached.push(Reached {
+                        rect: s.tracks.last().unwrap().shape.bounds().unwrap(),
+                        layer: Some(usize::from(bottom)),
+                    });
+                } else {
+                    s.smd(&format!("u{k}"), "1", (x, y), (MM, MM), Some(net));
+                    reached.push(Reached {
+                        rect: s.pads.last().unwrap().copper.bounds().unwrap(),
+                        layer: Some(0),
+                    });
+                }
+            }
+            let again = fill_all_reached(&pours, &s, &rules(), &JLC_2L, &first, Some(&reached));
+            let fresh = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            same_fill(&again, &fresh);
+            kept += again
+                .iter()
+                .zip(&first)
+                .filter(|(a, b)| same_regions(a, b))
+                .count();
+        }
+        assert!(kept > 16, "pours kept over 32 seeds: {kept}");
     }
 
     #[test]
