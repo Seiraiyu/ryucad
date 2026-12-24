@@ -726,6 +726,15 @@ pub(crate) fn face_frame(
     let onto = |q: Point3| q - n * (q - p0).dot(n);
     let origin = match &on.origin {
         Some(r) => onto(one(&at, "origin", r, Want::Point)?.point()),
+        // The centre of the face's tight box, as query terms read it.
+        None if on.centre => {
+            let (built, entity) = found;
+            let ryukei::topo::EntityId::Face(f) = entity else {
+                unreachable!("plane takes faces only")
+            };
+            let b = crate::inspect::face_extent(&built.body, f);
+            onto(b.min().lerp(b.max(), 0.5))
+        }
         None => onto(Point3::new(0.0, 0.0, 0.0)),
     };
     let hint = match &on.x {
@@ -3214,6 +3223,100 @@ pub(crate) mod tests {
         .unwrap();
         let show = call(&mut s, "feature.show", json!({"part": "p", "id": "s"})).unwrap();
         assert!(show.get("origin").is_none() && show.get("x").is_none());
+    }
+
+    #[test]
+    fn a_sketch_on_a_face_may_sit_at_its_centre() {
+        let (_dir, mut s, body) = with_box();
+        let top = format!("p/b/{}", face_along(&body, [0.0, 0.0, 1.0]));
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "s", "face": top,
+                   "face_origin": "centre"}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        close(&g["frame"]["origin"], [0.01, 0.005, 0.005]);
+        close(&g["frame"]["x"], [1.0, 0.0, 0.0]);
+        // The file says what was meant, and an edit of x keeps it.
+        let show = call(&mut s, "feature.show", json!({"part": "p", "id": "s"})).unwrap();
+        assert_eq!(show["origin"], "centre", "{show}");
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "s", "face_x": ""}),
+        )
+        .unwrap();
+        let show = call(&mut s, "feature.show", json!({"part": "p", "id": "s"})).unwrap();
+        assert_eq!(show["origin"], "centre", "{show}");
+        // The box grows; the origin follows the face's centre.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "b", "params": {"x": 30, "z": 7}}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        close(&g["frame"]["origin"], [0.015, 0.005, 0.007]);
+        // `center` reads the same, and "" is the projected part origin again.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "s", "face_origin": ""}),
+        )
+        .unwrap();
+        let show = call(&mut s, "feature.show", json!({"part": "p", "id": "s"})).unwrap();
+        assert!(show.get("origin").is_none(), "{show}");
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "s", "face_origin": "center"}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        close(&g["frame"]["origin"], [0.015, 0.005, 0.007]);
+        // Only on a face.
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "t", "plane": "xy",
+                   "face_origin": "centre"}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Usage);
+    }
+
+    #[test]
+    fn a_ring_face_centres_on_its_bore() {
+        // The top of the box with a bore through its middle: a face with an
+        // inner loop, whose box (and so its centre) is the outer loop's.
+        let (_dir, mut s, _body) = with_box();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "cylinder", "id": "bore",
+                   "params": {"radius": 2, "height": 5},
+                   "placement": {"origin": [10, 5, 0]},
+                   "operation": "cut", "targets": ["b"]}),
+        )
+        .unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "sketch", "id": "s",
+                   "face": "query:face normal=+z z=max one", "face_origin": "centre"}),
+        )
+        .unwrap();
+        let g = call(&mut s, "sketch.get", json!({"part": "p", "sketch": "s"})).unwrap();
+        close(&g["frame"]["origin"], [0.01, 0.005, 0.005]);
+        let faces = call(
+            &mut s,
+            "inspect",
+            json!({"part": "p", "faces": "type=cylinder radius=2mm"}),
+        )
+        .unwrap();
+        assert_eq!(faces["count"], 1, "{faces}");
     }
 
     #[test]
