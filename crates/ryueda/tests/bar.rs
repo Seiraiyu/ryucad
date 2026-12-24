@@ -1903,7 +1903,8 @@ fn ten_hv_nets_creepage_under_its_bar() {
 /// ryueda 16.G's test point bar (plan 1701 Task 15): `Spec::bar()`'s
 /// 1,000 parts with every pad a test point (so every net holds two), a
 /// style judging each (size, spacing, to a part, to the edge, the grid),
-/// one required and two at most, checked cold (the best of three) within
+/// one required and two at most, checked (the best of five, taken in
+/// turn with the bare board's) within
 /// 1.2 times the bare board and 10 ms: a ratio on one machine, so not
 /// loosened.
 #[test]
@@ -1913,7 +1914,7 @@ fn ten_hv_nets_creepage_under_its_bar() {
 )]
 fn testpoints_at_scale_under_their_bar() {
     let id = ryueda::id::Id::parse("main", "board").unwrap();
-    let cold = |rules: Option<serde_json::Value>| {
+    let project = |rules: Option<serde_json::Value>| {
         let spec = board_gen::Spec {
             rules,
             ..board_gen::Spec::bar()
@@ -1921,35 +1922,46 @@ fn testpoints_at_scale_under_their_bar() {
         let dir = tempfile::tempdir().unwrap();
         board_gen::write(dir.path(), &spec);
         let p = ryueda::project::Project::load(dir.path()).unwrap();
-        let mut rounds = Vec::new();
-        let mut found = 0;
-        for _ in 0..3 {
-            let t = Instant::now();
-            let c = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
-            rounds.push(t.elapsed());
-            assert_eq!(
-                c.errors(),
-                0,
-                "{:?}",
-                &c.findings[..c.findings.len().min(5)]
-            );
-            found = c
-                .findings
-                .iter()
-                .filter(|f| f.code == ryueda::error::Code::TestpointStyle)
-                .count();
-        }
-        (*rounds.iter().min().unwrap(), rounds, found)
+        (dir, p)
     };
-    let (bare, bare_rounds, _) = cold(None);
-    let (tp, tp_rounds, found) = cold(Some(serde_json::json!({"defaults": {
+    let (_bd, bare_p) = project(None);
+    let (_td, tp_p) = project(Some(serde_json::json!({"defaults": {
         "testpoint_pads": {"part": "R*"},
         "testpoint": {"size_min_nm": 100_000, "spacing_min_nm": 200_000,
             "to_part_min_nm": 100_000, "to_edge_min_nm": 100_000, "grid_nm": 1_000},
         "testpoint_required": "one",
         "testpoint_max": 2}})));
+    let once = |p: &ryueda::project::Project| {
+        let t = Instant::now();
+        let c = ryueda::board::drc::check(p, &p.boards[&id]).unwrap();
+        let took = t.elapsed();
+        assert_eq!(
+            c.errors(),
+            0,
+            "{:?}",
+            &c.findings[..c.findings.len().min(5)]
+        );
+        let style = c
+            .findings
+            .iter()
+            .filter(|f| f.code == ryueda::error::Code::TestpointStyle)
+            .count();
+        (took, style)
+    };
+    // Rounds taken in turn, so a busy moment (other bars run beside this
+    // one) falls on both sides alike; the best of five each.
+    let (mut bare_rounds, mut tp_rounds) = (Vec::new(), Vec::new());
+    let mut found = 0;
+    for _ in 0..5 {
+        bare_rounds.push(once(&bare_p).0);
+        let (t, f) = once(&tp_p);
+        tp_rounds.push(t);
+        found = f;
+    }
+    let bare = *bare_rounds.iter().min().unwrap();
+    let tp = *tp_rounds.iter().min().unwrap();
     println!(
-        "Spec::bar() checked cold: {bare:?} bare, {tp:?} with 2,000 test points under a style (rounds {bare_rounds:?}, {tp_rounds:?}; {found} style findings)"
+        "Spec::bar() checked cold: {bare:?} bare, {tp:?} with 2,000 test points under a style (rounds {bare_rounds:?}, {tp_rounds:?})"
     );
     assert_eq!(found, 0, "the style is met everywhere");
     assert!(
