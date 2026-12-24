@@ -1900,6 +1900,64 @@ fn ten_hv_nets_creepage_under_its_bar() {
     assert!(best < bar(Duration::from_millis(500)), "{best:?}");
 }
 
+/// ryueda 16.G's test point bar (plan 1701 Task 15): `Spec::bar()`'s
+/// 1,000 parts with every pad a test point (so every net holds two), a
+/// style judging each (size, spacing, to a part, to the edge, the grid),
+/// one required and two at most, checked cold (the best of three) within
+/// 1.2 times the bare board and 10 ms: a ratio on one machine, so not
+/// loosened.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn testpoints_at_scale_under_their_bar() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let cold = |rules: Option<serde_json::Value>| {
+        let spec = board_gen::Spec {
+            rules,
+            ..board_gen::Spec::bar()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        board_gen::write(dir.path(), &spec);
+        let p = ryueda::project::Project::load(dir.path()).unwrap();
+        let mut rounds = Vec::new();
+        let mut found = 0;
+        for _ in 0..3 {
+            let t = Instant::now();
+            let c = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
+            rounds.push(t.elapsed());
+            assert_eq!(
+                c.errors(),
+                0,
+                "{:?}",
+                &c.findings[..c.findings.len().min(5)]
+            );
+            found = c
+                .findings
+                .iter()
+                .filter(|f| f.code == ryueda::error::Code::TestpointStyle)
+                .count();
+        }
+        (*rounds.iter().min().unwrap(), rounds, found)
+    };
+    let (bare, bare_rounds, _) = cold(None);
+    let (tp, tp_rounds, found) = cold(Some(serde_json::json!({"defaults": {
+        "testpoint_pads": {"part": "R*"},
+        "testpoint": {"size_min_nm": 100_000, "spacing_min_nm": 200_000,
+            "to_part_min_nm": 100_000, "to_edge_min_nm": 100_000, "grid_nm": 1_000},
+        "testpoint_required": "one",
+        "testpoint_max": 2}})));
+    println!(
+        "Spec::bar() checked cold: {bare:?} bare, {tp:?} with 2,000 test points under a style (rounds {bare_rounds:?}, {tp_rounds:?}; {found} style findings)"
+    );
+    assert_eq!(found, 0, "the style is met everywhere");
+    assert!(
+        tp.as_secs_f64() <= bare.as_secs_f64() * 1.2 + 0.010,
+        "{tp:?} against {bare:?}"
+    );
+}
+
 /// Each stage's times in a `RYUEDA_PROFILE` file (`ryueda profile <stage>
 /// <ms>` lines), in order.
 fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
