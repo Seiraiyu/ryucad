@@ -2705,15 +2705,12 @@ fn a_bare_footprint_name_resolves_against_the_given_pretty() {
         .filter(|n| n["code"] == "import_unresolved" && n["details"]["kind"] == "footprint")
         .collect();
     assert!(
-        unresolved
-            .iter()
-            .all(|n| !n.to_string().contains("R_0402")),
+        unresolved.iter().all(|n| !n.to_string().contains("R_0402")),
         "{unresolved:?}"
     );
     let c = p.ok(&["libcomp", "show", "lib/self/libcomp/ryu_test_r"]);
     assert_eq!(
-        c["libcomp"]["footprints"][0]["footprint"]["id"],
-        "ryu_test_r_0402",
+        c["libcomp"]["footprints"][0]["footprint"]["id"], "ryu_test_r_0402",
         "{c}"
     );
     // A bare name two given folders hold stays unresolved, naming both.
@@ -2740,7 +2737,105 @@ fn a_bare_footprint_name_resolves_against_the_given_pretty() {
         .find(|n| n["code"] == "import_unresolved" && n.to_string().contains("R_0402"))
         .unwrap_or_else(|| panic!("an ambiguous bare name is unresolved: {r}"));
     let s = n.to_string();
-    assert!(s.contains("Other:R_0402") && s.contains("Ryu_Test:R_0402"), "{s}");
+    assert!(
+        s.contains("Other:R_0402") && s.contains("Ryu_Test:R_0402"),
+        "{s}"
+    );
+}
+
+/// A second import whose footprint has a library footprint's ID but other
+/// geometry, while components this import doesn't write use the old one
+/// (every vendor download names its library `footprints`): the old one is
+/// kept, the new one imported beside it under a free ID, and a warning says
+/// so. Re-importing what uses it as well still updates it in place (#1737).
+#[test]
+fn a_used_footprint_is_kept_when_a_second_import_changes_it() {
+    let p = Pair::projects();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/kicad");
+    // Both ways: the in-process project and the daemon's each read their
+    // own copy.
+    for top in [&p.direct, &p.daemon] {
+        copy_tree(&data, &top.join("kicad"));
+    }
+    let full = [
+        "import",
+        "kicad",
+        "../kicad/symbols/Ryu_Test.kicad_sym",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "../kicad/3dmodels",
+    ];
+    p.ok(&full);
+    let before = p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_r_0402"]);
+    // The second download: the same footprint, a pad moved.
+    for top in [&p.direct, &p.daemon] {
+        let fp = top.join("kicad/footprints/Ryu_Test.pretty/R_0402.kicad_mod");
+        let text = fs::read_to_string(&fp).unwrap();
+        assert!(text.contains("(at -0.51 0)"));
+        fs::write(&fp, text.replacen("(at -0.51 0)", "(at -0.6 0)", 1)).unwrap();
+    }
+    let r = p.ok(&[
+        "import",
+        "kicad",
+        "../kicad/footprints/Ryu_Test.pretty",
+        "--models",
+        "../kicad/3dmodels",
+    ]);
+    assert_eq!(
+        r["footprints"]["added"],
+        json!(["lib/self/footprint/ryu_test_r_0402-2"]),
+        "{r}"
+    );
+    assert!(
+        !r["footprints"]["updated"]
+            .to_string()
+            .contains("ryu_test_r_0402\""),
+        "{r}"
+    );
+    let kept = r["notices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["code"] == "import_footprint_kept")
+        .unwrap_or_else(|| panic!("a warning says which: {r}"));
+    assert_eq!(
+        kept["details"]["footprint"],
+        "lib/self/footprint/ryu_test_r_0402"
+    );
+    assert_eq!(
+        kept["details"]["kept_as"],
+        "lib/self/footprint/ryu_test_r_0402-2"
+    );
+    // R_10k extends R, so it uses the footprint too.
+    assert_eq!(
+        kept["details"]["components"],
+        json!([
+            "lib/self/libcomp/ryu_test_r",
+            "lib/self/libcomp/ryu_test_r_10k"
+        ])
+    );
+    assert_eq!(
+        p.ok(&["footprint", "show", "lib/self/footprint/ryu_test_r_0402"])["footprint"],
+        before["footprint"],
+        "the used footprint is unchanged"
+    );
+    // The symbols with it: the components are this import's, so the
+    // footprint updates in place.
+    let r = p.ok(&full);
+    assert!(
+        r["footprints"]["updated"]
+            .to_string()
+            .contains("lib/self/footprint/ryu_test_r_0402\""),
+        "{r}"
+    );
+    assert!(
+        r["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n["code"] != "import_footprint_kept"),
+        "{r}"
+    );
 }
 
 /// Altium libraries (ryueda 11.C), written by our own writer: a dry run,
