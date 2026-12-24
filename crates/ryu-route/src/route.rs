@@ -72,6 +72,20 @@ pub struct Ask {
     pub mode: Mode,
     /// How much a shove may do.
     pub caps: Caps,
+    /// Which via sites the legaliser prefers (ryueda 23.D), if any.
+    pub via_prefer: Option<Prefer>,
+}
+
+/// A via site preference (ryueda 23.D): of the legaliser's nearest legal
+/// sites, the first it passes (at, and the span's two ends) is taken
+/// over a nearer one.
+#[derive(Clone)]
+pub struct Prefer(pub std::sync::Arc<dyn Fn(Point, usize, usize) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for Prefer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Prefer")
+    }
 }
 
 /// A run of track on one layer: its steps from `start` as a file stores
@@ -135,16 +149,29 @@ pub fn route<K: Clone + Ord>(
                 let (lo, hi) = span.unwrap_or((cur.layer.min(*layer), cur.layer.max(*layer)));
                 let span: Vec<usize> = (lo..=hi).collect();
                 let p = if *near {
-                    crate::via::place_via(
-                        *at,
-                        ask.grid,
-                        ask.via_search,
-                        ask.via_diameter,
-                        &span,
-                        ask.net,
-                        obstacles,
-                        clearances,
-                    )?
+                    match &ask.via_prefer {
+                        Some(pf) => crate::via::place_via_preferring(
+                            *at,
+                            ask.grid,
+                            ask.via_search,
+                            ask.via_diameter,
+                            &span,
+                            ask.net,
+                            obstacles,
+                            clearances,
+                            &|q| (pf.0)(q, lo, hi),
+                        )?,
+                        None => crate::via::place_via(
+                            *at,
+                            ask.grid,
+                            ask.via_search,
+                            ask.via_diameter,
+                            &span,
+                            ask.net,
+                            obstacles,
+                            clearances,
+                        )?,
+                    }
                 } else {
                     *at
                 };
@@ -221,7 +248,10 @@ fn runs<K: Clone + Ord>(
                         .into_iter()
                         .min_by(|a, b| a.0.key.cmp(&b.0.key))
                 {
-                    return Err(Refusal::Blocked { by: it.key });
+                    return Err(Refusal::Blocked {
+                        by: it.key,
+                        narrowest: None,
+                    });
                 }
             }
             r.pts.clone()
@@ -331,6 +361,7 @@ mod tests {
             via_diameter: 600_000,
             grid: 50_000,
             via_search: 2_000_000,
+            via_prefer: None,
             detour_factor: 3,
             mode: if strict {
                 Mode::Strict
@@ -423,7 +454,7 @@ mod tests {
         assert!(
             matches!(
                 route(&a, &w, &Flat(150_000)),
-                Err(Refusal::Blocked { by: 1 })
+                Err(Refusal::Blocked { by: 1, .. })
             ),
             "{:?}",
             route(&a, &w, &Flat(150_000))
@@ -450,7 +481,7 @@ mod tests {
         let a = ask(true, vec![], P::new(10_000_000, 0));
         assert!(matches!(
             route(&a, &w, &Flat(150_000)),
-            Err(Refusal::Blocked { by: 1 })
+            Err(Refusal::Blocked { by: 1, .. })
         ));
         let a = ask(false, vec![], P::new(10_000_000, 0));
         let r = route(&a, &w, &Flat(150_000)).unwrap();

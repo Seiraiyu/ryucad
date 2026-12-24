@@ -5271,6 +5271,46 @@ pub fn hole_clearance(
 
 /// [`hole_clearance`], its pour gaps read and made through `pours` (plan
 /// 1478 addendum 7).
+/// The clearance a hole asks of copper (ryueda 23.D, #1705): its kind's
+/// preset floor, outer or inner, raised by the widest hole rule of
+/// `nets` (the last of equal ones) when that is wider, as
+/// [`hole_clearance_by`] judges each island's nets.
+pub(crate) fn hole_need(
+    rules: &Rules,
+    kind: HoleKind,
+    inner: bool,
+    nets: &[&str],
+) -> super::rules::Resolved {
+    let mut need = super::rules::Resolved {
+        value: rules.preset.hole_clearance(kind, inner),
+        source: format!("preset:{}", rules.preset.name),
+    };
+    if rules.has_hole_rules()
+        && let Some(r) = nets
+            .iter()
+            .filter_map(|n| rules.hole_clearance(Some(n)))
+            .max_by_key(|r| r.value)
+        && r.value > need.value
+    {
+        need = r;
+    }
+    need
+}
+
+/// A resolved clearance as the reads give it (ryueda 23.D): `{value_nm,
+/// source, id?}`, `source` one of preset, rule, class, board, ryueda.
+pub(crate) fn clearance_json(r: &super::rules::Resolved) -> Value {
+    let (source, id) = match r.source.split_once(':') {
+        Some((s, id)) => (s, Some(id)),
+        None => (r.source.as_str(), None),
+    };
+    let mut v = json!({"value_nm": r.value, "source": source});
+    if let Some(id) = id {
+        v["id"] = json!(id);
+    }
+    v
+}
+
 fn hole_clearance_by(
     c: &Connectivity,
     s: &BoardShapes,
@@ -5294,14 +5334,14 @@ fn hole_clearance_by(
     let plated_pad = |occ: &str, pad: &str| plated.contains(&(occ, pad));
     let n = c.built.layout.layers.len();
     // The rule of a hole on a layer: its kind's, inner or outer.
+    let kind_of = |k: &Key| match k {
+        Key::ViaDrill(_) => HoleKind::Via,
+        Key::PadDrill { occ, pad } if plated_pad(occ, pad) => HoleKind::Pth,
+        _ => HoleKind::Npth,
+    };
     let rule_of = |k: &Key, layer: usize| {
         let inner = layer != 0 && layer + 1 != n;
-        let kind = match k {
-            Key::ViaDrill(_) => HoleKind::Via,
-            Key::PadDrill { occ, pad } if plated_pad(occ, pad) => HoleKind::Pth,
-            _ => HoleKind::Npth,
-        };
-        preset.hole_clearance(kind, inner)
+        preset.hole_clearance(kind_of(k), inner)
     };
     let own = |hole: &Key, item: &Key| match (hole, item) {
         (Key::ViaDrill(a), Key::Via(b, _)) => a == b,
@@ -5338,12 +5378,6 @@ fn hole_clearance_by(
         } else {
             floors.clone()
         };
-        let net_rule = |id: &IslandId<Key>| -> Option<super::rules::Resolved> {
-            nets.get(id)?
-                .iter()
-                .filter_map(|n| rules.hole_clearance(Some(n)))
-                .max_by_key(|r| r.value)
-        };
         for &r in &widest {
             let gaps = match (pours, scope) {
                 (Some(p), _) => p.holes(c, layer, r, scope),
@@ -5359,15 +5393,18 @@ fn hole_clearance_by(
                 if !ruled && floor != r {
                     continue;
                 }
-                let mut need = super::rules::Resolved {
-                    value: floor,
-                    source: format!("preset:{}", preset.name),
-                };
+                let mut need = hole_need(rules, kind_of(&g.hole), inner, &[]);
+                debug_assert_eq!(need.value, floor);
                 if ruled {
                     for x in [Some(&g.island), g.joined.as_ref()].into_iter().flatten() {
-                        if let Some(n) = net_rule(x)
-                            && n.value > need.value
-                        {
+                        let set = nets.get(x);
+                        let names: Vec<&str> = set
+                            .iter()
+                            .flat_map(|n| n.iter())
+                            .map(String::as_str)
+                            .collect();
+                        let n = hole_need(rules, kind_of(&g.hole), inner, &names);
+                        if n.value > need.value {
                             need = n;
                         }
                     }
@@ -6658,6 +6695,20 @@ pub fn section(p: &Project) -> Vec<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_holes_need_is_its_kinds_floor_raised_by_a_hole_rule() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let check = super::check(&p, &p.boards[&id]).unwrap();
+        let rules = &check.rules;
+        let floor = rules.preset.hole_clearance(super::HoleKind::Pth, false);
+        let n = super::hole_need(rules, super::HoleKind::Pth, false, &[]);
+        assert_eq!(n.value, floor);
+        let j = super::clearance_json(&n);
+        assert_eq!(j["source"], "preset", "{j}");
+        assert_eq!(j["id"], serde_json::json!(rules.preset.name), "{j}");
+        assert_eq!(j["value_nm"], floor, "{j}");
+    }
+
     /// A ring that turns back on itself along a line passes the bends'
     /// test, but dropping its straight bends would leave a ring its edges
     /// don't bound: the shortcut leaves such rings to the boolean

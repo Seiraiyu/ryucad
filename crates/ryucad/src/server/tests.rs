@@ -3752,7 +3752,13 @@ fn a_watched_daemon_s_requests_check_only_what_events_name() {
     let w = s.watch_status().unwrap();
     assert_eq!(w["watching"], true, "{w}");
     assert_eq!(full(&s), before, "a request checked every file: {w}");
-    assert!(w["narrowed_checks"].as_u64().unwrap() >= 42, "{w}");
+    // Where events can come late (macOS), a write's check checks every
+    // file with no barrier and is counted apart (ryucad 52.G, #1750).
+    let n = |k: &str| w[k].as_u64().unwrap();
+    assert!(n("narrowed_checks") + n("write_checks") >= 42, "{w}");
+    if ryu_session::fresh::EVENTS_IN_ORDER {
+        assert_eq!(n("write_checks"), 0, "{w}");
+    }
 }
 
 #[test]

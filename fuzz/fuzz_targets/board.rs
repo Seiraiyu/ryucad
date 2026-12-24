@@ -709,6 +709,7 @@ fuzz_target!(|data: &[u8]| {
                     let near = match ryueda::board::near::within(
                         &c.conn,
                         &c.shapes,
+                        Some(&c.rules),
                         &ryueda::board::near::From::Point(mid),
                         2_000_000,
                         &Default::default(),

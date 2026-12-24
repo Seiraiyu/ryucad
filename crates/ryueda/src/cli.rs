@@ -2560,7 +2560,7 @@ enum RulesCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// The rules that apply to one item (a pad, track, via or net:NAME) or a pair, and where each came from.
+    /// The rules that apply to one item (a pad, track, via, hole such as `J11/@p5#hole` or `hole/<id>`, or net:NAME) or a pair, and where each came from.
     #[command(allow_missing_positional = true)]
     Explain {
         /// The board's ID; the project's only board when left out.

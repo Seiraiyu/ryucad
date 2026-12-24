@@ -925,6 +925,13 @@ pub(crate) fn bead_end_reach(s: &FormSpec, t: f64, end: BeadEnd, h: f64) -> f64 
     }
 }
 
+/// A flat bead's footprint half width: half its width, its bend and a
+/// thickness of lead. The one sum both the tools' reach and the outline
+/// ryucad marks take, so they're the same bits (#1973).
+pub(crate) fn flat_bead_half(width: f64, radius: f64, t: f64) -> f64 {
+    0.5 * width + (radius + t) + t
+}
+
 /// A bead's full section across its path and its half section from the
 /// axis out (first coordinate across, second out of the sheet), and the
 /// footprint's half width `h`.
@@ -963,7 +970,7 @@ pub(crate) fn bead_sections(
             if !(depth > t && 0.5 * width > depth) {
                 return Err(bad(FormSize::Depth, s));
             }
-            let h = 0.5 * width + (s.radius + t) + t;
+            let h = flat_bead_half(width, s.radius, t);
             let pts = |from_axis: bool| flat_drawn(width, depth, h, sign, from_axis);
             let full =
                 bent(&pts(false), t, s.radius, false).ok_or_else(|| bad(FormSize::Width, s))?;
