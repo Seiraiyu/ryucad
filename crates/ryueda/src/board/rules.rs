@@ -3699,6 +3699,21 @@ impl Rules {
             .or_else(|| self.level_of(&sb, get))
     }
 
+    /// Whether any creepage can bind net `a` to another (ryueda 16.F):
+    /// its level sets one, or a pair rule setting one has a side matching
+    /// it. [`Rules::creepage_of`] gives nothing for two nets neither of
+    /// which this holds for, so DRC needn't merge their copper.
+    pub fn creepage_reaches(&self, a: &str) -> bool {
+        let s = self.subject_net(Some(a));
+        self.level_of(&s, |x| x.creepage_nm).is_some()
+            || self.order.iter().any(|(_, r)| {
+                r.set.creepage_nm.is_some()
+                    && r.scope2
+                        .as_ref()
+                        .is_some_and(|s2| r.scope.matches(&s) || s2.matches(&s))
+            })
+    }
+
     /// The longest creepage any rule asks (ryueda 16.F).
     pub fn widest_creepage(&self) -> Option<i64> {
         std::iter::once(&self.file.defaults)

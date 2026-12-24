@@ -6093,6 +6093,22 @@ pub(crate) fn creepage(
     let _stage = crate::profile::stage("drc.creepage");
     let n = s.n();
     let layout = &conn.built.layout;
+    // The nets some creepage can bind (ryueda 16.F): a pair of nets
+    // neither of which is one has no creepage, so none at all is clean
+    // without merging any copper.
+    let mut named: BTreeSet<&str> = BTreeSet::new();
+    for it in layout.items.values() {
+        if let Some(net) = it.net.as_deref() {
+            named.insert(net);
+        }
+    }
+    let reached: BTreeSet<&str> = named
+        .into_iter()
+        .filter(|net| rules.creepage_reaches(net))
+        .collect();
+    if reached.is_empty() {
+        return Vec::new();
+    }
     let opts = ryu_copper::poly::FlattenOptions::default();
     let obstacles: Vec<Vec<Point>> = super::pour::flat(&s.outline)
         .polygons
@@ -6103,6 +6119,15 @@ pub(crate) fn creepage(
     if n > 1 {
         outer.push(n - 1);
     }
+    // Room for flattening's chords, which may stand a little off the
+    // shapes' exact boxes: the raw boxes only choose which pairs to merge.
+    let slack = widest + 10_000;
+    let apart = |a: &Rect, b: &Rect, by: i64| {
+        b.min.x > a.max.x + by
+            || a.min.x > b.max.x + by
+            || b.min.y > a.max.y + by
+            || a.min.y > b.max.y + by
+    };
     let per: Vec<Vec<Finding>> = outer
         .par_iter()
         .map(|&l| {
@@ -6114,19 +6139,48 @@ pub(crate) fn creepage(
             else {
                 return Vec::new();
             };
-            // Each net's copper on the layer, merged, with its box.
-            let mut parts: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+            // Each net's items on the layer, with their exact box.
+            let mut raw: BTreeMap<&str, (Vec<&ryu_board::shape::Shape>, Option<Rect>)> =
+                BTreeMap::new();
             for it in layout.items.values().filter(|it| it.layer == li) {
                 if let Some(net) = it.net.as_deref() {
-                    parts
-                        .entry(net)
-                        .or_default()
-                        .extend(ryu_copper::poly::flatten_shape(&it.shape, &opts));
+                    let e = raw.entry(net).or_default();
+                    e.0.push(&it.shape);
+                    if let Some(b) = it.shape.bounds() {
+                        e.1 = Some(e.1.map_or(b, |x| x.union(b)));
+                    }
                 }
             }
-            let nets: Vec<(&str, Vec<Vec<Point>>, Rect)> = parts
+            let raw: Vec<(&str, Vec<&ryu_board::shape::Shape>, Rect)> = raw
                 .into_iter()
-                .filter_map(|(net, p)| {
+                .filter_map(|(net, (shapes, b))| Some((net, shapes, b?)))
+                .collect();
+            // The pairs to judge, in the nets' order: one side bound by
+            // some creepage, their boxes within the widest of each other.
+            let mut pairs: Vec<(usize, usize)> = Vec::new();
+            for (i, (a, _, ba)) in raw.iter().enumerate() {
+                let ra = reached.contains(a);
+                for (j, (b, _, bb)) in raw.iter().enumerate().skip(i + 1) {
+                    if (ra || reached.contains(b)) && !apart(ba, bb, slack) {
+                        pairs.push((i, j));
+                    }
+                }
+            }
+            if pairs.is_empty() {
+                return Vec::new();
+            }
+            // Each net a pair names, merged, with its box.
+            let mut needed: Vec<usize> = pairs.iter().flat_map(|&(i, j)| [i, j]).collect();
+            needed.sort_unstable();
+            needed.dedup();
+            let merged: BTreeMap<usize, (Vec<Vec<Point>>, Rect)> = needed
+                .par_iter()
+                .filter_map(|&i| {
+                    let p: Vec<_> = raw[i]
+                        .1
+                        .iter()
+                        .flat_map(|sh| ryu_copper::poly::flatten_shape(sh, &opts))
+                        .collect();
                     let m = ryu_copper::poly::merge_layer(&p, &[]);
                     let rings: Vec<Vec<Point>> = m
                         .polygons
@@ -6134,42 +6188,40 @@ pub(crate) fn creepage(
                         .flat_map(|x| x.rings().cloned())
                         .collect();
                     let b = m.bounds()?;
-                    Some((net, rings, b))
+                    Some((i, (rings, b)))
                 })
                 .collect();
             let mut out = Vec::new();
-            for (i, (a, ra, ba)) in nets.iter().enumerate() {
-                for (b, rb, bb) in &nets[i + 1..] {
-                    if bb.min.x > ba.max.x + widest
-                        || ba.min.x > bb.max.x + widest
-                        || bb.min.y > ba.max.y + widest
-                        || ba.min.y > bb.max.y + widest
-                    {
-                        continue;
-                    }
-                    let Some((min, source)) = rules.creepage_of(a, b) else {
-                        continue;
-                    };
-                    let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
-                    else {
-                        continue;
-                    };
-                    out.push(finding(
-                        Code::DrcCreepage,
-                        Severity::Error,
-                        board,
-                        vec![format!("{board}:net:{a}"), format!("{board}:net:{b}")],
-                        format!(
-                            "nets {a} and {b} are {:.3} mm apart over {lname}'s surface, under their {:.3} mm creepage",
-                            path.length_nm as f64 / 1e6,
-                            min as f64 / 1e6
-                        ),
-                        json!({"nets": [a, b], "layer": lname, "distance_nm": path.length_nm,
-                               "min_nm": min,
-                               "points": path.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
-                               "rule": source}),
-                    ));
+            for (i, j) in pairs {
+                let (Some((ra, ba)), Some((rb, bb))) = (merged.get(&i), merged.get(&j)) else {
+                    continue;
+                };
+                if apart(ba, bb, widest) {
+                    continue;
                 }
+                let (a, b) = (raw[i].0, raw[j].0);
+                let Some((min, source)) = rules.creepage_of(a, b) else {
+                    continue;
+                };
+                let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
+                else {
+                    continue;
+                };
+                out.push(finding(
+                    Code::DrcCreepage,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{a}"), format!("{board}:net:{b}")],
+                    format!(
+                        "nets {a} and {b} are {:.3} mm apart over {lname}'s surface, under their {:.3} mm creepage",
+                        path.length_nm as f64 / 1e6,
+                        min as f64 / 1e6
+                    ),
+                    json!({"nets": [a, b], "layer": lname, "distance_nm": path.length_nm,
+                           "min_nm": min,
+                           "points": path.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                           "rule": source}),
+                ));
             }
             out
         })
@@ -11706,6 +11758,165 @@ mod tests {
         assert_eq!(f[0].details["distance_nm"], json!(round));
         assert_eq!(f[0].details["points"].as_array().unwrap().len(), 4);
         assert!(creeping(&s, 2.5).is_empty(), "{round} nm is past 2.5 mm");
+    }
+
+    /// ryueda 16.F: creepage as it was first written, every net's copper
+    /// merged and every pair tried: the reference the reaching nets and
+    /// the raw boxes are held to.
+    fn creepage_whole(
+        conn: &Connectivity,
+        s: &BoardShapes,
+        board: &str,
+        rules: &Rules,
+    ) -> Vec<Finding> {
+        use ryu_board::geom::{Point, Rect};
+        let Some(widest) = rules.widest_creepage() else {
+            return Vec::new();
+        };
+        let _stage = crate::profile::stage("drc.creepage");
+        let n = s.n();
+        let layout = &conn.built.layout;
+        let opts = ryu_copper::poly::FlattenOptions::default();
+        let obstacles: Vec<Vec<Point>> = crate::board::pour::flat(&s.outline)
+            .polygons
+            .iter()
+            .flat_map(|p| p.holes.iter().cloned())
+            .collect();
+        let mut outer = vec![0];
+        if n > 1 {
+            outer.push(n - 1);
+        }
+        let per: Vec<Vec<Finding>> = outer
+            .par_iter()
+            .map(|&l| {
+                let lname = crate::board::file::CopperLayer::at(l, n).short();
+                let Some(li) = layout
+                    .layers
+                    .iter()
+                    .position(|x| x.name == format!("copper.{lname}"))
+                else {
+                    return Vec::new();
+                };
+                // Each net's copper on the layer, merged, with its box.
+                let mut parts: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+                for it in layout.items.values().filter(|it| it.layer == li) {
+                    if let Some(net) = it.net.as_deref() {
+                        parts
+                            .entry(net)
+                            .or_default()
+                            .extend(ryu_copper::poly::flatten_shape(&it.shape, &opts));
+                    }
+                }
+                let nets: Vec<(&str, Vec<Vec<Point>>, Rect)> = parts
+                    .into_iter()
+                    .filter_map(|(net, p)| {
+                        let m = ryu_copper::poly::merge_layer(&p, &[]);
+                        let rings: Vec<Vec<Point>> = m
+                            .polygons
+                            .iter()
+                            .flat_map(|x| x.rings().cloned())
+                            .collect();
+                        let b = m.bounds()?;
+                        Some((net, rings, b))
+                    })
+                    .collect();
+                let mut out = Vec::new();
+                for (i, (a, ra, ba)) in nets.iter().enumerate() {
+                    for (b, rb, bb) in &nets[i + 1..] {
+                        if bb.min.x > ba.max.x + widest
+                            || ba.min.x > bb.max.x + widest
+                            || bb.min.y > ba.max.y + widest
+                            || ba.min.y > bb.max.y + widest
+                        {
+                            continue;
+                        }
+                        let Some((min, source)) = rules.creepage_of(a, b) else {
+                            continue;
+                        };
+                        let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
+                        else {
+                            continue;
+                        };
+                        out.push(finding(
+                            Code::DrcCreepage,
+                            Severity::Error,
+                            board,
+                            vec![format!("{board}:net:{a}"), format!("{board}:net:{b}")],
+                            format!(
+                                "nets {a} and {b} are {:.3} mm apart over {lname}'s surface, under their {:.3} mm creepage",
+                                path.length_nm as f64 / 1e6,
+                                min as f64 / 1e6
+                            ),
+                            json!({"nets": [a, b], "layer": lname, "distance_nm": path.length_nm,
+                                   "min_nm": min,
+                                   "points": path.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                                   "rule": source}),
+                        ));
+                    }
+                }
+                out
+            })
+            .collect();
+        per.into_iter().flatten().collect()
+    }
+
+    /// ryueda 16.F: what creepage says, through the nets some rule can
+    /// reach and the raw boxes, is exactly what merging every net says:
+    /// where a creepage rule applies (by pair, by class, by default) and
+    /// where none can (pair rules by kind, a class of no net).
+    #[test]
+    fn creepage_through_the_reached_nets_says_what_every_net_says() {
+        let mut s = crate::board::testing::cut_board(
+            30 * MM,
+            10 * MM,
+            &[(14 * MM, 2 * MM, 15 * MM, 8 * MM)],
+        );
+        s.layers(2);
+        s.smd("j1", "1", (8 * MM, 5 * MM), (MM, MM), Some("hv"))
+            .smd("j2", "1", (11 * MM, 5 * MM), (MM, MM), Some("lv"))
+            .smd("j3", "1", (13 * MM, 3 * MM), (MM, MM), Some("x"))
+            .smd("j4", "1", (17 * MM, 3 * MM), (MM, MM), Some("y"))
+            .track(
+                "t1",
+                "x",
+                CopperLayer::Bottom,
+                200 * UM,
+                &[(13 * MM, 7 * MM), (20 * MM, 7 * MM)],
+            )
+            .track(
+                "t2",
+                "hv",
+                CopperLayer::Bottom,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (25 * MM, 8 * MM)],
+            );
+        s.relayer();
+        let c = connect::connect("b", &s);
+        let applies = [
+            json!({"classes": {}, "scoped": {"hv": {"priority": 1, "scope": {"net": "hv"},
+                "scope2": {"net": "lv"}, "set": {"creepage_nm": 4 * MM}}}}),
+            json!({"defaults": {"creepage_nm": 3 * MM}, "classes": {}}),
+            json!({"classes": {}, "scoped": {"one": {"priority": 1, "scope": {"net": "x"},
+                "set": {"creepage_nm": 5 * MM}}}}),
+        ];
+        let none = [
+            json!({"classes": {}, "scoped": {"kinds": {"priority": 1, "scope": {"kind": "via"},
+                "scope2": {"kind": "smd_pad"}, "set": {"creepage_nm": 4 * MM}}}}),
+            json!({"classes": {"hvc": {"creepage_nm": 4 * MM}}}),
+        ];
+        for (k, file) in applies.iter().chain(&none).enumerate() {
+            let r = rules_16f(file.clone());
+            let new = creepage(&c, &s, "b", &r);
+            let whole = creepage_whole(&c, &s, "b", &r);
+            assert_eq!(format!("{new:?}"), format!("{whole:?}"), "rules {k}");
+            let reaches = ["hv", "lv", "x", "y"].iter().any(|n| r.creepage_reaches(n));
+            if k < applies.len() {
+                assert!(!new.is_empty(), "rules {k} found nothing");
+                assert!(reaches, "rules {k}");
+            } else {
+                assert!(new.is_empty() && !reaches, "rules {k}: {new:?}");
+            }
+        }
     }
 
     /// ryueda 16.F: copper under dielectric isn't judged for creepage.
