@@ -1931,6 +1931,15 @@ fn testpoints_at_scale_under_their_bar() {
             "to_part_min_nm": 100_000, "to_edge_min_nm": 100_000, "grid_nm": 1_000},
         "testpoint_required": "one",
         "testpoint_max": 2}})));
+    // The bar measures what its message says: 2,000 test points, and none
+    // on the bare board.
+    let count = |p: &ryueda::project::Project| {
+        let s = ryueda::board::shapes::build(p, &p.boards[&id]).unwrap();
+        let rules = ryueda::board::rules::of(p, &p.boards[&id]).unwrap();
+        ryueda::board::testpoint::testpoints(&s, "board", &rules).len()
+    };
+    assert_eq!(count(&bare_p), 0);
+    assert_eq!(count(&tp_p), 2_000);
     let once = |p: &ryueda::project::Project| {
         let t = Instant::now();
         let c = ryueda::board::drc::check(p, &p.boards[&id]).unwrap();
