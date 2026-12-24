@@ -43,7 +43,8 @@ class Record(unittest.TestCase):
     def test_a_new_part_is_built_and_recorded(self):
         s = Recorder(dry("p", "created", {"box1": "created"}), written("p", "r1", {}))
         self.build(s)
-        self.assertEqual([p.get("dry_run", False) for m, p in s.sent], [True, False])
+        self.assertEqual([p.get("dry_run", False) for m, p in s.sent if m == "batch"],
+                         [True, False])
         self.assertNotIn("expected_revision", s.sent[1][1]["ops"][0]["params"])
         with open(self.file, "rb") as f:
             self.assertEqual(f.read(), b'{\n  "features": [\n    "box1"\n  ],\n'
@@ -85,7 +86,7 @@ class Record(unittest.TestCase):
         self.record("r1")
         s = Recorder(written("p", "r9", {}))
         self.build(s, take_over=True)
-        self.assertEqual(len(s.sent), 1)
+        self.assertEqual(s.methods(), ["batch", "mass", "inspect", "check"])
         self.assertNotIn("expected_revision", s.sent[0][1]["ops"][0]["params"])
         with open(self.file) as f:
             self.assertEqual(json.load(f)["revision"], "r9")

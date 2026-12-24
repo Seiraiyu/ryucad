@@ -5,15 +5,16 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Mapping
 from typing import Any
 
 from .. import _session
 from .._errors import Conflict, RyucadError
-from . import _record
+from . import _record, _report
 from ._context import _current, active
 from ._enums import Select
-from ._errors import HandEdited, NotSupported
+from ._errors import BuildFailed, HandEdited, NotSupported
 from ._param import LENGTH_UNITS
 from ._select import Selection, render
 
@@ -60,6 +61,7 @@ class BuildPart:
         self.report: Any = None
         self._counts: dict[str, int] = {}
         self._token: Any = None
+        self.lines: dict[str, str] = {}
 
     # The block.
 
@@ -108,8 +110,14 @@ class BuildPart:
         return check_id(candidate, "feature id")
 
     def append(self, feature: dict[str, Any]) -> dict[str, Any]:
-        """A feature whose ``id`` is set, in order."""
+        """A feature whose ``id`` is set, in order, with the script line
+        that made it."""
         self.features.append(feature)
+        frame = sys._getframe(1)
+        while frame.f_back is not None and \
+                str(frame.f_globals.get("__name__", "")).startswith("ryucad.build"):
+            frame = frame.f_back
+        self.lines[feature["id"]] = f"{os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno}"
         return feature
 
     def add(self, feature: Mapping[str, Any]) -> str:
@@ -172,7 +180,9 @@ def _named(error: RyucadError, builders: list[BuildPart]) -> RyucadError:
     if m:
         i, j = int(m.group(1)), int(m.group(2))
         if i < len(builders) and j < len(builders[i].features):
-            error.message = f"{error.message} (feature {builders[i].features[j]['id']})"
+            fid = builders[i].features[j]["id"]
+            line = builders[i].lines.get(fid)
+            error.message = f"{error.message} (feature {fid}" + (f", {line})" if line else ")")
     return error
 
 
@@ -206,8 +216,14 @@ def build_all(builders: list[BuildPart]) -> list[Any]:
             if isinstance(revision, str):
                 _record.write(b.project, _record.Record(b.part, revision,
                                                         [f["id"] for f in b.features]))
-            b.report = answer
-        return [answer for _ in builders]
+        for i, b in enumerate(builders):
+            b.report = _report.report(answer, i, b.part, session, b.lines)
+        for b in builders:
+            bad = b.report.failed or (b.strict and b.report.no_effect())
+            if bad:
+                raise BuildFailed(f"{b.part} didn't build as the script says:\n{b.report}",
+                                  b.report)
+        return [b.report for b in builders]
     finally:
         if own:
             session.close()
