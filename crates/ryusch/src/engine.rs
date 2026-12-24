@@ -6394,6 +6394,45 @@ mod tests {
         }
     }
 
+    /// ryueda 23.F (#1747): the engine's order never comes from a net's
+    /// key. Each seeded block (plain, with buses, with harnesses) laid out
+    /// again with its nets' keys permuted draws the same, once its keys
+    /// are mapped back, and lints the same.
+    #[test]
+    fn net_ids_permuted_draw_the_same() {
+        let seeds = if cfg!(debug_assertions) { 4 } else { 24 };
+        let mut blocks: Vec<(String, Block)> = Vec::new();
+        for seed in 0..seeds {
+            blocks.push((
+                format!("seeded {seed}"),
+                crate::testing::seeded(seed, 2 + (seed % 5) as usize),
+            ));
+            blocks.push((
+                format!("bus {seed}"),
+                crate::testing::seeded_bus_block(seed),
+            ));
+            blocks.push((
+                format!("harness {seed}"),
+                crate::testing::seeded_harness_block(seed),
+            ));
+        }
+        let mut failed = Vec::new();
+        for (name, b) in &blocks {
+            for k in 0..2 {
+                if let Err(e) = crate::testing::permuted_draws_the_same(b, k) {
+                    failed.push(format!("{name}, permutation {k}: {e}"));
+                }
+            }
+        }
+        assert!(
+            failed.is_empty(),
+            "{} of {} drew otherwise:\n{}",
+            failed.len(),
+            blocks.len() * 2,
+            failed.join("\n")
+        );
+    }
+
     fn lay(b: &Block) -> Outcome {
         lay_out(b).unwrap()
     }
