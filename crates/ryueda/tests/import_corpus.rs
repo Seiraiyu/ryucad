@@ -382,7 +382,20 @@ const KNOWN_GERBER: &[(&str, &str, &str)] = &[
     // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
     // 226, 384 and 2 pixels, under FEW_PX.
     // lpddr4-test-board's plated mounting holes (#1383) have their rings:
-    // its board-only plated pads import as plated holes.
+    // its board-only plated pads import as plated holes. But its seven
+    // net-0 through vias (x 216.34 mm, y 79.6 to 88.4) and its copper
+    // gr_text are dropped by the import (since 11.A), and KiCad draws
+    // them: the vias are far from an edge on F.Cu and B.Cu (#2052).
+    (
+        "lpddr4-test-board",
+        "F.Cu",
+        "#2052: net-0 through vias and copper text left out",
+    ),
+    (
+        "lpddr4-test-board",
+        "B.Cu",
+        "#2052: net-0 through vias left out",
+    ),
 ];
 
 /// Differing pixels too few to judge a layer's share by (about a square
