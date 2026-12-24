@@ -37,6 +37,8 @@ assert p.report.volume == "181081.6214 mm^3", p.report
   `ParamInPython`. To branch in Python, use `t.value`, the number you gave.
 - **Run the script again** and nothing is written (`unchanged`). Change
   `Param("t", 15)` and only what depends on `t` is rewritten.
+- **`fillet(edges, radius=)` and `chamfer(edges, length=)`** take any
+  selection (`chamfer` also `length2=` or `angle=` with `reference=` a face).
 - **`strict=True`** raises `BuildFailed` when a feature changes nothing,
   such as a hole that misses the part. Without it, the build raises only
   when a feature fails.
