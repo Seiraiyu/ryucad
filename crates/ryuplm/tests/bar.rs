@@ -5,7 +5,8 @@
 //! Design 935's: 100,000 JSON records and 100,000 XML records each read
 //! into a table in 2 s, and imported first within the CSV's 20 s; a
 //! history of 500,000 rows (100,000 items, five revisions each)
-//! imported onto an existing master in 45 s, and again unchanged in
+//! imported onto an existing master in 45 s (the master's own import
+//! of 100,000 rows in 20 s), and again unchanged in
 //! 10 s. Design 936's: a 100,000-row first import on a ledger catalogue,
 //! its numbers in one request to the ledger's stand-in, within the same
 //! 20 s, and 100,000 numbers asked and read in 2 s. Design 937's: 10,000
@@ -18,7 +19,8 @@
 //! request's body of 65,536 characters and 1,000 references read and
 //! resolved against 100,000 items in 50 ms warm. Design 1567's: a BOM
 //! of 200 linked parts followed ten deep within twice one deep (#1656).
-//! With
+//! Every timed section runs under a deadline (#2070): far over its
+//! bar, the process ends red, naming it. With
 //! `RYUPLM_BARS=1` the bars are asserted as they are, else ten times
 //! looser (a shared CI runner is no measuring instrument). Run with
 //! `--nocapture` to see the times.
@@ -476,10 +478,17 @@ fn a_history_of_half_a_million_rows() {
             },
         )
     };
-    assert_eq!(
-        run(&mut slot, "erp", "master.csv")["created"]["count"],
-        100_000
+    // The master the history lands on, timed too (#2070): 10.D's
+    // quadratic write made this untimed setup take most of an hour.
+    // Bars as the tree records' first import: 20 s, loose 400 s.
+    let t = Deadline::start_or(
+        "the history's master of 100,000 rows imported",
+        Duration::from_secs(20),
+        Duration::from_secs(400),
     );
+    let master = run(&mut slot, "erp", "master.csv");
+    t.check();
+    assert_eq!(master["created"]["count"], 100_000);
     let t = Deadline::start(
         "a history of 500,000 rows imported onto 100,000 items",
         Duration::from_secs(45),
