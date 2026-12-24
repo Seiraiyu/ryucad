@@ -79,6 +79,10 @@ One call writes a laid-out drawing for the fab (outline, drill marks, dimensions
 
 `--type assembly` writes the assembler's drawing (parts with designators, pin 1 and polarity, the BOM and DNP tables). `ryueda board document lint main` scores each sheet and offers fixes as edit ops; `board export` packages every document as a PDF: [assembly documents and the lint](references/documents.md#assembly-documents).
 
+## Pick and place rotations
+
+An assembler's viewer turns some packages from the rotation you placed: JLC's SOT-23-5 and SOIC-8 models lie 270° from KiCad's, its 0603 LED doesn't. A footprint carries the measured turn as an assembly correction, and `board export` adds it in that form's pick and place file (never in `-pos.csv`) and lists what it corrected under `assembly.corrected`. Set one only from a measurement, never a guess: `ryueda footprint edit sot23_5 --ops '[{"op":"set","assembly":"jlc","rotation":"270deg"}]'`, or on one library component `ryueda libcomp edit ldo --assembly-rotation jlc=270deg`. Measured in JLC's viewer on 2026-12-15 (`ryueda::board::assembly::MEASURED`): `Package_TO_SOT_SMD:SOT-23-5` 270, `Package_SO:SOIC-8_3.9x4.9mm_P1.27mm` 270, `LED_SMD:LED_0603_1608Metric` 0. Footprints imported from KiCad carry none until you set them.
+
 ## Before you call it done
 
 Work through [the release checklist](references/release-checklist.md): DRC clean, each layer rendered and looked at, designators readable, what DRC doesn't check yet, then the outputs:
