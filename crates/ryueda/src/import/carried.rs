@@ -26,6 +26,13 @@ pub enum Prepared {
     Shapes(Arc<BoardShapes>),
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread judged an import's planned boards
+    /// (ryueda 23.E's test of #1686).
+    pub(crate) static JUDGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The findings of every board `planned` holds for import `name`, as the
 /// import writes them, sorted by ID; `None` for an import with no board.
 pub fn of_planned(
@@ -39,6 +46,8 @@ pub fn of_planned(
     if m.boards.is_empty() {
         return Ok(None);
     }
+    #[cfg(test)]
+    JUDGED.with(|c| c.set(c.get() + 1));
     let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
     let mut out = Vec::new();
     for (n, k) in m.boards.keys().enumerate() {

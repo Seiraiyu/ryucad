@@ -615,10 +615,16 @@ pub fn update_with(
     ) {
         w.0.push((attrs.to_owned(), Some(text)));
     }
-    let findings = {
-        let _s = crate::profile::stage("import.findings");
-        super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
-    };
+    // ryueda 23.E (#1686): the source planned what the record says it
+    // wrote, layouts aside (no check reads them), so the boards are as the
+    // record judged them: its findings are kept.
+    let findings =
+        if r.findings.is_some() && as_recorded(&src, &rec_text, &planned.blobs, &r.written) {
+            r.findings.clone()
+        } else {
+            let _s = crate::profile::stage("import.findings");
+            super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
+        };
     let rec = Record {
         findings,
         source: r.source,
@@ -686,6 +692,29 @@ pub fn update_with(
         "notes": notes.notes_json(),
         "faults": crate::fault::list(&faults),
     }))
+}
+
+/// Whether the source plans every file as the record says it wrote it
+/// (texts `src` against the record's `rec_text`, blobs against
+/// `written`), the schematic layouts aside: the engine seeds them, and no
+/// board's check reads them.
+fn as_recorded(
+    src: &BTreeMap<String, Option<String>>,
+    rec_text: &BTreeMap<String, String>,
+    blobs: &[(String, std::sync::Arc<[u8]>)],
+    written: &BTreeMap<String, String>,
+) -> bool {
+    let layout = |p: &str| {
+        p.starts_with(crate::conn::BLOCKS) && p.rsplit('/').next() == Some(crate::schem::LAYOUT)
+    };
+    src.iter()
+        .filter(|(p, _)| !layout(p))
+        .all(|(p, t)| t.as_deref().map(super::update::hash).as_ref() == rec_text.get(p))
+        && rec_text
+            .keys()
+            .filter(|p| !layout(p))
+            .all(|p| src.contains_key(p))
+        && blobs.iter().all(|(p, b)| written.get(p) == Some(&hash(b)))
 }
 
 /// `import.update`: the reader its format's.
@@ -1422,6 +1451,35 @@ mod tests {
         want.sort_by(|a, b| a.id.cmp(&b.id));
         want.dedup_by(|a, b| a.id == b.id);
         assert_eq!(rec.findings.unwrap(), want);
+    }
+
+    /// ryueda 23.E (#1686): an update whose source planned what the record
+    /// says it wrote keeps the record's findings and judges no board; one
+    /// with a value changed judges them again.
+    #[test]
+    fn an_update_with_nothing_changed_keeps_the_records_findings() {
+        let (_dir, mut s, _b) = imported_board();
+        let rec_path = s.root().join("imports/demo.json");
+        let before = std::fs::read(&rec_path).unwrap();
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let judged = super::super::carried::JUDGED.with(|c| c.get());
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_board).unwrap();
+        assert_eq!(a["changed"], json!([]), "{a}");
+        assert_eq!(std::fs::read(&rec_path).unwrap(), before);
+        assert_eq!(
+            super::super::carried::JUDGED.with(|c| c.get()),
+            judged,
+            "nothing the board reads moved: no board judged"
+        );
+        update_with(&mut s, &up, None, &Job::default(), reader_board_moved).unwrap();
+        assert_eq!(
+            super::super::carried::JUDGED.with(|c| c.get()),
+            judged + 1,
+            "a value changed: the planned boards judged"
+        );
     }
 
     #[test]
