@@ -46,6 +46,9 @@ pub struct BoardFiles {
     pub documents: PMap<Id, Loaded<super::document::Document>>,
     /// By ID (ryueda 16.E).
     pub rooms: PMap<Id, Loaded<super::room::Room>>,
+    /// `lint.json`, the board's lint preferences, when it has one (ryueda
+    /// 16.H).
+    pub lint: Option<Loaded<super::lint::Prefs>>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -195,6 +198,7 @@ fn load_one(
     let mut vias = BTreeMap::new();
     let mut holes = BTreeMap::new();
     let mut rules = None;
+    let mut lint = None;
     let mut keepouts = BTreeMap::new();
     let mut rooms = BTreeMap::new();
     let mut drawings = BTreeMap::new();
@@ -375,6 +379,21 @@ fn load_one(
                     },
                 );
             }
+            (super::lint::FILE, Kind::File) => {
+                any = true;
+                let bytes = read(src, &path)?;
+                hashes.insert(name.clone(), file_hash(&bytes));
+                lint = Some(match super::lint::read(&bytes, &path) {
+                    Ok(l) => Loaded {
+                        faults: l.check(&path),
+                        item: Ok(l),
+                    },
+                    Err(e) => Loaded {
+                        item: Err(e),
+                        faults: Vec::new(),
+                    },
+                });
+            }
             _ => faults.push(unknown(&path)),
         }
     }
@@ -423,6 +442,7 @@ fn load_one(
         channels: channels.into(),
         documents: documents.into(),
         rooms: rooms.into(),
+        lint,
     }))
 }
 
@@ -935,6 +955,9 @@ impl BoardFiles {
         }
         if let Some(r) = &self.rules {
             one(r.item.as_ref().err(), &r.faults);
+        }
+        if let Some(l) = &self.lint {
+            one(l.item.as_ref().err(), &l.faults);
         }
         for k in self.keepouts.values() {
             one(k.item.as_ref().err(), &k.faults);

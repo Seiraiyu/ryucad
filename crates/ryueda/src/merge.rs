@@ -487,6 +487,7 @@ pub fn newest(kind: &str) -> Option<u64> {
         crate::si::channel::KIND => crate::si::channel::FORMAT,
         crate::board::document::DOCUMENT_KIND => crate::board::document::FORMAT,
         crate::board::RULES_KIND => crate::board::rules::FORMAT,
+        crate::board::lint::KIND => crate::board::lint::FORMAT,
         crate::dreview::record::KIND => crate::dreview::record::FORMAT,
         crate::dreview::checklist::KIND => crate::dreview::checklist::FORMAT,
         crate::comment::KIND => crate::comment::FORMAT,

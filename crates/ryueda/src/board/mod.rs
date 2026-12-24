@@ -36,6 +36,7 @@ pub mod kinds;
 pub mod layout;
 pub mod length;
 pub mod lengthcmd;
+pub mod lint;
 pub mod live;
 pub mod load;
 pub mod mcad;

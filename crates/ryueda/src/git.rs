@@ -49,7 +49,8 @@ pub type Repo = ryu_git::Repo<crate::Eda>;
 /// (`blocks/<b>/<f>`, `blocks/<b>/<dir>/<f>`), and the library's
 /// (`library/<f>`, `library/<dir>/<f>`), and PDM's (`properties/<f>`,
 /// `releases/<part>/<f>`; `ryupdm.json` is a root file), and boards'
-/// (`boards/<b>/board.json`, `boards/<b>/placements/<o>.json`,
+/// (`boards/<b>/board.json`, `rules.json` and `lint.json`,
+/// `boards/<b>/placements/<o>.json`,
 /// `tracks/<id>.json`, `vias/<id>.json`, `holes/<id>.json`, and the
 /// other object folders, `documents/<id>.json` among them).
 pub fn project_file(rel: &str) -> bool {
@@ -76,7 +77,9 @@ pub fn project_file(rel: &str) -> bool {
             *c == crate::dreview::checklist::CHECKLISTS_DIR
         }
         [d, _, f] if *d == crate::board::BOARDS => {
-            *f == crate::board::BOARD_FILE || *f == crate::board::RULES_FILE
+            *f == crate::board::BOARD_FILE
+                || *f == crate::board::RULES_FILE
+                || *f == crate::board::lint::FILE
         }
         [d, _, p, _] if *d == crate::board::BOARDS => [
             crate::board::PLACEMENTS,

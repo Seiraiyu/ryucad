@@ -485,6 +485,14 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
     if let Some(r) = &b.rules {
         h.update(format!("{:?}", r.item.as_ref().ok()).as_bytes());
     }
+    // Board lint's thresholds (ryueda 16.H): they change what its rules
+    // find; its weights and severities only price the findings.
+    if let Some(Ok(l)) = b.lint.as_ref().map(|l| l.item.as_ref())
+        && !l.params.is_empty()
+    {
+        h.update(b"lint");
+        h.update(l.params_key().as_bytes());
+    }
     if let Ok(f) = &b.board.item {
         h.update(serde_json::to_string(f).unwrap_or_default().as_bytes());
         if let Some(pr) = super::preset::resolve(p, &f.preset) {
@@ -647,6 +655,32 @@ mod tests {
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Rebuilt);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
+    }
+
+    /// Board lint's thresholds change what its rules find, so they move
+    /// the rules key; its weights only price findings, so they don't
+    /// (ryueda 16.H).
+    #[test]
+    fn lint_thresholds_move_the_rules_key_and_weights_dont() {
+        let (_d, p, id) = placed();
+        let with = |l: crate::board::lint::Prefs| {
+            let mut b = p.boards[&id].clone();
+            b.lint = Some(crate::library::Loaded {
+                item: Ok(l),
+                faults: Vec::new(),
+            });
+            rules_key(&p, &b)
+        };
+        let none = rules_key(&p, &p.boards[&id]);
+        let mut weighted = crate::board::lint::Prefs::default();
+        weighted.weights.insert("pcb_jog".into(), 9);
+        assert_eq!(with(weighted.clone()), none);
+        weighted
+            .params
+            .entry("pcb_jog".into())
+            .or_default()
+            .insert("jog_max_nm".into(), 100_000);
+        assert_ne!(with(weighted), none);
     }
 
     #[test]
