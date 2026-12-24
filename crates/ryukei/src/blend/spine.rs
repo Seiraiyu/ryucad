@@ -554,6 +554,48 @@ mod tests {
             BlendError::SmoothEdge { edge: n }.into()
         );
     }
+    /// #2048: a closed spine run backwards keeps its range in its curve's
+    /// domain, so a foot read anywhere on the curve is on its face's
+    /// pcurve where it should be, a radius from the centre. NIST FTC 07's
+    /// ellipse spine was reversed to [-2π, 0] while its curve stayed on
+    /// [0, 2π], and its feet drifted three radii off a clamped pcurve.
+    #[test]
+    fn reversed_closed_spines_keep_their_feet() {
+        let (cyl, _) = crate::primitive::cylinder(OpKey(1), 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let ell = crate::blend::tests::elliptic();
+        let mut seen = 0;
+        for (b, r) in [(&cyl, 0.25), (&ell, 0.3)] {
+            for e in b.edges() {
+                let x = b.edge(e).unwrap();
+                if !b.curve(x.curve).unwrap().is_closed() {
+                    continue;
+                }
+                let Ok(s) = spine_of(b, x.name, r) else {
+                    continue;
+                };
+                for s in [s.clone(), s.reversed()] {
+                    let [d0, d1] = s.curve.domain();
+                    let slack = 1e-9 * (d1 - d0);
+                    assert!(
+                        s.range[0] >= d0 - slack && s.range[1] <= d1 + slack,
+                        "{:?} outside {:?}",
+                        s.range,
+                        [d0, d1]
+                    );
+                    for i in 0..=256 {
+                        let t = d0 + (d1 - d0) * f64::from(i) / 256.0;
+                        let c = s.curve.point(t);
+                        for k in 0..2 {
+                            let off = (s.foot(k, t).distance(c) - r).abs();
+                            assert!(off <= 10.0 * s.tolerance, "foot {k} at {t}: {off}");
+                        }
+                    }
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen >= 6, "{seen}");
+    }
 }
 
 #[cfg(test)]

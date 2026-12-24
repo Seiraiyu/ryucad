@@ -516,6 +516,90 @@ fn bodies_fillet_untightened_wherever_they_fillet_tightened() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// Issue #2048: NIST FTC 07 body 0's longest straight edge between two
+/// planes runs into a chain whose ellipse spine was reversed out of its
+/// curve's domain, so its feet were read off a clamped pcurve three radii
+/// away and the banded pipe missed them (refused since #2051, filleted
+/// at half the radius). At the drill test's first radius, a hundredth of
+/// the body, the chain fillets on both the tightened and the untightened
+/// body and checks clean. Release only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn nist_ftc_07s_ellipse_chain_fillets_at_its_radius() {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend, tangent_chain};
+    use ryukei::geom::Curve;
+    use ryukei::topo::EdgeId;
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus");
+    let bytes = std::fs::read(dir.join("nist_ftc_07_asme1_rd.stp")).unwrap();
+    let r = 2.07094464964985e-3;
+    let mut first: Option<ryukei::geom::Point3> = None;
+    for tighten in [true, false] {
+        let m = read(
+            &bytes,
+            &ReadOptions {
+                key: OpKey(7),
+                heal: HealOptions {
+                    tighten,
+                    ..HealOptions::default()
+                },
+            },
+        )
+        .unwrap();
+        let (b, _, _) = m.bodies[0].result.as_ref().unwrap();
+        let planar = |f| {
+            matches!(
+                b.surface(b.face(f).unwrap().surface),
+                Some(Surface::Plane(_))
+            )
+        };
+        let mid = |e: EdgeId| {
+            let x = b.edge(e).unwrap();
+            b.curve(x.curve)
+                .unwrap()
+                .point(0.5 * (x.interval[0] + x.interval[1]))
+        };
+        // The tightened body's longest straight edge between two planes;
+        // in the untightened one, the edge nearest its middle.
+        let edge = match first {
+            None => {
+                let len = |e: EdgeId| {
+                    let x = b.edge(e).unwrap();
+                    x.interval[1] - x.interval[0]
+                };
+                let e = b
+                    .edges()
+                    .filter(|&e| {
+                        matches!(b.curve(b.edge(e).unwrap().curve), Some(Curve::Line(_)))
+                            && b.edge_fins(e)
+                                .all(|fin| planar(b.loop_(b.fin(fin).unwrap().loop_).unwrap().face))
+                    })
+                    .max_by(|&x, &y| len(x).total_cmp(&len(y)))
+                    .unwrap();
+                first = Some(mid(e));
+                e
+            }
+            Some(m) => b
+                .edges()
+                .min_by(|&x, &y| mid(x).distance(m).total_cmp(&mid(y).distance(m)))
+                .unwrap(),
+        };
+        let blends: Vec<EdgeBlend> = tangent_chain(b, edge)
+            .unwrap()
+            .iter()
+            .map(|&e| EdgeBlend {
+                edge: b.edge(e).unwrap().name,
+                kind: BlendKind::Fillet { radius: r },
+            })
+            .collect();
+        let (out, _) =
+            blend(OpKey(43), b, &blends).unwrap_or_else(|e| panic!("tightened {tighten}: {e:?}"));
+        assert_eq!(check(&out), [], "tightened {tighten}");
+    }
+}
+
 /// A body of the committed corpus, healed as an import heals it, with the
 /// import's map from names to STEP instances.
 fn corpus_body(file: &str) -> (Body, std::collections::BTreeMap<ryukei::name::Name, u64>) {
