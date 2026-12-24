@@ -487,12 +487,18 @@ pub(crate) fn again(
         .with("path", entry));
     }
     job.check()?;
-    let (model, read_files) = match &r.options.pcb {
-        Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
-        None => read(&path, job)?,
+    let (model, read_files) = {
+        let _s = crate::profile::stage("import.again.read");
+        match &r.options.pcb {
+            Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
+            None => read(&path, job)?,
+        }
     };
     let base = super::write::baseline(r);
-    let planned = super::write::plan_over(session, id, &model, &r.options, &base)?;
+    let planned = {
+        let _s = crate::profile::stage("import.again.plan");
+        super::write::plan_over(session, id, &model, &r.options, &base)?
+    };
     let files = hashes_of(session.root(), &read_files)?;
     Ok(Again {
         model,
@@ -1310,18 +1316,30 @@ mod tests {
     thread_local! {
         /// Which edit [`reader_edited`] makes to the board's source.
         static EDIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Whether [`reader_edited`]'s source never judged vias in pads,
+        /// so an update forks the kept check for its via-in-pad step.
+        static UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// [`reader_board`] with one edit, by [`EDIT`]: none, R2's value, R2
     /// moved, track t1 gone, the pour's rail renamed, the Power class's
     /// track width.
     fn reader_edited(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
-        let mut m = crate::import::write::tests::with_board();
+        let (mut m, files) = match EDIT.with(|e| e.get()) {
+            1 => reader_board_moved(path, &Job::default())?,
+            _ => (
+                crate::import::write::tests::with_board(),
+                vec![path.to_path_buf()],
+            ),
+        };
         let b = m.boards.values_mut().next().unwrap();
+        if UNCHECKED.with(|u| u.get()) {
+            b.via_in_pad_from = Some(crate::import::model::ViaInPadFrom::Unchecked {
+                source: "demo.kicad_pcb".into(),
+                why: "KiCad's DRC doesn't judge vias in pads".into(),
+            });
+        }
         match EDIT.with(|e| e.get()) {
-            1 => {
-                return reader_board_moved(path, &Job::default());
-            }
             2 => {
                 for p in b.placements.values_mut() {
                     if p.rotation_mdeg == 90_000 {
@@ -1388,7 +1406,7 @@ mod tests {
             }
             _ => {}
         }
-        Ok((m, vec![path.to_path_buf()]))
+        Ok((m, files))
     }
 
     /// ryueda 23.E: the findings an update records, judged by carrying the
@@ -1396,8 +1414,11 @@ mod tests {
     /// finds, for each kind of edit the source makes.
     #[test]
     fn the_carried_check_equals_a_fresh_one() {
-        for edit in 1..=5 {
+        // Unchecked: the via-in-pad step's fork, judged under the planned
+        // rules file, is what the record keeps.
+        for (edit, unchecked) in (1..=5).flat_map(|e| [(e, false), (e, true)]) {
             let (_dir, mut s, b) = imported_board();
+            UNCHECKED.with(|u| u.set(unchecked));
             EDIT.with(|e| e.set(edit));
             let up = UpdateAsk {
                 name: "demo".into(),
@@ -1405,6 +1426,7 @@ mod tests {
             };
             let a = update_with(&mut s, &up, None, &Job::default(), reader_edited).unwrap();
             EDIT.with(|e| e.set(0));
+            UNCHECKED.with(|u| u.set(false));
             assert_eq!(a["conflicts"], json!([]), "edit {edit}: {a}");
             let rec = record::read(
                 &std::fs::read(s.root().join("imports/demo.json")).unwrap(),
@@ -1416,7 +1438,11 @@ mod tests {
             let mut want = super::super::carried::carried_of(&whole.findings);
             want.sort_by(|a, b| a.id.cmp(&b.id));
             want.dedup_by(|a, b| a.id == b.id);
-            assert_eq!(rec.findings.unwrap(), want, "edit {edit}");
+            assert_eq!(
+                rec.findings.unwrap(),
+                want,
+                "edit {edit}, unchecked {unchecked}"
+            );
         }
     }
 

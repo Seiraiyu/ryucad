@@ -6496,41 +6496,12 @@ pub(crate) fn check_edit(
         }
         _ => (raw, index),
     };
-    let uniq = crate::profile::stage("check.unique");
-    let mut out = unique_arcs(&raw);
-    drop(uniq);
-    let severing = crate::profile::stage("check.severity");
-    // The board's severities (ryueda 16.A), before the waivers. A code's
-    // order doesn't turn on its severity, so `out` stays sorted; without
-    // severities every finding stays the same one.
-    let off = if rules.file.severity.is_empty() {
-        Vec::new()
-    } else {
-        let mut v: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
-        let off = super::rules::apply_severity(&mut v, &rules.file.severity);
-        out = v.into_iter().map(Arc::new).collect();
-        off
-    };
-    drop(severing);
-    let waiving = crate::profile::stage("check.waivers");
-    // Waivers judge only the findings they name: those are made again,
-    // every other one stays the same finding.
-    let named: Vec<usize> = (0..out.len())
-        .filter(|&i| rules.file.waivers.contains_key(&out[i].id))
-        .collect();
-    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
-    let mut unused = super::rules::apply_waivers(&mut waived, &rules.file.waivers, &board);
-    for (i, f) in named.into_iter().zip(waived) {
-        out[i] = Arc::new(f);
-    }
-    sort(&mut unused);
-    let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
-    drop(waiving);
-    let publishing = crate::profile::stage("check.public");
-    // Capped last (#1358): `findings` and `out` stay one list.
-    let truncated = cap(&mut out);
-    let findings = public(&out, given);
-    drop(publishing);
+    let Merged {
+        out,
+        off,
+        truncated,
+        findings,
+    } = merged(&raw, &rules.file, &board, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
     let mut notes = Vec::new();
@@ -6561,6 +6532,75 @@ pub(crate) fn check_edit(
         truncated,
         notes,
     })
+}
+
+/// A check's findings from its raw ones, as one rules file judges them.
+struct Merged {
+    out: Vec<Arc<Finding>>,
+    off: Vec<String>,
+    truncated: BTreeMap<String, Truncated>,
+    findings: Vec<Finding>,
+}
+
+/// The raw findings (sorted) folded, given `file`'s severities and
+/// waivers, and capped: the tail of every check, and of
+/// [`findings_with`].
+fn merged(
+    raw: &[Arc<Finding>],
+    file: &super::rules::RulesFile,
+    board: &str,
+    given: Option<Given>,
+) -> Merged {
+    let uniq = crate::profile::stage("check.unique");
+    let mut out = unique_arcs(raw);
+    drop(uniq);
+    let severing = crate::profile::stage("check.severity");
+    // The board's severities (ryueda 16.A), before the waivers. A code's
+    // order doesn't turn on its severity, so `out` stays sorted; without
+    // severities every finding stays the same one.
+    let off = if file.severity.is_empty() {
+        Vec::new()
+    } else {
+        let mut v: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
+        let off = super::rules::apply_severity(&mut v, &file.severity);
+        out = v.into_iter().map(Arc::new).collect();
+        off
+    };
+    drop(severing);
+    let waiving = crate::profile::stage("check.waivers");
+    // Waivers judge only the findings they name: those are made again,
+    // every other one stays the same finding.
+    let named: Vec<usize> = (0..out.len())
+        .filter(|&i| file.waivers.contains_key(&out[i].id))
+        .collect();
+    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
+    let mut unused = super::rules::apply_waivers(&mut waived, &file.waivers, board);
+    for (i, f) in named.into_iter().zip(waived) {
+        out[i] = Arc::new(f);
+    }
+    sort(&mut unused);
+    let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
+    drop(waiving);
+    let publishing = crate::profile::stage("check.public");
+    // Capped last (#1358): `findings` and `out` stay one list.
+    let truncated = cap(&mut out);
+    let findings = public(&out, given);
+    drop(publishing);
+    Merged {
+        out,
+        off,
+        truncated,
+        findings,
+    }
+}
+
+/// `c`'s findings as rules `file` judges them on board `board`: `c`'s raw
+/// findings with `file`'s severities and waivers (ryueda 23.E: an import update's
+/// fork is carried to the plan with the project's waivers, which no rule
+/// reads, and the record wants the plan's). The same findings as a check
+/// under `file` when `c`'s rules differ from it only in their waivers.
+pub fn findings_with(c: &BoardCheck, file: &super::rules::RulesFile, board: &str) -> Vec<Finding> {
+    merged(&c.raw, file, board, None).findings
 }
 
 /// The findings `out` points at, by value: the last check's, moved, for
@@ -6648,20 +6688,14 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
 
 /// [`via_in_pad_of`] from a check of the same shapes, which holds their
 /// connectivity and rules already (ryueda 23.E: an import update's
-/// carried check), with `b`'s own severities and waivers: the check's
+/// carried check), with `file`'s severities and waivers: the check's
 /// rules may hold other waivers, which no shape reads.
-pub fn via_in_pad_in(c: &BoardCheck, b: &BoardFiles) -> Vec<Finding> {
+pub fn via_in_pad_in(c: &BoardCheck, file: &super::rules::RulesFile, board: &str) -> Vec<Finding> {
     let mut out = via_in_pad(&c.conn, &c.shapes, &c.rules, Scope::All);
     sort(&mut out);
     let mut out = unique(out);
-    let file = b
-        .rules
-        .as_ref()
-        .and_then(|r| r.item.as_ref().ok())
-        .cloned()
-        .unwrap_or_default();
     super::rules::apply_severity(&mut out, &file.severity);
-    let _unused = super::rules::apply_waivers(&mut out, &file.waivers, b.id.as_str());
+    let _unused = super::rules::apply_waivers(&mut out, &file.waivers, board);
     out.retain(|f| f.code == Code::DrcViaInPad);
     out
 }

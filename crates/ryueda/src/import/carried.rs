@@ -48,14 +48,35 @@ pub fn of_planned(
     }
     #[cfg(test)]
     JUDGED.with(|c| c.set(c.get() + 1));
-    let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
+    let mut view = None;
     let mut out = Vec::new();
     for (n, k) in m.boards.keys().enumerate() {
         let bid = super::write::board_id(name, k, n, opts)?;
+        // A fork differs from the plan only in its waivers, which no rule
+        // reads (ryueda 23.E): its raw findings under the planned rules
+        // file are the plan's, without the view or a second carry.
+        if let Some(Prepared::Fork(live)) = built.get(&bid)
+            && let Some(rules) = planned_rules(planned, &bid)?
+        {
+            out.extend(carried_of(&crate::board::drc::findings_with(
+                live.check(),
+                &rules,
+                bid.as_str(),
+            )));
+            continue;
+        }
+        if view.is_none() {
+            view = Some(crate::write::proposed_with(
+                session,
+                &planned.writes,
+                &planned.blobs,
+            )?);
+        }
+        let view = view.as_ref().expect("built above");
         let Some(b) = view.boards.get(&bid) else {
             continue;
         };
-        match planned_check(session, &view, b, built.remove(&bid))? {
+        match planned_check(session, view, b, built.remove(&bid))? {
             Planned::Carried(live) => out.extend(carried_of(&live.check().findings)),
             Planned::Whole(check) => out.extend(carried_of(&check.findings)),
         }
@@ -63,6 +84,27 @@ pub fn of_planned(
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
     Ok(Some(out))
+}
+
+/// Board `bid`'s rules file as `planned` writes it; `None` where the plan
+/// writes none (the project's, if any, stands).
+fn planned_rules(
+    planned: &super::write::Planned,
+    bid: &Id,
+) -> Result<Option<crate::board::rules::RulesFile>> {
+    let path = crate::source::join(
+        &crate::board::file::board_dir(bid),
+        crate::board::RULES_FILE,
+    );
+    match planned.writes.0.iter().rev().find(|(p, _)| *p == path) {
+        Some((_, Some(text))) => Ok(Some(crate::doc::read(
+            text.as_bytes(),
+            &path,
+            crate::board::RULES_KIND,
+            crate::board::rules::FORMAT,
+        )?)),
+        _ => Ok(None),
+    }
 }
 
 /// The planned view with board `bid`'s planned rules given the waivers
@@ -73,12 +115,11 @@ fn with_kept_waivers(
     planned: &super::write::Planned,
     bid: &Id,
 ) -> Result<Option<crate::project::Project>> {
-    use crate::board::rules::RulesFile;
     let path = crate::source::join(
         &crate::board::file::board_dir(bid),
         crate::board::RULES_FILE,
     );
-    let Some((_, Some(text))) = planned.writes.0.iter().rev().find(|(p, _)| *p == path) else {
+    let Some(mut rules) = planned_rules(planned, bid)? else {
         return Ok(None);
     };
     let Some(kept) = session
@@ -90,12 +131,6 @@ fn with_kept_waivers(
     else {
         return Ok(None);
     };
-    let mut rules: RulesFile = crate::doc::read(
-        text.as_bytes(),
-        &path,
-        crate::board::RULES_KIND,
-        crate::board::rules::FORMAT,
-    )?;
     if rules.waivers == kept.waivers {
         return Ok(None);
     }
@@ -224,11 +259,10 @@ pub fn via_in_pad(
     if todo.is_empty() {
         return Ok(built);
     }
-    let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
+    // The plan as it stands, built only where a board needs it: the fork
+    // is carried to the plan with the kept waivers, a view of its own.
+    let mut view: Option<crate::project::Project> = None;
     for (bid, source, why) in todo {
-        let Some(b) = view.boards.get(&bid) else {
-            continue;
-        };
         // That rule alone: the whole check doubled a large board's import.
         // Its shapes are the kept check's, carried, where the project has
         // the board (ryueda 23.E): building them whole was most of an
@@ -236,25 +270,57 @@ pub fn via_in_pad(
         // The planned rules hold no waivers yet, and a rules file that
         // differs rebuilds a kept check whole: the fork is carried to the
         // plan with the waivers the project holds, which no shape reads.
-        let waived = with_kept_waivers(session, planned, &bid)?;
-        let (sv, sb) = match &waived {
-            Some(v) => match v.boards.get(&bid) {
-                Some(sb) => (v, sb),
-                None => (&view, b),
-            },
-            None => (&view, b),
+        let waived =
+            with_kept_waivers(session, planned, &bid)?.filter(|v| v.boards.contains_key(&bid));
+        if waived.is_none() && view.is_none() {
+            view = Some(crate::write::proposed_with(
+                session,
+                &planned.writes,
+                &planned.blobs,
+            )?);
+        }
+        let sv = match &waived {
+            Some(v) => v,
+            None => view.as_ref().expect("built above"),
+        };
+        let Some(sb) = sv.boards.get(&bid) else {
+            continue;
         };
         let forking = crate::profile::stage("import.via_in_pad.fork");
-        let prepared = match fork_to(session, sv, sb)? {
-            Some(live) => Prepared::Fork(live),
-            None => Prepared::Shapes(Arc::new(crate::board::shapes::build(&view, b)?)),
-        };
+        let forked = fork_to(session, sv, sb)?;
         drop(forking);
         let _judging = crate::profile::stage("import.via_in_pad.rule");
-        // The fork's connectivity and rules, the plan's waivers.
-        let found = match &prepared {
-            Prepared::Fork(live) => crate::board::drc::via_in_pad_in(live.check(), b),
-            Prepared::Shapes(s) => crate::board::drc::via_in_pad_of(&view, b, s)?,
+        let (prepared, found) = match forked {
+            // The fork's connectivity and rules, the plan's waivers.
+            Some(live) => {
+                let rules = match planned_rules(planned, &bid)? {
+                    Some(r) => r,
+                    None => sb
+                        .rules
+                        .as_ref()
+                        .and_then(|r| r.item.as_ref().ok())
+                        .cloned()
+                        .unwrap_or_default(),
+                };
+                let found = crate::board::drc::via_in_pad_in(live.check(), &rules, bid.as_str());
+                (Prepared::Fork(live), found)
+            }
+            None => {
+                if view.is_none() {
+                    view = Some(crate::write::proposed_with(
+                        session,
+                        &planned.writes,
+                        &planned.blobs,
+                    )?);
+                }
+                let view = view.as_ref().expect("built above");
+                let Some(b) = view.boards.get(&bid) else {
+                    continue;
+                };
+                let s = Arc::new(crate::board::shapes::build(view, b)?);
+                let found = crate::board::drc::via_in_pad_of(view, b, &s)?;
+                (Prepared::Shapes(s), found)
+            }
         };
         let found: Vec<crate::board::drc::Finding> =
             found.into_iter().filter(|f| f.waived.is_none()).collect();
