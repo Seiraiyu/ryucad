@@ -29,6 +29,7 @@ pub struct BoardDelta {
 /// 112-117 ms of a scale-board write).
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     let _s = crate::profile::stage("checks.boards");
+    let gathering = crate::profile::stage("checks.befores");
     let mut befores: Vec<(crate::id::Id, Vec<Arc<Finding>>)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
@@ -43,6 +44,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             befores.push((id, now.into_iter().map(Arc::new).collect()));
         }
     }
+    drop(gathering);
     let mut out = Vec::new();
     for (id, before) in befores {
         // A board the write deleted has nothing to say.
@@ -56,6 +58,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             .map(|b| b.revision.clone());
         let (added, drc) = match session.board_check(&id) {
             Ok(c) => {
+                let sets = crate::profile::stage("checks.sets");
                 let was: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
                 let is: BTreeSet<&str> = c.findings.iter().map(|f| f.id.as_str()).collect();
                 let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
@@ -65,6 +68,8 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
                     .filter(|f| !was.contains(f.id.as_str()))
                     .cloned()
                     .collect();
+                drop(sets);
+                let answering = crate::profile::stage("checks.json");
                 // A brief answer shows the added without their fixes.
                 let brief = (!session.batching && session.brief)
                     .then(|| drc::delta_json(&c, &added, &removed, true));
@@ -76,6 +81,7 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
                 } else {
                     brief.unwrap_or_else(|| drc::delta_json(&c, &added, &removed, false))
                 };
+                drop(answering);
                 (added, drc)
             }
             Err(e) if !session.batching => (Vec::new(), json!({"error": e})),
@@ -175,6 +181,33 @@ mod tests {
     /// A write's board deltas share the findings before and clone only
     /// those it added (ryueda 21.D: every finding cloned twice, and the
     /// delta judged twice, was 112-117 ms of a scale-board write).
+    /// One write judges its board once (ryueda 23.E, #1769): the write's
+    /// checks step and the delta read the kept check, carried, and
+    /// nothing builds a check from nothing.
+    #[test]
+    fn a_write_judges_its_board_once() {
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let before = drc::now(&mut s, &b);
+        let fresh = drc::FRESH.with(|c| c.get());
+        let path = "boards/b/vias/v1.json";
+        let mut v: Value = serde_json::from_slice(&s.files()[path]).unwrap();
+        v["at"][0] = json!(v["at"][0].as_i64().unwrap() + 100_000);
+        s.begin_dry();
+        let mut w = crate::write::Writes::default();
+        w.0.push((path.into(), Some(crate::canonical::to_string(&v))));
+        crate::write::commit(&mut s, "via", w).unwrap();
+        let out = boards(&mut s);
+        assert_eq!(out.len(), 1, "the board is put aside");
+        let d = drc::delta(&mut s, &b, before);
+        assert!(d.get("error").is_none(), "{d}");
+        assert_eq!(
+            drc::FRESH.with(|c| c.get()) - fresh,
+            0,
+            "the write's checks carry the kept check"
+        );
+    }
+
     #[test]
     fn a_writes_board_deltas_clone_only_what_it_added() {
         let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();

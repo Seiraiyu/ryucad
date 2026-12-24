@@ -353,7 +353,7 @@ pub fn design_with(
     }
     let findings = {
         let _s = crate::profile::stage("import.findings");
-        super::carried::of_planned(session, &name, &model, &opts, &planned, &built)?
+        super::carried::of_planned(session, &name, &model, &opts, &planned, built)?
     };
     let rec = Record {
         findings,
@@ -487,12 +487,18 @@ pub(crate) fn again(
         .with("path", entry));
     }
     job.check()?;
-    let (model, read_files) = match &r.options.pcb {
-        Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
-        None => read(&path, job)?,
+    let (model, read_files) = {
+        let _s = crate::profile::stage("import.again.read");
+        match &r.options.pcb {
+            Some(pcb) => crate::edif::read_with_board(&path, &session.root().join(pcb), job)?,
+            None => read(&path, job)?,
+        }
     };
     let base = super::write::baseline(r);
-    let planned = super::write::plan_over(session, id, &model, &r.options, &base)?;
+    let planned = {
+        let _s = crate::profile::stage("import.again.plan");
+        super::write::plan_over(session, id, &model, &r.options, &base)?
+    };
     let files = hashes_of(session.root(), &read_files)?;
     Ok(Again {
         model,
@@ -521,13 +527,17 @@ pub fn update_with(
         model,
         files,
         mut planned,
-    } = again(session, &id, &r, job, read)?;
+    } = {
+        let _s = crate::profile::stage("import.again");
+        again(session, &id, &r, job, read)?
+    };
     // The same waivers the import wrote (ryueda 23.C), before the source's
     // files are compared with ours.
     let built = {
         let _s = crate::profile::stage("import.via_in_pad");
         super::carried::via_in_pad(session, &id, &model, &r.options, &mut planned)?
     };
+    let compare = crate::profile::stage("import.compare");
     let attrs = crate::project::ATTRIBUTES;
     // What the source plans now: texts (the baseline's deletes dropped),
     // and models' bytes apart. `.gitattributes` isn't the import's to
@@ -615,10 +625,17 @@ pub fn update_with(
     ) {
         w.0.push((attrs.to_owned(), Some(text)));
     }
-    let findings = {
-        let _s = crate::profile::stage("import.findings");
-        super::carried::of_planned(session, &id, &model, &r.options, &planned, &built)?
-    };
+    drop(compare);
+    // ryueda 23.E (#1686): the source planned what the record says it
+    // wrote, layouts aside (no check reads them), so the boards are as the
+    // record judged them: its findings are kept.
+    let findings =
+        if r.findings.is_some() && as_recorded(&src, &rec_text, &planned.blobs, &r.written) {
+            r.findings.clone()
+        } else {
+            let _s = crate::profile::stage("import.findings");
+            super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
+        };
     let rec = Record {
         findings,
         source: r.source,
@@ -652,7 +669,10 @@ pub fn update_with(
     let faults = if !moved {
         Vec::new()
     } else {
-        w.put(rec_path.clone(), &rec, record::KIND);
+        {
+            let _s = crate::profile::stage("import.record");
+            w.put(rec_path.clone(), &rec, record::KIND);
+        }
         if ask.dry_run {
             let after = crate::write::proposed_with(session, &w, &blobs)?;
             let added_errors =
@@ -666,6 +686,7 @@ pub fn update_with(
             after_faults(&after)
         } else {
             job.writing();
+            let _s = crate::profile::stage("import.commit");
             crate::write::commit_with(session, &format!("import update {id}"), w, blobs)?;
             after_faults(session.project())
         }
@@ -686,6 +707,29 @@ pub fn update_with(
         "notes": notes.notes_json(),
         "faults": crate::fault::list(&faults),
     }))
+}
+
+/// Whether the source plans every file as the record says it wrote it
+/// (texts `src` against the record's `rec_text`, blobs against
+/// `written`), the schematic layouts aside: the engine seeds them, and no
+/// board's check reads them.
+fn as_recorded(
+    src: &BTreeMap<String, Option<String>>,
+    rec_text: &BTreeMap<String, String>,
+    blobs: &[(String, std::sync::Arc<[u8]>)],
+    written: &BTreeMap<String, String>,
+) -> bool {
+    let layout = |p: &str| {
+        p.starts_with(crate::conn::BLOCKS) && p.rsplit('/').next() == Some(crate::schem::LAYOUT)
+    };
+    src.iter()
+        .filter(|(p, _)| !layout(p))
+        .all(|(p, t)| t.as_deref().map(super::update::hash).as_ref() == rec_text.get(p))
+        && rec_text
+            .keys()
+            .filter(|p| !layout(p))
+            .all(|p| src.contains_key(p))
+        && blobs.iter().all(|(p, b)| written.get(p) == Some(&hash(b)))
 }
 
 /// `import.update`: the reader its format's.
@@ -1206,6 +1250,270 @@ mod tests {
             std::fs::read_to_string(s.root().join(&path))
                 .unwrap()
                 .contains("22k")
+        );
+    }
+
+    fn reader_board(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        Ok((
+            crate::import::write::tests::with_board(),
+            vec![path.to_path_buf()],
+        ))
+    }
+
+    /// [`reader_board`] with R2's value changed.
+    fn reader_board_moved(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        let mut m = crate::import::write::tests::with_board();
+        let d = m.design.as_mut().unwrap();
+        let c = d
+            .blocks
+            .values_mut()
+            .flat_map(|b| b.components.values_mut())
+            .find(|c| c.refdes == "R2")
+            .unwrap();
+        c.value = Some("22k".into());
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// An import with a board, its board checked once as a session keeps
+    /// it, and the board's ID.
+    fn imported_board() -> (tempfile::TempDir, Session, crate::id::Id) {
+        imported_with(reader_board)
+    }
+
+    /// [`imported_board`] through `read`.
+    fn imported_with(read: Reader) -> (tempfile::TempDir, Session, crate::id::Id) {
+        let (dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src,
+            ..Ask::default()
+        };
+        design_with(&mut s, &ask, None, &Job::default(), read).unwrap();
+        let b = s.project().boards.keys().next().unwrap().clone();
+        s.board_check(&b).unwrap();
+        (dir, s, b)
+    }
+
+    /// ryueda 23.E (#1769): an update judges the planned board by carrying
+    /// the session's kept check, never by a check from nothing.
+    #[test]
+    fn an_import_update_builds_no_fresh_check() {
+        let (_dir, mut s, b) = imported_board();
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let fresh = crate::board::drc::FRESH.with(|c| c.get());
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_board_moved).unwrap();
+        assert!(!a["changed"].as_array().unwrap().is_empty(), "{a}");
+        s.board_check(&b).unwrap();
+        assert_eq!(
+            crate::board::drc::FRESH.with(|c| c.get()) - fresh,
+            0,
+            "no board check built from nothing"
+        );
+    }
+
+    thread_local! {
+        /// Which edit [`reader_edited`] makes to the board's source.
+        static EDIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Whether [`reader_edited`]'s source never judged vias in pads,
+        /// so an update forks the kept check for its via-in-pad step.
+        static UNCHECKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// [`reader_board`] with one edit, by [`EDIT`]: none, R2's value, R2
+    /// moved, track t1 gone, the pour's rail renamed, the Power class's
+    /// track width.
+    fn reader_edited(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        let (mut m, files) = match EDIT.with(|e| e.get()) {
+            1 => reader_board_moved(path, &Job::default())?,
+            _ => (
+                crate::import::write::tests::with_board(),
+                vec![path.to_path_buf()],
+            ),
+        };
+        let b = m.boards.values_mut().next().unwrap();
+        if UNCHECKED.with(|u| u.get()) {
+            b.via_in_pad_from = Some(crate::import::model::ViaInPadFrom::Unchecked {
+                source: "demo.kicad_pcb".into(),
+                why: "KiCad's DRC doesn't judge vias in pads".into(),
+            });
+        }
+        match EDIT.with(|e| e.get()) {
+            2 => {
+                for p in b.placements.values_mut() {
+                    if p.rotation_mdeg == 90_000 {
+                        p.at[0] += 3_000_000;
+                    }
+                }
+            }
+            3 => {
+                b.tracks
+                    .retain(|_, (_, t)| t.width_nm != 250_000 || t.points[0] == [0, 0]);
+            }
+            4 => {
+                for (r, _) in b.pours.values_mut() {
+                    *r = crate::import::model::NetRef::Rail("VIN".into());
+                }
+            }
+            5 => {
+                for r in b.class_rules.values_mut() {
+                    r.track_width_nm = Some(600_000);
+                }
+            }
+            6 | 7 => {
+                // A via in R1's pad 2, which the source never judged; 7
+                // changes R2's value too.
+                use crate::board::file::Via;
+                b.via_in_pad_from = Some(crate::import::model::ViaInPadFrom::Unchecked {
+                    source: "demo.kicad_pcb".into(),
+                    why: "KiCad's DRC doesn't judge vias in pads".into(),
+                });
+                let r1 = match &b.vias.values().next().unwrap().0 {
+                    crate::import::model::NetRef::Pad(r, _) => r.clone(),
+                    crate::import::model::NetRef::Rail(_) => unreachable!(),
+                };
+                b.vias.insert(
+                    crate::import::model::Key {
+                        kind: "via",
+                        key: "v2".into(),
+                    },
+                    (
+                        crate::import::model::NetRef::Pad(r1, "2".into()),
+                        Via {
+                            layers: Default::default(),
+                            unused: Default::default(),
+                            net: String::new(),
+                            at: [5_510_000, 5_000_000],
+                            drill_nm: 200_000,
+                            diameter_nm: 400_000,
+                            from: None,
+                            to: None,
+                            locked: false,
+                        },
+                    ),
+                );
+                if EDIT.with(|e| e.get()) == 7 {
+                    let d = m.design.as_mut().unwrap();
+                    let c = d
+                        .blocks
+                        .values_mut()
+                        .flat_map(|b| b.components.values_mut())
+                        .find(|c| c.refdes == "R2")
+                        .unwrap();
+                    c.value = Some("22k".into());
+                }
+            }
+            _ => {}
+        }
+        Ok((m, files))
+    }
+
+    /// ryueda 23.E: the findings an update records, judged by carrying the
+    /// kept check, are those a whole check of the board as it was written
+    /// finds, for each kind of edit the source makes.
+    #[test]
+    fn the_carried_check_equals_a_fresh_one() {
+        // Unchecked: the via-in-pad step's fork, judged under the planned
+        // rules file, is what the record keeps.
+        for (edit, unchecked) in (1..=5).flat_map(|e| [(e, false), (e, true)]) {
+            let (_dir, mut s, b) = imported_board();
+            UNCHECKED.with(|u| u.set(unchecked));
+            EDIT.with(|e| e.set(edit));
+            let up = UpdateAsk {
+                name: "demo".into(),
+                ..UpdateAsk::default()
+            };
+            let a = update_with(&mut s, &up, None, &Job::default(), reader_edited).unwrap();
+            EDIT.with(|e| e.set(0));
+            UNCHECKED.with(|u| u.set(false));
+            assert_eq!(a["conflicts"], json!([]), "edit {edit}: {a}");
+            let rec = record::read(
+                &std::fs::read(s.root().join("imports/demo.json")).unwrap(),
+                "x",
+            )
+            .unwrap();
+            let p = s.project();
+            let whole = crate::board::drc::check(p, &p.boards[&b]).unwrap();
+            let mut want = super::super::carried::carried_of(&whole.findings);
+            want.sort_by(|a, b| a.id.cmp(&b.id));
+            want.dedup_by(|a, b| a.id == b.id);
+            assert_eq!(
+                rec.findings.unwrap(),
+                want,
+                "edit {edit}, unchecked {unchecked}"
+            );
+        }
+    }
+
+    /// ryueda 23.E: an update's via-in-pad step reads the planned board's
+    /// shapes from the kept check, carried, and writes the waivers the
+    /// import wrote.
+    #[test]
+    fn via_in_pad_waives_the_same_vias_through_a_fork() {
+        EDIT.with(|e| e.set(6));
+        let (_dir, mut s, b) = imported_with(reader_edited);
+        let rules =
+            crate::source::join(&crate::board::file::board_dir(&b), crate::board::RULES_FILE);
+        let waivers = std::fs::read_to_string(s.root().join(&rules)).unwrap();
+        assert!(waivers.contains("vias in pads"), "{waivers}");
+        let fresh = crate::board::drc::FRESH.with(|c| c.get());
+        EDIT.with(|e| e.set(7));
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_edited).unwrap();
+        EDIT.with(|e| e.set(0));
+        assert!(!a["changed"].as_array().unwrap().is_empty(), "{a}");
+        assert_eq!(
+            std::fs::read_to_string(s.root().join(&rules)).unwrap(),
+            waivers
+        );
+        assert_eq!(
+            crate::board::drc::FRESH.with(|c| c.get()) - fresh,
+            0,
+            "no board check built from nothing"
+        );
+        let rec = record::read(
+            &std::fs::read(s.root().join("imports/demo.json")).unwrap(),
+            "x",
+        )
+        .unwrap();
+        let p = s.project();
+        let whole = crate::board::drc::check(p, &p.boards[&b]).unwrap();
+        let mut want = super::super::carried::carried_of(&whole.findings);
+        want.sort_by(|a, b| a.id.cmp(&b.id));
+        want.dedup_by(|a, b| a.id == b.id);
+        assert_eq!(rec.findings.unwrap(), want);
+    }
+
+    /// ryueda 23.E (#1686): an update whose source planned what the record
+    /// says it wrote keeps the record's findings and judges no board; one
+    /// with a value changed judges them again.
+    #[test]
+    fn an_update_with_nothing_changed_keeps_the_records_findings() {
+        let (_dir, mut s, _b) = imported_board();
+        let rec_path = s.root().join("imports/demo.json");
+        let before = std::fs::read(&rec_path).unwrap();
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let judged = super::super::carried::JUDGED.with(|c| c.get());
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_board).unwrap();
+        assert_eq!(a["changed"], json!([]), "{a}");
+        assert_eq!(std::fs::read(&rec_path).unwrap(), before);
+        assert_eq!(
+            super::super::carried::JUDGED.with(|c| c.get()),
+            judged,
+            "nothing the board reads moved: no board judged"
+        );
+        update_with(&mut s, &up, None, &Job::default(), reader_board_moved).unwrap();
+        assert_eq!(
+            super::super::carried::JUDGED.with(|c| c.get()),
+            judged + 1,
+            "a value changed: the planned boards judged"
         );
     }
 

@@ -1698,7 +1698,7 @@ pub(crate) mod tests {
     /// Task 7's design with a footprint, and a board: R1 and R2 placed
     /// (R2 on the bottom, turned), a track between them on MID, a via on
     /// MID, a GND pour, a keepout and a class's rules.
-    fn with_board() -> Import {
+    pub(crate) fn with_board() -> Import {
         use crate::board::file::{CopperLayer, Placement, PlacementSide, Track, Via};
         let mut m = two_level_model();
         m.library.footprints.insert(
