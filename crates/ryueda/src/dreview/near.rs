@@ -25,11 +25,55 @@ pub struct BoardView {
     bodies: Vec<OnceLock<Body>>,
     /// Each net's ways through its copper, by its key on the board.
     graphs: Mutex<BTreeMap<String, Arc<Option<Paths>>>>,
+    /// Each pad's way back to the nearest via on its net, nm, once
+    /// measured: a part's return is the same for every pin it serves.
+    backs: Mutex<BTreeMap<usize, Option<f64>>>,
 }
 
 /// A pad's name on its board: its reference past `<board>:`.
 fn local(reference: &str) -> &str {
     reference.split_once(':').map_or(reference, |x| x.1)
+}
+
+/// Board `bid` as review measures it, from the session's board caches.
+pub fn view(
+    session: &mut crate::session::Session,
+    bid: &crate::id::Id,
+) -> crate::error::Result<BoardView> {
+    let check = session.board_check(bid)?;
+    let p = session.project();
+    let file = crate::board::cmd::board_of(&p.boards[bid])?;
+    Ok(BoardView::new(
+        bid.as_str(),
+        check.shapes.clone(),
+        crate::board::stackup::of(&p.presets, file),
+    ))
+}
+
+/// The checklists' `near` findings of board `bid`'s design, measured on
+/// the board `check` built (`drc::section`): none when its design doesn't
+/// flatten (`check` reports that elsewhere).
+pub fn on_board(
+    p: &crate::project::Project,
+    bid: &crate::id::Id,
+    check: &crate::board::drc::BoardCheck,
+) -> Vec<crate::erc::Finding> {
+    let Some(file) = p
+        .boards
+        .get(bid)
+        .and_then(|b| crate::board::cmd::board_of(b).ok())
+    else {
+        return Vec::new();
+    };
+    let Ok(nl) = crate::netlist::flatten(p, &file.design) else {
+        return Vec::new();
+    };
+    let view = BoardView::new(
+        bid.as_str(),
+        check.shapes.clone(),
+        crate::board::stackup::of(&p.presets, file),
+    );
+    super::near_findings(p, &file.design, &nl, &view)
 }
 
 impl BoardView {
@@ -52,6 +96,7 @@ impl BoardView {
             parts,
             bodies,
             graphs: Mutex::new(BTreeMap::new()),
+            backs: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -104,7 +149,7 @@ impl BoardView {
     /// subject pad on a net, along that net to the part's pad on it,
     /// then from the part's other pad to the nearest via on its net;
     /// the least of them.
-    fn loop_nm(&self, from: &[usize], to: &[usize]) -> Option<f64> {
+    fn loop_nm(&self, from: &[usize], to: &[usize], bound: Option<f64>) -> Option<f64> {
         let s = &self.shapes;
         let n = s.n();
         let mut best: Option<f64> = None;
@@ -112,6 +157,25 @@ impl BoardView {
             let Some(net) = s.pads[*a].net.as_deref() else {
                 continue;
             };
+            // A way through copper is no shorter than the straight line:
+            // a part farther than the nearest found isn't measured.
+            let at = s.pads[*a].at;
+            let line = to
+                .iter()
+                .filter(|b| s.pads[**b].net.as_deref() == Some(net))
+                .map(|b| {
+                    let p = s.pads[*b].at;
+                    let (dx, dy) = ((p.x - at.x) as f64, (p.y - at.y) as f64);
+                    ryu_math::sqrt(dx * dx + dy * dy)
+                })
+                .fold(f64::INFINITY, f64::min);
+            let limit = match (best, bound) {
+                (Some(x), Some(y)) => Some(x.min(y)),
+                (x, y) => x.or(y),
+            };
+            if limit.is_some_and(|b| line >= b) {
+                continue;
+            }
             let on: Vec<Tap> = to
                 .iter()
                 .filter(|b| s.pads[**b].net.as_deref() == Some(net))
@@ -134,22 +198,7 @@ impl BoardView {
                 let Some(other) = s.pads[*b].net.as_deref().filter(|x| *x != net) else {
                     continue;
                 };
-                let from = tap(&s.pads[*b], n);
-                let vias: Vec<Tap> = s
-                    .vias
-                    .iter()
-                    .filter(|v| v.net == other)
-                    .map(|v| Tap {
-                        at: v.at,
-                        layer: from.layer,
-                    })
-                    .collect();
-                if let Some(d) = self
-                    .paths(other)
-                    .as_ref()
-                    .as_ref()
-                    .and_then(|g| g.distance(from, &vias))
-                {
+                if let Some(d) = self.back(*b, other) {
                     back = Some(back.map_or(d, |x: f64| x.min(d)));
                 }
             }
@@ -162,12 +211,47 @@ impl BoardView {
     }
 
     /// The distance from the subject's pads to a part's, nm, measured
-    /// so; `None` where it can't be measured.
-    pub fn distance(&self, by: NearBy, from: &[usize], to: &[usize]) -> Option<f64> {
+    /// so; `None` where it can't be measured, or (by loop) where it is
+    /// sure to be no nearer than `bound`.
+    pub fn distance(
+        &self,
+        by: NearBy,
+        from: &[usize],
+        to: &[usize],
+        bound: Option<f64>,
+    ) -> Option<f64> {
         match by {
             NearBy::Edge => self.edge(from, to),
-            NearBy::Loop => self.loop_nm(from, to),
+            NearBy::Loop => self.loop_nm(from, to, bound),
         }
+    }
+
+    /// Pad `b`'s way back along `net` to the nearest via on it, nm.
+    fn back(&self, b: usize, net: &str) -> Option<f64> {
+        if let Some(d) = self.backs.lock().unwrap_or_else(|e| e.into_inner()).get(&b) {
+            return *d;
+        }
+        let s = &self.shapes;
+        let from = tap(&s.pads[b], s.n());
+        let vias: Vec<Tap> = s
+            .vias
+            .iter()
+            .filter(|v| v.net == net)
+            .map(|v| Tap {
+                at: v.at,
+                layer: from.layer,
+            })
+            .collect();
+        let d = self
+            .paths(net)
+            .as_ref()
+            .as_ref()
+            .and_then(|g| g.distance(from, &vias));
+        self.backs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(b, d);
+        d
     }
 }
 
@@ -213,10 +297,10 @@ pub(crate) mod tests {
         let v = u1_c1(2_000_000);
         let (u, c) = (v.part("U1").to_vec(), v.part("C1").to_vec());
         // Pads are 0.6 mm squares 2 mm apart: 1.4 mm between edges.
-        let e = v.distance(NearBy::Edge, &u, &c).unwrap();
+        let e = v.distance(NearBy::Edge, &u, &c, None).unwrap();
         assert!((e - 1_400_000.0).abs() <= 1.0, "{e}");
         // The loop: 2 mm along v3v3, then 1 mm from C1/2 to the via.
-        let l = v.distance(NearBy::Loop, &u, &c).unwrap();
+        let l = v.distance(NearBy::Loop, &u, &c, None).unwrap();
         assert!(l > 2_500_000.0 && l < 3_500_000.0, "{l}");
     }
 }

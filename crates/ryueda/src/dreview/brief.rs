@@ -71,6 +71,10 @@ pub fn brief(
         Some(b) => Some(crate::board::cmd::find(session.project(), b)?.id.clone()),
         None => None,
     };
+    let view = match &bid {
+        Some(b) => Some(super::near::view(session, b)?),
+        None => None,
+    };
     let p = session.project();
     let m = super::model::Model::new(p, &nl);
     let dfile = p.conn.designs.get(&d).and_then(|x| x.item.as_ref().ok());
@@ -136,7 +140,7 @@ pub fn brief(
         })
         .collect();
     let erc = crate::erc::erc(p, Some(d.as_str()))?;
-    let (findings, coverage) = super::checklists(p, &d, &nl);
+    let (findings, coverage) = super::checklists(p, &d, &nl, view.as_ref());
     // What each family judged and what passed (ryueda 22.F), counted from
     // what each check already computed.
     let sum = |key: &str| -> u64 {

@@ -6202,10 +6202,14 @@ enum ReviewChecklistCmd {
     /// review_connector_esd, review_unused_input, review_led_current,
     /// review_divider_ratio, review_checklist), all warnings, and each
     /// check's coverage: what it judged and what it skipped for want of
-    /// data. Read-only.
+    /// data. With --board, `near` checks measure on that board; without
+    /// one they are skipped no_board. Read-only.
     Run {
         #[arg(long)]
         design: Option<String>,
+        /// The board `near` checks measure distances on.
+        #[arg(long)]
+        board: Option<String>,
     },
     /// The built-in checks' codes and the project's checklist files
     /// (review/checklists/<id>.json), each with its checks and faults.
@@ -9312,9 +9316,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel: channel.clone(),
             files: out.is_some(),
         },
-        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design })) => {
+        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design, board })) => {
             Request::ReviewChecklistRun {
                 design: design.clone(),
+                board: board.clone(),
             }
         }
         Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::List)) => {

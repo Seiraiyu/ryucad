@@ -2082,6 +2082,9 @@ pub enum Request {
     ReviewChecklistRun {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         design: Option<String>,
+        /// The board `near` checks measure on (ryueda 22.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
     },
     /// A design's review brief (ryueda 12.F): its blocks, components with
     /// their part data, nets with their intent, every finding (ERC,

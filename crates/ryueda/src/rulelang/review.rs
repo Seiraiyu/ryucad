@@ -318,7 +318,7 @@ fn near(m: &Model, on: On, c: usize, req: &Req) -> Near {
         if to.is_empty() {
             continue;
         }
-        if let Some(d) = v.distance(*by, &from, to)
+        if let Some(d) = v.distance(*by, &from, to, best.map(|b| b.0))
             && best.is_none_or(|(b, _)| d < b)
         {
             best = Some((d, x));

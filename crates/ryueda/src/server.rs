@@ -2263,8 +2263,8 @@ fn dispatch(
         Request::BoardSiTouchstoneCheck { file, .. } => {
             crate::si::cmd::touchstone_check(session.project(), &file)
         }
-        Request::ReviewChecklistRun { design } => {
-            crate::dreview::checklist_run(session, design.as_deref())
+        Request::ReviewChecklistRun { design, board } => {
+            crate::dreview::checklist_run(session, design.as_deref(), board.as_deref())
         }
         Request::ReviewChecklistList {} => Ok(crate::dreview::checklist_list(session.project())),
         Request::ReviewBrief {

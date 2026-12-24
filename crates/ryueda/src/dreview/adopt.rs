@@ -71,7 +71,11 @@ pub fn reported(
     let p = session.project();
     let mut found: Vec<Found> = of("erc", &crate::erc::check_design(p, design)?).collect();
     let nl = session.netlist(design)?;
-    let (review, _) = super::checklists(session.project(), design, &nl);
+    let view = match board {
+        Some(bid) => Some(super::near::view(session, bid)?),
+        None => None,
+    };
+    let (review, _) = super::checklists(session.project(), design, &nl, view.as_ref());
     found.extend(of("review", &review));
     if let Some(bid) = board {
         let check = session.board_check(bid)?;

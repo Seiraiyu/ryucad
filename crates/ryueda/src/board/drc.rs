@@ -6598,6 +6598,7 @@ pub fn brief(full: &Value) -> Value {
 /// `check`'s `boards` section: each board's findings and counts, or why
 /// it doesn't check (its design's faults are counted where they are).
 pub fn section(p: &Project) -> Vec<Value> {
+    let near = crate::dreview::has_near(p);
     p.boards
         .iter()
         .map(|(id, b)| match check(p, b) {
@@ -6605,12 +6606,28 @@ pub fn section(p: &Project) -> Vec<Value> {
                 // ryueda 22.C: what each import's source carried, marked.
                 let mut findings = c.findings.clone();
                 crate::import::carried::mark(p, id, &mut findings);
+                // ryueda 22.F: the checklists' `near` findings measured on
+                // this board, the only ones that need a board.
+                let near = if near {
+                    crate::dreview::near::on_board(p, id, &c)
+                } else {
+                    Vec::new()
+                };
+                let near_errors = near
+                    .iter()
+                    .filter(|f| f.severity == crate::fault::Severity::Error)
+                    .count();
+                let near_warnings = near.len() - near_errors;
+                let mut findings = json!(findings);
+                if let Some(list) = findings.as_array_mut() {
+                    list.extend(near.iter().map(|f| json!(f)));
+                }
                 let mut v = json!({
                     "board": format!("board/{id}"),
                     "revision": b.revision,
                     "findings": findings,
-                    "errors": c.errors(),
-                    "warnings": c.warnings(),
+                    "errors": c.errors() + near_errors,
+                    "warnings": c.warnings() + near_warnings,
                 });
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());

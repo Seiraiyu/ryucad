@@ -311,6 +311,104 @@ fn the_rp2040s_review_round_finds_every_seeded_fault() {
     );
 }
 
+/// `near` on the RP2040 (ryueda 22.F, #1559): each IOVDD pin of U3 has a
+/// 100 nF capacitor on its net within 8 mm by its loop on the routed
+/// board (its loops, the way back to a ground via included, are 4.9 to
+/// 7.2 mm); C9 moved 20 mm away lengthens U3/42's loop, another capacitor
+/// on the net standing in; without a board the check is skipped
+/// `no_board`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn the_rp2040s_decoupling_is_near_its_pins() {
+    let dir = tempfile::tempdir().unwrap();
+    let rp = rp2040_project(dir.path());
+    let id = rp2040_board::BOARD;
+    std::fs::create_dir_all(rp.join("review/checklists")).unwrap();
+    std::fs::write(
+        rp.join("review/checklists/decoupling.json"),
+        json!({"kind": "ryueda.checklist", "format": 1, "name": "Decoupling", "checks": [
+            {"id": "vdd_near", "message": "IOVDD has 100 nF within 8 mm by its loop",
+             "select": {"refdes": "U3", "pin_name": "IOVDD"},
+             "require": {"near": {"category": "capacitor", "min": "100nF", "max": "100nF",
+                                  "on": "same_net", "within_mm": "8", "by": "loop"}}},
+            // Tighter than any loop: its findings say each pin's distance.
+            {"id": "tight", "message": "IOVDD has 100 nF within 1 mm by its loop",
+             "select": {"refdes": "U3", "pin_name": "IOVDD"},
+             "require": {"near": {"category": "capacitor", "min": "100nF", "max": "100nF",
+                                  "on": "same_net", "within_mm": "1", "by": "loop"}}}]})
+        .to_string(),
+    )
+    .unwrap();
+    let cov = |v: &Value| -> Value {
+        v["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == "review_checklist:decoupling/vdd_near")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let near = |v: &Value| -> Vec<Value> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["details"]["check"] == "vdd_near")
+            .cloned()
+            .collect()
+    };
+    let unmeasured = ryueda(&rp, &["review", "checklist", "run"]);
+    let c = cov(&unmeasured);
+    assert_eq!(c["judged"], 0, "{c}");
+    let skipped = c["skipped"].as_array().unwrap();
+    assert_eq!(skipped.len(), 6, "{c}");
+    assert!(skipped.iter().all(|s| s["reason"] == "no_board"), "{c}");
+    let measured = ryueda(&rp, &["review", "checklist", "run", "--board", id]);
+    let c = cov(&measured);
+    assert_eq!(c["judged"], 6, "{c}");
+    assert_eq!(near(&measured), Vec::<Value>::new(), "{c}");
+    // U3/42's loop to its nearest capacitor, from the tight check.
+    let pin42 = |v: &Value| -> Value {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["details"]["check"] == "tight"
+                    && f["message"].as_str().unwrap().contains("(U3/42:")
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let before = pin42(&measured);
+    assert_eq!(before["details"]["nearest"], "pico:c9", "{before}");
+    // C9 serves U3/42: 20 mm away, its pin's loop is long. Every IOVDD
+    // capacitor is on the one net, so the nearest other one stands in.
+    ryueda(
+        &rp,
+        &[
+            "board",
+            "place",
+            id,
+            "C9",
+            "--at",
+            "41.6,15.4",
+            "--allow-errors",
+        ],
+    );
+    let moved = ryueda(&rp, &["review", "checklist", "run", "--board", id]);
+    let after = pin42(&moved);
+    assert_ne!(after["details"]["nearest"], "pico:c9", "{after}");
+    let mm = |f: &Value| f["details"]["distance_mm"].as_f64().unwrap();
+    assert!(mm(&after) > mm(&before), "{before} {after}");
+    assert_eq!(after["details"]["by"], "loop", "{after}");
+    // Another stands in within 8 mm: the looser check still holds.
+    assert_eq!(near(&moved), Vec::<Value>::new());
+}
+
 /// A rail its setup can't solve (ryueda 22.F, #1559's neighbour): the
 /// buck's board before its PI intent has rails with no sources, listed
 /// under `board.pi.setup` with the command that supplies them, apart from

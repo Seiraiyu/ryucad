@@ -22373,6 +22373,78 @@ fn a_board_finding_is_adopted_with_board() {
     assert_eq!(rec["from"], json!({"check": "drc", "id": from}), "{a}");
 }
 
+/// `near` measures on a board (ryueda 22.F, #1559): `review checklist
+/// run` skips it `no_board` without `--board` and judges it with one, and
+/// `check` judges it once per board, adding to that board's section only
+/// the near findings, so the checklists' other findings aren't counted
+/// per board.
+#[test]
+fn check_judges_near_per_board() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let near = |within: &str| {
+        json!({"kind": "ryueda.checklist", "format": 1, "name": "Near", "checks": [
+            {"id": "near", "message": "U1 has a capacitor near",
+             "select": {"refdes": "U1"},
+             "require": {"near": {"category": "capacitor", "on": "same_net",
+                                  "within_mm": within, "by": "edge"}}}]})
+        .to_string()
+    };
+    p.write("board/review/checklists/near.json", &near("5"));
+    let cov = |v: &Value| -> Value {
+        v["coverage"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["code"] == "review_checklist:near/near")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"))
+    };
+    let unmeasured = p.ok_in("board", &["review", "checklist", "run"]);
+    let c = cov(&unmeasured);
+    assert_eq!(c["skipped"][0]["reason"], "no_board", "{c}");
+    assert_eq!(c["judged"], 0, "{c}");
+    let measured = p.ok_in("board", &["review", "checklist", "run", "--board", id]);
+    let c = cov(&measured);
+    assert_eq!(
+        (c["judged"].clone(), c["findings"].clone()),
+        (json!(1), json!(0)),
+        "{c}"
+    );
+    // Checked: nothing near found, and nothing else of the checklists
+    // added to the board.
+    let board_section = |v: &Value| -> Vec<Value> {
+        v["boards"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"].as_str().unwrap().starts_with("review_"))
+            .cloned()
+            .collect()
+    };
+    let (code, v) = p.run_in(&p.direct, "board", &["check"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(board_section(&v["result"]), Vec::<Value>::new(), "{v}");
+    // Too tight: a finding on the board's section with its distance.
+    p.write("board/review/checklists/near.json", &near("0.1"));
+    for top in [&p.direct, &p.daemon] {
+        let (_, v) = p.run_in(top, "board", &["check"]);
+        let found = board_section(&v["result"]);
+        assert_eq!(found.len(), 1, "{v}");
+        let f = &found[0];
+        assert_eq!(f["code"], "review_checklist", "{f}");
+        assert_eq!(f["details"]["check"], "near", "{f}");
+        assert_eq!(f["details"]["board"], format!("board/{id}"), "{f}");
+        assert!(f["details"]["distance_mm"].as_f64().unwrap() > 0.1, "{f}");
+        assert!(f["details"]["nearest"].is_string(), "{f}");
+        assert_eq!(f["severity"], "warning", "{f}");
+    }
+}
+
 /// `check` answers its report as a result (ryueda 22.F, #1559's
 /// neighbour): failing, the CLI prints it with `passed: false` and exits
 /// 1, and the daemon's answer is not an error.
