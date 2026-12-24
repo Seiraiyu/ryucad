@@ -1803,6 +1803,55 @@ fn scoped_rules_cost_little() {
     assert!(sj <= pj + slack, "{sj:?} against {pj:?}");
 }
 
+/// Design 1360's creepage bar (ryueda 16.F, plan 1664 Task 28):
+/// `Spec::bar()`'s 1,000 parts with ten high-voltage nets, one a
+/// channel, each held to 2.5 mm of creepage from every other net, checked
+/// cold under 500 ms (the best of three; ten times that loose). The pads
+/// beside each HV net's are 0.4 mm away, so every HV net is judged and
+/// found.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn ten_hv_nets_creepage_under_its_bar() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut scoped = serde_json::json!({});
+    for k in 0..10 {
+        scoped[format!("hv{k}")] = serde_json::json!({"priority": k,
+            "scope": {"net": format!("c{k}/n50")}, "set": {"creepage_nm": 2_500_000}});
+    }
+    let spec = board_gen::Spec {
+        rules: Some(serde_json::json!({"scoped": scoped})),
+        ..board_gen::Spec::bar()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    board_gen::write(dir.path(), &spec);
+    let p = ryueda::project::Project::load(dir.path()).unwrap();
+    let mut rounds = Vec::new();
+    let mut hv = std::collections::BTreeSet::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        let c = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
+        rounds.push(t.elapsed());
+        hv = c
+            .findings
+            .iter()
+            .filter(|f| f.code == ryueda::error::Code::DrcCreepage)
+            .flat_map(|f| f.details["nets"].as_array().cloned().unwrap_or_default())
+            .filter_map(|n| {
+                n.as_str()
+                    .filter(|n| n.ends_with("/n50"))
+                    .map(str::to_owned)
+            })
+            .collect();
+    }
+    let best = *rounds.iter().min().unwrap();
+    println!("ten HV nets' creepage on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
+    assert_eq!(hv.len(), 10, "{hv:?}");
+    assert!(best < bar(Duration::from_millis(500)), "{best:?}");
+}
+
 /// Each stage's times in a `RYUEDA_PROFILE` file (`ryueda profile <stage>
 /// <ms>` lines), in order.
 fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
