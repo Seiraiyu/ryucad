@@ -9,6 +9,12 @@ common
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
   tied arr The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).
+  design str The design the request read: a design's refusal, whatever its code, names it.
+  block str The block the request read: a block's refusal, whatever its code, names it.
+  rail str The rail the request read: a rail's refusal, whatever its code, names it.
+  class str The net class the request read: a class's refusal, whatever its code, names it.
+  alias str The library alias the request read through: a library's refusal, whatever its code, names it.
+  component str The library component the request read: a pinned component's refusal, whatever its code, names it.
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
@@ -350,11 +356,8 @@ label_not_found exit 1 "Label not found"
 net_ambiguous exit 1 "Net ambiguous"
   reference str The net as written.
   nets arr Each net it names: `{id, name}`, by ID.
-
-import_footprint_kept exit 1 "Import footprint kept"
-  footprint str The library's footprint, kept as it was.
-  kept_as str The imported footprint, under its free ID.
-  components arr The library components that use the kept one.
+  design str The design whose nets were searched, for a design's net.
+  block str The block whose nets were searched, for a block's net.
 
 bus_member_duplicate exit 1 "Bus member duplicate"
   block str The block holding the bus.
@@ -410,6 +413,11 @@ sch_harness_unbundled exit 1 "Sch harness unbundled"
   sheet str The sheet, by its block.
   harness str The harness, by its name.
   members arr Its members drawn as separate nets.
+
+import_footprint_kept exit 1 "Import footprint kept"
+  footprint str The library's footprint, kept as it was.
+  kept_as str The imported footprint, under its free ID.
+  components arr The library components that use the kept one.
 
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
