@@ -16532,6 +16532,62 @@ fn preset_edit_reads_json_values_from_a_file_and_stdin() {
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
 }
 
+/// ryueda 16.G: `board rules kinds` lists the testpoint kinds, and the
+/// Altium and Allegro testpoint rows are covered by them.
+#[test]
+fn rules_kinds_lists_16gs_testpoint_kinds() {
+    let p = Pair::breakout();
+    let k = p.ok(&["board", "rules", "kinds"]);
+    let kinds = k["kinds"].as_array().unwrap();
+    let kind = |key: &str| {
+        kinds
+            .iter()
+            .find(|x| x["key"] == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no kind {key}: {k}"))
+    };
+    assert_eq!(
+        kind("testpoint")["codes"],
+        json!(["testpoint_style"]),
+        "{k}"
+    );
+    assert_eq!(
+        kind("testpoint_required")["codes"],
+        json!(["testpoint_missing"]),
+        "{k}"
+    );
+    assert_eq!(
+        kind("testpoint_max")["codes"],
+        json!(["testpoint_extra"]),
+        "{k}"
+    );
+    assert_eq!(kind("testpoint_pads")["judged"], "not", "{k}");
+    let row = |list: &str, rule: &str| {
+        k[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["rule"] == rule)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {list} row {rule}: {k}"))
+    };
+    for rule in [
+        "Fabrication Testpoint Style",
+        "Fabrication Testpoint Usage",
+        "Assembly Testpoint Style",
+        "Assembly Testpoint Usage",
+    ] {
+        assert_eq!(row("altium", rule)["status"], "covered", "{rule}");
+    }
+    assert_eq!(
+        row(
+            "allegro",
+            "Test points: probe spacing, testpoint to component"
+        )["status"],
+        "covered"
+    );
+}
+
 /// ryueda 16.F: `board rules kinds` lists the stage's kinds with the
 /// Altium and Allegro rules each answers, and none is left planned for it.
 #[test]

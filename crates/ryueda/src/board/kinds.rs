@@ -1083,6 +1083,51 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &[],
     ),
+    // ryueda 16.G.
+    k(
+        "testpoint",
+        "Test point style",
+        "size, spacing, to part, to edge, sides, under part, grid",
+        Single,
+        &["testpoint_style"],
+        Pairwise,
+        &["Fabrication Testpoint Style", "Assembly Testpoint Style"],
+        &["Testpoint constraints"],
+        &[],
+    ),
+    k(
+        "testpoint_required",
+        "Test points a net must hold",
+        "none, one or each end",
+        Single,
+        &["testpoint_missing"],
+        Whole,
+        &["Fabrication Testpoint Usage", "Assembly Testpoint Usage"],
+        &["Testpoint constraints"],
+        &[],
+    ),
+    k(
+        "testpoint_max",
+        "Most test points a net",
+        "count",
+        Single,
+        &["testpoint_extra"],
+        Whole,
+        &["Fabrication Testpoint Usage", "Assembly Testpoint Usage"],
+        &[],
+        &[],
+    ),
+    k(
+        "testpoint_pads",
+        "What else is a test point",
+        "query",
+        Single,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1211,22 +1256,22 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Fabrication Testpoint Style",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint"]),
     ),
     (
         "Fabrication Testpoint Usage",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint_required", "testpoint_max"]),
     ),
     (
         "Assembly Testpoint Style",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint"]),
     ),
     (
         "Assembly Testpoint Usage",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint_required", "testpoint_max"]),
     ),
     (
         "Minimum Annular Ring",
@@ -1547,7 +1592,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Test points: probe spacing, testpoint to component",
         "Fabrication",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint", "testpoint_required"]),
     ),
     (
         "Dangling lines / vias",
@@ -1605,6 +1650,20 @@ mod tests {
             assert!(
                 !matches!(st, Status::Planned("16.F")),
                 "{name} is still planned for 16.F"
+            );
+        }
+    }
+
+    /// ryueda 16.G: the testpoint rows are covered (the SI rows follow).
+    #[test]
+    fn no_row_is_planned_for_16g() {
+        for (name, cat, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            if *cat != "Testpoint" && !name.starts_with("Test points") {
+                continue;
+            }
+            assert!(
+                !matches!(st, Status::Planned("16.G")),
+                "{name} is still planned for 16.G"
             );
         }
     }
