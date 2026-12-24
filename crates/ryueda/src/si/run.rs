@@ -5,15 +5,21 @@
 //! and the findings judged from them. Values are rounded once: ohms to the
 //! milliohm, decibels to the hundredth, times to the picosecond, lengths
 //! to the nanometre.
+//!
+//! Under a drive (ryueda 16.G) the run also takes the far end's waveform:
+//! the drive's step through its impedance, along the channel, into `to`'s
+//! termination, ramped by its rise, with its settled levels from the DC
+//! point exactly; volts are rounded to the millivolt and slopes to the
+//! thousandth of a volt a nanosecond.
 
 use super::build::{Along, Built};
-use super::channel::{Channel, db, quantity};
+use super::channel::{Channel, Driven, db, quantity};
 use crate::board::drc::{Finding, finding};
 use crate::error::{Code, Error, Result};
 use crate::fault::Severity;
 use ryu_doc::units::Dim;
 use ryu_si::Network;
-use ryu_si::time::{Step, delay, rise_time, tdr, tdt};
+use ryu_si::time::{Edge, Step, delay, rise_time, tdr, tdt};
 use serde_json::{Value, json};
 
 /// What a run gives besides its findings.
@@ -30,6 +36,81 @@ pub struct Ran {
     /// The delay through (the `p` half's for a pair), and each half's.
     pub delays: Vec<Option<f64>>,
     pub to_hz: f64,
+    /// The far end's waveform under the channel's drive, when it has one.
+    pub far: Option<Far>,
+}
+
+/// The far end's waveform under a drive (ryueda 16.G).
+#[derive(Clone, Debug)]
+pub struct Far {
+    /// Volts at the far end, from the drive's step (its 50 % point at
+    /// `t = 0`).
+    pub step: Step,
+    /// Its edge from `base_v` to `top_v`; `None` when it never reaches
+    /// half way.
+    pub edge: Option<Edge>,
+    /// The far end's settled high and low, volts, from the DC point.
+    pub top_v: f64,
+    pub base_v: f64,
+    /// The drive's swing, volts.
+    pub swing_v: f64,
+    /// The drive's rise is under the band's own, which the run is held
+    /// to: the edge is the band's, not the drive's.
+    pub rise_limited: bool,
+}
+
+impl Far {
+    /// The 50 % crossing's time after the driver's, seconds.
+    pub fn flight_s(&self) -> Option<f64> {
+        self.edge.map(|e| e.t50)
+    }
+
+    /// The 10 to 90 % slope, volts a nanosecond; `None` without an edge
+    /// or with a vertical one.
+    pub fn slope_v_per_ns(&self) -> Option<f64> {
+        let e = self.edge?;
+        let dt = e.t90 - e.t10;
+        (dt > 0.0).then(|| 0.8 * (self.top_v - self.base_v).abs() / (dt * 1e9))
+    }
+}
+
+/// The far end of a single-ended `closed` network (ports in, then out,
+/// referenced to the drive's impedance and `to`'s termination) under `d`:
+/// `swing · S21 · √(z_to / z_from) / 2`, offset by the settled low.
+fn far(closed: &Network, built: &Built, d: &Driven, band_rise: f64) -> Result<Far> {
+    let gain = ryu_math::sqrt(built.z_to / built.z_from) / 2.0;
+    // The DC point exactly: a lossless path's is the divider
+    // `z_to / (z_from + z_to)`.
+    let dc = closed.s()[0][(1, 0)].re * gain;
+    let t = tdt(closed, 1, 0).map_err(|e| si_error(e, None))?;
+    let base_v = d.low * dc;
+    let top_v = (d.low + d.swing) * dc;
+    let rise_limited = d.rise < band_rise;
+    let mut step = if rise_limited { t } else { t.ramped(d.rise) };
+    for v in &mut step.values {
+        *v = base_v + d.swing * gain * *v;
+    }
+    let edge = Edge::of(&step, base_v, top_v);
+    Ok(Far {
+        step,
+        edge,
+        top_v,
+        base_v,
+        swing_v: d.swing,
+        rise_limited,
+    })
+}
+
+/// `x` to the thousandth, divided rather than multiplied back so that
+/// `1.65` reads `1.65`.
+fn thousandths(x: f64) -> f64 {
+    let r = (x * 1e3).round() / 1e3;
+    if r == 0.0 { 0.0 } else { r }
+}
+
+/// Volts to the millivolt.
+pub fn volts(x: f64) -> f64 {
+    thousandths(x)
 }
 
 fn round(x: f64, grid: f64) -> f64 {
@@ -80,8 +161,15 @@ pub fn si_error(e: ryu_si::Error, channel: Option<&str>) -> Error {
     }
 }
 
-/// The run of a network closed by `built`'s terminations.
-pub fn ran(built: &Built, net: &Network, to_hz: f64, points: usize) -> Result<Ran> {
+/// The run of a network closed by `built`'s terminations, and its far
+/// end's waveform under `drive`.
+pub fn ran(
+    built: &Built,
+    net: &Network,
+    to_hz: f64,
+    points: usize,
+    drive: Option<&Driven>,
+) -> Result<Ran> {
     let k = net.ports() / 2;
     let z: Vec<f64> = (0..net.ports())
         .map(|p| if p < k { built.z_from } else { built.z_to })
@@ -103,13 +191,20 @@ pub fn ran(built: &Built, net: &Network, to_hz: f64, points: usize) -> Result<Ra
         // transmission through the band): reported, never a NaN.
         delays.push(delay(&t));
     }
+    let rise_s = rise_time(to_hz, points).map_err(|e| si_error(e, None))?;
+    // A drive is single-ended: a pair's channel takes none.
+    let far = match drive {
+        Some(d) if k == 1 => Some(far(&closed, built, d, rise_s)?),
+        _ => None,
+    };
     Ok(Ran {
         network: closed,
         mixed,
         profile,
-        rise_s: rise_time(to_hz, points).map_err(|e| si_error(e, None))?,
+        rise_s,
         delays,
         to_hz,
+        far,
     })
 }
 
@@ -353,6 +448,20 @@ pub fn judge(
             json!({"channel": me, "segment": o.segment, "model": o.model, "range": o.range}),
         ));
     }
+    if r.far.as_ref().is_some_and(|f| f.rise_limited) {
+        let range = format!("rise ≥ {} ps", ps(r.rise_s));
+        out.push(finding(
+            Code::SiOutOfRange,
+            Severity::Warning,
+            board,
+            vec![me.clone()],
+            format!(
+                "channel {cid}'s drive rises faster than its band resolves ({range}, to {} Hz): its far end was judged at the band's rise; widen the band to see the drive's edge",
+                r.to_hz
+            ),
+            json!({"channel": me, "segment": "drive", "model": "band", "range": range}),
+        ));
+    }
     out
 }
 
@@ -410,7 +519,12 @@ pub fn answer(built: &Built, r: &Ran, target: Option<f64>, tol_ppm: i64) -> Valu
                 .into(),
         );
     }
-    json!({
+    if r.far.as_ref().is_some_and(|f| f.edge.is_none()) {
+        notes.push(
+            "the far end never reaches half its settled step: its flight and slope are null".into(),
+        );
+    }
+    let mut v = json!({
         "band": {"to_hz": r.to_hz, "points": seen.freqs().len(), "rise_ps": ps(r.rise_s)},
         "terminations": {"from_ohms": built.z_from, "to_ohms": built.z_to},
         "nets": built.nets,
@@ -432,7 +546,21 @@ pub fn answer(built: &Built, r: &Ran, target: Option<f64>, tol_ppm: i64) -> Valu
             "insertion_db_at_top": il.last().map(|x| decibels(*x)),
         },
         "notes": notes,
-    })
+    });
+    if let Some(f) = &r.far {
+        let e = f.edge;
+        v["far"] = json!({
+            "top_v": volts(f.top_v),
+            "base_v": volts(f.base_v),
+            "peak_v": e.map(|e| volts(e.peak)),
+            "ringback_v": e.map(|e| volts(e.ringback)),
+            "flight_ps": f.flight_s().map(ps),
+            "slope_v_per_ns": f.slope_v_per_ns().map(thousandths),
+            "t10_ps": e.map(|e| ps(e.t10)),
+            "t90_ps": e.map(|e| ps(e.t90)),
+        });
+    }
+    v
 }
 
 /// The run's files: the channel's Touchstone file (single-ended, closed by
@@ -571,7 +699,125 @@ mod tests {
 
     fn run(b: &Built) -> Ran {
         let f = uniform(20e9, 2001).unwrap();
-        ran(b, &network(b, &f).unwrap(), 20e9, 2001).unwrap()
+        ran(b, &network(b, &f).unwrap(), 20e9, 2001, None).unwrap()
+    }
+
+    fn drive(impedance: f64, rise: f64, swing: f64, low: f64) -> Driven {
+        Driven {
+            impedance,
+            rise,
+            swing,
+            low,
+        }
+    }
+
+    /// `b` run under `d` (its `z_from` the drive's), to 20 GHz.
+    fn driven(b: &mut Built, d: Driven) -> Ran {
+        b.z_from = d.impedance;
+        let f = uniform(20e9, 2001).unwrap();
+        ran(b, &network(b, &f).unwrap(), 20e9, 2001, Some(&d)).unwrap()
+    }
+
+    /// The line's own impedance, from the TDR half way along it.
+    fn line_ohms(r: &Ran, b: &Built) -> f64 {
+        let total = b.along.last().unwrap().start_s + b.along.last().unwrap().delay_s;
+        r.profile.values[(total / 2.0 / r.profile.dt) as usize]
+    }
+
+    #[test]
+    fn a_matched_drive_settles_at_half_its_swing() {
+        let mut b = built(&[(0.38e-3, 0.05)]);
+        let r = driven(&mut b, drive(50.0, 100e-12, 3.3, 0.0));
+        let f = r.far.as_ref().unwrap();
+        assert_eq!((volts(f.top_v), volts(f.base_v)), (1.65, 0.0));
+        let e = f.edge.unwrap();
+        // The line is near 50 ohm: under 2 % over the top.
+        assert!(e.peak < 1.65 * 1.02 && e.peak >= 1.65, "{e:?}");
+        // It arrives after the line's delay, give or take its edge.
+        let tau = b.along[0].delay_s;
+        assert!((e.t50 - tau).abs() < 20e-12, "{e:?} against {tau}");
+        let a = answer(&b, &r, None, 100_000);
+        assert_eq!(a["far"]["top_v"], 1.65);
+        assert_eq!(a["far"]["flight_ps"], ps(e.t50));
+        assert!(!r.far.as_ref().unwrap().rise_limited);
+    }
+
+    #[test]
+    fn a_drives_low_sets_the_base() {
+        let mut b = built(&[(0.38e-3, 0.05)]);
+        let r = driven(&mut b, drive(50.0, 100e-12, 3.3, 1.0));
+        let f = r.far.as_ref().unwrap();
+        assert_eq!((volts(f.base_v), volts(f.top_v)), (0.5, 2.15));
+        let first = f.step.values[0];
+        assert!((first - 0.5).abs() < 1e-3, "{first}");
+        let a = answer(&b, &r, None, 100_000);
+        assert_eq!(
+            (&a["far"]["base_v"], &a["far"]["top_v"]),
+            (&json!(0.5), &json!(2.15))
+        );
+    }
+
+    #[test]
+    fn an_open_end_rings_as_the_lattice_says() {
+        let mut b = built(&[(0.38e-3, 0.05)]);
+        b.z_to = ryu_si::time::OPEN_OHMS;
+        let r = driven(&mut b, drive(25.0, 60e-12, 1.0, 0.0));
+        let z = line_ohms(&r, &b);
+        // Launched z/(25 + z), doubled at the open end; back at the
+        // source it reflects by (25 − z)/(25 + z) and doubles again.
+        let peak = 2.0 * z / (25.0 + z);
+        let ring = peak * (1.0 + (25.0 - z) / (25.0 + z));
+        let f = r.far.as_ref().unwrap();
+        assert!((f.top_v - 1.0).abs() < 1e-6, "{}", f.top_v);
+        let e = f.edge.unwrap();
+        assert!((e.peak - peak).abs() < 0.02 * peak, "{e:?} against {peak}");
+        assert!(
+            (e.ringback - ring).abs() < 0.03 * ring,
+            "{e:?} against {ring}"
+        );
+        let s = f.slope_v_per_ns().unwrap();
+        assert!(s > 0.0);
+    }
+
+    #[test]
+    fn a_rise_faster_than_the_band_is_flagged() {
+        let mut b = built(&[(0.38e-3, 0.05)]);
+        let r = driven(&mut b, drive(50.0, 1e-12, 1.0, 0.0));
+        assert!(r.far.as_ref().unwrap().rise_limited);
+        let ch: Channel = serde_json::from_value(json!({
+            "net": "n", "from": {"pads": ["a/1"]}, "to": {"pads": ["b/1"]},
+            "drive": {"impedance": "50 ohm", "rise": "1 ps", "swing": "1 V"}
+        }))
+        .unwrap();
+        let j = Judged {
+            target: None,
+            tol_ppm: 100_000,
+            skew_max_nm: None,
+        };
+        let f = judge("b", "c", &ch, &b, &r, j);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(
+            (f[0].code, f[0].severity),
+            (Code::SiOutOfRange, Severity::Warning)
+        );
+        assert_eq!(f[0].details["segment"], "drive");
+        assert_eq!(f[0].details["model"], "band");
+        assert_eq!(f[0].details["range"], format!("rise ≥ {} ps", ps(r.rise_s)));
+    }
+
+    #[test]
+    fn an_undriven_channels_answer_is_unchanged() {
+        let b = built(&[(0.38e-3, 0.05)]);
+        let r = run(&b);
+        assert!(r.far.is_none());
+        let a = answer(&b, &r, Some(50.0), 100_000);
+        assert!(a.get("far").is_none(), "{a}");
+        // A drive changes nothing of the rest but `from`'s termination.
+        let mut d = b.clone();
+        let rd = driven(&mut d, drive(50.0, 100e-12, 1.0, 0.0));
+        let mut ad = answer(&d, &rd, Some(50.0), 100_000);
+        ad.as_object_mut().unwrap().remove("far");
+        assert_eq!(ad, a);
     }
 
     #[test]

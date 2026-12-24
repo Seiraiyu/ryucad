@@ -507,7 +507,9 @@ pub fn run_one(session: &mut Session, bid: &Id, cid: &Id, files: bool) -> Result
     });
     session.channels = memo;
     let (net_s, cached) = got.map_err(|e| e.with("channel", &me))?;
-    let r = super::run::ran(&built, &net_s, to_hz, points).map_err(|e| e.with("channel", &me))?;
+    let drive = c.drive.as_ref().and_then(|d| d.read());
+    let r = super::run::ran(&built, &net_s, to_hz, points, drive.as_ref())
+        .map_err(|e| e.with("channel", &me))?;
     let findings = super::run::judge(
         bid.as_str(),
         cid.as_str(),
