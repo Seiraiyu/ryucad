@@ -1,6 +1,6 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-batch.breakout.1 fdc877c33d15dffc3fa3fd04ec752bcf
-batch.breakout.8 fdc877c33d15dffc3fa3fd04ec752bcf
+batch.breakout.1 e72564b2ceb3d2b83e1d2923f9c5897d
+batch.breakout.8 e72564b2ceb3d2b83e1d2923f9c5897d
 board.breakout.bottom.svg ecebb389245cbe6f2074e6b7e14d0a13
 board.breakout.drc 9a9be197cc2a2451fffb80028a4c9f8b
 board.breakout.export.breakout-bom-jlc.csv 95a34369b6d5ee1764a169c8406eed50
@@ -11,7 +11,7 @@ board.breakout.export.breakout-mask-bottom.gbs f26788c2544ad9b051e890240d89499e
 board.breakout.export.breakout-mask-top.gts 33ffe541ba1cfaecabcfcd0788781b1a
 board.breakout.export.breakout-paste-bottom.gbp 0cbb33aba4b5d0b426f5e5b3e23b2692
 board.breakout.export.breakout-paste-top.gtp dbeabd020c38a35bd98785668c0d45e3
-board.breakout.export.breakout-pos-jlc.csv a99cb01f7daae00a03a17f8eae2f13c7
+board.breakout.export.breakout-pos-jlc.csv b6aadda69982682ebfcacb90f73586f2
 board.breakout.export.breakout-pos.csv 1f4497bd2991b9c554191d964e0f8140
 board.breakout.export.breakout-profile.gm1 fdb3ad0a79dc40193091d37981794347
 board.breakout.export.breakout-pth.drl 8bf77f39440cbc2d7a8037b8f52c6e1f
@@ -38,7 +38,7 @@ board.four.export.breakout-mask-bottom.gbs f26788c2544ad9b051e890240d89499e
 board.four.export.breakout-mask-top.gts 33ffe541ba1cfaecabcfcd0788781b1a
 board.four.export.breakout-paste-bottom.gbp 0cbb33aba4b5d0b426f5e5b3e23b2692
 board.four.export.breakout-paste-top.gtp dbeabd020c38a35bd98785668c0d45e3
-board.four.export.breakout-pos-jlc.csv a99cb01f7daae00a03a17f8eae2f13c7
+board.four.export.breakout-pos-jlc.csv b6aadda69982682ebfcacb90f73586f2
 board.four.export.breakout-pos.csv 1f4497bd2991b9c554191d964e0f8140
 board.four.export.breakout-profile.gm1 fdb3ad0a79dc40193091d37981794347
 board.four.export.breakout-pth.drl 5a25d38792f0f4b3b33db16a9c8ddc67
@@ -61,7 +61,7 @@ board.notch.export.breakout-mask-bottom.gbs f26788c2544ad9b051e890240d89499e
 board.notch.export.breakout-mask-top.gts 33ffe541ba1cfaecabcfcd0788781b1a
 board.notch.export.breakout-paste-bottom.gbp 0cbb33aba4b5d0b426f5e5b3e23b2692
 board.notch.export.breakout-paste-top.gtp dbeabd020c38a35bd98785668c0d45e3
-board.notch.export.breakout-pos-jlc.csv a99cb01f7daae00a03a17f8eae2f13c7
+board.notch.export.breakout-pos-jlc.csv b6aadda69982682ebfcacb90f73586f2
 board.notch.export.breakout-pos.csv 1f4497bd2991b9c554191d964e0f8140
 board.notch.export.breakout-profile.gm1 c4cb3ded4543d3954fd82224249d22ab
 board.notch.export.breakout-pth.drl 8bf77f39440cbc2d7a8037b8f52c6e1f
@@ -80,7 +80,7 @@ board.place.export.breakout-mask-bottom.gbs f26788c2544ad9b051e890240d89499e
 board.place.export.breakout-mask-top.gts 33ffe541ba1cfaecabcfcd0788781b1a
 board.place.export.breakout-paste-bottom.gbp 0cbb33aba4b5d0b426f5e5b3e23b2692
 board.place.export.breakout-paste-top.gtp dbeabd020c38a35bd98785668c0d45e3
-board.place.export.breakout-pos-jlc.csv a99cb01f7daae00a03a17f8eae2f13c7
+board.place.export.breakout-pos-jlc.csv b6aadda69982682ebfcacb90f73586f2
 board.place.export.breakout-pos.csv 1f4497bd2991b9c554191d964e0f8140
 board.place.export.breakout-profile.gm1 fdb3ad0a79dc40193091d37981794347
 board.place.export.breakout-pth.drl 8bf77f39440cbc2d7a8037b8f52c6e1f
@@ -100,7 +100,7 @@ board.pour.export.breakout-mask-bottom.gbs f26788c2544ad9b051e890240d89499e
 board.pour.export.breakout-mask-top.gts 33ffe541ba1cfaecabcfcd0788781b1a
 board.pour.export.breakout-paste-bottom.gbp 0cbb33aba4b5d0b426f5e5b3e23b2692
 board.pour.export.breakout-paste-top.gtp dbeabd020c38a35bd98785668c0d45e3
-board.pour.export.breakout-pos-jlc.csv a99cb01f7daae00a03a17f8eae2f13c7
+board.pour.export.breakout-pos-jlc.csv b6aadda69982682ebfcacb90f73586f2
 board.pour.export.breakout-pos.csv 1f4497bd2991b9c554191d964e0f8140
 board.pour.export.breakout-profile.gm1 fdb3ad0a79dc40193091d37981794347
 board.pour.export.breakout-pth.drl 8bf77f39440cbc2d7a8037b8f52c6e1f
