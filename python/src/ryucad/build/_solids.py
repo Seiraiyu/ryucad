@@ -9,7 +9,9 @@ from ._context import current
 from ._enums import Align, Mode
 from ._errors import NotSupported
 from ._param import Value
+from ._param import angle as _angle
 from ._param import length as _length
+from ._select import Selection, queries
 
 AlignArg = Align | Sequence[Align] | None
 
@@ -162,3 +164,51 @@ def _whole(arc: Value) -> None:
         raise NotSupported(f"an arc_size of {arc!r}: ryucad's primitives are whole; "
                            "revolve a sketch for part of one")
 
+
+
+def _edges(objects: Any) -> list[str]:
+    return queries(objects)
+
+
+def _face(reference: Any) -> str:
+    if isinstance(reference, Selection):
+        return reference.query()
+    if isinstance(reference, str):
+        return reference
+    raise NotSupported(f"{reference!r} isn't a face: a selection of one, or its name")
+
+
+def fillet(objects: Any, radius: Value, *, label: str | None = None) -> dict[str, Any]:
+    """build123d's ``fillet(objects, radius)``: one ryucad ``fillet``."""
+    p = current("fillet")
+    feature = {"id": p.next_id("fillet", label), "type": "fillet",
+               "groups": [{"radius": _length(radius), "edges": _edges(objects)}]}
+    return p.append(feature)  # type: ignore[no-any-return]
+
+
+def chamfer(objects: Any, length: Value, length2: Value | None = None,
+            angle: Value | None = None, reference: Any = None, *,
+            label: str | None = None) -> dict[str, Any]:
+    """build123d's ``chamfer(objects, length, length2, angle, reference)``:
+    equal sides; two distances, ``length`` along ``reference``; or a
+    distance along ``reference`` and an angle."""
+    p = current("chamfer")
+    group: dict[str, Any]
+    if length2 is not None and angle is not None:
+        raise NotSupported("chamfer takes length2 or angle, not both")
+    if length2 is None and angle is None:
+        group = {"form": "equal", "d": _length(length)}
+    elif reference is None:
+        raise NotSupported(
+            "a chamfer with length2 or angle measures length along a face: pass "
+            "reference=p.faces()... (ryucad's chamfer face)")
+    elif length2 is not None:
+        group = {"form": "distances", "d1": _length(length), "d2": _length(length2),
+                 "face": _face(reference)}
+    else:
+        assert angle is not None
+        group = {"form": "distance_angle", "d": _length(length), "angle": _angle(angle),
+                 "face": _face(reference)}
+    group["edges"] = _edges(objects)
+    feature = {"id": p.next_id("chamfer", label), "type": "chamfer", "groups": [group]}
+    return p.append(feature)  # type: ignore[no-any-return]

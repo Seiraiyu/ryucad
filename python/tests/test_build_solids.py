@@ -9,11 +9,15 @@ from ryucad.build import (
     Cone,
     Cylinder,
     Mode,
+    NotExpressible,
     NotSupported,
     Param,
     Sphere,
     Torus,
+    chamfer,
+    fillet,
 )
+from ryucad.build import Axis
 
 from build_support import Recorder
 
@@ -106,6 +110,39 @@ class Primitives(unittest.TestCase):
         with self.assertRaises(NotSupported) as e:
             Box(1, 1, 1)
         self.assertIn("builder mode", str(e.exception))
+
+
+class Blends(unittest.TestCase):
+    def test_fillet(self):
+        f = features(lambda p: (Box(10, 10, 10), fillet(p.edges().filter_by(Axis.Z), radius=1)))
+        self.assertEqual(f[1], {"id": "fillet1", "type": "fillet", "groups": [
+            {"radius": "1 mm", "edges": ["query:edge parallel=z"]}]})
+
+    def test_chamfer_forms(self):
+        def body(p):
+            Box(10, 10, 10)
+            top = p.faces().sort_by(Axis.Z).last
+            edges = [p.edges().where(z="max"), "p/box1/e1"]
+            chamfer(edges, 1)
+            chamfer(edges, 1, length2=2, reference=top)
+            chamfer(edges, 1, angle=30, reference="p/box1/f1")
+        f = features(body)
+        edges = ["query:edge z=max", "p/box1/e1"]
+        self.assertEqual([x["groups"][0] for x in f[1:]], [
+            {"form": "equal", "d": "1 mm", "edges": edges},
+            {"form": "distances", "d1": "1 mm", "d2": "2 mm", "face": "query:face z=max one",
+             "edges": edges},
+            {"form": "distance_angle", "d": "1 mm", "angle": "30 deg", "face": "p/box1/f1",
+             "edges": edges},
+        ])
+
+    def test_chamfer_refusals(self):
+        for make in (lambda p: chamfer(p.edges(), 1, length2=2, angle=30, reference="f"),
+                     lambda p: chamfer(p.edges(), 1, length2=2),
+                     lambda p: chamfer(p.edges(), 1, angle=30,
+                                       reference=p.faces().filter_by(Axis.Z))):
+            with self.assertRaises((NotSupported, NotExpressible)):
+                features(lambda p, m=make: (Box(1, 1, 1), m(p)))
 
 
 if __name__ == "__main__":

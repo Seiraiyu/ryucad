@@ -26,7 +26,7 @@ from ._errors import (
     ParamInPython,
 )
 from ._param import Expr, Param
-from ._solids import Box, Cone, Cylinder, Sphere, Torus
+from ._solids import Box, Cone, Cylinder, Sphere, Torus, chamfer, fillet
 
 __all__ = [
     "Align",
@@ -49,4 +49,6 @@ __all__ = [
     "Select",
     "Sphere",
     "Torus",
+    "chamfer",
+    "fillet",
 ]
