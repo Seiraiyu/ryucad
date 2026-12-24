@@ -99,6 +99,10 @@ pub fn own_art_id(code: Code, board: &str, refs: &[String]) -> String {
 pub fn is_finding_id(id: &str, code: Code, board: &str, refs: &[String]) -> bool {
     finding_id(code, board, refs) == id
         || (code == Code::SilkOverPad && own_art_id(code, board, refs) == id)
+        || (code == Code::TestpointStyle
+            && super::testpoint::FACTS
+                .iter()
+                .any(|f| super::testpoint::fact_id(board, refs, f) == id))
 }
 
 /// A finding's stable ID: 16 hex digits of BLAKE3 over its code, board
@@ -6661,7 +6665,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 50] = [
+const RULES: [Rule; 51] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6798,6 +6802,8 @@ const RULES: [Rule; 50] = [
     },
     |c| creepage(c.conn, c.shapes, c.board, c.rules),
     |c| pins_unconnected(c.board, c.design, c.occs, c.shapes, &c.erc),
+    // ryueda 16.G: whole-board, as via_counts (spacing is pairwise).
+    |c| super::testpoint::style_findings(c.shapes, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6806,6 +6812,7 @@ const RULES: [Rule; 50] = [
 /// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
+    Code::TestpointStyle,
     Code::RouteLayer,
     Code::RouteTopology,
     Code::RouteStub,
@@ -7193,6 +7200,7 @@ pub(crate) fn check_edit(
         "rule.via_stubs",
         "rule.creepage",
         "rule.pins_unconnected",
+        "rule.testpoint_style",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES

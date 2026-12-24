@@ -1636,6 +1636,16 @@ pub enum Code {
     /// ryueda DRC finding (an error): two nets' copper nearer over an outer layer's
     /// surface, round the board's cut-outs, than their creepage_nm (ryueda 16.F).
     DrcCreepage,
+    /// ryueda DRC finding (an error): a test point breaking its testpoint
+    /// style: its size, side, grid, distance to the edge or another part,
+    /// sitting under a part, or two too close (ryueda 16.G).
+    TestpointStyle,
+    /// ryueda DRC finding (a warning): a net its testpoint_required rule
+    /// asks a test point of (or one near each end) without one (ryueda 16.G).
+    TestpointMissing,
+    /// ryueda DRC finding (a warning): a net holding more test points than
+    /// its testpoint_max (ryueda 16.G).
+    TestpointExtra,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2858,6 +2868,9 @@ impl Code {
         Code::DrcDelay,
         Code::DrcPairPhase,
         Code::DrcCreepage,
+        Code::TestpointStyle,
+        Code::TestpointMissing,
+        Code::TestpointExtra,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3672,6 +3685,9 @@ mod tests {
             (Code::DrcDelay, "drc_delay"),
             (Code::DrcPairPhase, "drc_pair_phase"),
             (Code::DrcCreepage, "drc_creepage"),
+            (Code::TestpointStyle, "testpoint_style"),
+            (Code::TestpointMissing, "testpoint_missing"),
+            (Code::TestpointExtra, "testpoint_extra"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),

@@ -1303,6 +1303,34 @@ drc_creepage exit 1 "Creepage too short"
   points arr The path's points, [[x, y], …] nm.
   rule str Where that came from.
 
+testpoint_style exit 1 "Test point off its style"
+  fact str What it breaks: `size`, `side`, `grid`, `to_edge`, `to_part`, `under_part` or `spacing`.
+  testpoint str Why it is a test point: `footprint`, `pad`, `category`, `rule:<id>`, `class:<id>` or `board`.
+  measured_nm num Its size, distance or spacing, or how far off the grid, in nanometres (size, grid, to_edge, to_part, spacing).
+  limit_nm num What its rule asks, in nanometres (size, grid, to_edge, to_part, spacing).
+  sides arr The sides it is probed from (side, to_part, under_part, spacing).
+  allowed arr The sides its rule allows (side).
+  part str The other part, by designator (to_part, under_part).
+  uncertain bool A distance the exact test couldn't settle (to_edge, to_part).
+  rule str Where its rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint`.
+
+testpoint_missing exit 1 "Net without its test point"
+  net str The net.
+  required str What its rule asks: `one` or `each_end`.
+  count num How many test points it holds.
+  end str For `each_end`: the end pad without a test point nearer it than the other end.
+  routed bool For `each_end`: whether the net's ends could be found by its routing; when not, it was judged by its count alone.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint_required`.
+
+testpoint_extra exit 1 "Net over its test points"
+  net str The net.
+  count num How many test points it holds.
+  max num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint_max`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.

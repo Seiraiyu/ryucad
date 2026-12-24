@@ -415,6 +415,50 @@ pub struct RuleSet {
     /// besides those their footprints or categories make so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub testpoint_pads: Option<crate::query::Query>,
+    /// How a test point must be made and placed (ryueda 16.G): breaking
+    /// it is `testpoint_style`, one finding a fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint: Option<TestpointRule>,
+}
+
+/// A test point's style (ryueda 16.G, Altium's testpoint style, Allegro's
+/// testpoint constraints): each field a fact judged when set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestpointRule {
+    /// Its pad's smaller side (a via's diameter) at least this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_min_nm: Option<i64>,
+    /// Centre to centre from another test point probed from a side they
+    /// share, at least this (the smaller of the two rules').
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing_min_nm: Option<i64>,
+    /// Its copper from another part's courtyard on a side it is probed
+    /// from, at least this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_part_min_nm: Option<i64>,
+    /// Its copper from the board's edge, at least this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_edge_min_nm: Option<i64>,
+    /// The sides a fixture probes from: a test point must be probed from
+    /// one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Vec<super::file::PlacementSide>>,
+    /// Whether a test point may sit under another part's courtyard on a
+    /// side it is probed from (allowed without).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_part: Option<TestpointUnder>,
+    /// Its centre on this grid from the board's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_nm: Option<i64>,
+}
+
+/// Whether a test point may sit under another part (ryueda 16.G).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestpointUnder {
+    Allow,
+    Forbid,
 }
 
 /// One entry of a parallel rule (ryueda 16.F): two nets' runs whose
@@ -1470,6 +1514,30 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("via_stub_max_nm".to_owned(), s.via_stub_max_nm),
         ("creepage_nm".to_owned(), s.creepage_nm),
     ];
+    if let Some(t) = &s.testpoint {
+        for (k, v) in [
+            ("size_min_nm", t.size_min_nm),
+            ("spacing_min_nm", t.spacing_min_nm),
+            ("to_part_min_nm", t.to_part_min_nm),
+            ("to_edge_min_nm", t.to_edge_min_nm),
+        ] {
+            lengths.push((format!("testpoint/{k}"), v));
+        }
+        if let Some(g) = t.grid_nm
+            && g <= 0
+        {
+            fault(
+                format!("{at}/testpoint/grid_nm"),
+                format!("a grid is more than 0 nm, not {g}"),
+            );
+        }
+        if t.sides.as_ref().is_some_and(Vec::is_empty) {
+            fault(
+                format!("{at}/testpoint/sides"),
+                "sides holds top, bottom or both; leave it out for either".to_owned(),
+            );
+        }
+    }
     for (k, p) in s.parallel.iter().flatten().enumerate() {
         lengths.push((format!("parallel/{k}/gap_nm"), Some(p.gap_nm)));
         lengths.push((format!("parallel/{k}/length_max_nm"), Some(p.length_max_nm)));
@@ -3935,6 +4003,12 @@ impl Rules {
         self.testpoint_by_rule(&s)
     }
 
+    /// The testpoint style `s` is held to (ryueda 16.G), and the level's
+    /// source.
+    pub fn testpoint_of(&self, s: &crate::query::Subject) -> Option<(TestpointRule, String)> {
+        self.level_of(s, |x| x.testpoint.clone())
+    }
+
     /// Whether any level sets a least neck (ryueda 16.C).
     pub fn has_necks(&self) -> bool {
         std::iter::once(&self.file.defaults)
@@ -4443,6 +4517,13 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         // angle, a thinner sliver or a shorter exit is worse.
         Code::CopperAntenna | Code::SmdToPlane => Some((get("length_nm")?, true)),
         Code::CopperAcuteAngle => Some((get("angle_mdeg")?, false)),
+        // ryueda 16.G: off-grid is worse larger; sizes and distances
+        // smaller. A side or a part above isn't measured.
+        Code::TestpointStyle => match details["fact"].as_str()? {
+            "grid" => Some((get("measured_nm")?, true)),
+            "size" | "spacing" | "to_edge" | "to_part" => Some((get("measured_nm")?, false)),
+            _ => None,
+        },
         Code::CopperSliver => Some((get("width_nm")?, false)),
         Code::SmdToCorner => Some((get("length_nm")?, false)),
         Code::SmdNeck => Some((get("share_ppm")?, true)),
