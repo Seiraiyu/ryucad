@@ -165,6 +165,7 @@ impl Request {
             | Request::BoardUnplace { board, .. }
             | Request::BoardRender { board, .. }
             | Request::BoardScene { board, .. }
+            | Request::BoardModel3d { board, .. }
             | Request::BoardShow { board, .. }
             | Request::BoardRoute { board, .. }
             | Request::BoardPair { board, .. }
@@ -2672,7 +2673,8 @@ pub enum Request {
     /// the answer's `token`, an unchanged board answers its meshes alone.
     #[serde(rename = "board.model3d")]
     BoardModel3d {
-        board: String,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         since: Option<String>,
         /// Wait for the models queued to be meshed (each at most

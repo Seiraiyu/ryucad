@@ -3583,7 +3583,8 @@ enum BoardCmd {
     /// for model3d.meshed. With --out, model3d.json and each meshed
     /// model as <key>.mesh (ryucad.mesh.1) and <key>.looks.json.
     Model3d {
-        board: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
         /// A folder to write the answer and the meshes into.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -9762,7 +9763,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             }
         }
         Command::Board(BoardCmd::Model3d { board, since, out }) => Request::BoardModel3d {
-            board: board.clone(),
+            board: board.clone().into(),
             since: since.clone(),
             wait: out.is_some(),
         },
