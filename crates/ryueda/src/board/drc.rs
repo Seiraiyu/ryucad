@@ -54,6 +54,10 @@ pub struct Finding {
 thread_local! {
     /// How many findings this thread cloned (a test's count, ryueda 21.D).
     pub(crate) static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many board checks this thread built from nothing (ryueda
+    /// 23.E): every whole check, a kept one's first build included, goes
+    /// through [`check_shapes`].
+    pub(crate) static FRESH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Clone for Finding {
@@ -6199,6 +6203,8 @@ pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<F
 /// A board checked from shapes already built. A design that doesn't
 /// flatten refuses with its faults.
 pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Result<BoardCheck> {
+    #[cfg(test)]
+    FRESH.with(|c| c.set(c.get() + 1));
     let board = b.id.to_string();
     let conn = Arc::new(connect::connect(&board, &shapes));
     check_with(p, b, shapes, conn, None, None, None)
