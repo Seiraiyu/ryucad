@@ -1742,6 +1742,19 @@ pub(crate) fn repair(
             }
         }
         ("id_collision", "renumber") => renumber_library(files, x, &planned, sides)?,
+        // ryueda 23.F (#1616): one part both ways, the fuller side kept;
+        // both sides' users already name its ID.
+        ("id_collision", "same_part") => {
+            let keep = planned["keep"].as_str().unwrap_or("ours");
+            let path = x["files"][0].as_str().unwrap_or_default();
+            crate::validate::settle_record(
+                files,
+                path,
+                "",
+                Kind::IdCollision,
+                x.get(keep).cloned(),
+            )?;
+        }
         ("id_collision", "keep_both") => keep_both(files, x, &planned, sides)?,
         // Board repairs (plan 14.C): each write the status planned.
         ("board_clash", "keep_ours" | "keep_theirs" | "unplace")
@@ -2224,6 +2237,86 @@ pub(crate) mod tests {
         };
         assert_eq!(read("library/symbols/x.json"), sym("Ours"));
         assert_eq!(read("library/symbols/x-2.json"), sym("Theirs"));
+    }
+
+    /// ryueda 23.F (#1616): both sides made `r_100k`, theirs with a
+    /// `category` (format 2, which it needs): the same part, so `same_part` comes
+    /// first and keeps theirs. Two values of one member are two parts:
+    /// no such offer.
+    #[test]
+    fn a_library_collision_of_one_part_offers_same_part() {
+        let lc = |extra: Value| {
+            let mut v = json!({"kind": "ryueda.libcomp", "format": 1, "symbol": {"id": "r"},
+                "prefix": "R", "value": "100k", "footprints": [{"footprint": {"id": "r_0402_1005metric"}}]});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let ours = lc(json!({}));
+        let theirs = lc(json!({"format": 2, "category": "resistor"}));
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        crate::project::tests::design_in(r);
+        collisions(
+            r,
+            &[
+                (
+                    "library/components/r_100k.json",
+                    ours.clone(),
+                    theirs.clone(),
+                ),
+                (
+                    "library/components/r_10k.json",
+                    lc(json!({"value": "10k"})),
+                    lc(json!({"value": "10k0"})),
+                ),
+            ],
+        );
+        let mut s = Session::open(r).unwrap();
+        let v = crate::validate::status(&mut s).unwrap();
+        let item = |id: &str| -> Value {
+            v["conflicts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|c| c["id"] == id)
+                .cloned()
+                .unwrap_or_else(|| panic!("{id}: {v}"))
+        };
+        let c = item("library/components/r_100k.json#");
+        assert_eq!(c["repairs"][0]["id"], "same_part", "{c}");
+        assert_eq!(c["repairs"][0]["keep"], "theirs");
+        assert!(
+            c["repairs"][0]["summary"]
+                .as_str()
+                .unwrap()
+                .contains("/category"),
+            "{c}"
+        );
+        assert_eq!(c["repairs"][1]["id"], "renumber");
+        let two = item("library/components/r_10k.json#");
+        assert!(
+            two["repairs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|x| x["id"] != "same_part"),
+            "{two}"
+        );
+        let fix = crate::proto::Resolution {
+            conflict: "library/components/r_100k.json#".to_owned(),
+            choice: "repair".to_owned(),
+            value: None,
+            repair: Some("same_part".to_owned()),
+        };
+        crate::validate::resolve(&mut s, &[fix], &BTreeMap::new()).unwrap();
+        let kept: Value = serde_json::from_slice(
+            &std::fs::read(r.join("library/components/r_100k.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept, theirs);
+        assert!(!r.join("library/components/r_100k-2.json").exists());
     }
 
     #[test]

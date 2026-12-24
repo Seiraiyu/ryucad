@@ -324,15 +324,53 @@ fn records(working: &Files, sides: Option<&Sides>) -> Vec<Value> {
                 let to = crate::name::free(id, |s| {
                     working.contains_key(&format!("library/{folder}/{s}.json"))
                 });
-                x["repairs"] = json!([{"id": "renumber", "to": to.as_str(), "summary": format!(
-                    "theirs' {id} becomes {to}, and what the merge took from theirs that names {id} names {to}"
-                )}]);
+                let mut repairs = vec![
+                    json!({"id": "renumber", "to": to.as_str(), "summary": format!(
+                        "theirs' {id} becomes {to}, and what the merge took from theirs that names {id} names {to}"
+                    )}),
+                ];
+                // ryueda 23.F (#1616): one part both ways, one side's file
+                // the other's plus additions: keep the fuller, first.
+                if folder == "components"
+                    && let (Some(o), Some(t)) = (&c.ours, &c.theirs)
+                    && let Some(f) = crate::libcomp::fuller(o, t)
+                {
+                    repairs.insert(0, same_part_repair(id, f, &x["differs"]));
+                }
+                x["repairs"] = json!(repairs);
             }
             out.push(x);
         }
     }
     keep_both_offers(&mut out, working, sides);
     out
+}
+
+/// The `same_part` repair of a library component's collision (ryueda
+/// 23.F, #1616): keep `f`'s side, whose file is the other's plus what
+/// `differs` lists (ours on a tie).
+fn same_part_repair(id: &str, f: crate::libcomp::Fuller, differs: &Value) -> Value {
+    use crate::libcomp::Fuller;
+    let keep = match f {
+        Fuller::Theirs => "theirs",
+        Fuller::Ours | Fuller::Same => "ours",
+    };
+    let adds: Vec<&str> = differs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get(keep).is_some())
+        .filter_map(|d| d["at"].as_str())
+        .collect();
+    let summary = if adds.is_empty() {
+        format!("the same part both ways: keep {keep}' {id}")
+    } else {
+        format!(
+            "the same part both ways: keep {keep}' {id}, which adds {}",
+            adds.join(", ")
+        )
+    };
+    json!({"id": "same_part", "keep": keep, "summary": summary})
 }
 
 /// The ID theirs' object takes under `keep_both`: the first free one
