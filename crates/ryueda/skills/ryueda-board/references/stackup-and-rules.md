@@ -109,6 +109,18 @@ ryueda board rules add main hv --scope '{"net":"rail:vin"}' --scope2 '{"net":"ra
 ryueda board rules explain main R1/1
 ```
 
+- **Test points** (16.G; each also a scoped rule's field, off until set). A pad is a test point when its footprint carries the `testpoint` flag (`footprint edit F --flag testpoint`; KiCad's TestPoint library and pads with `pad_prop_testpoint` import with it), when the pad's own property is `testpoint`, when its part's category is `test_point`, or when `testpoint_pads` names it.
+  - `testpoint_pads={"all":[{"kind":"via"},{"net":"SWD*"}]}`: a query naming more test points, vias or pads.
+  - `testpoint=size_min=0.8mm,spacing_min=2.54mm,to_part_min=0.5mm,to_edge_min=1mm,sides=bottom,under_part=forbid,grid=0.05mm`: a style broken is `testpoint_style` (a warning), the broken part in `details.fact` (`size`, `spacing`, `to_part`, `to_edge`, `side`, `under_part`, `grid`).
+  - `testpoint_required=one` (`none`, `one`, `each_end`: both ends of the net's longest pad-to-pad path, by routed length): a net short of it is `testpoint_missing`.
+  - `testpoint_max=2`: a net holding more is `testpoint_extra`.
+
+```sh run=divider
+ryueda board rules set main testpoint=size_min=0.8mm,spacing_min=2mm testpoint_max=2
+ryueda board rules add main rails --scope '{"net":"rail:gnd"}' --priority 30 testpoint_required=one
+ryueda board rules set main 'testpoint_pads={"kind":"via"}'
+```
+
 - **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, planned or not applicable.
 
 ## Net classes and impedance
