@@ -3834,8 +3834,59 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
         if ops.is_empty() && vias.is_empty() {
             continue;
         }
+        // An edit's check judges a silk item against a target only where
+        // it names one of them (ryueda 23.E): an item it doesn't name is
+        // sought only when some target is named.
+        // And then only near a named target: within the reach of its
+        // bounds, and a millimetre over for the bodies' arcs.
+        let whole = matches!(scope, Scope::All);
+        let named: Vec<ryu_board::geom::Rect> = if whole {
+            Vec::new()
+        } else {
+            ops.iter()
+                .filter(|o| scope.reference(&o.reference))
+                .filter_map(|o| o.shape.bounds())
+                .chain(
+                    vias.iter()
+                        .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
+                        .filter_map(|v| v.shape.bounds()),
+                )
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect()
+        };
+        let mine: Vec<&SilkItem> = items
+            .iter()
+            .filter(|i| i.side == side)
+            .filter(|i| {
+                whole
+                    || scope.reference(i.owner)
+                    || i.shape
+                        .bounds()
+                        .is_none_or(|b| named.iter().any(|n| meets(n, &b)))
+            })
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        // The targets any of those could meet: in an edit's check, within
+        // the reach of one's bounds, and a millimetre over.
+        let near_mine: Vec<ryu_board::geom::Rect> = if whole {
+            Vec::new()
+        } else {
+            mine.iter()
+                .filter_map(|i| i.shape.bounds())
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect()
+        };
+        let wanted = |sh: &ryu_board::shape::Shape| {
+            whole
+                || sh
+                    .bounds()
+                    .is_none_or(|b| near_mine.iter().any(|n| meets(n, &b)))
+        };
         let mut targets: Vec<(Code, String, Body)> = ops
             .iter()
+            .filter(|o| wanted(&o.shape))
             .map(|o| {
                 (
                     Code::SilkOverPad,
@@ -3844,7 +3895,7 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 )
             })
             .collect();
-        targets.extend(vias.iter().map(|v| {
+        targets.extend(vias.iter().filter(|v| wanted(&v.shape)).map(|v| {
             (
                 Code::SilkOverVia,
                 format!("{board}:via/{}", v.id),
@@ -3860,16 +3911,6 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 .collect(),
             opts,
         );
-        // An edit's check judges a silk item against a target only where
-        // it names one of them (ryueda 23.E): an item it doesn't name is
-        // sought only when some target is named.
-        let named_target =
-            matches!(scope, Scope::All) || targets.iter().any(|t| scope.reference(&t.1));
-        let mine: Vec<&SilkItem> = items
-            .iter()
-            .filter(|i| i.side == side)
-            .filter(|i| named_target || scope.reference(i.owner))
-            .collect();
         let found: Vec<(Code, String, String, bool, Finding)> = mine
             .into_par_iter()
             .flat_map_iter(|it| {
@@ -3958,6 +3999,23 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
     out.into_values().collect()
 }
 
+/// How far past a rule's reach an edit's check seeks silk near what it
+/// names (ryueda 23.E): far more than a body's arcs stray from its shape.
+const SOUGHT_SLACK_NM: i64 = 1_000_000;
+
+/// `r` grown by `by` every way.
+fn grown_by(r: ryu_board::geom::Rect, by: i64) -> ryu_board::geom::Rect {
+    ryu_board::geom::Rect {
+        min: ryu_board::geom::Point::new(r.min.x.saturating_sub(by), r.min.y.saturating_sub(by)),
+        max: ryu_board::geom::Point::new(r.max.x.saturating_add(by), r.max.y.saturating_add(by)),
+    }
+}
+
+/// Whether two boxes share a point.
+fn meets(a: &ryu_board::geom::Rect, b: &ryu_board::geom::Rect) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+}
+
 /// Silk of two owners on one layer touching, or nearer than the larger of
 /// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
 /// widened from designators to all silk). An owner's own art and fields
@@ -3983,21 +4041,47 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
             Some(h)
         }
     };
+    let reach = rules.widest_silk();
+    // And of the rest, only those that could pair with a named one: within
+    // its reach of one's bounds, and a millimetre over for the bodies'
+    // arcs, so every pair a whole search finds with a named end is found.
+    let sought: Vec<bool> = match &hot {
+        None => vec![true; items.len()],
+        Some(h) => {
+            let near: Vec<ryu_board::geom::Rect> = h
+                .iter()
+                .filter_map(|&i| items[i].shape.bounds())
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect();
+            items
+                .par_iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    h.contains(&i)
+                        || it
+                            .shape
+                            .bounds()
+                            .is_none_or(|b| near.iter().any(|n| meets(n, &b)))
+                })
+                .collect()
+        }
+    };
     let opts = BodyOptions::default();
-    let bodies: Vec<Body> = items
+    let bodies: Vec<Option<Body>> = items
         .par_iter()
-        .map(|i| Body::of_shape(i.shape, &opts))
+        .zip(sought.par_iter())
+        .map(|(i, &w)| w.then(|| Body::of_shape(i.shape, &opts)))
         .collect();
     let index = ryu_copper::index::Index::from_bodies(
         2,
         bodies
             .iter()
             .enumerate()
-            .map(|(i, b)| (i, items[i].side, b.clone()))
+            .filter_map(|(i, b)| Some((i, items[i].side, b.clone()?)))
             .collect(),
         opts,
     );
-    let reach = rules.widest_silk();
+    let body = |i: usize| bodies[i].as_ref().expect("a paired item was sought");
     let labels = rules.labels();
     let mut best: BTreeMap<SilkKey, (i64, Finding)> = BTreeMap::new();
     for side in 0..2 {
@@ -4032,11 +4116,11 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     )),
                 );
                 let need = if y.value > x.value { y } else { x };
-                let v = near_rule(&bodies[p.a], &bodies[p.b], need.value);
+                let v = near_rule(body(p.a), body(p.b), need.value);
                 if v == Verdict::No {
                     return None;
                 }
-                let d = measure::distance(&bodies[p.a], &bodies[p.b]).map_or(0, |d| d.nm);
+                let d = measure::distance(body(p.a), body(p.b)).map_or(0, |d| d.nm);
                 let (a, b) = if a.owner <= b.owner { (a, b) } else { (b, a) };
                 let label = |o: &str| o.split_once(':').map_or(o, |x| x.1).to_owned();
                 // The designator moved, as its part places it: `--ref-at` is
@@ -6560,6 +6644,26 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     let _unused = super::rules::apply_waivers(&mut out, &rules.file.waivers, b.id.as_str());
     out.retain(|f| f.code == Code::DrcViaInPad);
     Ok(out)
+}
+
+/// [`via_in_pad_of`] from a check of the same shapes, which holds their
+/// connectivity and rules already (ryueda 23.E: an import update's
+/// carried check), with `b`'s own severities and waivers: the check's
+/// rules may hold other waivers, which no shape reads.
+pub fn via_in_pad_in(c: &BoardCheck, b: &BoardFiles) -> Vec<Finding> {
+    let mut out = via_in_pad(&c.conn, &c.shapes, &c.rules, Scope::All);
+    sort(&mut out);
+    let mut out = unique(out);
+    let file = b
+        .rules
+        .as_ref()
+        .and_then(|r| r.item.as_ref().ok())
+        .cloned()
+        .unwrap_or_default();
+    super::rules::apply_severity(&mut out, &file.severity);
+    let _unused = super::rules::apply_waivers(&mut out, &file.waivers, b.id.as_str());
+    out.retain(|f| f.code == Code::DrcViaInPad);
+    out
 }
 
 /// The board's findings now, if it checks (its design flattens).

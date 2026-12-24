@@ -244,19 +244,20 @@ pub fn via_in_pad(
             },
             None => (&view, b),
         };
+        let forking = crate::profile::stage("import.via_in_pad.fork");
         let prepared = match fork_to(session, sv, sb)? {
             Some(live) => Prepared::Fork(live),
             None => Prepared::Shapes(Arc::new(crate::board::shapes::build(&view, b)?)),
         };
-        let shapes = match &prepared {
-            Prepared::Fork(live) => live.check().shapes.clone(),
-            Prepared::Shapes(s) => s.clone(),
+        drop(forking);
+        let _judging = crate::profile::stage("import.via_in_pad.rule");
+        // The fork's connectivity and rules, the plan's waivers.
+        let found = match &prepared {
+            Prepared::Fork(live) => crate::board::drc::via_in_pad_in(live.check(), b),
+            Prepared::Shapes(s) => crate::board::drc::via_in_pad_of(&view, b, s)?,
         };
         let found: Vec<crate::board::drc::Finding> =
-            crate::board::drc::via_in_pad_of(&view, b, &shapes)?
-                .into_iter()
-                .filter(|f| f.waived.is_none())
-                .collect();
+            found.into_iter().filter(|f| f.waived.is_none()).collect();
         built.insert(bid.clone(), prepared);
         if !found.is_empty() {
             let path = crate::source::join(
