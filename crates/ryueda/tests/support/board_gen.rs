@@ -489,6 +489,9 @@ fn rules_of(
         let p = ryueda::board::preset::JLC_2L;
         let floor = p.clearance_nm;
         let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        // ryueda 16.F: inert routing keys within the 64 (a via count no
+        // net reaches, any corner, the outer layers, a creepage under
+        // the pads' gap), so their lookups take the scoped path too.
         // ryueda 16.E: 16 part classes, a component spacing matrix, and
         // within the 64 rules part-class scopes, under_parts and region
         // scopes over the 8 rooms (Spec::bar()'s parts are 5 by 3 mm
@@ -500,7 +503,7 @@ fn rules_of(
             r["part_classes"][format!("cls{k}")] = json!({"part": format!("R{}", k + 1)});
             r["scoped"][format!("part{k}")] = if k % 2 == 0 {
                 json!({"priority": k, "scope": {"part_class": format!("cls{k}")},
-                    "set": {"clearance_nm": c}})
+                    "set": {"clearance_nm": c, "vias_max": 1000}})
             } else {
                 json!({"priority": k, "scope": {"part": format!("R{}", k + 1)},
                     "set": {"clearance_nm": c, "under_parts": "warn"}})
@@ -512,7 +515,8 @@ fn rules_of(
             };
             r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
                 "scope": layer,
-                "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
+                "set": {"track_width_nm": p.track_width_min_nm + k * UM,
+                    "corners": {"style": "any"}, "layers_allowed": ["top", "bottom"]}});
             // ryueda 16.C: 16 on planes and pours, with its plane keys, so
             // the fill and DRC take the by-subject path.
             let scope = if k % 2 == 0 {
@@ -524,7 +528,7 @@ fn rules_of(
                 "set": {"plane_clearance_nm": c, "connect": {"spokes": 4, "angle": 45}}});
             r["scoped"][format!("pair{k}")] = json!({"priority": 48 + k,
                 "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
-                "set": {"clearance_by": {"smd_pad/via": c}}});
+                "set": {"clearance_by": {"smd_pad/via": c}, "creepage_nm": c}});
         }
         return Some(r);
     }
@@ -653,7 +657,12 @@ pub fn write(dir: &Path, s: &Spec) {
             patch(&format!("blocks/ch/nets/n{i}.json"), &|b| {
                 b.insert("class".into(), json!("slow"));
             });
-            put(dir, "classes/slow.json", "ryueda.class", json!({"name": "SLOW"}));
+            put(
+                dir,
+                "classes/slow.json",
+                "ryueda.class",
+                json!({"name": "SLOW"}),
+            );
         }
         Some(Fault::Unconnected) => {
             assert_eq!(s.channels, 1, "Unconnected is drawn on one channel");

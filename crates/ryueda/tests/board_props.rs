@@ -381,8 +381,8 @@ fn routing_faults_give_exactly_their_findings() {
             assert!(f.is_empty(), "seed {seed}: {f:#?}");
         }
         let straight = (0..base.count())
-            .find(|&n| base.straight(n) && base.straight(n + 1) && spec_same_row(&base, n + 1))
-            .expect("two straight connections");
+            .find(|&n| base.straight(n) && spec_same_row(&base, n + 1))
+            .expect("a straight connection before another in its row");
         let vias = (0..base.count() - 1)
             .find(|&n| base.by_vias(n))
             .expect("a connection by vias");
@@ -420,6 +420,27 @@ fn routing_faults_give_exactly_their_findings() {
             }
         }
     }
+}
+
+/// ryueda 16.F: `Spec::bar()`'s 64 scoped rules, carrying 16.F's keys
+/// (plan 1664 Task 24), are inert: the bar's board says what it says
+/// without them, so the bar times lookups, not findings.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: the bar's board")]
+fn the_bars_scoped_rules_are_inert() {
+    let codes_of = |scoped_many: bool| {
+        let f = check(&Spec {
+            scoped_many,
+            ..Spec::bar()
+        });
+        let mut c: Vec<String> = f
+            .iter()
+            .map(|x| format!("{:?} {:?}", x.code, x.refs))
+            .collect();
+        c.sort();
+        c
+    };
+    assert_eq!(codes_of(true), codes_of(false));
 }
 
 /// ryueda 16.B: mask, paste and designator faults on seeded boards each
@@ -1456,15 +1477,16 @@ fn live_equals_a_rebuild_after_every_edit() {
             spec
         };
         // And every fourth seed but three routes under 16.F's rules: two
-        // vias a net, 45° corners, a parallel run, a via stub, a
-        // creepage over the pads' gap and the outer layers only.
+        // vias a net, 90° corners, a parallel run (within 1.5 mm, which
+        // the rows' gap clears but a shifted track may not), a via stub,
+        // a creepage over the pads' gap and the outer layers only.
         let routed = seed % 4 == 1;
         let spec = if routed {
             let mut r = spec.rules.clone().unwrap_or_else(|| serde_json::json!({}));
             let d = &mut r["defaults"];
             d["vias_max"] = serde_json::json!(2);
-            d["corners"] = serde_json::json!({"style": "45"});
-            d["parallel"] = serde_json::json!([{"gap_nm": 400_000, "length_max_nm": 1_000_000}]);
+            d["corners"] = serde_json::json!({"style": "90"});
+            d["parallel"] = serde_json::json!([{"gap_nm": 1_500_000, "length_max_nm": 500_000}]);
             d["via_stub_max_nm"] = serde_json::json!(100_000);
             d["creepage_nm"] = serde_json::json!(450_000);
             d["layers_allowed"] = serde_json::json!(["top", "bottom"]);

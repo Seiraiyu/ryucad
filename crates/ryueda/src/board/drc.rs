@@ -6499,10 +6499,9 @@ const RULES: [Rule; 50] = [
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         via_styles_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
-    |c| {
-        let f = Find::new(&c.conn.built, c.shapes, c.scope);
-        via_counts(&f, c.board, c.rules)
-    },
+    // Whole-board: its findings aren't kept across an edit (not in
+    // `SCOPED`), so it counts every via, not the dirty ones.
+    |c| via_counts(&Find::whole(c.shapes), c.board, c.rules),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         corners_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
