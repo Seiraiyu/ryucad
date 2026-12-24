@@ -760,6 +760,7 @@ mod tests {
                 jumper: None,
                 jumper_kind: None,
                 assembly: Default::default(),
+                unconnected: Default::default(),
             },
             Some(fp),
         )

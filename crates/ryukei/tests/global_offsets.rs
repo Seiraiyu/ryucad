@@ -768,6 +768,9 @@ fn elliptic_prism_shrinks_still_refused() {
 /// #1720: the elliptic prism shrunk past its ends and grown back by as
 /// much: the shrunk prism is convex, so it grows by Steiner's formula
 /// from its section's area and perimeter, and lies inside the original.
+/// By 0.42 (about 15 s); by 0.45 took about 12 minutes, in the grow and
+/// the grown body's self-intersection check (#2066), and is in
+/// `fold_offset_props`' census.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -777,7 +780,7 @@ fn an_elliptic_prism_shrunk_and_grown_back() {
     use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
     use ryukei_testkit::folds::{elliptic_prism, eroded_ellipse};
     use ryukei_testkit::prisms::grown_volume;
-    let (a, b, h, d) = (1.0, 0.6, 1.0, 0.45);
+    let (a, b, h, d) = (1.0, 0.6, 1.0, 0.42);
     let p = elliptic_prism(K, a, b, h).unwrap();
     let (shrunk, _) = offset_body(OFF, &p, &by(-d)).unwrap();
     let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(d)).unwrap();

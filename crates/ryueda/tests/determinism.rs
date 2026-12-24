@@ -61,7 +61,7 @@ mod usb_si;
 
 use assert_cmd::Command;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// The golden file: a hash per name, compared or (with `UPDATE_GOLDEN=1`)
@@ -1947,21 +1947,28 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
 /// The board's IPC-2581 file (ryueda 9.A) at a fixed time, hashed as an
 /// exported file is.
 fn ipc2581_hash(board: &Path, threads: usize, id: &str) -> String {
-    ryueda(
-        board,
-        threads,
-        &[
-            "board",
-            "export",
-            id,
-            "--out",
-            "ipc",
-            "--format",
-            "ipc2581",
-            "--time-stamp",
-            "2026-01-01T00:00:00Z",
-        ],
-    );
+    ipc2581_hash_with(board, threads, id, &[])
+}
+
+/// [`ipc2581_hash`] of a board DRC finds errors on.
+fn ipc2581_hash_allowing(board: &Path, threads: usize, id: &str) -> String {
+    ipc2581_hash_with(board, threads, id, &["--allow-errors"])
+}
+
+fn ipc2581_hash_with(board: &Path, threads: usize, id: &str, extra: &[&str]) -> String {
+    let mut args = vec![
+        "board",
+        "export",
+        id,
+        "--out",
+        "ipc",
+        "--format",
+        "ipc2581",
+        "--time-stamp",
+        "2026-01-01T00:00:00Z",
+    ];
+    args.extend_from_slice(extra);
+    ryueda(board, threads, &args);
     let f = std::fs::read_dir(board.join("ipc"))
         .unwrap()
         .flatten()
@@ -2816,6 +2823,360 @@ fn pairs_and_lengths(golden: &mut Golden, at: &Path) {
     golden
         .got
         .insert("board.route.pair.copper-top.gbr".into(), gerber);
+}
+
+/// ryueda 16.F's routing and electrical rules on the four-layer
+/// breakout (plan 1664 Task 25): every 16.F rule set and a fault of each
+/// it can hold, on one thread and eight. It records DRC, `rules show`,
+/// `rules explain` on a back-drilled via and on a parallel pair, sda's
+/// scheduled ratsnest, the creepage finding's path, and the back-drill's
+/// Excellon and IPC-2581 bytes.
+fn route_rules(golden: &mut Golden, at: &Path) {
+    let id = breakout_board::BOARD;
+    let mut first: Option<(BTreeMap<String, Value>, BTreeMap<String, String>)> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
+        breakout_at(&board);
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        for args in FOUR {
+            ryueda(&board, threads, args);
+        }
+        let run = |args: &[&str]| ryueda(&board, threads, args);
+        // A via of sda's carried on to in1 (its barrel below in1 a stub),
+        // and one of scl's carried to in1 and back-drilled from below.
+        for (net, at, to, via) in [
+            ("sda", "7.7,9.31", "6.2,9.31", "sda_in1"),
+            ("scl", "4.0,6.525", "4.0,8.2", "scl_in1"),
+        ] {
+            run(&[
+                "board",
+                "via",
+                "add",
+                id,
+                "--net",
+                net,
+                "--at",
+                at,
+                "--id",
+                via,
+                "--allow-errors",
+            ]);
+            run(&[
+                "board",
+                "track",
+                "add",
+                id,
+                "--net",
+                net,
+                "--layer",
+                "in1",
+                "--path",
+                at,
+                to,
+                "--id",
+                &format!("{via}_t"),
+                "--allow-errors",
+            ]);
+        }
+        run(&[
+            "board",
+            "via",
+            "edit",
+            id,
+            "scl_in1",
+            "--backdrill",
+            "in1",
+            "--allow-errors",
+        ]);
+        // A class of sda's with a delay it overruns.
+        run(&["class", "add", "Fast", "--id", "fast"]);
+        run(&["net", "edit", "breakout/sda", "--class", "fast"]);
+        run(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            "--class",
+            "fast",
+            "length.delay_max=1",
+        ]);
+        // Every 16.F key: the board's defaults, and each net's own.
+        run(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            "corners=45",
+            "parallel=0.6mm,1mm",
+            "via_stub_max=0.1mm",
+            "routing_priority=3",
+            "match_groups.bus={\"nets\":[\"sda\",\"scl\"],\"tolerance_nm\":100000}",
+        ]);
+        let scoped: &[(&str, &str, &str)] = &[
+            (
+                "scl_layers",
+                r#"{"net":"scl"}"#,
+                "layers_allowed=bottom,in1",
+            ),
+            (
+                "gnd_vias",
+                r#"{"net":"rail:gnd"}"#,
+                "via_styles=small,0.2,0.45",
+            ),
+            ("gnd_count", r#"{"net":"rail:gnd"}"#, "vias_max=2"),
+            (
+                "sda_topology",
+                r#"{"net":"sda"}"#,
+                "topology=daisy_chain;J1/4,R1/1,U1/3",
+            ),
+            ("sda_stub", r#"{"net":"sda"}"#, "stub_max=0.1mm"),
+            ("v33_exposed", r#"{"net":"rail:v3v3"}"#, "exposed_max=1mm"),
+            // A fly-by with no terminator to end it.
+            (
+                "scl_fly_by",
+                r#"{"net":"scl"}"#,
+                "topology=fly_by;U1/4,R2/1,J1/3",
+            ),
+        ];
+        for (k, (name, scope, set)) in scoped.iter().enumerate() {
+            let priority = (k + 1).to_string();
+            run(&[
+                "board",
+                "rules",
+                "add",
+                id,
+                name,
+                "--scope",
+                scope,
+                "--priority",
+                &priority,
+                set,
+            ]);
+        }
+        run(&[
+            "board",
+            "rules",
+            "add",
+            id,
+            "hv",
+            "--scope",
+            r#"{"net":"rail:vin"}"#,
+            "--scope2",
+            r#"{"net":"rail:gnd"}"#,
+            "--priority",
+            "10",
+            "creepage=3mm",
+        ]);
+        let mut got = BTreeMap::new();
+        // Errors among them: the envelope, as `check_failed` gives it.
+        let drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let said: BTreeSet<&str> = drc["error"]["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        // Every 16.F code but the pairs' and pin_unconnected (the breakout
+        // has no pair, and every pin a net): those have their seeded faults
+        // in board_props.
+        for code in [
+            "route_layer",
+            "drc_via_style",
+            "route_via_count",
+            "route_corner",
+            "route_topology",
+            "route_stub",
+            "route_exposed",
+            "route_parallel",
+            "via_stub",
+            "drc_delay",
+            "drc_length",
+            "drc_creepage",
+        ] {
+            assert!(said.contains(code), "no {code}: {said:?}");
+        }
+        got.insert("drc".to_owned(), drc);
+        let mut show = run(&["board", "rules", "show", id]);
+        if let Some(o) = show.as_object_mut() {
+            o.remove("revision");
+        }
+        got.insert("rules.show".to_owned(), show);
+        got.insert(
+            "explain.backdrill".to_owned(),
+            run(&["board", "rules", "explain", id, "via/scl_in1"]),
+        );
+        got.insert(
+            "explain.parallel".to_owned(),
+            run(&["board", "rules", "explain", id, "track/sda", "track/scl"]),
+        );
+        // R1's branch taken away: sda's ratsnest follows its schedule.
+        run(&["board", "track", "delete", id, "sda_r1", "--allow-errors"]);
+        let mut rats = run(&["board", "ratsnest", id, "--net", "sda"]);
+        if let Some(o) = rats.as_object_mut() {
+            o.remove("revision");
+        }
+        got.insert("ratsnest.sda".to_owned(), rats);
+        run(&["board", "export", id, "--out", "fab", "--allow-errors"]);
+        let mut exported = BTreeMap::new();
+        for e in std::fs::read_dir(board.join("fab")).unwrap().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            exported.insert(
+                name.clone(),
+                export_hash(&name, &std::fs::read(e.path()).unwrap()),
+            );
+        }
+        exported.insert(
+            "ipc2581.xml".to_owned(),
+            ipc2581_hash_allowing(&board, threads, id),
+        );
+        match &first {
+            None => first = Some((got, exported)),
+            Some(one) => assert_eq!(&(got, exported), one, "one thread and eight"),
+        }
+    }
+    let (got, exported) = first.unwrap();
+    for (k, v) in &got {
+        golden.json(&format!("board.route_rules.{k}"), v);
+    }
+    for (name, hash) in exported {
+        golden
+            .got
+            .insert(format!("board.route_rules.export.{name}"), hash);
+    }
+}
+
+/// ryueda 16.G's test points and SI limits on the breakout: J1's
+/// footprint flagged a test point (its four pads), a via on scl a test
+/// point by `testpoint_pads`, a style its pads and the via break (size,
+/// spacing, to the edge), every rail needing one at each end and a net
+/// holding at most one (scl holds two); and sda driven, with every SI
+/// limit set past its measure. Records the DRC envelope, `rules show`,
+/// `rules explain` on the via, and `board si run`'s answer (with `far`)
+/// and findings, the same on one thread and eight.
+fn testpoints(golden: &mut Golden, at: &Path) {
+    let id = breakout_board::BOARD;
+    let mut first: Option<BTreeMap<String, Value>> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("t{threads}")).join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        ryueda(&board, 1, &["init", "--no-agents-md"]);
+        breakout_at(&board);
+        for args in breakout_board::script() {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(&board, threads, &args);
+        }
+        let run = |args: &[&str]| ryueda(&board, threads, args);
+        let st = r#"{"layers": [{"kind": "copper", "thickness_nm": 35000},
+            {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000,
+             "er_at_hz": 1000000000},
+            {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}"#;
+        run(&["board", "edit", id, "--stackup", st]);
+        run(&["footprint", "edit", "pinheader_1x04", "--flag", "testpoint"]);
+        run(&[
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "scl",
+            "--at",
+            "4.0,6.525",
+            "--id",
+            "tp_scl",
+            "--allow-errors",
+        ]);
+        run(&[
+            "board",
+            "rules",
+            "set",
+            id,
+            r#"testpoint_pads={"all":[{"kind":"via"},{"net":"scl"}]}"#,
+            "testpoint=size_min=2mm,spacing_min=3mm,to_edge_min=2mm",
+            "testpoint_max=1",
+        ]);
+        run(&[
+            "board",
+            "rules",
+            "add",
+            id,
+            "rails",
+            "--scope",
+            r#"{"any":[{"net":"rail:vin"},{"net":"rail:v3v3"},{"net":"rail:gnd"}]}"#,
+            "--priority",
+            "1",
+            "testpoint_required=each_end",
+        ]);
+        run(&[
+            "board",
+            "si",
+            "channel",
+            "add",
+            id,
+            "--net",
+            "sda",
+            "--from",
+            "U1/3",
+            "--to",
+            "J1/4",
+            "--id",
+            "sda",
+            "--drive",
+            r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V", "low": "0.3 V"}"#,
+            "--limits",
+            r#"{"overshoot_max_ppm": 0, "undershoot_max_ppm": 0, "top_min_ppm": 1000000,
+                "base_max_ppm": 0, "flight_max": "1 ps", "slope_min_v_per_ns": "1000"}"#,
+        ]);
+        let mut got = BTreeMap::new();
+        let drc = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let said: BTreeSet<&str> = drc["error"]["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        for code in ["testpoint_style", "testpoint_missing", "testpoint_extra"] {
+            assert!(said.contains(code), "no {code}: {said:?}");
+        }
+        got.insert("drc".to_owned(), drc);
+        let mut show = run(&["board", "rules", "show", id]);
+        if let Some(o) = show.as_object_mut() {
+            o.remove("revision");
+        }
+        got.insert("rules.show".to_owned(), show);
+        got.insert(
+            "explain.via".to_owned(),
+            run(&["board", "rules", "explain", id, "via/tp_scl"]),
+        );
+        let si = run(&["board", "si", "run", id]);
+        let found: BTreeSet<&str> = si["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["code"].as_str())
+            .collect();
+        for code in [
+            "si_signal_top",
+            "si_signal_base",
+            "si_flight_time",
+            "si_slope",
+        ] {
+            assert!(found.contains(code), "no {code}: {found:?}");
+        }
+        assert!(si["channels"][0]["far"].is_object(), "{si}");
+        got.insert("si".to_owned(), si);
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    for (k, v) in &first.unwrap() {
+        golden.json(&format!("board.testpoint.{k}"), v);
+    }
 }
 
 /// `ryu_board::impedance` on a fixed grid of inputs, bit for bit (design
@@ -4019,6 +4380,8 @@ fn the_boards_are_bit_exact() {
     routes(&mut golden, &dir.path().join("routes"));
     impedance_grid(&mut golden);
     pairs_and_lengths(&mut golden, &dir.path().join("pairs"));
+    route_rules(&mut golden, &dir.path().join("route_rules"));
+    testpoints(&mut golden, &dir.path().join("testpoints"));
     footprint_section(&mut golden, &dir.path().join("footprints"));
     golden.finish();
 }

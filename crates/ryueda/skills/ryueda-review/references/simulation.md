@@ -51,6 +51,17 @@ ryueda board si run main --out si
 
 SI needs the dielectrics' εr (`er_ppm`) in the board's stackup; without it a run is refused (`si_network_invalid`). A channel is a net from a driver pad to a receiver pad. `board si run` models it from the stackup and the routing, writes its results (with Touchstone files) under `--out`, and answers `passed`. `board drc main --si` lists SI findings beside DRC's.
 
+A channel may name its driver (16.G): `--drive '{"impedance":"25 ohm","rise":"500 ps","swing":"3.3 V","low":"0 V"}'` (`low` 0 V without), a linear single-ended source at `from` whose impedance closes that end. The run then answers `far`: the far end's settled `top_v` and `base_v` (from DC), `peak_v`, `ringback_v`, `flight_ps` (its 50 % point after the driver's), `slope_v_per_ns` (10 to 90 %), `t10_ps` and `t90_ps`. Limits judged on it, each needing the drive:
+
+- `overshoot_max_ppm` and `undershoot_max_ppm` (millionths of the far end's settled step, up to 10,000,000): `si_overshoot`, `si_undershoot`.
+- `top_min_ppm` and `base_max_ppm` (millionths of the drive's swing): `si_signal_top`, `si_signal_base`.
+- `flight_max` (a time) and `slope_min_v_per_ns` (a number): `si_flight_time`, `si_slope`; a far end that never reaches half way gives them with `reason: "no_edge"`.
+
+```sh run=divider
+ryueda board si channel edit main out --drive '{"impedance":"25 ohm","rise":"500 ps","swing":"3.3 V"}' --limits '{"top_min_ppm":400000,"flight_max":"2 ns","slope_min_v_per_ns":"0.5"}'
+ryueda board si run main --channel out
+```
+
 ## Power integrity (PI)
 
 ```sh run=divider

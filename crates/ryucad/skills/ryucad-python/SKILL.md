@@ -1,6 +1,6 @@
 ---
 name: ryucad-python
-description: "Use when scripting a ryucad build in Python, building a part with more than a few features, building several parts, or rebuilding parts from parameters: pip install ryucad, one part.ensure per part in one batch, reading answers, errors, and the request shapes."
+description: "Use when scripting a ryucad build in Python, building a part with more than a few features, building several parts, or rebuilding parts from parameters, or writing a part in build123d's builder idiom (ryucad.build): pip install ryucad, one part.ensure per part in one batch, reading answers, errors, and the request shapes."
 ---
 
 # Building with the Python client
@@ -142,6 +142,7 @@ with ryucad.connect(".") as cad:
 
 | To | Read |
 |---|---|
+| A part in build123d's builder idiom (`ryucad.build`) | `references/build.md` (`ryucad docs python/build`) |
 | The shapes of the ops a build uses | `references/ops.md` (`ryucad docs ops`) |
 | Errors as exceptions, and their fixes | `references/errors.md` (`ryucad docs python/errors`) |
 | The loop and the CLI | `ryucad docs start` |

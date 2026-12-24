@@ -445,6 +445,22 @@ pub(crate) fn corners_of(ask: &Value) -> Result<Corners> {
     }
 }
 
+/// `--corners`, else the net's `corners` rule's style (ryueda 16.F;
+/// `any` is the router's 45), else 45.
+pub(crate) fn corners_for(ask: &Value, rules: &super::rules::Rules, net: &str) -> Result<Corners> {
+    use super::rules::CornerStyle;
+    if field(ask, "corners").is_some() {
+        return corners_of(ask);
+    }
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Track);
+    Ok(match rules.corners_of(&s).map(|(c, _)| c.style) {
+        Some(CornerStyle::Deg90) => Corners::Deg90,
+        Some(CornerStyle::Arc) => Corners::Arc,
+        _ => Corners::Deg45,
+    })
+}
+
 /// `--posture`: straight (the default) or diagonal.
 pub(crate) fn posture_of(ask: &Value) -> Result<Posture> {
     match field(ask, "posture").and_then(Value::as_str) {
@@ -633,8 +649,18 @@ fn route_by_id(
             "layer",
         ));
     }
+    // The net's routing layers (ryueda 16.F): a route, or a via step,
+    // on a layer its rule leaves out is refused, naming the layers it
+    // allows.
+    let limit = rule_layers(&check.rules, &net, n);
+    off_rule(&check.rules, &net, n, layer, "layer")?;
     // The steps.
     let (steps, spans, cur) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    for s in &steps {
+        if let Step::Via { layer: l, .. } = s {
+            off_rule(&check.rules, &net, n, *l, "to_layer")?;
+        }
+    }
     let search = search_of(ask, mode)?;
     let given_steps = !steps.is_empty();
     // An end on another layer: searched to by vias when search may run
@@ -671,8 +697,17 @@ fn route_by_id(
         .map(|l| given.unwrap_or_else(|| rules.track_width_on(Some(net.as_str()), l).value))
         .collect();
     let width = widths[layer];
-    let (via, _) = rules.via_default(Some(net.as_str()));
-    let corners = corners_of(ask)?;
+    // ryueda 16.F: the style asked for, else the net's default.
+    let style = via_style_of(rules, &net, field(ask, "via_style").and_then(Value::as_str))?;
+    let via = style.map_or_else(
+        || rules.via_default(Some(net.as_str())).0,
+        |s| super::rules::ViaRule {
+            drill_nm: s.drill_nm,
+            diameter_nm: s.diameter_nm,
+        },
+    );
+    spans_in_styles(rules, &net, &spans, n)?;
+    let corners = corners_for(ask, rules, &net)?;
     let posture = posture_of(ask)?;
     let radius = match field(ask, "radius") {
         Some(v) => super::route::positive(v, unit, "radius")?,
@@ -698,8 +733,23 @@ fn route_by_id(
         mode,
         prefix: field(ask, "id").and_then(Value::as_str).map(str::to_owned),
         blind: check.preset.blind_vias,
+        rule_layers: limit.as_ref().map(|(m, _, s)| (m.clone(), s.clone())),
     };
-    let _ = spans;
+    // An end only on layers the rule leaves out: no route can reach it.
+    if let Some((mask, names, source)) = &limit
+        && !ctx.ends.iter().any(|&l| mask[l])
+    {
+        return Err(Error::new(
+            Code::RouteNoRoom,
+            format!(
+                "{} is on no layer {source} routes {net} on ({})",
+                to.text,
+                names.join(", ")
+            ),
+        )
+        .with("rule", source.as_str())
+        .with("allowed", names.clone()));
+    }
     drop(check);
     if let Some(k) = candidates_of(ask)? {
         return candidates(
@@ -805,6 +855,129 @@ pub(crate) struct Ctx {
     pub(crate) prefix: Option<String>,
     /// The preset drills blind and buried vias.
     pub(crate) blind: bool,
+    /// The layers the net's `layers_allowed` rule leaves it (ryueda
+    /// 16.F), by index, and the rule's source; `None` when none limits it.
+    pub(crate) rule_layers: Option<(Vec<bool>, String)>,
+}
+
+/// A route of `net` on layer `l` its `layers_allowed` rule leaves out
+/// (ryueda 16.F): refused on `param`, naming the layers it allows.
+pub(crate) fn off_rule(
+    rules: &super::rules::Rules,
+    net: &str,
+    n: usize,
+    l: usize,
+    param: &str,
+) -> Result<()> {
+    match rule_layers(rules, net, n) {
+        Some((mask, names, source)) if !mask[l] => Err(invalid(
+            format!(
+                "{source} routes {net} on {} only, not {}",
+                names.join(", "),
+                CopperLayer::at(l, n).short()
+            ),
+            param,
+        )
+        .with("allowed", names)
+        .with("rule", source)),
+        _ => Ok(()),
+    }
+}
+
+/// The via style `net`'s vias take (ryueda 16.F): the one `asked` for,
+/// which its resolved `via_styles` must hold (refused `invalid_param`
+/// naming the ones it has), else its first; `None` with no styles.
+pub(crate) fn via_style_of(
+    rules: &super::rules::Rules,
+    net: &str,
+    asked: Option<&str>,
+) -> Result<Option<super::rules::ViaStyle>> {
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Via);
+    let styles = rules.via_styles_of(&s).map(|(v, _)| v).unwrap_or_default();
+    match asked {
+        None => Ok(styles.into_iter().next()),
+        Some(id) => match styles.iter().find(|v| v.id == id) {
+            Some(v) => Ok(Some(v.clone())),
+            None => Err(invalid(
+                format!(
+                    "{net} has no via style {id}{}",
+                    if styles.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            ": its styles are {}",
+                            styles
+                                .iter()
+                                .map(|v| v.id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    }
+                ),
+                "via_style",
+            )
+            .with(
+                "known",
+                styles.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
+            )),
+        },
+    }
+}
+
+/// Via steps whose span (by index, of `n`) no style of `net`'s holds
+/// (ryueda 16.F): refused before any search, naming the styles' spans.
+pub(crate) fn spans_in_styles(
+    rules: &super::rules::Rules,
+    net: &str,
+    spans: &[(usize, usize)],
+    n: usize,
+) -> Result<()> {
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Via);
+    let Some((styles, source)) = rules.via_styles_of(&s) else {
+        return Ok(());
+    };
+    let span_of = |v: &super::rules::ViaStyle| {
+        let at = |l: &Option<String>, d: usize| {
+            l.as_ref()
+                .and_then(|t| CopperLayer::parse_short(t, n))
+                .and_then(|c| c.index(n))
+                .unwrap_or(d)
+        };
+        (at(&v.from, 0), at(&v.to, n - 1))
+    };
+    for (i, sp) in spans.iter().enumerate() {
+        if !styles.iter().any(|v| span_of(v) == *sp) {
+            let (a, b) = (
+                CopperLayer::at(sp.0, n).short(),
+                CopperLayer::at(sp.1, n).short(),
+            );
+            return Err(invalid(
+                format!(
+                    "via step {i} spans {a} to {b}, which no via style of {net}'s ({source}) does"
+                ),
+                "steps",
+            )
+            .with(
+                "known",
+                styles.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The layers `net`'s tracks may be on by its `layers_allowed` rule
+/// (ryueda 16.F): the mask, the names and the level that set them.
+pub(crate) fn rule_layers(
+    rules: &super::rules::Rules,
+    net: &str,
+    n: usize,
+) -> Option<(Vec<bool>, Vec<String>, String)> {
+    let mut s = rules.subject_net(Some(net));
+    s.kind = Some(crate::query::Kind::Track);
+    rules.layer_mask_of(&s, n)
 }
 
 /// `candidates`: how many routes to answer without writing, 1 to
@@ -1032,6 +1205,7 @@ impl Ctx {
             mode: Mode::Walkaround,
             prefix: None,
             blind: check.preset.blind_vias,
+            rule_layers: rule_layers(&check.rules, net, n).map(|(m, _, s)| (m, s)),
         }
     }
 }
@@ -1110,10 +1284,16 @@ pub(crate) fn search_layers(pours: &[super::pour::PourInfo], ctx: &Ctx) -> Vec<b
             allowed[l] = false;
         }
     }
+    let rule = |l: usize| ctx.rule_layers.as_ref().is_none_or(|(m, _)| m[l]);
     if !ctx.ends.iter().any(|&l| allowed[l]) {
         for &l in &ctx.ends {
             allowed[l] = true;
         }
+    }
+    // The net's own rule (ryueda 16.F) holds over everything: a layer it
+    // leaves out is never searched, its end layers included.
+    for (l, a) in allowed.iter_mut().enumerate() {
+        *a = *a && rule(l);
     }
     allowed
 }
@@ -1335,12 +1515,22 @@ pub(crate) fn build_over(
         caps: Caps::DEFAULT,
         via_prefer,
     };
+    // ryueda 16.F: the net's neck rule, which the router may neck by
+    // where its full width is refused.
+    let neck = {
+        let mut s = check.rules.subject_net(Some(net));
+        s.kind = Some(crate::query::Kind::Track);
+        check.rules.neck_of(&s).map(|(r, _)| ryu_route::neck::Neck {
+            width: r.width_min_nm,
+            length_max: r.length_max_nm,
+        })
+    };
     let go = |w: &RouteWorld| {
         let world = ryu_route::world::Overlay {
             base: w,
             added: &seen,
         };
-        ryu_route::route::route(&ask, &world, w).map_err(Box::new)
+        ryu_route::neck::route_necked(&ask, neck, &world, w).map_err(Box::new)
     };
     let (base, routed, crossed) = two_pass(base, || world_of(false), go, rnet)?;
     drop(route_stage);
@@ -1385,6 +1575,7 @@ pub(crate) fn build_over(
         made_v.insert(vid.to_string());
         let through = (*lo, *hi) == (0, n - 1);
         let v = Via {
+            backdrill: None,
             layers: Default::default(),
             unused: Default::default(),
             net: net.clone(),
@@ -1480,10 +1671,12 @@ fn fixed(
 /// Findings a route, pair, tune, drag or via move doesn't settle by
 /// itself (design 1036: "pairs and length rules aren't legality"): they
 /// show in the answer's delta, and the agent tunes.
-pub(crate) const NOT_LEGALITY: [Code; 9] = [
+pub(crate) const NOT_LEGALITY: [Code; 10] = [
     Code::NetOpen,
     Code::CopperDangling,
     Code::DrcLength,
+    // ryueda 16.F: a delay is a length by another measure.
+    Code::DrcDelay,
     Code::DrcPairSkew,
     Code::DrcPairUncoupled,
     Code::DrcPairGap,

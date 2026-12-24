@@ -79,6 +79,11 @@ class BuildPart:
         self._counts: dict[str, int] = {}
         self._token: Any = None
         self.lines: dict[str, str] = {}
+        # Sketches and locations (ryucad 54.B).
+        self.sketch_open: Any = None
+        self.pending: dict[str, Any] | None = None
+        self.pending_plane: Any = None
+        self.location_stack: list[Any] = []
 
     # The block.
 
@@ -209,9 +214,16 @@ def build_all(builders: list[BuildPart]) -> list[Any]:
     if not builders:
         return []
     for b in builders:
+        if b.sketch_open is not None:
+            raise NotSupported(f"a BuildSketch of {b.part} was never closed: open it with "
+                               "`with BuildSketch(...):`")
         if not b.features:
             raise NotSupported(
                 f"{b.part} has no features: add a primitive, or p.add({{...}}) a raw feature"
+            )
+        if b.pending is not None:
+            raise NotSupported(
+                f"sketch {b.pending['id']} of {b.part} isn't used: extrude or revolve it"
             )
     session = builders[0].session
     if any(b.session is not session for b in builders):

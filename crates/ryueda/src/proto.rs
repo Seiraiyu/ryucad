@@ -1458,7 +1458,7 @@ pub enum Request {
     /// (lengths) or a pad's or via's reference.
     /// Route a connection by intent (ryueda 8.A): `ask` is `{net, from, to
     /// | connection, layer?, steps?, width?, corners?, radius?, posture?,
-    /// mode?, id?, search?, candidates?}`, or a list of exactly one.
+    /// mode?, id?, search?, candidates?, via_style?}`, or a list of exactly one.
     #[serde(rename = "board.route")]
     BoardRoute {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
@@ -1639,7 +1639,16 @@ pub enum Request {
         /// `remove` or `remove_keep_ends` (ryueda 22.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
-        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?}]`, or one alone.
+        /// One of its net's via styles (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via_style: Option<String>,
+        /// The layer its barrel still reaches, back-drilled from the far
+        /// surface (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill_drill: Option<String>,
+        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?, via_style?, backdrill?, backdrill_drill?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::ViaAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1662,6 +1671,14 @@ pub enum Request {
         diameter_on: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
+        /// Back-drilled to this layer (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill_drill: Option<String>,
+        /// Its back-drill taken out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_backdrill: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2035,6 +2052,9 @@ pub enum Request {
         /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
+        /// `{impedance, rise, swing, low}`, or `"none"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::input::OrNone<crate::si::channel::Drive>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all_controlled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2071,6 +2091,9 @@ pub enum Request {
         /// The whole limits object, or `"none"` to take them off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
+        /// The whole drive object, or `"none"` to take it off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::input::OrNone<crate::si::channel::Drive>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

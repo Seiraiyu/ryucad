@@ -3770,7 +3770,8 @@ struct FieldArgs {
     /// replace_face's, after the --with they take; or a draft's (repeat for each).
     #[arg(long = "face", value_name = "REFERENCE")]
     face: Vec<String>,
-    /// A sketch on a face: a vertex for its origin ("" for the part origin, projected).
+    /// A sketch on a face: a vertex for its origin ("" for the part origin, projected;
+    /// "centre" for the centre of the face's box).
     #[arg(long, value_name = "REFERENCE")]
     face_origin: Option<String>,
     /// A sketch on a face: a straight edge for its x ("" for the part's x, projected).

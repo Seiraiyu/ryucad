@@ -22,6 +22,7 @@ pub mod ends;
 pub mod envelope;
 pub mod export;
 pub mod fab;
+pub mod facts;
 pub mod fanoutcmd;
 pub mod file;
 pub mod graphic;
@@ -77,7 +78,9 @@ pub mod stackup;
 pub mod stackupcmd;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod testpoint;
 pub mod text;
+pub mod topology;
 pub mod tunecmd;
 pub mod under;
 pub mod unroute;

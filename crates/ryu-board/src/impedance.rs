@@ -450,19 +450,25 @@ pub enum Geometry {
 impl Geometry {
     /// A single line of width `w`: its model and impedance.
     pub fn single(&self, w: f64) -> (Model, f64) {
+        let (m, l) = self.single_line(w);
+        (m, l.z0)
+    }
+
+    /// A single line of width `w`: its model and line, its effective
+    /// permittivity beside its impedance (ryueda 16.F's delays).
+    pub fn single_line(&self, w: f64) -> (Model, Line) {
         match *self {
-            Geometry::Microstrip { h, t, er } => (Model::Microstrip, microstrip(w, h, t, er).z0),
+            Geometry::Microstrip { h, t, er } => (Model::Microstrip, microstrip(w, h, t, er)),
             Geometry::CoatedMicrostrip { h, t, er, mask } => (
                 Model::CoatedMicrostrip,
-                coated_microstrip(w, h, t, er, mask).z0,
+                coated_microstrip(w, h, t, er, mask),
             ),
             Geometry::Stripline { h1, h2, t, er } if h1 == h2 => {
-                (Model::Stripline, stripline(w, h1 + h2 + t, t, er).z0)
+                (Model::Stripline, stripline(w, h1 + h2 + t, t, er))
             }
-            Geometry::Stripline { h1, h2, t, er } => (
-                Model::OffsetStripline,
-                offset_stripline(w, h1, h2, t, er).z0,
-            ),
+            Geometry::Stripline { h1, h2, t, er } => {
+                (Model::OffsetStripline, offset_stripline(w, h1, h2, t, er))
+            }
         }
     }
 
@@ -928,6 +934,60 @@ impl Geometry {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 16.F: each geometry's line is its model's, its impedance
+    /// what `single` gives.
+    #[test]
+    fn single_line_eeff_matches_the_models() {
+        use super::*;
+        let mask = Mask {
+            c: 20_000.0,
+            er: 3.8,
+        };
+        let cases = [
+            (
+                Geometry::Microstrip {
+                    h: 200_000.0,
+                    t: 35_000.0,
+                    er: 4.3,
+                },
+                microstrip(300_000.0, 200_000.0, 35_000.0, 4.3),
+            ),
+            (
+                Geometry::CoatedMicrostrip {
+                    h: 200_000.0,
+                    t: 35_000.0,
+                    er: 4.3,
+                    mask,
+                },
+                coated_microstrip(300_000.0, 200_000.0, 35_000.0, 4.3, mask),
+            ),
+            (
+                Geometry::Stripline {
+                    h1: 200_000.0,
+                    h2: 200_000.0,
+                    t: 17_500.0,
+                    er: 4.3,
+                },
+                stripline(300_000.0, 417_500.0, 17_500.0, 4.3),
+            ),
+            (
+                Geometry::Stripline {
+                    h1: 200_000.0,
+                    h2: 1_000_000.0,
+                    t: 17_500.0,
+                    er: 4.3,
+                },
+                offset_stripline(300_000.0, 200_000.0, 1_000_000.0, 17_500.0, 4.3),
+            ),
+        ];
+        for (g, want) in cases {
+            let (m, l) = g.single_line(300_000.0);
+            assert_eq!(l, want, "{m:?}");
+            assert_eq!(g.single(300_000.0), (m, want.z0));
+            assert!(l.eeff >= 1.0 && l.eeff <= 4.3 + 1e-12, "{m:?}: {}", l.eeff);
+        }
+    }
+
     use super::*;
 
     fn near(got: f64, want: f64, rel: f64) {
