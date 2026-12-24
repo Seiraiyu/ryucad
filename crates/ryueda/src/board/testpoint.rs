@@ -412,6 +412,182 @@ fn isqrt(n: i128) -> i64 {
     x as i64
 }
 
+/// The board's `testpoint_missing` and `testpoint_extra` findings
+/// (ryueda 16.G): each net against its resolved `testpoint_required` and
+/// `testpoint_max`.
+pub fn usage_findings(
+    s: &BoardShapes,
+    stackup: &super::stackup::Stackup,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    use super::rules::TestpointRequired as Req;
+    if !rules.sets(|x| x.testpoint_required.is_some() || x.testpoint_max.is_some()) {
+        return Vec::new();
+    }
+    let tps = testpoints(s, board, rules);
+    let mut nets: std::collections::BTreeSet<&str> =
+        s.pads.iter().filter_map(|p| p.net.as_deref()).collect();
+    nets.extend(s.vias.iter().map(|v| v.net.as_str()));
+    let mut out = Vec::new();
+    for net in nets {
+        let subject = rules.subject_net(Some(net));
+        let on: Vec<&Testpoint> = tps.iter().filter(|t| t.net == Some(net)).collect();
+        if let Some((max, source)) = rules.testpoint_max_of(&subject)
+            && on.len() > max as usize
+        {
+            out.push(finding(
+                Code::TestpointExtra,
+                Severity::Warning,
+                board,
+                on.iter().map(|t| t.reference.clone()).collect(),
+                format!(
+                    "{net} holds {} test points; {source} allows {max}",
+                    on.len()
+                ),
+                json!({"net": net, "count": on.len(), "max": max, "rule": source,
+                       "rule_kind": "testpoint_max"}),
+            ));
+        }
+        let Some((req, source)) = rules.testpoint_required_of(&subject) else {
+            continue;
+        };
+        let mut pads: Vec<&str> = s
+            .pads
+            .iter()
+            .filter(|p| p.net.as_deref() == Some(net) && p.hole.is_none())
+            .map(|p| p.reference.as_str())
+            .collect();
+        pads.sort_unstable();
+        let Some(first) = pads.first() else {
+            continue;
+        };
+        let missing = |at: &str, end: Option<&str>, routed: Option<bool>, why: String| {
+            let mut d = json!({"net": net, "required": req, "count": on.len(),
+                               "rule": source, "rule_kind": "testpoint_required"});
+            if let Some(e) = end {
+                d["end"] = json!(e);
+            }
+            if let Some(r) = routed {
+                d["routed"] = json!(r);
+            }
+            finding(
+                Code::TestpointMissing,
+                Severity::Warning,
+                board,
+                vec![at.to_owned()],
+                why,
+                d,
+            )
+        };
+        match req {
+            Req::None => {}
+            Req::One => {
+                if on.is_empty() {
+                    out.push(missing(
+                        first,
+                        None,
+                        None,
+                        format!("{net} has no test point; {source} asks for one"),
+                    ));
+                }
+            }
+            Req::EachEnd => out.extend(each_end(s, stackup, net, &on, first, &source, &missing)),
+        }
+    }
+    out
+}
+
+/// A `testpoint_missing` finding at a pad: its reference, the end it
+/// lacks, whether the net's ends were found, and its message.
+type Missing<'a> = dyn Fn(&str, Option<&str>, Option<bool>, String) -> Finding + 'a;
+
+/// A pad's graph node and reference.
+type End<'a> = (usize, &'a str);
+
+/// `each_end` (Q2442): the ends of `net`'s longest pad-to-pad path, each
+/// needing a test point nearer it than the other end by routed distance.
+/// A net whose pads don't all meet through its routing is judged by count
+/// (two), and says so.
+fn each_end(
+    s: &BoardShapes,
+    stackup: &super::stackup::Stackup,
+    net: &str,
+    on: &[&Testpoint],
+    first: &str,
+    source: &str,
+    missing: &Missing,
+) -> Vec<Finding> {
+    let g = super::length::graph_of(s, stackup, net, false);
+    let pad_nodes: Vec<(usize, &str)> = g
+        .pads
+        .iter()
+        .map(|&(node, i)| (node, s.pads[i].reference.as_str()))
+        .collect();
+    let mut ends: Option<(End, End, i64)> = None;
+    let mut all = pad_nodes.len() >= 2;
+    for (i, &a) in pad_nodes.iter().enumerate() {
+        let d = g.g.from(a.0);
+        for &b in &pad_nodes[i + 1..] {
+            match d[b.0] {
+                None => all = false,
+                Some(x) => {
+                    let x = (x + 0.5) as i64;
+                    // The longest; ties to the first pair by reference.
+                    let (p, q) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+                    let better =
+                        ends.is_none_or(|(e, f, l)| x > l || (x == l && (p.1, q.1) < (e.1, f.1)));
+                    if better {
+                        ends = Some((p, q, x));
+                    }
+                }
+            }
+        }
+    }
+    let Some((a, b, _)) = ends.filter(|_| all) else {
+        if on.len() >= 2 {
+            return Vec::new();
+        }
+        return vec![missing(
+            first,
+            None,
+            Some(false),
+            format!(
+                "{net} holds {} test point{}; {source} asks one near each end, and its routing doesn't join its pads, so two",
+                on.len(),
+                if on.len() == 1 { "" } else { "s" }
+            ),
+        )];
+    };
+    // Each test point's node: a pad's own node, a via's where it stands.
+    let node_of = |t: &Testpoint| -> Option<usize> {
+        if let Some(&(n, _)) = pad_nodes.iter().find(|(_, r)| *r == t.reference) {
+            return Some(n);
+        }
+        g.at.iter().position(|x| x.is_some_and(|(p, _)| p == t.at))
+    };
+    let (da, db) = (g.g.from(a.0), g.g.from(b.0));
+    let mut out = Vec::new();
+    for (end, mine, other) in [(a, &da, &db), (b, &db, &da)] {
+        let served = on
+            .iter()
+            .filter_map(|t| node_of(t))
+            .any(|n| matches!((mine[n], other[n]), (Some(x), Some(y)) if x < y));
+        if !served {
+            out.push(missing(
+                end.1,
+                Some(end.1),
+                Some(true),
+                format!(
+                    "{net} has no test point nearer its end {} than its other end; {source} asks one near each end",
+                    end.1
+                ),
+            ));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -568,4 +744,154 @@ mod tests {
             assert!(r * r <= n && (r + 1) * (r + 1) > n, "{n}");
         }
     }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use crate::board::file::CopperLayer;
+    use crate::board::length::tests::st;
+    use crate::board::testing::board;
+    use serde_json::json;
+
+    const MM: i64 = 1_000_000;
+
+    fn rules(file: Value) -> Rules {
+        Rules::from_parts(
+            Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(serde_json::from_value(file).unwrap()),
+            Default::default(),
+        )
+    }
+
+    fn pad(s: &mut BoardShapes, occ: &str, x: i64, testpoint: bool) {
+        s.smd(occ, "1", (x, 5 * MM), (MM, MM), Some("sig"));
+        if testpoint {
+            s.pads.last_mut().unwrap().testpoint = Some("footprint");
+        }
+    }
+
+    /// Each finding's code, references and `end`.
+    fn run(s: &BoardShapes, r: &Rules) -> Vec<(Code, Vec<String>, Option<String>)> {
+        usage_findings(s, &st(), "b", r)
+            .into_iter()
+            .map(|f| {
+                (
+                    f.code,
+                    f.refs.clone(),
+                    f.details["end"].as_str().map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_net_without_its_test_point_is_testpoint_missing() {
+        let mut s = board(30 * MM, 10 * MM);
+        pad(&mut s, "R1", 2 * MM, false);
+        pad(&mut s, "R2", 8 * MM, false);
+        assert!(run(&s, &rules(json!({}))).is_empty(), "off until set");
+        let r = rules(json!({"defaults": {"testpoint_required": "one"}}));
+        assert_eq!(
+            run(&s, &r),
+            [(Code::TestpointMissing, vec!["b:R1/1".to_owned()], None)]
+        );
+        pad(&mut s, "TP1", 14 * MM, true);
+        assert!(run(&s, &r).is_empty());
+        // A class's `none` turns the board's off for its nets.
+        let r = rules(json!({"defaults": {"testpoint_required": "one"},
+                             "scoped": {"off": {"priority": 1, "scope": {"net": "sig"},
+                                                "set": {"testpoint_required": "none"}}}}));
+        s.pads.pop();
+        assert!(run(&s, &r).is_empty());
+    }
+
+    #[test]
+    fn each_end_wants_one_nearer_each_end() {
+        let r = rules(json!({"defaults": {"testpoint_required": "each_end"}}));
+        let top = CopperLayer::Top;
+        let mut s = board(30 * MM, 10 * MM);
+        pad(&mut s, "J1", 0, false);
+        pad(&mut s, "TP1", 5 * MM, true);
+        pad(&mut s, "R1", 20 * MM, false);
+        s.track("t1", "sig", top, 200_000, &[(0, 5 * MM), (5 * MM, 5 * MM)]);
+        s.track(
+            "t2",
+            "sig",
+            top,
+            200_000,
+            &[(5 * MM, 5 * MM), (20 * MM, 5 * MM)],
+        );
+        // TP1 serves J1's end; R1's has none.
+        assert_eq!(
+            run(&s, &r),
+            [(
+                Code::TestpointMissing,
+                vec!["b:R1/1".to_owned()],
+                Some("b:R1/1".to_owned())
+            )]
+        );
+        pad(&mut s, "TP2", 15 * MM, true);
+        s.tracks.pop();
+        s.track(
+            "t2",
+            "sig",
+            top,
+            200_000,
+            &[(5 * MM, 5 * MM), (15 * MM, 5 * MM)],
+        );
+        s.track(
+            "t3",
+            "sig",
+            top,
+            200_000,
+            &[(15 * MM, 5 * MM), (20 * MM, 5 * MM)],
+        );
+        assert!(run(&s, &r).is_empty());
+    }
+
+    #[test]
+    fn an_unrouted_each_end_net_is_judged_by_count() {
+        let r = rules(json!({"defaults": {"testpoint_required": "each_end"}}));
+        let mut s = board(30 * MM, 10 * MM);
+        pad(&mut s, "J1", 0, false);
+        pad(&mut s, "TP1", 5 * MM, true);
+        pad(&mut s, "R1", 20 * MM, false);
+        let f = usage_findings(&s, &st(), "b", &r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["routed"], false);
+        pad(&mut s, "TP2", 15 * MM, true);
+        assert!(run(&s, &r).is_empty());
+    }
+
+    #[test]
+    fn over_its_max_is_testpoint_extra() {
+        let r = rules(json!({"defaults": {"testpoint_max": 1}}));
+        let mut s = board(30 * MM, 10 * MM);
+        pad(&mut s, "TP1", 2 * MM, true);
+        assert!(run(&s, &r).is_empty());
+        pad(&mut s, "TP2", 8 * MM, true);
+        assert_eq!(
+            run(&s, &r),
+            [(
+                Code::TestpointExtra,
+                vec!["b:TP1/1".to_owned(), "b:TP2/1".to_owned()],
+                None
+            )]
+        );
+    }
+}
+
+/// `board rules severity testpoint_missing=error` is how a rule makes a
+/// missing test point an error: the codes are DRC's, so severities take
+/// them.
+#[test]
+fn the_testpoint_codes_take_a_severity() {
+    let f: super::rules::RulesFile = serde_json::from_value(serde_json::json!({
+        "severity": {"testpoint_missing": "error", "testpoint_extra": "off",
+                     "testpoint_style": "warning"}
+    }))
+    .unwrap();
+    let faults = super::rules::judge(&f, &crate::board::preset::JLC_2L, &Default::default(), 2);
+    assert!(faults.is_empty(), "{faults:?}");
 }

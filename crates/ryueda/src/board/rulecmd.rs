@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 93] = [
+pub const KEYS: [&str; 95] = [
     "clearance",
     "track_width",
     "via",
@@ -115,6 +115,8 @@ pub const KEYS: [&str; 93] = [
     // ryueda 16.G.
     "testpoint_pads",
     "testpoint",
+    "testpoint_required",
+    "testpoint_max",
 ];
 
 /// `testpoint`'s value (ryueda 16.G): `FIELD=VALUE` by commas, lengths
@@ -805,6 +807,23 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         // under_part=forbid,grid=0.05mm).
         ("testpoint", v) => {
             s.testpoint = v.map(|t| testpoint_rule(t, key, unit)).transpose()?;
+        }
+        ("testpoint_required", v) => {
+            s.testpoint_required = v
+                .map(|t| {
+                    serde_json::from_value(json!(t.trim()))
+                        .map_err(|_| invalid("testpoint_required is none, one or each_end", key))
+                })
+                .transpose()?;
+        }
+        ("testpoint_max", v) => {
+            s.testpoint_max = v
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|_| invalid("testpoint_max is a whole number of test points", key))
+                })
+                .transpose()?;
         }
         ("vias_max", v) => {
             s.vias_max = v
@@ -1589,7 +1608,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 32] = [
+    let fields: [Explained; 34] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1626,6 +1645,8 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         // ryueda 16.G.
         ("testpoint_pads", |s| s.testpoint_pads.is_some()),
         ("testpoint", |s| s.testpoint.is_some()),
+        ("testpoint_required", |s| s.testpoint_required.is_some()),
+        ("testpoint_max", |s| s.testpoint_max.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2749,6 +2770,15 @@ mod tests {
             Some(crate::query::Query::Kind(crate::query::Kind::Via))
         );
         assert!(apply(&mut s, "testpoint_pads", Some("via"), mm).is_err());
+        apply(&mut s, "testpoint_required", Some("each_end"), mm).unwrap();
+        assert_eq!(
+            s.testpoint_required,
+            Some(super::super::rules::TestpointRequired::EachEnd)
+        );
+        assert!(apply(&mut s, "testpoint_required", Some("two"), mm).is_err());
+        apply(&mut s, "testpoint_max", Some("2"), mm).unwrap();
+        assert_eq!(s.testpoint_max, Some(2));
+        assert!(apply(&mut s, "testpoint_max", Some("-1"), mm).is_err());
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.

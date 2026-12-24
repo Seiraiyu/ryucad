@@ -6665,7 +6665,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 51] = [
+const RULES: [Rule; 52] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6804,6 +6804,8 @@ const RULES: [Rule; 51] = [
     |c| pins_unconnected(c.board, c.design, c.occs, c.shapes, &c.erc),
     // ryueda 16.G: whole-board, as via_counts (spacing is pairwise).
     |c| super::testpoint::style_findings(c.shapes, c.board, c.rules),
+    // Whole-board: per net, counted over the board.
+    |c| super::testpoint::usage_findings(c.shapes, &c.stackup, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -6813,6 +6815,8 @@ const RULES: [Rule; 51] = [
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
     Code::TestpointStyle,
+    Code::TestpointMissing,
+    Code::TestpointExtra,
     Code::RouteLayer,
     Code::RouteTopology,
     Code::RouteStub,
@@ -7201,6 +7205,7 @@ pub(crate) fn check_edit(
         "rule.creepage",
         "rule.pins_unconnected",
         "rule.testpoint_style",
+        "rule.testpoint_usage",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES

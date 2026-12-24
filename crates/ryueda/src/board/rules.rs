@@ -419,6 +419,27 @@ pub struct RuleSet {
     /// it is `testpoint_style`, one finding a fact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub testpoint: Option<TestpointRule>,
+    /// The test points a net must hold (ryueda 16.G): without, it is
+    /// `testpoint_missing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint_required: Option<TestpointRequired>,
+    /// The most test points a net may hold (ryueda 16.G): more is
+    /// `testpoint_extra`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint_max: Option<u32>,
+}
+
+/// What a net's test points must be (ryueda 16.G).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestpointRequired {
+    /// None asked (a scope that turns a broader rule off).
+    None,
+    /// At least one on the net.
+    One,
+    /// One nearer each end of its longest pad-to-pad path than the other,
+    /// by routed distance (Q2442): an unrouted net, at least two.
+    EachEnd,
 }
 
 /// A test point's style (ryueda 16.G, Altium's testpoint style, Allegro's
@@ -4007,6 +4028,19 @@ impl Rules {
     /// source.
     pub fn testpoint_of(&self, s: &crate::query::Subject) -> Option<(TestpointRule, String)> {
         self.level_of(s, |x| x.testpoint.clone())
+    }
+
+    /// What `s`'s net's test points must be (ryueda 16.G), and the level.
+    pub fn testpoint_required_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(TestpointRequired, String)> {
+        self.level_of(s, |x| x.testpoint_required)
+    }
+
+    /// The most test points `s`'s net may hold (ryueda 16.G), and the level.
+    pub fn testpoint_max_of(&self, s: &crate::query::Subject) -> Option<(u32, String)> {
+        self.level_of(s, |x| x.testpoint_max)
     }
 
     /// Whether any level sets a least neck (ryueda 16.C).
