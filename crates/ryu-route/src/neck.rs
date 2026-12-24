@@ -256,6 +256,7 @@ mod tests {
             detour_factor: 3,
             mode: Mode::Strict,
             caps: crate::shove::Caps::DEFAULT,
+            via_prefer: None,
         }
     }
 
