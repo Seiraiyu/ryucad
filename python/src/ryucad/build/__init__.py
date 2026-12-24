@@ -15,6 +15,7 @@ builder idiom, and the layer writes it as one ``part.ensure`` in one
 client.
 """
 
+from ._builder import BuildPart
 from ._enums import Align, Axis, GeomType, Mode, Plane, Select
 from ._errors import (
     BuildError,
@@ -24,17 +25,21 @@ from ._errors import (
     NotSupported,
     ParamInPython,
 )
+from ._param import Expr, Param
 
 __all__ = [
     "Align",
     "Axis",
     "BuildError",
     "BuildFailed",
+    "BuildPart",
+    "Expr",
     "GeomType",
     "HandEdited",
     "Mode",
     "NotExpressible",
     "NotSupported",
+    "Param",
     "ParamInPython",
     "Plane",
     "Select",
