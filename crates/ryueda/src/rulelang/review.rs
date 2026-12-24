@@ -10,7 +10,7 @@ use crate::dreview::checklist::{
     Checklist, Require as CheckReq, part_on_net, pulled_to, value_within,
 };
 use crate::dreview::checks::Coverage;
-use crate::dreview::model::{Model, norm};
+use crate::dreview::model::Model;
 use crate::erc::{Finding, finding_id};
 use crate::error::Code;
 use crate::fault::Severity;
@@ -49,9 +49,9 @@ pub fn as_rules(c: &Checklist) -> Vec<Rule> {
                     terms.push(Query::Part(r.clone()));
                 }
                 // The checklist matches pin names normalised: letters and
-                // digits, upper case.
+                // digits, upper case, a pattern's `*` and `#` kept.
                 if let Some(n) = &s.pin_name {
-                    terms.push(Query::PinName(norm(n)));
+                    terms.push(Query::PinName(crate::dreview::model::norm_pattern(n)));
                 }
                 if let Some(t) = s.pin_type {
                     terms.push(Query::PinType(type_word(t)));
@@ -549,6 +549,30 @@ mod tests {
             "{}",
             f[0].message
         );
+    }
+
+    /// A checklist's pin name is a pattern: normalised, its `*` kept
+    /// (`*DD` selects VDD; before 22.F the `*` was dropped).
+    #[test]
+    fn a_checklist_pin_pattern_keeps_its_wildcard() {
+        let ps = parts();
+        let nl = netlist_of(&ps);
+        let m = model_of(&nl, &ps, &[]);
+        for (pattern, selected) in [("*DD", 1), ("v*", 1), ("*X*", 0)] {
+            let c: Checklist = serde_json::from_value(json!({"name": "P", "checks": [
+                {"id": "p", "message": "m", "select": {"refdes": "U1", "pin_name": pattern},
+                 "require": {"part_on_net": {"category": "capacitor", "to": "ground"}}}]}))
+            .unwrap();
+            let (_, cov) = judge_review(&nl.design, &m, "p", &as_rules(&c));
+            assert_eq!(cov[0].judged, selected, "{pattern}");
+            let (_, old) = crate::dreview::checklist::run(
+                &nl.design,
+                &m,
+                &crate::id::Id::parse("p", "checklist").unwrap(),
+                &c,
+            );
+            assert_eq!(old[0].judged, selected, "{pattern}: the file's own judge");
+        }
     }
 
     #[test]

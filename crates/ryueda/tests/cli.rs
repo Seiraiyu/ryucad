@@ -22371,6 +22371,8 @@ fn a_board_finding_is_adopted_with_board() {
     assert_eq!(rec["code"], "drc_clearance", "{a}");
     assert_eq!(rec["refs"], gap["refs"], "{a}");
     assert_eq!(rec["from"], json!({"check": "drc", "id": from}), "{a}");
+    // It keeps the check's ID, as an ERC or checklist finding does.
+    assert_eq!(fid, from, "{a}");
 }
 
 /// `near` measures on a board (ryueda 22.F, #1559): `review checklist

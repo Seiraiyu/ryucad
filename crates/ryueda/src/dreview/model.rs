@@ -56,6 +56,16 @@ pub fn norm(s: &str) -> String {
         .collect()
 }
 
+/// A pattern normalised as [`norm`] normalises the names it matches: its
+/// glob characters (`*` any run, `#` digits) kept, so `*VDD` still
+/// matches `IOVDD`.
+pub fn norm_pattern(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '*' | '#'))
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
 /// A name's words: split at anything not a letter or digit, upper case.
 pub fn words(s: &str) -> Vec<String> {
     s.split(|c: char| !c.is_ascii_alphanumeric())

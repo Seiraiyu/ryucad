@@ -604,9 +604,14 @@ pub fn finding(session: &mut Session, review: &str, n: &New) -> Result<Value> {
         )
         .with("param", "message"));
     }
-    let fid = match n.id {
-        Some(i) => Id::parse(i, "finding")?.to_string(),
-        None => crate::erc::finding_id(code, &before.design, refs),
+    // An adopted finding keeps its check's ID, a board's included, so
+    // the record and the check name it alike (round review3).
+    let fid = match (n.id, &found) {
+        (Some(i), _) => Id::parse(i, "finding")?.to_string(),
+        (None, Some(f)) => Id::parse(&f.id, "finding")
+            .map(|i| i.to_string())
+            .unwrap_or_else(|_| crate::erc::finding_id(code, &before.design, refs)),
+        (None, None) => crate::erc::finding_id(code, &before.design, refs),
     };
     if before.findings.contains_key(&fid) {
         return Err(Error::new(

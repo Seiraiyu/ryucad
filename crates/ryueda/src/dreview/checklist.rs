@@ -7,7 +7,7 @@
 //! `review_checklist`, naming the file and the check; where the data a
 //! check needs is missing, it is silent and its coverage says so.
 
-use super::model::{Model, norm};
+use super::model::Model;
 use crate::erc::{Finding, finding_id};
 use crate::error::{Code, Result};
 use crate::fault::{Fault, Severity};
@@ -323,10 +323,9 @@ fn subjects(m: &Model, s: &Select, classes: &[Option<Id>]) -> Vec<Subject> {
         let mut out = Vec::new();
         for c in (0..m.comps.len()).filter(|c| comp_ok(*c)) {
             for (i, pin) in m.nl.occurrences[c].pins.iter().enumerate() {
-                let named = s
-                    .pin_name
-                    .as_deref()
-                    .is_none_or(|p| crate::standards::matches(&norm(p), &m.pin_name(c, i)));
+                let named = s.pin_name.as_deref().is_none_or(|p| {
+                    crate::standards::matches(&super::model::norm_pattern(p), &m.pin_name(c, i))
+                });
                 if named && s.pin_type.is_none_or(|t| pin.ty == Some(t)) {
                     out.push(Subject::Pin(c, i));
                 }
