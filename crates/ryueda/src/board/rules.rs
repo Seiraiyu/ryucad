@@ -2061,15 +2061,7 @@ fn judge_scoped(
         }
         for (name, q) in [("scope", Some(&s.scope)), ("scope2", s.scope2.as_ref())] {
             let Some(q) = q else { continue };
-            query_faults(
-                q,
-                &format!("{at}/{name}"),
-                r,
-                &styles,
-                copper,
-                classes,
-                out,
-            );
+            query_faults(q, &format!("{at}/{name}"), r, &styles, copper, classes, out);
         }
         if let Some(q) = &s.set.testpoint_pads {
             query_faults(

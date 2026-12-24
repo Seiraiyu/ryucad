@@ -497,6 +497,17 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
     }
     jumpers(&mut f, jumper_groups, duplicate_jumpers, notes);
     net_ties(&mut f, net_tie_groups, notes);
+    // ryueda 16.G: a test point pad, or a board's copy of KiCad's
+    // `TestPoint` library's footprint, makes the footprint a test point.
+    if f.pads
+        .values()
+        .any(|p| p.property == Some(PadProperty::Testpoint))
+        || f.name
+            .split_once(':')
+            .is_some_and(|(lib, _)| lib == TESTPOINT_LIBRARY)
+    {
+        mark_testpoint(&mut f);
+    }
     if embedded {
         // A board's pads carry their nets and pins: board data, not the
         // footprint's.
@@ -516,6 +527,16 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         models,
         board: embedded.then_some(board),
     })
+}
+
+/// KiCad's test point footprint library's nickname (ryueda 16.G).
+pub const TESTPOINT_LIBRARY: &str = "TestPoint";
+
+/// `f` flagged a test point, once (ryueda 16.G).
+pub fn mark_testpoint(f: &mut Footprint) {
+    if !f.flags.contains(&Flag::Testpoint) {
+        f.flags.push(Flag::Testpoint);
+    }
 }
 
 /// The footprint's jumper groups: each of KiCad's `jumper_pad_groups`
@@ -1148,6 +1169,27 @@ pub(crate) mod tests {
         );
     }
 
+    /// ryueda 16.G: a board's copy of a `TestPoint` library footprint is
+    /// a test point; another library's isn't.
+    #[test]
+    fn a_testpoint_librarys_footprint_on_a_board_is_flagged() {
+        let text = |lib: &str| {
+            format!(
+                r#"(footprint "{lib}:TestPoint_Pad_D1.0mm" (layer "F.Cu")
+  (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask")))"#
+            )
+        };
+        let flags = |lib: &str| {
+            let node = sexpr::parse(&text(lib)).unwrap();
+            read_node(&node, &mut Notes::default(), true)
+                .unwrap()
+                .footprint
+                .flags
+        };
+        assert_eq!(flags("TestPoint"), [Flag::Testpoint]);
+        assert!(flags("Connector").is_empty());
+    }
+
     #[test]
     fn a_kicad_6_footprint_reads_with_y_up() {
         let mut notes = Notes::default();
@@ -1155,7 +1197,8 @@ pub(crate) mod tests {
         let f = &r.footprint;
         assert_eq!((f.name.as_str(), f.mount), ("Every_Pad", Mount::Smd));
         assert_eq!(f.tags, ["test", "pads"]);
-        assert_eq!(f.flags, [Flag::ExcludeFromBom]);
+        // ryueda 16.G: its `p7` is a test point pad, so it is a test point.
+        assert_eq!(f.flags, [Flag::ExcludeFromBom, Flag::Testpoint]);
         assert_eq!(f.margins.mask_margin_nm, Some(50_000));
         let reference = f.fields.reference.as_ref().unwrap();
         assert_eq!(
