@@ -60,6 +60,10 @@ pub struct Locked {
     pub via: Vec<ProjectId>,
     /// Each label reached, by part and label.
     pub labels: BTreeMap<(Id, String), LockedLabel>,
+    /// The commit of its release branch its `style.json` is read at, when
+    /// a project takes its organisation style from it (ryueda #1472).
+    /// Written only when set, so a lock without it is as before.
+    pub style: Option<String>,
 }
 
 /// Where a label resolved: the commit its record became official at, and
@@ -99,11 +103,12 @@ impl Lock {
                         )
                     })
                     .collect();
-                (
-                    id.to_string(),
-                    json!({"labels": labels, "path": p.path,
-                           "release_branch": p.release_branch, "url": p.url, "via": p.via}),
-                )
+                let mut v = json!({"labels": labels, "path": p.path,
+                       "release_branch": p.release_branch, "url": p.url, "via": p.via});
+                if let Some(s) = &p.style {
+                    v["style"] = json!(s);
+                }
+                (id.to_string(), v)
             })
             .collect();
         json!({"format": FORMAT, "kind": kind, "projects": projects})
@@ -185,6 +190,20 @@ impl Locked {
             lo.finish()?;
             labels.insert((part, label), LockedLabel { commit, content });
         }
+        let style = match o.take_opt("style") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| is_commit(s))
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        invalid(
+                            &format!("{at}/style"),
+                            "a style pin is a commit: 40 lowercase hex digits",
+                        )
+                    })?,
+            ),
+        };
         o.finish()?;
         Ok(Locked {
             url,
@@ -192,6 +211,7 @@ impl Locked {
             release_branch,
             via,
             labels,
+            style,
         })
     }
 }
@@ -218,6 +238,7 @@ mod tests {
                 release_branch: "main".into(),
                 via: Vec::new(),
                 labels,
+                style: None,
             },
         );
         Lock { projects }
@@ -235,5 +256,24 @@ mod tests {
         newer["format"] = json!(2);
         let e = Lock::from_json_as(&newer, "ryueda.lock").unwrap_err();
         assert!(e.message.contains("this ryueda reads"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_style_pin_is_written_only_when_set() {
+        // ryueda #1472: a lock with no style pin is byte for byte as before.
+        let plain = lock().to_json_as("ryueda.lock");
+        assert!(plain["projects"][&"1".repeat(32)].get("style").is_none());
+        let mut styled = lock();
+        styled.projects.values_mut().next().unwrap().style = Some("b".repeat(40));
+        let v = styled.to_json_as("ryueda.lock");
+        assert_eq!(
+            v["projects"][&"1".repeat(32)]["style"],
+            json!("b".repeat(40))
+        );
+        assert_eq!(Lock::from_json_as(&v, "ryueda.lock").unwrap(), styled);
+        let mut bad = v.clone();
+        bad["projects"][&"1".repeat(32)]["style"] = json!("main");
+        let e = Lock::from_json_as(&bad, "ryueda.lock").unwrap_err();
+        assert!(e.message.contains("style pin is a commit"), "{}", e.message);
     }
 }

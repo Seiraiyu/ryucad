@@ -197,6 +197,7 @@ fn work_out(
                     release_branch,
                     via: place.via.clone(),
                     labels: BTreeMap::new(),
+                    style: None,
                 },
             );
         }

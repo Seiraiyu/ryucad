@@ -313,17 +313,27 @@ fn fill(plan: &Plan, e: EdgeId, fins: [FinId; 2], d: f64) -> Option<Surface> {
             Some(Surface::Torus(Torus::new(*c.frame(), c.radius(), r).ok()?))
         }
         _ => {
-            let spine = match curve {
-                Curve::Nurbs(n) => {
-                    let [d0, d1] = n.domain();
-                    if curve.is_closed() && n.covers([t0, t1], edge.tolerance.get()) {
-                        n.bezier_periodic()
-                            .or_else(|| (n.period().is_some()).then(|| (**n).clone()))?
-                    } else {
-                        n.part([t0.max(d0), t1.min(d1)]).ok()?
-                    }
+            // An ellipse's spine is its exact NURBS form, the edge's
+            // interval carried onto its parameter (ryukei 31.D: an
+            // elliptic prism shrunk past its ends' curvature).
+            let converted;
+            let (n, [t0, t1]) = match curve {
+                Curve::Nurbs(n) => (n, [t0, t1]),
+                Curve::Ellipse(_) => {
+                    let (c, map) = curve.to_nurbs([t0, t1]).ok()?;
+                    converted = Arc::new(c);
+                    (&converted, [map.to_nurbs(t0), map.to_nurbs(t1)])
                 }
                 _ => return None,
+            };
+            let spine = {
+                let [d0, d1] = n.domain();
+                if curve.is_closed() && n.covers([t0, t1], edge.tolerance.get()) {
+                    n.bezier_periodic()
+                        .or_else(|| (n.period().is_some()).then(|| (**n).clone()))?
+                } else {
+                    n.part([t0.max(d0), t1.min(d1)]).ok()?
+                }
             };
             let spine = Curve::Nurbs(Arc::new(spine));
             let face = plan.face_of(fins[0]);

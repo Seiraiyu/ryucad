@@ -44,6 +44,48 @@ pub fn place_via<K: Clone>(
     })
 }
 
+/// How many of the nearest legal sites the legaliser weighs a
+/// preference over (ryueda 23.D).
+pub const VIA_PREFER_SITES: usize = 16;
+
+/// [`place_via`], taking the first of the nearest [`VIA_PREFER_SITES`]
+/// legal sites that `prefer` passes, else the nearest (ryueda 23.D: silk
+/// is a cost, never a refusal).
+#[allow(clippy::too_many_arguments)]
+pub fn place_via_preferring<K: Clone>(
+    target: Point,
+    grid: Nm,
+    search: Nm,
+    diameter: Nm,
+    span: &[usize],
+    net: u32,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+    prefer: &dyn Fn(Point) -> bool,
+) -> Result<Point, Refusal<K>> {
+    let (sites, nearest_blocked_by) = via_sites(
+        target,
+        grid,
+        search,
+        diameter,
+        span,
+        net,
+        obstacles,
+        clearances,
+        VIA_PREFER_SITES,
+        &|_| true,
+    );
+    sites
+        .iter()
+        .copied()
+        .find(|p| prefer(*p))
+        .or_else(|| sites.first().copied())
+        .ok_or(Refusal::NoRoom {
+            nearest_blocked_by,
+            searched_nm: search,
+        })
+}
+
 /// Up to `count` places for a via of `diameter` for `net` on every layer
 /// of `span` (ryueda 17.B's site finder), on the `grid` within `search` of
 /// `target`: nearest first, then by x, then by y, each clear of every
@@ -157,6 +199,34 @@ mod tests {
     use super::*;
     use crate::testing::{Flat, Pads, pad};
     use ryu_board::geom::Point as P;
+
+    #[test]
+    fn a_preferred_site_wins_over_a_nearer_one() {
+        let w = Pads(vec![]);
+        let at = P::new(0, 0);
+        let near = |pf: &dyn Fn(P) -> bool| {
+            place_via_preferring(
+                at,
+                50_000,
+                1_000_000,
+                300_000,
+                &[0],
+                1,
+                &w,
+                &Flat(100_000),
+                pf,
+            )
+            .unwrap()
+        };
+        // Prefer anything with x > 0: the nearest such grid point is taken.
+        let p = near(&|q: P| q.x > 0);
+        assert!(p.x > 0, "{p:?}");
+        // Nothing preferred: the nearest, as place_via.
+        let q = near(&|_| false);
+        let plain = place_via(at, 50_000, 1_000_000, 300_000, &[0], 1, &w, &Flat(100_000)).unwrap();
+        assert_eq!(q, plain);
+        assert_ne!(p, plain);
+    }
 
     #[test]
     fn a_via_takes_its_own_need_of_another_net() {

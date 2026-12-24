@@ -24,3 +24,6 @@ ryu-draw = { path = "../ryu-draw" }
 # Records each cap's largest scope (`ryukei::work::stats`), for calibrating
 # the caps. Never on in a release.
 work-stats = []
+# Phase timers for views (`ryukei::timing`), for profiling the race
+# (#608). Never on in a release.
+view-times = []

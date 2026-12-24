@@ -3,7 +3,8 @@
 //! `sim.edit`'s `ops`. Each op reads exactly what [`super::edit::apply`]
 //! takes and serializes back to the JSON it read, so `apply` is
 //! unchanged. The member an op names is the first of `measure`, `probe`,
-//! `analysis`, `load`, `source`, `model` it has (`edit::COLLECTIONS`).
+//! `analysis`, `load`, `source`, `model`, `node` it has
+//! (`edit::COLLECTIONS`).
 //! `null` removes an optional field, and is kept as `null`. It is
 //! refused where the testbench needs the field. Values stay text in
 //! their units (`"3.3 V"`, `"4k7"`). Limits, bands, phases and fractions
@@ -315,6 +316,29 @@ pub struct SetLoad {
     pub roff: Option<Option<String>>,
 }
 
+/// `add` or `set` of a testbench node (`bench::BenchNode`): `node` is
+/// its ID, written `node:<id>` where a net is taken.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NodeOp {
+    pub node: String,
+    /// What it is.
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub description: Option<Option<String>>,
+}
+
+/// `remove` of a testbench node.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveNode {
+    pub node: String,
+}
+
 /// `add`, `set` or `remove` of a model file, named by its file
 /// (`x.lib`, `lib/<alias>/spice/x.lib`); it has no other field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -386,6 +410,14 @@ pub struct AddAnalysis {
     )]
     #[schemars(with = "Option<String>")]
     pub max_step: Option<Option<String>>,
+    /// `tran` with `stop` `auto`: the latest time it runs to.
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub max: Option<Option<String>>,
 }
 
 /// `set` of an analysis.
@@ -456,6 +488,14 @@ pub struct SetAnalysis {
     )]
     #[schemars(with = "Option<String>")]
     pub max_step: Option<Option<String>>,
+    /// `tran` with `stop` `auto`: the latest time it runs to.
+    #[serde(
+        default,
+        deserialize_with = "nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Option<String>")]
+    pub max: Option<Option<String>>,
 }
 
 /// `add` or `set` of a probe (`bench::Probe`): `probe` is its ID; exactly
@@ -750,19 +790,21 @@ pub struct RemoveMeasure {
 
 /// One testbench op (`{"op": "add" | "set" | "remove", …}`), by its verb
 /// and the member it names: the first of `measure`, `probe`, `analysis`,
-/// `load`, `source`, `model` it has, as `edit::apply` finds it; a `set`
+/// `load`, `source`, `model`, `node` it has, as `edit::apply` finds it; a `set`
 /// with none is [`SimOp::SetOwn`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum SimOp {
     AddSource(AddSource),
     AddLoad(AddLoad),
     AddModel(ModelOp),
+    AddNode(NodeOp),
     AddAnalysis(AddAnalysis),
     AddProbe(ProbeOp),
     AddMeasure(AddMeasure),
     SetSource(SetSource),
     SetLoad(SetLoad),
     SetModel(ModelOp),
+    SetNode(NodeOp),
     SetAnalysis(SetAnalysis),
     SetProbe(ProbeOp),
     SetMeasure(SetMeasure),
@@ -770,13 +812,14 @@ pub enum SimOp {
     RemoveSource(RemoveSource),
     RemoveLoad(RemoveLoad),
     RemoveModel(ModelOp),
+    RemoveNode(RemoveNode),
     RemoveAnalysis(RemoveAnalysis),
     RemoveProbe(RemoveProbe),
     RemoveMeasure(RemoveMeasure),
 }
 
 /// What an `add` or a `remove` without a member is told.
-const MEMBERS: &str = "one of `measure`, `probe`, `analysis`, `load`, `source`, `model`";
+const MEMBERS: &str = "one of `measure`, `probe`, `analysis`, `load`, `source`, `model`, `node`";
 
 impl SimOp {
     /// Its verb, and its fields less `op`.
@@ -787,12 +830,14 @@ impl SimOp {
             O::AddSource(o) => ("add", v(o)),
             O::AddLoad(o) => ("add", v(o)),
             O::AddModel(o) => ("add", v(o)),
+            O::AddNode(o) => ("add", v(o)),
             O::AddAnalysis(o) => ("add", v(o)),
             O::AddProbe(o) => ("add", v(o)),
             O::AddMeasure(o) => ("add", v(o)),
             O::SetSource(o) => ("set", v(o)),
             O::SetLoad(o) => ("set", v(o)),
             O::SetModel(o) => ("set", v(o)),
+            O::SetNode(o) => ("set", v(o)),
             O::SetAnalysis(o) => ("set", v(o)),
             O::SetProbe(o) => ("set", v(o)),
             O::SetMeasure(o) => ("set", v(o)),
@@ -800,6 +845,7 @@ impl SimOp {
             O::RemoveSource(o) => ("remove", v(o)),
             O::RemoveLoad(o) => ("remove", v(o)),
             O::RemoveModel(o) => ("remove", v(o)),
+            O::RemoveNode(o) => ("remove", v(o)),
             O::RemoveAnalysis(o) => ("remove", v(o)),
             O::RemoveProbe(o) => ("remove", v(o)),
             O::RemoveMeasure(o) => ("remove", v(o)),
@@ -844,12 +890,14 @@ impl<'de> Deserialize<'de> for SimOp {
             ("add", Some("source")) => nested(v).map(O::AddSource),
             ("add", Some("load")) => nested(v).map(O::AddLoad),
             ("add", Some("model")) => nested(v).map(O::AddModel),
+            ("add", Some("node")) => nested(v).map(O::AddNode),
             ("add", Some("analysis")) => nested(v).map(O::AddAnalysis),
             ("add", Some("probe")) => nested(v).map(O::AddProbe),
             ("add", Some("measure")) => nested(v).map(O::AddMeasure),
             ("set", Some("source")) => nested(v).map(O::SetSource),
             ("set", Some("load")) => nested(v).map(O::SetLoad),
             ("set", Some("model")) => nested(v).map(O::SetModel),
+            ("set", Some("node")) => nested(v).map(O::SetNode),
             ("set", Some("analysis")) => nested(v).map(O::SetAnalysis),
             ("set", Some("probe")) => nested(v).map(O::SetProbe),
             ("set", Some("measure")) => nested(v).map(O::SetMeasure),
@@ -857,6 +905,7 @@ impl<'de> Deserialize<'de> for SimOp {
             ("remove", Some("source")) => nested(v).map(O::RemoveSource),
             ("remove", Some("load")) => nested(v).map(O::RemoveLoad),
             ("remove", Some("model")) => nested(v).map(O::RemoveModel),
+            ("remove", Some("node")) => nested(v).map(O::RemoveNode),
             ("remove", Some("analysis")) => nested(v).map(O::RemoveAnalysis),
             ("remove", Some("probe")) => nested(v).map(O::RemoveProbe),
             ("remove", Some("measure")) => nested(v).map(O::RemoveMeasure),
@@ -908,12 +957,14 @@ impl JsonSchema for SimOp {
             tagged::<AddSource>(g, "add"),
             tagged::<AddLoad>(g, "add"),
             tagged::<ModelOp>(g, "add"),
+            tagged::<NodeOp>(g, "add"),
             tagged::<AddAnalysis>(g, "add"),
             tagged::<ProbeOp>(g, "add"),
             tagged::<AddMeasure>(g, "add"),
             tagged::<SetSource>(g, "set"),
             tagged::<SetLoad>(g, "set"),
             tagged::<ModelOp>(g, "set"),
+            tagged::<NodeOp>(g, "set"),
             tagged::<SetAnalysis>(g, "set"),
             tagged::<ProbeOp>(g, "set"),
             tagged::<SetMeasure>(g, "set"),
@@ -921,12 +972,13 @@ impl JsonSchema for SimOp {
             tagged::<RemoveSource>(g, "remove"),
             tagged::<RemoveLoad>(g, "remove"),
             tagged::<ModelOp>(g, "remove"),
+            tagged::<RemoveNode>(g, "remove"),
             tagged::<RemoveAnalysis>(g, "remove"),
             tagged::<RemoveProbe>(g, "remove"),
             tagged::<RemoveMeasure>(g, "remove"),
         ];
         json_schema!({
-            "description": "A testbench op: add, set or remove a member, named by the first of measure, probe, analysis, load, source, model the op has (its ID; a model's file), its other keys the member's fields; or set the testbench's own name, ground, scope or limits. null removes an optional field. Values are text with their units (\"3.3 V\", \"4k7\").",
+            "description": "A testbench op: add, set or remove a member, named by the first of measure, probe, analysis, load, source, model, node the op has (its ID; a model's file), its other keys the member's fields; or set the testbench's own name, ground, scope or limits. null removes an optional field. Values are text with their units (\"3.3 V\", \"4k7\").",
             "oneOf": ops
         })
     }
@@ -1006,6 +1058,10 @@ mod tests {
             json!({"op": "add", "load": "s2", "kind": "s", "at": ["scl", "rail:gnd"], "on": "1 us",
                    "ron": "1 Mohm", "roff": "1k"}),
             json!({"op": "add", "model": "ryu_i2c.lib"}),
+            json!({"op": "add", "node": "drv"}),
+            json!({"op": "add", "node": "flt", "description": "the probe's RC filter"}),
+            json!({"op": "add", "source": "pull", "kind": "v", "at": ["node:drv", "rail:gnd"],
+                   "wave": {"pulse": ["3.3 V", "0", "0", "1 ns", "1 ns", "1 us", "2 us"]}}),
             json!({"op": "add", "analysis": "op", "kind": "op"}),
             json!({"op": "add", "analysis": "dc", "kind": "dc", "source": "vdd", "from": "0 V", "to": "3.3 V",
                    "step": "0.1 V"}),
@@ -1013,6 +1069,7 @@ mod tests {
                    "points_per_decade": 100}),
             json!({"op": "add", "analysis": "tran", "kind": "tran", "stop": "50 us", "max_step": "100 ns"}),
             json!({"op": "add", "analysis": "t2", "kind": "tran", "stop": "100 us", "step": "1 us", "start": "1 us"}),
+            json!({"op": "add", "analysis": "t3", "kind": "tran", "stop": "auto", "max": "1 ms"}),
             json!({"op": "add", "probe": "out", "net": "out"}),
             json!({"op": "add", "probe": "ir2", "pin": "r2/1"}),
             json!({"op": "add", "probe": "iv", "source": "vin"}),
@@ -1039,6 +1096,9 @@ mod tests {
             json!({"op": "set", "measure": "rise", "analysis": "ac"}),
             json!({"op": "set", "measure": "rise", "limits": null, "what": "fall_time"}),
             json!({"op": "set", "analysis": "tran", "stop": "40 us"}),
+            json!({"op": "set", "analysis": "tran", "stop": "auto", "max": "2 ms"}),
+            json!({"op": "set", "analysis": "t3", "stop": "40 us", "max": null}),
+            json!({"op": "set", "node": "drv", "description": null}),
             json!({"op": "set", "probe": "sda", "net": "scl"}),
             json!({"op": "set", "source": "vdd", "dc": "5 V", "wave": null}),
             json!({"op": "set", "load": "cbus", "value": "100 pF"}),
@@ -1052,6 +1112,7 @@ mod tests {
             json!({"op": "remove", "analysis": "tran"}),
             json!({"op": "remove", "source": "vdd"}),
             json!({"op": "remove", "model": "ryu_i2c.lib"}),
+            json!({"op": "remove", "node": "drv"}),
         ]
     }
 
@@ -1097,6 +1158,15 @@ mod tests {
             one(json!({"op": "remove", "model": "x.lib"})),
             SimOp::RemoveModel(_)
         ));
+        // A source at a node is a source; a node alone is a node.
+        assert!(matches!(
+            one(json!({"op": "add", "source": "v", "kind": "v", "at": ["node:drv", "rail:gnd"]})),
+            SimOp::AddSource(_)
+        ));
+        assert!(matches!(
+            one(json!({"op": "add", "node": "drv"})),
+            SimOp::AddNode(_)
+        ));
     }
 
     /// The JSON `apply` sees from typed ops makes the same testbench the
@@ -1115,6 +1185,12 @@ mod tests {
                    "from": "0 V", "to": "3.3 V", "step": "0.1 V"}),
             json!({"op": "add", "measure": "top", "of": "isup", "what": "max",
                    "analysis": "dc", "unit": "mA"}),
+            json!({"op": "add", "node": "drv", "description": "a driver behind 25 ohm"}),
+            json!({"op": "add", "source": "pull", "kind": "v", "at": ["node:drv", "rail:gnd"],
+                   "dc": "3.3 V"}),
+            json!({"op": "add", "load": "rdrv", "kind": "r", "at": ["node:drv", "sda"],
+                   "value": "25 ohm"}),
+            json!({"op": "add", "analysis": "t3", "kind": "tran", "stop": "auto", "max": "1 ms"}),
         ];
         let ops: Ops<SimOp> = read(Value::Array(raw.clone()), "/ops").unwrap();
         let typed = values(&ops.0);
@@ -1186,7 +1262,7 @@ mod tests {
         assert_eq!(e.details["pointer"], "/ops/1/op");
         assert_eq!(
             e.details["wanted"],
-            "one of `measure`, `probe`, `analysis`, `load`, `source`, `model`"
+            "one of `measure`, `probe`, `analysis`, `load`, `source`, `model`, `node`"
         );
         let e = err(json!({"op": "move", "probe": "sda"}));
         assert_eq!(e.details["pointer"], "/ops/1/op");
@@ -1209,6 +1285,8 @@ mod tests {
             "\"pwl\"",
             "\"ac_phase\"",
             "\"time_points\"",
+            "\"description\"",
+            "\"max\"",
         ] {
             assert!(s.contains(word), "{word}: {s}");
         }

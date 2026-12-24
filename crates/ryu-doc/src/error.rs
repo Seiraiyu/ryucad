@@ -154,6 +154,12 @@ pub enum Code {
     /// through unchanged. `feature`, `target`, `operation`, `tool`, and
     /// `point`, `seed` or `instance` for one of several tools.
     FeatureNoEffect,
+    /// A warning (ryucad 52.F, #1715): a bead's square or ramp end after
+    /// an arc, built with a straight lead-out along the arc's end tangent
+    /// (a sheet's thickness, and a ramp's back besides), so the bead
+    /// reaches past the drawn path there. `part`, `feature`, `form`,
+    /// `end` (`start` or `end`), `length` and `length_m`.
+    BeadEndLedOut,
     /// A cut or intersect that leaves nothing of its target.
     BodyEmptied,
     /// The kernel refused to join, cut or intersect: faces it can't
@@ -1385,7 +1391,8 @@ pub enum Code {
     PcbaUnreadable,
     /// A PCBA document newer than this build reads (ryueda 9.B).
     PcbaFormatTooNew,
-    /// A model file a PCBA document names isn't beside it (ryueda 9.B).
+    /// A model file a PCBA document names isn't beside it (ryueda 9.B), or
+    /// isn't in the library its footprint came from (`board mcad`, #1477).
     PcbaModelMissing,
     /// A model file beside a PCBA document isn't the bytes the document names (ryueda 9.B).
     PcbaModelChanged,
@@ -2015,6 +2022,15 @@ pub enum Code {
     /// A testbench's net reference names no net of its design
     /// (`details.net`, `details.sim`).
     SimNetNotFound,
+    /// ryueda warning (22.E): a net with no DC path to ground that a
+    /// part left out of a testbench's circuit touched, tied to ground
+    /// through a large resistor so the run has a solution
+    /// (`details.net`, `details.left_out`, `details.ohms`).
+    SimNetTied,
+    /// ryueda warning (22.E): a transient with an automatic stop that
+    /// reached its `max` before its probes settled and its measures had
+    /// values (`details.analysis`, `details.max`).
+    SimUnsettled,
     /// A Touchstone file that doesn't read (ryueda 12.D): `details.line`,
     /// `details.file`.
     SiTouchstoneParse,
@@ -2177,6 +2193,18 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryueda: a layout note longer than a note may be (`limit`), with
+    /// its `length` (ryueda-release 3p2.C, #1476).
+    NoteTooLong,
+    /// ryueda `check` and `output` (a warning; an error where the
+    /// organisation locks the field): a title-block field a style sets
+    /// names a `{property}` nothing sets, so it would print blank
+    /// (`field`, `property`, `layer`; ryueda-release 3p2.C, #1468).
+    TitleBlockPropertyUnset,
+    /// ryueda and ryuplm releases (a warning): the release branch the
+    /// PDM settings name isn't in the repository, so no record becomes
+    /// official (`release_branch`, `current`, `branches`; #1167, #1473).
+    ReleaseBranchMissing,
     /// ryucad: a `query:` reference that matches no face or edge of the
     /// part as the features before it leave it (#1636): `query`,
     /// `pointer`.
@@ -2223,6 +2251,14 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
+    /// ryueda: a reference that names more than one object (ryueda 15.D,
+    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// ryueda warning: a reference read in another spelling than the
+    /// object's own (a net's ID in another case, ryueda 15.D);
+    /// `details.given` and `details.canonical`.
+    RefSpelling,
 }
 
 impl Code {
@@ -2290,6 +2326,7 @@ impl Code {
         Code::RevisionSchemeLocked,
         Code::OperationNoEffect,
         Code::FeatureNoEffect,
+        Code::BeadEndLedOut,
         Code::BodyEmptied,
         Code::BooleanFailed,
         Code::BodyConsumed,
@@ -2893,6 +2930,8 @@ impl Code {
         Code::SimFailed,
         Code::SimModelMissing,
         Code::SimNetNotFound,
+        Code::SimNetTied,
+        Code::SimUnsettled,
         Code::SiTouchstoneParse,
         Code::SiTouchstoneUnsupported,
         Code::SiNetworkInvalid,
@@ -2936,6 +2975,9 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::NoteTooLong,
+        Code::TitleBlockPropertyUnset,
+        Code::ReleaseBranchMissing,
         Code::ReferenceQueryEmpty,
         Code::ReferenceQueryAmbiguous,
         Code::ManufactureNotSheet,
@@ -2948,6 +2990,8 @@ impl Code {
         Code::FontUnsupported,
         Code::GlyphMissing,
         Code::TextIslands,
+        Code::AmbiguousRef,
+        Code::RefSpelling,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3334,6 +3378,21 @@ mod tests {
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn ryueda_3p2c_codes() {
+        for (c, s) in [
+            (Code::NetAmbiguous, "net_ambiguous"),
+            (Code::NoteTooLong, "note_too_long"),
+            (Code::TitleBlockPropertyUnset, "title_block_property_unset"),
+            (Code::ReleaseBranchMissing, "release_branch_missing"),
+        ] {
+            assert_eq!(json!(c), json!(s));
+            assert_eq!(c.exit_code(), 1);
+            assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+            assert!(c.keys().is_some(), "{c:?} declares its details");
+        }
     }
 
     #[test]
@@ -3748,6 +3807,8 @@ mod tests {
             (Code::SimFailed, "sim_failed"),
             (Code::SimModelMissing, "sim_model_missing"),
             (Code::SimNetNotFound, "sim_net_not_found"),
+            (Code::SimNetTied, "sim_net_tied"),
+            (Code::SimUnsettled, "sim_unsettled"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -3770,6 +3831,14 @@ mod tests {
             );
         }
         assert!(has(Code::SimNetNotFound, "net"));
+        assert!(has(Code::SimNetNotFound, "closest"));
+        assert!(has(Code::SimNetNotFound, "forms"));
+        for k in ["net", "left_out", "ohms", "sim"] {
+            assert!(has(Code::SimNetTied, k), "sim_net_tied declares {k}");
+        }
+        for k in ["analysis", "max", "sim"] {
+            assert!(has(Code::SimUnsettled, k), "sim_unsettled declares {k}");
+        }
         // A refusal inside an included model file names it.
         for c in [
             Code::SimParse,
@@ -3810,6 +3879,8 @@ mod tests {
         assert!(has(Code::DrcLength, "length_nm"));
         assert!(has(Code::DrcImpedance, "impedance_mohm"));
         assert!(has(Code::RouteBlocked, "at"));
+        assert!(has(Code::RouteBlocked, "shortfall"));
+        assert!(has(Code::RouteBlocked, "vias"));
         assert!(has(Code::RouteAmbiguous, "at"));
     }
 
@@ -4110,6 +4181,22 @@ mod tests {
     }
 
     #[test]
+    fn bead_end_led_out_is_a_declared_warning_code() {
+        // ryucad 52.F (#1715): a bead end led out past an arc.
+        assert_eq!(json!(Code::BeadEndLedOut), json!("bead_end_led_out"));
+        assert_eq!(Code::BeadEndLedOut.exit_code(), 1);
+        let keys: Vec<&str> = Code::BeadEndLedOut
+            .keys()
+            .expect("declared")
+            .iter()
+            .map(|k| k.name)
+            .collect();
+        for k in ["part", "feature", "end", "length"] {
+            assert!(keys.contains(&k), "{k}");
+        }
+    }
+
+    #[test]
     fn sheet_metal_code() {
         assert_eq!(json!(Code::SheetMetalFailed), json!("sheet_metal_failed"));
         assert_eq!(Code::SheetMetalFailed.exit_code(), 1);
@@ -4347,6 +4434,8 @@ mod tests {
             (Code::LintMandatory, "lint_mandatory"),
             (Code::RuleInvalid, "rule_invalid"),
             (Code::RuleOverridden, "rule_overridden"),
+            (Code::AmbiguousRef, "ambiguous_ref"),
+            (Code::RefSpelling, "ref_spelling"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");

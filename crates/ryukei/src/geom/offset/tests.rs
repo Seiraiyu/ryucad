@@ -722,3 +722,109 @@ fn a_one_piece_egg_offsets_at_both_poles() {
         }
     }
 }
+
+/// #1720: the extruded ellipse shrunk by 0.45 folds near both ends of its
+/// major axis (its radius of curvature there is `b²/a = 0.36`).
+#[test]
+fn an_offset_is_regular_up_to_its_fold() {
+    let tube = fold::tests::elliptic_tube();
+    let cell = [[0.0, TAU], [0.0, 1.0]];
+    assert_eq!(
+        Offset::inverted_new(tube.clone(), -0.45, cell),
+        Err(Error::Degenerate)
+    );
+    assert!(Offset::folds_over(&tube, -0.45, cell));
+    assert!(!Offset::folds_over(&tube, -0.3, cell));
+    for way in [Turn::Regular, Turn::Turned] {
+        let o = Offset::part_new(tube.clone(), -0.45, cell, way).unwrap();
+        assert_eq!(o.turn(), way);
+        assert_eq!(o.folds().len(), 4);
+        assert!(o.has_folds());
+    }
+}
+
+#[test]
+fn a_part_holds_its_way() {
+    let tube = fold::tests::elliptic_tube();
+    let cell = [[0.0, TAU], [0.0, 1.0]];
+    let regular = Offset::part_new(tube.clone(), -0.45, cell, Turn::Regular).unwrap();
+    let turned = Offset::part_new(tube.clone(), -0.45, cell, Turn::Turned).unwrap();
+    // On the minor axis it is regular; on the major one, turned.
+    for (o, u, sign) in [(&regular, PI / 2.0, 1.0), (&turned, 0.0, -1.0)] {
+        let n = tube.normal(u, 0.5).unwrap().get();
+        let m = o.normal(u, 0.5).unwrap().get();
+        assert!((m.dot(n) - sign).abs() < 1e-12, "{u}");
+        let e = o.eval(u, 0.5);
+        assert!(e.du.cross(e.dv).dot(m) > 0.0, "{u}");
+    }
+}
+
+#[test]
+fn an_unsettled_cell_off_the_folds_refuses() {
+    // With no fold to meet, the cells on the folds can't be taken.
+    let tube = fold::tests::elliptic_tube();
+    let s = Offset::prepared(tube, -0.45, [[0.0, TAU], [0.0, 1.0]]).unwrap();
+    let want = Want::Part {
+        way: Turn::Regular,
+        folds: &[],
+    };
+    assert!(matches!(
+        s.certify(want, Pass::Centred, None),
+        Err(Stop::Unsettled(_))
+    ));
+}
+
+#[test]
+fn a_part_where_nothing_folds_is_the_offset() {
+    for (base, cell, [a, b]) in cases() {
+        for d in [a, b] {
+            let o = Offset::part_new(base.clone(), d, cell, Turn::Regular).unwrap();
+            assert_eq!(o, Offset::new(base.clone(), d, cell).unwrap());
+            assert!(!o.has_folds());
+            assert_eq!(
+                o.bounds(),
+                Offset::new(base.clone(), d, cell).unwrap().bounds()
+            );
+        }
+    }
+}
+
+/// STEP reads an offset marked as crossing itself through
+/// `offset_through`: one folding in part is its regular part (ryukei
+/// 31.D).
+#[test]
+fn an_offset_through_a_fold_is_its_regular_part() {
+    let base = fold::tests::ellipsoid();
+    let Surface::Offset(o) = base.offset_through(-0.4).unwrap().unwrap() else {
+        panic!("an offset");
+    };
+    assert!(o.has_folds());
+    assert_eq!(o.turn(), Turn::Regular);
+}
+
+/// The two long sides of an elliptic tube shrunk past its ends' curvature
+/// cross along two rulings, which end on both boxes' sides together:
+/// found on the offsets carried on along their rulings (ryukei 31.D).
+#[test]
+fn offsets_crossing_along_rulings_that_end_together_meet() {
+    use crate::geom::offset::fold::tests::elliptic_tube;
+    use crate::geom::{Box3, Point3};
+    use crate::intersect::{SurfaceHit, surface_surface};
+    let s = elliptic_tube();
+    let side = |lo: f64| {
+        let o = Offset::new(s.clone(), -0.45, [[lo, lo + 2.3], [0.0, 1.0]]).unwrap();
+        Surface::Offset(Arc::new(o))
+    };
+    let region = Box3::new(Point3::new(-2.0, -2.0, -0.1), Point3::new(2.0, 2.0, 1.1));
+    let Ok(SurfaceHit::Meet { branches, .. }) =
+        surface_surface(&side(0.42), &side(0.42 + PI), &region)
+    else {
+        panic!("the sides didn't meet");
+    };
+    assert_eq!(branches.len(), 2);
+    for b in &branches {
+        let [p, q] = b.range.map(|t| b.curve.point(t));
+        assert!(p.y.abs() < 1e-6 && q.y.abs() < 1e-6, "{p:?} {q:?}");
+        assert!((p.z - q.z).abs() > 0.99);
+    }
+}

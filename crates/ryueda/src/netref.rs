@@ -40,6 +40,9 @@ pub struct Index {
     rail_names: BTreeMap<String, Vec<usize>>,
     /// A rail's lower-cased name, to its nets.
     rail_folded: BTreeMap<String, Vec<usize>>,
+    /// Each block's occurrence paths (`""` for the root), for a block
+    /// reference to a net (`breakout/sda`, ryueda 15.D).
+    blocks: BTreeMap<String, Vec<String>>,
 }
 
 fn push(map: &mut BTreeMap<String, Vec<usize>>, k: String, i: usize) {
@@ -52,12 +55,26 @@ fn push(map: &mut BTreeMap<String, Vec<usize>>, k: String, i: usize) {
 impl Index {
     /// The nets of a flattened design.
     pub fn of(nl: &Netlist) -> Index {
-        Index::from_nets(
+        let mut out = Index::from_nets(
             nl.design.as_str(),
             nl.nets
                 .iter()
                 .map(|n| (n.id.clone(), n.name.clone(), n.rail.clone())),
-        )
+        );
+        let prefix = format!("{}:", nl.design);
+        out.blocks
+            .entry(nl.root.to_string())
+            .or_default()
+            .push(String::new());
+        for o in &nl.occurrences {
+            let local = o.reference.strip_prefix(&prefix).unwrap_or(&o.reference);
+            let path = local.rsplit_once('/').map_or("", |(p, _)| p).to_owned();
+            let v = out.blocks.entry(o.block.to_string()).or_default();
+            if !v.contains(&path) {
+                v.push(path);
+            }
+        }
+        out
     }
 
     /// The nets `(flattened ID, flattened name, rail)` of design `design`.
@@ -118,13 +135,105 @@ impl Index {
                 return self.one(text, v);
             }
             let v = self.rail_folded.get(&r.to_lowercase());
-            return self.one(text, v.map_or(&[][..], Vec::as_slice));
+            if let Some(n) = self.one(text, v.map_or(&[][..], Vec::as_slice))? {
+                return Ok(Some(n));
+            }
+            // A rail's ID in another case (ryueda 15.D).
+            let folded: Vec<usize> = self
+                .rail_ids
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(r))
+                .map(|(_, &i)| i)
+                .collect();
+            let got = self.one(text, &folded)?;
+            if let Some(n) = got {
+                spelled(text, n);
+            }
+            return Ok(got);
         }
         if let Some(v) = self.exact.get(local) {
             return self.one(text, v);
         }
         let v = self.folded.get(&local.to_lowercase());
-        self.one(text, v.map_or(&[][..], Vec::as_slice))
+        if let Some(n) = self.one(text, v.map_or(&[][..], Vec::as_slice))? {
+            return Ok(Some(n));
+        }
+        self.other_form(text, local)
+    }
+
+    /// Net text in another form ryueda prints (ryueda 15.D, #1555):
+    /// `rail/<id>` (how output writes a pin's rail), `<block>/rail:<id
+    /// or name>`, a block reference (`breakout/sda`, `sensor/SDA` where
+    /// the block is placed once), or an ID in another case (with a
+    /// `ref_spelling` warning). What it was read as is answered as
+    /// `resolved`.
+    fn other_form(&self, text: &str, local: &str) -> Result<Option<&NetRef>> {
+        let found = |n: &NetRef, w: Option<Error>| {
+            crate::refs::note(text, &n.local, w);
+        };
+        if let Some(id) = local.strip_prefix("rail/") {
+            let got = self.find(&format!("rail:{id}"))?;
+            if let Some(n) = got {
+                found(n, None);
+            }
+            return Ok(got);
+        }
+        if let Some((blk, rest)) = local.split_once('/') {
+            if let Some(r) = rest.strip_prefix("rail:")
+                && self.blocks.contains_key(blk)
+            {
+                let got = self.find(&format!("rail:{r}"))?;
+                if let Some(n) = got {
+                    found(n, None);
+                }
+                return Ok(got);
+            }
+            if let Some(paths) = self.blocks.get(blk)
+                && !rest.contains('/')
+            {
+                let mut hits = Vec::new();
+                for path in paths {
+                    let key = if path.is_empty() {
+                        rest.to_owned()
+                    } else {
+                        format!("{path}/{rest}")
+                    };
+                    let one = match self.by_local.get(&key) {
+                        Some(&i) => vec![i],
+                        None => match self.exact.get(&key) {
+                            Some(v) => v.clone(),
+                            None => self
+                                .folded
+                                .get(&key.to_lowercase())
+                                .cloned()
+                                .unwrap_or_default(),
+                        },
+                    };
+                    for i in one {
+                        if !hits.contains(&i) {
+                            hits.push(i);
+                        }
+                    }
+                }
+                let got = self.one(text, &hits)?;
+                if let Some(n) = got {
+                    found(n, None);
+                }
+                return Ok(got);
+            }
+        }
+        // An ID in another case.
+        let folded: Vec<usize> = self
+            .by_local
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(local))
+            .map(|(_, &i)| i)
+            .collect();
+        let got = self.one(text, &folded)?;
+        if let Some(n) = got {
+            spelled(text, n);
+        }
+        Ok(got)
     }
 
     /// [`find`](Self::find), with `none` the refusal for text naming no net.
@@ -158,6 +267,21 @@ impl Index {
             }
         }
     }
+}
+
+/// Records that `text` was read as `n` by an ID in another case, with
+/// the `ref_spelling` warning naming the exact spelling.
+fn spelled(text: &str, n: &NetRef) {
+    let w = Error::new(
+        Code::RefSpelling,
+        format!(
+            "{text} is read as {}: net IDs are matched in any case, the exact spelling is {}",
+            n.local, n.local
+        ),
+    )
+    .with("given", text)
+    .with("canonical", &n.local);
+    crate::refs::note(text, &n.local, Some(w));
 }
 
 /// `net_ambiguous`: `text` names each of `nets`.

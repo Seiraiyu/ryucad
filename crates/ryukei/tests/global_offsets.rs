@@ -712,3 +712,130 @@ fn a_cylinder_shrunk_by_every_hundredth_of_its_radius() {
         near(volume(&o, 2e-4), want, 1e-3);
     }
 }
+
+/// #1720: an elliptic prism (`1 × 0.6`) shrunk past the radius of
+/// curvature at the ends of its major axis (0.36): its side's offset
+/// folds near each end, and is split beside its folds, the parts past
+/// them dropped. What is left is the ellipse's inner parallel set (its
+/// supporting half-planes moved in) by the height less twice the
+/// distance.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn an_elliptic_prism_shrunk_past_its_ends() {
+    use ryukei_testkit::folds::{elliptic_prism, eroded_ellipse};
+    let (a, b) = (1.0, 0.6);
+    for (h, d) in [
+        (1.0, 0.42),
+        (1.0, 0.45),
+        (1.0, 0.48),
+        (2.0, 0.48),
+        (2.0, 0.5),
+    ] {
+        let p = elliptic_prism(K, a, b, h).unwrap();
+        let (o, _) =
+            offset_body(OFF, &p, &by(-d)).unwrap_or_else(|e| panic!("h {h}, by -{d}: {e:?}"));
+        let (area, _) = eroded_ellipse(a, b, d, 4096).unwrap();
+        near(volume(&o, 2e-4), area * (h - 2.0 * d), 5e-4);
+    }
+}
+
+/// #1720: shrinks of the elliptic prism 31.D still refuses, pinned until
+/// the follow-up: 2 tall by 0.4, a fill's pcurve onto the rim's folding
+/// pipe through the side's cusp; and 2 tall by 0.45, a side's part
+/// non-manifold where its crossing meets itself.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn elliptic_prism_shrinks_still_refused() {
+    use ryukei_testkit::folds::elliptic_prism;
+    let p = elliptic_prism(K, 1.0, 0.6, 2.0).unwrap();
+    for d in [0.4, 0.45] {
+        assert!(
+            matches!(
+                refusal(offset_body(OFF, &p, &by(-d))),
+                OffsetError::Uncertain { .. }
+            ),
+            "by -{d}"
+        );
+    }
+}
+
+/// #1720: the elliptic prism shrunk past its ends and grown back by as
+/// much: the shrunk prism is convex, so it grows by Steiner's formula
+/// from its section's area and perimeter, and lies inside the original.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn an_elliptic_prism_shrunk_and_grown_back() {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei_testkit::folds::{elliptic_prism, eroded_ellipse};
+    use ryukei_testkit::prisms::grown_volume;
+    let (a, b, h, d) = (1.0, 0.6, 1.0, 0.45);
+    let p = elliptic_prism(K, a, b, h).unwrap();
+    let (shrunk, _) = offset_body(OFF, &p, &by(-d)).unwrap();
+    let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(d)).unwrap();
+    let (area, perimeter) = eroded_ellipse(a, b, d, 4096).unwrap();
+    near(
+        volume(&back, 2e-4),
+        grown_volume(area, perimeter, h - 2.0 * d, d),
+        5e-4,
+    );
+    // Nothing of it outside the original.
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &p,
+        place: Rigid::IDENTITY,
+    };
+    match boolean(OpKey(0xc3), BooleanOp::Subtract, &back, &[tool]) {
+        Ok((rest, _)) => assert!(volume(&rest, 2e-4).abs() < 1e-6),
+        Err(e) => assert!(matches!(e, Error::InvalidBoolean(_)), "{e:?}"),
+    }
+}
+
+/// #1720 (question 2121): a local offset whose face would fold in part is
+/// still refused: only the global offset splits a face along its folds.
+#[test]
+fn a_local_offset_folding_in_part_is_still_refused() {
+    use ryukei_testkit::folds::elliptic_prism;
+    let p = elliptic_prism(K, 1.0, 0.6, 2.0).unwrap();
+    let side = p
+        .faces()
+        .find(|&f| {
+            !matches!(
+                p.surface(p.face(f).unwrap().surface),
+                Some(ryukei::geom::Surface::Plane(_))
+            )
+        })
+        .unwrap();
+    let name = p.face(side).unwrap().name;
+    let spec = OffsetSpec {
+        distance: -0.1,
+        faces: vec![(name, -0.45)],
+    };
+    assert!(matches!(
+        refusal(offset_body(OFF, &p, &spec)),
+        OffsetError::FaceCollapses { .. }
+    ));
+}
+
+/// #1720 (departure 2 of plan 1669): a spline cone shrunk so its side
+/// folds round its axis: the fold's offset is a point on the axis, not a
+/// cuspidal edge, and stays refused.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_spline_cone_folding_to_its_axis_is_refused() {
+    let (mut c, _) = primitive::cone(K, 0.5, 1.0, &Rigid::IDENTITY).unwrap();
+    ryukei_testkit::nurbs::convert_body(&mut c).unwrap();
+    let r = refusal(offset_body(OFF, &c, &by(-0.1)));
+    assert!(matches!(r, OffsetError::FaceCollapses { .. }), "{r:?}");
+}

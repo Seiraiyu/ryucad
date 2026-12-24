@@ -92,7 +92,7 @@ ryueda board export main --out ipc --format ipc2581
 
 | Code | It means | Do this |
 |---|---|---|
-| `route_blocked` | the route would add a DRC error; `details.findings` names it, `details.fix` what to try | move the blocker, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way |
+| `route_blocked` | the route would add a DRC error; `details.findings` names it, `details.fix` what to try; a gap too narrow says by how much in `details.shortfall` | move the blocker, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way; for a shortfall, route narrower or move a side, not a waypoint |
 | `route_crosses` | the path crosses another net on that layer | `--via X,Y --to-layer bottom`, or go round with `--through` |
 | `route_ambiguous` | walkaround could pass either side | a `--through X,Y` waypoint on the side you want |
 | `board_document_not_found` | no such document on the board; `details.documents` lists them | `ryueda board document list main` |

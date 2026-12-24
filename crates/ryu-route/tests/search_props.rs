@@ -93,6 +93,7 @@ fn ask() -> Ask {
         via_diameter: 600_000,
         grid: 50_000,
         via_search: 2_000_000,
+        via_prefer: None,
         detour_factor: 4,
         mode: Mode::Walkaround,
         caps: Caps::DEFAULT,

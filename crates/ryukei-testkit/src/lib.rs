@@ -202,6 +202,7 @@ pub mod domes;
 pub mod edit_bytes;
 pub mod euler_script;
 pub mod exact;
+pub mod folds;
 mod golden;
 pub mod heal_bytes;
 pub mod held_seams;

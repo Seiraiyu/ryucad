@@ -142,6 +142,15 @@ pub(crate) fn dispatch(
             expected_revision.as_deref(),
         ),
         Request::PropsGet { part, rev } => pdm::props_get(session, part, rev),
+        // A workbook answers with bytes: `answer_live` handles it.
+        Request::BomGet {
+            format: Some(f), ..
+        } if f == "xlsx" => Err(Error::new(Code::Internal, "a workbook answers with bytes")),
+        Request::BomGet { out: Some(_), .. } => Err(Error::new(
+            Code::InvalidParam,
+            "out writes the BOM as a workbook: give format xlsx",
+        )
+        .with("param", "out")),
         Request::BomGet {
             part,
             rev,
@@ -149,6 +158,7 @@ pub(crate) fn dispatch(
             depth,
             format,
             prices,
+            out: None,
         } => crate::bom::get(
             session,
             &crate::bom::Ask {

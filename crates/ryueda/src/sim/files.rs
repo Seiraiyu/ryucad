@@ -287,6 +287,7 @@ mod tests {
             waves: vec![tran()],
             warnings: Vec::new(),
             failed: None,
+            stops: vec![None],
         };
         let f = files(&id("rc"), &b, &built(), &ran);
         let names: Vec<&str> = f.iter().map(|x| x["name"].as_str().unwrap()).collect();

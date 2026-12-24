@@ -377,7 +377,9 @@ pub fn component_delete(
 pub fn component_show(p: &Project, target: &str) -> Result<Value> {
     let (b, id) = write::in_block(p, target, "component")?;
     let mut v = component_json(p, b, &id)?;
-    if let Ok(d) = crate::libcmd::libcomp_datasheet(p, target) {
+    // By its block reference, as `target` was read (ryueda 15.D): any
+    // other form the datasheet's lookup may not take.
+    if let Ok(d) = crate::libcmd::libcomp_datasheet(p, &format!("{}/{id}", b.id)) {
         v["datasheets"] = json!({
             "maker": d["maker_datasheet"],
             "distributor": d["datasheet"],

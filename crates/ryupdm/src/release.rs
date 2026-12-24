@@ -432,6 +432,59 @@ pub fn guard_for<P: Product>(
     Ok(out)
 }
 
+/// `release_branch_missing` (a warning, source `release`; #1167, #1473):
+/// the project has records, but the release branch its settings name isn't
+/// in the repository, so none can become official. Names the branch
+/// checked out, which `settings --release-branch <branch>` (the product's
+/// own command, `ryuplm settings edit` or `ryueda pdm configure`) can make
+/// it, and the branches the repository has. Shared by every product, so
+/// none of them misses it.
+pub fn branch_finding<L: ryu_git::Layout>(
+    src: &dyn ryu_doc::source::Source,
+    product: &str,
+    settings: &str,
+    repo: &ryu_git::Repo<L>,
+    releases: &Releases,
+) -> Option<Value> {
+    if releases.branch.is_some() {
+        return None;
+    }
+    if Records::read_in(src, product).ok()?.entries.is_empty() {
+        return None;
+    }
+    let b = Config::read_in(src, product).ok()?.release_branch;
+    let current = repo.branch().ok().flatten();
+    let branches: Vec<String> = repo
+        .branches()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|x| match x.remote {
+            Some(r) => format!("{r}/{}", x.name),
+            None => x.name,
+        })
+        .collect();
+    let hint = match &current {
+        Some(c) if *c != b => {
+            format!("; `{settings} --release-branch {c}` makes {c} the release branch")
+        }
+        _ => String::new(),
+    };
+    let has = if branches.is_empty() {
+        String::new()
+    } else {
+        format!(" (it has {})", branches.join(", "))
+    };
+    Some(json!({
+        "code": Code::ReleaseBranchMissing,
+        "severity": "warning",
+        "source": "release",
+        "message": format!(
+            "the release branch {b} isn't in this repository (neither origin/{b} nor {b}){has}, so no record becomes official{hint}"
+        ),
+        "details": {"release_branch": b, "current": current, "branches": branches},
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

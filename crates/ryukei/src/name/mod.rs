@@ -331,6 +331,10 @@ pub enum OffsetRole {
     /// A vertex that isn't one of the body's moved; its parents are the
     /// edges meeting there, sorted.
     Point,
+    /// A part of a face split along its offset's fold, or the fold's edge
+    /// (ryukei 31.D); a part's parents are the face and its ordinal, an
+    /// edge's the parts on either side, sorted.
+    Fold,
 }
 
 /// The entities of an imported body (see [`crate::heal`]).
@@ -445,6 +449,7 @@ impl fmt::Display for Role {
                 OffsetRole::Section => "offset-section",
                 OffsetRole::End => "offset-end",
                 OffsetRole::Point => "offset-point",
+                OffsetRole::Fold => "offset-fold",
             }),
             Self::Sheet(r) => f.write_str(match r {
                 SheetRole::Face => "sheet-face",
@@ -714,6 +719,7 @@ mod tests {
             OffsetRole::Section,
             OffsetRole::End,
             OffsetRole::Point,
+            OffsetRole::Fold,
         ] {
             roles.push(Role::Offset(r));
         }
