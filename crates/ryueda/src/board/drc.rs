@@ -4900,6 +4900,47 @@ fn ref_hash(s: &str) -> u64 {
 }
 
 impl BoardCheck {
+    /// Its findings, listed and past the cap (#1358): `out`, then each
+    /// finding of a truncated code that `out` leaves out, from `raw`, made
+    /// as `out`'s are (folded, severities, waivers). What a write's delta
+    /// is judged against, so a finding the cap cut before and lists now
+    /// isn't one the write added (v0.13.0-pre.3: deleting limesdr-usb's
+    /// pours listed 420 such errors, and the guard refused it). Without
+    /// a truncated code it is `out`.
+    pub(crate) fn uncapped(&self) -> Vec<Arc<Finding>> {
+        let mut all = self.out.clone();
+        if self.truncated.is_empty() {
+            return all;
+        }
+        // The truncated codes as codes, so each raw finding costs a
+        // compare, not its code's name.
+        let cut: Vec<Code> = self
+            .truncated
+            .keys()
+            .filter_map(|c| serde_json::from_value(json!(c)).ok())
+            .collect();
+        let listed: BTreeSet<&str> = self.out.iter().map(|f| f.id.as_str()).collect();
+        let extra: Vec<Arc<Finding>> = self
+            .raw
+            .iter()
+            .filter(|f| cut.contains(&f.code) && !listed.contains(f.id.as_str()))
+            .cloned()
+            .collect();
+        // As the listed ones were made: duplicates folded, then the
+        // board's severities and waivers (review of #2059: a waived
+        // finding past the cap is waived here too, so no caller counts
+        // it an error).
+        let mut extra: Vec<Finding> = unique_arcs(&extra).iter().map(|f| (**f).clone()).collect();
+        super::rules::apply_severity(&mut extra, &self.rules.file.severity);
+        let _unused = super::rules::apply_waivers(
+            &mut extra,
+            &self.rules.file.waivers,
+            self.conn.built.board.as_str(),
+        );
+        all.extend(extra.into_iter().map(Arc::new));
+        all
+    }
+
     /// Its errors, those past the cap too (#1358).
     pub fn errors(&self) -> usize {
         self.findings.iter().filter(|f| f.is_error()).count()
@@ -6105,9 +6146,14 @@ pub fn check(p: &Project, b: &BoardFiles) -> Result<BoardCheck> {
     check_shapes(p, b, Arc::new(super::shapes::build(p, b)?))
 }
 
-/// The board's findings now, if it checks (its design flattens).
+/// The board's findings now, if it checks (its design flattens): those
+/// past the cap too ([`BoardCheck::uncapped`]), since every caller holds
+/// them as the findings before a write, which its delta is judged from.
 pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
-    session.board_check(id).ok().map(|c| c.findings.clone())
+    session
+        .board_check(id)
+        .ok()
+        .map(|c| c.uncapped().iter().map(|f| (**f).clone()).collect())
 }
 
 /// The findings a write's answer is a delta from: [`now`], or nothing in
@@ -6136,7 +6182,10 @@ pub fn delta(
         Err(e) => return json!({"error": e}),
     };
     let was: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
-    let is: BTreeSet<&str> = after.findings.iter().map(|f| f.id.as_str()).collect();
+    // Past the cap too, as `before` is: a finding the cap cuts now wasn't
+    // removed.
+    let all = after.uncapped();
+    let is: BTreeSet<&str> = all.iter().map(|f| f.id.as_str()).collect();
     let mut added: Vec<Finding> = after
         .findings
         .iter()
@@ -10051,6 +10100,76 @@ mod tests {
         );
         assert!(!cut.contains_key("drc_drill"));
         assert_eq!(f.last().unwrap().refs, ["b:x/00999"]);
+    }
+
+    /// A finding past the cap is made in [`BoardCheck::uncapped`] as a
+    /// listed one is: a waiver naming it waives it there too (review of
+    /// #2059), so no caller of `uncapped` counts it an error.
+    #[test]
+    fn a_waived_finding_past_the_cap_is_waived_in_uncapped() {
+        use crate::board::file::{HOLE_KIND, Hole, RULES_KIND};
+        use crate::board::rules::{RulesFile, Waiver};
+        let (dir, _) = crate::board::shapes::tests::session_with_via_in_pour();
+        let root = dir.path().join("board");
+        let at = root.join("boards/b");
+        std::fs::create_dir_all(at.join("holes")).unwrap();
+        // Holes under the least drill, off the board: past the cap.
+        for i in 0..(CAP as i64) + 20 {
+            let h = Hole {
+                at: [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                drill_nm: 300_000,
+                plated: false,
+                pad_nm: None,
+                net: None,
+                unused: Default::default(),
+                mcad: None,
+            };
+            std::fs::write(
+                at.join(format!("holes/h{i:04}.json")),
+                crate::doc::to_string(&h, HOLE_KIND, 1),
+            )
+            .unwrap();
+        }
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let c = s.board_check(&b).unwrap();
+        assert!(c.truncated.contains_key("drc_drill"), "{:?}", c.truncated);
+        let listed: BTreeSet<String> = c.findings.iter().map(|f| f.id.clone()).collect();
+        let cut = c
+            .uncapped()
+            .into_iter()
+            .find(|f| f.code == Code::DrcDrill && !listed.contains(&f.id))
+            .expect("a drill finding past the cap");
+        assert!(cut.waived.is_none() && cut.is_error());
+        let mut rules = RulesFile::default();
+        rules.waivers.insert(
+            cut.id.clone(),
+            Waiver {
+                code: Code::DrcDrill,
+                refs: cut.refs.clone(),
+                reason: "seeded".into(),
+                by: "test".into(),
+                limit: None,
+            },
+        );
+        std::fs::write(
+            at.join("rules.json"),
+            crate::doc::to_string(&rules, RULES_KIND, 3),
+        )
+        .unwrap();
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let c = s.board_check(&b).unwrap();
+        assert!(
+            !c.findings.iter().any(|f| f.id == cut.id),
+            "the waived finding is still past the cap"
+        );
+        let again = c
+            .uncapped()
+            .into_iter()
+            .find(|f| f.id == cut.id)
+            .expect("past the cap, in uncapped");
+        assert!(again.waived.is_some(), "{:?}", again.waived);
+        assert!(!again.is_error());
     }
 
     /// #1358: the cap never hides an error behind waived findings: a
