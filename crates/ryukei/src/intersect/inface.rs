@@ -22,6 +22,7 @@ use crate::geom::bernstein::{Bernstein, Root};
 use crate::geom::chain2::Chain2;
 use crate::geom::{Box3, Curve, Curve2, Line2, Point2, Point3, Vector2};
 use crate::interval::Interval;
+use crate::predicates::Sign;
 use crate::topo::{Body, EdgeId, FaceId, Sense, VertexId};
 
 /// Where a point lies against a face.
@@ -617,14 +618,22 @@ impl Rays<'_> {
                         let y = pt(h.p.y + off.y) - pt(p.y);
                         (x, y, h.w)
                     };
-                    let coeffs: Vec<Interval> = (0..piece.pts.len())
-                        .map(|k| {
-                            let (x, y, w) = at(k);
-                            (x * pt(n.x) + y * pt(n.y)) * pt(w)
-                        })
-                        .collect();
-                    let poly = Bernstein::new(coeffs);
+                    let coeff = |k: usize| {
+                        let (x, y, w) = at(k);
+                        (x * pt(n.x) + y * pt(n.y)) * pt(w)
+                    };
+                    // A piece whose control points all lie strictly to one
+                    // side of the ray's line has no root there (its hull
+                    // does): the test `roots` makes first, without its
+                    // allocations (#2066, ryukei 36.B).
+                    if let Some(s) = coeff(0).sign().filter(|&s| s != Sign::Zero)
+                        && (1..piece.pts.len()).all(|k| coeff(k).sign() == Some(s))
+                    {
+                        continue;
+                    }
+                    let coeffs: Vec<Interval> = (0..piece.pts.len()).map(coeff).collect();
                     crate::timing::count_ray(crate::timing::Ray::Roots);
+                    let poly = Bernstein::new(coeffs);
                     for r in poly.roots(1e-12) {
                         let [s0, s1] = r.range();
                         // Where along the ray the bracket lies.
@@ -1109,6 +1118,77 @@ mod tests {
     /// of a plate drilled with 100 bores (its top face has 101 loops), at
     /// seeded points of its parameter box and on and a hair off its
     /// edges, with no slack and with some: the same `Place` every time.
+    #[test]
+    fn rays_beside_pieces_place_as_exactly_as_ever() {
+        // #2066 (ryukei 36.B): pieces wholly to one side of a ray are
+        // skipped before root isolation. A plate's face with 25 holes,
+        // placed on a grid against its exact answer (inside the square,
+        // outside every hole), away from a band about each boundary.
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        use crate::geom::{Rigid, Surface, Vector3};
+        use crate::name::OpKey;
+        use crate::primitive;
+        let block = primitive::block(OpKey(1), 5.0, 5.0, 0.5, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let rod = primitive::cylinder(OpKey(2), 0.3, 1.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let centres: Vec<(f64, f64)> = (0..25)
+            .map(|k| ((k % 5) as f64 + 0.5, (k / 5) as f64 + 0.5))
+            .collect();
+        let tools: Vec<Tool> = centres
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| Tool {
+                key: ToolKey(i as u128 + 1),
+                body: &rod,
+                place: Rigid::translation(Vector3::new(x, y, -0.25)),
+            })
+            .collect();
+        let plate = boolean(OpKey(3), BooleanOp::Subtract, &block, &tools)
+            .unwrap()
+            .0;
+        let top = plate
+            .faces()
+            .find(|&f| {
+                let s = &plate.surfaces[plate.faces[f].surface];
+                matches!(s, Surface::Plane(_)) && plate.face_loops(f).count() == 26 && {
+                    let p = s.point(0.0, 0.0);
+                    (p.z - 0.5).abs() < 1e-9
+                }
+            })
+            .expect("the plate's top face");
+        let surface = &plate.surfaces[plate.faces[top].surface];
+        let mut placed = 0;
+        for i in 0..100 {
+            for j in 0..100 {
+                let (x, y) = (-0.2 + 5.4 * i as f64 / 99.0, -0.2 + 5.4 * j as f64 / 99.0);
+                let edge = x.min(y).min(5.0 - x).min(5.0 - y);
+                let hole = centres
+                    .iter()
+                    .map(|&(cx, cy)| {
+                        let (dx, dy) = (x - cx, y - cy);
+                        crate::math::sqrt(dx * dx + dy * dy) - 0.3
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                if edge.abs() < 1e-6 || hole.abs() < 1e-6 {
+                    continue;
+                }
+                let want = if edge > 0.0 && hole > 0.0 {
+                    Place::Inside
+                } else {
+                    Place::Outside
+                };
+                let (u, v) = surface.project(crate::geom::Point3::new(x, y, 0.5)).param;
+                let uv = Point2::new(u, v);
+                assert_eq!(point_in_face(&plate, top, uv).unwrap(), want, "({x}, {y})");
+                placed += 1;
+            }
+        }
+        assert!(placed > 9_900, "{placed}");
+    }
+
     #[test]
     fn a_face_index_places_as_point_in_face() {
         use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
