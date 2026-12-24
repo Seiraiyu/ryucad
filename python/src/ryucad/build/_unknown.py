@@ -6,26 +6,24 @@ from __future__ import annotations
 
 _RAW = ("write it as a raw ryucad feature: p.add({{'type': '{kind}', ...}}) "
         "(ryucad feature types {kind})")
-_SOON = ("isn't in ryucad.build yet (sketches, locations and holes come in ryucad 54.B); "
-         "meanwhile write p.add({{'type': '{kind}', ...}}) (ryucad feature types {kind})")
+_SKETCH = ("isn't in ryucad.build, whose sketches draw Rectangle, RectangleRounded, Circle, "
+           "Polygon and Polyline(close=True): draw it as sketch ops with p.add({{'type': "
+           "'sketch', 'ops': [...]}}) (ryucad sketch edit --help lists them)")
+_LOC = ("isn't in ryucad.build, which locates with Locations, GridLocations, PolarLocations "
+        "and Pos; {way}")
 _BUILDER = ("isn't in ryucad.build, which has build123d's builder mode only: build the part "
             "inside `with BuildPart(...) as p:` with its calls")
 _CLI = "isn't in ryucad.build: {way}"
 
 _WAYS: dict[str, str] = {}
 
-for _name, _kind in {
-    "BuildSketch": "sketch", "BuildLine": "sketch", "Rectangle": "sketch",
-    "RectangleRounded": "sketch", "Circle": "sketch", "Ellipse": "sketch",
-    "Polygon": "sketch", "RegularPolygon": "sketch", "Polyline": "sketch", "Line": "sketch",
-    "CenterArc": "sketch", "ThreePointArc": "sketch", "SlotOverall": "sketch",
-    "SlotCenterToCenter": "sketch", "SlotCenterPoint": "sketch", "make_face": "sketch",
-    "Trapezoid": "sketch", "Triangle": "sketch", "extrude": "extrude", "revolve": "revolve",
-    "Hole": "hole", "CounterBoreHole": "hole", "CounterSinkHole": "hole",
-    "Locations": "pattern", "GridLocations": "pattern", "PolarLocations": "pattern",
-    "HexLocations": "pattern", "Pos": "pattern", "Rot": "pattern",
-}.items():
-    _WAYS[_name] = _SOON.format(kind=_kind)
+for _name in ("BuildLine", "Ellipse", "RegularPolygon", "Line", "CenterArc", "ThreePointArc",
+              "SlotOverall", "SlotCenterToCenter", "SlotCenterPoint", "make_face", "Trapezoid",
+              "Triangle"):
+    _WAYS[_name] = _SKETCH
+
+_WAYS["HexLocations"] = _LOC.format(way="write the points with Locations(*points)")
+_WAYS["Rot"] = _LOC.format(way="turn primitives with rotation=(rx, ry, rz)")
 
 for _name, _kind in {
     "offset": "shell", "mirror": "mirror", "loft": "loft", "sweep": "sweep",

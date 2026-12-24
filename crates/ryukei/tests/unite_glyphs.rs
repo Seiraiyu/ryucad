@@ -4,7 +4,9 @@
 
 use ryu_draw::font::layout::{Align, Layout, Spec, VAlign, layout};
 use ryu_draw::font::outline::{Bundled, Font, Run};
-use ryukei::geom::{Curve2, Frame, KnotVector, Line2, NurbsCurve2, Point2};
+use ryukei::geom::{
+    Circle2, Curve2, Frame, Frame2, KnotVector, Line2, NurbsCurve2, Point2, Vector2,
+};
 use ryukei::name::OpKey;
 use ryukei::sweep::{Loop, LoopKey, Segment, SegmentKey, ValidProfile, unite_loops};
 use std::sync::Arc;
@@ -207,6 +209,71 @@ fn the_overlapping_label_unites_within_its_bar() {
     }
     eprintln!(
         "overlapping label united in {:.1} ms (bar {} ms)",
+        best * 1e3,
+        bar * 1e3
+    );
+    assert!(best < bar, "{best} s against {bar} s");
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a time bar: release only")]
+fn a_whole_circle_round_two_loops_unites_within_its_bar() {
+    // The `unite` fuzz target's slow unit (ryucad 55.B): a whole circle
+    // round a small circle and a small square, its sides probed well off
+    // it. 140 ms in release before 55.B, about 3 ms after; 50 ms strict
+    // under RYUCAD_BARS=1, ten times looser without, for a shared box
+    // (#2026: it was a debug unit test's wall clock).
+    let circle = |key: u128, x: f64, y: f64, r: f64| {
+        let f = Frame2::new(Point2::new(x, y), Vector2::new(1.0, 0.0), true).unwrap();
+        Loop {
+            key: LoopKey(key),
+            segments: vec![Segment {
+                key: SegmentKey(key * 100),
+                curve: Curve2::Circle2(Circle2::new(f, r).unwrap()),
+                t0: 0.0,
+                t1: core::f64::consts::TAU,
+            }],
+        }
+    };
+    let square = |key: u128, x: f64, y: f64, s: f64| {
+        let pts = [(x, y), (x + s, y), (x + s, y + s), (x, y + s)];
+        Loop {
+            key: LoopKey(key),
+            segments: (0..4)
+                .map(|i| {
+                    let (a, b) = (pts[i], pts[(i + 1) % 4]);
+                    let (p, q) = (Point2::new(a.0, a.1), Point2::new(b.0, b.1));
+                    Segment {
+                        key: SegmentKey(key * 100 + i as u128),
+                        curve: Curve2::Line2(Line2::through(p, q).unwrap()),
+                        t0: 0.0,
+                        t1: p.distance(q),
+                    }
+                })
+                .collect(),
+        }
+    };
+    let loops = || {
+        vec![
+            circle(1, 0.0, 0.0, 0.1),
+            square(2, 0.0, 0.0, 1.0 / 64.0 + 0.1),
+            circle(3, 0.0, 0.9375, 4.0 * 60.0 / 64.0 + 0.1),
+        ]
+    };
+    let bar = if std::env::var_os("RYUCAD_BARS").is_some() {
+        0.05
+    } else {
+        0.5
+    };
+    let mut best = f64::INFINITY;
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        let u = unite_loops(OpKey(0x5545), Frame::WORLD, loops()).unwrap();
+        best = best.min(t.elapsed().as_secs_f64());
+        assert_eq!(u.profile.lumps().len(), 1);
+    }
+    eprintln!(
+        "a whole circle round two loops united in {:.1} ms (bar {} ms)",
         best * 1e3,
         bar * 1e3
     );

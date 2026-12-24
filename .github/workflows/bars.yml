@@ -70,7 +70,17 @@ jobs:
         run: |
           lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
           nproc 2>/dev/null || sysctl -n hw.ncpu
+          # Every run runs; the job ends red if any failed (#1899).
+          failed=""
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime 2>/dev/null || date)"
-            env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS || echo "== run $k FAILED"
+            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
+              echo "== run $k FAILED"
+              failed="$failed $k"
+            fi
           done
+          if [ -n "$failed" ]; then
+            echo "== runs failed:$failed (of $RUNS)"
+            exit 1
+          fi
+          echo "== all $RUNS runs passed"
