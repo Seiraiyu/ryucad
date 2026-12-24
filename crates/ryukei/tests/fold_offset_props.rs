@@ -175,3 +175,70 @@ fn an_elliptic_prism_shrunk_by_045_and_grown_back() {
         Err(e) => assert!(matches!(e, Error::InvalidBoolean(_)), "{e:?}"),
     }
 }
+
+/// The control points of a curve, a line's, circle's or ellipse's taken
+/// as 4.
+fn points3(c: &ryukei::geom::Curve) -> usize {
+    match c {
+        ryukei::geom::Curve::Nurbs(n) => n.control_points().len(),
+        _ => 4,
+    }
+}
+
+fn points2(c: &ryukei::geom::Curve2) -> usize {
+    match c {
+        ryukei::geom::Curve2::Nurbs2(n) => n.control_points().len(),
+        _ => 4,
+    }
+}
+
+/// Every fin's pcurve within `max(3,073, 8 ×)` its edge's control points:
+/// a pcurve fitted at resolution in at most 1,024 samples (offsets' own
+/// cap, `intersect::fit_pcurve_lean`) has at most 3,073. Fits of 685
+/// points on an offset face are ordinary.
+fn lean_pcurves(b: &Body, what: &str) {
+    for fin in b.fins() {
+        let f = b.fin(fin).unwrap();
+        let Some(pc) = f.pcurve else { continue };
+        let e = b.edge(f.edge).unwrap();
+        let (n2, n3) = (
+            points2(b.curve2(pc.curve).unwrap()),
+            points3(b.curve(e.curve).unwrap()),
+        );
+        let face = b.loop_(f.loop_).unwrap().face;
+        let surface = b.surface(b.face(face).unwrap().surface).unwrap();
+        let kind = format!("{surface:?}");
+        let kind = kind.split(['(', ' ', '{']).next().unwrap_or("");
+        assert!(
+            n2 <= 3_073.max(8 * n3),
+            "{what}: edge {:?} on a {kind}: its pcurve has {n2} points, its curve {n3}",
+            e.name
+        );
+    }
+}
+
+/// #2066 (ryukei 36.B): a body offset through its folds and grown back
+/// keeps its pcurves near its edges' sizes. Star seed 9 grown back by its
+/// shrink (0.9 of the way) gave a pipe's fin 45,064 points against its
+/// edge's 73, and the self-intersection check spent minutes crossing
+/// them.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn grown_fold_bodies_keep_their_pcurves_lean() {
+    let p = fold_prism(OpKey(0xf0), 9, H).expect("a star prism");
+    let d = p.min_radius + 0.9 * (p.inradius - p.min_radius);
+    let by = |distance| OffsetSpec {
+        distance,
+        faces: Vec::new(),
+    };
+    let (shrunk, _) = offset_body(OpKey(0xf1), &p.body, &by(-d)).unwrap();
+    let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(d)).unwrap();
+    lean_pcurves(&back, "star 9");
+    let prism = elliptic_prism(OpKey(0xc0), 1.0, 0.6, 1.0).unwrap();
+    let (shrunk, _) = offset_body(OpKey(0xc1), &prism, &by(-0.45)).unwrap();
+    let (back, _) = offset_body(OpKey(0xc2), &shrunk, &by(0.45)).unwrap();
+    lean_pcurves(&back, "elliptic prism by 0.45");
+}
