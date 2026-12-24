@@ -1330,6 +1330,8 @@ fn pours_round_trip() {
 fn live_equals_a_rebuild_after_every_edit() {
     use ryueda::board::live::{Live, Update, said};
     let mut how = std::collections::BTreeMap::new();
+    // The same on the seeds whose vias leave unused copper out (ryueda 25.A).
+    let mut flashing_how = std::collections::BTreeMap::new();
     let mut renames_named = 0;
     // How often each of 16.D's edit-judged codes stood after an edit: the
     // property proves their live scoping only where they come up.
@@ -1364,6 +1366,17 @@ fn live_equals_a_rebuild_after_every_edit() {
             // open solder jumpers bridged by their footprint's copper, so
             // jumper states set and cleared reach DRC.
             fault: (seed % 4 == 3).then_some(board_gen::Fault::OpenJumperBridged),
+            // ryueda 25.A: every third seed's vias leave unused copper out
+            // (one of them removing even the ends), so live edits on a
+            // board that flashes take the edit path and must still say
+            // what a rebuild says.
+            unused: if seed == 4 {
+                Some("remove")
+            } else if seed % 3 == 1 {
+                Some("remove_keep_ends")
+            } else {
+                None
+            },
             ..board_gen::seeded_multilayer(seed)
         };
         // And every fourth seed but two places parts under 16.E's rules:
@@ -1470,8 +1483,11 @@ fn live_equals_a_rebuild_after_every_edit() {
             );
             carried = p.clone();
             let b = &p.boards[&id];
-            *how.entry(format!("{:?}", live.update(&p, b).unwrap()))
-                .or_insert(0) += 1;
+            let update = live.update(&p, b).unwrap();
+            if spec.unused.is_some() {
+                *flashing_how.entry(format!("{update:?}")).or_insert(0) += 1;
+            }
+            *how.entry(format!("{update:?}")).or_insert(0) += 1;
             let fresh = ryueda::board::drc::check(&p, b).unwrap();
             for f in &fresh.findings {
                 let code = serde_json::to_value(f.code).unwrap();
@@ -1576,6 +1592,14 @@ fn live_equals_a_rebuild_after_every_edit() {
         .unwrap_or(0);
     println!("updates: {how:?}");
     assert!(edited * 2 > 16 * 12, "{how:?}");
+    // ryueda 25.A: boards that flash take the edit path too.
+    println!("updates on boards that flash: {flashing_how:?}");
+    assert!(
+        flashing_how
+            .get(&format!("{:?}", Update::Edited))
+            .is_some_and(|n| *n > 0),
+        "{flashing_how:?}"
+    );
 
     // Holes added, moved and deleted through clusters of overlapping ones
     // (#1358): a cluster is judged whole, so a hole that bridges two
