@@ -569,6 +569,7 @@ fn built(data: &[u8]) -> (Block, usize) {
                 net: nets[b.next() % nets.len()].clone(),
                 style: [NetStyle::Wire, NetStyle::Label, NetStyle::Port][b.next() % 3],
                 bus: None,
+                force: false,
             },
             8 => Instruction::Idiom {
                 parts,
@@ -707,6 +708,7 @@ fn built(data: &[u8]) -> (Block, usize) {
                     net: block.buses[0].key.clone(),
                     style,
                     bus: None,
+                    force: false,
                 },
             );
         }
@@ -790,6 +792,7 @@ fn built(data: &[u8]) -> (Block, usize) {
                     net: key,
                     style: NetStyle::Grouped,
                     bus: None,
+                    force: false,
                 },
             };
             block.instructions.insert(format!("l{}", i + 1), ins);
@@ -1026,6 +1029,7 @@ pub fn add_bus_case(block: &mut Block, bytes: [usize; 5]) {
             "mb1".into(),
             Instruction::Net {
                 net: "bus:mb".into(),
+                force: false,
                 style: NetStyle::Bus,
                 bus: None,
             },

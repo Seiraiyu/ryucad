@@ -29492,3 +29492,35 @@ fn net_wire_refusals_name_the_blocker() {
         "{ins}"
     );
 }
+
+/// ryueda 15.E (#1481 item 4): `net N wire force` draws the wire the
+/// limits refused, lists it with its `force`, and a later place keeps it.
+#[test]
+fn net_wire_force_draws_a_long_wire_and_keeps_it() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 left 40",
+        "--move",
+        "shift J1 down 40",
+    ]);
+    let held = |v: &Value| {
+        let ins = v["instructions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["text"] == "net SDA wire force")
+            .cloned()
+            .unwrap_or_else(|| panic!("{v}"));
+        assert_eq!(ins["state"], "held", "{ins}");
+    };
+    let v = p.ok(&["place", "breakout", "net SDA wire force"]);
+    held(&v);
+    let v = p.ok(&["place", "breakout", "--move", "shift J1 up 1"]);
+    held(&v);
+}

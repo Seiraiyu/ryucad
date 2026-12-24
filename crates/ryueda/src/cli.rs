@@ -5519,7 +5519,9 @@ enum LintCmd {
     Configure {
         /// A rule's weight: how much its findings count in the score of
         /// the drawn sheet. Weights don't steer the router or the layout:
-        /// to draw a net another way, give `place` an instruction.
+        /// to draw a net another way, give `place` an instruction (`net
+        /// N wire force` draws a wire the crowding and length limits
+        /// refused).
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]
         weight: Vec<(String, String)>,
         #[arg(long = "severity", value_parser = pair, value_name = "CODE=LEVEL")]

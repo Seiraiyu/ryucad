@@ -3556,9 +3556,27 @@ fn draw(
         // wire from the start, and those whose wires didn't fit.
         // Why each net's wires were given up (#1482).
         let mut gave_up: BTreeMap<usize, GaveUp> = BTreeMap::new();
+        // Nets asked for as wires with `force` (ryueda 15.E): drawn past
+        // the crowding and length limits, never through a part.
+        let forced: BTreeSet<usize> = block
+            .instructions
+            .values()
+            .chain(&block.moves)
+            .filter_map(|i| match i {
+                Instruction::Net {
+                    net,
+                    style: NetStyle::Wire,
+                    force: true,
+                    ..
+                } => block.net(net),
+                _ => None,
+            })
+            .collect();
         let mut instead: BTreeSet<usize> = styles
             .iter()
-            .filter(|(n, s)| **s == NetStyle::Wire && spanning(&ends_of(**n)) > long)
+            .filter(|(n, s)| {
+                **s == NetStyle::Wire && !forced.contains(n) && spanning(&ends_of(**n)) > long
+            })
             .map(|(n, _)| *n)
             .collect();
         let prev_labels = |n: usize| -> Vec<Label> {
@@ -3825,7 +3843,7 @@ fn draw(
                 let run = match kept {
                     Some(run) => run,
                     None if !search => continue,
-                    None => match route_net(&guard(&field), b.net, &ends, bypass_long) {
+                    None => match route_net(&guard(&field), b.net, &ends, bypass_long, false) {
                         Ok((_, mut runs))
                             if runs.len() == 1 && tried.mark(b.net, &runs[0]).is_ok() =>
                         {
@@ -4013,7 +4031,8 @@ fn draw(
                     {
                         kept
                     } else {
-                        let Ok((_, runs)) = route_net(&others(&field), *n, &ends, long) else {
+                        let Ok((_, runs)) = route_net(&others(&field), *n, &ends, long, false)
+                        else {
                             continue;
                         };
                         tried = field.clone();
@@ -4101,7 +4120,7 @@ fn draw(
                     (pin.end, pin.side)
                 };
                 if let Ok((_, runs)) =
-                    route_net(&field, n, &[end((p, k)), end((f, 0))], LOCAL_REACH)
+                    route_net(&field, n, &[end((p, k)), end((f, 0))], LOCAL_REACH, false)
                     && let [run] = runs.as_slice()
                     && route::length(run) <= LOCAL_REACH
                     && field.mark(n, run).is_ok()
@@ -4159,7 +4178,7 @@ fn draw(
             // The rest, shortest first.
             let mut failed = Vec::new();
             for n in to_route {
-                match route_net(&field, n, &ends_of(n), long) {
+                match route_net(&field, n, &ends_of(n), long, forced.contains(&n)) {
                     Ok((f, runs)) => {
                         field = f;
                         routes.insert(n, runs);
@@ -4336,7 +4355,8 @@ fn draw(
                     by.dedup();
                     by
                 };
-                let why = why_not_wired(block, gave_up.get(n), span, long, &pin_at, &closing);
+                let limit = if forced.contains(n) { Nm::MAX } else { long };
+                let why = why_not_wired(block, gave_up.get(n), span, limit, &pin_at, &closing);
                 not_held.insert(*n, why);
             }
         }
@@ -5006,6 +5026,7 @@ fn route_net(
     net: usize,
     ends: &[(Point, Side)],
     long: Nm,
+    force: bool,
 ) -> Result<(Field, Vec<Vec<Point>>), GaveUp> {
     let mut f = field.clone();
     let mut runs = Vec::new();
@@ -5031,14 +5052,14 @@ fn route_net(
         let path = f
             .search(net, from, side, &tree)
             .ok_or(GaveUp::NoWay { from })?;
-        if f.crossings(net, &path) > CROWDED {
+        if !force && f.crossings(net, &path) > CROWDED {
             return Err(GaveUp::Crowded {
                 crossed: f.crossed(net, &path),
             });
         }
         let run = route::run_of(&path);
         total += route::length(&run);
-        if total > long {
+        if !force && total > long {
             return Err(GaveUp::TooLong { total, long });
         }
         f.mark(net, &run).map_err(|c| GaveUp::Clash {
@@ -8119,6 +8140,7 @@ mod tests {
                     net: (*n).into(),
                     style: NetStyle::Wire,
                     bus: None,
+                    force: false,
                 },
             );
         }
@@ -8187,6 +8209,46 @@ mod tests {
         assert_eq!(d["from"], "U1.ON");
     }
 
+    /// ryueda 15.E (#1481 item 4): `net N wire force` draws past the
+    /// length limit, and still never through a part.
+    #[test]
+    fn a_forced_wire_runs_long_but_never_through_a_part() {
+        let field = Field::new([100 * GRID, 100 * GRID]);
+        let ends = [
+            ([10 * GRID, 10 * GRID], Side::Right),
+            ([90 * GRID, 90 * GRID], Side::Left),
+        ];
+        let long = 20 * GRID;
+        assert!(matches!(
+            route_net(&field, 1, &ends, long, false),
+            Err(GaveUp::TooLong { .. })
+        ));
+        let (_, runs) = route_net(&field, 1, &ends, long, true).expect("forced");
+        assert!(runs.iter().map(|r| route::length(r)).sum::<Nm>() > long);
+        // The first pin walled in: no way, forced or not.
+        let mut walled = field.clone();
+        for (a, b) in [
+            ([8, 8], [8, 12]),
+            ([12, 8], [12, 12]),
+            ([8, 8], [12, 8]),
+            ([8, 12], [12, 12]),
+        ] {
+            walled.block(Rect::new(
+                [a[0] * GRID, a[1] * GRID],
+                [b[0] * GRID, b[1] * GRID],
+            ));
+        }
+        for force in [false, true] {
+            assert!(
+                matches!(
+                    route_net(&walled, 1, &ends, Nm::MAX, force),
+                    Err(GaveUp::NoWay { .. })
+                ),
+                "force {force}"
+            );
+        }
+    }
+
     #[test]
     fn a_pull_down_on_a_wired_net_is_a_tee() {
         // #1482.
@@ -8235,6 +8297,7 @@ mod tests {
                 net: "on".into(),
                 style: NetStyle::Label,
                 bus: None,
+                force: false,
             },
         );
         let mut before = lay(&labelled).layout;
@@ -8246,6 +8309,7 @@ mod tests {
                 net: "on".into(),
                 style: NetStyle::Wire,
                 bus: None,
+                force: false,
             },
         );
         let mut again = b.clone();
@@ -8310,6 +8374,7 @@ mod tests {
                 net: "q".into(),
                 style: NetStyle::Label,
                 bus: None,
+                force: false,
             },
         );
         let before = lay(&labelled).layout;
@@ -8318,6 +8383,7 @@ mod tests {
             net: "q".into(),
             style: NetStyle::Wire,
             bus: None,
+            force: false,
         };
         for lasting in [true, false] {
             let mut b = block.clone();
@@ -8404,6 +8470,7 @@ mod tests {
             net: "in_a".into(),
             style: NetStyle::Wire,
             bus: None,
+            force: false,
         }];
         let out = lay(&asked);
         let note = out
@@ -8435,6 +8502,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Label,
                 bus: None,
+                force: false,
             },
             Instruction::Orient {
                 parts: vec!["c0".into()],
@@ -8632,6 +8700,7 @@ mod tests {
             "i1".into(),
             Instruction::Net {
                 net: "bus:q".into(),
+                force: false,
                 style: NetStyle::Label,
                 bus: None,
             },
@@ -8980,6 +9049,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
                 bus: None,
+                force: false,
             },
         );
         b.previous = Some(first.clone());

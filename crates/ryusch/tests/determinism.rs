@@ -67,6 +67,7 @@ fn layouts_are_bit_exact() {
             net: "rail:gnd".into(),
             style: NetStyle::Label,
             bus: None,
+            force: false,
         },
     );
     record(&mut got, "instructed", &b);

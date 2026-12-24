@@ -408,6 +408,11 @@ pub enum Instruction {
         style: NetStyle,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         bus: Option<String>,
+        /// Wires drawn past the crowding and length limits (`net N wire
+        /// force`, ryueda 15.E); never through a part (no way is still
+        /// refused).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        force: bool,
     },
     /// The parts drawn as an idiom, or never as one.
     Idiom {

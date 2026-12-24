@@ -533,8 +533,10 @@ impl Names<'_> {
                 Self::quote(&self.net_text(net)),
                 Self::quote(&self.net_text(b))
             ),
-            Instruction::Net { net, style, .. } => format!(
-                "net {} {}",
+            Instruction::Net {
+                net, style, force, ..
+            } => format!(
+                "net {} {}{}",
                 Self::quote(&self.net_text(net)),
                 match style {
                     NetStyle::Wire => "wire",
@@ -542,7 +544,8 @@ impl Names<'_> {
                     NetStyle::Port => "port",
                     NetStyle::Grouped => "grouped",
                     NetStyle::Bus => "bus",
-                }
+                },
+                if *force { " force" } else { "" }
             ),
             Instruction::Label {
                 net,
@@ -726,7 +729,7 @@ pub const FORMS: &[&str] = &[
     "edge X... left|right|top|bottom",
     "orient X... 0|90|180|270 [mirror]",
     "text X... refdes|value|both left|right|above|below",
-    "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME)",
+    "net N wire|label|port|grouped|bus (grouped: wire within regions, label between; a bus by its name or bus:NAME; wire force: a wire however crowded or long, never through a part)",
     "net N bus BUS (a net in more than one bus: the bus it is drawn in)",
     "label N at PIN [left|right|above|below] | label N in REGION|SHEET (any number a net; a rail's is its port)",
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
@@ -1003,9 +1006,14 @@ impl Names<'_> {
                         net,
                         style: NetStyle::Bus,
                         bus: Some(bus),
+                        force: false,
                     }
                 } else {
                     let long = ["wire", "within", "regions,", "label", "between"];
+                    // `net N wire force` (ryueda 15.E): drawn past the
+                    // crowding and length limits.
+                    let force = rest.len() == 3 && rest[1] == "wire" && rest[2] == "force";
+                    let rest = if force { &rest[..2] } else { rest };
                     let style_words: Vec<&str> = rest.iter().skip(1).map(String::as_str).collect();
                     let style = if style_words == long {
                         NetStyle::Grouped
@@ -1042,6 +1050,7 @@ impl Names<'_> {
                         net,
                         style,
                         bus: None,
+                        force,
                     }
                 }
             }
@@ -1337,6 +1346,7 @@ mod tests {
             net: key.into(),
             style,
             bus: None,
+            force: false,
         };
         assert_eq!(read("net D bus"), bus("bus:b1", NetStyle::Bus));
         assert_eq!(read("net bus:D label"), bus("bus:b1", NetStyle::Label));
@@ -1418,6 +1428,7 @@ mod tests {
             net: key.clone(),
             style: NetStyle::Grouped,
             bus: None,
+            force: false,
         };
         let q = Names::quote(&name);
         assert_eq!(read(&format!("net {q} grouped")), g);
