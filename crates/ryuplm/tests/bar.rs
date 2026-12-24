@@ -1336,8 +1336,14 @@ fn rel(root: &Path, p: &Path) -> String {
 
 /// `git ARGS` in `dir`, as a committer named `bar`; panics on failure.
 fn git(dir: &Path, args: &[&str]) {
+    // No automatic gc or maintenance (#2080): committing 100,000 files
+    // starts a detached `git gc --auto` that outlives the test and writes
+    // packs into `.git` while the TempDir is removed, so the removal
+    // fails part way (silently, in TempDir's drop) and leaves the 100,000
+    // files behind, filling the bars runner's /tmp inodes.
     let out = std::process::Command::new("git")
         .current_dir(dir)
+        .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
         .args(args)
         .env_remove("GIT_DIR")
         .output()
