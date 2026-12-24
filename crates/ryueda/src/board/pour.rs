@@ -2068,7 +2068,7 @@ mod tests {
         ];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
         let splits = |s: &BoardShapes, r: &Rules| {
-            super::super::controlled::splits(s, "b", r)
+            super::super::controlled::splits(s, "b", r, None)
                 .into_iter()
                 .map(|f| f.details)
                 .collect::<Vec<_>>()
@@ -2146,7 +2146,7 @@ mod tests {
             (Id::parse("pb", "pour").unwrap(), bottom("gnd", 10 * MM)),
         ];
         s.pours = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
-        let got = super::super::controlled::splits(&s, "b", &rules());
+        let got = super::super::controlled::splits(&s, "b", &rules(), None);
         assert!(got.is_empty(), "{got:?}");
     }
 

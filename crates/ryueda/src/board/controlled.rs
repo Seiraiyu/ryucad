@@ -452,6 +452,12 @@ pub struct Split {
 /// pour's own edge is passed over; one on a seam between its tiles is
 /// over it.
 pub fn split(s: &BoardShapes) -> Vec<Split> {
+    split_of(s, None)
+}
+
+/// [`split`] of the tracks in `only` (by ID) when given (ryueda 25.A):
+/// an edit's check judges again only the tracks it reached.
+pub fn split_of(s: &BoardShapes, only: Option<&BTreeSet<String>>) -> Vec<Split> {
     let n = s.n();
     // Each reference layer's pour pieces, with their boxes: a sample asks
     // only the pieces whose box holds it.
@@ -486,6 +492,9 @@ pub fn split(s: &BoardShapes) -> Vec<Split> {
         .collect();
     let mut out = Vec::new();
     for t in &s.tracks {
+        if only.is_some_and(|o| !o.contains(t.id.as_str())) {
+            continue;
+        }
         let Some(l) = t.layer.index(n) else { continue };
         // The track's box, which holds every sample on it: a sample is
         // over a piece only inside the piece's box, so the pieces whose
@@ -613,10 +622,15 @@ pub fn stitched(s: &BoardShapes, a: &str, b: &str, at: Point, reach: i64) -> boo
 /// more pours of a layer next to it, at its net's `return_path`
 /// severity, unless a capacitor stitches the first two pours' nets near
 /// the crossing.
-pub fn splits(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
+pub fn splits(
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+    only: Option<&BTreeSet<String>>,
+) -> Vec<Finding> {
     let n = s.n();
     let mut out = Vec::new();
-    for x in split(s) {
+    for x in split_of(s, only) {
         let reach = rules.return_stitch_max_of(&x.net);
         let Some((sev, source)) = rules.return_path_of(&x.net) else {
             continue;
@@ -654,6 +668,56 @@ pub fn splits(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
         ));
     }
     out
+}
+
+/// The tracks (by ID) an edit's check judges for splits again (ryueda
+/// 25.A): each one dirty, or whose box, grown by its net's stitch search
+/// and a sample step, meets a box the edit marked. A split turns on the
+/// track, the pours under it (a changed pour region is marked) and the
+/// capacitors within the stitch search of its crossing (a moved part is
+/// marked); beyond every mark all three are as they were, so its last
+/// finding, or none, stands.
+pub fn split_dirty(
+    s: &BoardShapes,
+    rules: &Rules,
+    board: &str,
+    d: &super::drc::Dirty,
+) -> BTreeSet<String> {
+    let scope = super::drc::Scope::Dirty(d);
+    let mut reach: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    for t in &s.tracks {
+        let id = t.id.as_str();
+        if scope.reference(&format!("{board}:track/{id}")) {
+            out.insert(id.to_owned());
+            continue;
+        }
+        let g = *reach
+            .entry(t.net.as_str())
+            .or_insert_with(|| rules.return_stitch_max_of(&t.net) + VOID_SAMPLE_NM);
+        let near = t.shape.bounds().is_none_or(|b| {
+            d.marks.iter().any(|m| {
+                b.min.x - g <= m.max.x
+                    && b.max.x + g >= m.min.x
+                    && b.min.y - g <= m.max.y
+                    && b.max.y + g >= m.min.y
+            })
+        });
+        if near {
+            out.insert(id.to_owned());
+        }
+    }
+    #[cfg(test)]
+    SPLIT_JUDGED.with(|c| c.set(Some((out.len(), s.tracks.len()))));
+    out
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many tracks the last edit's check on this thread judged for
+    /// splits again, of how many (ryueda 25.A's tests).
+    pub(crate) static SPLIT_JUDGED: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// How far apart [`void_share`]'s samples are: 100 µm.

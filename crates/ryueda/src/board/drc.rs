@@ -4797,6 +4797,15 @@ fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
     !dirty.any(&f.refs) && !d.near(at, reach)
 }
 
+/// Whether a split finding stands after an edit (ryueda 25.A): its track
+/// wasn't judged again ([`super::controlled::split_dirty`]) and nothing
+/// it names is dirty (a deleted track's is).
+fn kept_split(f: &Finding, dirty: &DirtyRefs, judged: Option<&BTreeSet<String>>) -> bool {
+    f.code == Code::DrcReferenceSplit
+        && !dirty.any(&f.refs)
+        && judged.is_some_and(|j| !f.details["track"].as_str().is_some_and(|t| j.contains(t)))
+}
+
 /// The tracks touching a dirty via or pad, by ID: [`connect_off_centre`]
 /// judges each again at every via and pad it touches, and the merge drops
 /// their last findings (21.C's review).
@@ -5945,6 +5954,8 @@ struct Ctx<'a> {
     stackup: super::stackup::Stackup,
     /// In a dirty scope, the controlled nets judged again (ryueda 21.C).
     impedance: Option<BTreeSet<String>>,
+    /// In a dirty scope, the tracks judged for splits again (ryueda 25.A).
+    split_tracks: Option<BTreeSet<String>>,
     /// The pour gaps clearance and hole clearance read and make (plan
     /// 1478 addendum 7).
     pours: PourCache,
@@ -6035,7 +6046,7 @@ const RULES: [Rule; 40] = [
     },
     |c| {
         named(
-            super::controlled::splits(c.shapes, c.board, c.rules),
+            super::controlled::splits(c.shapes, c.board, c.rules, c.split_tracks.as_ref()),
             c.shapes,
         )
     },
@@ -6385,6 +6396,7 @@ pub(crate) fn check_edit(
         scope: dirty_set.map_or(Scope::All, Scope::Dirty),
         stackup,
         impedance: dirty_set.map(|d| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
+        split_tracks: dirty_set.map(|d| super::controlled::split_dirty(&shapes, &rules, &board, d)),
         pours: PourCache {
             last: std::sync::Mutex::new(last_gaps.unwrap_or_default()),
             measured: dirty_set.and_then(PourCache::measured),
@@ -6471,6 +6483,9 @@ pub(crate) fn check_edit(
             );
             let dirty = DirtyRefs::new(d);
             let impedance = ctx.impedance.as_ref();
+            // A split finding stands when its track wasn't judged again
+            // and names nothing dirty (ryueda 25.A).
+            let split_judged = ctx.split_tracks.as_ref();
             // The tracks off-centre judges again whole: none of their last
             // findings stands.
             let touched: BTreeSet<String> = off_centre_touched(ctx.conn, d)
@@ -6481,7 +6496,7 @@ pub(crate) fn check_edit(
                 .into_iter()
                 .zip(old_index)
                 .filter(|(f, k)| {
-                    k.keeps(f, &dirty, impedance, d)
+                    (k.keeps(f, &dirty, impedance, d) || kept_split(f, &dirty, split_judged))
                         && (touched.is_empty()
                             || f.code != Code::DrcConnectOffCentre
                             || !f.refs.first().is_some_and(|r| touched.contains(r)))

@@ -1396,6 +1396,67 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+        // ryueda 25.A: an edit judges splits again only on the tracks it
+        // reached. The split put back; a track far from it (its finding
+        // kept, not judged again); pour b's contour moved under it; a via
+        // beside it. Each says what a rebuild says.
+        let judged = || {
+            crate::board::controlled::SPLIT_JUDGED
+                .with(|c| c.take())
+                .expect("an edit's check judged splits")
+        };
+        let far = "boards/b/tracks/far.json".to_owned();
+        type Near = (Vec<(String, String)>, usize, bool);
+        let near: Vec<Near> = vec![
+            (
+                vec![(
+                    split.clone(),
+                    track(&a, "top", (15 * MM, 35 * MM), (27 * MM, 35 * MM), 200_000),
+                )],
+                1,
+                true,
+            ),
+            (
+                vec![(
+                    far.clone(),
+                    track(&a, "top", (40 * MM, 5 * MM), (45 * MM, 5 * MM), 200_000),
+                )],
+                1,
+                false,
+            ),
+            (
+                vec![("boards/b/pours/pb.json".to_owned(), pour(&b, 23 * MM))],
+                1,
+                true,
+            ),
+            (
+                vec![(
+                    "boards/b/vias/b2.json".to_owned(),
+                    via(&b, 25 * MM, 34 * MM),
+                )],
+                1,
+                true,
+            ),
+        ];
+        for (i, (edits, splits, split_judged)) in near.into_iter().enumerate() {
+            files.extend(edits);
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "near {i}");
+            let (n, of) = judged();
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "near {i}");
+            assert_eq!(codes(&fresh, Code::DrcReferenceSplit), splits, "near {i}");
+            if split_judged {
+                assert!(n >= 1, "near {i}: the split track judged again");
+            } else {
+                assert_eq!((n, of), (1, 2), "near {i}: only the far track judged");
+            }
+        }
+        files.remove(&far);
+        files.remove("boards/b/vias/b2.json");
+        files.insert("boards/b/pours/pb.json".to_owned(), pour(&b, 22 * MM));
         // Then seeded edits on the same board: the split and the pinch put
         // back and taken away, tracks of either net on top or in1, vias,
         // and deletes. Each says what a rebuild says, and some find splits
