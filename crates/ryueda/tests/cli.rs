@@ -16588,6 +16588,57 @@ fn rules_kinds_lists_16gs_testpoint_kinds() {
     );
 }
 
+/// ryueda 16.G: `board rules kinds` names the channel limits that cover
+/// Altium's signal integrity rules, and its stimulus and supply rows as
+/// configuration.
+#[test]
+fn rules_kinds_with_altium_names_the_si_rows() {
+    let p = Pair::breakout();
+    let k = p.ok(&["board", "rules", "kinds"]);
+    let row = |rule: &str| {
+        k["altium"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["rule"] == rule)
+            .cloned()
+            .unwrap_or_else(|| panic!("no altium row {rule}: {k}"))
+    };
+    for (rule, keys) in [
+        (
+            "Overshoot / Undershoot",
+            json!(["channel.overshoot_max", "channel.undershoot_max"]),
+        ),
+        (
+            "Signal Top / Base Value",
+            json!(["channel.top_min", "channel.base_max"]),
+        ),
+        ("Flight Time", json!(["channel.flight_max"])),
+        ("Slope", json!(["channel.slope_min"])),
+    ] {
+        let r = row(rule);
+        assert_eq!(
+            (&r["status"], &r["keys"]),
+            (&json!("covered"), &keys),
+            "{rule}"
+        );
+    }
+    for rule in ["Supply Nets", "Signal Stimulus"] {
+        let r = row(rule);
+        assert_eq!(r["status"], "not_applicable", "{rule}");
+        assert!(r["reason"].as_str().unwrap().starts_with("configuration"));
+    }
+    let kind = k["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == "channel.flight_max")
+        .cloned()
+        .unwrap();
+    assert_eq!(kind["codes"], json!(["si_flight_time"]));
+    assert!(!k.to_string().contains("\"16.G\""), "{k}");
+}
+
 /// ryueda 16.F: `board rules kinds` lists the stage's kinds with the
 /// Altium and Allegro rules each answers, and none is left planned for it.
 #[test]
