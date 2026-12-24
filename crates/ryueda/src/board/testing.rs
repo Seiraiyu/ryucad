@@ -221,6 +221,7 @@ impl BoardShapes {
         });
         self.relayer();
         self.holes.push(HoleInfo {
+            backdrilled: None,
             owner: format!("b:{occ}/{pad}"),
             shape: HoleShape::Round {
                 at: Point::new(at.0, at.1),
@@ -368,6 +369,7 @@ impl BoardShapes {
         });
         self.relayer();
         self.holes.push(HoleInfo {
+            backdrilled: None,
             owner: format!("b:via/{vid}"),
             shape: HoleShape::Round { at: p, d: drill },
             plated: true,
@@ -412,6 +414,7 @@ impl BoardShapes {
 
     pub fn hole(&mut self, hid: &str, at: (i64, i64), drill: i64) -> &mut Self {
         self.holes.push(HoleInfo {
+            backdrilled: None,
             owner: format!("b:hole/{hid}"),
             shape: HoleShape::Round {
                 at: Point::new(at.0, at.1),

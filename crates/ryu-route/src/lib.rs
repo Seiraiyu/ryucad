@@ -11,6 +11,7 @@ pub mod hull;
 pub mod leg;
 pub mod length;
 pub mod meander;
+pub mod neck;
 pub mod offset;
 pub mod pair;
 pub mod route;

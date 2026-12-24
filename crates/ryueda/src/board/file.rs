@@ -30,9 +30,10 @@ pub const BOARD_NEWEST: u64 = 6;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
-/// The newest via format read: 3 when it holds a stack (`layers`) or an
-/// `unused` rule (ryueda 22.B), else as `NEWEST` says.
-pub const VIA_NEWEST: u64 = 3;
+/// The newest via format read: 4 when it is back-drilled (ryueda 16.F);
+/// 3 when it holds a stack (`layers`) or an `unused` rule (ryueda 22.B);
+/// else as `NEWEST` says.
+pub const VIA_NEWEST: u64 = 4;
 /// The newest hole format read: 3 when the hole is plated (#1383), else
 /// as `NEWEST_ITEM` says.
 pub const HOLE_NEWEST: u64 = 3;
@@ -276,9 +277,53 @@ pub struct Via {
     /// Its copper on layers where nothing of its net connects.
     #[serde(default, skip_serializing_if = "crate::footprint::Unused::is_keep")]
     pub unused: crate::footprint::Unused,
+    /// Its barrel drilled out from the far surface (ryueda 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrill: Option<Backdrill>,
 }
 
+/// A via's back-drill (ryueda 16.F), in Allegro's form: the layer its
+/// barrel must still reach. The plating is drilled out from the surface
+/// farther from `from` down to it, `from` itself kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Backdrill {
+    pub from: CopperLayer,
+    /// The back-drill's diameter; the via's drill and
+    /// [`BACKDRILL_OVERSIZE_NM`] when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drill_nm: Option<i64>,
+}
+
+/// What a back-drill is larger than its via's drill by when not given:
+/// 0.1 mm a side, the common oversize (ryueda 16.F).
+pub const BACKDRILL_OVERSIZE_NM: i64 = 200_000;
+
 impl Via {
+    /// The span its back-drill removes, as layer indices of `n`: from
+    /// the surface farther from the back-drill's layer to the layer
+    /// beside it. `None` when it has none, or when it would remove
+    /// nothing of its span (its layer at that end, or outside it).
+    pub fn backdrilled(&self, n: usize) -> Option<(usize, usize)> {
+        let b = self.backdrill?;
+        let (f, t) = self.span(n)?;
+        let k = b.from.index(n)?;
+        if !(f..=t).contains(&k) {
+            return None;
+        }
+        // Nearer the top: drilled from the bottom up.
+        if 2 * k < n - 1 {
+            (k < t).then_some((k + 1, t))
+        } else {
+            (k > f).then_some((f, k - 1))
+        }
+    }
+
+    /// Its back-drill's diameter, if it has one.
+    pub fn backdrill_drill_nm(&self) -> Option<i64> {
+        self.backdrill
+            .map(|b| b.drill_nm.unwrap_or(self.drill_nm + BACKDRILL_OVERSIZE_NM))
+    }
     /// Its diameter on copper layer `l` of `n`.
     pub fn diameter_on(&self, l: usize, n: usize) -> i64 {
         self.layers
@@ -655,6 +700,7 @@ mod tests {
     #[test]
     fn a_via_with_a_stack_is_format_3_and_one_without_keeps_its_bytes() {
         let plain = Via {
+            backdrill: None,
             net: "a".into(),
             at: [0, 0],
             drill_nm: 300_000,
@@ -680,6 +726,69 @@ mod tests {
         assert_eq!(back, s);
         let e = doc::read::<Via>(text.as_bytes(), "v.json", VIA_KIND, NEWEST).unwrap_err();
         assert_eq!(e.code, Code::FormatTooNew);
+    }
+
+    /// ryueda 16.F: a back-drill writes format 4, reads back, and a via
+    /// without one keeps its bytes; its span is drilled from the far
+    /// surface.
+    #[test]
+    fn a_backdrill_round_trips_and_writes_format_4_only_when_set() {
+        let plain = Via {
+            net: "a".into(),
+            at: [0, 0],
+            drill_nm: 300_000,
+            diameter_nm: 600_000,
+            from: None,
+            to: None,
+            locked: false,
+            layers: BTreeMap::new(),
+            unused: Unused::Keep,
+            backdrill: None,
+        };
+        let v = serde_json::to_value(&plain).unwrap();
+        assert_eq!(crate::conn::format_of(VIA_KIND, &v), 1);
+        assert!(v.get("backdrill").is_none());
+        let mut s = plain.clone();
+        s.backdrill = Some(Backdrill {
+            from: CopperLayer::Inner(1),
+            drill_nm: None,
+        });
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(crate::conn::format_of(VIA_KIND, &v), 4);
+        assert_eq!(v["backdrill"], serde_json::json!({"from": "in1"}));
+        let text = doc::to_string(&v, VIA_KIND, 4);
+        let back: Via = doc::read(text.as_bytes(), "v.json", VIA_KIND, VIA_NEWEST).unwrap();
+        assert_eq!(back, s);
+        let e = doc::read::<Via>(text.as_bytes(), "v.json", VIA_KIND, 3).unwrap_err();
+        assert_eq!(e.code, Code::FormatTooNew);
+        // in1 is nearer the top: drilled from the bottom up to in2.
+        assert_eq!(s.backdrilled(4), Some((2, 3)));
+        assert_eq!(s.backdrill_drill_nm(), Some(500_000));
+        s.backdrill = Some(Backdrill {
+            from: CopperLayer::Inner(2),
+            drill_nm: Some(450_000),
+        });
+        assert_eq!(s.backdrilled(4), Some((0, 1)));
+        assert_eq!(s.backdrill_drill_nm(), Some(450_000));
+        // To the bottom: everything above it.
+        s.backdrill = Some(Backdrill {
+            from: CopperLayer::Bottom,
+            drill_nm: None,
+        });
+        assert_eq!(s.backdrilled(4), Some((0, 2)));
+        // A blind top-in1 via drilled to in1 from the bottom: nothing of
+        // its span; to in2, outside it.
+        s.to = Some(CopperLayer::Inner(1));
+        s.backdrill = Some(Backdrill {
+            from: CopperLayer::Inner(1),
+            drill_nm: None,
+        });
+        assert_eq!(s.backdrilled(4), None);
+        s.backdrill = Some(Backdrill {
+            from: CopperLayer::Inner(2),
+            drill_nm: None,
+        });
+        assert_eq!(s.backdrilled(4), None);
     }
 
     #[test]

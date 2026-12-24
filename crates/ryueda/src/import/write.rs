@@ -1793,6 +1793,7 @@ pub(crate) mod tests {
             (
                 model::NetRef::Pad(r1, "2".into()),
                 Via {
+                    backdrill: None,
                     layers: Default::default(),
                     unused: Default::default(),
                     net: String::new(),

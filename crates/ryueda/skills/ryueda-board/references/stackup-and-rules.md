@@ -89,6 +89,26 @@ ryueda board rules add main gndpads --scope '{"all":[{"net":"rail:gnd"},{"kind":
 - **`same_net.A/B`.** What two items of one net keep apart when they don't touch (`drc_same_net_spacing`): `smd_pad/smd_pad`, `smd_pad/track`, `smd_pad/via`, `th_pad/via`, `track/via`, `via/via`. `smd_pad/via` defaults to the preset's mask expansion plus its solder mask bridge (0.10 mm on JLC), so a via's mask keeps a bridge from the pad's opening.
 - **`via_in_pad`.** `forbidden`, `filled` or `allowed`: whether a via may sit in an SMD pad. It defaults to what the preset's fab offers (`jlc-2l` forbidden, `jlc-4l` filled). Via-in-pad is a design choice: a rule scoped to the part says so (`board rules add main vip --scope '{"part":"U1"}' --priority 1 via_in_pad=allowed`).
 - **Severities.** `CODE=error|warning|off` per board; `default` takes it back. `net_short`, `net_open`, `net_claim_mismatch` and `board_footprint_unsupported` can't change. A finding judged by a rule names it in `details.rule` (`rule:<id>`, `class:<id>`, `board`, `preset:<name>`) and `details.rule_kind`.
+- **Routing and electrical rules** (16.F; each also a scoped rule's field, off until set). Lengths are lengths (`0.5mm`), times whole picoseconds.
+  - `layers_allowed=top,bottom`: a track elsewhere is `route_layer` (an error); the router keeps to them.
+  - `via_styles=std,0.3,0.6;micro,0.1,0.25,top-in1`: the vias a net may use (ID, drill, diameter, span, mask). Another via is `drc_via_style`; `--via-style ID` on `board route` and `board via add` takes one, and the router takes the first.
+  - `vias_max=4`: more vias on a net is `route_via_count`.
+  - `corners=45` (`any`, `45`, `90`, `arc`, with `,setback=L` or `,radius=L`): other turns are `route_corner`, and the router's default.
+  - `topology=daisy_chain;U1/3,R4/1,J1/4` (`shortest`, `daisy_chain`, `daisy_mid_driven`, `star`, `fly_by`, an optional schedule of pads): a net routed otherwise is `route_topology`, and its ratsnest follows the schedule. Without a schedule the driver pin leads; a net with neither isn't judged, and `board drc`'s `notes` says so ("give topology.schedule").
+  - `stub_max=1mm` (a daisy chain's or fly-by's branch, `route_stub`), `exposed_max=20mm` (a net's length on the outer layers, `route_exposed`).
+  - `parallel=0.3mm,5mm;0.6mm,15mm,adjacent`: two nets side by side within the gap for longer than the length is `route_parallel` (`adjacent` counts runs on neighbouring layers too).
+  - `via_stub_max=0.2mm`: a via's barrel past its last connected layer is `via_stub`; back-drill it (`board via edit --backdrill`).
+  - `length.delay_min`, `length.delay_max`, `length.delay_match` (a class's, picoseconds through each layer's phase velocity: `drc_delay`); `pair.neck=gap=G,length=L` and `pair.phase_max` (`drc_pair_phase`).
+  - `match_groups.bus={"nets":["d*"],"pairs":["clk"],"tolerance_nm":100000}`: the board's (no `--class`); a member longer or shorter than the group allows is `drc_length`.
+  - `creepage=3mm`, best as a pair rule (`--scope '{"net":"rail:vin"}' --scope2 '{"net":"rail:gnd"}'`): the two nets nearer than that over the outer surface, round slots, is `drc_creepage` (an error), its path in `details.points`.
+  - `routing_priority=3`: stored for the router, judged by nothing.
+
+```sh run=divider
+ryueda board rules set main corners=45 via_stub_max=0.2mm parallel=0.3mm,5mm
+ryueda board rules add main hv --scope '{"net":"rail:vin"}' --scope2 '{"net":"rail:gnd"}' --priority 20 creepage=2.5mm
+ryueda board rules explain main R1/1
+```
+
 - **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, planned or not applicable.
 
 ## Net classes and impedance

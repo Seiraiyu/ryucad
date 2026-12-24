@@ -130,6 +130,38 @@ pub enum Fault {
     /// The footprint 0.5 mm tall, and a top keepout of 0.3 mm round part
     /// `n` (ryueda 16.E: drc_keepout_height).
     LegsKeepout(usize),
+    /// Connection `n` (by vias) under a rule routing its net on the top
+    /// only: its bottom leg is off its layers (ryueda 16.F: route_layer).
+    OffLayer(usize),
+    /// Connection `n` (by vias) under a rule allowing its net only a
+    /// 0.2/0.45 mm via (ryueda 16.F: drc_via_style).
+    OddVia(usize),
+    /// Connection `n` (by vias) under a rule allowing its net one via
+    /// (ryueda 16.F: route_via_count).
+    ManyVias(usize),
+    /// Connection `n` (straight) drawn as one track stepping 0.4 mm down
+    /// and back between a third and two thirds of its run, by right
+    /// angles, under a rule of 45° corners for its net (ryueda 16.F:
+    /// route_corner).
+    RightAngle(usize),
+    /// Connection `n` (straight) under a rule of at most 1 mm side by side
+    /// within its row's pitch and a half, against every other net (ryueda
+    /// 16.F: route_parallel).
+    Parallel(usize),
+    /// On four layers, connection `n` (on `in1`) under a via stub of at
+    /// most 10 µm: its through vias leave the barrel below `in1` (ryueda
+    /// 16.F: via_stub).
+    ViaStub(usize),
+    /// Connection `n`'s net (its block's `n<i>`, in every channel) in a
+    /// class whose delay is at most 1 ps (ryueda 16.F: drc_delay).
+    Delay(usize),
+    /// Connection `n` (straight) and the next one's nets 2 mm apart over
+    /// the surface at least, their pads 0.4 mm apart on part `n + 1`
+    /// (ryueda 16.F: drc_creepage).
+    Creepage(usize),
+    /// On one channel: the last part's pin 2 on no net, its pad bare
+    /// (ryueda 16.F: pin_unconnected on the board).
+    Unconnected,
 }
 
 /// Where [`Fault::Neck`]'s slot crosses the board: half a pitch right of
@@ -386,7 +418,47 @@ fn put(dir: &Path, rel: &str, kind: &str, mut v: Value) {
 }
 
 /// The board's rules: `rules`, with [`Spec::scoped`]'s merged in.
-fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
+fn rules_of(
+    s: &Spec,
+    label: &dyn Fn(usize) -> String,
+    net: &dyn Fn(usize) -> String,
+) -> Option<Value> {
+    // ryueda 16.F's routing faults state their rules, on their net.
+    let on = |n: usize, set: Value| {
+        let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        r["scoped"]["f16f"] = json!({"priority": 90, "scope": {"net": net(n)}, "set": set});
+        Some(r)
+    };
+    match s.fault {
+        Some(Fault::OffLayer(n)) => return on(n, json!({"layers_allowed": ["top"]})),
+        Some(Fault::OddVia(n)) => {
+            return on(
+                n,
+                json!({"via_styles": [{"id": "small", "drill_nm": 200_000, "diameter_nm": 450_000}]}),
+            );
+        }
+        Some(Fault::ManyVias(n)) => return on(n, json!({"vias_max": 1})),
+        Some(Fault::RightAngle(n)) => return on(n, json!({"corners": {"style": "45"}})),
+        Some(Fault::Parallel(n)) => {
+            return on(
+                n,
+                json!({"parallel": [{"gap_nm": s.pitch.1 * 3 / 2, "length_max_nm": MM}]}),
+            );
+        }
+        Some(Fault::ViaStub(n)) => return on(n, json!({"via_stub_max_nm": 10 * UM})),
+        Some(Fault::Delay(_)) => {
+            let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+            r["classes"]["slow"] = json!({"length": {"delay_max_ps": 1}});
+            return Some(r);
+        }
+        Some(Fault::Creepage(n)) => {
+            let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+            r["scoped"]["f16f"] = json!({"priority": 90, "scope": {"net": net(n)},
+                "scope2": {"net": net(n + 1)}, "set": {"creepage_nm": 2 * MM}});
+            return Some(r);
+        }
+        _ => {}
+    }
     // ryueda 16.E's placement faults state their rules.
     let placed = match s.fault {
         Some(Fault::SpacingTooClose) => Some((
@@ -417,6 +489,9 @@ fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
         let p = ryueda::board::preset::JLC_2L;
         let floor = p.clearance_nm;
         let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        // ryueda 16.F: inert routing keys within the 64 (a via count no
+        // net reaches, any corner, the outer layers, a creepage under
+        // the pads' gap), so their lookups take the scoped path too.
         // ryueda 16.E: 16 part classes, a component spacing matrix, and
         // within the 64 rules part-class scopes, under_parts and region
         // scopes over the 8 rooms (Spec::bar()'s parts are 5 by 3 mm
@@ -428,7 +503,7 @@ fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
             r["part_classes"][format!("cls{k}")] = json!({"part": format!("R{}", k + 1)});
             r["scoped"][format!("part{k}")] = if k % 2 == 0 {
                 json!({"priority": k, "scope": {"part_class": format!("cls{k}")},
-                    "set": {"clearance_nm": c}})
+                    "set": {"clearance_nm": c, "vias_max": 1000}})
             } else {
                 json!({"priority": k, "scope": {"part": format!("R{}", k + 1)},
                     "set": {"clearance_nm": c, "under_parts": "warn"}})
@@ -440,7 +515,8 @@ fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
             };
             r["scoped"][format!("layer{k}")] = json!({"priority": 16 + k,
                 "scope": layer,
-                "set": {"track_width_nm": p.track_width_min_nm + k * UM}});
+                "set": {"track_width_nm": p.track_width_min_nm + k * UM,
+                    "corners": {"style": "any"}, "layers_allowed": ["top", "bottom"]}});
             // ryueda 16.C: 16 on planes and pours, with its plane keys, so
             // the fill and DRC take the by-subject path.
             let scope = if k % 2 == 0 {
@@ -452,7 +528,7 @@ fn rules_of(s: &Spec, label: &dyn Fn(usize) -> String) -> Option<Value> {
                 "set": {"plane_clearance_nm": c, "connect": {"spokes": 4, "angle": 45}}});
             r["scoped"][format!("pair{k}")] = json!({"priority": 48 + k,
                 "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
-                "set": {"clearance_by": {"smd_pad/via": c}}});
+                "set": {"clearance_by": {"smd_pad/via": c}, "creepage_nm": c}});
         }
         return Some(r);
     }
@@ -574,6 +650,27 @@ pub fn write(dir: &Path, s: &Spec) {
         Some(Fault::LegsKeepout(_)) => patch("library/footprints/r_0402.json", &|b| {
             b.insert("height_nm".into(), json!(500_000));
         }),
+        // Connection n's net is part n's pin 2's: `n<i + 1>` of its block.
+        Some(Fault::Delay(n)) => {
+            let i = n % s.parts + 1;
+            assert!(i < s.parts, "connection {n} joins two channels");
+            patch(&format!("blocks/ch/nets/n{i}.json"), &|b| {
+                b.insert("class".into(), json!("slow"));
+            });
+            put(
+                dir,
+                "classes/slow.json",
+                "ryueda.class",
+                json!({"name": "SLOW"}),
+            );
+        }
+        Some(Fault::Unconnected) => {
+            assert_eq!(s.channels, 1, "Unconnected is drawn on one channel");
+            let last = s.parts - 1;
+            patch(&format!("blocks/ch/components/r{last}.json"), &|b| {
+                b["pins"].as_object_mut().unwrap().remove("2");
+            });
+        }
         _ => {}
     }
     let p = ryueda::project::Project::load(dir).unwrap();
@@ -626,7 +723,8 @@ pub fn write(dir: &Path, s: &Spec) {
             .map(|o| o.label().to_owned())
             .unwrap()
     };
-    if let Some(r) = rules_of(s, &label) {
+    let net_of = |n: usize| nets[&occ(n)]["2"].clone();
+    if let Some(r) = rules_of(s, &label, &net_of) {
         put(dir, "boards/main/rules.json", "ryueda.board-rules", r);
     }
     // ryueda 16.E: rooms and a height keepout.
@@ -824,6 +922,19 @@ pub fn write(dir: &Path, s: &Spec) {
                     ("top", e, g),
                     ("top", g, b),
                 ];
+            }
+            Some(Fault::RightAngle(f)) if f == n => {
+                let (m, q) = (along(span / 3, 0), along(2 * span / 3, 0));
+                let down = 400 * UM;
+                put(
+                    dir,
+                    &format!("boards/main/tracks/t{n}_steps.json"),
+                    "ryueda.track",
+                    json!({"net": net, "layer": "top", "width_nm": s.width, "points": [
+                        [a.0, a.1], [m.0, m.1], [m.0, m.1 - down],
+                        [q.0, q.1 - down], [q.0, q.1], [b.0, b.1]]}),
+                );
+                legs.clear();
             }
             Some(Fault::CornerEntry(f)) if f == n => {
                 // Out through the pad's corner (280 µm by 310 µm from its

@@ -1532,6 +1532,9 @@ pub enum Code {
     BoardRoomNotFound,
     /// A rule scope's `part_class` that the rules don't define (ryueda 16.E).
     PartClassNotFound,
+    /// A rule scope's `via_style` that no rule of the file defines
+    /// (ryueda 16.F).
+    ViaStyleNotFound,
     /// ryueda library finding (a warning): a library component with a
     /// `jumper` whose category isn't `jumper` (ryueda 16.E).
     LibcompJumperNotJumper,
@@ -1596,6 +1599,43 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via spanning two layers that the
     /// board's layer pairs don't list (ryueda 16.D).
     DrcLayerPair,
+    /// ryueda DRC finding (an error): a track on a copper layer its net's
+    /// routing layers don't allow (ryueda 16.F).
+    RouteLayer,
+    /// ryueda DRC finding (an error): a via matching none of its net's
+    /// via styles (ryueda 16.F).
+    DrcViaStyle,
+    /// ryueda DRC finding (a warning): a net holding more vias than its
+    /// rule's `vias_max` (ryueda 16.F).
+    RouteViaCount,
+    /// ryueda DRC finding (a warning): a track turning in a way its
+    /// corners rule doesn't allow (ryueda 16.F).
+    RouteCorner,
+    /// ryueda DRC finding (a warning): a net whose routing breaks its
+    /// topology rule's kind or order (ryueda 16.F).
+    RouteTopology,
+    /// ryueda DRC finding (a warning): a load hanging off its daisy-chain or
+    /// fly-by net's chain by more than its `stub_max_nm` (ryueda 16.F).
+    RouteStub,
+    /// ryueda DRC finding (a warning): a net running longer on the outer copper
+    /// layers than its `exposed_max_nm` (ryueda 16.F).
+    RouteExposed,
+    /// ryueda DRC finding (a warning): two nets' tracks running side by side,
+    /// within a parallel rule's gap, longer than it allows (ryueda 16.F).
+    RouteParallel,
+    /// ryueda DRC finding (a warning): a via's plated barrel left past the last
+    /// layer its net meets it on, longer than its `via_stub_max_nm` (ryueda 16.F).
+    ViaStub,
+    /// ryueda DRC finding (an error): a net of a class whose length rule bounds
+    /// its delay slower, quicker or further from the class's slowest than the
+    /// rule allows, or whose delay is uncertain (a dielectric with no εr; ryueda 16.F).
+    DrcDelay,
+    /// ryueda DRC finding (a warning): a pair whose halves' delays from the start
+    /// differ, where both turn, by more than its phase_max_ps (ryueda 16.F).
+    DrcPairPhase,
+    /// ryueda DRC finding (an error): two nets' copper nearer over an outer layer's
+    /// surface, round the board's cut-outs, than their creepage_nm (ryueda 16.F).
+    DrcCreepage,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2783,6 +2823,7 @@ impl Code {
         Code::BoardClassNotFound,
         Code::BoardRoomNotFound,
         Code::PartClassNotFound,
+        Code::ViaStyleNotFound,
         Code::LibcompJumperNotJumper,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
@@ -2805,6 +2846,18 @@ impl Code {
         Code::CopperAcuteAngle,
         Code::CopperSliver,
         Code::DrcLayerPair,
+        Code::RouteLayer,
+        Code::DrcViaStyle,
+        Code::RouteViaCount,
+        Code::RouteCorner,
+        Code::RouteTopology,
+        Code::RouteStub,
+        Code::RouteExposed,
+        Code::RouteParallel,
+        Code::ViaStub,
+        Code::DrcDelay,
+        Code::DrcPairPhase,
+        Code::DrcCreepage,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -3607,6 +3660,18 @@ mod tests {
             (Code::CopperAcuteAngle, "copper_acute_angle"),
             (Code::CopperSliver, "copper_sliver"),
             (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::RouteLayer, "route_layer"),
+            (Code::DrcViaStyle, "drc_via_style"),
+            (Code::RouteViaCount, "route_via_count"),
+            (Code::RouteCorner, "route_corner"),
+            (Code::RouteTopology, "route_topology"),
+            (Code::RouteStub, "route_stub"),
+            (Code::RouteExposed, "route_exposed"),
+            (Code::RouteParallel, "route_parallel"),
+            (Code::ViaStub, "via_stub"),
+            (Code::DrcDelay, "drc_delay"),
+            (Code::DrcPairPhase, "drc_pair_phase"),
+            (Code::DrcCreepage, "drc_creepage"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),
@@ -3906,6 +3971,7 @@ mod tests {
             (Code::JumperStateMismatch, "jumper_state_mismatch"),
             (Code::BoardRoomNotFound, "board_room_not_found"),
             (Code::PartClassNotFound, "part_class_not_found"),
+            (Code::ViaStyleNotFound, "via_style_not_found"),
             (Code::LibcompJumperNotJumper, "libcomp_jumper_not_jumper"),
         ] {
             assert_eq!(json!(c), json!(s));

@@ -54,6 +54,23 @@ pub struct PairRule {
     /// diameter plus the gap).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_pitch_nm: Option<i64>,
+    /// How narrow its gap may run, and for how long in all (ryueda 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub neck: Option<PairNeck>,
+    /// The most its halves' delays from the start may differ where both
+    /// turn, picoseconds (ryueda 16.F: the dynamic phase; the static one
+    /// is `skew_max_nm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_max_ps: Option<i64>,
+}
+
+/// A pair's neck (ryueda 16.F): its gap there, and the longest it may run
+/// at that gap in all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PairNeck {
+    pub gap_nm: i64,
+    pub length_max_nm: i64,
 }
 
 /// A class's length rules (design 1036): per class only.
@@ -67,6 +84,23 @@ pub struct LengthRule {
     /// Every net of the class within this of the class's longest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_nm: Option<i64>,
+    /// Its longest pad-to-pad delay at least this, picoseconds (ryueda
+    /// 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_min_ps: Option<i64>,
+    /// At most this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_max_ps: Option<i64>,
+    /// Every net of the class within this of the class's slowest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_match_ps: Option<i64>,
+}
+
+impl LengthRule {
+    /// Whether it judges delays (ryueda 16.F).
+    pub fn has_delay(&self) -> bool {
+        self.delay_min_ps.is_some() || self.delay_max_ps.is_some() || self.delay_match_ps.is_some()
+    }
 }
 
 /// Power integrity's rules (design 1144, ryueda 12.E): the pads holding
@@ -329,6 +363,134 @@ pub struct RuleSet {
     /// part's courtyard (ryueda 16.E): a warning unless a rule says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under_parts: Option<UnderParts>,
+    /// The vias a scope's nets may take, the first the one drawn when
+    /// none is asked (ryueda 16.F); `via` is the one-style shorthand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_styles: Option<Vec<ViaStyle>>,
+    /// The copper layers a scope's tracks may run on, by position name
+    /// (ryueda 16.F): none set, any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers_allowed: Option<Vec<String>>,
+    /// The most vias a net may hold (ryueda 16.F): more is
+    /// `route_via_count`, at its vias.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias_max: Option<u32>,
+    /// How a scope's tracks turn (ryueda 16.F): off until set; the
+    /// router's default corners too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<CornerRule>,
+    /// The order a net's pads are routed in (ryueda 16.F): off until set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<super::topology::TopologyRule>,
+    /// The longest branch a daisy-chain or fly-by net's load may hang
+    /// off its chain by (ryueda 16.F): longer is `route_stub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stub_max_nm: Option<i64>,
+    /// The most a net may run on the outer copper layers (ryueda 16.F):
+    /// longer is `route_exposed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exposed_max_nm: Option<i64>,
+    /// How far two nets' tracks may run side by side (ryueda 16.F):
+    /// each entry's gap and the longest total within it. A pair rule
+    /// (`scope2`) names the two nets; set on a level, it holds a net
+    /// against every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel: Option<Vec<ParallelRule>>,
+    /// The longest plated barrel a via may leave past the last layer its
+    /// net meets it on, toward either surface (ryueda 16.F): longer is
+    /// `via_stub`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_stub_max_nm: Option<i64>,
+    /// The least path over an outer layer's surface between two nets'
+    /// copper, round the board's cut-outs (ryueda 16.F): shorter is
+    /// `drc_creepage`. A pair rule (`scope2`) names the two nets; set on
+    /// a level, it holds a net against every other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creepage_nm: Option<i64>,
+    /// The order the router takes nets in, higher first (ryueda 16.F):
+    /// stored and shown, judged by no rule; stage 17's router reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routing_priority: Option<u32>,
+}
+
+/// One entry of a parallel rule (ryueda 16.F): two nets' runs whose
+/// edges are within `gap_nm` of each other, summed, may total at most
+/// `length_max_nm`; with `layer_adjacent`, runs on adjacent copper
+/// layers count too, by their projections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParallelRule {
+    pub gap_nm: i64,
+    pub length_max_nm: i64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layer_adjacent: bool,
+}
+
+/// A corner style (ryueda 16.F).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CornerStyle {
+    #[serde(rename = "any")]
+    Any,
+    #[serde(rename = "45")]
+    Deg45,
+    #[serde(rename = "90")]
+    Deg90,
+    #[serde(rename = "arc")]
+    Arc,
+}
+
+impl CornerStyle {
+    pub fn name(self) -> &'static str {
+        match self {
+            CornerStyle::Any => "any",
+            CornerStyle::Deg45 => "45",
+            CornerStyle::Deg90 => "90",
+            CornerStyle::Arc => "arc",
+        }
+    }
+}
+
+/// How tracks turn (ryueda 16.F): a style, a 45° chamfer's least length
+/// and an arc's least radius.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CornerRule {
+    pub style: CornerStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setback_min_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_min_nm: Option<i64>,
+}
+
+/// One via a rule allows (ryueda 16.F): its drill, its diameter, its span
+/// (through when `from` and `to` are absent) and its mask.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ViaStyle {
+    pub id: String,
+    pub drill_nm: i64,
+    pub diameter_nm: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<ViaMask>,
+}
+
+impl ViaStyle {
+    /// Whether a via of this drill, diameter and span (by copper index, of
+    /// `n` layers) is this style.
+    pub fn holds(&self, drill_nm: i64, diameter_nm: i64, from: usize, to: usize, n: usize) -> bool {
+        let at = |l: &Option<String>, dflt: usize| match l {
+            None => Some(dflt),
+            Some(t) => super::file::CopperLayer::parse_short(t, n).and_then(|c| c.index(n)),
+        };
+        self.drill_nm == drill_nm
+            && self.diameter_nm == diameter_nm
+            && at(&self.from, 0) == Some(from)
+            && at(&self.to, n.saturating_sub(1)) == Some(to)
+    }
 }
 
 /// Copper under a part (ryueda 16.E): allowed, a warning or an error.
@@ -753,6 +915,109 @@ pub struct RulesFile {
     pub part_classes: BTreeMap<Id, crate::query::Query>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub waivers: BTreeMap<String, Waiver>,
+    /// Match groups by ID (ryueda 16.F): nets and pairs matched to each
+    /// other in length or delay, across classes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub match_groups: BTreeMap<Id, MatchGroup>,
+}
+
+/// A match group (ryueda 16.F): nets by pattern (a glob or a `/regex/`)
+/// and pairs by either half's net, each member within the tolerance of
+/// the group's longest, by length, by delay, or both. A pair's length
+/// (or delay) is its longer half's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MatchGroup {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pairs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance_ps: Option<i64>,
+}
+
+/// A match group's member: a net, or a pair's halves (P first).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Member {
+    Net(String),
+    Pair(String, String),
+}
+
+/// A match group's members among `nets` (local net IDs) and the pairs
+/// `pair_of` holds, and the faults of what it names (`at` its pointer):
+/// a pattern no net matches or a pair the design doesn't pair
+/// (`board_net_not_found`), a member named twice (`invalid_document`).
+pub fn members(
+    g: &MatchGroup,
+    nets: &BTreeSet<String>,
+    pair_of: &BTreeMap<String, (String, crate::conn::Polarity)>,
+    at: &str,
+) -> (Vec<Member>, Vec<Fault>) {
+    let mut out = Vec::new();
+    let mut faults = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let twice = |n: &str, pointer: String| {
+        Fault::error(
+            Code::InvalidDocument,
+            format!("match group {at} names net {n} twice"),
+        )
+        .with("pointer", pointer)
+    };
+    for (i, pat) in g.nets.iter().enumerate() {
+        let pointer = format!("{at}/nets/{i}");
+        let hit: Vec<&String> = nets
+            .iter()
+            .filter(|n| crate::rulelang::pattern::matches(pat, n))
+            .collect();
+        if hit.is_empty() {
+            faults.push(
+                Fault::error(
+                    Code::BoardNetNotFound,
+                    format!("match group {at}'s {pat} matches no net of the design; `ryueda netlist` lists them"),
+                )
+                .with("pointer", pointer),
+            );
+            continue;
+        }
+        for n in hit {
+            if !seen.insert(n.clone()) {
+                faults.push(twice(n, pointer.clone()));
+                continue;
+            }
+            out.push(Member::Net(n.clone()));
+        }
+    }
+    for (i, name) in g.pairs.iter().enumerate() {
+        let pointer = format!("{at}/pairs/{i}");
+        let Some((other, pol)) = pair_of.get(name) else {
+            faults.push(
+                Fault::error(
+                    Code::BoardNetNotFound,
+                    format!("match group {at} names pair {name}, which the design doesn't pair; give either half's net"),
+                )
+                .with("pointer", pointer),
+            );
+            continue;
+        };
+        let (p, q) = if *pol == crate::conn::Polarity::P {
+            (name.clone(), other.clone())
+        } else {
+            (other.clone(), name.clone())
+        };
+        let mut dup = false;
+        for h in [&p, &q] {
+            if !seen.insert(h.clone()) {
+                faults.push(twice(h, pointer.clone()));
+                dup = true;
+            }
+        }
+        if !dup {
+            out.push(Member::Pair(p, q));
+        }
+    }
+    (out, faults)
 }
 
 fn below(pointer: String, what: &str, value: i64, floor: i64, preset: &str) -> Fault {
@@ -1087,7 +1352,12 @@ pub fn has_openings(f: &RulesFile) -> bool {
     std::iter::once(&f.defaults)
         .chain(f.classes.values())
         .chain(f.scoped.values().map(|r| &r.set))
-        .any(|s| s.mask.is_some() || s.paste.is_some() || s.via_mask.is_some())
+        .any(|s| {
+            s.mask.is_some()
+                || s.paste.is_some()
+                || s.via_mask.is_some()
+                || s.via_styles.iter().flatten().any(|v| v.mask.is_some())
+        })
 }
 
 /// Whether a rules file says anything of pour connections or plane
@@ -1191,7 +1461,21 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("plane_clearance_nm".to_owned(), s.plane_clearance_nm),
         ("plane_neck_min_nm".to_owned(), s.plane_neck_min_nm),
         ("return_stitch_max_nm".to_owned(), s.return_stitch_max_nm),
+        ("stub_max_nm".to_owned(), s.stub_max_nm),
+        ("exposed_max_nm".to_owned(), s.exposed_max_nm),
+        ("via_stub_max_nm".to_owned(), s.via_stub_max_nm),
+        ("creepage_nm".to_owned(), s.creepage_nm),
     ];
+    for (k, p) in s.parallel.iter().flatten().enumerate() {
+        lengths.push((format!("parallel/{k}/gap_nm"), Some(p.gap_nm)));
+        lengths.push((format!("parallel/{k}/length_max_nm"), Some(p.length_max_nm)));
+    }
+    if s.parallel.as_ref().is_some_and(Vec::is_empty) {
+        fault(
+            format!("{at}/parallel"),
+            "parallel holds one entry or more; leave it out for none".to_owned(),
+        );
+    }
     if let Some(c) = s.connect {
         if let Some(n) = c.spokes
             && !(2..=4).contains(&n)
@@ -1262,6 +1546,10 @@ fn judge_copper(s: &RuleSet, at: &str, copper: usize, out: &mut Vec<Fault>) {
         }
         lengths.push(("neck/length_max_nm".to_owned(), Some(n.length_max_nm)));
     }
+    if let Some(c) = s.corners {
+        lengths.push(("corners/setback_min_nm".to_owned(), c.setback_min_nm));
+        lengths.push(("corners/radius_min_nm".to_owned(), c.radius_min_nm));
+    }
     if let Some(e) = s.edge_clearance_by {
         for (k, v) in e.entries() {
             lengths.push((format!("edge_clearance_by/{k}"), v));
@@ -1272,6 +1560,22 @@ fn judge_copper(s: &RuleSet, at: &str, copper: usize, out: &mut Vec<Fault>) {
             && v < 0
         {
             fault(format!("{at}/{k}"), format!("{v} nm is negative"));
+        }
+    }
+    if let Some(ls) = &s.layers_allowed {
+        if ls.is_empty() {
+            fault(
+                format!("{at}/layers_allowed"),
+                "name at least one layer, or leave layers_allowed out".into(),
+            );
+        }
+        for (i, l) in ls.iter().enumerate() {
+            if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                fault(
+                    format!("{at}/layers_allowed/{i}"),
+                    format!("the board has no copper layer {l}"),
+                );
+            }
         }
     }
     for (i, [a, b]) in s.layer_pairs.iter().flatten().enumerate() {
@@ -1371,6 +1675,22 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
             );
         }
     }
+    for (id, g) in &r.match_groups {
+        let at = format!("/match_groups/{id}");
+        let bad = |what: &str| {
+            Fault::error(Code::InvalidDocument, format!("match group {id} {what}"))
+                .with("pointer", &at)
+        };
+        if g.nets.is_empty() && g.pairs.is_empty() {
+            out.push(bad("names no nets or pairs"));
+        }
+        if g.tolerance_nm.is_none() && g.tolerance_ps.is_none() {
+            out.push(bad("needs tolerance_nm, tolerance_ps or both"));
+        }
+        if g.tolerance_nm.is_some_and(|x| x < 0) || g.tolerance_ps.is_some_and(|x| x < 0) {
+            out.push(bad("has a negative tolerance"));
+        }
+    }
     judge_scoped(r, preset, classes, copper, &mut out);
     out
 }
@@ -1424,7 +1744,9 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
 
 /// What a pair rule (`scope2`) may hold: clearances, and a connection
 /// and a plane's clearance, judged item against pour (ryueda 16.C).
-const PAIRWISE: [&str; 6] = [
+const PAIRWISE: [&str; 8] = [
+    "parallel",
+    "creepage_nm",
     "component_spacing",
     "clearance_nm",
     "clearance_by",
@@ -1512,6 +1834,106 @@ pub(crate) fn part_query_fault(q: &crate::query::Query, at: &str) -> Vec<Fault> 
     out
 }
 
+/// Via styles' IDs (ryueda 16.F): each is an `id`, once in its list, and
+/// one style wherever it is written.
+fn via_style_faults(r: &RulesFile, copper: usize) -> Vec<Fault> {
+    let mut out = Vec::new();
+    let mut first: BTreeMap<&str, (&ViaStyle, String)> = BTreeMap::new();
+    let sets = std::iter::once(("/defaults".to_owned(), &r.defaults))
+        .chain(
+            r.classes
+                .iter()
+                .map(|(id, s)| (format!("/classes/{id}"), s)),
+        )
+        .chain(
+            r.scoped
+                .iter()
+                .map(|(id, s)| (format!("/scoped/{id}/set"), &s.set)),
+        );
+    for (at, set) in sets {
+        if set.via.is_some() && set.via_styles.is_some() {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "give via or via_styles, not both: via is the one-style shorthand",
+                )
+                .with("pointer", format!("{at}/via_styles")),
+            );
+        }
+        if set.via_styles.as_ref().is_some_and(Vec::is_empty) {
+            out.push(
+                Fault::error(
+                    Code::InvalidDocument,
+                    "name at least one via style, or leave via_styles out",
+                )
+                .with("pointer", format!("{at}/via_styles")),
+            );
+        }
+        let mut own = BTreeSet::new();
+        for (i, v) in set.via_styles.iter().flatten().enumerate() {
+            let field = |k: &str, m: String| {
+                Fault::error(Code::InvalidDocument, m)
+                    .with("pointer", format!("{at}/via_styles/{i}/{k}"))
+            };
+            if v.drill_nm <= 0 || v.diameter_nm <= v.drill_nm {
+                out.push(field(
+                    "diameter_nm",
+                    format!(
+                        "via style {}: the drill ({} nm) is positive and less than the diameter ({} nm)",
+                        v.id, v.drill_nm, v.diameter_nm
+                    ),
+                ));
+            }
+            let index = |l: &Option<String>| {
+                l.as_ref().map(|t| {
+                    super::file::CopperLayer::parse_short(t, copper).and_then(|c| c.index(copper))
+                })
+            };
+            for (k, l) in [("from", &v.from), ("to", &v.to)] {
+                if index(l) == Some(None) {
+                    out.push(field(
+                        k,
+                        format!(
+                            "the board has no copper layer {}",
+                            l.as_deref().unwrap_or("")
+                        ),
+                    ));
+                }
+            }
+            if let (Some(Some(a)), Some(Some(b))) = (index(&v.from), index(&v.to))
+                && a >= b
+            {
+                out.push(field("to", format!("via style {}: from is above to", v.id)));
+            }
+            let ptr = format!("{at}/via_styles/{i}/id");
+            let bad =
+                |m: String| Fault::error(Code::InvalidDocument, m).with("pointer", ptr.clone());
+            if Id::parse(&v.id, "via style").is_err() {
+                out.push(bad(format!(
+                    "{} isn't an ID: a-z, 0-9, _ and -, starting with a letter or digit",
+                    v.id
+                )));
+                continue;
+            }
+            if !own.insert(v.id.as_str()) {
+                out.push(bad(format!("via style {} is listed twice", v.id)));
+                continue;
+            }
+            match first.get(v.id.as_str()) {
+                Some((w, there)) if *w != v => out.push(bad(format!(
+                    "via style {} is another style at {there}: an ID names one style",
+                    v.id
+                ))),
+                Some(_) => {}
+                None => {
+                    first.insert(v.id.as_str(), (v, ptr.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The faults of the scoped rules and the severities (ryueda 16.A).
 fn judge_scoped(
     r: &RulesFile,
@@ -1527,6 +1949,8 @@ fn judge_scoped(
     for (id, q) in &r.part_classes {
         out.extend(part_query_fault(q, &format!("/part_classes/{id}")));
     }
+    let styles = super::facts::styles(r);
+    out.extend(via_style_faults(r, copper));
     let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
     for (id, s) in &r.scoped {
         let at = format!("/scoped/{id}");
@@ -1552,6 +1976,18 @@ fn judge_scoped(
                 }
                 if let Some(f) = part_class_fault(r, ptr, t) {
                     out.push(f);
+                }
+                if let Query::ViaStyle(v) = t
+                    && !styles.contains_key(v.as_str())
+                {
+                    out.push(
+                        Fault::error(
+                            Code::ViaStyleNotFound,
+                            format!("no rule defines via style {v}"),
+                        )
+                        .with("pointer", ptr)
+                        .with("via_style", v),
+                    );
                 }
                 match t {
                     Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
@@ -1732,6 +2168,9 @@ pub struct PairResolved {
     pub uncoupled_max: Option<Resolved>,
     pub skew_max: Option<Resolved>,
     pub via_pitch: Resolved,
+    /// Its neck and the neck's source (ryueda 16.F).
+    pub neck: Option<(PairNeck, String)>,
+    pub phase_max: Option<Resolved>,
 }
 
 /// A board's rules resolved against its preset and its design's classes.
@@ -1763,6 +2202,32 @@ pub struct Rules {
     /// The rooms each item lies in (ryueda 16.E): set by each check from
     /// its shapes ([`super::room::membership`]), never held between edits.
     pub rooms: std::sync::Arc<super::room::Membership>,
+    /// The facts 16.F's query terms ask of an item, by its reference: set
+    /// by each check from its shapes, and only when some scope asks them.
+    pub facts: std::sync::Arc<ItemFacts>,
+    /// Which pads drive their nets and which are a resistor's (ryueda
+    /// 16.F's topology): set by each check from the netlist, and only
+    /// when some level sets a topology.
+    pub roles: std::sync::Arc<super::topology::Roles>,
+}
+
+/// What `in_pour` and `via_style` ask of an item (ryueda 16.F), by its
+/// reference (`<board>:track/<id>`, `<board>:via/<id>`, a pad's).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemFacts {
+    /// Whether the rules ask `in_pour` and `via_style` at all.
+    pub asks_in_pour: bool,
+    pub asks_via_style: bool,
+    /// The items lying wholly inside a pour of their own net.
+    pub in_pour: BTreeSet<String>,
+    /// Each via's styles, by ID.
+    pub via_styles: BTreeMap<String, Vec<String>>,
+}
+
+impl ItemFacts {
+    pub fn is_empty(&self) -> bool {
+        !self.asks_in_pour && !self.asks_via_style
+    }
 }
 
 /// What a rule's query can ask of a part (ryueda 16.A).
@@ -1883,6 +2348,8 @@ impl Rules {
             lines: Vec::new(),
             solved: BTreeMap::new(),
             rooms: Default::default(),
+            facts: Default::default(),
+            roles: Default::default(),
         }
     }
 
@@ -2167,6 +2634,21 @@ impl Rules {
             uncoupled_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.uncoupled_max_nm)),
             skew_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.skew_max_nm)),
             via_pitch,
+            neck: self
+                .set_by_rule(Some(net), |s| s.pair.and_then(|p| p.neck.map(|x| x.gap_nm)))
+                .and_then(|g| {
+                    let l = self.set_by_rule(Some(net), |s| {
+                        s.pair.and_then(|p| p.neck.map(|x| x.length_max_nm))
+                    })?;
+                    Some((
+                        PairNeck {
+                            gap_nm: g.value,
+                            length_max_nm: l.value,
+                        },
+                        g.source,
+                    ))
+                }),
+            phase_max: self.set_by_rule(Some(net), |s| s.pair.and_then(|p| p.phase_max_ps)),
         }
     }
 
@@ -2552,6 +3034,13 @@ impl Rules {
     /// Sets a subject's rooms from the check's membership, by the item's
     /// reference (ryueda 16.E); none on a board with no rooms.
     pub fn in_rooms<'a>(&'a self, s: &mut crate::query::Subject<'a>, reference: &str) {
+        let f = &*self.facts;
+        if f.asks_in_pour {
+            s.in_pour = Some(f.in_pour.contains(reference));
+        }
+        if f.asks_via_style && s.kind == Some(crate::query::Kind::Via) {
+            s.via_styles = Some(f.via_styles.get(reference).map_or(&[][..], Vec::as_slice));
+        }
         if self.rooms.is_empty() {
             return;
         }
@@ -2683,13 +3172,24 @@ impl Rules {
 
     /// The size a via of `net` takes when drawn with none.
     pub fn via_default(&self, net: Option<&str>) -> (ViaRule, String) {
+        // A level's styles (ryueda 16.F): its first is the default.
+        let style = |s: &RuleSet| {
+            s.via_styles
+                .as_ref()
+                .and_then(|v| v.first())
+                .map(|v| ViaRule {
+                    drill_nm: v.drill_nm,
+                    diameter_nm: v.diameter_nm,
+                })
+        };
+        let either = |s: &RuleSet| style(s).or(s.via);
         let found = self
-            .scoped_single(&self.subject_net(net), &|s: &RuleSet| s.via)
+            .scoped_single(&self.subject_net(net), &either)
             .or_else(|| {
                 self.class_set(net)
-                    .and_then(|(id, s)| s.via.map(|v| (v, format!("class:{id}"))))
+                    .and_then(|(id, s)| either(s).map(|v| (v, format!("class:{id}"))))
             })
-            .or_else(|| self.file.defaults.via.map(|v| (v, "board".to_owned())));
+            .or_else(|| either(&self.file.defaults).map(|v| (v, "board".to_owned())));
         found.unwrap_or_else(|| {
             (
                 ViaRule {
@@ -3157,10 +3657,139 @@ impl Rules {
         self.level_of(s, |x| x.layer_pairs.clone())
     }
 
+    /// The layers a subject's tracks may run on (ryueda 16.F): the
+    /// level's; `None` is any.
+    pub fn layers_allowed_of(&self, s: &crate::query::Subject) -> Option<(Vec<String>, String)> {
+        self.level_of(s, |x| x.layers_allowed.clone())
+    }
+
+    /// `s`'s net's topology (ryueda 16.F), and the level's source.
+    pub fn topology_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(super::topology::TopologyRule, String)> {
+        self.level_of(s, |x| x.topology.clone())
+    }
+
+    /// `s`'s net's longest stub off its chain (ryueda 16.F), and the
+    /// level's source.
+    pub fn stub_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
+        self.level_of(s, |x| x.stub_max_nm)
+    }
+
+    /// The parallel rule two nets are held to (ryueda 16.F): a pair
+    /// rule naming both first, else either net's level (the first's
+    /// first), and its source.
+    pub fn parallel_of(&self, a: &str, b: &str) -> Option<(Vec<ParallelRule>, String)> {
+        let (sa, sb) = (self.subject_net(Some(a)), self.subject_net(Some(b)));
+        let get = |x: &RuleSet| x.parallel.clone();
+        self.scoped_pair(&sa, &sb, &get)
+            .or_else(|| self.level_of(&sa, get))
+            .or_else(|| self.level_of(&sb, get))
+    }
+
+    /// The least creepage between two nets (ryueda 16.F): a pair rule
+    /// naming both first, else either net's level (the first's first),
+    /// and its source.
+    pub fn creepage_of(&self, a: &str, b: &str) -> Option<(i64, String)> {
+        let (sa, sb) = (self.subject_net(Some(a)), self.subject_net(Some(b)));
+        let get = |x: &RuleSet| x.creepage_nm;
+        self.scoped_pair(&sa, &sb, &get)
+            .or_else(|| self.level_of(&sa, get))
+            .or_else(|| self.level_of(&sb, get))
+    }
+
+    /// Whether any creepage can bind net `a` to another (ryueda 16.F):
+    /// its level sets one, or a pair rule setting one has a side matching
+    /// it. [`Rules::creepage_of`] gives nothing for two nets neither of
+    /// which this holds for, so DRC needn't merge their copper.
+    pub fn creepage_reaches(&self, a: &str) -> bool {
+        let s = self.subject_net(Some(a));
+        self.level_of(&s, |x| x.creepage_nm).is_some()
+            || self.order.iter().any(|(_, r)| {
+                r.set.creepage_nm.is_some()
+                    && r.scope2
+                        .as_ref()
+                        .is_some_and(|s2| r.scope.matches(&s) || s2.matches(&s))
+            })
+    }
+
+    /// The longest creepage any rule asks (ryueda 16.F).
+    pub fn widest_creepage(&self) -> Option<i64> {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|s| s.creepage_nm)
+            .max()
+    }
+
+    /// The longest stub `s`'s vias may leave (ryueda 16.F), and its
+    /// source.
+    pub fn via_stub_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
+        self.level_of(s, |x| x.via_stub_max_nm)
+    }
+
+    /// The widest gap any parallel rule judges (ryueda 16.F).
+    pub fn widest_parallel_gap(&self) -> Option<i64> {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .flat_map(|s| s.parallel.iter().flatten().map(|p| p.gap_nm))
+            .max()
+    }
+
+    /// The most `s`'s net may run on the outer layers (ryueda 16.F),
+    /// and the level's source.
+    pub fn exposed_max_of(&self, s: &crate::query::Subject) -> Option<(i64, String)> {
+        self.level_of(s, |x| x.exposed_max_nm)
+    }
+
+    /// How `s`'s tracks turn (ryueda 16.F), and the level's source.
+    pub fn corners_of(&self, s: &crate::query::Subject) -> Option<(CornerRule, String)> {
+        self.level_of(s, |x| x.corners)
+    }
+
+    /// The most vias `s`'s net may hold (ryueda 16.F), and its source.
+    pub fn vias_max_of(&self, s: &crate::query::Subject) -> Option<(u32, String)> {
+        self.level_of(s, |x| x.vias_max)
+    }
+
+    /// The via styles `s` may use (ryueda 16.F), and the level's source.
+    pub fn via_styles_of(&self, s: &crate::query::Subject) -> Option<(Vec<ViaStyle>, String)> {
+        self.level_of(s, |x| x.via_styles.clone())
+    }
+
+    /// The copper layers (of `n`) `s` may be routed on, by index, with
+    /// the level's names and its source; `None` when no level limits it.
+    pub fn layer_mask_of(
+        &self,
+        s: &crate::query::Subject,
+        n: usize,
+    ) -> Option<(Vec<bool>, Vec<String>, String)> {
+        let (names, source) = self.layers_allowed_of(s)?;
+        let mut mask = vec![false; n];
+        for l in &names {
+            if let Some(i) = super::file::CopperLayer::parse_short(l, n).and_then(|c| c.index(n)) {
+                mask[i] = true;
+            }
+        }
+        Some((mask, names, source))
+    }
+
     /// How narrow a track may neck down (ryueda 16.D): the level's only,
     /// for the router (16.F).
     pub fn neck_of(&self, s: &crate::query::Subject) -> Option<(NeckRule, String)> {
         self.level_of(s, |x| x.neck)
+    }
+
+    /// Whether any level (the board's, a class's or a scoped rule's)
+    /// sets what `f` asks (ryueda 16.F): a rule kind off until set returns
+    /// at once when none does.
+    pub fn sets(&self, f: impl Fn(&RuleSet) -> bool) -> bool {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .any(f)
     }
 
     /// Whether any level sets a least neck (ryueda 16.C).
@@ -3648,11 +4277,17 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcHoleClearance
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing
-        | Code::DrcComponentSpacing => Some((get("distance_nm")?, false)),
+        | Code::DrcComponentSpacing
+        | Code::DrcCreepage => Some((get("distance_nm")?, false)),
         Code::DrcTrackWidth | Code::DrcMaskSliver => Some((get("width_nm")?, false)),
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.
         Code::DrcLength => Some((get("length_nm")?, details["bound"] == "max")),
+        // ryueda 16.F: picoseconds to the femtosecond, so femtoseconds.
+        Code::DrcDelay => Some((
+            (details.get("delay_ps")?.as_f64()? * 1000.0).round() as i64,
+            details["bound"] == "max",
+        )),
         Code::DrcPairGap => Some((get("gap_nm")?, details["wide"] == true)),
         Code::DrcPairUncoupled => Some((get("uncoupled_nm")?, true)),
         Code::DrcPairSkew => Some((get("skew_nm")?, true)),
@@ -5901,5 +6536,117 @@ mod tests {
         judge_set(&set, p, "/defaults", false, &mut out);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].error.details["floor_nm"], f["clearance_nm"]);
+    }
+
+    /// ryueda 16.F: a scope's `via_style` names a style some rule of the
+    /// file defines, and a style's ID names one style wherever it is
+    /// written.
+    #[test]
+    fn a_scope_naming_a_missing_via_style_is_a_fault_at_its_pointer() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let std = serde_json::json!({"id": "std", "drill_nm": 300000, "diameter_nm": 600000});
+        let ok = file(serde_json::json!({
+            "defaults": {"via_styles": [std]},
+            "scoped": {"s": {"priority": 1, "scope": {"via_style": "std"}, "set": {"clearance_nm": 200000}}},
+        }));
+        assert!(judge(&ok, &JLC_2L, &classes(), 2).is_empty());
+        let missing = file(serde_json::json!({
+            "scoped": {"s": {"priority": 1, "scope": {"not": {"via_style": "micro"}}, "set": {"clearance_nm": 200000}}},
+        }));
+        let f = judge(&missing, &JLC_2L, &classes(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].error.code, Code::ViaStyleNotFound);
+        assert_eq!(f[0].error.details["pointer"], "/scoped/s/scope/not");
+        assert_eq!(f[0].error.details["via_style"], "micro");
+        // The same ID twice in a list, and as another style elsewhere.
+        let twice = file(serde_json::json!({
+            "defaults": {"via_styles": [std, std]},
+            "scoped": {"s": {"priority": 1, "scope": {"everything": true},
+                "set": {"via_styles": [{"id": "std", "drill_nm": 300000, "diameter_nm": 650000}]}}},
+        }));
+        let f = judge(&twice, &JLC_2L, &classes(), 2);
+        let at: Vec<&serde_json::Value> = f.iter().map(|f| &f.error.details["pointer"]).collect();
+        assert_eq!(
+            at,
+            ["/defaults/via_styles/1/id", "/scoped/s/set/via_styles/0/id"],
+            "{f:#?}"
+        );
+    }
+
+    /// ryueda 16.F: a level's first via style is its default via; `via`
+    /// stays the shorthand where no level lists styles.
+    #[test]
+    fn via_default_is_the_first_style() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let rules = |f| {
+            Rules::from_parts(
+                std::sync::Arc::new(super::super::preset::JLC_4L.clone()),
+                Some(f),
+                Default::default(),
+            )
+        };
+        let r = rules(file(serde_json::json!({"defaults": {"via_styles": [
+            {"id": "small", "drill_nm": 200000, "diameter_nm": 450000},
+            {"id": "big", "drill_nm": 400000, "diameter_nm": 800000}]}})));
+        let (v, source) = r.via_default(Some("a"));
+        assert_eq!((v.drill_nm, v.diameter_nm), (200000, 450000));
+        assert_eq!(source, "board");
+        let r = rules(file(
+            serde_json::json!({"defaults": {"via": {"drill_nm": 300000, "diameter_nm": 600000}}}),
+        ));
+        assert_eq!(r.via_default(Some("a")).0.drill_nm, 300000);
+    }
+
+    /// ryueda 16.F: one level gives `via` or `via_styles`, not both; a
+    /// style's span names copper layers, and its drill is inside its disc.
+    #[test]
+    fn via_and_via_styles_together_are_refused() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let both = file(serde_json::json!({"defaults": {
+            "via": {"drill_nm": 300000, "diameter_nm": 600000},
+            "via_styles": [{"id": "std", "drill_nm": 300000, "diameter_nm": 600000}]}}));
+        let f = judge(&both, &JLC_2L, &classes(), 2);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].error.details["pointer"], "/defaults/via_styles");
+        assert!(
+            f[0].error.message.contains("give via or via_styles"),
+            "{f:#?}"
+        );
+        let bad = file(serde_json::json!({"defaults": {"via_styles": [
+            {"id": "a", "drill_nm": 300000, "diameter_nm": 300000},
+            {"id": "b", "drill_nm": 200000, "diameter_nm": 450000, "from": "top", "to": "in3"}]}}));
+        let f = judge(&bad, &JLC_2L, &classes(), 2);
+        let at: Vec<&serde_json::Value> = f.iter().map(|f| &f.error.details["pointer"]).collect();
+        assert_eq!(
+            at,
+            [
+                "/defaults/via_styles/0/diameter_nm",
+                "/defaults/via_styles/1/to"
+            ],
+            "{f:#?}"
+        );
+    }
+
+    /// ryueda 16.F: `layers_allowed` names the board's copper layers, at
+    /// least one.
+    #[test]
+    fn layers_allowed_names_only_stackup_layers() {
+        let file = |v: serde_json::Value| -> RulesFile { serde_json::from_value(v).unwrap() };
+        let ok = file(serde_json::json!({"defaults": {"layers_allowed": ["top", "bottom"]}}));
+        assert!(judge(&ok, &JLC_2L, &classes(), 2).is_empty());
+        let bad = file(
+            serde_json::json!({"defaults": {"layers_allowed": ["top", "in3"]},
+            "classes": {"power": {"layers_allowed": []}}}),
+        );
+        let f = judge(&bad, &JLC_2L, &classes(), 2);
+        let at: Vec<&serde_json::Value> = f.iter().map(|f| &f.error.details["pointer"]).collect();
+        assert_eq!(
+            at,
+            [
+                "/defaults/layers_allowed/1",
+                "/classes/power/layers_allowed"
+            ],
+            "{f:#?}"
+        );
     }
 }

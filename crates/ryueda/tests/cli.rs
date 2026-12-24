@@ -5288,6 +5288,58 @@ fn check_report(p: &Pair, args: &[&str]) -> Value {
     v["result"].clone()
 }
 
+/// ryueda 16.F (Q2382): a placed part's pin on no net is said once by
+/// `check`, on the board, where its pad is; ERC alone still says it, and
+/// a waiver of ERC's finding quiets the board's too.
+#[test]
+fn check_says_an_unconnected_pin_once() {
+    let p = Pair::buck_board();
+    p.ok(&["disconnect", "buck/r9/2", "--allow-errors"]);
+    let erc = p.ok(&["erc"]);
+    let on_erc: Vec<Value> = erc["designs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "pin_unconnected")
+        .cloned()
+        .collect();
+    assert_eq!(on_erc.len(), 1, "{erc}");
+    let pin_ref = on_erc[0]["refs"][0].clone();
+    let pins = |r: &Value| -> (Vec<Value>, Vec<Value>) {
+        let of = |list: &Value| -> Vec<Value> {
+            list.as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|d| d["findings"].as_array().unwrap().clone())
+                .filter(|f| f["code"] == "pin_unconnected")
+                .collect()
+        };
+        (of(&r["erc"]["designs"]), of(&r["boards"]))
+    };
+    let report = check_report(&p, &["check"]);
+    let (erc_side, board_side) = pins(&report);
+    assert!(erc_side.is_empty(), "{report}");
+    assert_eq!(board_side.len(), 1, "{report}");
+    let f = &board_side[0];
+    assert_eq!(
+        (
+            &f["details"]["pin"],
+            &f["details"]["pad"],
+            &f["details"]["part"]
+        ),
+        (&json!("2"), &json!("2"), &json!("R9")),
+        "{f}"
+    );
+    assert!(f["refs"].as_array().unwrap().contains(&pin_ref), "{f}");
+    // Waived in ERC, gone from both.
+    let id = on_erc[0]["id"].as_str().unwrap().to_owned();
+    p.ok(&["erc", "waive", &id, "--reason", "a spare pin"]);
+    let report = check_report(&p, &["check"]);
+    let (erc_side, board_side) = pins(&report);
+    assert!(board_side.is_empty(), "{report}");
+    assert!(erc_side.iter().all(|f| !f["waived"].is_null()), "{report}");
+}
+
 /// `check --sims` (ryueda 12.C), in process and through the daemon: every
 /// testbench run, a `sims` section with each one's verdict and findings,
 /// its unwaived errors counted; `erc configure --check-sims true` asks
@@ -13497,6 +13549,414 @@ fn board_route_searches_to_an_end_on_another_layer() {
     );
 }
 
+/// ryueda 16.F: the router keeps a net to the layers its
+/// `layers_allowed` rule leaves it, and an end on none of them is
+/// `route_no_room`, naming the rule.
+#[test]
+fn the_router_keeps_to_allowed_layers() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "board",
+        "route",
+        id,
+        "--from",
+        "J2/A5",
+        "--to",
+        "R3/1",
+        "--layer",
+        "top",
+        "--candidates",
+        "3",
+    ];
+    p.ok(&["board", "rules", "set", id, "layers_allowed=top,bottom"]);
+    let v = p.ok(&ask);
+    let c = v["candidates"].as_array().unwrap();
+    assert!(!c.is_empty(), "{v}");
+    for x in c {
+        for l in x["layers"].as_array().unwrap() {
+            assert!(l == "top" || l == "bottom", "a layer off the rule: {x}");
+        }
+    }
+    p.ok(&["board", "rules", "set", id, "layers_allowed=top"]);
+    let e = p.fails(&ask, "route_no_room", 1);
+    assert_eq!(e["details"]["rule"], "board", "{e}");
+    assert_eq!(e["details"]["allowed"], json!(["top"]), "{e}");
+}
+
+/// ryueda 16.F: a route asked on a layer its net's rule leaves out is
+/// refused `invalid_param` on `layer`, with the layers it allows.
+#[test]
+fn a_route_on_a_disallowed_layer_is_refused() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "layers_allowed=bottom"]);
+    let e = p.fails(
+        &[
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "J2/A5",
+            "--to",
+            "R3/1",
+            "--layer",
+            "top",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "layer", "{e}");
+    assert_eq!(e["details"]["allowed"], json!(["bottom"]), "{e}");
+    // A pair's via step to a layer either half's rule leaves out, too
+    // (the pair of a_pairs_vias_never_void_its_reference).
+    for (r, y) in [("J8", "3.8,11.6"), ("J9", "3.8,10.0")] {
+        p.ok(&[
+            "board",
+            "place",
+            id,
+            r,
+            "--at",
+            y,
+            "--side",
+            "bottom",
+            "--allow-errors",
+        ]);
+    }
+    let ops = r#"{"from":"J8/1,J9/1","to":"J6","layer":"bottom","mode":"strict","steps":[{"through":[2900000,10800000]},{"via":[2900000,16979000],"to_layer":"top"}]}"#;
+    let e = p.fails(
+        &["board", "pair", id, "usb_dp", "--ops", ops, "--dry-run"],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "to_layer", "{e}");
+}
+
+/// ryueda 16.F: where the net's width can't leave a fine-pitch pad, the
+/// router necks to the neck rule's width there and only there, the
+/// narrow stretch within its length; without the rule, or with one too
+/// short, it is refused as before.
+#[test]
+fn a_route_necks_between_pins_by_the_rule() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/25",
+        "--to",
+        "J5/3",
+        "--layer",
+        "top",
+        "--width",
+        "0.4",
+        "--search",
+        "off",
+    ];
+    p.fails(&ask, "route_blocked", 1);
+    p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=3"]);
+    let v = p.ok(&ask);
+    let t = v["tracks"].as_array().unwrap();
+    let widths: Vec<i64> = t
+        .iter()
+        .map(|x| x["track"]["width_nm"].as_i64().unwrap())
+        .collect();
+    assert_eq!(widths, [400_000, 150_000, 400_000], "{v}");
+    let narrow = t[1]["length_nm"].as_i64().unwrap();
+    assert!(narrow > 0 && narrow <= 3_000_000, "{v}");
+    // A neck shorter than the stretch the full width can't pass: refused.
+    p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=0.5"]);
+    p.fails(&ask, "route_blocked", 1);
+}
+
+/// ryueda 16.F: with no --corners the router takes the net's corners
+/// rule's style: 90 lays axis-parallel legs only.
+#[test]
+fn the_router_takes_the_rules_corner_style() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/24",
+        "--to",
+        "J5/1",
+        "--layer",
+        "top",
+        "--width",
+        "0.15",
+    ];
+    // Whether the route's first track (its leg on top) turns off the axes.
+    let diagonal = |v: &Value| {
+        let pts = v["tracks"][0]["track"]["points"]
+            .as_array()
+            .unwrap()
+            .clone();
+        pts.windows(2)
+            .any(|w| w[0][0] != w[1][0] && w[0][1] != w[1][1])
+    };
+    assert!(diagonal(&p.ok(&ask)), "45 by default");
+    p.ok(&["board", "rules", "set", id, "corners=90"]);
+    assert!(!diagonal(&p.ok(&ask)), "the rule's 90");
+    let mut given = ask.to_vec();
+    given.extend(["--corners", "45"]);
+    assert!(diagonal(&p.ok(&given)), "--corners over the rule");
+}
+
+/// ryueda 16.F: `board route` and `board via add` take `--via-style`,
+/// one of the net's styles: the via written has its drill and diameter.
+/// ryueda 16.F: `board via edit --backdrill` drills a via from the far
+/// surface to a layer, its drill 0.2 mm over the via's by default;
+/// refused where its net meets it on a layer drilled out, or when it
+/// removes nothing; `--no-backdrill` takes it out. `via add` takes one
+/// too.
+#[test]
+fn via_edit_backdrills_and_refuses_a_connected_layer() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "n_j2_a5",
+        "--at",
+        "40,40",
+        "--id",
+        "bd",
+        "--allow-errors",
+    ]);
+    // A track of its net on in2 leaving it.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "n_j2_a5",
+        "--layer",
+        "in2",
+        "--path",
+        "40,40",
+        "42,40",
+        "--id",
+        "bd_in2",
+        "--allow-errors",
+    ]);
+    // in1 is nearer the top: drilled from the bottom up, through in2.
+    let e = p.fails(
+        &[
+            "board",
+            "via",
+            "edit",
+            id,
+            "bd",
+            "--backdrill",
+            "in1",
+            "--allow-errors",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "backdrill", "{e}");
+    assert_eq!(e["details"]["layer"], "copper.in2", "{e}");
+    // in2 is nearer the bottom: drilled from the top, which is free.
+    let r = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        id,
+        "bd",
+        "--backdrill",
+        "in2",
+        "--allow-errors",
+    ]);
+    let via = &r["vias"][0]["via"];
+    assert_eq!(via["backdrill"], json!({"from": "in2"}), "{r}");
+    let file: Value = serde_json::from_str(
+        &fs::read_to_string(p.direct.join(format!("board/boards/{id}/vias/bd.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["format"], 4, "{file}");
+    // To the top: in2 is drilled out again.
+    p.fails(
+        &[
+            "board",
+            "via",
+            "edit",
+            id,
+            "bd",
+            "--backdrill",
+            "top",
+            "--allow-errors",
+        ],
+        "invalid_param",
+        1,
+    );
+    // A layer the board doesn't have.
+    p.fails(
+        &[
+            "board",
+            "via",
+            "edit",
+            id,
+            "bd",
+            "--backdrill",
+            "in7",
+            "--allow-errors",
+        ],
+        "board_layer_not_found",
+        1,
+    );
+    let r = p.ok(&[
+        "board",
+        "via",
+        "edit",
+        id,
+        "bd",
+        "--no-backdrill",
+        "--allow-errors",
+    ]);
+    assert!(r["vias"][0]["via"].get("backdrill").is_none(), "{r}");
+    // On add, with its own drill.
+    let r = p.ok(&[
+        "--dry-run",
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "n_j2_a5",
+        "--at",
+        "44,44",
+        "--backdrill",
+        "in1",
+        "--backdrill-drill",
+        "0.5",
+        "--allow-errors",
+    ]);
+    assert_eq!(
+        r["vias"][0]["via"]["backdrill"],
+        json!({"from": "in1", "drill_nm": 500_000}),
+        "{r}"
+    );
+}
+
+#[test]
+fn route_and_via_add_take_a_via_style() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "via_styles=std,0.3,0.6;big,0.4,0.8",
+    ]);
+    let r = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "J2/A5",
+        "--to",
+        "R3/1",
+        "--layer",
+        "top",
+        "--via-style",
+        "big",
+    ]);
+    let via = &r["vias"][0]["via"];
+    assert_eq!(
+        (via["drill_nm"].as_i64(), via["diameter_nm"].as_i64()),
+        (Some(400_000), Some(800_000)),
+        "{r}"
+    );
+    let add = |style: Option<&str>| {
+        let mut a = vec![
+            "--dry-run",
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "n_j2_a5",
+            "--at",
+            "40,40",
+            "--allow-errors",
+        ];
+        if let Some(s) = style {
+            a.extend(["--via-style", s]);
+        }
+        let v = p.ok(&a);
+        let via = v["vias"][0]["via"].clone();
+        (
+            via["drill_nm"].as_i64().unwrap(),
+            via["diameter_nm"].as_i64().unwrap(),
+        )
+    };
+    assert_eq!(add(Some("big")), (400_000, 800_000));
+    // The first style without one.
+    assert_eq!(add(None), (300_000, 600_000));
+}
+
+/// ryueda 16.F: a via style the net hasn't is refused `invalid_param`,
+/// naming the ones it has.
+#[test]
+fn a_via_style_the_net_lacks_is_refused() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "via_styles=std,0.3,0.6;big,0.4,0.8",
+    ]);
+    for args in [
+        vec![
+            "--dry-run",
+            "board",
+            "via",
+            "add",
+            id,
+            "--net",
+            "n_j2_a5",
+            "--at",
+            "40,40",
+            "--via-style",
+            "micro",
+        ],
+        vec![
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            "J2/A5",
+            "--to",
+            "R3/1",
+            "--layer",
+            "top",
+            "--via-style",
+            "micro",
+        ],
+    ] {
+        let e = p.fails(&args, "invalid_param", 1);
+        assert_eq!(e["details"]["param"], "via_style", "{e}");
+        assert_eq!(e["details"]["known"], json!(["std", "big"]), "{e}");
+    }
+}
+
 /// ryueda 17.D's round 2: a pair's vias at the default pitch (via plus
 /// gap) cut the plane under the other half, so the pair wrote with four
 /// `drc_reference_void`s its own vias made and the agent moved them by
@@ -16070,6 +16530,75 @@ fn preset_edit_reads_json_values_from_a_file_and_stdin() {
         1,
     );
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
+}
+
+/// ryueda 16.F: `board rules kinds` lists the stage's kinds with the
+/// Altium and Allegro rules each answers, and none is left planned for it.
+#[test]
+fn rules_kinds_lists_16fs_kinds_with_their_altium_and_allegro_names() {
+    let p = Pair::breakout();
+    let k = p.ok(&["board", "rules", "kinds"]);
+    let kinds = k["kinds"].as_array().unwrap();
+    let kind = |key: &str| {
+        kinds
+            .iter()
+            .find(|x| x["key"] == key)
+            .unwrap_or_else(|| panic!("no kind {key}: {k}"))
+    };
+    for key in [
+        "layers_allowed",
+        "via_styles",
+        "vias_max",
+        "corners",
+        "topology",
+        "stub_max",
+        "exposed_max",
+        "parallel",
+        "via_stub_max",
+        "creepage",
+        "pair.neck",
+        "pair.phase_max",
+        "length.delay_max",
+        "match_groups",
+        "routing_priority",
+    ] {
+        kind(key);
+    }
+    assert_eq!(kind("routing_priority")["judged"], "not", "{k}");
+    assert_eq!(kind("vias_max")["allegro"], json!(["Max via count"]), "{k}");
+    let row = |list: &str, rule: &str| {
+        k[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["rule"] == rule)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {list} row {rule}: {k}"))
+    };
+    assert_eq!(
+        row("altium", "Routing Priority")["keys"],
+        json!(["routing_priority"])
+    );
+    assert_eq!(row("altium", "Creepage Distance")["status"], "covered");
+    assert_eq!(
+        row("altium", "Un-Connected Pin")["status"],
+        "not_applicable"
+    );
+    assert_eq!(row("allegro", "Max via count")["status"], "covered");
+    for list in ["altium", "allegro"] {
+        for r in k[list].as_array().unwrap() {
+            assert_ne!(r["plan"], "16.F", "{r}");
+        }
+    }
+    let only = p.ok(&["board", "rules", "kinds", "--only", "altium"]);
+    assert!(
+        only["kinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["key"] == "creepage"),
+        "{only}"
+    );
 }
 
 /// A board's rules from the CLI (ryueda 7.B): a default and a class rule
@@ -18753,6 +19282,69 @@ fn ratsnest_from_the_cli() {
         "board_net_not_found",
         1,
     );
+}
+
+/// ryueda 16.F: a net with a topology's order has a ratsnest that
+/// follows it: a daisy chain's consecutive pads, a star's loads to its
+/// driver; other nets keep the nearest links' tree.
+#[test]
+fn a_daisy_chain_nets_ratsnest_follows_its_schedule() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    // sda's three pads, U1/3, R1/1 and J1/4, each on its own island.
+    p.ok(&["board", "track", "delete", id, "sda", "sda_r1"]);
+    let links = |p: &Pair| -> Vec<(String, String)> {
+        let r = p.ok(&["board", "ratsnest", id, "--net", "sda"]);
+        let mut v: Vec<(String, String)> = r["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| {
+                let end = |k: &str| {
+                    let s = c[k].as_str().unwrap();
+                    s.split_once(':').map_or(s, |x| x.1).to_owned()
+                };
+                let (a, b) = (end("a"), end("b"));
+                if a < b { (a, b) } else { (b, a) }
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    let tree = links(&p);
+    assert_eq!(tree.len(), 2, "{tree:?}");
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    let set = |rule: &str| {
+        p.ok(&[
+            "board",
+            "rules",
+            "add",
+            id,
+            "sda_topology",
+            "--scope",
+            r#"{"net":"sda"}"#,
+            "--priority",
+            "1",
+            rule,
+        ]);
+    };
+    // A chain J1/4 → U1/3 → R1/1.
+    set("topology=daisy_chain;J1/4,U1/3,R1/1");
+    assert_eq!(
+        links(&p),
+        [pair("J1/4", "U1/3"), pair("R1/1", "U1/3")],
+        "{tree:?}"
+    );
+    p.ok(&["board", "rules", "remove", id, "sda_topology"]);
+    // A star from R1/1: each load to it.
+    set("topology=star;R1/1,U1/3,J1/4");
+    assert_eq!(links(&p), [pair("J1/4", "R1/1"), pair("R1/1", "U1/3")]);
+    p.ok(&["board", "rules", "remove", id, "sda_topology"]);
+    assert_eq!(links(&p), tree, "the nearest links' tree again");
 }
 
 /// #1077: `ryueda config` reads and writes this machine's preferences.

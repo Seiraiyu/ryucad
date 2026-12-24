@@ -525,6 +525,28 @@ pub const CATALOGUE: &[Kind] = &[
         &["skew"],
     ),
     k(
+        "pair.neck",
+        "Pair neck gap and length",
+        "gap, length",
+        Single,
+        &["drc_pair_gap"],
+        Whole,
+        &[],
+        &["Differential pair neck gap"],
+        &[],
+    ),
+    k(
+        "pair.phase_max",
+        "Pair dynamic phase",
+        "time",
+        Single,
+        &["drc_pair_phase"],
+        Whole,
+        &[],
+        &["Dynamic phase"],
+        &[],
+    ),
+    k(
         "pair.via_pitch",
         "Pair via pitch",
         "length",
@@ -567,6 +589,50 @@ pub const CATALOGUE: &[Kind] = &[
         &["Matched Lengths"],
         &["Relative propagation delay"],
         &["skew"],
+    ),
+    k(
+        "match_groups",
+        "Match groups across classes",
+        "group",
+        Board,
+        &["drc_length", "drc_delay"],
+        Whole,
+        &["Matched Lengths (by xSignal)"],
+        &["Match groups"],
+        &[],
+    ),
+    k(
+        "length.delay_min",
+        "Least delay",
+        "time",
+        Class,
+        &["drc_delay"],
+        Whole,
+        &[],
+        &["Propagation delay"],
+        &[],
+    ),
+    k(
+        "length.delay_max",
+        "Most delay",
+        "time",
+        Class,
+        &["drc_delay"],
+        Whole,
+        &[],
+        &["Propagation delay"],
+        &[],
+    ),
+    k(
+        "length.delay_match",
+        "Matched delays",
+        "time",
+        Class,
+        &["drc_delay"],
+        Whole,
+        &[],
+        &["Relative propagation delay"],
+        &[],
     ),
     k(
         "tune.amplitude",
@@ -780,7 +846,7 @@ pub const CATALOGUE: &[Kind] = &[
     ),
     k(
         "neck",
-        "Track neck-down (used by the router, 16.F)",
+        "Track neck-down (used by the router, and excusing a pad's neck from drc_impedance, 16.F)",
         "width, length",
         Single,
         &[],
@@ -895,6 +961,128 @@ pub const CATALOGUE: &[Kind] = &[
         &["Component height"],
         &[],
     ),
+    // ryueda 16.F: off until set.
+    k(
+        "layers_allowed",
+        "Routing layers",
+        "layers",
+        Single,
+        &["route_layer"],
+        PerObject,
+        &["Routing Layers"],
+        &["Min/max routing layer", "Allow etch on subclass"],
+        &[],
+    ),
+    k(
+        "via_styles",
+        "Via styles",
+        "styles",
+        Single,
+        &["drc_via_style"],
+        PerObject,
+        &["Routing Via Style"],
+        &["Vias list per class", "Blind/buried and micro via rules"],
+        &[],
+    ),
+    k(
+        "vias_max",
+        "Most vias a net",
+        "count",
+        Single,
+        &["route_via_count"],
+        Whole,
+        &["Maximum Via Count"],
+        &["Max via count"],
+        &[],
+    ),
+    k(
+        "corners",
+        "Track corners",
+        "style, setback, radius",
+        Single,
+        &["route_corner"],
+        PerObject,
+        &["Routing Corners"],
+        &[],
+        &[],
+    ),
+    k(
+        "topology",
+        "Routing topology and its order",
+        "kind, schedule",
+        Single,
+        &["route_topology"],
+        Whole,
+        &["Routing Topology"],
+        &["Topology / wiring schedule"],
+        &[],
+    ),
+    k(
+        "stub_max",
+        "Longest stub off a daisy chain",
+        "length",
+        Single,
+        &["route_stub"],
+        Whole,
+        &["Daisy Chain Stub Length"],
+        &["Stub length"],
+        &[],
+    ),
+    k(
+        "exposed_max",
+        "Most a net runs on the outer layers",
+        "length",
+        Single,
+        &["route_exposed"],
+        Whole,
+        &[],
+        &["Exposed length"],
+        &[],
+    ),
+    k(
+        "parallel",
+        "Two nets side by side",
+        "gap, length, adjacent layers",
+        Single,
+        &["route_parallel"],
+        Pairwise,
+        &["Parallel Segment"],
+        &["Parallelism / crosstalk"],
+        &[],
+    ),
+    k(
+        "via_stub_max",
+        "Longest via stub",
+        "length",
+        Single,
+        &["via_stub"],
+        Whole,
+        &["Max Via Stub Length (Back Drilling)"],
+        &[],
+        &[],
+    ),
+    k(
+        "creepage",
+        "Creepage over the surface",
+        "length",
+        Pair,
+        &["drc_creepage"],
+        Pairwise,
+        &["Creepage Distance"],
+        &[],
+        &["creepage"],
+    ),
+    k(
+        "routing_priority",
+        "Routing order",
+        "count",
+        Single,
+        &[],
+        Not,
+        &["Routing Priority"],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -921,23 +1109,49 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::NotApplicable("net_open is always judged; it isn't a rule"),
     ),
-    ("Un-Connected Pin", "Electrical", Status::Planned("16.F")),
+    (
+        "Un-Connected Pin",
+        "Electrical",
+        Status::NotApplicable(
+            "pin_unconnected is always judged on the board (16.F); it isn't a rule",
+        ),
+    ),
     (
         "Modified Polygon",
         "Electrical",
         Status::NotApplicable("fills are derived on every write, never stale (7.D)"),
     ),
-    ("Creepage Distance", "Electrical", Status::Planned("16.F")),
+    (
+        "Creepage Distance",
+        "Electrical",
+        Status::Covered(&["creepage"]),
+    ),
     (
         "Width",
         "Routing",
         Status::Covered(&["track_width", "layer.track_width"]),
     ),
-    ("Routing Topology", "Routing", Status::Planned("16.F")),
-    ("Routing Priority", "Routing", Status::Planned("16.F")),
-    ("Routing Layers", "Routing", Status::Planned("16.F")),
-    ("Routing Corners", "Routing", Status::Planned("16.F")),
-    ("Routing Via Style", "Routing", Status::Planned("16.F")),
+    (
+        "Routing Topology",
+        "Routing",
+        Status::Covered(&["topology"]),
+    ),
+    (
+        "Routing Priority",
+        "Routing",
+        Status::Covered(&["routing_priority"]),
+    ),
+    (
+        "Routing Layers",
+        "Routing",
+        Status::Covered(&["layers_allowed"]),
+    ),
+    ("Routing Corners", "Routing", Status::Covered(&["corners"])),
+    (
+        "Routing Via Style",
+        "Routing",
+        Status::Covered(&["via", "via_styles"]),
+    ),
     // Its "Under Pads" style is where fanout vias go, a preference: never
     // a via-in-pad allowance (design 1509, 23.C). `Vias Under SMD` is.
     (
@@ -1066,7 +1280,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Manufacturing",
         Status::Covered(&["edge_clearance"]),
     ),
-    ("Parallel Segment", "High Speed", Status::Planned("16.F")),
+    (
+        "Parallel Segment",
+        "High Speed",
+        Status::Covered(&["parallel"]),
+    ),
     (
         "Length",
         "High Speed",
@@ -1080,18 +1298,22 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Daisy Chain Stub Length",
         "High Speed",
-        Status::Planned("16.F"),
+        Status::Covered(&["stub_max"]),
     ),
     (
         "Vias Under SMD",
         "High Speed",
         Status::Covered(&["via_in_pad"]),
     ),
-    ("Maximum Via Count", "High Speed", Status::Planned("16.F")),
+    (
+        "Maximum Via Count",
+        "High Speed",
+        Status::Covered(&["vias_max"]),
+    ),
     (
         "Max Via Stub Length (Back Drilling)",
         "High Speed",
-        Status::Planned("16.F"),
+        Status::Covered(&["via_stub_max"]),
     ),
     (
         "Return Path",
@@ -1149,17 +1371,25 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         Status::Covered(&["track_width"]),
     ),
     ("Neck width/length", "Physical", Status::Covered(&["neck"])),
-    ("Vias list per class", "Physical", Status::Planned("16.F")),
+    (
+        "Vias list per class",
+        "Physical",
+        Status::Covered(&["via_styles"]),
+    ),
     (
         "Blind/buried and micro via rules",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["via_styles"]),
     ),
-    ("Min/max routing layer", "Physical", Status::Planned("16.F")),
+    (
+        "Min/max routing layer",
+        "Physical",
+        Status::Covered(&["layers_allowed"]),
+    ),
     (
         "Allow etch on subclass",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["layers_allowed"]),
     ),
     (
         "Allow pad-pad connect",
@@ -1174,7 +1404,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Differential pair primary/neck gap",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["pair.gap", "pair.neck"]),
     ),
     (
         "Spacing object matrix",
@@ -1195,21 +1425,29 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Topology / wiring schedule",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["topology"]),
     ),
-    ("Stub length", "Electrical", Status::Planned("16.F")),
-    ("Exposed length", "Electrical", Status::Planned("16.F")),
+    ("Stub length", "Electrical", Status::Covered(&["stub_max"])),
+    (
+        "Exposed length",
+        "Electrical",
+        Status::Covered(&["exposed_max"]),
+    ),
     (
         "Propagation delay / match groups",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["length.delay_max", "match_groups"]),
     ),
     (
         "Total etch length",
         "Electrical",
         Status::Covered(&["length.min", "length.max"]),
     ),
-    ("Max via count", "Electrical", Status::Planned("16.F")),
+    (
+        "Max via count",
+        "Electrical",
+        Status::Covered(&["vias_max"]),
+    ),
     (
         "Impedance",
         "Electrical",
@@ -1218,7 +1456,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Differential pair static/dynamic phase",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["pair.skew_max", "pair.phase_max"]),
     ),
     (
         "Uncoupled length",
@@ -1228,7 +1466,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Parallelism / crosstalk",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["parallel"]),
     ),
     (
         "Return path / reference plane",
@@ -1360,6 +1598,17 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 16.F: every row its plan named is covered, or why not.
+    #[test]
+    fn no_row_is_planned_for_16f() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            assert!(
+                !matches!(st, Status::Planned("16.F")),
+                "{name} is still planned for 16.F"
+            );
+        }
+    }
+
     #[test]
     fn no_row_is_left_planned_for_16e() {
         for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
@@ -1418,7 +1667,10 @@ mod tests {
                 out.extend(alts.split('|').map(|a| format!("{stem}.{a}")));
                 continue;
             }
-            let k = k.replace(".<L>", "").replace(".<A>/<B>", "");
+            let k = k
+                .replace(".<L>", "")
+                .replace(".<A>/<B>", "")
+                .replace(".<ID>", "");
             match k.split_once('|') {
                 Some((a, b)) => {
                     let stem = &a[..a.rfind('.').map_or(0, |i| i + 1)];

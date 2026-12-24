@@ -106,6 +106,9 @@ pub struct HoleInfo {
     /// The copper layers it passes through, by index: the whole board
     /// but for a blind or buried via's.
     pub span: (usize, usize),
+    /// The layers a back-drill strips its plating from, and the
+    /// back-drill's diameter (ryueda 16.F).
+    pub backdrilled: Option<((usize, usize), i64)>,
 }
 
 /// What a drill belongs to.
@@ -414,6 +417,67 @@ pub fn flashed(
         })
 }
 
+/// Whether copper of `net` meets a disc of diameter `d` at `at` on layer
+/// `l` (ryueda 16.F's back-drill refusal), as [`flashed`] judges it for
+/// unused copper: a track or arc of the net on `l` touching it, or a
+/// pour of the net on `l` covering `at` by its outline.
+pub fn net_meets(
+    s: &BoardShapes,
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    net: &str,
+    at: Point,
+    d: i64,
+    l: usize,
+) -> bool {
+    let n = s.n();
+    // ryueda 16.F's via stubs: a pad of the net on `l` meeting it too
+    // (a via in a pad).
+    let reach: Vec<Reach> = s
+        .tracks
+        .iter()
+        .filter(|t| t.net == net && t.layer.index(n) == Some(l))
+        .map(|t| Reach::new(l, t.net.clone(), t.shape.clone()))
+        .chain(
+            s.pads
+                .iter()
+                .filter(|p| p.net.as_deref() == Some(net) && p.on(l, n))
+                .map(|p| Reach::new(l, net.to_owned(), p.copper.clone())),
+        )
+        .collect();
+    flashed(
+        crate::footprint::Unused::Remove,
+        l,
+        (0, n - 1),
+        &disc(at, d),
+        Some(net),
+        &reach,
+        pours,
+        at,
+    )
+}
+
+/// The board's pours' outlines by layer and net, before their fill, as
+/// unused-copper flashing reads them (ryueda 16.F).
+pub fn pour_outlines(
+    s: &BoardShapes,
+    b: &BoardFiles,
+) -> Vec<(usize, String, ryu_copper::poly::Polygons)> {
+    let n = s.n();
+    let outline = super::pour::flat(&s.outline);
+    b.pours
+        .values()
+        .filter(|x| fine(&x.faults))
+        .filter_map(|x| x.item.as_ref().ok())
+        .filter_map(|p| {
+            Some((
+                p.layer.index(n)?,
+                p.net.clone(),
+                super::pour::boundary(p, &outline),
+            ))
+        })
+        .collect()
+}
+
 /// A layer's entry: the layer, its owner and the shape drawn.
 pub type LayerEntry = (String, String, Arc<Shape>);
 
@@ -431,6 +495,7 @@ pub fn board_hole(
     let owner = format!("{board}:hole/{hid}");
     let at = Point::new(h.at[0], h.at[1]);
     let hole = HoleInfo {
+        backdrilled: None,
         owner: owner.clone(),
         shape: HoleShape::Round { at, d: h.drill_nm },
         plated: h.plated,
@@ -1030,6 +1095,7 @@ fn one(
                 },
             };
             out.holes.push(HoleInfo {
+                backdrilled: None,
                 owner: format!("{owner}/{}", names[&id.to_string()]),
                 shape,
                 plated,
@@ -1290,6 +1356,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
             dnp: false,
             jumper: None,
             jumper_kind: None,
+            unconnected: Default::default(),
         },
         Some(f),
     );
@@ -1489,7 +1556,13 @@ fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
     let Some(f) = f.filter(|f| super::rules::has_openings(f)) else {
         return String::new();
     };
-    let pick = |s: &super::rules::RuleSet| serde_json::json!([s.mask, s.paste, s.via_mask]);
+    let pick = |s: &super::rules::RuleSet| {
+        let styles: Option<Vec<_>> = s
+            .via_styles
+            .as_ref()
+            .map(|v| v.iter().filter(|x| x.mask.is_some()).collect());
+        serde_json::json!([s.mask, s.paste, s.via_mask, styles])
+    };
     serde_json::json!({
         "defaults": pick(&f.defaults),
         "classes": f
@@ -1607,10 +1680,18 @@ fn file_entry(
             };
             let (from, to) = via.span(n)?;
             // ryueda 16.B: its tenting, by the rules (tented without any).
+            // ryueda 16.F: a style it matches with a mask sets it first.
             let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
                 let mut s = r.subject_net(Some(&via.net));
                 s.kind = Some(crate::query::Kind::Via);
-                r.via_mask_of(&s).0
+                r.via_styles_of(&s)
+                    .and_then(|(styles, _)| {
+                        styles
+                            .iter()
+                            .find(|st| st.holds(via.drill_nm, via.diameter_nm, from, to, n))
+                            .and_then(|st| st.mask)
+                    })
+                    .unwrap_or_else(|| r.via_mask_of(&s).0)
             });
             // Its tenting is in its hash, so a class change never reuses a
             // stale piece.
@@ -1627,9 +1708,16 @@ fn file_entry(
             let at = Point::new(via.at[0], via.at[1]);
             let shape = disc(at, via.diameter_nm);
             let diameters: Vec<i64> = (from..=to).map(|l| via.diameter_on(l, n)).collect();
+            // ryueda 16.F: no copper where a back-drill strips the barrel.
+            let drilled = via.backdrilled(n);
             let layers: Vec<Option<Arc<Shape>>> = diameters
                 .iter()
-                .map(|d| Some(Arc::new(disc(at, *d))))
+                .enumerate()
+                .map(|(k, d)| {
+                    let l = from + k;
+                    (!drilled.is_some_and(|(a, b)| (a..=b).contains(&l)))
+                        .then(|| Arc::new(disc(at, *d)))
+                })
                 .collect();
             let mut piece = ObjShapes::default();
             for (k, layer) in super::stackup::names(n)[from..=to].iter().enumerate() {
@@ -1661,6 +1749,7 @@ fn file_entry(
                 plated: true,
                 of: HoleOf::Via(vid.clone()),
                 span: (from, to),
+                backdrilled: via.backdrilled(n).zip(via.backdrill_drill_nm()),
             });
             piece.vias.push(ViaInfo {
                 id: vid.clone(),
@@ -2919,6 +3008,7 @@ pub(crate) mod tests {
             stackup: None,
         };
         let via = super::super::file::Via {
+            backdrill: None,
             layers: Default::default(),
             unused: Default::default(),
             net: net.clone(),
@@ -3944,6 +4034,32 @@ pub(crate) mod tests {
         assert_eq!(region(&e).holes.len(), 1, "one hole, their union");
     }
 
+    /// ryueda 16.F: a via matching a style with a mask takes the
+    /// style's; one matching none keeps `via_mask`'s (tented here).
+    #[test]
+    fn a_via_styles_mask_sets_its_vias_mask() {
+        let (_d0, p0, _) = placed();
+        let net = a_net(&p0);
+        let via = |d: i64| {
+            (
+                "boards/b/vias/v1.json".to_owned(),
+                format!(
+                    r#"{{"at":[30000000,30000000],"diameter_nm":{d},"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{net}"}}"#
+                ),
+            )
+        };
+        let rules = (
+            "boards/b/rules.json".to_owned(),
+            r#"{"defaults":{"via_styles":[{"diameter_nm":600000,"drill_nm":300000,"id":"open","mask":"untented"}]},"format":3,"kind":"ryueda.board-rules"}"#.to_owned(),
+        );
+        let (_d1, p1, id) = placed_with(&[via(600_000), rules.clone()]);
+        let s = build(&p1, &p1.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Untented);
+        let (_d2, p2, id) = placed_with(&[via(650_000), rules]);
+        let s = build(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Tented);
+    }
+
     #[test]
     fn an_untented_via_opens_the_mask_on_both_sides_and_others_dont() {
         let (_d0, p0, _) = placed();
@@ -4265,6 +4381,7 @@ pub(crate) mod tests {
                     dnp: false,
                     jumper: None,
                     jumper_kind: None,
+                    unconnected: Default::default(),
                 },
                 Some(&f),
             );
@@ -4330,5 +4447,57 @@ pub(crate) mod tests {
         let mut bad = t;
         bad.points = vec![[0, 0], [1, 1]];
         assert!(track_shape(&bad).is_none());
+    }
+
+    /// ryueda 16.F: a back-drilled span joins nothing there. A pad on
+    /// top reaches a via, in2 runs to a second via, and top again to a
+    /// second pad: one net, until the first via's in2 and bottom are
+    /// drilled out, and then an open.
+    #[test]
+    fn a_backdrilled_span_joins_nothing_there() {
+        use crate::board::file::CopperLayer;
+        use crate::board::testing::{MM, UM, board};
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .smd("p1", "1", (MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+            .smd(
+                "p2",
+                "1",
+                (15 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("a"),
+            )
+            .via("v", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .via("w", "a", (10 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, 5 * MM), (5 * MM, 5 * MM)],
+            )
+            .track(
+                "t2",
+                "a",
+                CopperLayer::Inner(2),
+                200 * UM,
+                &[(5 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            )
+            .track(
+                "t3",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(10 * MM, 5 * MM), (15 * MM, 5 * MM)],
+            );
+        let opens = |s: &BoardShapes| crate::board::connect::connect("b", s).report.opens.len();
+        assert_eq!(opens(&s), 0);
+        let v = s
+            .holes
+            .iter_mut()
+            .find(|h| h.of == HoleOf::Via(crate::id::Id::parse("v", "via").unwrap()))
+            .unwrap();
+        v.backdrilled = Some(((2, 3), 500 * UM));
+        assert_eq!(opens(&s), 1, "in2 no longer joins v's barrel");
     }
 }

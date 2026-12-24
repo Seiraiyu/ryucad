@@ -523,6 +523,7 @@ class Code(str, Enum):
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_ROOM_NOT_FOUND = "board_room_not_found"
     PART_CLASS_NOT_FOUND = "part_class_not_found"
+    VIA_STYLE_NOT_FOUND = "via_style_not_found"
     LIBCOMP_JUMPER_NOT_JUMPER = "libcomp_jumper_not_jumper"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
@@ -545,6 +546,18 @@ class Code(str, Enum):
     COPPER_ACUTE_ANGLE = "copper_acute_angle"
     COPPER_SLIVER = "copper_sliver"
     DRC_LAYER_PAIR = "drc_layer_pair"
+    ROUTE_LAYER = "route_layer"
+    DRC_VIA_STYLE = "drc_via_style"
+    ROUTE_VIA_COUNT = "route_via_count"
+    ROUTE_CORNER = "route_corner"
+    ROUTE_TOPOLOGY = "route_topology"
+    ROUTE_STUB = "route_stub"
+    ROUTE_EXPOSED = "route_exposed"
+    ROUTE_PARALLEL = "route_parallel"
+    VIA_STUB = "via_stub"
+    DRC_DELAY = "drc_delay"
+    DRC_PAIR_PHASE = "drc_pair_phase"
+    DRC_CREEPAGE = "drc_creepage"
     SMD_TO_CORNER = "smd_to_corner"
     SMD_NECK = "smd_neck"
     SMD_ENTRY = "smd_entry"
@@ -1253,6 +1266,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_ROOM_NOT_FOUND: 1,
     Code.PART_CLASS_NOT_FOUND: 1,
+    Code.VIA_STYLE_NOT_FOUND: 1,
     Code.LIBCOMP_JUMPER_NOT_JUMPER: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
@@ -1275,6 +1289,18 @@ EXIT: dict[Code, int] = {
     Code.COPPER_ACUTE_ANGLE: 1,
     Code.COPPER_SLIVER: 1,
     Code.DRC_LAYER_PAIR: 1,
+    Code.ROUTE_LAYER: 1,
+    Code.DRC_VIA_STYLE: 1,
+    Code.ROUTE_VIA_COUNT: 1,
+    Code.ROUTE_CORNER: 1,
+    Code.ROUTE_TOPOLOGY: 1,
+    Code.ROUTE_STUB: 1,
+    Code.ROUTE_EXPOSED: 1,
+    Code.ROUTE_PARALLEL: 1,
+    Code.VIA_STUB: 1,
+    Code.DRC_DELAY: 1,
+    Code.DRC_PAIR_PHASE: 1,
+    Code.DRC_CREEPAGE: 1,
     Code.SMD_TO_CORNER: 1,
     Code.SMD_NECK: 1,
     Code.SMD_ENTRY: 1,

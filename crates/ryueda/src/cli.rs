@@ -2538,7 +2538,7 @@ enum RulesCmd {
         #[arg(long)]
         builtin: bool,
     },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.delay_min, length.delay_max and length.delay_match are whole picoseconds (120 or 120ps); pair.neck=gap=G,length=L; pair.phase_max is whole picoseconds. layers_allowed=L,...; via_styles=ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons; vias_max is a whole number; corners=any|45|90|arc[,setback=L|radius=L]; topology=shortest|daisy_chain|daisy_mid_driven|star|fly_by[;PAD,PAD...]; stub_max, exposed_max, via_stub_max and creepage are lengths; routing_priority is a whole number, higher first (stored for the router, judged by nothing); parallel=GAP,LENGTH[,adjacent] by semicolons. match_groups.<ID>={\"nets\":[...],\"pairs\":[...],\"tolerance_nm\":N,\"tolerance_ps\":N} is the board's (no --class): nets by pattern, pairs by either half's net. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
     #[command(allow_missing_positional = true)]
     Set {
         /// The board's ID; the project's only board when left out.
@@ -3086,11 +3086,15 @@ enum BoardCmd {
         /// writes it.
         #[arg(long, value_name = "K")]
         candidates: Option<u64>,
+        /// The via style its vias take, one of its net's `via_styles`
+        /// (the first by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
         /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?}; integers are nanometres, strings lengths.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3162,11 +3166,15 @@ enum BoardCmd {
         /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
-        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// The via style its vias take, one of its nets' `via_styles` (the
+        /// first by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
+        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?, via_style?};
         /// integers are nanometres, strings lengths. NET is the pair's net.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3789,10 +3797,22 @@ enum ViaCmd {
         /// Its copper where nothing of its net connects: keep (default), remove, remove_keep_ends.
         #[arg(long)]
         unused: Option<String>,
-        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?}];
+        /// One of its net's `via_styles`: its drill, diameter and span
+        /// where --drill, --diameter, --from and --to aren't given (the
+        /// first style's sizes by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
+        /// Back-drilled from the far surface down to LAYER, the layer its
+        /// barrel still reaches (ryueda 16.F).
+        #[arg(long, value_name = "LAYER")]
+        backdrill: Option<String>,
+        /// The back-drill's diameter (the drill and 0.2 mm by default).
+        #[arg(long = "backdrill-drill", value_name = "SIZE", requires = "backdrill")]
+        backdrill_drill: Option<String>,
+        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?, via_style?, backdrill?, backdrill_drill?}];
         /// integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused", "via_style", "backdrill", "backdrill_drill"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3842,6 +3862,17 @@ enum ViaCmd {
         /// path's net), judged by DRC.
         #[arg(long)]
         net: Option<String>,
+        /// Back-drill it from the far surface down to LAYER, the layer its
+        /// barrel still reaches (ryueda 16.F); refused where its net
+        /// meets it on a layer drilled out.
+        #[arg(long, value_name = "LAYER", conflicts_with = "no_backdrill")]
+        backdrill: Option<String>,
+        /// The back-drill's diameter (the drill and 0.2 mm by default).
+        #[arg(long = "backdrill-drill", value_name = "SIZE", requires = "backdrill")]
+        backdrill_drill: Option<String>,
+        /// Take its back-drill out.
+        #[arg(long = "no-backdrill")]
+        no_backdrill: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -8707,7 +8738,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect, order,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8732,6 +8763,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         id: id.clone(),
                         search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
                         candidates: *candidates,
+                        via_style: via_style.clone(),
                     })
                 }
             };
@@ -8753,7 +8785,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pair {
-            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect, order,
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, via_style, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8772,6 +8804,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
                         mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
                         id: id.clone(),
+                        via_style: via_style.clone(),
                     })
                 }
             };
@@ -8836,8 +8869,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd {
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, via_style, backdrill, backdrill_drill, ops, expect })) => Request::BoardViaAdd {
             diameter_on: diameter_on.clone(),
+            via_style: via_style.clone(),
+            backdrill: backdrill.clone(),
+            backdrill_drill: backdrill_drill.clone(),
             unused: unused.clone(),
             board: board.clone().into(),
             net: net.clone(),
@@ -8850,7 +8886,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, backdrill, backdrill_drill, no_backdrill, expect })) => Request::BoardViaEdit {
+            backdrill: backdrill.clone(),
+            backdrill_drill: backdrill_drill.clone(),
+            no_backdrill: *no_backdrill,
             board: board.clone().into(),
             via: via.clone(),
             net: net.clone(),

@@ -437,6 +437,34 @@ fn gerbv_reads_a_four_layer_package() {
     assert!((0..spec.count()).any(|n| spec.bottom(n)));
     assert!((0..spec.count() - 1).any(|n| spec.inner(n)));
     board_gen::write(&root, &spec);
+    // ryueda 16.F: a via back-drilled to in1 in the outline's margin:
+    // its own non-plated blind drill file over in2 and the bottom.
+    let pads = ryueda(&root, &["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|p| p["net"].as_str())
+        .unwrap()
+        .to_owned();
+    ryueda(
+        &root,
+        &[
+            "board",
+            "via",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--at",
+            "0.6,0.6",
+            "--id",
+            "bd",
+            "--backdrill",
+            "in1",
+            "--allow-errors",
+        ],
+    );
     ryueda(
         &root,
         &["board", "export", "main", "--out", "fab", "--allow-errors"],
@@ -447,6 +475,7 @@ fn gerbv_reads_a_four_layer_package() {
         "generated-copper-in1.g2",
         "generated-copper-in2.g3",
         "generated-pth-l1-l2.drl",
+        "generated-backdrill-l3-l4.drl",
     ] {
         assert!(fab.join(name).is_file(), "{name}");
     }

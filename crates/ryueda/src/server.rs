@@ -3222,10 +3222,13 @@ fn dispatch(
             id,
             diameter_on,
             unused,
+            via_style,
+            backdrill,
+            backdrill_drill,
             ops,
             expected_revision,
         } => {
-            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused});
+            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused, "via_style": via_style, "backdrill": backdrill, "backdrill_drill": backdrill_drill});
             crate::board::route::via_add(
                 session,
                 &board,
@@ -3240,6 +3243,9 @@ fn dispatch(
             lock,
             diameter_on,
             unused,
+            backdrill,
+            backdrill_drill,
+            no_backdrill,
             expected_revision,
         } => crate::board::route::via_edit(
             session,
@@ -3249,6 +3255,11 @@ fn dispatch(
             lock,
             &diameter_on,
             unused.as_deref(),
+            crate::board::route::Backdrilling::of(
+                backdrill.as_deref(),
+                backdrill_drill.map(|d| json!(d)).as_ref(),
+                no_backdrill,
+            )?,
             expected_revision.as_deref(),
         ),
         Request::BoardViaDelete {

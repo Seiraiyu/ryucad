@@ -30,6 +30,18 @@ ryueda board find-site main --via --net out --for R1/2 --count 1
 
 `track add`, `track edit`, `via add` and `hole add`, like every write, refuse a write that adds a DRC error (`route_blocked`, with the findings); `--allow-errors` writes anyway and lists them in `allowed`. Use `--dry-run` and read its `checks.boards[].drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them, those clear of silk first: one under silk carries `silk` (`owner`, and whether it is a `designator`). `board route` and `board fanout` also put their vias clear of silk when a near site is, and a fanned pad whose via is still under a designator says so with the `--ref-at` fix that moves it (`silk.fix`). Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
 
+## Via styles and back-drills
+
+```sh
+ryueda board route main --from R1/1 --to R3/1 --layer top --via-style std --dry-run
+ryueda board via add main --net out --at 4.5,1.5 --via-style micro --dry-run
+ryueda board via edit main v1 --backdrill in1
+ryueda board via edit main v1 --no-backdrill
+```
+
+- **`--via-style ID`.** One of the net's `via_styles`: the via takes its drill, diameter and span. A style the net hasn't is refused `invalid_param`.
+- **`--backdrill L`.** Drills the via out from the far surface up to layer `L`, keeping `L`: on four layers `in1` drills out `bottom` and `in2`. The drill is 0.2 mm over the via's unless `--backdrill-drill` says. It is refused where the via's net meets it on a layer it would drill out, or where it removes nothing; `--no-backdrill` takes it out. The export writes a non-plated Excellon file per span (`backdrill-l3-l4.drl`) and an IPC-2581 drill layer for it, only when a via holds a back-drill.
+
 ## Differential pairs and length
 
 ```text
@@ -66,3 +78,21 @@ Warnings unless a severity says otherwise; `drc_layer_pair` is an error. Rules i
 | `smd_neck` | a track is wider than `smd_neck` of the pad face it enters | narrow the track at the pad (`board track edit --width`), or relax `smd_neck` for the part |
 | `smd_entry` | a track enters a pad at a corner, a side the rule forbids, or off its axis (`details.broken`) | enter through the middle of a face the rule allows, along the pad's axis |
 | `smd_to_plane` | a decoupling capacitor's pad is far from a via into its plane, or reaches none (`details.length_nm`, `details.via`) | add a via by the pad, or in it where `via_in_pad` allows |
+
+## Routing rule findings
+
+Warnings but `route_layer`, `drc_via_style` and `drc_creepage`, which are errors. Rules in `stackup-and-rules.md`.
+
+| Code | It means | Do this |
+|---|---|---|
+| `route_layer` | a track is on a layer its net's `layers_allowed` leaves out | move it (`board unroute`, then `board route --layer`) |
+| `drc_via_style` | a via is none of its net's `via_styles` | delete it and add it with `--via-style` |
+| `route_via_count` | a net holds more vias than `vias_max` | route it with fewer layer changes |
+| `route_corner` | a track turns other than `corners` allows | re-route it (`board route` takes the net's corners) |
+| `route_topology` | the net's copper isn't its `topology` (`details.expected`, `details.found`) | unroute it and route the pads in the schedule's order |
+| `route_stub` | a chain's branch to a pad is longer than `stub_max` | bring the chain past the pad |
+| `route_exposed` | a net runs longer than `exposed_max` on the outer layers | route it inside |
+| `route_parallel` | two nets run side by side too long (`details.length_nm`) | space them out or split the run |
+| `via_stub` | a via's barrel runs past its last connected layer | `board via edit --backdrill`, or a blind via |
+| `drc_delay` | a net's delay is outside its class's (`details.delay_ps`); uncertain where a layer has no εr | tune it, or give the stackup's `er_ppm` |
+| `drc_creepage` | two nets are nearer than `creepage` over the surface (`details.points`) | move them apart, or cut a slot between them |

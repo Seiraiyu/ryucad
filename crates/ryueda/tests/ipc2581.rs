@@ -238,5 +238,33 @@ fn a_generated_boards_ipc2581_validates() {
     }
     let (_d, root) = root();
     board_gen::write(&root, &board_gen::seeded(5));
+    // ryueda 16.F: a back-drilled via in the outline's margin, its DRILL
+    // layer spanning from the bottom.
+    let pads = ryueda(&root, &["board", "show", "main", "--pads"])["pads"].clone();
+    let net = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|p| p["net"].as_str())
+        .unwrap()
+        .to_owned();
+    ryueda(
+        &root,
+        &[
+            "board",
+            "via",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--at",
+            "0.6,0.6",
+            "--id",
+            "bd",
+            "--backdrill",
+            "top",
+            "--allow-errors",
+        ],
+    );
     validate(&root, "main", true);
 }

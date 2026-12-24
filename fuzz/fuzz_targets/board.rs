@@ -504,7 +504,131 @@ fuzz_target!(|data: &[u8]| {
             };
             rules["scoped"]["placing"] = json!({"priority": b.next() as i64, "scope": scope, "set": set});
         }
+        // ryueda 16.F's routing and electrical keys, drawn after 16.E's so
+        // older inputs read as they did: on the defaults, on the power
+        // class and on a scoped rule by net, and match groups; a layer the
+        // board lacks (in7), negative lengths and a schedule naming a pad
+        // that isn't there now and then.
+        let routing = |b: &mut Bytes, set: &mut Value| {
+            const ROUTE_LAYERS: [&str; 5] = ["top", "bottom", "in1", "in2", "in7"];
+            let len = |b: &mut Bytes| (b.next() as i64 - 16) * 20_000;
+            if b.next() % 3 == 0 {
+                set["layers_allowed"] = json!((0..b.next() % 3).map(|_| ROUTE_LAYERS[b.next() % 5]).collect::<Vec<_>>());
+            }
+            if b.next() % 3 == 0 {
+                let styles: Vec<Value> = (0..b.next() % 3)
+                    .map(|i| {
+                        let mut v = json!({"id": format!("v{i}"), "drill_nm": len(b), "diameter_nm": len(b)});
+                        if b.next() % 3 == 0 {
+                            v["from"] = json!(ROUTE_LAYERS[b.next() % 5]);
+                            v["to"] = json!(ROUTE_LAYERS[b.next() % 5]);
+                        }
+                        v
+                    })
+                    .collect();
+                set["via_styles"] = json!(styles);
+            }
+            if b.next() % 3 == 0 {
+                set["vias_max"] = json!(b.next() % 4);
+            }
+            if b.next() % 3 == 0 {
+                let mut c = json!({"style": (["any", "45", "90", "arc"][b.next() % 4])});
+                if b.next() % 2 == 0 {
+                    c["setback_min_nm"] = json!(len(b));
+                }
+                if b.next() % 2 == 0 {
+                    c["radius_min_nm"] = json!(len(b));
+                }
+                set["corners"] = c;
+            }
+            if b.next() % 3 == 0 {
+                const KINDS: [&str; 5] = ["shortest", "daisy_chain", "daisy_mid_driven", "star", "fly_by"];
+                let mut t = json!({"kind": KINDS[b.next() % 5]});
+                if b.next() % 2 == 0 {
+                    let pads: Vec<String> = (0..b.next() % 4).map(|_| format!("R{}/{}", b.next() % 6, 1 + b.next() % 2)).collect();
+                    t["schedule"] = json!(pads);
+                }
+                set["topology"] = t;
+            }
+            for key in ["stub_max_nm", "exposed_max_nm", "via_stub_max_nm", "creepage_nm"] {
+                if b.next() % 3 == 0 {
+                    set[key] = json!(len(b));
+                }
+            }
+            if b.next() % 3 == 0 {
+                let entries: Vec<Value> = (0..b.next() % 3)
+                    .map(|_| json!({"gap_nm": len(b), "length_max_nm": len(b), "layer_adjacent": b.next() % 2 == 0}))
+                    .collect();
+                set["parallel"] = json!(entries);
+            }
+            if b.next() % 4 == 0 {
+                set["routing_priority"] = json!(b.next() as i64 - 8);
+            }
+            if b.next() % 4 == 0 {
+                set["length"] = json!({"delay_min_ps": b.next() as i64 - 8, "delay_max_ps": b.next() as i64, "delay_match_ps": b.next() as i64});
+            }
+            if b.next() % 4 == 0 {
+                set["pair"] = json!({"neck": {"gap_nm": len(b), "length_max_nm": len(b)}, "phase_max_ps": b.next() as i64 - 8});
+            }
+        };
+        if b.next() % 2 == 0 {
+            let mut set = rules["defaults"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            routing(&mut b, &mut set);
+            rules["defaults"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = rules["classes"]["power"].take();
+            if set.is_null() {
+                set = json!({});
+            }
+            routing(&mut b, &mut set);
+            rules["classes"]["power"] = set;
+        }
+        if b.next() % 3 == 0 {
+            let mut set = json!({});
+            routing(&mut b, &mut set);
+            let net = |b: &mut Bytes| json!({"net": (["N1", "N2", "GND", "*"][b.next() % 4])});
+            let mut r = json!({"priority": b.next() as i64, "scope": net(&mut b), "set": set});
+            if b.next() % 3 == 0 {
+                r["scope2"] = net(&mut b);
+            }
+            rules["scoped"]["routing"] = r;
+        }
+        if b.next() % 4 == 0 {
+            let nets: Vec<&str> = (0..b.next() % 4).map(|_| ["N1", "N2", "N*", "nope"][b.next() % 4]).collect();
+            let mut g = json!({"nets": nets});
+            if b.next() % 2 == 0 {
+                g["tolerance_nm"] = json!(b.next() as i64 * 10_000);
+            }
+            if b.next() % 2 == 0 {
+                g["tolerance_ps"] = json!(b.next() as i64);
+            }
+            rules["match_groups"]["g"] = g;
+        }
         put(&mut files, "boards/f/rules.json", "ryueda.board-rules", rules);
+    }
+    // ryueda 16.F: back-drills on the drawn vias, from any layer (one
+    // the board lacks now and then), with or without their own drill,
+    // drawn after the rules so older inputs read as they did.
+    let vias: Vec<String> = files.keys().filter(|k| k.starts_with("boards/f/vias/")).cloned().collect();
+    for k in vias {
+        if b.next() % 3 != 0 {
+            continue;
+        }
+        let Some(mut v) = read(&files, &k) else { continue };
+        let mut bd = json!({"from": (["top", "bottom", "in1", "in2", "in7"][b.next() % 5])});
+        if b.next() % 2 == 0 {
+            bd["drill_nm"] = json!(b.length());
+        }
+        v["backdrill"] = bd;
+        if let Some(o) = v.as_object_mut() {
+            o.remove("format");
+            o.remove("kind");
+        }
+        put(&mut files, &k, "ryueda.via", v);
     }
     // Keepouts and drawings (ryueda 7.C).
     const KEEPS: [&str; 7] = ["copper", "tracks", "vias", "pads", "pours", "placements", "holes"];

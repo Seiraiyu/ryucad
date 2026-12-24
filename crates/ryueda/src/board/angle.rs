@@ -57,6 +57,49 @@ fn small(v: V) -> V {
     v
 }
 
+/// How a path turns from travelling along `a` to along `b` (ryueda
+/// 16.F), exactly: on, through 45° (`2·dot² = |a|²|b|²`, `dot > 0`),
+/// through a right angle (`dot = 0`), or otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    Straight,
+    Deg45,
+    Right,
+    Other,
+}
+
+pub fn turn(a: V, b: V) -> Turn {
+    let reduce = |v: V| {
+        let g = gcd(v.0, v.1);
+        if g > 1 { V(v.0 / g, v.1 / g) } else { v }
+    };
+    let (a, b) = (reduce(a), reduce(b));
+    let (d, c) = (a.dot(b), a.cross(b));
+    if c == 0 && d > 0 {
+        return Turn::Straight;
+    }
+    if d == 0 {
+        return Turn::Right;
+    }
+    let lhs = d.checked_mul(d).and_then(|x| x.checked_mul(2));
+    let rhs = a.len2().checked_mul(b.len2());
+    match (lhs, rhs) {
+        (Some(l), Some(r)) if d > 0 && l == r => Turn::Deg45,
+        _ => Turn::Other,
+    }
+}
+
+/// The way a path travels as it arrives at an edge's end.
+pub(crate) fn travel_in(e: &Edge) -> V {
+    let v = arriving(e);
+    V(-v.0, -v.1)
+}
+
+/// The way a path travels as it leaves an edge's start.
+pub(crate) fn travel_out(e: &Edge) -> V {
+    leaving(e)
+}
+
 /// The angle between `u` and `v`, millidegrees, through `ryu-math`.
 pub fn mdeg(u: V, v: V) -> i64 {
     let (u, v) = (small(u), small(v));
@@ -309,6 +352,21 @@ pub(crate) fn deg(m: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 16.F: 45° and 90° turns are exact; a nanometre off either
+    /// is another turn.
+    #[test]
+    fn turns_are_classified_exactly() {
+        assert_eq!(turn(V(10, 0), V(7, 0)), Turn::Straight);
+        assert_eq!(turn(V(10, 0), V(5, 5)), Turn::Deg45);
+        assert_eq!(turn(V(1_000_000, 0), V(707_107, 707_106)), Turn::Other);
+        assert_eq!(turn(V(1_000_000, 0), V(1_000_000, 1_000_001)), Turn::Other);
+        assert_eq!(turn(V(0, 3), V(-4, 0)), Turn::Right);
+        assert_eq!(turn(V(1_000_000, 0), V(1, 1_000_000)), Turn::Other);
+        assert_eq!(turn(V(10, 0), V(-5, 5)), Turn::Other, "135° is acute");
+        assert_eq!(turn(V(10, 0), V(-1, 0)), Turn::Other, "a reversal");
+        assert_eq!(turn(V(3, 4), V(-1, 7)), Turn::Deg45, "45° off the axes");
+    }
 
     #[test]
     fn below_is_exact_at_its_edge() {

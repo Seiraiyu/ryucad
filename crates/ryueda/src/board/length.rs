@@ -43,7 +43,7 @@ pub struct NetLength {
     pub pairs: Vec<(String, String, Option<i64>)>,
 }
 
-fn depths_of(s: &Stackup) -> Vec<f64> {
+pub(crate) fn depths_of(s: &Stackup) -> Vec<f64> {
     let (mut c, mut d) = (Vec::new(), Vec::new());
     for l in &s.layers {
         match l {
@@ -87,6 +87,9 @@ pub struct NetGraph {
     pub g: Graph,
     pub links: BTreeMap<(usize, usize), (Link, f64)>,
     pub pads: Vec<(usize, usize)>,
+    /// Each node's point and layer; `None` for a pad's own node (ryueda
+    /// 16.F's phase).
+    pub at: Vec<Option<(Point, usize)>>,
     per_layer: BTreeMap<String, i64>,
     vias_nm: f64,
 }
@@ -115,6 +118,213 @@ impl Joints {
         self.at.insert((p.x, p.y, l), i);
         i
     }
+}
+
+/// The speed of light in vacuum, metres a second.
+pub const C_M_S: f64 = 299_792_458.0;
+
+/// A net's delay (ryueda 16.F).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delay {
+    /// Its longest pad-to-pad delay, femtoseconds, rounded once.
+    Known(i64),
+    /// Some pads don't meet through its tracks and vias.
+    Unrouted,
+    /// A layer or dielectric its copper crosses has no line (no
+    /// `er_ppm`): never guessed (7.B's rule).
+    Uncertain(String),
+}
+
+/// Femtoseconds a nanometre takes at effective permittivity `eeff`.
+fn fs_per_nm(eeff: f64) -> f64 {
+    ryu_math::sqrt(eeff) * 1e6 / C_M_S
+}
+
+/// `net`'s delay: its graph's links weighted by time, each track's
+/// length over its layer's phase velocity at its width (the stackup's
+/// line, `mask` over the outer layers), each barrel's over the light
+/// speed in the dielectric it crosses; the longest of its pad pairs'
+/// quickest paths, rounded once to whole femtoseconds, as `of_net`'s
+/// length is the longest of their shortest.
+pub fn delay_of_net(
+    s: &BoardShapes,
+    stackup: &Stackup,
+    mask: Option<super::preset::SolderMask>,
+    net: &str,
+) -> Delay {
+    let ng = graph_of(s, stackup, net, false);
+    let t = match timed(s.n(), stackup, mask, &ng) {
+        Ok(t) => t,
+        Err(at) => return Delay::Uncertain(at),
+    };
+    let nodes: Vec<usize> = ng.pads.iter().map(|x| x.0).collect();
+    if nodes.len() < 2 {
+        return Delay::Unrouted;
+    }
+    let pairs = t.pad_pairs(&nodes);
+    if pairs.iter().any(|(_, d)| d.is_none()) {
+        return Delay::Unrouted;
+    }
+    Delay::Known(pairs.iter().filter_map(|x| x.1).max().unwrap_or(0))
+}
+
+/// A net's graph weighted by time, femtoseconds (ryueda 16.F): each
+/// track's link over its layer's phase velocity at its width, each
+/// barrel's over the εr it crosses; the layer or pair of layers with no
+/// line when one has none.
+pub(crate) fn timed(
+    n: usize,
+    stackup: &Stackup,
+    mask: Option<super::preset::SolderMask>,
+    ng: &NetGraph,
+) -> Result<Graph, String> {
+    let names = super::stackup::names(n);
+    // The εr between copper layers l and l+1: the thickness-weighted mean
+    // of the dielectrics there (stackup::line's approximation), None when
+    // one of them has none.
+    let mut ers: Vec<Option<f64>> = Vec::new();
+    let mut gap: Option<(f64, f64, bool)> = None;
+    for x in &stackup.layers {
+        match x {
+            StackLayer::Copper { .. } => {
+                if let Some((sum, th, known)) = gap.take() {
+                    ers.push((known && th > 0.0).then(|| sum / th));
+                }
+                gap = Some((0.0, 0.0, true));
+            }
+            StackLayer::Dielectric {
+                thickness_nm,
+                er_ppm,
+                ..
+            } => {
+                if let Some((sum, th, known)) = gap.as_mut() {
+                    match er_ppm {
+                        Some(e) => {
+                            *sum += *e as f64 / 1e6 * *thickness_nm as f64;
+                            *th += *thickness_nm as f64;
+                        }
+                        None => *known = false,
+                    }
+                }
+            }
+        }
+    }
+    let mut t = Graph::new(ng.g.len());
+    for (&(a, b), (link, len)) in &ng.links {
+        let w = match link {
+            Link::Track {
+                layer, width_nm, ..
+            } => {
+                let Ok(geo) = super::stackup::line(stackup, *layer, mask) else {
+                    return Err(names[*layer].clone());
+                };
+                let (_, line) = geo.single_line(*width_nm as f64);
+                len * fs_per_nm(line.eeff)
+            }
+            Link::Barrel { from, to, .. } => {
+                let Some(Some(er)) = ers.get((*from).min(*to)) else {
+                    return Err(format!("{}-{}", names[*from], names[*to]));
+                };
+                len * fs_per_nm(*er)
+            }
+            Link::Joint => 0.0,
+        };
+        t.edge(a, b, w);
+    }
+    Ok(t)
+}
+
+/// `drc_pair_phase` (ryueda 16.F), a warning: each pair with
+/// `phase_max_ps` timed from its start (P's first pad, and N's pad
+/// nearest it), and at each node of P's copper the other half's nearest
+/// node on its layer within two pitches, where both halves turn; the
+/// worst difference of their delays from the start, over the maximum, is
+/// one finding there. The static phase is the end-to-end skew
+/// (`skew_max_nm`); this is the dynamic one. A pair whose delays are
+/// uncertain is `drc_delay`'s to say, not judged here.
+fn phases(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mask = rules.preset.solder_mask;
+    let d2 = |a: Point, b: Point| {
+        let (dx, dy) = ((a.x - b.x) as i128, (a.y - b.y) as i128);
+        dx * dx + dy * dy
+    };
+    for (p, (q, pol)) in &rules.pair_of {
+        if *pol != crate::conn::Polarity::P {
+            continue;
+        }
+        let r = rules.pair_on(p, 0);
+        let Some(max) = r.phase_max else {
+            continue;
+        };
+        let reach = 2 * (r.gap.value + r.width.value) as i128;
+        let (gp, gq) = (
+            graph_of(s, stackup, p, false),
+            graph_of(s, stackup, q, false),
+        );
+        let (Ok(tp), Ok(tq)) = (
+            timed(s.n(), stackup, mask, &gp),
+            timed(s.n(), stackup, mask, &gq),
+        ) else {
+            continue;
+        };
+        let Some(&(sp, pi)) = gp.pads.first() else {
+            continue;
+        };
+        let start = s.pads[pi].at;
+        let Some(&(sq, _)) = gq
+            .pads
+            .iter()
+            .min_by_key(|(node, i)| (d2(s.pads[*i].at, start), *node))
+        else {
+            continue;
+        };
+        let (dp, dq) = (tp.from(sp), tq.from(sq));
+        let mut worst: Option<(i64, Point)> = None;
+        for (u, at) in gp.at.iter().enumerate() {
+            let (Some((pt, l)), Some(t1)) = (at, dp[u]) else {
+                continue;
+            };
+            let near = gq
+                .at
+                .iter()
+                .enumerate()
+                .filter_map(|(v, x)| {
+                    let (qp, ql) = x.as_ref()?;
+                    let t2 = dq[v]?;
+                    let d = d2(*qp, *pt);
+                    (ql == l && d <= reach * reach).then_some((d, v, t2))
+                })
+                .min_by_key(|x| (x.0, x.1));
+            let Some((_, _, t2)) = near else {
+                continue;
+            };
+            let fs = (t1 - t2).abs().round() as i64;
+            if worst.is_none_or(|w| fs > w.0) {
+                worst = Some((fs, *pt));
+            }
+        }
+        if let Some((fs, at)) = worst
+            && fs > max.value * 1000
+        {
+            out.push(finding(
+                Code::DrcPairPhase,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:net:{p}"), format!("{board}:net:{q}")],
+                format!(
+                    "pair {p}/{q} is {:.3} ps out of phase at ({}, {}) mm, over its {} ps",
+                    fs as f64 / 1000.0,
+                    at.x as f64 / 1e6,
+                    at.y as f64 / 1e6,
+                    max.value
+                ),
+                json!({"pair": format!("{p}/{q}"), "nets": [p, q], "phase_ps": fs as f64 / 1000.0,
+                       "max_ps": max.value, "at": [at.x, at.y], "rule": max.source}),
+            ));
+        }
+    }
+    out
 }
 
 pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
@@ -346,10 +556,15 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
             j.link(me, i, 0.0, Link::Joint);
         }
     }
+    let mut at = vec![None; j.g.len()];
+    for (&(x, y, l), &i) in &j.at {
+        at[i] = Some((Point::new(x, y), l));
+    }
     NetGraph {
         g: j.g,
         links: j.links,
         pads: pad_nodes,
+        at,
         per_layer,
         vias_nm,
     }
@@ -365,7 +580,11 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
         .filter(|(_, (_, pol))| *pol == crate::conn::Polarity::P)
         .filter_map(|(p, (q, _))| rules.pair_on(p, 0).skew_max.map(|r| (p, q, r)))
         .collect();
-    if !rules.has_length_rules() && skews.is_empty() {
+    if !rules.has_length_rules()
+        && skews.is_empty()
+        && rules.file.match_groups.is_empty()
+        && !rules.sets(|x| x.pair.is_some_and(|p| p.phase_max_ps.is_some()))
+    {
         return Vec::new();
     }
     let _stage = crate::profile::stage("drc.length");
@@ -425,6 +644,9 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
             }
         }
     }
+    out.extend(delays(s, stackup, board, rules));
+    out.extend(groups(s, stackup, board, rules, &mut got));
+    out.extend(phases(s, stackup, board, rules));
     for (p, q, r) in skews {
         if let (Some(a), Some(b)) = (got(p).reached_nm, got(q).reached_nm)
             && (a - b).abs() > r.value
@@ -441,6 +663,213 @@ pub fn judge(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> 
                 ),
                 json!({"nets": [p, q], "skew_nm": (a - b).abs(), "rule_nm": r.value, "rule": r.source}),
             ));
+        }
+    }
+    out
+}
+
+/// Match groups (ryueda 16.F): each member within its group's tolerance
+/// of the group's longest, by length (`drc_length`) and by delay
+/// (`drc_delay`), each finding with its `group`; a pair counts its longer
+/// half. Members are the board's nets the group names; what the design
+/// lacks is the rules file's fault (`rules::members`), not a finding.
+fn groups(
+    s: &BoardShapes,
+    stackup: &Stackup,
+    board: &str,
+    rules: &Rules,
+    got: &mut dyn FnMut(&str) -> NetLength,
+) -> Vec<Finding> {
+    use super::rules::Member;
+    let mut out = Vec::new();
+    if rules.file.match_groups.is_empty() {
+        return out;
+    }
+    let nets: std::collections::BTreeSet<String> = s
+        .pads
+        .iter()
+        .filter_map(|p| p.net.clone())
+        .chain(s.tracks.iter().map(|t| t.net.clone()))
+        .chain(s.vias.iter().map(|v| v.net.clone()))
+        .collect();
+    let mask = rules.preset.solder_mask;
+    for (id, g) in &rules.file.match_groups {
+        let at = format!("/match_groups/{id}");
+        let (members, _) = super::rules::members(g, &nets, &rules.pair_of, &at);
+        let source = format!("group:{id}");
+        // (the net reported, its objects, the value)
+        let judge = |code: Code, vals: Vec<(String, Vec<String>, i64)>, tol: i64| {
+            let mut found = Vec::new();
+            let Some(top) = vals.iter().map(|x| x.2).max() else {
+                return found;
+            };
+            for (net, objects, v) in vals {
+                if top - v <= tol {
+                    continue;
+                }
+                let (message, details) = if code == Code::DrcLength {
+                    (
+                        format!(
+                            "net {net} is {v} nm long, {} nm short of match group {id}'s longest, over its {tol} nm",
+                            top - v
+                        ),
+                        json!({"net": net, "length_nm": v, "bound": "match", "target_nm": top - tol,
+                               "gap_nm": top - tol - v, "rule": source, "group": id}),
+                    )
+                } else {
+                    let ps = |fs: i64| fs as f64 / 1000.0;
+                    (
+                        format!(
+                            "net {net}'s delay is {:.3} ps, {:.3} ps quicker than match group {id}'s slowest, over its {} ps",
+                            ps(v),
+                            ps(top - v),
+                            tol / 1000
+                        ),
+                        json!({"net": net, "delay_ps": ps(v), "bound": "match", "match_ps": tol / 1000,
+                               "rule": source, "group": id}),
+                    )
+                };
+                found.push(finding(
+                    code,
+                    Severity::Error,
+                    board,
+                    objects,
+                    message,
+                    details,
+                ));
+            }
+            found
+        };
+        let objects = |nets: &[&String]| -> Vec<String> {
+            nets.iter().map(|n| format!("{board}:net:{n}")).collect()
+        };
+        if let Some(tol) = g.tolerance_nm {
+            let mut vals = Vec::new();
+            for m in &members {
+                match m {
+                    Member::Net(n) => {
+                        if let Some(l) = got(n).length_nm {
+                            vals.push((n.clone(), objects(&[n]), l));
+                        }
+                    }
+                    Member::Pair(p, q) => {
+                        let (a, b) = (got(p).length_nm, got(q).length_nm);
+                        if let (Some(a), Some(b)) = (a, b) {
+                            let n = if a >= b { p } else { q };
+                            vals.push((n.clone(), objects(&[p, q]), a.max(b)));
+                        }
+                    }
+                }
+            }
+            out.extend(judge(Code::DrcLength, vals, tol));
+        }
+        if let Some(tol) = g.tolerance_ps {
+            let mut vals = Vec::new();
+            for m in &members {
+                let halves: Vec<&String> = match m {
+                    Member::Net(n) => vec![n],
+                    Member::Pair(p, q) => vec![p, q],
+                };
+                let mut best: Option<(&String, i64)> = None;
+                let mut whole = true;
+                for n in &halves {
+                    match delay_of_net(s, stackup, mask, n) {
+                        Delay::Known(fs) => {
+                            if best.is_none_or(|b| fs > b.1) {
+                                best = Some((n, fs));
+                            }
+                        }
+                        Delay::Unrouted => whole = false,
+                        Delay::Uncertain(at) => {
+                            whole = false;
+                            out.push(finding(
+                                Code::DrcDelay,
+                                Severity::Error,
+                                board,
+                                vec![format!("{board}:net:{n}")],
+                                format!("net {n}'s delay is uncertain: {at} has no line (give its dielectric er_ppm)"),
+                                json!({"net": n, "uncertain": true, "at": at, "rule": source, "group": id}),
+                            ));
+                        }
+                    }
+                }
+                if whole && let Some((n, fs)) = best {
+                    vals.push((n.clone(), objects(&halves), fs));
+                }
+            }
+            out.extend(judge(Code::DrcDelay, vals, tol * 1000));
+        }
+    }
+    out
+}
+
+/// `drc_delay` (ryueda 16.F): each class's length rule's delays, judged
+/// as its lengths are, in whole femtoseconds; a net whose delay is
+/// uncertain is a finding saying so (`uncertain: true`), never guessed.
+fn delays(s: &BoardShapes, stackup: &Stackup, board: &str, rules: &Rules) -> Vec<Finding> {
+    let mut by_class: BTreeMap<crate::id::Id, Vec<String>> = BTreeMap::new();
+    for (net, c) in &rules.class_of {
+        if rules
+            .file
+            .classes
+            .get(c)
+            .and_then(|x| x.length)
+            .is_some_and(|l| l.has_delay())
+        {
+            by_class.entry(c.clone()).or_default().push(net.clone());
+        }
+    }
+    let mask = rules.preset.solder_mask;
+    let mut out = Vec::new();
+    for (class, nets) in by_class {
+        let rule = rules.file.classes[&class].length.expect("a length rule");
+        let source = format!("class:{class}");
+        let mut known: Vec<(String, i64)> = Vec::new();
+        for net in &nets {
+            match delay_of_net(s, stackup, mask, net) {
+                Delay::Known(fs) => known.push((net.clone(), fs)),
+                Delay::Unrouted => {}
+                Delay::Uncertain(at) => out.push(finding(
+                    Code::DrcDelay,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{net}")],
+                    format!("net {net}'s delay is uncertain: {at} has no line (give its dielectric er_ppm)"),
+                    json!({"net": net, "uncertain": true, "at": at, "rule": source}),
+                )),
+            }
+        }
+        let slowest = known.iter().map(|x| x.1).max();
+        let ps = |fs: i64| fs as f64 / 1000.0;
+        for (net, fs) in &known {
+            let mut hit = |bound: &str, key: &str, target_ps: i64| {
+                out.push(finding(
+                    Code::DrcDelay,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{net}")],
+                    format!(
+                        "net {net}'s delay is {:.3} ps, {bound} {target_ps} ps by class {class}",
+                        ps(*fs)
+                    ),
+                    json!({"net": net, "delay_ps": ps(*fs), "bound": bound, key: target_ps, "rule": source}),
+                ));
+            };
+            if let Some(max) = rule.delay_max_ps
+                && *fs > max * 1000
+            {
+                hit("max", "max_ps", max);
+            }
+            if let Some(min) = rule.delay_min_ps
+                && *fs < min * 1000
+            {
+                hit("min", "min_ps", min);
+            }
+            if let (Some(m), Some(top)) = (rule.delay_match_ps, slowest)
+                && top - fs > m * 1000
+            {
+                hit("match", "match_ps", m);
+            }
         }
     }
     out
@@ -668,6 +1097,324 @@ pub(crate) mod tests {
         let l = of_net(&s, &st(), "a");
         assert_eq!(l.length_nm, Some(5_000_000 + 1_551_200));
         assert_eq!(l.vias_nm, 1_551_200);
+    }
+
+    /// ryueda 16.F: a net's delay is its tracks' lengths over their
+    /// layers' phase velocities and its barrels' over the dielectric's,
+    /// rounded once to femtoseconds.
+    #[test]
+    fn a_nets_delay_sums_its_layers_and_vias() {
+        let s = shapes(
+            vec![
+                pad_on("b:r1/1", "a", [0, 0], true, false),
+                pad_on("b:r2/1", "a", [5_000_000, 0], false, true),
+            ],
+            vec![
+                track("t1", "a", 0, &[[0, 0], [2_000_000, 0]], 200_000),
+                track("t2", "a", 3, &[[2_000_000, 0], [5_000_000, 0]], 200_000),
+            ],
+            vec![via("v", "a", [2_000_000, 0], 0, 3)],
+        );
+        let mask = crate::board::preset::JLC_4L.solder_mask;
+        let eeff = |l: usize| {
+            crate::board::stackup::line(&st(), l, mask)
+                .unwrap()
+                .single_line(200_000.0)
+                .1
+                .eeff
+        };
+        let z = depths_of(&st());
+        let want = 2_000_000.0 * fs_per_nm(eeff(0))
+            + barrel(&z, 0, 1) * fs_per_nm(4.4)
+            + barrel(&z, 1, 2) * fs_per_nm(4.6)
+            + barrel(&z, 2, 3) * fs_per_nm(4.4)
+            + 3_000_000.0 * fs_per_nm(eeff(3));
+        let Delay::Known(fs) = delay_of_net(&s, &st(), mask, "a") else {
+            panic!("a routed net has a delay")
+        };
+        assert!((fs as f64 - want).abs() <= 1.0, "{fs} against {want}");
+        // About 6 ps a millimetre on FR-4: 6.55 mm of copper.
+        assert!((35_000..45_000).contains(&fs), "{fs}");
+        let open = shapes(
+            vec![
+                pad("b:r1/1", "a", [0, 0]),
+                pad("b:r2/1", "a", [5_000_000, 0]),
+            ],
+            vec![],
+            vec![],
+        );
+        assert_eq!(delay_of_net(&open, &st(), mask, "a"), Delay::Unrouted);
+    }
+
+    /// A class's delay bound, a picosecond either side of a net's delay.
+    #[test]
+    fn a_net_over_its_delay_is_drc_delay() {
+        let lens = [("a", 10_000_000)];
+        let mask = crate::board::preset::JLC_4L.solder_mask;
+        let Delay::Known(fs) = delay_of_net(&nets(&lens), &st(), mask, "a") else {
+            panic!("routed")
+        };
+        let ps = fs / 1000;
+        let judged = |rule| judge(&nets(&lens), &st(), "b", &classed(&lens, rule));
+        let under = judged(crate::board::rules::LengthRule {
+            delay_max_ps: Some(ps - 1),
+            ..Default::default()
+        });
+        assert_eq!(under.len(), 1, "{under:?}");
+        assert_eq!(under[0].code, Code::DrcDelay);
+        assert_eq!(under[0].details["bound"], "max");
+        assert_eq!(under[0].details["max_ps"], ps - 1);
+        assert_eq!(under[0].details["rule"], "class:qspi");
+        assert!(
+            judged(crate::board::rules::LengthRule {
+                delay_max_ps: Some(ps + 1),
+                ..Default::default()
+            })
+            .is_empty()
+        );
+        let short = judged(crate::board::rules::LengthRule {
+            delay_min_ps: Some(ps + 2),
+            ..Default::default()
+        });
+        assert_eq!(short.len(), 1, "{short:?}");
+        assert_eq!(short[0].details["bound"], "min");
+    }
+
+    fn grouped(lens: &[(&str, i64)], g: crate::board::rules::MatchGroup) -> Rules {
+        let mut file = crate::board::rules::RulesFile::default();
+        file.match_groups
+            .insert(crate::id::Id::parse("dq", "group").unwrap(), g);
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+            Some(file),
+            Default::default(),
+        );
+        // Each net its own class: the group spans them.
+        for (k, (n, _)) in lens.iter().enumerate() {
+            r.class_of.insert(
+                n.to_string(),
+                crate::id::Id::parse(&format!("c{k}"), "class").unwrap(),
+            );
+        }
+        r
+    }
+
+    /// ryueda 16.F: a match group spans classes; a micron over its
+    /// tolerance is a finding, by length and by delay.
+    #[test]
+    fn a_match_group_spans_classes() {
+        let lens = [("a", 5_000_000), ("b", 6_000_001), ("c", 5_000_001)];
+        let g = crate::board::rules::MatchGroup {
+            nets: vec!["a".into(), "b".into(), "c".into()],
+            tolerance_nm: Some(1_000_000),
+            ..Default::default()
+        };
+        let f = judge(&nets(&lens), &st(), "b", &grouped(&lens, g.clone()));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcLength);
+        assert_eq!(f[0].details["net"], "a");
+        assert_eq!(f[0].details["group"], "dq");
+        assert_eq!(f[0].details["gap_nm"], 1);
+        assert_eq!(f[0].details["rule"], "group:dq");
+        // By delay: 1 mm of top copper is about 6 ps, so 1 ps holds
+        // neither a nor c to b.
+        let by_delay = crate::board::rules::MatchGroup {
+            tolerance_nm: None,
+            tolerance_ps: Some(1),
+            ..g
+        };
+        let f = judge(&nets(&lens), &st(), "b", &grouped(&lens, by_delay));
+        let late: Vec<_> = f.iter().map(|x| x.details["net"].clone()).collect();
+        assert_eq!(late, ["a", "c"], "{f:?}");
+        assert!(
+            f.iter()
+                .all(|x| x.code == Code::DrcDelay && x.details["group"] == "dq")
+        );
+    }
+
+    /// ryueda 16.F: a pair in a match group counts its longer half.
+    #[test]
+    fn a_pair_in_a_group_counts_its_longer_half() {
+        let lens = [("dp", 7_000_000), ("dn", 6_800_000), ("c", 6_850_000)];
+        let mut r = grouped(
+            &lens,
+            crate::board::rules::MatchGroup {
+                nets: vec!["c".into()],
+                pairs: vec!["dn".into()],
+                tolerance_nm: Some(100_000),
+                ..Default::default()
+            },
+        );
+        r.pair_of
+            .insert("dp".into(), ("dn".into(), crate::conn::Polarity::P));
+        r.pair_of
+            .insert("dn".into(), ("dp".into(), crate::conn::Polarity::N));
+        let f = judge(&nets(&lens), &st(), "b", &r);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["net"], "c");
+        assert_eq!(f[0].details["target_nm"], 6_900_000, "dp's 7 mm less 0.1");
+    }
+
+    /// ryueda 16.F: a match group naming a pair the design doesn't pair,
+    /// a pattern matching nothing, or a net twice is a fault of the file
+    /// at its pointer.
+    #[test]
+    fn a_group_naming_a_missing_pair_is_a_fault() {
+        let nets: std::collections::BTreeSet<String> = ["d0", "d1", "dp", "dn"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
+        let mut pair_of = BTreeMap::new();
+        pair_of.insert("dp".to_owned(), ("dn".to_owned(), crate::conn::Polarity::P));
+        pair_of.insert("dn".to_owned(), ("dp".to_owned(), crate::conn::Polarity::N));
+        let g = crate::board::rules::MatchGroup {
+            nets: vec!["d*".into(), "d0".into(), "clk*".into()],
+            pairs: vec!["usb".into(), "dn".into()],
+            tolerance_nm: Some(1),
+            ..Default::default()
+        };
+        let (members, faults) =
+            crate::board::rules::members(&g, &nets, &pair_of, "/match_groups/dq");
+        let got: Vec<(Code, String)> = faults
+            .iter()
+            .map(|f| {
+                (
+                    f.error.code,
+                    f.error.details["pointer"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (Code::InvalidDocument, "/match_groups/dq/nets/1".to_owned()),
+                (Code::BoardNetNotFound, "/match_groups/dq/nets/2".to_owned()),
+                (
+                    Code::BoardNetNotFound,
+                    "/match_groups/dq/pairs/0".to_owned()
+                ),
+                (Code::InvalidDocument, "/match_groups/dq/pairs/1".to_owned()),
+                (Code::InvalidDocument, "/match_groups/dq/pairs/1".to_owned()),
+            ]
+        );
+        use crate::board::rules::Member;
+        assert_eq!(
+            members,
+            ["d0", "d1", "dn", "dp"].map(|n| Member::Net(n.to_owned()))
+        );
+        // A pair alone is P first.
+        let alone = crate::board::rules::MatchGroup {
+            pairs: vec!["dn".into()],
+            tolerance_nm: Some(1),
+            ..Default::default()
+        };
+        let (m, f) = crate::board::rules::members(&alone, &nets, &pair_of, "/g");
+        assert!(f.is_empty());
+        assert_eq!(m, [Member::Pair("dp".into(), "dn".into())]);
+    }
+
+    /// ryueda 16.F: a pair turning left then right, each half on the
+    /// inside of one turn, is matched at its ends but 0.3 mm apart in
+    /// length at each turn: out of phase there.
+    #[test]
+    fn a_pair_out_of_phase_mid_route_but_matched_at_its_ends_is_drc_pair_phase() {
+        let s = shapes(
+            vec![
+                pad("b:j1/1", "dp", [0, 300_000]),
+                pad("b:j2/1", "dp", [10_000_000, 5_300_000]),
+                pad("b:j1/2", "dn", [0, 0]),
+                pad("b:j2/2", "dn", [10_000_000, 5_000_000]),
+            ],
+            vec![
+                track(
+                    "p",
+                    "dp",
+                    0,
+                    &[
+                        [0, 300_000],
+                        [4_700_000, 300_000],
+                        [4_700_000, 5_300_000],
+                        [10_000_000, 5_300_000],
+                    ],
+                    100_000,
+                ),
+                track(
+                    "n",
+                    "dn",
+                    0,
+                    &[
+                        [0, 0],
+                        [5_000_000, 0],
+                        [5_000_000, 5_000_000],
+                        [10_000_000, 5_000_000],
+                    ],
+                    100_000,
+                ),
+            ],
+            vec![],
+        );
+        let rules = |phase_max_ps| {
+            let mut r = crate::board::pairs::tests::paired(crate::board::rules::RuleSet {
+                pair: Some(crate::board::rules::PairRule {
+                    gap_nm: Some(200_000),
+                    width_nm: Some(100_000),
+                    phase_max_ps: Some(phase_max_ps),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            r.target_of.clear();
+            r
+        };
+        // Both 15 mm: no skew, but 0.3 mm (about 1.8 ps) apart at a turn.
+        assert_eq!(of_net(&s, &st(), "dp").length_nm, Some(15_000_000));
+        assert_eq!(of_net(&s, &st(), "dn").length_nm, Some(15_000_000));
+        let f = judge(&s, &st(), "b", &rules(1));
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcPairPhase);
+        assert_eq!(f[0].severity, Severity::Warning);
+        let ps = f[0].details["phase_ps"].as_f64().unwrap();
+        assert!((1.5..2.2).contains(&ps), "{ps}");
+        let at = &f[0].details["at"];
+        assert!(
+            at == &json!([4_700_000, 300_000]) || at == &json!([4_700_000, 5_300_000]),
+            "{at}"
+        );
+        assert!(judge(&s, &st(), "b", &rules(2)).is_empty());
+    }
+
+    /// A dielectric without εr leaves the delay uncertain: a finding
+    /// saying so, never a guess.
+    #[test]
+    fn a_layer_without_er_is_uncertain() {
+        let lens = [("a", 10_000_000)];
+        let mut stack = st();
+        for l in &mut stack.layers {
+            if let StackLayer::Dielectric { er_ppm, .. } = l {
+                *er_ppm = None;
+                break;
+            }
+        }
+        assert_eq!(
+            delay_of_net(&nets(&lens), &stack, None, "a"),
+            Delay::Uncertain("copper.top".to_owned())
+        );
+        let f = judge(
+            &nets(&lens),
+            &stack,
+            "b",
+            &classed(
+                &lens,
+                crate::board::rules::LengthRule {
+                    delay_max_ps: Some(1_000),
+                    ..Default::default()
+                },
+            ),
+        );
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcDelay);
+        assert_eq!(f[0].details["uncertain"], true);
+        assert_eq!(f[0].details["at"], "copper.top");
     }
 
     #[test]
