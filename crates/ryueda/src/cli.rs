@@ -4266,6 +4266,8 @@ enum EnvelopeCmd {
 }
 
 #[derive(Subcommand)]
+// Parsed once a run: a channel's flags (ryueda 16.G's --drive) outgrow `run`'s.
+#[allow(clippy::large_enum_variant)]
 enum SiCmd {
     /// Channels: a net or a pair between two ends, in
     /// boards/<b>/channels/<id>.json.
@@ -4372,6 +4374,14 @@ enum ChannelCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
+        /// JSON: {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V",
+        /// "low": "0 V"}, or none: a single-ended driver at from, whose
+        /// impedance closes from. The far end's waveform under it is
+        /// judged by the limits overshoot_max_ppm, undershoot_max_ppm,
+        /// top_min_ppm, base_max_ppm, flight_max and slope_min_v_per_ns,
+        /// which need it. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
+        drive: Option<String>,
         #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
         all_controlled: bool,
         #[arg(long)]
@@ -4412,6 +4422,11 @@ enum ChannelCmd {
         /// stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
+        /// The whole drive as JSON, as `channel add --drive` takes it, or
+        /// none to take it off (refused while driven limits remain).
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
+        drive: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -9368,6 +9383,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination,
             band,
             limits,
+            drive,
             all_controlled,
             id,
             expect,
@@ -9383,6 +9399,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination: to_termination.clone(),
             band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
             limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
+            drive: drive.as_deref().map(|d| json_typed_or_none("--drive", "/drive", d)).transpose()?,
             all_controlled: *all_controlled,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
@@ -9400,6 +9417,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination,
             band,
             limits,
+            drive,
             expect,
         }))) => Request::BoardSiChannelEdit {
             board: board.clone().into(),
@@ -9414,6 +9432,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination: to_termination.clone(),
             band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
             limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
+            drive: drive.as_deref().map(|d| json_typed_or_none("--drive", "/drive", d)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {

@@ -22389,6 +22389,166 @@ fn a_board_with_an_si_channel_deletes_whole() {
     assert_eq!(p.ok(&["board", "list"])["boards"], json!([]));
 }
 
+/// ryueda 16.G: a channel takes a drive and the limits judged under it,
+/// written as quantities (the owner's ruling on task
+/// 01MAMCQWECFA4AF8S1YJ2FY9SB), and edits them off again.
+#[test]
+fn si_channel_takes_a_drive_and_limits() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "add",
+        id,
+        "--net",
+        "sda",
+        "--from",
+        "U1/3",
+        "--to",
+        "J1/4",
+        "--id",
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}"#,
+        "--limits",
+        r#"{"overshoot_max_ppm": 150000, "flight_max": "1.2 ns", "slope_min_v_per_ns": "1.5"}"#,
+    ]);
+    assert_eq!(
+        a["channels"][0]["channel"],
+        json!({"kind": "ryueda.channel", "format": 1, "net": "sda",
+               "from": {"pads": ["U1/3"]}, "to": {"pads": ["J1/4"]},
+               "drive": {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"},
+               "limits": {"overshoot_max_ppm": 150000, "flight_max": "1.2 ns",
+                          "slope_min_v_per_ns": "1.5"}})
+    );
+    // A drive's impedance closes from: a termination beside it is refused.
+    let e = p.fails(
+        &[
+            "board",
+            "si",
+            "channel",
+            "edit",
+            id,
+            "sda",
+            "--from-termination",
+            "50 ohm",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/from/termination");
+    let e = p.fails(
+        &[
+            "board",
+            "si",
+            "channel",
+            "edit",
+            id,
+            "sda",
+            "--drive",
+            r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "0 V"}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/drive/swing");
+    // Its low edited in, then the limits and the drive taken off in turn.
+    let e = p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V", "low": "0.2 V"}"#,
+    ]);
+    assert_eq!(e["channels"][0]["channel"]["drive"]["low"], "0.2 V");
+    p.ok(&[
+        "board", "si", "channel", "edit", id, "sda", "--limits", "none",
+    ]);
+    let e = p.ok(&[
+        "board", "si", "channel", "edit", id, "sda", "--drive", "none",
+    ]);
+    assert_eq!(
+        e["channels"][0]["channel"],
+        json!({"kind": "ryueda.channel", "format": 1, "net": "sda",
+               "from": {"pads": ["U1/3"]}, "to": {"pads": ["J1/4"]}})
+    );
+}
+
+/// ryueda 16.G: a driven limit without a drive is refused at its pointer,
+/// on add and when `--drive none` would leave it.
+#[test]
+fn a_limit_without_a_drive_is_refused() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let e = p.fails(
+        &[
+            "board",
+            "si",
+            "channel",
+            "add",
+            id,
+            "--net",
+            "sda",
+            "--from",
+            "U1/3",
+            "--to",
+            "J1/4",
+            "--limits",
+            r#"{"top_min_ppm": 900000}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/limits/top_min_ppm");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("need the channel's drive"),
+        "{e}"
+    );
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "add",
+        id,
+        "--net",
+        "sda",
+        "--from",
+        "U1/3",
+        "--to",
+        "J1/4",
+        "--id",
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}"#,
+        "--limits",
+        r#"{"top_min_ppm": 900000}"#,
+    ]);
+    let e = p.fails(
+        &[
+            "board", "si", "channel", "edit", id, "sda", "--drive", "none",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/limits/top_min_ppm");
+}
+
 #[test]
 fn channels_are_added_run_and_judged_from_the_cli() {
     let p = Pair::breakout();
