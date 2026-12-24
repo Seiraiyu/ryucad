@@ -162,6 +162,25 @@ pub enum Fault {
     /// On one channel: the last part's pin 2 on no net, its pad bare
     /// (ryueda 16.F: pin_unconnected on the board).
     Unconnected,
+    /// Part `n`'s pads test points (by `testpoint_pads`) under a least
+    /// test point of 1 mm (ryueda 16.G: testpoint_style, its size).
+    TpSmall(usize),
+    /// Part `n`'s pads test points, 0.96 mm apart, under a spacing of 2 mm
+    /// (ryueda 16.G: testpoint_style, its spacing).
+    TpClose(usize),
+    /// Part `n`'s pads test points under a distance to other parts'
+    /// courtyards of a whole pitch, which no row leaves (ryueda 16.G:
+    /// testpoint_style, to a part). The plan's `TpUnderPart`: a test
+    /// point under another part needs parts that overlap, which is a
+    /// fault of its own.
+    TpNearPart(usize),
+    /// Connection `n`'s net required to hold a test point, holding none
+    /// (ryueda 16.G: testpoint_missing).
+    TpMissing(usize),
+    /// Parts `n` and `n + 1`'s pads test points, so connection `n`'s net
+    /// holds two, under a most of one a net (ryueda 16.G:
+    /// testpoint_extra).
+    TpExtra(usize),
 }
 
 /// Where [`Fault::Neck`]'s slot crosses the board: half a pitch right of
@@ -459,6 +478,40 @@ fn rules_of(
         }
         _ => {}
     }
+    // ryueda 16.G's test point faults state their rules.
+    let tp = |parts: &[usize], set: Value| {
+        let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+        let pads: Vec<Value> = parts.iter().map(|&n| json!({"part": label(n)})).collect();
+        r["defaults"]["testpoint_pads"] = if pads.len() == 1 {
+            pads[0].clone()
+        } else {
+            json!({"any": pads})
+        };
+        for (k, v) in set.as_object().unwrap() {
+            r["defaults"][k] = v.clone();
+        }
+        Some(r)
+    };
+    match s.fault {
+        Some(Fault::TpSmall(n)) => return tp(&[n], json!({"testpoint": {"size_min_nm": MM}})),
+        Some(Fault::TpClose(n)) => {
+            return tp(&[n], json!({"testpoint": {"spacing_min_nm": 2 * MM}}));
+        }
+        Some(Fault::TpNearPart(n)) => {
+            return tp(
+                &[n],
+                json!({"testpoint": {"to_part_min_nm": s.pitch.0.max(s.pitch.1)}}),
+            );
+        }
+        Some(Fault::TpMissing(n)) => {
+            let mut r = s.rules.clone().unwrap_or_else(|| json!({}));
+            r["scoped"]["f16g"] = json!({"priority": 90, "scope": {"net": net(n)},
+                "set": {"testpoint_required": "one"}});
+            return Some(r);
+        }
+        Some(Fault::TpExtra(n)) => return tp(&[n, n + 1], json!({"testpoint_max": 1})),
+        _ => {}
+    }
     // ryueda 16.E's placement faults state their rules.
     let placed = match s.fault {
         Some(Fault::SpacingTooClose) => Some((
@@ -505,8 +558,13 @@ fn rules_of(
                 json!({"priority": k, "scope": {"part_class": format!("cls{k}")},
                     "set": {"clearance_nm": c, "vias_max": 1000}})
             } else {
+                // ryueda 16.G: a test point style and requirement too,
+                // inert: the bar's board has no test points, and none is
+                // required.
                 json!({"priority": k, "scope": {"part": format!("R{}", k + 1)},
-                    "set": {"clearance_nm": c, "under_parts": "warn"}})
+                    "set": {"clearance_nm": c, "under_parts": "warn",
+                        "testpoint": {"size_min_nm": UM, "grid_nm": UM},
+                        "testpoint_required": "none"}})
             };
             let layer = if k < 8 {
                 json!({"all": [{"layer": ["top"]}, {"kind": "track"}]})

@@ -411,6 +411,75 @@ pub struct RuleSet {
     /// stored and shown, judged by no rule; stage 17's router reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_priority: Option<u32>,
+    /// Pads and vias this query names are test points (ryueda 16.G),
+    /// besides those their footprints or categories make so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint_pads: Option<crate::query::Query>,
+    /// How a test point must be made and placed (ryueda 16.G): breaking
+    /// it is `testpoint_style`, one finding a fact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint: Option<TestpointRule>,
+    /// The test points a net must hold (ryueda 16.G): without, it is
+    /// `testpoint_missing`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint_required: Option<TestpointRequired>,
+    /// The most test points a net may hold (ryueda 16.G): more is
+    /// `testpoint_extra`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testpoint_max: Option<u32>,
+}
+
+/// What a net's test points must be (ryueda 16.G).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestpointRequired {
+    /// None asked (a scope that turns a broader rule off).
+    None,
+    /// At least one on the net.
+    One,
+    /// One nearer each end of its longest pad-to-pad path than the other,
+    /// by routed distance (Q2442): an unrouted net, at least two.
+    EachEnd,
+}
+
+/// A test point's style (ryueda 16.G, Altium's testpoint style, Allegro's
+/// testpoint constraints): each field a fact judged when set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestpointRule {
+    /// Its pad's smaller side (a via's diameter) at least this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_min_nm: Option<i64>,
+    /// Centre to centre from another test point probed from a side they
+    /// share, at least this (the smaller of the two rules').
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spacing_min_nm: Option<i64>,
+    /// Its copper from another part's courtyard on a side it is probed
+    /// from, at least this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_part_min_nm: Option<i64>,
+    /// Its copper from the board's edge, at least this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_edge_min_nm: Option<i64>,
+    /// The sides a fixture probes from: a test point must be probed from
+    /// one of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sides: Option<Vec<super::file::PlacementSide>>,
+    /// Whether a test point may sit under another part's courtyard on a
+    /// side it is probed from (allowed without).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_part: Option<TestpointUnder>,
+    /// Its centre on this grid from the board's origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_nm: Option<i64>,
+}
+
+/// Whether a test point may sit under another part (ryueda 16.G).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestpointUnder {
+    Allow,
+    Forbid,
 }
 
 /// One entry of a parallel rule (ryueda 16.F): two nets' runs whose
@@ -1466,6 +1535,30 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("via_stub_max_nm".to_owned(), s.via_stub_max_nm),
         ("creepage_nm".to_owned(), s.creepage_nm),
     ];
+    if let Some(t) = &s.testpoint {
+        for (k, v) in [
+            ("size_min_nm", t.size_min_nm),
+            ("spacing_min_nm", t.spacing_min_nm),
+            ("to_part_min_nm", t.to_part_min_nm),
+            ("to_edge_min_nm", t.to_edge_min_nm),
+        ] {
+            lengths.push((format!("testpoint/{k}"), v));
+        }
+        if let Some(g) = t.grid_nm
+            && g <= 0
+        {
+            fault(
+                format!("{at}/testpoint/grid_nm"),
+                format!("a grid is more than 0 nm, not {g}"),
+            );
+        }
+        if t.sides.as_ref().is_some_and(Vec::is_empty) {
+            fault(
+                format!("{at}/testpoint/sides"),
+                "sides holds top, bottom or both; leave it out for either".to_owned(),
+            );
+        }
+    }
     for (k, p) in s.parallel.iter().flatten().enumerate() {
         lengths.push((format!("parallel/{k}/gap_nm"), Some(p.gap_nm)));
         lengths.push((format!("parallel/{k}/length_max_nm"), Some(p.length_max_nm)));
@@ -1934,6 +2027,69 @@ fn via_style_faults(r: &RulesFile, copper: usize) -> Vec<Fault> {
     out
 }
 
+/// The faults of one query at `at` (ryueda 16.A): its own, and names
+/// the rules or the board lack (a part class, via style, net class or
+/// layer).
+fn query_faults(
+    q: &crate::query::Query,
+    at: &str,
+    r: &RulesFile,
+    styles: &BTreeMap<&str, &ViaStyle>,
+    copper: usize,
+    classes: &BTreeSet<Id>,
+    out: &mut Vec<Fault>,
+) {
+    use crate::query::Query;
+    let invalid = |pointer: String, msg: String| {
+        Fault::error(Code::InvalidDocument, msg).with("pointer", pointer)
+    };
+    q.walk(at, &mut |ptr, t| {
+        if let Some(m) = t.own_fault() {
+            out.push(invalid(ptr.to_owned(), m));
+        }
+        if let Some(f) = part_class_fault(r, ptr, t) {
+            out.push(f);
+        }
+        if let Query::ViaStyle(v) = t
+            && !styles.contains_key(v.as_str())
+        {
+            out.push(
+                Fault::error(
+                    Code::ViaStyleNotFound,
+                    format!("no rule defines via style {v}"),
+                )
+                .with("pointer", ptr)
+                .with("via_style", v),
+            );
+        }
+        match t {
+            Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
+                Fault::error(
+                    Code::BoardClassNotFound,
+                    format!("the design has no net class {c}"),
+                )
+                .with("pointer", ptr)
+                .with("class", c),
+            ),
+            Query::Layer(ls) => {
+                for l in ls.iter().filter(|l| layer_name_ok(l)) {
+                    if super::file::CopperLayer::parse_short(l, copper).is_none() {
+                        out.push(
+                            Fault::error(
+                                Code::BoardLayerNotFound,
+                                format!("the board has no layer {l}"),
+                            )
+                            .with("pointer", ptr)
+                            .with("layer", l),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
 /// The faults of the scoped rules and the severities (ryueda 16.A).
 fn judge_scoped(
     r: &RulesFile,
@@ -1942,7 +2098,6 @@ fn judge_scoped(
     copper: usize,
     out: &mut Vec<Fault>,
 ) {
-    use crate::query::Query;
     let invalid = |pointer: String, msg: String| {
         Fault::error(Code::InvalidDocument, msg).with("pointer", pointer)
     };
@@ -1951,6 +2106,31 @@ fn judge_scoped(
     }
     let styles = super::facts::styles(r);
     out.extend(via_style_faults(r, copper));
+    // ryueda 16.G: the levels' testpoint_pads queries.
+    if let Some(q) = &r.defaults.testpoint_pads {
+        query_faults(
+            q,
+            "/defaults/testpoint_pads",
+            r,
+            &styles,
+            copper,
+            classes,
+            out,
+        );
+    }
+    for (id, c) in &r.classes {
+        if let Some(q) = &c.testpoint_pads {
+            query_faults(
+                q,
+                &format!("/classes/{id}/testpoint_pads"),
+                r,
+                &styles,
+                copper,
+                classes,
+                out,
+            );
+        }
+    }
     let mut seen: BTreeMap<i64, &Id> = BTreeMap::new();
     for (id, s) in &r.scoped {
         let at = format!("/scoped/{id}");
@@ -1970,51 +2150,18 @@ fn judge_scoped(
         }
         for (name, q) in [("scope", Some(&s.scope)), ("scope2", s.scope2.as_ref())] {
             let Some(q) = q else { continue };
-            q.walk(&format!("{at}/{name}"), &mut |ptr, t| {
-                if let Some(m) = t.own_fault() {
-                    out.push(invalid(ptr.to_owned(), m));
-                }
-                if let Some(f) = part_class_fault(r, ptr, t) {
-                    out.push(f);
-                }
-                if let Query::ViaStyle(v) = t
-                    && !styles.contains_key(v.as_str())
-                {
-                    out.push(
-                        Fault::error(
-                            Code::ViaStyleNotFound,
-                            format!("no rule defines via style {v}"),
-                        )
-                        .with("pointer", ptr)
-                        .with("via_style", v),
-                    );
-                }
-                match t {
-                    Query::Class(c) if !classes.iter().any(|x| x.as_str() == c) => out.push(
-                        Fault::error(
-                            Code::BoardClassNotFound,
-                            format!("the design has no net class {c}"),
-                        )
-                        .with("pointer", ptr)
-                        .with("class", c),
-                    ),
-                    Query::Layer(ls) => {
-                        for l in ls.iter().filter(|l| layer_name_ok(l)) {
-                            if super::file::CopperLayer::parse_short(l, copper).is_none() {
-                                out.push(
-                                    Fault::error(
-                                        Code::BoardLayerNotFound,
-                                        format!("the board has no layer {l}"),
-                                    )
-                                    .with("pointer", ptr)
-                                    .with("layer", l),
-                                );
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            });
+            query_faults(q, &format!("{at}/{name}"), r, &styles, copper, classes, out);
+        }
+        if let Some(q) = &s.set.testpoint_pads {
+            query_faults(
+                q,
+                &format!("{at}/set/testpoint_pads"),
+                r,
+                &styles,
+                copper,
+                classes,
+                out,
+            );
         }
         let (bad, rest) = unscopable(&s.set);
         for f in bad {
@@ -3792,6 +3939,110 @@ impl Rules {
             .any(f)
     }
 
+    /// The level that names `s` a test point by its `testpoint_pads`
+    /// query (ryueda 16.G): the scoped rules matching `s`, highest first,
+    /// then its net's class, then the board's; `None` when none does.
+    pub fn testpoint_by_rule(&self, s: &crate::query::Subject) -> Option<String> {
+        for (id, r) in &self.order {
+            if r.scope2.is_none()
+                && r.scope.matches(s)
+                && r.set.testpoint_pads.as_ref().is_some_and(|q| q.matches(s))
+            {
+                return Some(format!("rule:{id}"));
+            }
+        }
+        if let Some((id, set)) = self.class_set(s.net)
+            && set.testpoint_pads.as_ref().is_some_and(|q| q.matches(s))
+        {
+            return Some(format!("class:{id}"));
+        }
+        self.file
+            .defaults
+            .testpoint_pads
+            .as_ref()
+            .is_some_and(|q| q.matches(s))
+            .then(|| "board".to_owned())
+    }
+
+    /// A pad's subject (ryueda 16.G): its net, kind (`smd_pad` or
+    /// `th_pad`), side's layer for a surface pad, part facts and rooms.
+    pub fn subject_pad<'a>(&'a self, pd: &'a super::shapes::PadInfo) -> crate::query::Subject<'a> {
+        let mut s = self.subject_net(pd.net.as_deref());
+        let through = pd.top && pd.bottom;
+        s.kind = Some(if through {
+            crate::query::Kind::ThPad
+        } else {
+            crate::query::Kind::SmdPad
+        });
+        if !through {
+            s.layer = Some(if pd.top { "top" } else { "bottom" });
+            s.side = Some(if pd.top {
+                crate::query::Side::Top
+            } else {
+                crate::query::Side::Bottom
+            });
+        }
+        if let Some(p) = self.parts.get(&pd.occurrence) {
+            s.part = p.refdes.as_deref();
+            s.footprint = p.footprint.as_deref();
+            s.category = p.category.as_deref();
+            s.part_classes = Some(&p.classes);
+        }
+        self.in_rooms(&mut s, &pd.reference);
+        s
+    }
+
+    /// Why a pad is a test point (ryueda 16.G): its footprint's flag
+    /// (`footprint`), its own property (`pad`), its part's category
+    /// (`category`), or a level's `testpoint_pads`; `None` when it isn't.
+    pub fn testpoint_of_pad(&self, pd: &super::shapes::PadInfo) -> Option<String> {
+        if pd.hole.is_some() {
+            return None;
+        }
+        if let Some(by) = pd.testpoint {
+            return Some(by.to_owned());
+        }
+        let s = self.subject_pad(pd);
+        if s.category == Some("test_point") {
+            return Some("category".to_owned());
+        }
+        if !self.sets(|x| x.testpoint_pads.is_some()) {
+            return None;
+        }
+        self.testpoint_by_rule(&s)
+    }
+
+    /// Why a via is a test point (ryueda 16.G): a level's `testpoint_pads`
+    /// naming it; `None` when none does. `reference` is `<board>:via/<id>`.
+    pub fn testpoint_of_via(&self, v: &super::shapes::ViaInfo, reference: &str) -> Option<String> {
+        if !self.sets(|x| x.testpoint_pads.is_some()) {
+            return None;
+        }
+        let mut s = self.subject_net(Some(&v.net));
+        s.kind = Some(crate::query::Kind::Via);
+        self.in_rooms(&mut s, reference);
+        self.testpoint_by_rule(&s)
+    }
+
+    /// The testpoint style `s` is held to (ryueda 16.G), and the level's
+    /// source.
+    pub fn testpoint_of(&self, s: &crate::query::Subject) -> Option<(TestpointRule, String)> {
+        self.level_of(s, |x| x.testpoint.clone())
+    }
+
+    /// What `s`'s net's test points must be (ryueda 16.G), and the level.
+    pub fn testpoint_required_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(TestpointRequired, String)> {
+        self.level_of(s, |x| x.testpoint_required)
+    }
+
+    /// The most test points `s`'s net may hold (ryueda 16.G), and the level.
+    pub fn testpoint_max_of(&self, s: &crate::query::Subject) -> Option<(u32, String)> {
+        self.level_of(s, |x| x.testpoint_max)
+    }
+
     /// Whether any level sets a least neck (ryueda 16.C).
     pub fn has_necks(&self) -> bool {
         std::iter::once(&self.file.defaults)
@@ -4300,6 +4551,13 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         // angle, a thinner sliver or a shorter exit is worse.
         Code::CopperAntenna | Code::SmdToPlane => Some((get("length_nm")?, true)),
         Code::CopperAcuteAngle => Some((get("angle_mdeg")?, false)),
+        // ryueda 16.G: off-grid is worse larger; sizes and distances
+        // smaller. A side or a part above isn't measured.
+        Code::TestpointStyle => match details["fact"].as_str()? {
+            "grid" => Some((get("measured_nm")?, true)),
+            "size" | "spacing" | "to_edge" | "to_part" => Some((get("measured_nm")?, false)),
+            _ => None,
+        },
         Code::CopperSliver => Some((get("width_nm")?, false)),
         Code::SmdToCorner => Some((get("length_nm")?, false)),
         Code::SmdNeck => Some((get("share_ppm")?, true)),
@@ -4493,6 +4751,73 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 16.G: what makes a pad or a via a test point, and why.
+    #[test]
+    fn testpoint_pads_names_vias_and_pads_by_query() {
+        use crate::board::length::tests::{pad_on, via};
+        let file: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {"testpoint_pads": {"all": [{"kind": "via"}, {"net": "swd*"}]}},
+            "scoped": {"tp": {"priority": 1, "scope": {"part": "J1"},
+                              "set": {"testpoint_pads": {"kind": "smd_pad"}}}}
+        }))
+        .unwrap();
+        let mut r = Rules::from_parts(
+            std::sync::Arc::new(crate::board::preset::JLC_2L.clone()),
+            Some(file),
+            Default::default(),
+        );
+        for (occ, refdes, cat) in [
+            ("o1", "J1", "connector"),
+            ("o2", "TP1", "test_point"),
+            ("o3", "R1", "resistor"),
+        ] {
+            r.parts.insert(
+                occ.into(),
+                PartFacts {
+                    refdes: Some(refdes.into()),
+                    category: Some(cat.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let pad = |occ: &str| {
+            let mut p = pad_on(&format!("b:{occ}/1"), "sig", [0, 0], true, false);
+            p.occurrence = occ.into();
+            p
+        };
+        assert_eq!(r.testpoint_of_pad(&pad("o1")).as_deref(), Some("rule:tp"));
+        assert_eq!(r.testpoint_of_pad(&pad("o2")).as_deref(), Some("category"));
+        assert_eq!(r.testpoint_of_pad(&pad("o3")), None);
+        let mut flagged = pad("o3");
+        flagged.testpoint = Some("footprint");
+        assert_eq!(r.testpoint_of_pad(&flagged).as_deref(), Some("footprint"));
+        let v = via("v1", "swdio", [0, 0], 0, 1);
+        assert_eq!(r.testpoint_of_via(&v, "b:via/v1").as_deref(), Some("board"));
+        let v = via("v2", "sig", [0, 0], 0, 1);
+        assert_eq!(r.testpoint_of_via(&v, "b:via/v2"), None);
+    }
+
+    /// ryueda 16.G: a testpoint_pads query naming what the board lacks is
+    /// a fault at its pointer, at every level.
+    #[test]
+    fn testpoint_pads_naming_a_missing_class_is_a_fault_at_its_pointer() {
+        let file: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {"testpoint_pads": {"class": "nope"}},
+            "scoped": {"tp": {"priority": 1, "scope": {"everything": true},
+                              "set": {"testpoint_pads": {"class": "nope"}}}}
+        }))
+        .unwrap();
+        let ptrs: Vec<String> = judge(&file, &crate::board::preset::JLC_2L, &BTreeSet::new(), 2)
+            .iter()
+            .filter(|f| f.error.code == Code::BoardClassNotFound)
+            .map(|f| f.error.details["pointer"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            ptrs,
+            ["/defaults/testpoint_pads", "/scoped/tp/set/testpoint_pads"]
+        );
+    }
+
     #[test]
     fn copper_and_smt_keys_read_resolve_and_refuse() {
         use crate::board::preset::JLC_4L;

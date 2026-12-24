@@ -2052,6 +2052,9 @@ pub enum Request {
         /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
+        /// `{impedance, rise, swing, low}`, or `"none"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::input::OrNone<crate::si::channel::Drive>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all_controlled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2088,6 +2091,9 @@ pub enum Request {
         /// The whole limits object, or `"none"` to take them off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
+        /// The whole drive object, or `"none"` to take it off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::input::OrNone<crate::si::channel::Drive>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },

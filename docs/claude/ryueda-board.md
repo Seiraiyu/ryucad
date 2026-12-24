@@ -1150,6 +1150,16 @@ Design 1360's phases 9-10 (#1571, #1566, #1556). Plan 1584 decides where parts m
 - **Q2382.** `board drc` raises `pin_unconnected` for placed parts' pads whose pin is on no net and not marked not connected, at the pad; `check` keeps one finding a pin, the board's first.
 - **Goldens.** `board.route_rules` in `boards.txt`: the four-layer breakout under every 16.F rule, holding each 16.F code but the pairs' and `pin_unconnected`, whose seeded faults are `board_props`'s.
 
+## Test points (decided in ryueda 16.G)
+
+- **What makes a test point.** A pad is one when its footprint carries `Flag::Testpoint` (the footprint's `flags`, `footprint edit --flag testpoint`), when the pad's own `property` is `testpoint`, when its part's category is `test_point` (the parts data's facts), or when a level's `testpoint_pads` query names it; a via is one only by `testpoint_pads`. Board holes never are. `PadInfo.testpoint` says which (`footprint`, `pad`); `rules explain` names the rule when it is `testpoint_pads`. KiCad import flags a footprint from its `TestPoint` library, or with any pad carrying `pad_prop_testpoint` (which moved the KiCad test library's `kicad.library` and `symbols.lint` goldens: `Every_Pad` has one).
+- **Off until set.** `testpoint` (`size_min_nm`, `spacing_min_nm`, `to_part_min_nm`, `to_edge_min_nm`, `sides`, `under_part` `allow|forbid`, `grid_nm`), `testpoint_required` (`none`, `one`, `each_end`), `testpoint_max` and `testpoint_pads` judge nothing until a level sets them; each is a scoped rule's field too. A board with no test points and none required checks as before.
+- **Codes.** `testpoint_style` (a warning; `details.fact`: `size`, `side`, `grid`, `to_edge`, `to_part`, `under_part`, `spacing`, each with its own finding ID, and a waiver's direction by fact: grid a whole multiple, the rest at least), `testpoint_missing` and `testpoint_extra` (warnings). Spacing is pairwise over test points sorted by x, squared distances in `i128`; to a part and under a part skip the test point's own courtyard. Both rules are whole-board (not in `SCOPED`).
+- **Q2442.** `each_end` is judged on the ends of the net's longest pad-to-pad path by routed length (8.C's graph): a test point must sit on each end's pad or be reached from it with no other pad between; an unrouted net counts two missing.
+- **The catalogue.** `testpoint`, `testpoint_required`, `testpoint_max` and `testpoint_pads` cover Altium's Fabrication and Assembly Testpoint Style and Usage and Allegro's test point rows. 16.G's SI rows are in `ryueda-sim.md`; none is left planned for 16.G.
+- **The plan's departures.** The per-pad `testpoint` key on `board show` and the scene was dropped: the scene holds polygon owners, not pads. `board_gen`'s `TpNearPart` stands for the plan's `TpUnderPart`: a test point under another part needs parts that overlap, a fault of its own.
+- **Goldens.** `board.testpoint` in `boards.txt`: the breakout with J1's footprint flagged, a via by `testpoint_pads`, a style, `each_end` on the rails and `testpoint_max`, and sda driven with every SI limit.
+
 ## Answers that say why (decided in ryueda 15.E)
 
 Design 1366's phase 10 (#1265, #1266, #1250, #1198, #1576, #1171), plan 1679.

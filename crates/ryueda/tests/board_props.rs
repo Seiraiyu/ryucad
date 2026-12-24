@@ -422,6 +422,59 @@ fn routing_faults_give_exactly_their_findings() {
     }
 }
 
+/// ryueda 16.G's test point faults (plan 1701 Task 11): each, drawn on a
+/// seeded board that is clean without it, gives exactly its code, on one
+/// thread and eight.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards")]
+fn testpoint_faults_give_exactly_their_findings() {
+    let on = |spec: &Spec, threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| check(spec))
+    };
+    for seed in 0..8u64 {
+        let base = board_gen::seeded(seed);
+        let f = check(&base);
+        assert!(f.is_empty(), "seed {seed}: {f:#?}");
+        // A connection within a channel, so parts n and n + 1 share its net.
+        let n = (1..base.count() - 1)
+            .find(|&n| n % base.parts + 1 < base.parts)
+            .expect("a connection within a channel");
+        let cases = [
+            (Fault::TpSmall(n), Code::TestpointStyle, Some("size")),
+            (Fault::TpClose(n), Code::TestpointStyle, Some("spacing")),
+            (Fault::TpNearPart(n), Code::TestpointStyle, Some("to_part")),
+            (Fault::TpMissing(n), Code::TestpointMissing, None),
+            (Fault::TpExtra(n), Code::TestpointExtra, None),
+        ];
+        for (fault, code, fact) in cases {
+            let spec = Spec {
+                fault: Some(fault),
+                ..base.clone()
+            };
+            for threads in [1, 8] {
+                let f = on(&spec, threads);
+                let mut c = codes(&f);
+                c.dedup();
+                assert_eq!(
+                    c,
+                    &[code][..],
+                    "seed {seed}, {fault:?}, {threads} threads: {f:#?}"
+                );
+                if let Some(fact) = fact {
+                    assert!(
+                        f.iter().all(|x| x.details["fact"] == fact),
+                        "seed {seed}, {fault:?}: {f:#?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// ryueda 16.F: `Spec::bar()`'s 64 scoped rules, carrying 16.F's keys
 /// (plan 1664 Task 24), are inert: the bar's board says what it says
 /// without them, so the bar times lookups, not findings.
@@ -1430,6 +1483,8 @@ fn live_equals_a_rebuild_after_every_edit() {
     // And 16.F's, and how many via deletions were judged under vias_max.
     let mut seen_16f = std::collections::BTreeMap::new();
     let mut vias_cut_under_max = 0;
+    // And 16.G's.
+    let mut seen_16g = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -1490,6 +1545,13 @@ fn live_equals_a_rebuild_after_every_edit() {
             d["via_stub_max_nm"] = serde_json::json!(100_000);
             d["creepage_nm"] = serde_json::json!(450_000);
             d["layers_allowed"] = serde_json::json!(["top", "bottom"]);
+            // ryueda 16.G: vias are test points, each too small, every
+            // net needing one and holding at most one, so vias added,
+            // moved and cut move all three codes.
+            d["testpoint_pads"] = serde_json::json!({"kind": "via"});
+            d["testpoint"] = serde_json::json!({"size_min_nm": 700_000});
+            d["testpoint_required"] = serde_json::json!("one");
+            d["testpoint_max"] = serde_json::json!(1);
             board_gen::Spec {
                 rules: Some(r),
                 ..spec
@@ -1633,6 +1695,10 @@ fn live_equals_a_rebuild_after_every_edit() {
                 .contains(&code.as_str())
                 {
                     *seen_16f.entry(code).or_insert(0) += 1;
+                } else if ["testpoint_style", "testpoint_missing", "testpoint_extra"]
+                    .contains(&code.as_str())
+                {
+                    *seen_16g.entry(code).or_insert(0) += 1;
                 }
             }
             let now = said(&fresh);
@@ -1674,6 +1740,13 @@ fn live_equals_a_rebuild_after_every_edit() {
     println!("16.D codes after edits: {seen_16d:?}");
     println!("16.E codes after edits: {seen_16e:?}");
     println!("16.F codes after edits: {seen_16f:?}, vias cut under vias_max: {vias_cut_under_max}");
+    println!("16.G codes after edits: {seen_16g:?}");
+    for code in ["testpoint_style", "testpoint_missing", "testpoint_extra"] {
+        assert!(
+            seen_16g.contains_key(code),
+            "no {code} after an edit: {seen_16g:?}"
+        );
+    }
     for code in [
         "route_layer",
         "route_via_count",

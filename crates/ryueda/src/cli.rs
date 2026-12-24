@@ -1393,8 +1393,8 @@ enum FootprintCmd {
         #[arg(long)]
         mount: Option<String>,
         /// board_only, exclude_from_pos, exclude_from_bom,
-        /// allow_missing_courtyard, allow_soldermask_bridges, dnp; repeat
-        /// for more (the whole list).
+        /// allow_missing_courtyard, allow_soldermask_bridges, dnp,
+        /// testpoint; repeat for more (the whole list).
         #[arg(long = "flag")]
         flags: Vec<String>,
         /// Its tallest point above the board, placed on top (a length), or
@@ -2538,7 +2538,7 @@ enum RulesCmd {
         #[arg(long)]
         builtin: bool,
     },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.delay_min, length.delay_max and length.delay_match are whole picoseconds (120 or 120ps); pair.neck=gap=G,length=L; pair.phase_max is whole picoseconds. layers_allowed=L,...; via_styles=ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons; vias_max is a whole number; corners=any|45|90|arc[,setback=L|radius=L]; topology=shortest|daisy_chain|daisy_mid_driven|star|fly_by[;PAD,PAD...]; stub_max, exposed_max, via_stub_max and creepage are lengths; routing_priority is a whole number, higher first (stored for the router, judged by nothing); parallel=GAP,LENGTH[,adjacent] by semicolons. match_groups.<ID>={\"nets\":[...],\"pairs\":[...],\"tolerance_nm\":N,\"tolerance_ps\":N} is the board's (no --class): nets by pattern, pairs by either half's net. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.delay_min, length.delay_max and length.delay_match are whole picoseconds (120 or 120ps); pair.neck=gap=G,length=L; pair.phase_max is whole picoseconds. layers_allowed=L,...; via_styles=ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons; vias_max is a whole number; corners=any|45|90|arc[,setback=L|radius=L]; topology=shortest|daisy_chain|daisy_mid_driven|star|fly_by[;PAD,PAD...]; stub_max, exposed_max, via_stub_max and creepage are lengths; routing_priority is a whole number, higher first (stored for the router, judged by nothing); parallel=GAP,LENGTH[,adjacent] by semicolons. testpoint_pads={\"all\":[{\"kind\":\"via\"},{\"net\":\"SWD*\"}]} (a query: what else is a test point); testpoint=size_min=L,spacing_min=L,to_part_min=L,to_edge_min=L,grid=L,sides=top|bottom|both,under_part=allow|forbid (any of them); testpoint_required=none|one|each_end; testpoint_max is a whole number. match_groups.<ID>={\"nets\":[...],\"pairs\":[...],\"tolerance_nm\":N,\"tolerance_ps\":N} is the board's (no --class): nets by pattern, pairs by either half's net. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
     #[command(allow_missing_positional = true)]
     Set {
         /// The board's ID; the project's only board when left out.
@@ -4266,6 +4266,8 @@ enum EnvelopeCmd {
 }
 
 #[derive(Subcommand)]
+// Parsed once a run: a channel's flags (ryueda 16.G's --drive) outgrow `run`'s.
+#[allow(clippy::large_enum_variant)]
 enum SiCmd {
     /// Channels: a net or a pair between two ends, in
     /// boards/<b>/channels/<id>.json.
@@ -4275,10 +4277,12 @@ enum SiCmd {
     /// its band (DC to 10 GHz in 1,001 points by default), closed by its
     /// terminations; its TDR (impedance along the path, one way, with the
     /// stretches off its target), its TDT (delay, and a pair's skew), its
-    /// losses; and the findings (si_impedance, si_return_loss,
-    /// si_insertion_loss, si_stub, si_skew, si_open, si_out_of_range),
-    /// with the board's waivers; `passed` is false when one is an error
-    /// not waived.
+    /// losses; under a drive, its far end's waveform (far: top, base,
+    /// peak, ringback, flight, slope); and the findings (si_impedance,
+    /// si_return_loss, si_insertion_loss, si_stub, si_skew, si_open,
+    /// si_out_of_range, and under a drive si_overshoot, si_undershoot,
+    /// si_signal_top, si_signal_base, si_flight_time, si_slope), with the
+    /// board's waivers; `passed` is false when one is an error not waived.
     Run {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -4372,6 +4376,14 @@ enum ChannelCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
+        /// JSON: {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V",
+        /// "low": "0 V"}, or none: a single-ended driver at from, whose
+        /// impedance closes from. The far end's waveform under it is
+        /// judged by the limits overshoot_max_ppm, undershoot_max_ppm,
+        /// top_min_ppm, base_max_ppm, flight_max and slope_min_v_per_ns,
+        /// which need it. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
+        drive: Option<String>,
         #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
         all_controlled: bool,
         #[arg(long)]
@@ -4412,6 +4424,11 @@ enum ChannelCmd {
         /// stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
+        /// The whole drive as JSON, as `channel add --drive` takes it, or
+        /// none to take it off (refused while driven limits remain).
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
+        drive: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -9368,6 +9385,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination,
             band,
             limits,
+            drive,
             all_controlled,
             id,
             expect,
@@ -9383,6 +9401,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination: to_termination.clone(),
             band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
             limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
+            drive: drive.as_deref().map(|d| json_typed_or_none("--drive", "/drive", d)).transpose()?,
             all_controlled: *all_controlled,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
@@ -9400,6 +9419,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination,
             band,
             limits,
+            drive,
             expect,
         }))) => Request::BoardSiChannelEdit {
             board: board.clone().into(),
@@ -9414,6 +9434,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination: to_termination.clone(),
             band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
             limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
+            drive: drive.as_deref().map(|d| json_typed_or_none("--drive", "/drive", d)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {

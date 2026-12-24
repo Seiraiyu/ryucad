@@ -1303,6 +1303,34 @@ drc_creepage exit 1 "Creepage too short"
   points arr The path's points, [[x, y], …] nm.
   rule str Where that came from.
 
+testpoint_style exit 1 "Test point off its style"
+  fact str What it breaks: `size`, `side`, `grid`, `to_edge`, `to_part`, `under_part` or `spacing`.
+  testpoint str Why it is a test point: `footprint`, `pad`, `category`, `rule:<id>`, `class:<id>` or `board`.
+  measured_nm num Its size, distance or spacing, or how far off the grid, in nanometres (size, grid, to_edge, to_part, spacing).
+  limit_nm num What its rule asks, in nanometres (size, grid, to_edge, to_part, spacing).
+  sides arr The sides it is probed from (side, to_part, under_part, spacing).
+  allowed arr The sides its rule allows (side).
+  part str The other part, by designator (to_part, under_part).
+  uncertain bool A distance the exact test couldn't settle (to_edge, to_part).
+  rule str Where its rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint`.
+
+testpoint_missing exit 1 "Net without its test point"
+  net str The net.
+  required str What its rule asks: `one` or `each_end`.
+  count num How many test points it holds.
+  end str For `each_end`: the end pad without a test point nearer it than the other end.
+  routed bool For `each_end`: whether the net's ends could be found by its routing; when not, it was judged by its count alone.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint_required`.
+
+testpoint_extra exit 1 "Net over its test points"
+  net str The net.
+  count num How many test points it holds.
+  max num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint_max`.
+
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
   layer str The copper layer.
@@ -2198,6 +2226,44 @@ si_skew exit 1 "Si skew"
   max_ps num The rule's skew, converted at the line's velocity.
   max_nm num The rule's skew as written.
   reason str Why the skew has no value, when it has none (`no_delay`: a half's TDT never reaches half its final value).
+
+si_overshoot exit 1 "Far end overshoots"
+  channel str The channel.
+  measured num The far end's peak over its settled top, millionths of the settled step.
+  limit num The channel's `overshoot_max_ppm`.
+  unit str `ppm`.
+
+si_undershoot exit 1 "Far end rings back"
+  channel str The channel.
+  measured num How far it rings back under its top after the peak, millionths of the settled step.
+  limit num The channel's `undershoot_max_ppm`.
+  unit str `ppm`.
+
+si_signal_top exit 1 "Far end's top too low"
+  channel str The channel.
+  measured num The far end's settled top, millionths of the drive's swing.
+  limit num The channel's `top_min_ppm`.
+  unit str `ppm`.
+
+si_signal_base exit 1 "Far end's base too high"
+  channel str The channel.
+  measured num The far end's settled base, millionths of the drive's swing.
+  limit num The channel's `base_max_ppm`.
+  unit str `ppm`.
+
+si_flight_time exit 1 "Flight time too long"
+  channel str The channel.
+  measured num The far end's 50 % crossing after the driver's, picoseconds; absent without one.
+  limit num The channel's `flight_max`, picoseconds.
+  unit str `ps`.
+  reason str Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step).
+
+si_slope exit 1 "Far end's edge too slow"
+  channel str The channel.
+  measured num The far end's 10 to 90 % slope, volts a nanosecond to the thousandth; absent without one.
+  limit num The channel's `slope_min_v_per_ns`.
+  unit str `V/ns`.
+  reason str Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step).
 
 si_open exit 1 "Si open"
   channel str The channel.

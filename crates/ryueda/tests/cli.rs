@@ -16532,6 +16532,113 @@ fn preset_edit_reads_json_values_from_a_file_and_stdin() {
     assert!(e["message"].as_str().unwrap().contains("nope.json"), "{e}");
 }
 
+/// ryueda 16.G: `board rules kinds` lists the testpoint kinds, and the
+/// Altium and Allegro testpoint rows are covered by them.
+#[test]
+fn rules_kinds_lists_16gs_testpoint_kinds() {
+    let p = Pair::breakout();
+    let k = p.ok(&["board", "rules", "kinds"]);
+    let kinds = k["kinds"].as_array().unwrap();
+    let kind = |key: &str| {
+        kinds
+            .iter()
+            .find(|x| x["key"] == key)
+            .cloned()
+            .unwrap_or_else(|| panic!("no kind {key}: {k}"))
+    };
+    assert_eq!(
+        kind("testpoint")["codes"],
+        json!(["testpoint_style"]),
+        "{k}"
+    );
+    assert_eq!(
+        kind("testpoint_required")["codes"],
+        json!(["testpoint_missing"]),
+        "{k}"
+    );
+    assert_eq!(
+        kind("testpoint_max")["codes"],
+        json!(["testpoint_extra"]),
+        "{k}"
+    );
+    assert_eq!(kind("testpoint_pads")["judged"], "not", "{k}");
+    let row = |list: &str, rule: &str| {
+        k[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["rule"] == rule)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {list} row {rule}: {k}"))
+    };
+    for rule in [
+        "Fabrication Testpoint Style",
+        "Fabrication Testpoint Usage",
+        "Assembly Testpoint Style",
+        "Assembly Testpoint Usage",
+    ] {
+        assert_eq!(row("altium", rule)["status"], "covered", "{rule}");
+    }
+    assert_eq!(
+        row(
+            "allegro",
+            "Test points: probe spacing, testpoint to component"
+        )["status"],
+        "covered"
+    );
+}
+
+/// ryueda 16.G: `board rules kinds` names the channel limits that cover
+/// Altium's signal integrity rules, and its stimulus and supply rows as
+/// configuration.
+#[test]
+fn rules_kinds_with_altium_names_the_si_rows() {
+    let p = Pair::breakout();
+    let k = p.ok(&["board", "rules", "kinds"]);
+    let row = |rule: &str| {
+        k["altium"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["rule"] == rule)
+            .cloned()
+            .unwrap_or_else(|| panic!("no altium row {rule}: {k}"))
+    };
+    for (rule, keys) in [
+        (
+            "Overshoot / Undershoot",
+            json!(["channel.overshoot_max", "channel.undershoot_max"]),
+        ),
+        (
+            "Signal Top / Base Value",
+            json!(["channel.top_min", "channel.base_max"]),
+        ),
+        ("Flight Time", json!(["channel.flight_max"])),
+        ("Slope", json!(["channel.slope_min"])),
+    ] {
+        let r = row(rule);
+        assert_eq!(
+            (&r["status"], &r["keys"]),
+            (&json!("covered"), &keys),
+            "{rule}"
+        );
+    }
+    for rule in ["Supply Nets", "Signal Stimulus"] {
+        let r = row(rule);
+        assert_eq!(r["status"], "not_applicable", "{rule}");
+        assert!(r["reason"].as_str().unwrap().starts_with("configuration"));
+    }
+    let kind = k["kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["key"] == "channel.flight_max")
+        .cloned()
+        .unwrap();
+    assert_eq!(kind["codes"], json!(["si_flight_time"]));
+    assert!(!k.to_string().contains("\"16.G\""), "{k}");
+}
+
 /// ryueda 16.F: `board rules kinds` lists the stage's kinds with the
 /// Altium and Allegro rules each answers, and none is left planned for it.
 #[test]
@@ -22331,6 +22438,234 @@ fn a_board_with_an_si_channel_deletes_whole() {
         assert!(!dir.exists(), "{} is left", dir.display());
     }
     assert_eq!(p.ok(&["board", "list"])["boards"], json!([]));
+}
+
+/// ryueda 16.G: a channel takes a drive and the limits judged under it,
+/// written as quantities (the owner's ruling on task
+/// 01MAMCQWECFA4AF8S1YJ2FY9SB), and edits them off again.
+#[test]
+fn si_channel_takes_a_drive_and_limits() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let a = p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "add",
+        id,
+        "--net",
+        "sda",
+        "--from",
+        "U1/3",
+        "--to",
+        "J1/4",
+        "--id",
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}"#,
+        "--limits",
+        r#"{"overshoot_max_ppm": 150000, "flight_max": "1.2 ns", "slope_min_v_per_ns": "1.5"}"#,
+    ]);
+    assert_eq!(
+        a["channels"][0]["channel"],
+        json!({"kind": "ryueda.channel", "format": 1, "net": "sda",
+               "from": {"pads": ["U1/3"]}, "to": {"pads": ["J1/4"]},
+               "drive": {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"},
+               "limits": {"overshoot_max_ppm": 150000, "flight_max": "1.2 ns",
+                          "slope_min_v_per_ns": "1.5"}})
+    );
+    // A drive's impedance closes from: a termination beside it is refused.
+    let e = p.fails(
+        &[
+            "board",
+            "si",
+            "channel",
+            "edit",
+            id,
+            "sda",
+            "--from-termination",
+            "50 ohm",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/from/termination");
+    let e = p.fails(
+        &[
+            "board",
+            "si",
+            "channel",
+            "edit",
+            id,
+            "sda",
+            "--drive",
+            r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "0 V"}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/drive/swing");
+    // Its low edited in, then the limits and the drive taken off in turn.
+    let e = p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "edit",
+        id,
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V", "low": "0.2 V"}"#,
+    ]);
+    assert_eq!(e["channels"][0]["channel"]["drive"]["low"], "0.2 V");
+    p.ok(&[
+        "board", "si", "channel", "edit", id, "sda", "--limits", "none",
+    ]);
+    let e = p.ok(&[
+        "board", "si", "channel", "edit", id, "sda", "--drive", "none",
+    ]);
+    assert_eq!(
+        e["channels"][0]["channel"],
+        json!({"kind": "ryueda.channel", "format": 1, "net": "sda",
+               "from": {"pads": ["U1/3"]}, "to": {"pads": ["J1/4"]}})
+    );
+}
+
+/// ryueda 16.G: a driven limit without a drive is refused at its pointer,
+/// on add and when `--drive none` would leave it.
+#[test]
+fn a_limit_without_a_drive_is_refused() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let e = p.fails(
+        &[
+            "board",
+            "si",
+            "channel",
+            "add",
+            id,
+            "--net",
+            "sda",
+            "--from",
+            "U1/3",
+            "--to",
+            "J1/4",
+            "--limits",
+            r#"{"top_min_ppm": 900000}"#,
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/limits/top_min_ppm");
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("need the channel's drive"),
+        "{e}"
+    );
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "add",
+        id,
+        "--net",
+        "sda",
+        "--from",
+        "U1/3",
+        "--to",
+        "J1/4",
+        "--id",
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}"#,
+        "--limits",
+        r#"{"top_min_ppm": 900000}"#,
+    ]);
+    let e = p.fails(
+        &[
+            "board", "si", "channel", "edit", id, "sda", "--drive", "none",
+        ],
+        "invalid_document",
+        1,
+    );
+    assert_eq!(e["details"]["pointer"], "/limits/top_min_ppm");
+}
+
+/// ryueda 16.G: `board si run` answers a driven channel's far end, and
+/// `board drc --si` reports the limits judged on it, waivable as the
+/// others are.
+#[test]
+fn drc_si_reports_the_drive_limits() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let st = r#"{"layers": [{"kind": "copper", "thickness_nm": 35000},
+        {"kind": "dielectric", "thickness_nm": 1530000, "er_ppm": 4300000, "loss_ppm": 20000,
+         "er_at_hz": 1000000000},
+        {"kind": "copper", "thickness_nm": 35000}], "roughness_nm": 500}"#;
+    p.ok(&["board", "edit", id, "--stackup", st]);
+    p.ok(&[
+        "board",
+        "si",
+        "channel",
+        "add",
+        id,
+        "--net",
+        "sda",
+        "--from",
+        "U1/3",
+        "--to",
+        "J1/4",
+        "--id",
+        "sda",
+        "--drive",
+        r#"{"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}"#,
+        "--limits",
+        r#"{"flight_max": "1 ps", "top_min_ppm": 100000, "overshoot_max_ppm": 10000000}"#,
+    ]);
+    let r = p.ok(&["board", "si", "run", id]);
+    let far = &r["channels"][0]["far"];
+    assert!(far["top_v"].as_f64().unwrap() > 1.0, "{far}");
+    assert_eq!(far["base_v"], 0.0);
+    assert!(far["flight_ps"].as_f64().unwrap() > 1.0, "{far}");
+    let codes: Vec<&str> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["si_flight_time"], "{r}");
+    let e = p.fails(&["board", "drc", id, "--si"], "check_failed", 1);
+    let d = &e["details"]["report"];
+    let f = d["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["code"] == "si_flight_time")
+        .unwrap_or_else(|| panic!("{d}"));
+    assert_eq!(f["details"]["unit"], "ps");
+    assert_eq!(f["details"]["limit"], 1.0);
+    let fid = f["id"].as_str().unwrap().to_owned();
+    p.ok(&["board", "waive", id, &fid, "--reason", "a slow bus"]);
+    let r = p.ok(&["board", "si", "run", id]);
+    assert_eq!(r["passed"], true, "{r}");
+    let d = p.ok(&["board", "drc", id, "--si"]);
+    assert!(d.to_string().contains("a slow bus"), "{d}");
+    // Continuous DRC never judges them.
+    let d = p.ok(&["board", "drc", id]);
+    assert!(!d.to_string().contains("si_flight_time"), "{d}");
 }
 
 #[test]

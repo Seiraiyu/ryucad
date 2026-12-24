@@ -1083,6 +1083,118 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &[],
     ),
+    // ryueda 16.G.
+    k(
+        "testpoint",
+        "Test point style",
+        "size, spacing, to part, to edge, sides, under part, grid",
+        Single,
+        &["testpoint_style"],
+        Pairwise,
+        &["Fabrication Testpoint Style", "Assembly Testpoint Style"],
+        &["Testpoint constraints"],
+        &[],
+    ),
+    k(
+        "testpoint_required",
+        "Test points a net must hold",
+        "none, one or each end",
+        Single,
+        &["testpoint_missing"],
+        Whole,
+        &["Fabrication Testpoint Usage", "Assembly Testpoint Usage"],
+        &["Testpoint constraints"],
+        &[],
+    ),
+    k(
+        "testpoint_max",
+        "Most test points a net",
+        "count",
+        Single,
+        &["testpoint_extra"],
+        Whole,
+        &["Fabrication Testpoint Usage", "Assembly Testpoint Usage"],
+        &[],
+        &[],
+    ),
+    k(
+        "testpoint_pads",
+        "What else is a test point",
+        "query",
+        Single,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    // ryueda 16.G: a driven channel's limits, in its channel file.
+    k(
+        "channel.overshoot_max",
+        "Far end's overshoot at most",
+        "ppm of the settled step",
+        Single,
+        &["si_overshoot"],
+        Whole,
+        &["Overshoot / Undershoot"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.undershoot_max",
+        "Far end's ring back at most",
+        "ppm of the settled step",
+        Single,
+        &["si_undershoot"],
+        Whole,
+        &["Overshoot / Undershoot"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.top_min",
+        "Far end's settled top at least",
+        "ppm of the swing",
+        Single,
+        &["si_signal_top"],
+        Whole,
+        &["Signal Top / Base Value"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.base_max",
+        "Far end's settled base at most",
+        "ppm of the swing",
+        Single,
+        &["si_signal_base"],
+        Whole,
+        &["Signal Top / Base Value"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.flight_max",
+        "Flight time at most",
+        "time",
+        Single,
+        &["si_flight_time"],
+        Whole,
+        &["Flight Time"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.slope_min",
+        "Far end's slope at least",
+        "V/ns",
+        Single,
+        &["si_slope"],
+        Whole,
+        &["Slope"],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -1211,22 +1323,22 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Fabrication Testpoint Style",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint"]),
     ),
     (
         "Fabrication Testpoint Usage",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint_required", "testpoint_max"]),
     ),
     (
         "Assembly Testpoint Style",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint"]),
     ),
     (
         "Assembly Testpoint Usage",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint_required", "testpoint_max"]),
     ),
     (
         "Minimum Annular Ring",
@@ -1346,20 +1458,36 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Overshoot / Undershoot",
         "Signal Integrity",
-        Status::Planned("16.G"),
+        Status::Covered(&["channel.overshoot_max", "channel.undershoot_max"]),
     ),
     (
         "Signal Top / Base Value",
         "Signal Integrity",
-        Status::Planned("16.G"),
+        Status::Covered(&["channel.top_min", "channel.base_max"]),
     ),
-    ("Flight Time", "Signal Integrity", Status::Planned("16.G")),
-    ("Slope", "Signal Integrity", Status::Planned("16.G")),
-    ("Supply Nets", "Signal Integrity", Status::Planned("16.G")),
+    (
+        "Flight Time",
+        "Signal Integrity",
+        Status::Covered(&["channel.flight_max"]),
+    ),
+    (
+        "Slope",
+        "Signal Integrity",
+        Status::Covered(&["channel.slope_min"]),
+    ),
+    (
+        "Supply Nets",
+        "Signal Integrity",
+        Status::NotApplicable(
+            "configuration, not a check: the rails' voltages and the channel's drive",
+        ),
+    ),
     (
         "Signal Stimulus",
         "Signal Integrity",
-        Status::Planned("16.G"),
+        Status::NotApplicable(
+            "configuration, not a check: the rails' voltages and the channel's drive",
+        ),
     ),
 ];
 
@@ -1547,7 +1675,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Test points: probe spacing, testpoint to component",
         "Fabrication",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint", "testpoint_required"]),
     ),
     (
         "Dangling lines / vias",
@@ -1605,6 +1733,18 @@ mod tests {
             assert!(
                 !matches!(st, Status::Planned("16.F")),
                 "{name} is still planned for 16.F"
+            );
+        }
+    }
+
+    /// ryueda 16.G: the testpoint and SI rows are covered, Supply Nets and
+    /// Signal Stimulus configuration.
+    #[test]
+    fn no_row_is_planned_for_16g() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            assert!(
+                !matches!(st, Status::Planned("16.G")),
+                "{name} is still planned for 16.G"
             );
         }
     }
@@ -1709,8 +1849,21 @@ mod tests {
     /// its severity (ryueda 16.D); part classes are `rules.json`'s
     /// `part_classes`, written in the file, rooms are files of their own
     /// (`board room add`), and a keepout's height is its footprint's
-    /// (`footprint edit --ops`) (ryueda 16.E).
-    const NOT_SET: &[&str] = &["antennae", "part_classes", "rooms", "keepout_height"];
+    /// (`footprint edit --ops`) (ryueda 16.E). A driven channel's limits
+    /// are its channel file's (`board si channel add|edit --limits`;
+    /// ryueda 16.G).
+    const NOT_SET: &[&str] = &[
+        "antennae",
+        "part_classes",
+        "rooms",
+        "keepout_height",
+        "channel.overshoot_max",
+        "channel.undershoot_max",
+        "channel.top_min",
+        "channel.base_max",
+        "channel.flight_max",
+        "channel.slope_min",
+    ];
 
     #[test]
     fn every_kind_is_a_key_rules_set_takes() {
@@ -1750,8 +1903,9 @@ mod tests {
                     }
                 }
                 Status::Planned(plan) => assert!(
-                    // ryueda 16.D: nothing waits for 16.C or 16.D any more.
-                    ["16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
+                    // ryueda 16.D: nothing waits for 16.C or 16.D any more;
+                    // 16.G: nor for 16.G.
+                    ["16.E", "16.F", "16.J", "17"].contains(plan),
                     "{name}: {plan}"
                 ),
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),

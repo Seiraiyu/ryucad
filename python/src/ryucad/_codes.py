@@ -558,6 +558,9 @@ class Code(str, Enum):
     DRC_DELAY = "drc_delay"
     DRC_PAIR_PHASE = "drc_pair_phase"
     DRC_CREEPAGE = "drc_creepage"
+    TESTPOINT_STYLE = "testpoint_style"
+    TESTPOINT_MISSING = "testpoint_missing"
+    TESTPOINT_EXTRA = "testpoint_extra"
     SMD_TO_CORNER = "smd_to_corner"
     SMD_NECK = "smd_neck"
     SMD_ENTRY = "smd_entry"
@@ -700,6 +703,12 @@ class Code(str, Enum):
     SI_INSERTION_LOSS = "si_insertion_loss"
     SI_STUB = "si_stub"
     SI_SKEW = "si_skew"
+    SI_OVERSHOOT = "si_overshoot"
+    SI_UNDERSHOOT = "si_undershoot"
+    SI_SIGNAL_TOP = "si_signal_top"
+    SI_SIGNAL_BASE = "si_signal_base"
+    SI_FLIGHT_TIME = "si_flight_time"
+    SI_SLOPE = "si_slope"
     SI_OPEN = "si_open"
     SI_OUT_OF_RANGE = "si_out_of_range"
     SI_NOT_PASSIVE = "si_not_passive"
@@ -1301,6 +1310,9 @@ EXIT: dict[Code, int] = {
     Code.DRC_DELAY: 1,
     Code.DRC_PAIR_PHASE: 1,
     Code.DRC_CREEPAGE: 1,
+    Code.TESTPOINT_STYLE: 1,
+    Code.TESTPOINT_MISSING: 1,
+    Code.TESTPOINT_EXTRA: 1,
     Code.SMD_TO_CORNER: 1,
     Code.SMD_NECK: 1,
     Code.SMD_ENTRY: 1,
@@ -1443,6 +1455,12 @@ EXIT: dict[Code, int] = {
     Code.SI_INSERTION_LOSS: 1,
     Code.SI_STUB: 1,
     Code.SI_SKEW: 1,
+    Code.SI_OVERSHOOT: 1,
+    Code.SI_UNDERSHOOT: 1,
+    Code.SI_SIGNAL_TOP: 1,
+    Code.SI_SIGNAL_BASE: 1,
+    Code.SI_FLIGHT_TIME: 1,
+    Code.SI_SLOPE: 1,
     Code.SI_OPEN: 1,
     Code.SI_OUT_OF_RANGE: 1,
     Code.SI_NOT_PASSIVE: 1,

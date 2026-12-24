@@ -12,7 +12,7 @@ import.kicad.project.board.top.png 925435fc8ce7dfe5bba462b569f58c9d
 import.kicad.project.files 889aea5ba91bef7a8115867fcd7fe4e2
 import.kicad.project.netlist 88b87c994c1b06cc6291df1a5da3e311
 import.kicad.project.root.png bd80813228dd13966bca8a13ba146927
-kicad.library 5068bd3b7d8fa5c601fc64962e124cf8
+kicad.library a921226b736ad719087adf2e7fab52c0
 kicad.sim 52c84e1e6fa068c24eea9fe7a19a310d
 merge.breakout.clashes a1a987d46f2a28512420291b5f1a6a64
 merge.breakout.clashes.files 7fe19c363533303306e3777cb3bb5fd6
@@ -141,5 +141,5 @@ schematic.rp2040.mitayi.s3.scene.dark f1b01b57670b6f27c72b2714fd40204d
 schematic.rp2040.mitayi.s3.scene.light 3369b77e68a6ab95779cbb5b3929cbee
 schematic.rp2040.mitayi.svg e80a4affd3c8b7e825abfdf888270217
 schematic.rp2040.pdf 83dbdc3ee35fb5dc842e5f9d430e1d31
-symbols.lint b058d8fdbd68599ea90d2c9d80bef0d2
+symbols.lint e8c7973c4c533ee5afec17bd7c3017b3
 symbols.templates 1f056384595d56c1eaa9e9691f2eab7d

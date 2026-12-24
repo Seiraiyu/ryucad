@@ -78,6 +78,7 @@ pub mod stackup;
 pub mod stackupcmd;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod testpoint;
 pub mod text;
 pub mod topology;
 pub mod tunecmd;

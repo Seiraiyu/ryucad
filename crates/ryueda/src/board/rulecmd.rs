@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 91] = [
+pub const KEYS: [&str; 95] = [
     "clearance",
     "track_width",
     "via",
@@ -112,7 +112,58 @@ pub const KEYS: [&str; 91] = [
     "creepage",
     "routing_priority",
     "match_groups.<ID>",
+    // ryueda 16.G.
+    "testpoint_pads",
+    "testpoint",
+    "testpoint_required",
+    "testpoint_max",
 ];
+
+/// `testpoint`'s value (ryueda 16.G): `FIELD=VALUE` by commas, lengths
+/// for `size_min`, `spacing_min`, `to_part_min`, `to_edge_min` and `grid`,
+/// `sides=top|bottom|both` and `under_part=allow|forbid`.
+fn testpoint_rule(
+    t: &str,
+    key: &str,
+    unit: crate::units::Unit,
+) -> Result<super::rules::TestpointRule> {
+    use super::file::PlacementSide;
+    let bad = || {
+        invalid(
+            "testpoint is FIELD=VALUE by commas: size_min, spacing_min, to_part_min, to_edge_min and grid lengths, sides=top|bottom|both, under_part=allow|forbid (size_min=0.8mm,sides=bottom)",
+            key,
+        )
+    };
+    let mut r = super::rules::TestpointRule::default();
+    for part in t.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').ok_or_else(bad)?;
+        let v = v.trim();
+        let length = || coord::nm(&json!(v), unit);
+        match k.trim() {
+            "size_min" => r.size_min_nm = Some(length()?),
+            "spacing_min" => r.spacing_min_nm = Some(length()?),
+            "to_part_min" => r.to_part_min_nm = Some(length()?),
+            "to_edge_min" => r.to_edge_min_nm = Some(length()?),
+            "grid" => r.grid_nm = Some(length()?),
+            "sides" => {
+                r.sides = Some(match v {
+                    "top" => vec![PlacementSide::Top],
+                    "bottom" => vec![PlacementSide::Bottom],
+                    "both" => vec![PlacementSide::Top, PlacementSide::Bottom],
+                    _ => return Err(bad()),
+                })
+            }
+            "under_part" => {
+                r.under_part = Some(serde_json::from_value(json!(v)).map_err(|_| bad())?)
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if r == super::rules::TestpointRule::default() {
+        return Err(bad());
+    }
+    Ok(r)
+}
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
@@ -736,6 +787,41 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                     t.trim().parse::<u32>().map_err(|_| {
                         invalid("routing_priority is a whole number, higher first", key)
                     })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.G: a query in JSON ({"all": [{"kind": "via"}, {"net": "SWD*"}]}).
+        ("testpoint_pads", v) => {
+            s.testpoint_pads = v
+                .map(|t| {
+                    serde_json::from_str(t).map_err(|e| {
+                        invalid(
+                            format!("testpoint_pads is a query in JSON ({{\"all\": [{{\"kind\": \"via\"}}, {{\"net\": \"SWD*\"}}]}}): {e}"),
+                            key,
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.G: FIELD=VALUE by commas (size_min=0.8mm,sides=bottom,
+        // under_part=forbid,grid=0.05mm).
+        ("testpoint", v) => {
+            s.testpoint = v.map(|t| testpoint_rule(t, key, unit)).transpose()?;
+        }
+        ("testpoint_required", v) => {
+            s.testpoint_required = v
+                .map(|t| {
+                    serde_json::from_value(json!(t.trim()))
+                        .map_err(|_| invalid("testpoint_required is none, one or each_end", key))
+                })
+                .transpose()?;
+        }
+        ("testpoint_max", v) => {
+            s.testpoint_max = v
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|_| invalid("testpoint_max is a whole number of test points", key))
                 })
                 .transpose()?;
         }
@@ -1522,7 +1608,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 30] = [
+    let fields: [Explained; 34] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1556,6 +1642,11 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
         ("creepage", |s| s.creepage_nm.is_some()),
         ("routing_priority", |s| s.routing_priority.is_some()),
+        // ryueda 16.G.
+        ("testpoint_pads", |s| s.testpoint_pads.is_some()),
+        ("testpoint", |s| s.testpoint.is_some()),
+        ("testpoint_required", |s| s.testpoint_required.is_some()),
+        ("testpoint_max", |s| s.testpoint_max.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -2622,6 +2713,72 @@ mod tests {
         apply(&mut s, "length.delay_max", None, mm).unwrap();
         apply(&mut s, "length.delay_match", None, mm).unwrap();
         assert_eq!(s.length, None);
+    }
+
+    /// ryueda 16.G: `testpoint` takes its fields by commas, refuses what
+    /// it can't read, and clears; `testpoint_pads` takes a query.
+    #[test]
+    fn testpoint_keys_apply() {
+        use super::super::file::PlacementSide;
+        use super::super::rules::TestpointUnder;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(
+            &mut s,
+            "testpoint",
+            Some("size_min=0.8,spacing_min=2.54,to_part_min=1,to_edge=1,sides=bottom"),
+            mm,
+        )
+        .unwrap_err();
+        apply(
+            &mut s,
+            "testpoint",
+            Some("size_min=0.8,spacing_min=2.54,to_part_min=1,to_edge_min=1,sides=both,under_part=forbid,grid=0.05"),
+            mm,
+        )
+        .unwrap();
+        let t = s.testpoint.clone().unwrap();
+        assert_eq!(
+            (
+                t.size_min_nm,
+                t.spacing_min_nm,
+                t.to_part_min_nm,
+                t.to_edge_min_nm,
+                t.grid_nm
+            ),
+            (
+                Some(800_000),
+                Some(2_540_000),
+                Some(1_000_000),
+                Some(1_000_000),
+                Some(50_000)
+            )
+        );
+        assert_eq!(
+            t.sides,
+            Some(vec![PlacementSide::Top, PlacementSide::Bottom])
+        );
+        assert_eq!(t.under_part, Some(TestpointUnder::Forbid));
+        for bad in ["", "sides=left", "under_part=maybe", "grid"] {
+            assert!(apply(&mut s, "testpoint", Some(bad), mm).is_err(), "{bad}");
+        }
+        apply(&mut s, "testpoint", None, mm).unwrap();
+        assert_eq!(s.testpoint, None);
+        apply(&mut s, "testpoint_pads", Some(r#"{"kind": "via"}"#), mm).unwrap();
+        assert_eq!(
+            s.testpoint_pads,
+            Some(crate::query::Query::Kind(crate::query::Kind::Via))
+        );
+        assert!(apply(&mut s, "testpoint_pads", Some("via"), mm).is_err());
+        apply(&mut s, "testpoint_required", Some("each_end"), mm).unwrap();
+        assert_eq!(
+            s.testpoint_required,
+            Some(super::super::rules::TestpointRequired::EachEnd)
+        );
+        assert!(apply(&mut s, "testpoint_required", Some("two"), mm).is_err());
+        apply(&mut s, "testpoint_max", Some("2"), mm).unwrap();
+        assert_eq!(s.testpoint_max, Some(2));
+        assert!(apply(&mut s, "testpoint_max", Some("-1"), mm).is_err());
     }
 
     /// ryueda 16.F: `vias_max` takes a whole number, and clears.
