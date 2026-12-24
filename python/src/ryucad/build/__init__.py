@@ -26,13 +26,17 @@ from ._errors import (
     ParamInPython,
 )
 from ._param import Expr, Param
+from ._solids import Box, Cone, Cylinder, Sphere, Torus
 
 __all__ = [
     "Align",
     "Axis",
+    "Box",
     "BuildError",
     "BuildFailed",
     "BuildPart",
+    "Cone",
+    "Cylinder",
     "Expr",
     "GeomType",
     "HandEdited",
@@ -43,4 +47,6 @@ __all__ = [
     "ParamInPython",
     "Plane",
     "Select",
+    "Sphere",
+    "Torus",
 ]
