@@ -614,3 +614,123 @@ fn an_outside_processs_write_just_before_a_check_is_named() {
 fn the_race_at_length() {
     check(knob("RYU_SESSION_RACE_N", 30_000));
 }
+
+/// The race's project as a product tracks it (ryucad 52.G): every file
+/// under `parts/`, `noise/` not at all.
+struct Parts;
+
+impl super::Tracked for Parts {
+    const NAME: &'static str = "race";
+    fn listed(root: &Path) -> ryu_doc::error::Result<Vec<(std::path::PathBuf, fs::Metadata)>> {
+        fn walk(
+            dir: &Path,
+            out: &mut Vec<(std::path::PathBuf, fs::Metadata)>,
+        ) -> ryu_doc::error::Result<()> {
+            for (p, m) in super::read_dir(dir)? {
+                if m.is_dir() {
+                    walk(&p, out)?;
+                } else if m.is_file() {
+                    out.push((p, m));
+                }
+            }
+            Ok(())
+        }
+        let mut out = Vec::new();
+        walk(&root.join("parts"), &mut out)?;
+        Ok(out)
+    }
+    fn tracks(rel: &str) -> bool {
+        rel.starts_with("parts/")
+    }
+    fn keep(rel: &str) -> bool {
+        rel == "parts" || rel.starts_with("parts/")
+    }
+}
+
+/// The shapes of [`round`] that need no watch of their own: an outside
+/// write in place (0, 3, 5, 6) or renamed over (1, 7).
+const WRITING_SHAPES: [u8; 6] = [0, 1, 3, 5, 6, 7];
+
+/// ryucad 52.G (#1750): `n` rounds of an outside write followed at once by
+/// a writing request's [`super::Fresh::check`] where events can come late
+/// (`trust_events(false)`, macOS's way, on every platform), under the
+/// race's noise (`RYU_SESSION_RACE_LOAD_US`). That check waits for no
+/// marker and rests on the stamps alone, so each round's file must be
+/// named whatever the platform's events do. Returns the misses.
+fn writing_race(n: usize) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("p");
+    fs::create_dir_all(root.join("parts/a/b")).unwrap();
+    fs::create_dir_all(root.join("noise")).unwrap();
+    let root = root.canonicalize().unwrap();
+    let mut f = super::Fresh::open::<Parts>(&root).unwrap();
+    f.watch::<Parts>(&dir.path().join("marks"), super::RESCAN);
+    f.trust_events(false);
+    f.check::<Parts>(false).unwrap();
+    let mut writer = Writer::start();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pause = Duration::from_micros(knob("RYU_SESSION_RACE_LOAD_US", 500) as u64);
+    let load = thread::spawn({
+        let (stop, noise) = (Arc::clone(&stop), root.join("noise"));
+        move || {
+            let mut k = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                fs::write(noise.join(format!("n{}", k % 64)), k.to_string()).unwrap();
+                k += 1;
+                thread::sleep(pause);
+            }
+        }
+    });
+    let mut misses = Vec::new();
+    for k in 0..n {
+        let rel = match WRITING_SHAPES[k % WRITING_SHAPES.len()] {
+            0 => format!("parts/a/f{}.json", k % 7),
+            1 => format!("parts/a/m{}.json", k % 7),
+            3 => format!("parts/a/b/h{}.json", k % 5),
+            5 => format!("parts/a/u{k}.json"),
+            6 => "parts/a/same.json".to_owned(),
+            _ => format!("parts/a/v{k}.json"),
+        };
+        let how = if matches!(WRITING_SHAPES[k % WRITING_SHAPES.len()], 1 | 7) {
+            "mv"
+        } else {
+            "in"
+        };
+        writer.write(how, &root.join(&rel), &k.to_string());
+        super::next_check_writes();
+        let got = f.check::<Parts>(false).unwrap();
+        if !got.iter().any(|(p, _)| *p == rel) {
+            misses.push(format!("round {k} ({how} {rel}): the check named {got:?}"));
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    load.join().unwrap();
+    let s = f.status().unwrap();
+    assert_eq!(s["write_checks"], serde_json::json!(n), "{s}");
+    eprintln!("writing race: {n} rounds, {} missed; {s}", misses.len());
+    misses
+}
+
+/// ryucad 52.G (#1750): a writing check where events can come late names
+/// every outside write made just before it (`RYU_SESSION_RACE_N` rounds,
+/// 200 by default), on every platform: it rests on the stamps, not on
+/// events.
+#[test]
+fn a_writing_check_names_every_outside_write() {
+    let misses = writing_race(knob("RYU_SESSION_RACE_N", 200));
+    assert!(misses.is_empty(), "{misses:#?}");
+}
+
+/// [`a_writing_check_names_every_outside_write`] at length:
+/// `RYU_SESSION_RACE_N` rounds, 30,000 by default. full.yml runs it on
+/// macOS.
+#[test]
+#[ignore = "minutes: the writing race at length (RYU_SESSION_RACE_N rounds)"]
+fn the_writing_race_at_length() {
+    let misses = writing_race(knob("RYU_SESSION_RACE_N", 30_000));
+    assert!(
+        misses.is_empty(),
+        "{} missed, first {misses:#?}",
+        misses.len()
+    );
+}

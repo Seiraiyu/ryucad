@@ -937,6 +937,9 @@ fn note(
 pub struct WatchStats {
     pub full: u64,
     pub narrowed: u64,
+    /// Writing checks where events can come late: every file, with no
+    /// barrier (ryucad 52.G, #1750).
+    pub writes: u64,
     pub missed: u64,
     /// Project events heard after their request's barrier ([`Watch::late`]).
     pub late: u64,
@@ -944,6 +947,8 @@ pub struct WatchStats {
     /// barrier costs a request.
     pub barrier: Duration,
     pub barrier_max: Duration,
+    /// How many [`Watch::changes`] there were.
+    pub barriers: u64,
     pub last_full: Option<&'static str>,
 }
 
@@ -957,6 +962,7 @@ impl WatchStats {
     pub fn add_barrier(&mut self, d: Duration) {
         self.barrier += d;
         self.barrier_max = self.barrier_max.max(d);
+        self.barriers += 1;
     }
 
     pub fn to_json(&self, unavailable: Option<&str>) -> serde_json::Value {
@@ -964,10 +970,12 @@ impl WatchStats {
             "watching": unavailable.is_none(),
             "full_checks": self.full,
             "narrowed_checks": self.narrowed,
+            "write_checks": self.writes,
             "missed": self.missed,
             "late": self.late,
             "barrier_ms": ms(self.barrier),
             "barrier_max_ms": ms(self.barrier_max),
+            "barriers": self.barriers,
         });
         if let Some(why) = self.last_full {
             v["last_full"] = serde_json::json!(why);
