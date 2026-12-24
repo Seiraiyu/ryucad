@@ -21,7 +21,7 @@ pub type Built = BTreeMap<Id, Prepared>;
 pub enum Prepared {
     /// The session's kept check carried to the planned view (ryueda 23.E):
     /// carried again, [`of_planned`] judges only what the waivers moved.
-    Fork(crate::board::live::Live),
+    Fork(Box<crate::board::live::Live>),
     /// Shapes built whole, for a board the project doesn't have yet.
     Shapes(Arc<BoardShapes>),
 }
@@ -165,10 +165,10 @@ enum Planned {
     /// The session's kept check of the board, forked and carried to the
     /// planned view (ryueda 23.E, #1769): it judges again only what the
     /// plan changed.
-    Carried(crate::board::live::Live),
+    Carried(Box<crate::board::live::Live>),
     /// A check from nothing: a board the project doesn't have yet, or one
     /// it can't check now.
-    Whole(crate::board::drc::BoardCheck),
+    Whole(Box<crate::board::drc::BoardCheck>),
 }
 
 /// Board `b` as `view` plans it, checked: carried from the session's kept
@@ -189,12 +189,12 @@ fn planned_check(
         None => None,
     };
     if let Some(live) = fork_to(session, view, b)? {
-        return Ok(Planned::Carried(live));
+        return Ok(Planned::Carried(Box::new(live)));
     }
-    Ok(Planned::Whole(match shapes {
+    Ok(Planned::Whole(Box::new(match shapes {
         Some(s) => crate::board::drc::check_shapes(view, b, s)?,
         None => crate::board::drc::check(view, b)?,
-    }))
+    })))
 }
 
 /// The session's kept check of board `b`, forked and carried to `view`;
@@ -303,7 +303,7 @@ pub fn via_in_pad(
                         .unwrap_or_default(),
                 };
                 let found = crate::board::drc::via_in_pad_in(live.check(), &rules, bid.as_str());
-                (Prepared::Fork(live), found)
+                (Prepared::Fork(Box::new(live)), found)
             }
             None => {
                 if view.is_none() {
