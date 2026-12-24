@@ -175,6 +175,7 @@ fn write_place(
             &Position::default(),
             None,
             false,
+            false,
         )?;
         let mut props = Map::new();
         props.insert("make_buy".into(), json!("buy"));
@@ -203,6 +204,7 @@ fn write_place(
         p.id.as_deref(),
         &Position::default(),
         p.expected.as_deref(),
+        false,
         false,
     )?;
     Ok(json!({"part": pid, "created": created, "into": asm, "instance": instance}))
@@ -301,6 +303,7 @@ pub(crate) fn update(
         },
         &Map::new(),
         expected,
+        false,
         false,
     )?;
     Ok(json!({"part": pid, "changed": changed, "dimensions": dims}))

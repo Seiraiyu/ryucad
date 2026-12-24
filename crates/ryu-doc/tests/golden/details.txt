@@ -312,7 +312,9 @@ property_invalid exit 1 "Property invalid"
   missing any What is missing.
 
 operation_no_effect exit 1 "Operation no effect"
+  part str The part of the feature that would change nothing.
   feature str The feature that would change nothing.
+  skipped arr Each tool's feature_no_effect warning, as the rebuild gives it (#1944).
   tool str The tool that touches nothing.
   target str The target left unchanged.
   side str The side kept.

@@ -1098,6 +1098,11 @@ pub enum Request {
         /// be, sizes and all.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// Write it even if it would change nothing (#1944, design 1685):
+        /// without it, a feature every tool of which missed its targets
+        /// or lay inside them is refused `operation_no_effect`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_no_effect: bool,
     },
     #[serde(rename = "feature.edit")]
     FeatureEdit {
@@ -1121,6 +1126,11 @@ pub enum Request {
         /// be, sizes and all.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// Write it even if it would change nothing (#1944, design 1685):
+        /// without it, a feature every tool of which missed its targets
+        /// or lay inside them is refused `operation_no_effect`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_no_effect: bool,
     },
     #[serde(rename = "feature.delete")]
     FeatureDelete {
@@ -3829,6 +3839,7 @@ mod tests {
                 },
                 expected_revision: None,
                 dry_run: false,
+                allow_no_effect: false,
             },
             Request::FeatureAdd {
                 part: "p".into(),
@@ -3843,6 +3854,7 @@ mod tests {
                 position: Position::default(),
                 expected_revision: None,
                 dry_run: false,
+                allow_no_effect: false,
             },
             Request::FeatureAdd {
                 part: "p".into(),
@@ -3857,6 +3869,7 @@ mod tests {
                 position: Position::default(),
                 expected_revision: None,
                 dry_run: true,
+                allow_no_effect: false,
             },
             Request::FeatureMove {
                 part: "p".into(),

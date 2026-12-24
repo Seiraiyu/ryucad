@@ -6848,3 +6848,143 @@ fn lengths_come_in_the_projects_unit_too() {
     );
     assert_eq!(sketch["frame"]["origin_value"], "(0 mm, 0 mm, 12 mm)");
 }
+
+/// #1944 (design 1685): a hole none of whose points meets the part is
+/// refused `operation_no_effect`, each skipped point in `skipped`, and
+/// nothing is written, dry run or not; `allow_no_effect` writes it with
+/// its warning. One point of two on the part is written with one
+/// warning; an edit that takes its last point off is refused, and an
+/// edit of a hole that already changed nothing is not.
+#[test]
+fn no_effect_holes_off_the_part_are_refused_and_nothing_written() {
+    let (dir, mut s) = crate::hole::tests::drilled();
+    call(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s",
+               "ops": [{"op": "add", "id": "p5", "type": "point", "at": [40, 5]}]}),
+    )
+    .unwrap();
+    let revision = |s: &mut Session| {
+        let pid = Id::parse("p", "part").unwrap();
+        s.project().part(&pid).unwrap().revision.clone()
+    };
+    let before = revision(&mut s);
+    let hole = |id: &str, points: Value| {
+        json!({"part": "p", "type": "hole", "id": id, "sketch": "s", "points": points,
+               "diameter": 2, "depth": {"blind": 3}})
+    };
+    for dry in [false, true] {
+        let mut h = hole("h", json!(["p5"]));
+        h["dry_run"] = json!(dry);
+        let e = call(&mut s, "feature.add", h).unwrap_err();
+        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        assert_eq!(
+            (&e.details["part"], &e.details["feature"]),
+            (&json!("p"), &json!("h")),
+            "{e}"
+        );
+        let skipped = e.details["skipped"].as_array().unwrap();
+        assert_eq!(skipped.len(), 1, "{e}");
+        assert_eq!(
+            (&skipped[0]["code"], &skipped[0]["point"]),
+            (&json!("feature_no_effect"), &json!("p5")),
+            "{e}"
+        );
+        for k in ["at_m", "frame", "hint"] {
+            assert!(skipped[0].get(k).is_some(), "{k}: {e}");
+        }
+        assert!(
+            e.details["hint"]
+                .as_str()
+                .unwrap()
+                .contains("--allow-no-effect")
+        );
+    }
+    assert!(!dir.path().join("parts/p/features/h.json").exists());
+    assert_eq!(revision(&mut s), before);
+    // Said on purpose, it is written as before: ok, with the warning.
+    let mut h = hole("h", json!(["p5"]));
+    h["allow_no_effect"] = json!(true);
+    let v = call(&mut s, "feature.add", h).unwrap();
+    assert_eq!(v["warnings"][0]["code"], "feature_no_effect", "{v}");
+    let file = std::fs::read_to_string(dir.path().join("parts/p/features/h.json")).unwrap();
+    assert!(!file.contains("allow_no_effect"), "{file}");
+    // An edit of a hole that already changes nothing is not refused.
+    let v = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h", "diameter": 3}),
+    )
+    .unwrap();
+    assert_eq!(v["warnings"][0]["code"], "feature_no_effect", "{v}");
+    // One point on the part, one off: written, one warning.
+    let v = call(&mut s, "feature.add", hole("h2", json!(["p1", "p5"]))).unwrap();
+    let w = v["warnings"].as_array().unwrap();
+    assert_eq!((w.len(), &w[0]["point"]), (1, &json!("p5")), "{v}");
+    // Taking its last point on the part away is refused, the file kept.
+    let e = call(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "h2", "points": ["p5"]}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        (e.code, &e.details["feature"]),
+        (Code::OperationNoEffect, &json!("h2")),
+        "{e}"
+    );
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("parts/p/features/h2.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["points"], json!(["p1", "p5"]));
+}
+
+/// #1944 (design 1685, Q2420): every feature that applies tools alike: a
+/// cut wholly off the part, a boolean whose tool lies off its target, and
+/// a pattern whose every instance lands off the part are refused, and
+/// written with `allow_no_effect`.
+#[test]
+fn no_effect_cuts_booleans_and_patterns_alike() {
+    let (_dir, mut s) = crate::hole::tests::drilled();
+    let refused = |s: &mut Session, f: Value| {
+        let e = call(s, "feature.add", f.clone()).unwrap_err();
+        assert_eq!(e.code, Code::OperationNoEffect, "{f}: {e}");
+        assert_eq!(e.details["feature"], f["id"], "{e}");
+        let mut f = f;
+        f["allow_no_effect"] = json!(true);
+        let v = call(s, "feature.add", f).unwrap();
+        assert_eq!(v["warnings"][0]["code"], "feature_no_effect", "{v}");
+    };
+    refused(
+        &mut s,
+        json!({"part": "p", "type": "box", "id": "miss", "operation": "cut",
+               "targets": ["b"], "params": {"x": 1, "y": 1, "z": 1},
+               "placement": {"origin": [100, 100, 100]}}),
+    );
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "box", "id": "far", "params": {"x": 1, "y": 1, "z": 1},
+               "placement": {"origin": [100, 100, 100]}}),
+    )
+    .unwrap();
+    refused(
+        &mut s,
+        json!({"part": "p", "type": "boolean", "id": "u", "op": "subtract",
+               "target": "b", "tools": ["far"]}),
+    );
+    call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "hole", "id": "h", "sketch": "s", "points": ["p1"],
+               "diameter": 2, "depth": {"blind": 3}}),
+    )
+    .unwrap();
+    refused(
+        &mut s,
+        json!({"part": "p", "type": "pattern", "id": "pat", "features": ["h"],
+               "direction": "x", "spacing": 30, "count": 2}),
+    );
+}

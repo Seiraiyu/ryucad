@@ -1468,11 +1468,23 @@ pub fn after_moves(
 /// What a capture session that defers its solves (a batch's, plan 31.C)
 /// noted instead of solving: the parts whose writes would have solved
 /// the assemblies they reach, and the assemblies whose instance or mate
-/// writes would have been judged for overconstraint.
+/// writes would have been judged for overconstraint, and the features
+/// whose writes would have been judged for having no effect (#1944).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Deferred {
     pub parts: std::collections::BTreeSet<Id>,
     pub assembled: std::collections::BTreeSet<Id>,
+    pub judge: Vec<Judge>,
+}
+
+/// A feature a batch's op wrote, to be refused at the batch's end if it
+/// changes nothing then (design 1685): its part, its id, and the op
+/// (`usize::MAX` until the batch stamps it).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Judge {
+    pub part: Id,
+    pub feature: Id,
+    pub op: usize,
 }
 
 /// The assemblies a write to `part` may leave stale: `part` itself if it

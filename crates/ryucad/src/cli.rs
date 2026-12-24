@@ -5982,6 +5982,7 @@ fn request(cmd: &Command) -> Option<Request> {
             position: position.to_position(),
             expected_revision: expect.revision.clone(),
             dry_run: *dry_run,
+            allow_no_effect: false,
         },
         Command::Feature(FeatureCmd::Edit {
             part,
@@ -6008,6 +6009,7 @@ fn request(cmd: &Command) -> Option<Request> {
                     .collect(),
                 expected_revision: expect.revision.clone(),
                 dry_run: *dry_run,
+                allow_no_effect: false,
             }
         }
         Command::Feature(FeatureCmd::Delete { part, id, expect }) => Request::FeatureDelete {

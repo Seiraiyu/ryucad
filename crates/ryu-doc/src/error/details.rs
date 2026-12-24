@@ -485,7 +485,13 @@ details! {
         key("type", Str, "The feature type that needs another kind."),
     ],
     OperationNoEffect => [
+        key("part", Str, "The part of the feature that would change nothing."),
         key("feature", Str, "The feature that would change nothing."),
+        key(
+            "skipped",
+            Arr,
+            "Each tool's feature_no_effect warning, as the rebuild gives it (#1944).",
+        ),
         key("tool", Str, "The tool that touches nothing."),
         key("target", Str, "The target left unchanged."),
         key("side", Str, "The side kept."),
