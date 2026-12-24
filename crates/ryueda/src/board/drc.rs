@@ -11991,6 +11991,7 @@ mod tests {
             dnp: false,
             jumper: None,
             jumper_kind: None,
+            assembly: Default::default(),
             unconnected: open
                 .iter()
                 .map(|p| (p.to_string(), (p.to_string(), format!("d:{reference}/{p}"))))
