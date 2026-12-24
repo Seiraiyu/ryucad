@@ -6,6 +6,7 @@
 //! JSON through `ryu-doc`, no geometry beyond a contour's shape.
 
 pub mod envelope;
+pub mod mesh;
 pub mod pcba;
 pub mod pose;
 

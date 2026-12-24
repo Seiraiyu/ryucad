@@ -857,6 +857,14 @@ model_project_missing exit 1 "Model project missing"
   project str The project path the model names.
   reason str `absolute`, `outside` or `missing`.
 
+mesher_not_installed exit 4 "Mesher not installed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+
+mesher_failed exit 1 "Mesher failed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+  error obj ryucad's own error, when it gave one.
+  reason str `timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error.
+
 pcba_unreadable exit 1 "Pcba unreadable"
   reason str Why.
 

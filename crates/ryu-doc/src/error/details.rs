@@ -1147,6 +1147,14 @@ details! {
         key("project", Str, "The project path the model names."),
         key("reason", Str, "`absolute`, `outside` or `missing`."),
     ],
+    MesherNotInstalled => [
+        key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
+    ],
+    MesherFailed => [
+        key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
+        key("error", Obj, "ryucad's own error, when it gave one."),
+        key("reason", Str, "`timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error."),
+    ],
     PcbaUnreadable => [
         key("reason", Str, "Why."),
     ],
@@ -3116,6 +3124,8 @@ mod tests {
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
+            Code::MesherNotInstalled,
+            Code::MesherFailed,
             Code::PcbaUnreadable,
             Code::PcbaFormatTooNew,
             Code::PcbaModelMissing,

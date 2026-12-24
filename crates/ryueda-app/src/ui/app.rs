@@ -178,6 +178,7 @@ impl App {
             "view.stackup" => w.open_stackup(),
             "view.documents" => w.open_documents(),
             "view.library" => w.open_library(),
+            "view.board3d" => w.open_3d(),
             _ => {}
         }
     }
@@ -501,6 +502,13 @@ impl App {
         }
     }
 
+    /// The 3D tile opens beside the board when asked for (ryueda 19.F).
+    fn follow_3d(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_3d()) {
+            shell::open(&SPEC, &mut self.tree, "board3d");
+        }
+    }
+
     /// The Library tile opens beside the Navigator when asked for (ryueda
     /// 19.E).
     fn follow_library(&mut self) {
@@ -569,6 +577,7 @@ impl App {
         self.follow_board();
         self.follow_comments();
         self.follow_rules_and_stackup();
+        self.follow_3d();
         self.follow_documents();
         self.follow_library();
         let title = self.title();

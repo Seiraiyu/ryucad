@@ -1733,6 +1733,37 @@ fn buck_mcad(golden: &mut Golden, at: &Path) {
     golden
         .got
         .insert("board.buck.mcad".to_owned(), first.unwrap());
+    // ryueda 19.F: what the 3D board draws of it, with no ryucad (so no
+    // mesh, whose bytes are ryucad's), alike on one thread and eight:
+    // the stackup's heights, every model's key and pose, placeholders.
+    let mut first: Option<String> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("mcad{threads}")).join("board");
+        let mut a = ryueda_env(
+            &board,
+            threads,
+            &["board", "model3d", id],
+            &[("RYUCAD_EXE", "/no/such/ryucad")],
+        );
+        a.as_object_mut().unwrap().remove("token");
+        assert!(
+            a["parts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["models"][0]["pose"].is_object()),
+            "{a}"
+        );
+        let hash =
+            blake3::hash(ryueda::canonical::to_string(&a).as_bytes()).to_hex()[..32].to_owned();
+        match &first {
+            None => first = Some(hash),
+            Some(one) => assert_eq!(&hash, one, "one thread and eight"),
+        }
+    }
+    golden
+        .got
+        .insert("board.buck.model3d".to_owned(), first.unwrap());
 }
 
 /// The RP2040 on four layers (ryueda 8.D), as agent round 8.D routed it.

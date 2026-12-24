@@ -165,6 +165,7 @@ impl Request {
             | Request::BoardUnplace { board, .. }
             | Request::BoardRender { board, .. }
             | Request::BoardScene { board, .. }
+            | Request::BoardModel3d { board, .. }
             | Request::BoardShow { board, .. }
             | Request::BoardRoute { board, .. }
             | Request::BoardPair { board, .. }
@@ -2723,6 +2724,28 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check: Option<String>,
     },
+    /// What the 3D board draws (ryueda 19.F): the stackup's heights,
+    /// each part's models' keys and poses or its placeholder and why, and
+    /// each mesh's state; models not yet meshed are queued. With `since`
+    /// the answer's `token`, an unchanged board answers its meshes alone.
+    #[serde(rename = "board.model3d")]
+    BoardModel3d {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        /// Wait for the models queued to be meshed (each at most
+        /// `mesher::CAP`) before answering: a script's way, where a
+        /// window watches for `model3d.meshed` instead.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+    },
+    /// A model's mesh for the 3D board (ryueda 19.F), by the key
+    /// `board.model3d` gives (a STEP file's BLAKE3): `ryucad.mesh.1`
+    /// bytes after the answer, its colours in `looks`; `state: pending`
+    /// while it is meshed.
+    #[serde(rename = "board.model_mesh")]
+    BoardModelMesh { key: String },
     #[serde(rename = "board.export")]
     BoardExport {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]

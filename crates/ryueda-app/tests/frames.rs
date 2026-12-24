@@ -3,7 +3,9 @@
 //! frames a second on a hardware adapter, a pick seen by another window
 //! and the agent within 200 ms, and the app's size and start. Design
 //! 1035's board bars: the scale board panned at 60 frames a second, and an
-//! agent's track drawn within 300 ms of its write.
+//! agent's track drawn within 300 ms of its write. Design 1361's 3D bars
+//! (ryueda 19.F): the scale board in 3D with its placeholders, and the
+//! buck in 3D with its models meshed, each turned at 60 frames a second.
 
 mod common;
 
@@ -707,4 +709,191 @@ fn a_layer_step_on_the_scale_board_is_one_frame() {
         median <= bar(Duration::from_micros(16_700)).as_secs_f64() * 1e3,
         "median {median:.1} ms"
     );
+}
+
+/// The 3D tile opened on the board the Board tile holds, its model built
+/// and, when `meshed`, every model's mesh held: the 3D view's rect.
+fn opened_3d(h: &mut Harness<'static, App>, meshed: bool) -> egui::Rect {
+    let start = Instant::now();
+    h.state_mut().opened_mut().unwrap().open_3d();
+    while !h.state().opened().is_some_and(|w| {
+        let v = &w.view3d;
+        v.model.as_ref().is_some_and(|m| {
+            !meshed
+                || m.parts.iter().filter(|p| !p.models.is_empty()).all(|p| {
+                    p.placeholder.is_none()
+                        && p.models.iter().all(|i| v.meshes.contains_key(&i.key))
+                })
+        })
+    }) {
+        assert!(start.elapsed() < Duration::from_secs(300), "no 3D board");
+        h.step();
+    }
+    for _ in 0..4 {
+        h.step();
+        let _ = h.render();
+    }
+    h.query_all_by(|n| {
+        n.role() == egui::accesskit::Role::Image && n.label().as_deref() == Some("Board in 3D")
+    })
+    .next()
+    .expect("the 3D tile")
+    .rect()
+}
+
+/// 240 frames of the 3D view turned by a left drag round its middle:
+/// each frame's step and render, in milliseconds.
+fn turned(h: &mut Harness<'static, App>, rect: egui::Rect) -> Vec<f64> {
+    let mid = rect.center();
+    h.event(egui::Event::PointerMoved(mid));
+    h.event(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    let mut times = Vec::new();
+    for f in 0..240 {
+        let t = f as f32 / 240.0;
+        let at = mid + egui::vec2((t * 6.0).sin() * 200.0, (t * 4.0).cos() * 80.0);
+        h.event(egui::Event::PointerMoved(at));
+        let begin = Instant::now();
+        h.step();
+        let _ = h.render();
+        times.push(begin.elapsed().as_secs_f64() * 1e3);
+    }
+    h.event(egui::Event::PointerButton {
+        pos: mid,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    times
+}
+
+/// The median and worst of `times` after the first ten frames.
+fn steady(times: &[f64]) -> (f64, f64) {
+    let mut s = times[10..].to_vec();
+    s.sort_by(f64::total_cmp);
+    (s[s.len() / 2], s[s.len() - 1])
+}
+
+/// Design 1361's bar (ryueda 19.F): the scale board in the 3D tile, every
+/// part without a model a placeholder, turned at 60 frames a second on
+/// a hardware adapter.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn the_scale_board_turns_in_3d_at_sixty_frames() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    // SAFETY: under `one_at_a_time`, before the window's daemon starts.
+    unsafe { std::env::set_var("RYUCAD_EXE", "/no/such/ryucad") };
+    let root = scale_board("scale-board-3d");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    scale_opened(&mut h);
+    let rect = opened_3d(&mut h, false);
+    let (owners, placeholders) = {
+        let w = h.state().opened().unwrap();
+        let m = w.view3d.model.as_ref().unwrap();
+        (
+            w.board
+                .as_ref()
+                .unwrap()
+                .scene
+                .as_ref()
+                .unwrap()
+                .owners
+                .len(),
+            m.parts.iter().filter(|p| p.placeholder.is_some()).count(),
+        )
+    };
+    let (median, worst) = steady(&turned(&mut h, rect));
+    println!(
+        "{} ({:?}): the scale board in 3D, {owners} owners, {placeholders} placeholders, median {median:.1} ms ({:.0} fps), worst {worst:.1} ms (load {})",
+        info.name,
+        info.backend,
+        1000.0 / median,
+        load().trim()
+    );
+    if strict() {
+        assert!(
+            1000.0 / median >= 60.0,
+            "{:.0} frames a second",
+            1000.0 / median
+        );
+    }
+}
+
+/// Design 1361's bar (ryueda 19.F): the buck in the 3D tile with its
+/// models meshed by the built ryucad, turned at 60 frames a second on a
+/// hardware adapter.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let ryucad = common::ryucad_exe();
+    // SAFETY: under `one_at_a_time`, before the window's daemon starts.
+    unsafe {
+        std::env::set_var("RYUCAD_EXE", &ryucad);
+        std::env::set_var("RYUEDA_CACHE_DIR", common::shared().join("cache-buck-3d"));
+    }
+    let root = common::buck_modelled("buck-3d-frames");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    let start = Instant::now();
+    while !h
+        .state()
+        .opened()
+        .is_some_and(|w| w.idle() && w.nav.boards_of("supply").next().is_some())
+    {
+        assert!(start.elapsed() < Duration::from_secs(300), "never idle");
+        h.step();
+    }
+    h.state_mut().opened_mut().unwrap().show_board("buck");
+    while !h
+        .state()
+        .opened()
+        .and_then(|w| w.board.as_ref())
+        .is_some_and(|b| b.scene.is_some())
+    {
+        assert!(start.elapsed() < Duration::from_secs(300), "no board");
+        h.step();
+    }
+    let rect = opened_3d(&mut h, true);
+    let (meshes, triangles) = {
+        let v = &h.state().opened().unwrap().view3d;
+        (
+            v.meshes.len(),
+            v.meshes
+                .values()
+                .map(|m| m.vertices.len() / 3)
+                .sum::<usize>(),
+        )
+    };
+    let (median, worst) = steady(&turned(&mut h, rect));
+    println!(
+        "{} ({:?}): the buck in 3D, {meshes} meshes ({triangles} triangles, by {}), median {median:.1} ms ({:.0} fps), worst {worst:.1} ms (load {})",
+        info.name,
+        info.backend,
+        ryucad.display(),
+        1000.0 / median,
+        load().trim()
+    );
+    if strict() {
+        assert!(
+            1000.0 / median >= 60.0,
+            "{:.0} frames a second",
+            1000.0 / median
+        );
+    }
 }
