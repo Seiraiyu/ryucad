@@ -1105,6 +1105,27 @@ fn queries_pick_edges_and_faces_from_the_cli() {
         1,
         "{e}"
     );
+    // A sketch on the flange's +x side, at its centre (ryucad 54.B), not
+    // the part origin projected, (40, 0, 0) mm.
+    p.ok(&[
+        "feature",
+        "add",
+        "housing",
+        "sketch",
+        "--id",
+        "under",
+        "--face",
+        "query:type=plane normal=+x one",
+        "--face-origin",
+        "centre",
+    ]);
+    let g = p.ok(&["sketch", "get", "housing", "under"]);
+    let o = &g["frame"]["origin"];
+    for (k, want) in [0.04, 0.0, 0.005].into_iter().enumerate() {
+        assert!((o[k].as_f64().unwrap() - want).abs() < 1e-12, "{g}");
+    }
+    let show = p.ok(&["feature", "show", "housing", "under"]);
+    assert_eq!(show["origin"], "centre", "{show}");
 }
 
 #[test]
