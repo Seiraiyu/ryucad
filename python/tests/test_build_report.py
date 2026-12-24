@@ -48,6 +48,12 @@ class Reports(unittest.TestCase):
             f"  warning feature_no_effect: the tool changed nothing (fillet1, {line})",
         ]))
 
+    def test_an_unchanged_part_reads_its_rebuild(self):
+        unchanged = {"ops": ANSWER["ops"], "parts": {"p": {"status": "unchanged",
+                                                           "revision": "0123"}}}
+        with self.assertRaises(BuildFailed):
+            build(unchanged, ANSWER["rebuild"], MASS, INSPECT, CHECK, strict=True)
+
     def test_strict_fails_on_no_effect(self):
         with self.assertRaises(BuildFailed) as e:
             build(ANSWER, MASS, INSPECT, CHECK, strict=True)

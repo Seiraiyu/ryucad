@@ -56,26 +56,36 @@ class Report:
         return "\n".join(out)
 
 
-def _part_warnings(answer: Any, part: str) -> list[dict[str, Any]]:
-    """The batch's warnings about ``part``, then its rebuild's features'."""
-    out = [w for w in answer.get("warnings") or [] if isinstance(w, dict)
-           and w.get("part", part) == part]
-    for report in (answer.get("rebuild") or {}).get("parts") or []:
-        if report.get("part") != part:
-            continue
-        for f in report.get("features") or []:
-            for w in f.get("warnings") or []:
-                if isinstance(w, dict) and w not in out:
-                    out.append({**w, "feature": w.get("feature", f.get("id"))})
+def _rebuilt(answer: Any, part: str) -> dict[str, Any] | None:
+    """``part``'s rebuild report in ``answer`` (a batch's ``rebuild`` or a
+    ``rebuild``'s answer), or ``None``."""
+    for r in (answer or {}).get("parts") or []:
+        if isinstance(r, dict) and r.get("part") == part:
+            return r
+    return None
+
+
+def _part_warnings(answers: list[Any], rebuilt: dict[str, Any] | None,
+                   part: str) -> list[dict[str, Any]]:
+    """The answers' warnings about ``part``, then its features' own."""
+    out: list[dict[str, Any]] = []
+    for a in answers:
+        for w in (a or {}).get("warnings") or []:
+            if isinstance(w, dict) and w.get("part", part) == part and w not in out:
+                out.append(w)
+    for f in (rebuilt or {}).get("features") or []:
+        for w in f.get("warnings") or []:
+            if isinstance(w, dict):
+                w = {**w, "feature": w.get("feature", f.get("id"))}
+                if w not in out:
+                    out.append(w)
     return out
 
 
-def _failed(answer: Any, part: str) -> int:
-    for report in (answer.get("rebuild") or {}).get("parts") or []:
-        if report.get("part") == part:
-            return sum(1 for f in report.get("features") or [] if f.get("ok") is False)
-    return sum(1 for w in _part_warnings(answer, part)
-               if w.get("code") in ("feature_failed", "part_failed"))
+def _failed(rebuilt: dict[str, Any] | None, warnings: list[dict[str, Any]]) -> int:
+    if rebuilt is not None:
+        return sum(1 for f in rebuilt.get("features") or [] if f.get("ok") is False)
+    return sum(1 for w in warnings if w.get("code") in ("feature_failed", "part_failed"))
 
 
 def report(answer: Any, index: int, part: str, session: Any,
@@ -85,10 +95,21 @@ def report(answer: Any, index: int, part: str, session: Any,
     ops = answer.get("ops") or []
     result = (ops[index].get("result") or {}) if index < len(ops) else {}
     status = (answer.get("parts") or {}).get(part) or {}
+    answers = [answer]
+    rebuilt = _rebuilt(answer.get("rebuild"), part)
+    if rebuilt is None:
+        # The batch rebuilt only what it changed: ask for this part's report
+        # (from the cache), so its warnings are said every time.
+        try:
+            again = session.call("rebuild", part=part)
+            answers.append(again)
+            rebuilt = _rebuilt(again, part)
+        except RyucadError:
+            rebuilt = None
+    warnings = _part_warnings(answers, rebuilt, part)
     r = Report(part, status=status.get("status"), revision=status.get("revision"),
-               features=dict(result.get("features") or {}),
-               warnings=_part_warnings(answer, part), failed=_failed(answer, part),
-               lines=dict(lines))
+               features=dict(result.get("features") or {}), warnings=warnings,
+               failed=_failed(rebuilt, warnings), lines=dict(lines))
     try:
         volume = session.call("mass", of=part).get("volume")
         r.volume = volume.get("value") if isinstance(volume, dict) else None

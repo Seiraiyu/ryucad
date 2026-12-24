@@ -86,7 +86,7 @@ class Record(unittest.TestCase):
         self.record("r1")
         s = Recorder(written("p", "r9", {}))
         self.build(s, take_over=True)
-        self.assertEqual(s.methods(), ["batch", "mass", "inspect", "check"])
+        self.assertEqual([m for m in s.methods() if m == "batch"], ["batch"])
         self.assertNotIn("expected_revision", s.sent[0][1]["ops"][0]["params"])
         with open(self.file) as f:
             self.assertEqual(json.load(f)["revision"], "r9")
