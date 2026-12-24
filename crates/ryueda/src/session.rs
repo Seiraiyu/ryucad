@@ -914,6 +914,8 @@ impl Session {
             self.lives.iter().map(|(i, _, _)| i.to_string()).collect();
         // Each touched board's findings before, by pointer: not the check,
         // which held would make the board's update copy its connectivity.
+        // Those past the cap too, so the write's delta doesn't count a
+        // finding the cap cut before and lists after as added.
         let mut checks: Vec<(
             crate::id::Id,
             Vec<std::sync::Arc<crate::board::drc::Finding>>,
@@ -921,7 +923,7 @@ impl Session {
             .lives
             .iter()
             .filter(|(i, _, _)| touched.contains(i.as_str()) && !already.contains(i.as_str()))
-            .map(|(i, _, l)| (i.clone(), l.check().out.clone()))
+            .map(|(i, _, l)| (i.clone(), l.check().uncapped()))
             .collect();
         // A touched board the session keeps no state for has it built from
         // the project before the dry run, so its findings before are known.
@@ -943,7 +945,7 @@ impl Session {
             }
         }
         for (b, key, live) in built {
-            checks.push((b.clone(), live.check().out.clone()));
+            checks.push((b.clone(), live.check().uncapped()));
             self.lives.insert(0, (b, key, live));
         }
         // What the dry run leaves no state for: every touched board the
