@@ -106,7 +106,7 @@ class ThroughTheDaemon(unittest.TestCase):
             with self.assertRaises(HandEdited) as e:
                 with self.part(cad) as p:
                     housing(p, 12)
-            self.assertEqual(e.exception.features, {"extra": "deleted"})
+            self.assertEqual(e.exception.edits, {"extra": "deleted"})
             with self.part(cad, take_over=True) as p:
                 housing(p, 12)
             self.assertEqual(p.report.status, "updated")
@@ -115,6 +115,35 @@ class ThroughTheDaemon(unittest.TestCase):
             if not self.no_daemon:
                 cad.undo()
                 self.assertTrue(os.path.exists(extra))
+
+    def test_an_existing_part_with_no_record_is_refused(self):
+        with self.connect() as cad:
+            cad.batch([ryucad.op("part.ensure", part="housing", params={"t": "12 mm"},
+                                 features=BY_HAND + [{"id": "extra", "type": "box", "params": {
+                                     "x": "1 mm", "y": "1 mm", "z": "1 mm"}}])])
+            with self.assertRaises(HandEdited) as e:
+                with self.part(cad) as p:
+                    housing(p, 12)
+            self.assertEqual(e.exception.features, {"extra": "deleted"})
+            self.assertEqual(e.exception.edits, {"extra": "deleted"})
+            self.assertIn("no record", str(e.exception))
+            # The same part with nothing extra: unchanged, so it is recorded.
+            cad.batch([ryucad.op("part.ensure", part="housing", params={"t": "12 mm"},
+                                 features=BY_HAND)])
+            with self.part(cad) as p:
+                housing(p, 12)
+            self.assertEqual(p.report.status, "unchanged")
+            self.assertTrue(os.path.exists(os.path.join(self.folder, ".ryucad-build",
+                                                        "housing.json")))
+
+    def test_the_record_goes_to_the_sessions_project(self):
+        with self.connect() as cad:
+            with BuildPart("q", session=cad) as p:
+                Box(1, 1, 1)
+            self.assertEqual(p.report.status, "created")
+            self.assertTrue(os.path.exists(os.path.join(self.folder, ".ryucad-build",
+                                                        "q.json")))
+            self.assertFalse(os.path.exists(os.path.join(os.getcwd(), ".ryucad-build", "q.json")))
 
     def test_last_refuses_a_tie_with_its_line(self):
         with self.connect() as cad:

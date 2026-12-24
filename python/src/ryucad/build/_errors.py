@@ -30,14 +30,17 @@ class ParamInPython(BuildError):
 
 class HandEdited(BuildError):
     """The part changed outside the script since its last build.
-    ``features`` maps each feature id to what the build would do to it
-    (``deleted``, ``updated`` or ``created``); ``take_over=True`` builds
-    anyway."""
+    ``features`` maps each feature id the build would change to what it
+    would do (``deleted``, ``updated`` or ``created``), the script's own
+    changes too; ``edits`` only those the script doesn't declare, which
+    were made by hand. ``take_over=True`` builds anyway."""
 
-    def __init__(self, message: str, features: Mapping[str, str]) -> None:
-        super().__init__(message, dict(features))
+    def __init__(self, message: str, features: Mapping[str, str],
+                 edits: Mapping[str, str] | None = None) -> None:
+        super().__init__(message, dict(features), dict(edits or {}))
         self.message = message
         self.features: dict[str, str] = dict(features)
+        self.edits: dict[str, str] = dict(edits or {})
 
     def __str__(self) -> str:
         return self.message

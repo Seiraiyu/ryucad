@@ -30,6 +30,21 @@ def check_id(value: str, what: str) -> str:
     return value
 
 
+def _folder(project: str | None, session: Any) -> str:
+    """The project folder, absolute: ``project``, else the session's
+    (``-C``'s), else the current folder. Given both, they must agree."""
+    own = getattr(session, "folder", None) if session is not None else None
+    if project is None:
+        return os.path.abspath(own) if isinstance(own, str) else os.getcwd()
+    folder = os.path.abspath(os.path.expanduser(project))
+    if isinstance(own, str) and os.path.realpath(own) != os.path.realpath(folder):
+        raise NotSupported(
+            f"project {folder} isn't the session's folder {own}: leave project out, "
+            "or connect to the project"
+        )
+    return folder
+
+
 class BuildPart:
     """One ryucad part in build123d's builder idiom::
 
@@ -39,18 +54,20 @@ class BuildPart:
     Calls inside the block record features; leaving it without an
     exception builds the part (one ``part.ensure`` in one ``batch``).
     ``session`` is an open :func:`ryucad.connect` session to build on
-    (else one is opened on ``project`` for the build); ``unit`` is what a
+    (else one is opened on ``project`` for the build); the project folder,
+    where the ownership record goes, is ``project``, else the session's,
+    else the current folder; ``unit`` is what a
     bare number means; ``take_over`` builds over changes the script
     didn't make; ``strict`` makes a feature that changes nothing an
     error."""
 
-    def __init__(self, part: str, *, project: str = ".", session: Any = None,
+    def __init__(self, part: str, *, project: str | None = None, session: Any = None,
                  unit: str = "mm", take_over: bool = False, strict: bool = False) -> None:
         self.part = check_id(part, "part")
         if unit not in LENGTH_UNITS:
             units = ", ".join(LENGTH_UNITS)
             raise NotSupported(f"unit {unit!r} isn't a length ryucad has: {units}")
-        self.project = project
+        self.project = _folder(project, session)
         self.session = session
         self.unit = unit
         self.take_over = take_over
@@ -201,7 +218,7 @@ def build_all(builders: list[BuildPart]) -> list[Any]:
         raise NotSupported("build_all builds parts on one session: give them the same session=")
     own = session is None
     if own:
-        session = _session.connect(os.path.expanduser(builders[0].project))
+        session = _session.connect(builders[0].project)
     try:
         expected = {b.part: _guard(b, session) for b in builders}
         try:
@@ -253,8 +270,9 @@ def _edited(b: BuildPart, dry: Any, record: _record.Record | None) -> HandEdited
     ops = dry.get("ops") or [{}]
     statuses = (ops[0].get("result") or {}).get("features") or {}
     changed = {k: v for k, v in sorted(statuses.items()) if v != "unchanged"}
-    ours = set(record.features) if record else set()
-    said = [f"{k} would be {v}" + ("" if k in ours or v == "created" else " (not the script's)")
+    declared = {f["id"] for f in b.features}
+    edits = {k: v for k, v in changed.items() if k not in declared}
+    said = [f"{k} would be {v}" + (" (not the script's)" if k in edits else "")
             for k, v in changed.items()]
     why = ("since this script last built it" if record
            else "and this script has no record of building it")
@@ -262,4 +280,4 @@ def _edited(b: BuildPart, dry: Any, record: _record.Record | None) -> HandEdited
         f"part {b.part} changed outside this script {why}: "
         f"{'; '.join(said) or 'its files differ'}. Build with take_over=True to make it "
         f"exactly what the script says (undo takes that back), or fold the edits into "
-        f"the script", changed)
+        f"the script", changed, edits)

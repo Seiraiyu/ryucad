@@ -21,8 +21,22 @@ class Record:
     features: list[str]
 
 
+def root(folder: str) -> str:
+    """The project's root: ``folder`` or the nearest folder above it that
+    holds ``ryucad.json``, as ryucad finds it from ``-C``; ``folder``
+    itself when none does."""
+    start = here = os.path.abspath(os.path.expanduser(folder))
+    while True:
+        if os.path.isfile(os.path.join(here, "ryucad.json")):
+            return here
+        up = os.path.dirname(here)
+        if up == here:
+            return start
+        here = up
+
+
 def path(project: str, part: str) -> str:
-    return os.path.join(os.path.expanduser(project), FOLDER, f"{part}.json")
+    return os.path.join(root(project), FOLDER, f"{part}.json")
 
 
 def read(project: str, part: str) -> Record | None:

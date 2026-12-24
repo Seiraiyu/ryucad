@@ -1,17 +1,27 @@
 """What the layer's unit tests share: a session that records what it is
 sent and answers from a script of answers."""
 
+import shutil
+import tempfile
+import weakref
+
 import ryucad
 
 
 class Recorder:
     """Stands for a ryucad session: ``batch`` and ``call`` are recorded in
     ``sent`` and answered by ``answers``, a list of results or exceptions
-    taken in order (an empty batch answer when none is left)."""
+    taken in order (an empty batch answer when none is left). ``folder`` is
+    the project it stands for: a new temporary folder unless given, so no
+    test writes a record into the source tree."""
 
-    def __init__(self, *answers):
+    def __init__(self, *answers, folder=None):
         self.answers = list(answers)
         self.sent = []
+        if folder is None:
+            folder = tempfile.mkdtemp(prefix="ryucad-build-test-")
+            weakref.finalize(self, shutil.rmtree, folder, True)
+        self.folder = folder
 
     def _next(self, method, params):
         self.sent.append((method, params))

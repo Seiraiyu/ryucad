@@ -1,8 +1,14 @@
 """BuildPart: ids, labels, the raw escape and the ensure op."""
 
+import os
+import shutil
+import sys
+import tempfile
 import unittest
 
-from ryucad.build import BuildPart, NotSupported, Param
+import ryucad
+from ryucad.build import Box, BuildPart, NotSupported, Param
+from support import FAKE
 
 from build_support import Recorder
 
@@ -63,6 +69,30 @@ class Builder(unittest.TestCase):
                 p.add({"type": "box"})
                 1 / 0
         self.assertEqual(s.sent, [])
+
+
+class Folders(unittest.TestCase):
+    def test_a_session_knows_its_folder(self):
+        from support import fake
+
+        with fake() as cad:
+            self.assertEqual(cad.folder, os.getcwd())
+        here = tempfile.mkdtemp(prefix="ryucad-build-folder-")
+        try:
+            with ryucad.connect(here, exe=[sys.executable, FAKE]) as cad:
+                self.assertEqual(cad.folder, os.path.abspath(here))
+                self.assertEqual(BuildPart("p", session=cad).project, os.path.abspath(here))
+        finally:
+            shutil.rmtree(here, ignore_errors=True)
+
+    def test_a_recording_build_never_writes_into_the_working_folder(self):
+        answer = {"ops": [{"result": {"features": {}}}],
+                  "parts": {"p": {"status": "created", "revision": "r1"}}}
+        s = Recorder(answer)
+        with BuildPart("p", session=s, take_over=True):
+            Box(1, 1, 1)
+        self.assertTrue(os.path.exists(os.path.join(s.folder, ".ryucad-build", "p.json")))
+        self.assertFalse(os.path.exists(os.path.join(os.getcwd(), ".ryucad-build")))
 
 
 if __name__ == "__main__":

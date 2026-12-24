@@ -30,8 +30,8 @@ class Package(unittest.TestCase):
         for name in ("BuildError", "NotSupported", "NotExpressible", "ParamInPython",
                      "HandEdited", "BuildFailed"):
             self.assertTrue(issubclass(getattr(build, name), ryucad.Error), name)
-        e = build.HandEdited("changed", {"chamfer1": "deleted"})
-        self.assertEqual(e.features, {"chamfer1": "deleted"})
+        e = build.HandEdited("changed", {"chamfer1": "deleted"}, {"chamfer1": "deleted"})
+        self.assertEqual((e.features, e.edits), ({"chamfer1": "deleted"},) * 2)
         self.assertEqual(str(e), "changed")
 
 

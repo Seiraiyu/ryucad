@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 import ryucad
-from ryucad.build import Box, BuildPart, HandEdited
+from ryucad.build import Box, BuildPart, HandEdited, NotSupported
 
 from build_support import Recorder
 
@@ -32,7 +32,8 @@ class Record(unittest.TestCase):
         shutil.rmtree(self.project, ignore_errors=True)
 
     def build(self, session, **kw):
-        with BuildPart("p", project=self.project, session=session, **kw):
+        session.folder = self.project
+        with BuildPart("p", session=session, **kw):
             Box(1, 1, 1)
 
     def record(self, revision="r1"):
@@ -61,11 +62,12 @@ class Record(unittest.TestCase):
     def test_a_hand_edit_is_refused_and_named(self):
         self.record("r1")
         conflict = ryucad.Conflict("conflict", "changed", {"op": 0})
-        s = Recorder(conflict, dry("p", "updated", {"box1": "unchanged",
+        s = Recorder(conflict, dry("p", "updated", {"box1": "updated",
                                                     "chamfer1": "deleted"}))
         with self.assertRaises(HandEdited) as e:
             self.build(s)
-        self.assertEqual(e.exception.features, {"chamfer1": "deleted"})
+        self.assertEqual(e.exception.features, {"box1": "updated", "chamfer1": "deleted"})
+        self.assertEqual(e.exception.edits, {"chamfer1": "deleted"})
         self.assertIn("chamfer1 would be deleted (not the script's)", str(e.exception))
         self.assertIn("take_over=True", str(e.exception))
         with open(self.file) as f:
@@ -80,6 +82,7 @@ class Record(unittest.TestCase):
         with self.assertRaises(HandEdited) as e:
             self.build(s)
         self.assertIn("no record", str(e.exception))
+        self.assertEqual(e.exception.edits, {})
         self.assertEqual(len(s.sent), 1)
 
     def test_take_over_builds_anyway(self):
@@ -90,6 +93,23 @@ class Record(unittest.TestCase):
         self.assertNotIn("expected_revision", s.sent[0][1]["ops"][0]["params"])
         with open(self.file) as f:
             self.assertEqual(json.load(f)["revision"], "r9")
+
+    def test_the_record_goes_to_the_sessions_project_root(self):
+        open(os.path.join(self.project, "ryucad.json"), "w").close()
+        sub = os.path.join(self.project, "parts")
+        os.makedirs(sub)
+        s = Recorder(dry("p", "created", {}), written("p", "r1", {}), folder=sub)
+        with BuildPart("p", session=s):
+            Box(1, 1, 1)
+        self.assertTrue(os.path.exists(self.file))
+        self.assertFalse(os.path.exists(os.path.join(os.getcwd(), ".ryucad-build", "p.json")))
+
+    def test_a_project_that_isnt_the_sessions_is_refused(self):
+        with self.assertRaises(NotSupported):
+            BuildPart("p", project=os.path.join(self.project, "elsewhere"),
+                      session=Recorder(folder=self.project))
+        same = BuildPart("p", project=self.project, session=Recorder(folder=self.project))
+        self.assertEqual(same.project, os.path.abspath(self.project))
 
     def test_a_failed_batch_keeps_the_old_record(self):
         self.record("r1")
