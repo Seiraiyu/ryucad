@@ -1756,6 +1756,23 @@ pub(crate) fn repair(
             )?;
         }
         ("id_collision", "keep_both") => keep_both(files, x, &planned, sides)?,
+        // ryueda 23.F (#1616): two new library components of one part;
+        // the dropped one's users name the kept one.
+        ("same_part", "keep_ours" | "keep_theirs") => {
+            let keep = planned["keep"].as_str().unwrap_or_default();
+            let drop = planned["drop"].as_str().unwrap_or_default();
+            files.remove(&format!("library/components/{drop}.json"));
+            let mut changed = Vec::new();
+            for (p, b) in files.iter() {
+                let Some(mut v) = json_of(b) else { continue };
+                if rename_refs(&mut v, "components", drop, keep) {
+                    changed.push((p.clone(), v));
+                }
+            }
+            for (p, v) in changed {
+                files.insert(p, crate::canonical::to_string(&v).into_bytes().into());
+            }
+        }
         // Board repairs (plan 14.C): each write the status planned.
         ("board_clash", "keep_ours" | "keep_theirs" | "unplace")
         | ("board_redundant" | "component_redundant", "drop_ours" | "drop_theirs") => {

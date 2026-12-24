@@ -11444,6 +11444,20 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                         w["message"].as_str().unwrap_or_default()
                     );
                 }
+                // Two new library components of one part (#1616): its
+                // message says how to settle it.
+                for w in a.result["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| w["kind"] == "same_part")
+                {
+                    eprintln!(
+                        "ryueda: note: {}: {}",
+                        w["id"].as_str().unwrap_or_default(),
+                        w["message"].as_str().unwrap_or_default()
+                    );
+                }
                 if a.result["clean"] != true {
                     failed = true;
                     let list = a.result["conflicts"]

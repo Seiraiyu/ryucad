@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 20] = [
     "value",
     "delete_edit",
     "order",
@@ -43,6 +43,7 @@ pub const KINDS: [&str; 19] = [
     "layout_whole",
     "board_redundant",
     "component_redundant",
+    "same_part",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
@@ -1053,6 +1054,7 @@ fn findings(
             crate::duplicate::plan(&mut x, working, &s, boards);
             warnings.push(x);
         }
+        warnings.extend(crate::duplicate::library_find(working, &s));
         for (id, check) in boards {
             if let Ok(c) = check {
                 warnings.extend(crate::board::redundant::judge(root, id, c, &s, full));
@@ -1288,7 +1290,7 @@ fn settle(
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
-            ("component_redundant", "repair") => {
+            ("component_redundant" | "same_part", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
             ("board_redundant", "repair") => {
@@ -1875,6 +1877,7 @@ pub(crate) mod tests {
             "merge_faults",
             "layout_whole",
             "board_redundant",
+            "same_part",
         ] {
             assert!(KINDS.contains(&k), "{k}");
         }
