@@ -663,6 +663,7 @@ fn route_by_id(
     }
     let search = search_of(ask, mode)?;
     let given_steps = !steps.is_empty();
+    let wide = search_layers_of(ask, &check.rules, &net, n, search && !given_steps)?;
     // An end on another layer: searched to by vias when search may run
     // (design 1358; ryueda 17.D's round), else refused as before. The
     // route as asked, on one layer, can't reach it, so isn't tried.
@@ -734,6 +735,7 @@ fn route_by_id(
         prefix: field(ask, "id").and_then(Value::as_str).map(str::to_owned),
         blind: check.preset.blind_vias,
         rule_layers: limit.as_ref().map(|(m, _, s)| (m.clone(), s.clone())),
+        search_layers: wide,
     };
     // An end only on layers the rule leaves out: no route can reach it.
     if let Some((mask, names, source)) = &limit
@@ -782,6 +784,7 @@ fn route_by_id(
     let mut best = narrower(None, &err);
     let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
     let mut repairs = 0usize;
+    let layers = searched_layers(session, &ctx)?;
     for (pitch, pass) in search_passes(session, &ctx)? {
         let walked = pass.mode != ctx.mode;
         let (guides, searched) = guides_of(session, &pass, 1 + SEARCH_ALTERNATIVES, pitch)?;
@@ -798,6 +801,7 @@ fn route_by_id(
                         "expanded": expanded,
                         "windows": windows,
                         "repairs": repairs,
+                        "layers": layers,
                         "pitch_nm": pitch,
                         "chose": k,
                         "alternatives": guides.len() - 1,
@@ -835,7 +839,7 @@ fn route_by_id(
     };
     Err(err.with(
         "searched",
-        json!({"tried": tried, "expanded": expanded, "windows": windows, "repairs": repairs, "pitch_nm": last}),
+        json!({"tried": tried, "expanded": expanded, "windows": windows, "repairs": repairs, "layers": layers, "pitch_nm": last}),
     ))
 }
 
@@ -863,6 +867,57 @@ pub(crate) struct Ctx {
     /// The layers the net's `layers_allowed` rule leaves it (ryueda
     /// 16.F), by index, and the rule's source; `None` when none limits it.
     pub(crate) rule_layers: Option<(Vec<bool>, String)>,
+    /// The layers the agent let a search use (`--search-layers`, ryueda
+    /// 24.A), by index; `None` for 17.D's rule (no plane layers).
+    pub(crate) search_layers: Option<Vec<usize>>,
+}
+
+/// `--search-layers` (ryueda 24.A): each name a copper layer of the
+/// board's, each one the net's `layers_allowed` rule routes on, and only
+/// where a search runs.
+fn search_layers_of(
+    ask: &Value,
+    rules: &super::rules::Rules,
+    net: &str,
+    n: usize,
+    searches: bool,
+) -> Result<Option<Vec<usize>>> {
+    let Some(v) = field(ask, "search_layers") else {
+        return Ok(None);
+    };
+    let known: Vec<String> = (0..n).map(|i| CopperLayer::at(i, n).short()).collect();
+    let names = v.as_array().ok_or_else(|| {
+        invalid(
+            "--search-layers is a list of copper layers",
+            "search_layers",
+        )
+    })?;
+    if !searches {
+        return Err(invalid(
+            "--search-layers names where a search may go, and no search runs (--search off, --mode strict, or waypoints or vias given)",
+            "search_layers",
+        ));
+    }
+    let mut out = Vec::new();
+    for name in names {
+        let text = name.as_str().unwrap_or_default();
+        let Some(l) = CopperLayer::parse(text).and_then(|c| c.index(n)) else {
+            return Err(invalid(
+                format!(
+                    "--search-layers: the board has no copper layer {text}; they are {}",
+                    known.join(", ")
+                ),
+                "search_layers",
+            )
+            .with("known", known));
+        };
+        off_rule(rules, net, n, l, "search_layers")?;
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out.sort_unstable();
+    Ok(Some(out))
 }
 
 /// A route of `net` on layer `l` its `layers_allowed` rule leaves out
@@ -1074,6 +1129,11 @@ fn candidates(
         Vec::new()
     };
     let mut repairs = 0usize;
+    let layers = if search {
+        searched_layers(session, ctx)?
+    } else {
+        Vec::new()
+    };
     let mut next = passes.into_iter();
     loop {
         if out.len() >= k {
@@ -1168,7 +1228,7 @@ fn candidates(
         "revision": session.project().boards[&ctx.id].revision,
         "dry_run": true,
         "candidates": list,
-        "searched": {"expanded": expanded, "windows": windows, "repairs": repairs, "pitch_nm": last},
+        "searched": {"expanded": expanded, "windows": windows, "repairs": repairs, "layers": layers, "pitch_nm": last},
     });
     if list_empty(&answer)
         && let Some(mut w) = why
@@ -1222,6 +1282,7 @@ impl Ctx {
             prefix: None,
             blind: check.preset.blind_vias,
             rule_layers: rule_layers(&check.rules, net, n).map(|(m, _, s)| (m, s)),
+            search_layers: None,
         }
     }
 }
@@ -1317,10 +1378,20 @@ pub(crate) fn search_passes(session: &mut Session, ctx: &Ctx) -> Result<Vec<(i64
 /// pad ends on every layer, so it doesn't count).
 pub(crate) fn search_layers(pours: &[super::pour::PourInfo], ctx: &Ctx) -> Vec<bool> {
     let mut allowed = vec![true; ctx.n];
-    for po in pours {
-        let l = po.layer;
-        if l > 0 && l + 1 < ctx.n && po.net != ctx.net && l != ctx.layer {
-            allowed[l] = false;
+    match &ctx.search_layers {
+        // The agent's word (ryueda 24.A): the layers named and the start's.
+        Some(named) => {
+            for (l, a) in allowed.iter_mut().enumerate() {
+                *a = named.contains(&l) || l == ctx.layer;
+            }
+        }
+        None => {
+            for po in pours {
+                let l = po.layer;
+                if l > 0 && l + 1 < ctx.n && po.net != ctx.net && l != ctx.layer {
+                    allowed[l] = false;
+                }
+            }
         }
     }
     let rule = |l: usize| ctx.rule_layers.as_ref().is_none_or(|(m, _)| m[l]);
@@ -1339,6 +1410,18 @@ pub(crate) fn search_layers(pours: &[super::pour::PourInfo], ctx: &Ctx) -> Vec<b
 
 /// The guide's routes for `ctx` at one lane pitch (design 1358): its
 /// search over the board's kept check.
+/// The layers a search of `ctx` may use, by short name (ryueda 24.A):
+/// the answer's `searched.layers`.
+fn searched_layers(session: &mut Session, ctx: &Ctx) -> Result<Vec<String>> {
+    let check = session.board_check(&ctx.id)?;
+    Ok(search_layers(&check.shapes.pours, ctx)
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| **a)
+        .map(|(l, _)| CopperLayer::at(l, ctx.n).short())
+        .collect())
+}
+
 pub(crate) fn guides_of(
     session: &mut Session,
     ctx: &Ctx,

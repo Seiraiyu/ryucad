@@ -13588,6 +13588,89 @@ fn board_route_searches_across_the_board() {
     assert!(v["searched"]["tried"].as_u64() >= Some(1), "{v}");
 }
 
+/// ryueda 24.A (question 2465): `--search-layers` lets a search use a
+/// plane layer, on the agent's word. Round 3's N_JP6_2 (JP6/2 to SW2/1),
+/// which its agent ran on in2 by hand, routes over top, bottom and in2,
+/// and the answer lists the layers it searched; without the flag the
+/// search keeps to top and bottom (17.D) and finds no way. Release only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli board_route_search_layers_lets_search_use_a_plane"
+)]
+fn board_route_search_layers_lets_search_use_a_plane() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "JP6/2",
+        "--to",
+        "SW2/1@p1",
+    ];
+    let mut wide = ask.to_vec();
+    wide.extend(["--search-layers", "top,bottom,in2"]);
+    let v = p.ok(&wide);
+    assert_eq!(
+        v["searched"]["layers"],
+        json!(["top", "in2", "bottom"]),
+        "{v}"
+    );
+    let (code, e) = p.both_in("board", &ask);
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(
+        e["error"]["details"]["searched"]["layers"],
+        json!(["top", "bottom"]),
+        "{e}"
+    );
+}
+
+/// ryueda 24.A: `--search-layers` names copper layers the board has and
+/// the net's rule allows, and only where a search runs; each refusal is
+/// `invalid_param` on `search_layers`.
+#[test]
+fn board_route_search_layers_refusals() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "J2/A5",
+        "--to",
+        "R3/1",
+        "--layer",
+        "top",
+    ];
+    let with = |extra: &[&'static str]| {
+        let mut a = ask.to_vec();
+        a.extend_from_slice(extra);
+        a
+    };
+    let e = p.fails(&with(&["--search-layers", "top,in7"]), "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "search_layers", "{e}");
+    assert_eq!(
+        e["details"]["known"],
+        json!(["top", "in1", "in2", "bottom"]),
+        "{e}"
+    );
+    let e = p.fails(
+        &with(&["--search-layers", "top,in2", "--search", "off"]),
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "search_layers", "{e}");
+    p.ok(&["board", "rules", "set", id, "layers_allowed=top,bottom"]);
+    let e = p.fails(&with(&["--search-layers", "top,in2"]), "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "search_layers", "{e}");
+    assert_eq!(e["details"]["allowed"], json!(["top", "bottom"]), "{e}");
+}
+
 /// ryueda 17.D's round 2 (its central finding): a route whose end is on
 /// another layer is searched across layers by vias, as design 1358 says,
 /// rather than refused up front with "add a via step"; candidates too.
