@@ -306,6 +306,41 @@ fn a_finding_s_show_frames_it() {
     for _ in 0..4 {
         h.step();
     }
+    let dump = |h: &Harness<'static, App>, when: &str| {
+        let a = h.state();
+        let f: Vec<String> = scene(a)
+            .map(|s| {
+                s.findings
+                    .iter()
+                    .map(|f| format!("{}{:?}", f.code, f.refs))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let shows = h.get_all_by_label("Show").count();
+        eprintln!(
+            "PROBE {when}: i={i}, {} scene findings {f:?}, {shows} Show buttons, selection {:?}",
+            f.len(),
+            a.opened().map(|w| w.selection.clone())
+        );
+    };
+    dump(&h, "before the click");
     h.get_all_by_label("Show").nth(i).unwrap().click();
+    h.step();
+    dump(&h, "one step after the click");
+    let start = Instant::now();
+    let mut last = None;
+    while start.elapsed() < Duration::from_secs(60) {
+        let sel = h.state().opened().map(|w| w.selection.clone());
+        if sel != last {
+            eprintln!("PROBE selection at {:?}: {sel:?}", start.elapsed());
+            last = sel;
+        }
+        if h.state().opened().is_some_and(|w| both(&w.selection)) {
+            break;
+        }
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    dump(&h, "at the end");
     frames(&mut h, |a| a.opened().is_some_and(|w| both(&w.selection)));
 }
