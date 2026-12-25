@@ -349,7 +349,7 @@ jobs:
       - if: matrix.part != 1
         # Timing bars out of this gate (release 13, the owner's choice A):
         # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
-        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars
+        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip the_bucks_queries_and_swap_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars
       # Plan 8.D: the RP2040's board replayed both ways, clean and exported
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
       - if: matrix.part != 1
