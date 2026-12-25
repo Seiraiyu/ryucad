@@ -915,14 +915,10 @@ fn searched_refusal(
     };
     let mut err;
     if let Some((steps, e)) = dropped.filter(|_| tried > 0) {
-        let by = e
-            .details
-            .get("by")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let by = stopped_by(&e);
         let shortfall = e.details.get("shortfall").cloned();
-        let mut b = json!({"steps": steps_json(&steps, n), "blocked_by": [by.clone()]});
+        let mut b =
+            json!({"steps": steps_json(&steps, n), "blocked_by": by.iter().collect::<Vec<_>>()});
         if let Some(s) = &shortfall {
             b["shortfall"] = s.clone();
         }
@@ -934,11 +930,14 @@ fn searched_refusal(
             }
             None => String::new(),
         };
+        let stopped = best_stopped(by.as_deref(), &e, &why);
         err = Error::new(
             Code::RouteBlocked,
-            format!("searched {tried} guides over {over}; the best stopped at {by}{why}"),
-        )
-        .with("by", by.as_str());
+            format!("searched {tried} guides over {over}; {stopped}"),
+        );
+        if let Some(by) = &by {
+            err = err.with("by", by.as_str());
+        }
     } else if let Some((e, pass)) = enclosed {
         let around = blocked_near(session, &pass, e.at, e.layer)?;
         let layer = CopperLayer::at(e.layer, n).short();
@@ -982,6 +981,26 @@ fn searched_refusal(
         (None, None) => "give a waypoint (--through) round the whole of what stopped it, or a via to another layer (--via X,Y --to-layer L); `ryueda board near` there shows what is close".to_owned(),
     };
     Ok(err.with("fix", fix).with("searched", searched))
+}
+
+/// What stopped a searched guide the router refused: `by`, or
+/// `blocked_by` for route_no_room (which may name nothing); an empty name
+/// is none.
+fn stopped_by(e: &Error) -> Option<String> {
+    ["by", "blocked_by"]
+        .iter()
+        .find_map(|k| e.details.get(*k).and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
+/// Where the best guide stopped, for the refusal's message: what stopped
+/// it, or the router's own words when nothing is named.
+fn best_stopped(by: Option<&str>, e: &Error, why: &str) -> String {
+    match by {
+        Some(by) => format!("the best stopped at {by}{why}"),
+        None => format!("the best was refused: {}{why}", e.message),
+    }
 }
 
 /// What lies within reach of a track of `ctx`'s width at `at` on `layer`,
@@ -2608,6 +2627,39 @@ mod added_tests {
             new_errors::<crate::board::drc::Finding>(&[], &[under(Severity::Error)]).len(),
             1
         );
+    }
+
+    /// #2099 review: a best guide refused route_no_room names what its
+    /// `blocked_by` holds, and nothing (no empty name, no message ending
+    /// "stopped at ") when that is null.
+    #[test]
+    fn a_best_refused_for_no_room_names_its_blocker_or_says_why() {
+        let no_room = |by: Option<&str>| {
+            Error::new(
+                Code::RouteNoRoom,
+                "no via place within 2000000 nm of the target",
+            )
+            .with("blocked_by", by)
+            .with("searched_nm", 2_000_000)
+        };
+        let e = no_room(Some("b:U1/3"));
+        assert_eq!(stopped_by(&e).as_deref(), Some("b:U1/3"));
+        assert_eq!(
+            best_stopped(stopped_by(&e).as_deref(), &e, ""),
+            "the best stopped at b:U1/3"
+        );
+        let e = no_room(None);
+        assert_eq!(stopped_by(&e), None);
+        let said = best_stopped(None, &e, "");
+        assert_eq!(
+            said,
+            "the best was refused: no via place within 2000000 nm of the target"
+        );
+        // An empty `by` (a pair's route_ambiguous) names nothing either.
+        let e = Error::new(Code::RouteAmbiguous, "sides").with("by", "");
+        assert_eq!(stopped_by(&e), None);
+        let e = Error::new(Code::RouteBlocked, "x").with("by", "b:R1");
+        assert_eq!(stopped_by(&e).as_deref(), Some("b:R1"));
     }
 }
 
