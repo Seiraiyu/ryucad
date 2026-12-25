@@ -416,16 +416,16 @@ sch_harness_unbundled exit 1 "Sch harness unbundled"
   harness str The harness, by its name.
   members arr Its members drawn as separate nets.
 
-import_footprint_kept exit 1 "Import footprint kept"
-  footprint str The library's footprint, kept as it was.
-  kept_as str The imported footprint, under its free ID.
-  components arr The library components that use the kept one.
-
 pin_unconnected exit 1 "Pin unconnected"
   pin str The schematic pin's number.
   pad str On a board: the footprint pad that pin lands on (ryueda 16.F).
   part str On a board: its part, by designator (ryueda 16.F).
   board str On a board: the board's ID (ryueda 16.F).
+
+import_footprint_kept exit 1 "Import footprint kept"
+  footprint str The library's footprint, kept as it was.
+  kept_as str The imported footprint, under its free ID.
+  components arr The library components that use the kept one.
 
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
