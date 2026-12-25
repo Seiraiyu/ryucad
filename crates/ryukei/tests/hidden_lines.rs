@@ -635,6 +635,36 @@ fn race_views_refuse_quickly() {
     assert!(slow.is_empty(), "refusals past {bar} s: {slow:?}");
 }
 
+/// ryukei 36.E (#2035): silhouettes ending tangent on their rims are met
+/// once, at the shared point. Race bodies 70, 184 and 204, from iso, had
+/// stretches uncertain about those points on main (2.1e-4, 7.0e-4 and
+/// 4.7e-5 of image length) and have none; bodies 26, 80 and 355, whose
+/// pairs main halved to its depth (2.2, 4.0 and 3.3 s on cox-worker-3,
+/// one thread), each draw in under 2 s: a guard, not a bar.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: race bodies")]
+fn race_tangent_ends_leave_nothing_unsure() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    let v = look(Vector3::new(1.0, -1.0, 1.0));
+    let bodies = ryukei_testkit::race::bodies(200);
+    pool.install(|| {
+        for i in [70, 184, 204] {
+            let p = view(&[at(&bodies[i])], &v, &ViewOptions::default()).unwrap();
+            let l = ryukei_testkit::projection::lengths(&p);
+            assert_eq!(l.uncertain, 0.0, "race {i}");
+        }
+        for i in [26, 80, 355] {
+            let start = std::time::Instant::now();
+            view(&[at(&bodies[i])], &v, &ViewOptions::default()).unwrap();
+            let secs = start.elapsed().as_secs_f64();
+            assert!(secs < 2.0, "race {i}: {secs:.2} s");
+        }
+    });
+}
+
 /// The crankcase twin with all nine bosses from the drawing's front, top
 /// and right (design 484): no piece the mesh contradicts, and at most a
 /// tenth of the pieces uncertain in each view (#643). The bosses come in
