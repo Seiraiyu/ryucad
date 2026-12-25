@@ -4,7 +4,7 @@
 //! can't be certified is halved; what stays uncertain is cut at its ends
 //! and flagged.
 
-use super::{Image, ImageCurve};
+use super::{Image, ImageCurve, tangent};
 use crate::geom::intersect2::{Meet2, view_crossings_in};
 use crate::geom::{Box2, Box3, Point3};
 use crate::intersect::broad::BoxTree;
@@ -134,26 +134,50 @@ fn meet(
         range: rb,
     };
     let (sa, sb) = (ra.map(|t| ma.apply(t)), rb.map(|t| mb.apply(t)));
-    match view_crossings_in((ca, sa), (cb, sb), tol, m) {
-        Some(found) => {
-            for meeting in found {
-                match meeting {
-                    Meet2::Point { ta, tb, .. } => {
-                        out.a.push(sub_a.param_of(ta));
-                        out.b.push(sub_b.param_of(tb));
-                    }
-                    Meet2::Overlap { ta, tb } => {
-                        let (pa, pb) = (
-                            sorted(ta.map(|s| sub_a.param_of(s))),
-                            sorted(tb.map(|s| sub_b.param_of(s))),
-                        );
-                        out.a.extend(pa);
-                        out.b.extend(pb);
-                        out.overlaps.push((pa, pb));
-                    }
+    // A tangent end decided once (ryukei 36.E, #2035), the rest met by
+    // the subdivision; any of the rest uncertain, the pair as it always
+    // was.
+    if let Some(c) = tangent::tangent_end((ca, sa), (cb, sb), tol, m) {
+        let mut met = Met::default();
+        met.a.push(sub_a.param_of(c.ta));
+        met.b.push(sub_b.param_of(c.tb));
+        // The stretches of `r` outside `n`, increasing.
+        let outside = |r: [f64; 2], n: [f64; 2]| {
+            let [lo, hi] = sorted(r);
+            [[lo, n[0]], [n[1], hi]]
+                .into_iter()
+                .filter(|s| s[0] < s[1])
+                .collect::<Vec<_>>()
+        };
+        // `a` outside its neighbourhood against all of `b`, and `a`'s
+        // neighbourhood against `b` outside its own.
+        let rest: Vec<([f64; 2], [f64; 2])> = outside(sa, c.na)
+            .into_iter()
+            .map(|s| (s, sorted(sb)))
+            .chain(outside(sb, c.nb).into_iter().map(|t| (c.na, t)))
+            .collect();
+        let mut whole = true;
+        for (s, t) in rest {
+            match view_crossings_in((ca, s), (cb, t), tol, m) {
+                Some(found) => record(found, &sub_a, &sub_b, &mut met),
+                None => {
+                    whole = false;
+                    break;
                 }
             }
         }
+        if whole {
+            out.a.extend(met.a);
+            out.b.extend(met.b);
+            out.overlaps.extend(met.overlaps);
+            return;
+        }
+        if m.halted() {
+            return;
+        }
+    }
+    match view_crossings_in((ca, sa), (cb, sb), tol, m) {
+        Some(found) => record(found, &sub_a, &sub_b, out),
         None if m.halted() => {}
         None if depth < MEET_DEPTH => {
             for ha in halves(ra) {
@@ -167,6 +191,28 @@ fn meet(
             out.b.extend(rb);
             out.a_unsure.push(ra);
             out.b_unsure.push(rb);
+        }
+    }
+}
+
+/// What the subdivision found on a pair of stretches, as cuts and
+/// overlaps in their 3D parameters.
+fn record(found: Vec<Meet2>, sub_a: &ImageCurve, sub_b: &ImageCurve, out: &mut Met) {
+    for meeting in found {
+        match meeting {
+            Meet2::Point { ta, tb, .. } => {
+                out.a.push(sub_a.param_of(ta));
+                out.b.push(sub_b.param_of(tb));
+            }
+            Meet2::Overlap { ta, tb } => {
+                let (pa, pb) = (
+                    sorted(ta.map(|s| sub_a.param_of(s))),
+                    sorted(tb.map(|s| sub_b.param_of(s))),
+                );
+                out.a.extend(pa);
+                out.b.extend(pb);
+                out.overlaps.push((pa, pb));
+            }
         }
     }
 }
@@ -199,6 +245,76 @@ mod tests {
             assert!((cuts[0] - 0.5).abs() < 1e-12);
         }
         assert!(ev.overlaps.is_empty());
+    }
+
+    /// A unit circle about `(0, 1)` over `range` as an image, its 3D
+    /// parameter its own, and `y = k x² / 4` over `x ∈ [0, 1]` from the
+    /// origin, tangent to the circle there (ryukei 36.E's fixtures).
+    fn rim_and_end(range: [f64; 2], k: f64) -> (ImageCurve, ImageCurve) {
+        use crate::geom::{Circle2, Curve2, Frame2, KnotVector, NurbsCurve2, Point2, Vector2};
+        use crate::project::ImageMap;
+        let f = Frame2::new(Point2::new(0.0, 1.0), Vector2::new(1.0, 0.0), true).unwrap();
+        let circle = Curve2::Circle2(Circle2::new(f, 1.0).unwrap());
+        let kv = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
+        let pts = [(0.0, 0.0), (0.5, 0.0), (1.0, k / 4.0)]
+            .map(|(x, y)| Point2::new(x, y))
+            .to_vec();
+        let par = Curve2::Nurbs2(std::sync::Arc::new(
+            NurbsCurve2::new(kv, pts, None).unwrap(),
+        ));
+        let image = |curve: Curve2, range: [f64; 2]| ImageCurve {
+            image: Image::Curve {
+                curve,
+                map: ImageMap::Affine([0.0, 1.0]),
+            },
+            range,
+        };
+        (image(circle, range), image(par, [0.0, 1.0]))
+    }
+
+    /// ryukei 36.E (#2035): a silhouette's image ending tangent on its
+    /// rim's is one touch, decided once: the rim cut at the shared point,
+    /// nothing unsure, no pair halved (a halving charges a unit a pair).
+    #[test]
+    fn a_silhouette_ending_tangent_on_its_rim_is_met_at_once() {
+        use core::f64::consts::FRAC_PI_2;
+        let (rim, end) = rim_and_end([-FRAC_PI_2 - 0.5, -FRAC_PI_2 + 0.5], 1.0);
+        let work = crate::work::Work::unlimited();
+        let m = Meter::new(&work);
+        let ev = events(&[(&rim, 1e-8), (&end, 1e-8)], &m);
+        assert!(ev.unsure.iter().all(Vec::is_empty), "{ev:?}");
+        assert!(ev.overlaps.is_empty(), "{ev:?}");
+        assert_eq!(ev.cuts[0].len(), 1, "{ev:?}");
+        // At the shared point itself, not a cluster's middle (main's touch
+        // was 1.2e-8 off it).
+        assert!((ev.cuts[0][0] + FRAC_PI_2).abs() < 1e-12, "{ev:?}");
+        assert_eq!(ev.cuts[1], vec![0.0], "{ev:?}");
+        assert!(work.spent() < 32, "{}", work.spent());
+    }
+
+    /// A tangent end and a crossing beyond its neighbourhood: both found,
+    /// the crossing where the curves cross, `(√3/2, 3/2)`.
+    #[test]
+    fn a_tangent_end_and_a_crossing_beyond_it_are_both_found() {
+        use core::f64::consts::{FRAC_PI_2, FRAC_PI_6};
+        let (rim, end) = rim_and_end([-FRAC_PI_2 - 0.5, FRAC_PI_6 + 0.5], 8.0);
+        let work = crate::work::Work::unlimited();
+        let m = Meter::new(&work);
+        let ev = events(&[(&rim, 1e-8), (&end, 1e-8)], &m);
+        assert!(ev.unsure.iter().all(Vec::is_empty), "{ev:?}");
+        let mut a = ev.cuts[0].clone();
+        a.sort_by(f64::total_cmp);
+        let mut b = ev.cuts[1].clone();
+        b.sort_by(f64::total_cmp);
+        assert_eq!(a.len(), 2, "{ev:?}");
+        assert!(
+            (a[0] + FRAC_PI_2).abs() < 1e-12 && (a[1] - FRAC_PI_6).abs() < 1e-9,
+            "{a:?}"
+        );
+        let x = 3f64.sqrt() / 2.0;
+        assert_eq!(b.len(), 2, "{ev:?}");
+        assert!(b[0] == 0.0 && (b[1] - x).abs() < 1e-9, "{b:?}");
+        assert!(work.spent() < 32, "{}", work.spent());
     }
 
     #[test]
