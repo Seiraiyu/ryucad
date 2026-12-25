@@ -685,6 +685,28 @@ mod tests {
         assert_eq!(g[0].vias, 0, "{g:?}");
     }
 
+    /// ryueda 24.A: a string-pulled shortcut is judged as the router lays
+    /// it (a 45° dogleg), not as the straight line between its ends.
+    #[test]
+    fn a_shortcut_is_judged_as_its_dogleg() {
+        let (from, to) = (P::new(0, 0), P::new(10 * MM, 3 * MM));
+        // Where the 45° leg's corner lands, well clear of the straight line.
+        let corner = leg(from, to, Posture::Straight, Corners::Deg45)[1];
+        assert_eq!(corner, P::new(7 * MM, 0));
+        let w = Pads(vec![pad(1, corner.x, corner.y)]);
+        let mut s = search(from, to, 1);
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert!(
+            !g[0].steps.is_empty(),
+            "the dogleg would cross the pad: {g:?}"
+        );
+        s.corners = Corners::Any;
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(g[0].steps, vec![], "a straight leg shortcuts: {g:?}");
+    }
+
     #[test]
     fn a_short_obstacle_is_walked_round_on_one_layer() {
         let w = Pads(vec![pad(1, 5 * MM, 0)]);
