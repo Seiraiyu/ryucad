@@ -443,7 +443,20 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         if nearest.is_none_or(|(d, _)| h < d) {
             *nearest = Some((h, c));
         }
-        if (x, y) == goal && s.ends.contains(&l) {
+        // The end's own leg: judged as laid where no planar step onto the
+        // end judged it, that is from the exact start (its cell is the
+        // end's) or from a via onto the end's layer (fuzz route, #2099).
+        let arrived = (x, y) == goal && s.ends.contains(&l) && {
+            let a = if c == start {
+                Some(s.from)
+            } else if from.get(&c).is_some_and(|p| p.2 != l) {
+                Some(g.at(x, y))
+            } else {
+                None
+            };
+            g.optimistic || a.is_none_or(|a| g.leg_clear(a, s.to, l))
+        };
+        if arrived {
             let mut path = vec![c];
             let mut at = c;
             while let Some(p) = from.get(&at) {
@@ -510,6 +523,10 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
                 continue;
             }
             if !g.via(x, y, l, m) {
+                continue;
+            }
+            // A via at the start's cell: the start's leg to it, as laid.
+            if c == start && !g.optimistic && !g.leg_clear(s.from, g.at(x, y), l) {
                 continue;
             }
             next.push((nc, via_cost));
@@ -1188,6 +1205,57 @@ mod tests {
             polyline(&s, &[(0, 0, 0)], s.pitch),
             [P::new(0, 0), P::new(100_000, 0)]
         );
+    }
+
+    /// The fuzzer's crash-7b8a7f0a (route, #2099 review): ends 0.1 mm
+    /// apart in one 0.4 mm cell, beside a pad their straight leg is too
+    /// close to. The search gave the empty guide unjudged, which the walk
+    /// refuses; a guide is only one the walk lays.
+    #[test]
+    fn ends_in_one_cell_give_no_guide_the_walk_refuses() {
+        let w = Pads(vec![Item {
+            key: 200,
+            net: Some(30),
+            layer: 0,
+            fixed: true,
+            blocks: Blocks::All,
+            body: Body::stroke(P::new(500_000, 0), P::new(1_000_000, 0), 600_000),
+        }]);
+        let mut s = search(P::new(0, 0), P::new(0, 100_000), 2);
+        s.ends = vec![0, 1];
+        s.candidates = 2;
+        s.bounds = Rect::new(
+            P::new(-1_000_000, -1_000_000),
+            P::new(21_000_000, 21_000_000),
+        );
+        let (gs, _) = guides(&s, &w, &Flat(150_000));
+        let ask = crate::route::Ask {
+            net: 1,
+            from: s.from,
+            to: s.to,
+            layer: 0,
+            steps: vec![],
+            corners: Corners::Deg45,
+            posture: Posture::Straight,
+            radius: 500_000,
+            width: vec![200_000; 2],
+            via_diameter: 600_000,
+            grid: 50_000,
+            via_search: 1_000_000,
+            via_prefer: None,
+            detour_factor: 4,
+            mode: crate::route::Mode::Walkaround,
+            caps: crate::shove::Caps::DEFAULT,
+        };
+        assert!(crate::route::route(&ask, &w, &Flat(150_000)).is_err());
+        for g in gs {
+            let mut t = ask.clone();
+            t.steps = g.steps.clone();
+            assert!(
+                crate::route::route(&t, &w, &Flat(150_000)).is_ok(),
+                "a guide the walk refuses: {g:?}"
+            );
+        }
     }
 
     #[test]
