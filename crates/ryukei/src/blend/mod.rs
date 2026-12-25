@@ -204,7 +204,7 @@ pub(crate) fn neutral_in(
     let nblends: Vec<EdgeBlend> = blends.iter().map(|b| b.renamed(&at)).collect();
     let nk = neutral::blend_key();
     let from: BTreeMap<Name, Name> = to.iter().map(|(o, n)| (*n, *o)).collect();
-    neutral::wrapped_with_recipes(
+    neutral::wrapped_from(
         key,
         nk,
         &from,

@@ -105,18 +105,23 @@ impl<'a> Back<'a> {
 
 /// `op`, run on `body` renamed by `to` (its input in neutral names; empty
 /// for a heal, whose input has none), recorded; its body and journal
-/// named as `key` names them. A name the body holds that is neither an
-/// input's nor recorded is a kernel fault (`Error::Topology`), never a
+/// named as `key` names them, its recipes written again as `key`'s run
+/// would have written them (ryukei 31.C, #1824): a recipe the run derived
+/// names its key and parents as the caller's, a parent's recipe inlined
+/// by the same rule, taken from the run or from `inputs` (the operands in
+/// neutral names; none for a heal). A name the body holds that is neither
+/// an input's nor recorded is a kernel fault (`Error::Topology`), never a
 /// silent fallback. A refusal's names are renamed back too.
 pub(crate) fn wrapped<T>(
     key: OpKey,
     neutral: OpKey,
     to: &BTreeMap<Name, Name>,
+    inputs: &[&Body],
     op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
     rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
 ) -> Result<(Body, Journal, T), Error> {
     let from: BTreeMap<Name, Name> = to.iter().map(|(old, new)| (*new, *old)).collect();
-    wrapped_from(key, neutral, &from, op, rename)
+    wrapped_from(key, neutral, &from, inputs, op, rename)
 }
 
 /// [`wrapped`], given the way back: each neutral name to the input name
@@ -126,34 +131,7 @@ pub(crate) fn wrapped_from<T>(
     key: OpKey,
     neutral: OpKey,
     from: &BTreeMap<Name, Name>,
-    op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
-    rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
-) -> Result<(Body, Journal, T), Error> {
-    wrap(key, neutral, from, None, op, rename)
-}
-
-/// [`wrapped_from`], the result's recipes written again as `key`'s run
-/// would have written them (ryukei 31.C): a recipe the run derived names
-/// its key and parents as the caller's, a parent's recipe inlined by the
-/// same rule, taken from the run or from `inputs` (the operands in
-/// neutral names). Blends and booleans ask for it; heals and re-trims
-/// don't yet (#1824).
-pub(crate) fn wrapped_with_recipes<T>(
-    key: OpKey,
-    neutral: OpKey,
-    from: &BTreeMap<Name, Name>,
     inputs: &[&Body],
-    op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
-    rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
-) -> Result<(Body, Journal, T), Error> {
-    wrap(key, neutral, from, Some(inputs), op, rename)
-}
-
-fn wrap<T>(
-    key: OpKey,
-    neutral: OpKey,
-    from: &BTreeMap<Name, Name>,
-    inputs: Option<&[&Body]>,
     op: impl FnOnce() -> Result<(Body, Journal, T), Error>,
     rename: impl FnOnce(T, &dyn Fn(Name) -> Name) -> T,
 ) -> Result<(Body, Journal, T), Error> {
@@ -168,9 +146,7 @@ fn wrap<T>(
     {
         return Err(Error::Topology(TopologyError::Inconsistent));
     }
-    if let Some(inputs) = inputs {
-        recipes_back(&mut body, &seen, &back, inputs);
-    }
+    recipes_back(&mut body, &seen, &back, inputs);
     let body = body
         .renamed(f)
         .ok_or(Error::Topology(TopologyError::Inconsistent))?;
@@ -295,6 +271,7 @@ mod tests {
             key,
             neutral,
             &to,
+            &[],
             || Ok((nb.clone(), Journal::new(), ())),
             |(), _| (),
         )
@@ -307,6 +284,7 @@ mod tests {
             key,
             neutral,
             &to,
+            &[],
             || {
                 let mut out = nb.clone();
                 let n = made(neutral, to[&kept]);
@@ -322,6 +300,7 @@ mod tests {
             key,
             neutral,
             &to,
+            &[],
             || {
                 let mut out = nb.clone();
                 out.rename(EntityId::Face(f0), Name::from_u128(77));
@@ -335,6 +314,7 @@ mod tests {
             key,
             neutral,
             &to,
+            &[],
             || Err(crate::TweakError::HealAmbiguous { face: to[&kept] }.into()),
             |(), _| (),
         );
@@ -361,6 +341,7 @@ mod tests {
             OpKey(5),
             boolean_key(),
             &from,
+            &[],
             || Ok((nb.clone(), Journal::new(), ())),
             |(), _| (),
         )
