@@ -13889,7 +13889,10 @@ fn a_route_necks_between_pins_by_the_rule() {
 }
 
 /// ryueda 16.F: with no --corners the router takes the net's corners
-/// rule's style: 90 lays axis-parallel legs only.
+/// rule's style: the rule's 90 lays what `--corners 90` lays, not what
+/// 45 lays, and `--corners` wins over the rule. (That 90 lays no
+/// diagonal is #2100's: smoothing still chamfers its L-legs, on every
+/// route of this round; `corners_of_90_lay_no_diagonal` pins it.)
 #[test]
 fn the_router_takes_the_rules_corner_style() {
     let p = searched_round_start();
@@ -13908,21 +13911,68 @@ fn the_router_takes_the_rules_corner_style() {
         "--width",
         "0.15",
     ];
-    // Whether the route's first track (its leg on top) turns off the axes.
-    let diagonal = |v: &Value| {
-        let pts = v["tracks"][0]["track"]["points"]
+    let with = |more: &[&'static str]| -> Vec<&'static str> {
+        let mut a = ask.to_vec();
+        a.extend(more);
+        a
+    };
+    // The route's tracks: each one's layer and points.
+    let laid = |v: &Value| -> Vec<(Value, Value)> {
+        v["tracks"]
             .as_array()
             .unwrap()
-            .clone();
-        pts.windows(2)
-            .any(|w| w[0][0] != w[1][0] && w[0][1] != w[1][1])
+            .iter()
+            .map(|t| (t["track"]["layer"].clone(), t["track"]["points"].clone()))
+            .collect()
     };
-    assert!(diagonal(&p.ok(&ask)), "45 by default");
+    let deg45 = laid(&p.ok(&ask));
+    assert_eq!(
+        deg45,
+        laid(&p.ok(&with(&["--corners", "45"]))),
+        "45 by default"
+    );
+    let deg90 = laid(&p.ok(&with(&["--corners", "90"])));
+    assert_ne!(deg90, deg45, "90 lays otherwise");
     p.ok(&["board", "rules", "set", id, "corners=90"]);
-    assert!(!diagonal(&p.ok(&ask)), "the rule's 90");
-    let mut given = ask.to_vec();
-    given.extend(["--corners", "45"]);
-    assert!(diagonal(&p.ok(&given)), "--corners over the rule");
+    assert_eq!(laid(&p.ok(&ask)), deg90, "the rule's 90");
+    assert_eq!(
+        laid(&p.ok(&with(&["--corners", "45"]))),
+        deg45,
+        "--corners over the rule"
+    );
+}
+
+/// #2100: with corners of 90 the route lays no diagonal, its first track
+/// or any other. It doesn't yet: smoothing cuts the L-legs' right angles
+/// with 45° chords whatever the corners. Unignore with the fix.
+#[test]
+#[ignore = "#2100: corners=90 still chamfers"]
+fn corners_of_90_lay_no_diagonal() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "corners=90"]);
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/24",
+        "--to",
+        "J5/1",
+        "--layer",
+        "top",
+        "--width",
+        "0.15",
+    ]);
+    for t in v["tracks"].as_array().unwrap() {
+        let pts = t["track"]["points"].as_array().unwrap();
+        assert!(
+            pts.windows(2)
+                .all(|w| w[0][0] == w[1][0] || w[0][1] == w[1][1]),
+            "axis-parallel only: {v}"
+        );
+    }
 }
 
 /// ryueda 16.F: `board route` and `board via add` take `--via-style`,

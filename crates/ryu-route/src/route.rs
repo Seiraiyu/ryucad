@@ -499,46 +499,67 @@ mod tests {
 
     #[test]
     fn a_cut_is_refused_only_where_it_crosses_a_movable_centreline() {
-        // Shove mode, right angles, (0,0) to (10,10) mm. Net 2's movable
-        // V overlaps the diagonal with its apex copper, but its
-        // centreline never meets it: the diagonal is laid and the V
-        // pushed aside, as before ryueda 24.A.
-        let v = |key, pts: Vec<P>| Movable::Track {
-            key,
+        // Shove mode: a right angle (0,0)-(10,0)-(10,10) mm smoothed. Net
+        // 2's movable V overlaps the 45° chord with its apex copper, but
+        // its centreline never meets it: the chord is laid (and the V
+        // shoved after), as before ryueda 24.A.
+        let v = |pts: Vec<P>| Movable::Track {
+            key: 1,
             net: 2,
             layer: 0,
             pts,
             width: 200_000,
             radius: 0,
         };
+        let corner = || {
+            vec![Leg {
+                layer: 0,
+                pts: vec![
+                    P::new(0, 0),
+                    P::new(10_000_000, 0),
+                    P::new(10_000_000, 10_000_000),
+                ],
+                keep: vec![],
+            }]
+        };
         let mut a = ask(false, vec![], P::new(10_000_000, 10_000_000));
         a.mode = Mode::Shove;
+        let smoothed = |a: &Ask, w: &Tracks| {
+            runs(a, corner(), &FixedOnly(w), w, &Flat(150_000)).unwrap()[0]
+                .pts
+                .clone()
+        };
+        let overlapping = Tracks(
+            vec![v(vec![
+                P::new(7_000_000, 3_000_000),
+                P::new(5_200_000, 5_000_000),
+                P::new(9_000_000, 7_000_000),
+            ])],
+            vec![],
+        );
+        assert_eq!(
+            smoothed(&a, &overlapping),
+            [P::new(0, 0), P::new(10_000_000, 10_000_000)],
+            "the chord"
+        );
+        // A track whose centreline crosses the chord: the cut would end
+        // in `Crosses`, so the corner is kept.
+        let crossing = Tracks(
+            vec![v(vec![
+                P::new(3_000_000, 7_000_000),
+                P::new(7_000_000, 3_000_000),
+            ])],
+            vec![],
+        );
+        assert_eq!(smoothed(&a, &crossing).len(), 3, "the corner");
+        // Through `route`, as main laid it: corners of 90 make the right
+        // angle, smoothing cuts it, and the V is shoved aside.
         a.corners = Corners::Deg90;
-        let w = Tracks(
-            vec![v(
-                1,
-                vec![
-                    P::new(7_000_000, 3_000_000),
-                    P::new(5_200_000, 5_000_000),
-                    P::new(9_000_000, 7_000_000),
-                ],
-            )],
-            vec![],
-        );
-        let r = route(&a, &w, &Flat(150_000)).unwrap();
-        assert_eq!(r.runs[0].pts, [a.from, a.to], "the diagonal");
+        let r = route(&a, &overlapping, &Flat(150_000)).unwrap();
+        assert_eq!(r.runs[0].pts, [a.from, a.to], "the chord");
         assert_eq!(r.shoved.len(), 1, "the V pushed aside");
-        // A track whose centreline crosses the diagonal: the cut would
-        // end in `Crosses`, so the corner is kept and nothing is shoved.
-        let w = Tracks(
-            vec![v(
-                1,
-                vec![P::new(3_000_000, 7_000_000), P::new(7_000_000, 3_000_000)],
-            )],
-            vec![],
-        );
-        let r = route(&a, &w, &Flat(150_000)).unwrap();
-        assert_eq!(r.runs[0].pts.len(), 3, "a corner: {:?}", r.runs[0].pts);
+        let r = route(&a, &crossing, &Flat(150_000)).unwrap();
+        assert_eq!(r.runs[0].pts.len(), 3, "the corner: {:?}", r.runs[0].pts);
         assert!(r.shoved.is_empty());
     }
 
