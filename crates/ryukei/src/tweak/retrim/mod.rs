@@ -269,6 +269,7 @@ fn neutrally(
         key,
         nk,
         &to,
+        &[&nb],
         || f(nk, &nb, &to).map(|(b, j)| (b, j, ())),
         |(), _| (),
     )

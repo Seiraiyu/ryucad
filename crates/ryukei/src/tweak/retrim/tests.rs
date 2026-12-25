@@ -3122,8 +3122,10 @@ fn a_wrapped_retrim_writes_the_callers_recipes() {
         assert_eq!(encode_journal(&wj), encode_journal(&dj), "case {k}");
         derived += db
             .faces()
-            .filter(|&f| b.by_name(db.faces[f].name).is_none())
-            .filter(|&f| db.recipe(db.faces[f].name).is_some())
+            .map(|f| db.faces[f].name)
+            .chain(db.edges().map(|e| db.edges[e].name))
+            .chain(db.vertices().map(|v| db.vertices[v].name))
+            .filter(|&n| b.by_name(n).is_none() && db.recipe(n).is_some())
             .count();
         let recipes = |x: &Body| -> Vec<(String, String)> {
             let mut v: Vec<(String, String)> = x
@@ -3139,6 +3141,6 @@ fn a_wrapped_retrim_writes_the_callers_recipes() {
         assert_eq!(recipes(&wb), recipes(&db), "case {k}");
         assert_eq!(encode_body(&wb), encode_body(&db), "case {k}");
     }
-    // Some made face carries a recipe, or the test proves nothing.
+    // Some made name carries a recipe, or the test proves nothing.
     assert!(derived > 0, "{derived}");
 }
