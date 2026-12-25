@@ -136,7 +136,7 @@ fuzz_target!(|data: &[u8]| {
                 layer: 0,
                 steps: vec![],
                 corners: [Corners::Deg45, Corners::Arc, Corners::Deg90][(b.next() % 3) as usize],
-                posture: Posture::Straight,
+                posture: [Posture::Straight, Posture::Diagonal][(b.next() % 2) as usize],
                 radius: 500_000,
                 width: vec![200_000; 2],
                 via_diameter: 600_000,
@@ -163,13 +163,16 @@ fuzz_target!(|data: &[u8]| {
                 // ryueda 17.B: refused, the guide's steps route clear or
                 // are refused in turn.
                 Err(_) if ask.mode != Mode::Strict => {
+                    // The layers the search may use (ryueda 24.A's
+                    // --search-layers): the start's always.
+                    let both = b.next() % 2 == 0;
                     let s = ryu_route::search::Search {
                         net: 1,
                         from: ask.from,
                         to: ask.to,
                         layer: 0,
-                        ends: vec![0, 1],
-                        allowed: vec![true; 2],
+                        ends: if both { vec![0, 1] } else { vec![0] },
+                        allowed: vec![true, both],
                         width: ask.width.clone(),
                         via_diameter: ask.via_diameter,
                         via_span: Some((0, 1)),
@@ -182,10 +185,26 @@ fuzz_target!(|data: &[u8]| {
                     };
                     let (gs, _) = ryu_route::search::guides(&s, &w, &F);
                     for g in gs {
+                        assert!(both || g.layers.iter().all(|&l| l == 0), "{g:?}");
                         let mut t = ask.clone();
                         t.steps = g.steps;
-                        if let Ok(got) = route(&t, &w, &F) {
-                            clear(&got);
+                        match route(&t, &w, &F) {
+                            Ok(got) => clear(&got),
+                            // ryueda 24.A: the search sees the board as the
+                            // walk does, so the walk lays every guide. Not
+                            // in shove mode: a shove chain reaching a pad
+                            // refuses there, and ryueda repairs it by a
+                            // walkaround search.
+                            Err(e) => assert!(
+                                ask.mode == Mode::Shove
+                                    || !matches!(
+                                        e,
+                                        ryu_route::walk::Refusal::Blocked { .. }
+                                            | ryu_route::walk::Refusal::Ambiguous { .. }
+                                            | ryu_route::walk::Refusal::NoRoom { .. }
+                                    ),
+                                "a guide the walk refuses: {e:?}"
+                            ),
                         }
                     }
                 }
