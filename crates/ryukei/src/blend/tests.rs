@@ -133,6 +133,31 @@ pub(crate) fn slanted() -> Body {
         .0
 }
 
+/// An elliptic prism, semi-axes 2 along `x` and 1 along `y`, from `z = 0`
+/// to `1`: its rims are ellipses whose least curvature radius is 0.5.
+pub(crate) fn elliptic() -> Body {
+    use crate::geom::{Curve2, Ellipse2, Frame, Frame2, Point2, Point3, Vector2, Vector3};
+    use crate::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let f = Frame2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0), true).unwrap();
+    let curve = Curve2::Ellipse2(Ellipse2::new(f, 2.0, 1.0).unwrap());
+    let z = Vector3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::ORIGIN, z, Vector3::new(1.0, 0.0, 0.0)).unwrap();
+    let profile = ValidProfile::new(Profile {
+        frame,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: vec![Segment {
+                key: SegmentKey(10),
+                curve,
+                t0: 0.0,
+                t1: core::f64::consts::TAU,
+            }],
+        }],
+    })
+    .unwrap();
+    extrude(OpKey(1), &profile, z, 0.0, 1.0).unwrap().0
+}
+
 /// A shaft of radius 1 along `x` from `-2` to `2`, and a boss of radius
 /// 0.5 along `z` standing on it to `z = 2`, united: the foot is a closed
 /// curve where two cylinders cross, fitted.
@@ -194,4 +219,40 @@ fn two_pipes_meet_through_the_general_tracer() {
         panic!("coincident")
     };
     assert!(!branches.is_empty());
+}
+
+/// A flip whose chain can't be partialled keeps the chain's first
+/// refusal: only the meter's own stop answers for itself (#1858 item 2).
+#[test]
+fn a_failed_flip_keeps_the_first_refusal() {
+    use crate::Error;
+    use crate::blend::BlendError;
+    use crate::work::{Meter, Work};
+    let at = Name::from_u128(0x1858);
+    // unmetered: a test of the decision alone, on a meter that never stops.
+    let free = Meter::free();
+    for e in [
+        Error::from(BlendError::Uncertain { at }),
+        Error::from(BlendError::Unsupported { at }),
+        Error::from(BlendError::Overflow { edge: at, face: at }),
+    ] {
+        assert_eq!(super::flip_failed(e, &free), None);
+    }
+    for e in [
+        Error::Cancelled,
+        Error::BudgetExceeded {
+            spent: 2,
+            budget: 1,
+        },
+    ] {
+        assert_eq!(super::flip_failed(e.clone(), &free), Some(e));
+    }
+    // A meter past its budget: whatever the flip answered, the stop is
+    // the meter's.
+    let w = Work::unlimited().with_budget(0);
+    let m = Meter::new(&w);
+    let _ = m.charge(1);
+    assert!(m.halted());
+    let e = Error::from(BlendError::Uncertain { at });
+    assert_eq!(super::flip_failed(e.clone(), &m), Some(e));
 }

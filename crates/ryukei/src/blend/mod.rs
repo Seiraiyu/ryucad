@@ -230,6 +230,15 @@ pub(crate) fn blend_in(
     Ok((out, stage::compose(&before, &journals, &aliases)))
 }
 
+/// What a flip whose chain can't be partialled answers (#1858 item 2):
+/// the meter's own stop (a cancel or the budget) answers for itself;
+/// any other refusal of the flip is `None`, so the chain's first
+/// refusal stands.
+fn flip_failed(e: Error, meter: &Meter) -> Option<Error> {
+    let stopped = meter.halted() || matches!(e, Error::Cancelled | Error::BudgetExceeded { .. });
+    stopped.then_some(e)
+}
+
 /// The end edges a stage made, by the names of the vertices taken away
 /// there.
 type Ends = Vec<(Name, Name)>;
@@ -293,7 +302,13 @@ fn once(
         let Some(flipped) = chains[ci].flipped(specs) else {
             continue;
         };
-        let parts = plan::partials(body, specs, &flipped, meter)?;
+        let parts = match plan::partials(body, specs, &flipped, meter) {
+            Ok(parts) => parts,
+            Err(e) => match flip_failed(e, meter) {
+                Some(e) => return Err(e),
+                None => continue,
+            },
+        };
         if let Ok(q) = plan::finish(body, specs, &flipped, ci, parts, &near, meter) {
             *p = Ok(q);
             chains[ci] = flipped;

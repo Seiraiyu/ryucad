@@ -1771,6 +1771,45 @@ fn fillet_trims_section(golden: &mut Golden) {
     }
 }
 
+/// ryukei 34.A's fillet pipes past half their curvature (#1835): an
+/// elliptic prism's top rim (semi-axes 2 and 1, least curvature radius
+/// 0.5) filleted at 0.4, a pipe banded between its feet, and at 0.2, a
+/// whole turn, at the origin and placed off it, turned about z. Both
+/// build; the body, its journal's length and its mesh.
+fn fillet_pipe_bands_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    let mut s = golden.section("fillet_pipe_bands");
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    let off =
+        Rigid::translation(Vector3::new(1.25, -0.325, 0.5)).then_after(&Rigid::rotation(z, 2.5));
+    let key = OpKey(0x3441);
+    for place in [Rigid::IDENTITY, off] {
+        let b = ryukei_testkit::blend_bytes::elliptic_prism(2.0, 1.0, 1.0, &place).unwrap();
+        let back = place.inverse();
+        let rim = b
+            .edges()
+            .find(|&e| {
+                let x = b.edge(e).unwrap();
+                let up = back.apply_point(b.vertex(x.start).unwrap().point);
+                matches!(b.curve(x.curve), Some(Curve::Ellipse(_))) && up.z > 0.5
+            })
+            .unwrap();
+        for radius in [0.4, 0.2] {
+            let blends = [EdgeBlend {
+                edge: b.edge(rim).unwrap().name,
+                kind: BlendKind::Fillet { radius },
+            }];
+            let (r, journal) = blend(key, &b, &blends).expect("both sizes build");
+            s.str(&r.dump());
+            s.u64(journal.events().len() as u64);
+            hash_mesh(
+                &mut s,
+                &tessellate(&r, &MeshParams::new(2e-2, 0.5)).unwrap(),
+            );
+        }
+    }
+}
+
 fn corners_section(golden: &mut Golden) {
     use FaceRole::*;
     use ryukei::blend::{BlendKind, Chamfer, EdgeBlend, blend};
@@ -4558,6 +4597,7 @@ sections! {
     fillet_runs => fillet_runs_section,
     fillet_ends => fillet_ends_section,
     fillet_trims => fillet_trims_section,
+    fillet_pipe_bands => fillet_pipe_bands_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

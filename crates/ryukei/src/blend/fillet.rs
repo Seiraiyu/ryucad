@@ -3,8 +3,11 @@
 //! with frames that keep the spine's parameter (and a cylinder's seam
 //! opposite the middle of the section); along any other spine a
 //! [`Pipe`] anchored on an analytic face, or on any face through its
-//! rail's pcurve, so its `θ = 0` is the rail on that face. A closed fitted spine is made periodic first, so a fillet
-//! all round a closed edge is a closed tube with no seam edge.
+//! rail's pcurve, so its `θ = 0` is the rail on that face. Where the
+//! whole turn folds past the spine's curvature, the pipe is banded
+//! between the feet (#1835). A closed fitted spine is made periodic
+//! first, so a fillet all round a closed edge is a closed tube with no
+//! seam edge.
 
 use super::spine::Spine;
 use crate::geom::{Circle, Curve, Cylinder, Frame, Pipe, Point3, Revolution, Surface, Torus};
@@ -36,14 +39,49 @@ pub(crate) fn fillet_surface(
     feet: [crate::geom::Point3; 2],
 ) -> Result<(Surface, Sense), SurfaceFail> {
     let pipe = |curve: Curve| {
-        let p = if anchor.frame().is_some() {
-            Pipe::new(curve, spine.radius, anchor.clone())
-        } else {
-            let (pc, map) = &spine.pcurves[k];
-            Pipe::on_rail(curve, spine.radius, anchor.clone(), pc.clone(), *map)
+        let made = |curve: Curve, folding: bool| {
+            if anchor.frame().is_some() {
+                if folding {
+                    Pipe::new_folding(curve, spine.radius, anchor.clone())
+                } else {
+                    Pipe::new(curve, spine.radius, anchor.clone())
+                }
+            } else {
+                let (pc, map) = &spine.pcurves[k];
+                if folding {
+                    Pipe::on_rail_folding(curve, spine.radius, anchor.clone(), pc.clone(), *map)
+                } else {
+                    Pipe::on_rail(curve, spine.radius, anchor.clone(), pc.clone(), *map)
+                }
+            }
         };
-        p.map(|p| Surface::Pipe(Arc::new(p)))
-            .map_err(|_| SurfaceFail::TooLarge)
+        let p = match made(curve.clone(), false) {
+            Ok(p) => p,
+            // Past half the edge's curvature radius the whole turn folds,
+            // but the section between the feet may not: the pipe over the
+            // band of θ the feet span, certified there (#1835).
+            Err(_) => {
+                let raw = made(curve.clone(), true).map_err(|_| SurfaceFail::TooLarge)?;
+                let [d0, d1] = curve.domain();
+                let params = (0..=64).map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0);
+                let band = raw
+                    .band_spanned(params, |t| {
+                        let c = spine.curve.point(t);
+                        [spine.foot(0, t) - c, spine.foot(1, t) - c]
+                    })
+                    .ok_or(SurfaceFail::TooLarge)?;
+                let banded = raw.banded(band).map_err(|_| SurfaceFail::TooLarge)?;
+                // Only a pipe that carries the feet (the rails) is the
+                // fillet: one displaced from them (#2048, NIST FTC 07's
+                // spline chain) is refused, as before 34.A.
+                let params = (0..=64).map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0);
+                if !within_reach(feet_off(&banded, spine, params), spine.radius) {
+                    return Err(SurfaceFail::TooLarge);
+                }
+                banded
+            }
+        };
+        Ok(Surface::Pipe(Arc::new(p)))
     };
     let sense = if spine.convex {
         Sense::Forward
@@ -132,6 +170,44 @@ fn band(c: &Circle, r: f64, feet: [Point3; 2]) -> Result<Surface, SurfaceFail> {
     Revolution::new(*f, Curve::Nurbs(Arc::new(arc)))
         .map(|s| Surface::Revolution(Arc::new(s)))
         .map_err(|_| SurfaceFail::TooLarge)
+}
+
+/// How far, as a fraction of the radius, a banded pipe's feet may lie
+/// from it (#2048). #1835's banded fillets carry theirs to under 2e-4
+/// of the radius (1.5e-7 m at 1 mm, the pedestal's); the displaced pipe
+/// of #2048 missed by 3.4 radii.
+const FEET_REACH: f64 = 1e-3;
+
+/// The farthest a fillet's feet lie from `pipe` at `params` of its
+/// spine: each foot against the pipe's point at the foot's own angle
+/// about the spine. `None` where the pipe's frame isn't defined or a
+/// distance is NaN.
+fn feet_off(pipe: &Pipe, spine: &Spine, params: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let mut far = 0.0f64;
+    for t in params {
+        let e1 = pipe.normal(t, 0.0)?.get();
+        let e2 = pipe.normal(t, core::f64::consts::FRAC_PI_2)?.get();
+        let c = spine.curve.point(t);
+        for k in 0..2 {
+            let foot = spine.foot(k, t);
+            let w = foot - c;
+            let th = crate::math::atan2(w.dot(e2), w.dot(e1));
+            let d = pipe.point(t, th).distance(foot);
+            // `max` would drop a NaN; it is a foot not carried.
+            if d.is_nan() {
+                return None;
+            }
+            far = far.max(d);
+        }
+    }
+    Some(far)
+}
+
+/// Whether feet `off` a banded pipe of `radius` are carried by it:
+/// within [`FEET_REACH`] of the radius, and never where the distance
+/// is unknown (`None`, a NaN foot included) or NaN.
+fn within_reach(off: Option<f64>, radius: f64) -> bool {
+    off.is_some_and(|d| d <= FEET_REACH * radius)
 }
 
 #[cfg(test)]
@@ -256,5 +332,44 @@ mod tests {
         let Surface::Pipe(p) = &f else { panic!() };
         assert!(p.spine().period().is_some());
         assert_eq!(sense, Sense::Reversed);
+    }
+
+    #[test]
+    fn feet_off_a_band_by_nan_or_past_reach_are_refused() {
+        assert!(within_reach(Some(0.0), 1e-3));
+        assert!(within_reach(Some(1e-6), 1e-3));
+        assert!(!within_reach(Some(1.01e-6), 1e-3));
+        assert!(!within_reach(Some(f64::NAN), 1e-3));
+        assert!(!within_reach(None, 1e-3));
+    }
+
+    #[test]
+    fn pipes_past_half_their_curvature_are_banded() {
+        let b = crate::blend::tests::elliptic();
+        let rim = b
+            .edges()
+            .find(|&e| {
+                let x = b.edge(e).unwrap();
+                matches!(b.curve(x.curve), Some(Curve::Ellipse(_)))
+                    && b.vertex(x.start).unwrap().point.z > 0.5
+            })
+            .unwrap();
+        let n = b.edge(rim).unwrap().name;
+        // Past half the rim's least curvature radius (0.5): the pipe over
+        // the band between its feet, less than half a turn, its normal
+        // away from the spine.
+        for r in [0.3, 0.4] {
+            let (f, sense) = fillet_of(&b, n, r);
+            let Surface::Pipe(p) = &f else {
+                panic!("{r}: {f:?}")
+            };
+            let band = p.band().expect("banded");
+            assert!(band[1] - band[0] < core::f64::consts::PI, "{band:?}");
+            assert_eq!(sense, Sense::Forward);
+        }
+        // Below half, the whole turn as before.
+        let (f, _) = fillet_of(&b, n, 0.2);
+        let Surface::Pipe(p) = &f else { panic!() };
+        assert_eq!(p.band(), None);
     }
 }

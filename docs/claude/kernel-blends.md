@@ -59,7 +59,7 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
 ## Capped ends (decided in ryukei 31.B, #1758)
 
 - **Why.** A concave fillet ending at a free end (a rib's root edge where it meets the rib's end face, no other blended edge there) has its rail on the face it rolls on running past the end face's footprint: it never crosses the cut, and the blend refused `Overflow`. Other kernels cap it with the end face carried on.
-- **The rule.** Where `end::crossing` finds no crossing (`EndFail::Overflow`), `end::capped_crossing` meets the rail with the end face's surface on the cut's line carried on past the vertex, the hit nearest the vertex. Only a cut on a line carries on, and only onto an analytic end face (plane, cylinder, cone, sphere, torus); otherwise `Overflow` stands. The build splits the cut inside and carries its far piece on to the crossing (`move_end`), so an end's topology is unchanged. The overflow check takes the carried-on stretch as one more curve on the rail's face, which it may meet only at its own cut: a face standing across the end face's extension refuses `Overflow`. The intersection is charged to `Work`.
+- **The rule.** Where `end::crossing` finds no crossing (`EndFail::Overflow`), `end::capped_crossing` meets the rail with the end face's surface on the cut's line carried on past the vertex, the hit nearest the vertex. Only a cut on a line or, since 34.B, a circle (taken the nearer way round from the vertex) carries on, and only onto an analytic end face (plane, cylinder, cone, sphere, torus); otherwise `Overflow` stands. The build splits the cut inside and carries its far piece on to the crossing (`move_end`), so an end's topology is unchanged. The overflow check takes the carried-on stretch as one more curve on the rail's face, which it may meet only at its own cut: a face standing across the end face's extension refuses `Overflow`. The intersection is charged to `Work`.
 - **Volumes.** A capped end square to its edge adds nothing to `r² (1 − π/4) × length`; an oblique one (a pointed rib, a sloped gusset face) adds its slant times the section's first moment about the edge, `r³ (10 − 3π) / 12`, as the fillet runs on past the vertex.
 - **Testing and limits.** `tests/blends.rs` (the issue's rib against SOLIDWORKS's 13825.752 mm³, its three-box gusset and twins, a pointed rib, a triangular gusset's six edges, a block across the cap refused), `tests/blend_props.rs`'s `capped_ends_of_ribs_on_plates` (32 seeded ribs). Two fillets trimming at a vertex where the trim runs out past the sharp edge (a capped trim: the triangular gusset's closed loop) build since ryukei 32.D (**Capped trims** below). Goldens didn't move.
 
@@ -82,7 +82,7 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
   ryucad's `a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is` covers the hint, and the `fillet_runs` golden section covers the new paths. Still refused:
   - kinks past the bound;
   - NIST FTC 07's creased join (#378), whose crease `tangent_along` doesn't certify;
-  - a fillet past half the curvature radius of a non-circular edge, such as #1786 item 3's rolled corner at 1 + 2 mm, which is a pipe and is `RadiusTooLarge`.
+  - a fillet past half the curvature radius of a non-circular edge, such as #1786 item 3's rolled corner at 1 + 2 mm, which builds since 34.A (**Fillet pipes past half their curvature** below).
 
 ## Ends across a smooth run (decided in ryukei 32.C, #1786)
 
@@ -95,30 +95,85 @@ The design is document 94 in the Coxswain planning project `ryucad-ryukei`; this
   4. KEV removes `smooth`'s stub and w.
 
   The fan then builds as any fan. w is journalled `Replaced` by the blend's faces. The overflow check lets the rail pass the run's cut.
-- **Flips.** `finish` takes a run on side 0. Where a free chain's plan fails `Overflow`, `once` plans it again railed on its edges' other faces (`Chain::flipped`). A free chain is open, ends at both ends, and has only plain joins between. This is tried only after a failure, so nothing that built changes.
+- **Flips.** `finish` takes a run on side 0 only, and `run_on` is tried only there: side 1 goes straight to 31.B's `capped_crossing` (#1858). Where a free chain's plan fails `Overflow`, `once` plans it again railed on its edges' other faces (`Chain::flipped`). A free chain is open, ends at both ends, and has only plain joins between. This is tried only after a failure, so nothing that built changes.
 - **Tied end curves.** A chamfer's plane through a corner arc's cylinder meets it twice inside the strip, so `end_curve`'s two candidate arcs tie. The arc whose middle keeps within `reach` (the ball's diameter) of the crossings and the vertex is taken, where only one does; otherwise the result is `Uncertain` as before.
 - **Testing and limits.** `tests/fillet_fixes.rs` (release only) covers:
   - a notched R5 prism's fillets and chamfers on both rail faces against an exact integral;
   - the pedestal's feet against the walls' exact thickness;
-  - the fuzz target's run cases (`blend_bytes::run_case`, a first byte of 8 modulo 16) over two notch keys. The self-intersection check runs under 2^21 units. Only #1840's class (a fillet ending across a corner cylinder, 10.8M units to certify clear) may go unchecked, and one of that class per corner is checked in full.
+  - the fuzz target's run cases (`blend_bytes::run_case`, a first byte of 8 modulo 16) over two notch keys. The self-intersection check runs under 2^21 units, and every case checks clean under it (#1840; `kernel-general-intersections.md`).
 
   The `fillet_ends` golden section covers the new paths. Still refused:
   - a rail that runs past more than one vertex;
   - runs on both sides of one end;
-  - `resize_blend` and `delete_blend` of the pedestal's feet, `HealAmbiguous` in the local re-trim as on v0.12.3 (#1836).
-
-  Open cost: #1840, `crossing_beside` on a fillet ending across a cylinder.
+  - `resize_blend` and `delete_blend` of the pedestal's feet where a foot runs past the outer wall's tangent vertex onto its corner arc (W 50 at 2.2 mm and more), `HealAmbiguous` in the local re-trim (#1948). Feet on the side arc alone delete and resize (#1836, `kernel-direct-editing.md`).
 
 ## Capped trims (decided in ryukei 32.D, #1816)
 
 - **Why.** A triangular gusset's closed loop of six concave fillets was refused `Overflow`, though each edge built alone (31.B's capped ends). At each tip a long fillet and the tip fillet trim each other. The trim branch reaches the tip fillet's rail on the sloped face first, but past the gusset's side, the sharp edge: on the sloped face carried on. The overflow check let a rail touch the sharp edge only at its end. And each side is one sharp edge from tip to tip, so two trims share it.
 - **The rule.** `trim` flags a trim `capped` where the narrow blend's exit lies past its rail's crossing of the sharp edge (`end::crossing`). Past means away from the edge's far end, by more than ten times the branch's tolerance. The exit and the wide blend's end curve, from the exit to where the wide blend's rail crosses the sharp edge, then lie on the narrow blend's other face carried on, which cuts the wide blend off. The topology is any trim's with an end curve. As for capped ends, only a sharp edge on a line carries on, and only onto an analytic face. Where those don't hold or the crossing isn't found, the trim is as before, so nothing that built changes. The overflow check lets a capped trim's narrow rail cross its sharp edge (`Item::through`). The build follows a sharp edge split by an earlier trim to the piece it left, under its old name.
 - **Volumes.** A gusset's loop is each fillet capped alone (31.B), less the long fillets' overlap in each inside corner, `r³ (5/3 − π/2)`, plus, at each tip, what lies in both fillets' sections past the slope beside the gusset: the tip section's width times the long section's, integrated over height (`tests/blends.rs`, `tip_overlap`).
-- **Testing and limits.** `tests/blends.rs` (release only) has #1816's gusset at 2 mm, with 0.5 mm tips and with tips larger than the long fillets, against the closed form, and 24 seeded gussets (tip angle 20° to 70°). `tests/fillet_fixes.rs` has the fuzz target's gusset cases (`blend_bytes::gusset_case`, a first byte of 16 modulo 32), all 480, chamfers included: 479 build and check clean, and one filleted loop is `Uncertain`. The `fillet_trims` golden section has the loop at both tip sizes. Still refused:
-  - `Uncertain` in a few seeded loops, where the two fillet cylinders' intersection (a double point where both touch the plate) can't be certified. v0.12.3 refuses the same cases alike; see #1882.
+- **Testing and limits.** `tests/blends.rs` (release only) has #1816's gusset at 2 mm, with 0.5 mm tips and with tips larger than the long fillets (0.5/2, 1/2, 1/1.5 and 2/2.5 mm), each side's sharp-edge name on one edge after both trims (#1885), against the closed form, and 96 seeded gussets, none refused (tip angle 20° to 70°). `tests/fillet_fixes.rs` has the fuzz target's gusset cases (`blend_bytes::gusset_case`, a first byte of 16 modulo 32), all 480, chamfers included: all 480 build and check clean. The `fillet_trims` golden section has the loop at both tip sizes. Still refused:
   - A sharp edge on a curve, or a carried-on face that isn't analytic.
 
   A loop of the shared face under the carried-on stretch lies in the wide blend's strip there, and the strip check refuses it (`a_block_under_a_capped_trim_is_refused`). No golden moved.
+
+## Trims from their double point (decided in ryukei 33.B, #1882)
+
+- **Why.** Two concave fillets that both roll on the face they share both touch that face where their rails cross, q, so where they trim each other their intersection has a double point at q. No trace certifies its way through it, and three paths refused #1882's gussets (5 of 96 seeded, and one of the fuzz target's 120 loops):
+  - the implicit trace;
+  - the rulings' closed form (`ss_exact::ruled`), whose discriminant has a double root there;
+  - the general four-parameter trace, at `FACE_DEPTH` beside q, where F vanishes to second order.
+- **The rule.** Where `meet` is `Uncertain`, `trim::double_start` takes the four rays out of q (`intersect::double_rays`).
+  - **The rays.** They are the null directions of `II_A - II_B` on the plane both surfaces are tangent to, from each surface's own second derivatives at q (`Surface::eval`). So they work for any two surfaces: cylinders, tori, cones or splines. The form must be a saddle by a clear margin, or there are no rays.
+  - **The trim's ray.** It is the ray nearest the vertex, ahead of the next by more than 10⁻³ in cosine.
+  - **The branch.** `intersect::from_double_point` cuts the region short of q across the ray's largest axis, a step along the ray (`DOUBLE_STEPS`, the region's diagonal over 16 to 512, longest first). `surface_surface_in` settles the cut region. The branch ending within half the step of the ray's crossing of the cut is the ray's, and its points are fitted again from q as one branch.
+  - **What it certifies.** Every verdict the trace gives in the cut region is certified like any other's. Where no step settles, the trim is `Uncertain` as before. Nothing that built changes, since the path runs only after `meet` refused.
+  - **The cap.** A start may spend `DOUBLE_START_CAP` (2²⁰ units, `trim.rs`), under `Meter::capped_by`, and the ladder stops on a spent cap (`m.exhausted()`) as on a halted meter. Uncapped, a squircle's rim written to two decimals (joints kinked about 1e-3 rad, ryucad's `a_rim_written_short_is_filleted_or_says_how_far_off_tangent_it_is`) met uncertain at its trims, and one start spent 10.65M units finding nothing: 42.9M units and 41 s in release to refuse, and over ci.yml's 300 s in debug, after 31.C's either-order `meet` had settled #1882's gussets before any start. Capped it refuses in 14.1M. The largest start that found a branch, in every ryukei blend suite, ryucad's `blends` and ryukei 34.B's cases, spent 9,261 units (about 113 times under the cap). `tests/fillet_fixes.rs`' `a_squircles_rim_written_short_refuses_within_a_budget` refuses it within 24M units.
+- **Testing.**
+  - `ss`'s unit tests: a torus and a cylinder tangent at a point (#1844's wall, the rays against `z = ±y √0.995`), and two cylinders resting on a plane (the branch from the origin on both, along `y = ±x/√2`).
+  - `tests/blends.rs`' 96 seeded gussets and `tests/fillet_fixes.rs`' 480 gusset cases, none refused.
+  - No golden moved.
+
+## Fillet pipes past half their curvature (decided in ryukei 34.A, #1835)
+
+- **Why.** A fillet along a non-circular edge is a `Pipe`, and `Pipe::new` certifies its whole turn regular (`r κ < 1` over the spine). A convex fillet on a convex edge of curvature radius ρ has a spine of radius about ρ − r, so from r ≈ ρ/2 the tube folds and the fillet was `RadiusTooLarge`, though it covers only the section between its feet. #1786's pedestal was refused this way at 1 + 1.5 and 1 + 2 mm: the bore rim's 1 mm rolls along each foot's end curve on the R193 wall, whose curvature radius is about the foot's.
+- **The rule.** Where `Pipe::new` (or `on_rail`) refuses, `fillet::fillet_surface` builds the pipe folding and bands it over the θ its feet span (`Pipe::band_spanned`, the rule 29.A's offsets use: the feet's angles at 65 parameters, grown by a twentieth of the width and 1 mrad). The band is certified regular (`P_s · c' > 0` in interval arithmetic) over cells of spine and θ: 29.A's pass (the spine halved, to depth 12) first, and only a band it leaves undecided gets a second pass halving θ too, held to `THETA_CELLS` (2^12) cells, so certification's worst case is 29.A's plus 4,096 cells (#1959's review). The band's trigonometric box loses θ's correlation with itself, and halving the spine alone refused regular bands under tilted placements. Otherwise, or where the spine itself collapses (r at ρ), the answer stays `RadiusTooLarge`. It is tried only after `Pipe::new` refuses, so no fillet that built changed.
+- **The feet must lie on the band (#2048).** A banded pipe is taken only where it carries the fillet's feet, which are its rails: at the same 65 parameters, each foot against the pipe's point at the foot's own angle, within `FEET_REACH` (10⁻³) of the radius. #1835's bands carry theirs to under 2·10⁻⁴ of it (1.5·10⁻⁷ m at the pedestal's 1 mm). NIST FTC 07's longest straight edge, filleted with its spline chain at 2.07 mm, built a band 7 mm from its feet, and four faces with every edge 0.49 mm off them; it is `RadiusTooLarge` again (`drill.rs`'s `nist_ftc_07s_banded_fillet_checks_clean_or_is_refused`). Why that band is displaced is #2048. No golden moved.
+- **What builds.** The section's arc, grown by the band's margin, must stay clear of the spine's centres of curvature: about r < ρ / (1 + sin m) ≈ 0.93ρ where the faces are square to the curvature (an elliptic prism's rim). Where a face leans towards the centre it stops sooner, because the rolling ball's surface itself folds there (a cylinder cut at a 0.3 rad tilt builds to 6 mm of 9.55, and not 8). ryucad's `radius_too_large` hint for a curved edge gives its least curvature radius.
+- **Its form.** A banded pipe's NURBS form (`to_nurbs_within`) is its band of the turn alone, its `v` knots on the band under `Reparam::Angle`, so the folding turn is never written.
+- **Testing and limits.** `tests/fillet_fixes.rs` (release only) covers:
+  - #1786's pedestal (`tests/data/pedestal_1835.body`, held byte for byte to ryucad's `pedestal_1786` builder) at 3, 2 and 1.5 mm against `pedestal_feet_taken` less the rim fillets' overlap;
+  - 12 seeded upright elliptic prisms at 0.5–0.9ρ against A·L − 2π·M (A = r²(1 − π/4), M = r³(10 − 3π)/12, ∫κ ds = 2π);
+  - a tilted prism that needs the θ split;
+  - r = ρ refused.
+
+  ryucad's `the_pedestals_feet_past_half_the_bore_corners_build` and `a_slanted_rim_is_filleted_past_half_its_curvature_or_says_how_curved_it_is` cover the protocol. The `fillet_pipe_bands` golden section and the `blend` fuzz target's `pipe_band_case` (a first byte of 32 modulo 64) cover the new paths. Still open:
+  - #1949: pipe fillets, banded or not, don't read back from STEP past about 0.4ρ (`Heal(NoPcurve)`);
+  - #1952: pipe fillets on tilted prisms are refused at 0.36ρ, and check and mesh slowly.
+
+  No golden moved.
+
+## The opening's corners on a curved wall (decided in ryukei 34.B, #1844)
+
+- **Why.** On #1786's pedestal at W = 50, 1 mm on the opening's six corner edges was refused on the R200 and R193 walls, though the flat-walled twin builds. The six edges are the four uprights and the two top arcs; the top corners' concave lines stay sharp. 33.B's double-point start settled the corners' trims, and two refusals were left:
+  - **A single upright.** Its rail on the wall crosses the opening's top plane past the top arc's end. So its end is capped (31.B) by the arc carried on, and `capped_crossing` carried only lines.
+  - **The six together.** The strip check (`overflow::in_strip`) found the upright's rail in the top arc's strip. `nearest_to` shifts a periodic edge's parameter up a period when it falls before the interval's start, and then clamped it into the interval. So a point just before the arc's start was measured from the arc's far end, and the section ran 51 mm across the strip.
+- **The rule.**
+  - `capped_crossing` carries a circle cut on as it does a line. The hit's parameter is taken the nearer way round from the vertex, and the carried-on cut is checked inside its face as before.
+  - `in_strip` measures a point outside an edge's interval from the edge's nearer end. For a line that is the clamp, and for a periodic edge it is the end the point is beside.
+  - Both change only answers that were `Overflow`, so nothing that built moved. No golden moved.
+- **Testing.**
+  - `tests/fillet_fixes.rs` (release only):
+    - each of the six edges alone;
+    - the six together, with and without the top rim;
+    - 0.5/1, 1/0.5 and 0.5/0.5 mm (uprights/arcs);
+    - the corners' share of the volume (the six together less the six alone) against the flat-wall twin's, within 0.02 mm³ (0.3896 against 0.3835 mm³). The twin's single fillets are held to (1 − π/4) r² L.
+
+    These replace the exact section integral the design asked for: `mass`'s certified bounds on the 91 mm curved body are hundreds of mm³, so only its values are compared.
+  - ryucad's `the_pedestals_sharp_opening_corners_take_a_uniform_pass` covers #1844 itself: the R3-flared opening, with 1 mm on its 44 convex edges.
+- **Limits.**
+  - 2 mm uprights under 1 mm top arcs are still `Overflow`.
+  - #1948 (deleting or resizing the feet past the outer wall's tangent vertex) is the re-trim's walk, not the blend's, and is ryukei 35's.
 
 ## Tangency within the resolution (decided in release 0.8.1)
 

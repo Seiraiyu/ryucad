@@ -98,8 +98,9 @@ pub(crate) fn crossing(
 /// the vertex at `near`, on the cut's curve carried on: a capped end
 /// (#1758), where a concave blend's rail runs past its end face's
 /// footprint onto its own face, and the end face is carried on to cut it
-/// off. Only a cut on a line carries on, and only an analytic end face;
-/// of the hits, the one nearest the vertex. Whether the carried-on cut
+/// off. Only a cut on a line or a circle carries on (a circle the nearer
+/// way round from the vertex, 34.B: an upright's end under an arc, #1844),
+/// and only an analytic end face; of the hits, the one nearest the vertex. Whether the carried-on cut
 /// stays inside its face is [`super::overflow`]'s to judge.
 pub(crate) fn capped_crossing(
     body: &Body,
@@ -111,9 +112,9 @@ pub(crate) fn capped_crossing(
     meter: &crate::work::Meter,
 ) -> Result<Crossing, EndFail> {
     let e = &body.edges[cut];
-    let Curve::Line(_) = &body.curves[e.curve] else {
+    if !matches!(&body.curves[e.curve], Curve::Line(_) | Curve::Circle(_)) {
         return Err(EndFail::Overflow);
-    };
+    }
     if !matches!(
         surface,
         Surface::Plane(_)
@@ -140,7 +141,12 @@ pub(crate) fn capped_crossing(
         let CurveHit::Point { t, point, .. } = h else {
             return Err(EndFail::Uncertain);
         };
-        let at = curve.project(point).param;
+        // Round a circle, the parameter the nearer way from the vertex: a
+        // projection lands anywhere in the period.
+        let mut at = curve.project(point).param;
+        if let Some(period) = curve.period() {
+            at -= ((at - tv) / period).round() * period;
+        }
         let past = (at - tv) * dir;
         if past <= 0.0 || curve.point(at).distance(point) > slack {
             continue;

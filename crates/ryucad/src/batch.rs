@@ -966,6 +966,25 @@ mod tests {
         assert_eq!(v["rebuild"]["parts"], json!([]));
     }
 
+    /// A part that fails whole in a batch's rebuild warns once, with its
+    /// part, its error and a message, and no feature (#1858 item 3).
+    #[test]
+    fn a_part_that_fails_whole_warns_part_failed() {
+        let rebuilt = json!({"parts": [
+            {"part": "plate", "error": {"code": "not_found", "message": "no part plate"}},
+        ], "failed": 1});
+        let w = failed_warnings(&rebuilt);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0]["code"], "part_failed");
+        assert_eq!(w[0]["part"], "plate");
+        assert_eq!(w[0]["error"]["code"], "not_found");
+        assert_eq!(
+            w[0]["message"],
+            "part plate failed in the batch's rebuild: no part plate (the batch is written)"
+        );
+        assert!(w[0].get("feature").is_none(), "{w:?}");
+    }
+
     #[test]
     fn a_batch_whose_rebuild_fails_is_written_and_warns_of_each_failed_feature() {
         let (_dir, mut s) = twin();
