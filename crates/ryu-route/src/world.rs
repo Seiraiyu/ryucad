@@ -182,6 +182,13 @@ pub trait Clearances<K> {
     fn via_floor(&self, _net: u32, _other: &Item<K>, _layer: usize) -> Option<Nm> {
         None
     }
+
+    /// An obstacle the caller's router may cross on a second pass (ryueda
+    /// 16.E: the courtyard of a part under `warn`): to the search a cost,
+    /// not a wall (ryueda 24.A). By default, none.
+    fn soft(&self, _other: &Item<K>) -> bool {
+        false
+    }
 }
 
 /// The items near a body: the caller's index, usually through an overlay.

@@ -118,6 +118,8 @@ fn search(a: &Ask) -> Search {
             P::new(22_000_000, 10_000_000),
         ),
         candidates: 3,
+        corners: a.corners,
+        posture: a.posture,
     }
 }
 
@@ -198,7 +200,6 @@ fn guides_rescue_refused_routes_and_are_alike_on_any_thread_count() {
     debug_assertions,
     ignore = "release only: cargo test -p ryu-route --release --test search_props"
 )]
-#[ignore = "fails until ryueda 24.A Task 9: guides the walk refuses"]
 fn every_guide_the_search_returns_is_walked() {
     use ryu_route::walk::Refusal;
     let mut refused: Vec<String> = Vec::new();

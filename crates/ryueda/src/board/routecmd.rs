@@ -781,19 +781,23 @@ fn route_by_id(
     // The narrowest gap any try met is kept (ryueda 23.D).
     let mut best = narrower(None, &err);
     let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
-    for pitch in pitches_of(session, &ctx)? {
-        let (guides, searched) = guides_of(session, &ctx, 1 + SEARCH_ALTERNATIVES, pitch)?;
+    let mut repairs = 0usize;
+    for (pitch, pass) in search_passes(session, &ctx)? {
+        let walked = pass.mode != ctx.mode;
+        let (guides, searched) = guides_of(session, &pass, 1 + SEARCH_ALTERNATIVES, pitch)?;
         expanded += searched.expanded;
         windows += searched.windows;
         last = pitch;
         for (k, g) in guides.iter().enumerate() {
             tried += 1;
-            match attempt(session, &ctx, g.steps.clone(), &before) {
+            repairs += usize::from(walked);
+            match attempt(session, &pass, g.steps.clone(), &before) {
                 Ok(mut made) => {
                     made["searched"] = json!({
                         "tried": tried,
                         "expanded": expanded,
                         "windows": windows,
+                        "repairs": repairs,
                         "pitch_nm": pitch,
                         "chose": k,
                         "alternatives": guides.len() - 1,
@@ -831,12 +835,13 @@ fn route_by_id(
     };
     Err(err.with(
         "searched",
-        json!({"tried": tried, "expanded": expanded, "windows": windows, "pitch_nm": last}),
+        json!({"tried": tried, "expanded": expanded, "windows": windows, "repairs": repairs, "pitch_nm": last}),
     ))
 }
 
 /// What `route` resolved of its ask: everything a try with given steps
 /// needs, owned, so the session is free between tries.
+#[derive(Clone)]
 pub(crate) struct Ctx {
     pub(crate) id: Id,
     pub(crate) net: String,
@@ -1060,26 +1065,34 @@ fn candidates(
         .map(|e| json!({"code": e.code, "message": e.message, "by": Value::Null}));
     // The route as asked, then each pitch's guides, coarsest first, until
     // K pass.
-    let mut tries: Vec<Vec<Step>> = steps.into_iter().collect();
-    let pitches = if search {
-        pitches_of(session, ctx)?
+    // Each try carries the pass it's laid in: a shove's guides, then (24.A)
+    // the same pitch's walkaround repair.
+    let mut tries: Vec<(Vec<Step>, Ctx)> = steps.into_iter().map(|t| (t, ctx.clone())).collect();
+    let passes = if search {
+        search_passes(session, ctx)?
     } else {
         Vec::new()
     };
-    let mut next = pitches.iter();
+    let mut repairs = 0usize;
+    let mut next = passes.into_iter();
     loop {
         if out.len() >= k {
             break;
         }
-        let Some(t) = tries.pop() else {
-            let Some(&pitch) = next.next() else {
+        let Some((t, pass)) = tries.pop() else {
+            let Some((pitch, pass)) = next.next() else {
                 break;
             };
-            let (guides, searched) = guides_of(session, ctx, k, pitch)?;
+            let (guides, searched) = guides_of(session, &pass, k, pitch)?;
             expanded += searched.expanded;
             windows += searched.windows;
+            repairs += usize::from(pass.mode != ctx.mode);
             last = pitch;
-            tries = guides.into_iter().rev().map(|g| g.steps).collect();
+            tries = guides
+                .into_iter()
+                .rev()
+                .map(|g| (g.steps, pass.clone()))
+                .collect();
             continue;
         };
         let key = format!("{t:?}");
@@ -1087,7 +1100,7 @@ fn candidates(
             continue;
         }
         let first = why.is_none();
-        let (w, ours, made, _) = match build(session, ctx, t.clone()) {
+        let (w, ours, made, _) = match build(session, &pass, t.clone()) {
             Ok(b) => b,
             Err(e) => {
                 if first {
@@ -1125,6 +1138,9 @@ fn candidates(
             o.remove("candidates");
             o.insert("steps".into(), json!(steps_json(&t, ctx.n)));
             o.insert("search".into(), json!("off"));
+            if pass.mode != ctx.mode {
+                o.insert("mode".into(), json!("walkaround"));
+            }
         }
         out.push((
             vias,
@@ -1152,7 +1168,7 @@ fn candidates(
         "revision": session.project().boards[&ctx.id].revision,
         "dry_run": true,
         "candidates": list,
-        "searched": {"expanded": expanded, "windows": windows, "pitch_nm": last},
+        "searched": {"expanded": expanded, "windows": windows, "repairs": repairs, "pitch_nm": last},
     });
     if list_empty(&answer)
         && let Some(mut w) = why
@@ -1270,6 +1286,29 @@ pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
     Ok(out)
 }
 
+/// The searches a refused route makes, in order (ryueda 24.A): at each
+/// lane pitch, coarsest first, the route's own mode; then, in shove mode,
+/// a search that keeps clear of other nets' copper too, its guides laid
+/// in walkaround mode. A shove whose chain reaches a pad refuses a guide
+/// through another net's clearance (round 3's gpio16, by C18); the clear
+/// guide needs no push. Each try of that second search is a repair.
+pub(crate) fn search_passes(session: &mut Session, ctx: &Ctx) -> Result<Vec<(i64, Ctx)>> {
+    let mut out = Vec::new();
+    for pitch in pitches_of(session, ctx)? {
+        out.push((pitch, ctx.clone()));
+        if ctx.mode == Mode::Shove {
+            out.push((
+                pitch,
+                Ctx {
+                    mode: Mode::Walkaround,
+                    ..ctx.clone()
+                },
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// The layers a search may lay `ctx` on (ryueda 17.D's round): every
 /// copper layer but an inner one another net's pour holds, a plane, since
 /// a track there cuts the plane and nobody routing would put it there.
@@ -1307,7 +1346,12 @@ pub(crate) fn guides_of(
     pitch: i64,
 ) -> Result<(Vec<ryu_route::search::Guide>, ryu_route::search::Searched)> {
     let check = session.board_check(&ctx.id)?;
-    let world = RouteWorld::new(&check).shoving(ctx.mode == Mode::Shove);
+    // The router's own first-pass world (`build_over`'s `world_of(true)`),
+    // courtyards included (ryueda 16.E): a guide threading a part the
+    // router goes round is refused by its walk (ryueda 24.A).
+    let world = RouteWorld::new(&check)
+        .shoving(ctx.mode == Mode::Shove)
+        .courtyards_for(true, &ctx.net);
     let guards = void_guards(&check, &ctx.net, &ctx.via);
     let seen = ryu_route::world::Overlay {
         base: &world,
@@ -1333,6 +1377,8 @@ pub(crate) fn guides_of(
         shove: ctx.mode == Mode::Shove,
         bounds,
         candidates,
+        corners: ctx.corners,
+        posture: ctx.posture,
     };
     Ok(ryu_route::search::guides(&s, &seen, &world))
 }

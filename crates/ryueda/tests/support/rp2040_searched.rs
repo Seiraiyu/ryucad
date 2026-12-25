@@ -5604,35 +5604,3 @@ pub fn script() -> Vec<Vec<String>> {
         .map(|c| c.iter().map(|s| (*s).to_owned()).collect())
         .collect()
 }
-
-/// The round's writes that main's rules refuse, as an argument and its
-/// value: r14 (qspi_sd2, laid under J2) and the two `tune`s of its track,
-/// and r176 (JP6/1 to R2/2, also under J2). Since ryueda 16.E,
-/// `rule:ryueda-fine-pitch` forbids copper under J2 (ryueda-board.md's
-/// "Round 3"); #2005's round 4 records a board that needs none of this.
-const REFUSED_UNDER_MAIN: &[(&str, &str)] =
-    &[("--id", "r14"), ("--track", "r14-1"), ("--id", "r176")];
-
-/// Round 3's board just before it laid N_JP6_2 by hand (r185) through
-/// its own occupancy grid (#1708, design 1731): [`script`]'s writes
-/// before r185, without the [`REFUSED_UNDER_MAIN`] ones. Its open
-/// connections are the long ones the round's search refused.
-pub fn open_script() -> Vec<Vec<String>> {
-    let has = |c: &[String], flag: &str, value: &str| {
-        c.windows(2).any(|w| w[0] == flag && w[1] == value)
-            || c.iter().any(|a| {
-                a.starts_with('{') && a.contains(&format!("\"id\":\"{value}\"")) && flag == "--id"
-            })
-    };
-    let mut out = Vec::new();
-    for c in script() {
-        if has(&c, "--id", "r185") {
-            return out;
-        }
-        if REFUSED_UNDER_MAIN.iter().any(|(f, v)| has(&c, f, v)) {
-            continue;
-        }
-        out.push(c);
-    }
-    panic!("round 3's script has no r185");
-}

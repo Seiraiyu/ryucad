@@ -18,6 +18,7 @@ use std::collections::{BTreeSet, BinaryHeap, HashMap};
 use ryu_board::geom::{Nm, Point, Rect, orient};
 use ryu_copper::measure::{self, Body, Verdict};
 
+use crate::leg::{Corners, Posture, leg};
 use crate::route::Step;
 use crate::world::{Clearances, Obstacles, Placing};
 
@@ -65,6 +66,10 @@ pub struct Search {
     pub bounds: Rect,
     /// How many distinct guides to find.
     pub candidates: usize,
+    /// How the router lays each leg between two waypoints (ryueda 24.A):
+    /// a guide's legs are judged as laid, so the walk never meets them.
+    pub corners: Corners,
+    pub posture: Posture,
 }
 
 /// One guide: the steps that make the route, and what it costs.
@@ -146,7 +151,18 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             if !in_hull && measure::closer(&disc, &i.body, need) == Verdict::No {
                 continue;
             }
+            // What the router crosses on its second pass is a cost here.
+            if self.clearances.soft(&i) {
+                state = State::Movable;
+                continue;
+            }
             if own || i.fixed || !self.s.shove {
+                return State::Blocked;
+            }
+            // Movable copper is pushed aside, never crossed: a shove has
+            // no side to push a track the route crosses (`route_crosses`,
+            // ryueda 24.A). Only its clearance is passable, at a cost.
+            if measure::closer(&disc, &i.body, 1) != Verdict::No {
                 return State::Blocked;
             }
             state = State::Movable;
@@ -159,9 +175,20 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             return *s;
         }
         let w = self.s.width.get(c.2).copied().unwrap_or(self.s.width[0]);
-        let s = self.judge(self.at(c.0, c.1), w, c.2, Placing::Track);
+        // Grown by the farthest a step's stroke gets from its nearer cell
+        // (half a diagonal, rounded up): a step between two free cells is
+        // then clear, so the walk never has to go round it (ryueda 24.A).
+        let reach = (self.s.pitch * 7_072 + 9_999) / 10_000;
+        let s = self.judge(self.at(c.0, c.1), w + 2 * reach, c.2, Placing::Track);
         self.cells.insert(c, s);
         s
+    }
+
+    /// Whether the router's leg from `a` to `b` on `layer` meets nothing
+    /// the walk would go round: each of its segments, as `leg::leg` lays
+    /// them with the ask's corners and posture.
+    fn leg_clear(&self, a: Point, b: Point, layer: usize) -> bool {
+        leg_clear(self.s, a, b, layer, self.obstacles, self.clearances)
     }
 
     /// Whether a via from `a` to `b` may stand at `(x, y)`.
@@ -176,6 +203,29 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         self.vias.insert((x, y, lo, hi), ok);
         ok
     }
+}
+
+/// Whether every segment of the leg the router lays from `a` to `b`
+/// clears what stops it (movable copper passes in shove mode).
+fn leg_clear<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &Search,
+    a: Point,
+    b: Point,
+    l: usize,
+    obstacles: &O,
+    clearances: &C,
+) -> bool {
+    let w = s.width.get(l).copied().unwrap_or(s.width[0]);
+    leg(a, b, s.posture, s.corners).windows(2).all(|g| {
+        let stroke = Body::stroke(g[0], g[1], w);
+        crate::walk::collisions(g[0], g[1], l, s.net, w, obstacles, clearances)
+            .iter()
+            // Movable copper may be pushed aside, never crossed.
+            .all(|(i, _)| {
+                clearances.soft(i)
+                    || (s.shove && !i.fixed && measure::closer(&stroke, &i.body, 1) == Verdict::No)
+            })
+    })
 }
 
 fn cell_of(p: Point, pitch: Nm) -> (i64, i64) {
@@ -251,6 +301,9 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             (-1, 1),
             (-1, -1),
         ] {
+            if dx != 0 && dy != 0 && s.corners == Corners::Deg90 {
+                continue;
+            }
             let (nx, ny) = (x + dx, y + dy);
             if nx < window.0 || nx > window.2 || ny < window.1 || ny > window.3 {
                 continue;
@@ -259,6 +312,13 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             let goal_cell = (nx, ny) == goal && s.ends.contains(&l);
             let st = if goal_cell { State::Free } else { g.cell(nc) };
             if st == State::Blocked {
+                continue;
+            }
+            // A step from the exact start, or onto the exact end, is the
+            // route's own leg there: judged as laid (ryueda 24.A).
+            let a = if c == start { s.from } else { g.at(x, y) };
+            let b = if goal_cell { s.to } else { g.at(nx, ny) };
+            if (c == start || goal_cell) && !g.leg_clear(a, b, l) {
                 continue;
             }
             let step = if dx != 0 && dy != 0 { DIAG } else { AXIS };
@@ -427,12 +487,8 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             for c in &path {
                 *penalty.entry(*c).or_insert(0) += DIVERSITY_COST;
             }
-            let mut clear = |a: Point, z: Point, l: usize| {
-                let w = s.width.get(l).copied().unwrap_or(s.width[0]);
-                crate::walk::collisions(a, z, l, s.net, w, obstacles, clearances)
-                    .iter()
-                    .all(|(i, _)| s.shove && !i.fixed)
-            };
+            let mut clear =
+                |a: Point, z: Point, l: usize| leg_clear(s, a, z, l, obstacles, clearances);
             let (steps, layers, vias) = steps_of(&path, s, pitch, &mut clear);
             let key = format!("{steps:?}");
             if seen.insert(key) {
@@ -486,6 +542,8 @@ mod tests {
             shove: false,
             bounds: Rect::new(P::new(-10 * MM, -10 * MM), P::new(30 * MM, 30 * MM)),
             candidates: 1,
+            corners: Corners::Deg45,
+            posture: Posture::Straight,
         }
     }
 
@@ -582,6 +640,49 @@ mod tests {
         // Without a floor its own net's copper doesn't block it.
         let (g, _) = guides(&s, &w, &Flat(150_000));
         assert_eq!(first_via(&g), at);
+    }
+
+    /// ryueda 24.A: in shove mode another net's track is pushed aside,
+    /// never crossed (a shove has no side for a crossed track), so a guide
+    /// past a movable wall across the board changes layer.
+    #[test]
+    fn a_guide_never_crosses_another_nets_movable_track() {
+        let mut t = wall(1, 0, 5 * MM, -9 * MM, 29 * MM);
+        t.fixed = false;
+        t.body = Body::stroke(P::new(5 * MM, -9 * MM), P::new(5 * MM, 29 * MM), 200_000);
+        let mut s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        s.shove = true;
+        let (g, _) = guides(&s, &Pads(vec![t]), &Flat(150_000));
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(g[0].vias, 2, "{g:?}");
+    }
+
+    /// ryueda 24.A: what the caller's router crosses on a second pass (a
+    /// courtyard under `warn`, 16.E) is a cost to the search, not a wall.
+    #[test]
+    fn a_soft_obstacle_is_crossed_at_a_cost() {
+        struct Soft;
+        impl crate::world::Clearances<u32> for Soft {
+            fn need(&self, _: u32, _: &Item<u32>, _: usize) -> i64 {
+                150_000
+            }
+            fn reach(&self) -> i64 {
+                150_000
+            }
+            fn soft(&self, _: &Item<u32>) -> bool {
+                true
+            }
+        }
+        let w = Pads(vec![
+            wall(1, 0, 5 * MM, -11 * MM, 31 * MM),
+            wall(2, 1, 5 * MM, -11 * MM, 31 * MM),
+        ]);
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, _) = guides(&s, &w, &Flat(150_000));
+        assert!(g.is_empty(), "walls on both layers: {g:?}");
+        let (g, _) = guides(&s, &w, &Soft);
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(g[0].vias, 0, "{g:?}");
     }
 
     #[test]

@@ -177,6 +177,8 @@ fuzz_target!(|data: &[u8]| {
                         shove: ask.mode == Mode::Shove,
                         bounds: ryu_board::geom::Rect::new(P::new(-1_000_000, -1_000_000), P::new(21_000_000, 21_000_000)),
                         candidates: 2,
+                        corners: ask.corners,
+                        posture: ask.posture,
                     };
                     let (gs, _) = ryu_route::search::guides(&s, &w, &F);
                     for g in gs {

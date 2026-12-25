@@ -194,8 +194,8 @@ pub fn route<K: Clone + Ord>(
     runs_pts.push(cur);
 
     let runs = match ask.mode {
-        Mode::Shove => runs(ask, runs_pts, &FixedOnly(obstacles), clearances)?,
-        _ => runs(ask, runs_pts, obstacles, clearances)?,
+        Mode::Shove => runs(ask, runs_pts, &FixedOnly(obstacles), obstacles, clearances)?,
+        _ => runs(ask, runs_pts, obstacles, obstacles, clearances)?,
     };
     let mut shoved = Vec::new();
     if ask.mode == Mode::Shove {
@@ -235,6 +235,7 @@ fn runs<K: Clone + Ord>(
     ask: &Ask,
     legs: Vec<Leg>,
     obstacles: &impl Obstacles<K>,
+    all: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> Result<Vec<Run>, Refusal<K>> {
     let width = |l: usize| ask.width.get(l).copied().unwrap_or(ask.width[0]);
@@ -267,9 +268,21 @@ fn runs<K: Clone + Ord>(
             .filter(|(_, p)| r.keep.iter().any(|&k| r.pts[k] == **p))
             .map(|(i, _)| i)
             .collect();
+        // A cut never crosses copper the shove would have to push: a
+        // track crossed has no side to go to (`Crosses`, ryueda 24.A).
+        let crosses = |a: Point, b: Point| {
+            let body = Body::stroke(a, b, w);
+            all.near(r.layer, &body, 1).into_iter().any(|i| {
+                !i.fixed
+                    && i.net != Some(ask.net)
+                    && i.blocks.stops(Placing::Track)
+                    && measure::closer(&body, &i.body, 1) != Verdict::No
+            })
+        };
         let clear = |window: &[Point]| {
             window.windows(2).all(|s| {
                 collisions(s[0], s[1], r.layer, ask.net, w, obstacles, clearances).is_empty()
+                    && !crosses(s[0], s[1])
             })
         };
         let pts = crate::smooth::smooth(&pts, &kept, clear);

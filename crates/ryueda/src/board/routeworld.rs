@@ -636,6 +636,12 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
 }
 
 impl Clearances<RouteKey> for RouteWorld<'_> {
+    /// A part's courtyard under `warn`, which `two_pass` crosses when the
+    /// first pass is refused (ryueda 16.E): a cost to the search.
+    fn soft(&self, other: &Item<RouteKey>) -> bool {
+        self.soft_courtyard(&other.key)
+    }
+
     fn need(&self, net: u32, other: &Item<RouteKey>, layer: usize) -> Nm {
         let rules = &self.check.rules;
         let mine = self.name(net);

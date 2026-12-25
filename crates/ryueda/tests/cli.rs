@@ -3402,11 +3402,6 @@ fn built(name: &str) -> Pair {
             p.replay(rp2040_parts::tag_connect_placed());
             p
         }
-        "rp2040-searched-open" => {
-            let p = from("rp2040-round");
-            p.replay(rp2040_searched::open_script());
-            p
-        }
         _ => panic!("no fixture {name}"),
     }
 }
@@ -3451,16 +3446,38 @@ fn the_fixtures_are_their_setups_replayed_rp2040_round() {
     fixture_is("rp2040-round", built("rp2040-round"));
 }
 
-/// Round 3's board before it laid N_JP6_2 by hand (ryueda 24.A, design
-/// 1731): its long connections are what board-scale search must route.
-/// Release only: about 370 writes both ways take minutes in debug.
+/// `rp2040-searched-open` is a snapshot, not a setup (ryueda 24.A): round
+/// 3's board just before it laid N_JP6_2 by hand (r185) through its own
+/// occupancy grid (#1708, design 1731), written by replaying
+/// `rp2040_searched::script()` up to r185 over `rp2040-round` at
+/// d10efdfa5, without the writes main's rules refuse under J2 (r14, its
+/// two `tune`s, r176). It can't be a replay: 19 of those writes search,
+/// and 24.A's search lays them differently (r101 as two tracks, not
+/// three), so later writes of the round no longer apply. It holds round
+/// 3's seven open connections, the long ones its search refused.
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "release only: cargo test -p ryueda --release --test cli the_fixtures_are_their_setups_replayed_rp2040_searched_open"
-)]
-fn the_fixtures_are_their_setups_replayed_rp2040_searched_open() {
-    fixture_is("rp2040-searched-open", built("rp2040-searched-open"));
+fn the_rp2040_searched_open_fixture_is_round_3s_board() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let v = p.ok(&["board", "ratsnest", rp2040_board::BOARD]);
+    let open: Vec<(&str, &str)> = v["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["a"].as_str().unwrap(), c["b"].as_str().unwrap()))
+        .collect();
+    assert_eq!(open.len(), 7, "{v}");
+    for (a, b) in [
+        ("JP6/2", "SW2/1@p1"),
+        ("U1/3", "U3/54"),
+        ("R6/2", "U3/46"),
+        ("JP6/1", "R2/2"),
+    ] {
+        assert!(
+            open.iter()
+                .any(|(x, y)| x.ends_with(&format!(":{a}")) && y.ends_with(&format!(":{b}"))),
+            "{a} to {b} isn't open: {open:?}"
+        );
+    }
 }
 
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
@@ -13540,6 +13557,35 @@ fn the_rounds_usage_is_taken_or_explained() {
             .contains("part or pad"),
         "{v}"
     );
+}
+
+/// ryueda 24.A (#1708, design 1731): round 3's connections route by
+/// search across the board, with no waypoint. On round 3's board just
+/// before it laid N_JP6_2 by hand, the search found guides for each and
+/// the router's walk refused every one (42 of 42 on the three long ones)
+/// before DRC: the search saw no part courtyards (16.E), judged legs as
+/// straight lines and let guides cross other nets' tracks. R6/2 to U3/46
+/// now routes as asked; the plane-layer ones are `--search-layers`'
+/// (below). Release only, as 17.D's round tests.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli board_route_searches_across_the_board"
+)]
+fn board_route_searches_across_the_board() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let id = rp2040_board::BOARD;
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "R6/2",
+        "--to",
+        "U3/46",
+    ]);
+    assert!(v["searched"]["tried"].as_u64() >= Some(1), "{v}");
 }
 
 /// ryueda 17.D's round 2 (its central finding): a route whose end is on
