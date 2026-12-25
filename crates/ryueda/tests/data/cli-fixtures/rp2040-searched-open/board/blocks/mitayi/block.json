@@ -1,0 +1,16 @@
+{
+  "buses": {
+    "qspi_sd": {
+      "name": "QSPI_SD",
+      "nets": [
+        "qspi_sd0",
+        "qspi_sd1",
+        "qspi_sd2",
+        "qspi_sd3"
+      ]
+    }
+  },
+  "format": 1,
+  "kind": "ryueda.block",
+  "name": "Mitayi Pico"
+}

@@ -1,0 +1,21 @@
+{
+  "at": [
+    21300000,
+    13600000
+  ],
+  "constraints": [
+    {
+      "near": "U3/44",
+      "within_nm": 2500000
+    }
+  ],
+  "fields": {
+    "reference": {
+      "hidden": true
+    }
+  },
+  "format": 2,
+  "kind": "ryueda.placement",
+  "rotation_mdeg": 270000,
+  "side": "bottom"
+}

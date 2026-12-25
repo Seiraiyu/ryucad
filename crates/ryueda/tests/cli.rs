@@ -3402,6 +3402,11 @@ fn built(name: &str) -> Pair {
             p.replay(rp2040_parts::tag_connect_placed());
             p
         }
+        "rp2040-searched-open" => {
+            let p = from("rp2040-round");
+            p.replay(rp2040_searched::open_script());
+            p
+        }
         _ => panic!("no fixture {name}"),
     }
 }
@@ -3444,6 +3449,18 @@ fn the_fixtures_are_their_setups_replayed_rp2040_tc_placed() {
 #[test]
 fn the_fixtures_are_their_setups_replayed_rp2040_round() {
     fixture_is("rp2040-round", built("rp2040-round"));
+}
+
+/// Round 3's board before it laid N_JP6_2 by hand (ryueda 24.A, design
+/// 1731): its long connections are what board-scale search must route.
+/// Release only: about 370 writes both ways take minutes in debug.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_fixtures_are_their_setups_replayed_rp2040_searched_open"
+)]
+fn the_fixtures_are_their_setups_replayed_rp2040_searched_open() {
+    fixture_is("rp2040-searched-open", built("rp2040-searched-open"));
 }
 
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
