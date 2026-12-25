@@ -99,6 +99,19 @@ pub struct Searched {
     pub expanded: usize,
     pub windows: usize,
     pub pitch: Nm,
+    /// Where a search that found no way got nearest its end (ryueda 24.A).
+    pub enclosed: Option<Enclosed>,
+}
+
+/// The cell a search that found no way reached nearest its end, by
+/// octile distance (ties to the first reached): where whatever shuts it
+/// in lies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Enclosed {
+    pub at: Point,
+    pub layer: usize,
+    /// Its octile distance from the end's cell.
+    pub distance_nm: Nm,
 }
 
 type Cell = (i64, i64, usize);
@@ -386,6 +399,7 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
     penalty: &HashMap<Cell, i64>,
     via_cost: i64,
     expanded: &mut usize,
+    nearest: &mut Option<(i64, Cell)>,
 ) -> Option<(Vec<Cell>, i64)> {
     let s = g.s;
     let n = s.allowed.len();
@@ -414,6 +428,10 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         let (gc, raw) = best[&c];
         if -neg_g > gc {
             continue;
+        }
+        let h = octile((x, y), goal);
+        if nearest.is_none_or(|(d, _)| h < d) {
+            *nearest = Some((h, c));
         }
         if (x, y) == goal && s.ends.contains(&l) {
             let mut path = vec![c];
@@ -633,6 +651,7 @@ fn corridor_of<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         &HashMap::new(),
         via_cost,
         expanded,
+        &mut None,
     )?;
     Some(polyline(s, &path, pitch))
 }
@@ -732,6 +751,7 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
     let mut penalty: HashMap<Cell, i64> = HashMap::new();
     let want = s.candidates.clamp(1, MAX_CANDIDATES);
     let mut margin = WINDOW_MARGIN_NM.div_euclid(pitch).max(2);
+    let mut nearest = None;
     'grow: loop {
         // In a corridor, the whole board's window: the corridor bounds it.
         let window = if g.band.is_some() {
@@ -754,6 +774,7 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
                 &penalty,
                 via_cost,
                 &mut searched.expanded,
+                &mut nearest,
             ) else {
                 break;
             };
@@ -795,6 +816,13 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
     out.sort_by(|a, b| {
         (a.vias, a.cost, format!("{:?}", a.steps)).cmp(&(b.vias, b.cost, format!("{:?}", b.steps)))
     });
+    if out.is_empty() {
+        searched.enclosed = nearest.map(|(h, c)| Enclosed {
+            at: Point::new(c.0 * pitch, c.1 * pitch),
+            layer: c.2,
+            distance_nm: h * pitch / AXIS,
+        });
+    }
     let learnt = Prior {
         pitch,
         cells: g
@@ -1057,6 +1085,26 @@ mod tests {
         let (other, ..) = guides_after(&s, &walled, &Flat(150_000), Some(&prior));
         let (fresh, ..) = guides_after(&s, &walled, &Flat(150_000), None);
         assert_eq!(other, fresh);
+    }
+
+    /// ryueda 24.A: a search shut in says where it got nearest its end.
+    #[test]
+    fn a_wall_across_the_board_is_enclosed() {
+        let w = Pads(vec![
+            wall(1, 0, 5 * MM, -11 * MM, 31 * MM),
+            wall(2, 1, 5 * MM, -11 * MM, 31 * MM),
+        ]);
+        let s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        let (g, done) = guides(&s, &w, &Flat(150_000));
+        assert!(g.is_empty(), "{g:?}");
+        let e = done.enclosed.expect("enclosed");
+        // On the start's side, as near the wall as the clearance lets it.
+        assert!(e.at.x < 5 * MM && e.at.x > 3 * MM, "{e:?}");
+        assert_eq!(e.distance_nm % s.pitch, 0, "{e:?}");
+        assert!(e.distance_nm >= 5 * MM, "{e:?}");
+        // A search that finds a way isn't enclosed.
+        let (g, done) = guides(&s, &Pads(vec![]), &Flat(150_000));
+        assert!(!g.is_empty() && done.enclosed.is_none());
     }
 
     /// Nothing in the corridor isn't nothing: the windows are searched as
