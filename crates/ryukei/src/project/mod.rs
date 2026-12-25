@@ -23,6 +23,7 @@ mod pierce;
 mod rays;
 mod section;
 mod silhouette;
+mod tangent;
 mod trim;
 mod view;
 
