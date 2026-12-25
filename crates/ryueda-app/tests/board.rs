@@ -24,15 +24,45 @@ fn window(root: &Path) -> Harness<'static, App> {
 }
 
 /// Steps frames until `done` holds, `secs` at most.
+#[track_caller]
 fn frames_within(h: &mut Harness<'static, App>, secs: u64, done: impl Fn(&App) -> bool) {
-    let end = Instant::now() + Duration::from_secs(secs);
+    // PROBE (not for merging): which wait stalls, and how its frames go.
+    let at = std::panic::Location::caller();
+    let start = Instant::now();
+    let end = start + Duration::from_secs(secs);
+    let mut steps = 0u32;
+    let mut slowest = Duration::ZERO;
+    eprintln!("PROBE wait at board.rs:{} starts", at.line());
     while !done(h.state()) {
+        if Instant::now() >= end {
+            eprintln!(
+                "PROBE wait at board.rs:{} TIMED OUT after {:?}, {steps} steps, slowest step {slowest:?}",
+                at.line(),
+                start.elapsed()
+            );
+        }
         assert!(Instant::now() < end, "the window never got there");
+        let t = Instant::now();
         h.step();
+        slowest = slowest.max(t.elapsed());
+        steps += 1;
+        if steps.is_multiple_of(250) {
+            eprintln!(
+                "PROBE wait at board.rs:{} still waiting: {:?}, {steps} steps, slowest step {slowest:?}",
+                at.line(),
+                start.elapsed()
+            );
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
+    eprintln!(
+        "PROBE wait at board.rs:{} done in {:?}, {steps} steps, slowest step {slowest:?}",
+        at.line(),
+        start.elapsed()
+    );
 }
 
+#[track_caller]
 fn frames(h: &mut Harness<'static, App>, done: impl Fn(&App) -> bool) {
     frames_within(h, 60, done);
 }
@@ -244,11 +274,14 @@ fn a_finding_s_show_frames_it() {
     let mut h = opened(&root);
     frames(&mut h, |a| a.opened().is_some_and(|w| w.idle()));
     // C7 onto R8: their courtyards overlap.
+    let placed = Instant::now();
+    eprintln!("PROBE board.place starts");
     agent(
         &root,
         "board.place",
         json!({"board": "buck", "ref": "C7", "at": ["19.4mm", "4.8mm"], "unconstrain": true}),
     );
+    eprintln!("PROBE board.place answered in {:?}", placed.elapsed());
     let both = |refs: &[String]| {
         refs.iter().any(|r| r.ends_with(":C7")) && refs.iter().any(|r| r.ends_with(":R8"))
     };
