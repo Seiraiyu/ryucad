@@ -1,0 +1,42 @@
+# PROBE (not for merging): which frames wait of ryueda-app's
+# a_finding_s_show_frames_it stalls on windows-latest on the 0.3 line
+# (ryueda-v0.3.2 gates 51634509042 and 51690242813).
+name: probe board finding
+on:
+  push:
+    branches: [cox/ryueda-0.3-probe-board-finding-2]
+env:
+  CARGO_TERM_COLOR: always
+  PROPTEST_RNG_SEED: "7275"
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: build the board tests and ryueda
+        run: cargo test -p ryueda-app --test board --no-run && cargo build -p ryueda --bin ryueda
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      - name: the test alone, three times
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            echo "=== PROBE round $i (alone) $(date -u +%T)"
+            cargo test -p ryueda-app --test board -- --exact a_finding_s_show_frames_it --nocapture || echo "=== PROBE round $i FAILED"
+          done
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          RYUCAD_REQUIRE_GPU: "1"
+      - name: the whole board binary, as the gate runs it
+        shell: bash
+        run: |
+          echo "=== PROBE whole binary $(date -u +%T)"
+          cargo test -p ryueda-app --test board -- --nocapture || echo "=== PROBE whole binary FAILED"
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+          RYUCAD_REQUIRE_GPU: "1"
