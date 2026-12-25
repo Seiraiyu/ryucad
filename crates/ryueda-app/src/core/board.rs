@@ -385,7 +385,10 @@ impl Board {
     }
 
     /// `board.checked`'s `delta` applied: its `removed` IDs dropped, its
-    /// `added` findings appended (an ID held already replaced). Their
+    /// `added` findings put where the next scene will list them (an ID
+    /// held already replaced). The scene lists a board's findings as the
+    /// daemon sorts them (`drc::sort`: by code, then references), so the
+    /// rows keep their order from this answer to that one (#2090). Their
     /// places come with the next scene.
     pub fn checked(&mut self, delta: &Value) {
         let removed = strings(&delta["removed"]);
@@ -393,6 +396,9 @@ impl Board {
         self.findings
             .retain(|f| !removed.contains(&f.id) && !added.iter().any(|a| a.id == f.id));
         self.findings.extend(added);
+        // Stable, as the daemon's: findings that tie keep their order.
+        self.findings
+            .sort_by(|a, b| (a.code.as_str(), &a.refs).cmp(&(b.code.as_str(), &b.refs)));
     }
 
     /// The box (nm) a finding's Show frames: a [`FRAME_MARGIN`] round its
@@ -1362,6 +1368,39 @@ pub(crate) mod tests {
         assert_eq!(b.findings[0].at, Some([500, 600]));
         assert_eq!(b.unplaced, ["b:C1"]);
         assert_eq!(b.have(), ["h1", "h2", "h3"]);
+    }
+
+    /// #2090: a `board.checked` delta's findings take the places the next
+    /// scene gives them (the daemon's `drc::sort`: by code, then
+    /// references), so the Findings tile's rows don't move between the two
+    /// answers and a Show clicked in between is the one meant.
+    #[test]
+    fn a_delta_lists_its_findings_as_the_next_scene_will() {
+        let f = |id: &str, code: &str, refs: &[&str]| {
+            json!({"id": id, "code": code, "severity": "error", "message": "",
+                   "refs": refs, "at": null, "waived": false})
+        };
+        let mut b = Board::from_json(&fixture("full")).unwrap();
+        // The scene before: the daemon's order.
+        b.findings = each(
+            &json!([
+                f("v1", "drc_via_in_pad", &["b:U1/9", "b:via/a"]),
+                f("v2", "drc_via_in_pad", &["b:U1/9", "b:via/b"]),
+                f("s1", "net_short", &["b:C7/1", "b:R8/1"]),
+            ]),
+            parse_finding,
+        );
+        b.checked(&json!({
+            "added": [
+                f("o1", "net_open", &["b:C7/2", "b:U1/8"]),
+                f("c1", "drc_courtyard_overlap", &["b:C7", "b:R8"]),
+                f("v0", "drc_via_in_pad", &["b:U1/9", "b:via/0"]),
+            ],
+            "removed": ["v2"]
+        }));
+        // The next scene's order for the same set.
+        let ids: Vec<&str> = b.findings.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!(ids, ["c1", "v0", "v1", "o1", "s1"]);
     }
 
     #[test]
