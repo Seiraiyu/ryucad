@@ -137,7 +137,8 @@ fn meet(
     // A tangent end decided once (ryukei 36.E, #2035), the rest met by
     // the subdivision; any of the rest uncertain, the pair as it always
     // was.
-    if let Some(c) = tangent::tangent_end((ca, sa), (cb, sb), tol, m) {
+    let off = NO_TANGENT.with(|x| x.get());
+    if let Some(c) = (!off).then(|| tangent::tangent_end((ca, sa), (cb, sb), tol, m)).flatten() {
         let mut met = Met::default();
         met.a.push(sub_a.param_of(c.ta));
         met.b.push(sub_b.param_of(c.tb));
@@ -167,6 +168,9 @@ fn meet(
             }
         }
         if whole {
+            if std::env::var("PROBE_BOUND").is_ok() {
+                bound_probe(a, ra, b, rb, tol, depth, &c, &sub_a, &sub_b);
+            }
             out.a.extend(met.a);
             out.b.extend(met.b);
             out.overlaps.extend(met.overlaps);
@@ -193,6 +197,56 @@ fn meet(
             out.b_unsure.push(rb);
         }
     }
+}
+
+thread_local! {
+    static NO_TANGENT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Scratch (36.E's length rule): main's meeting of this pair, without the
+/// certificate, and each curve's distance from main's touch (or the far
+/// end of main's unsure stretch about the point) to the shared point; a
+/// curve main didn't cut near the point gives the band.
+#[allow(clippy::too_many_arguments)]
+fn bound_probe(
+    a: &ImageCurve,
+    ra: [f64; 2],
+    b: &ImageCurve,
+    rb: [f64; 2],
+    tol: f64,
+    depth: u32,
+    c: &tangent::TangentEnd,
+    sub_a: &ImageCurve,
+    sub_b: &ImageCurve,
+) {
+    NO_TANGENT.with(|x| x.set(true));
+    let mut old = Met::default();
+    // unmetered: a probe
+    meet(a, ra, b, rb, tol, depth, &Meter::free(), &mut old);
+    NO_TANGENT.with(|x| x.set(false));
+    let q = c.at;
+    let side = |img: &ImageCurve, cuts: &[f64], unsure: &[[f64; 2]], at: f64, n: [f64; 2]| -> (f64, &'static str) {
+        let d = |t: f64| (img.point(t).to_vector() - q).length();
+        let [n0, n1] = sorted(n.map(|s| img.param_of(s)));
+        for r in unsure {
+            if r[0] - 1e-12 <= at && at <= r[1] + 1e-12 {
+                return (d(r[0]).max(d(r[1])), "unsure");
+            }
+        }
+        let near = cuts
+            .iter()
+            .filter(|&&t| n0 <= t && t <= n1)
+            .map(|&t| d(t))
+            .fold(f64::INFINITY, f64::min);
+        if near.is_finite() {
+            (near, "touch")
+        } else {
+            (c.band, "band")
+        }
+    };
+    let (da, ka) = side(sub_a, &old.a, &old.a_unsure, sub_a.param_of(c.ta), c.na);
+    let (db, kb) = side(sub_b, &old.b, &old.b_unsure, sub_b.param_of(c.tb), c.nb);
+    eprintln!("BOUND {da:.6e} {ka} {db:.6e} {kb} band {:.3e}", c.band);
 }
 
 /// What the subdivision found on a pair of stretches, as cuts and

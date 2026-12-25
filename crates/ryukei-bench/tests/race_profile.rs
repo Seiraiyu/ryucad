@@ -36,6 +36,7 @@ fn the_race_profiled() {
             body,
             place: Rigid::IDENTITY,
         }];
+        eprintln!("BODY {i}");
         let t = std::time::Instant::now();
         let got = pool.install(|| view(&placed, &v, &ViewOptions::default()));
         let s = t.elapsed().as_secs_f64();

@@ -31,6 +31,10 @@ pub(super) struct TangentEnd {
     /// each within its curve's range, increasing.
     pub(super) na: [f64; 2],
     pub(super) nb: [f64; 2],
+    /// The band's half-width bound `√(2·tol/μ)`, `μ` the certified least
+    /// `|h''|`: how far from the point the curves can stay within the
+    /// tolerance.
+    pub(super) band: f64,
 }
 
 /// The largest sine between the two tangents at a candidate: a filter
@@ -71,6 +75,7 @@ pub(super) fn tangent_end(
                 at: t.at,
                 na: t.nb,
                 nb: t.na,
+                band: t.band,
             });
         }
     }
@@ -138,13 +143,14 @@ fn end_on(
                 q: q_pt.to_vector(),
             };
             // `b` from `q`, so its chain starts at `q`.
-            if certified(&frame, a, na, u, b, [q, far], tol) {
+            if let Some(mu) = certified(&frame, a, na, u, b, [q, far], tol) {
                 return Some(TangentEnd {
                     ta: u,
                     tb: q,
                     at: q_pt.to_vector(),
                     na,
                     nb,
+                    band: crate::math::sqrt(2.0 * tol / mu),
                 });
             }
         }
@@ -257,7 +263,8 @@ fn local(f: &Frame, p: Vector2) -> (Interval, Interval) {
 }
 
 /// The certificate over `a` on `na` (about `u`) and `b` from `tb[0]` (its
-/// end, the shared point) to `tb[1]`.
+/// end, the shared point) to `tb[1]`: the certified least `|h''|` when it
+/// holds.
 fn certified(
     f: &Frame,
     a: &Curve2,
@@ -266,7 +273,7 @@ fn certified(
     b: &Curve2,
     tb: [f64; 2],
     tol: f64,
-) -> bool {
+) -> Option<f64> {
     let iv = Interval::point;
     let slack = iv(SLACK_2D);
     let ca = Chain2::new(a, na[0], na[1]);
@@ -274,7 +281,7 @@ fn certified(
     // 1. Both are graphs over `e`.
     let (Some((_, _, fa)), Some((_, slope_t, fb))) = (chain_bounds(f, &ca), chain_bounds(f, &cb))
     else {
-        return false;
+        return None;
     };
     // 2. `b`'s x-extent, from its control points; `a`'s ends past it on
     // either side by the margin.
@@ -297,7 +304,7 @@ fn certified(
         (a1, a0)
     };
     if !((lo_a + gap).hi() < xt.lo() && xt.hi() < (hi_a - gap).lo()) {
-        return false;
+        return None;
     }
     // 3. `h = f_b − f_a` is convex or concave over `b`'s extent, at least
     // `mu` in magnitude.
@@ -307,7 +314,7 @@ fn certified(
     } else if h2.hi() < 0.0 {
         -h2.hi()
     } else {
-        return false;
+        return None;
     };
     // 4. `h` and `h'` at `Q` (x = 0): `b` starts at `Q`, so `f_b(0)` is
     // `0` within the slack; `a` over a stretch about `u` holding x = 0
@@ -315,7 +322,7 @@ fn certified(
     let eta = 4.0 * (tol + SLACK_2D) / a.eval(u).d1.length();
     let near = [(u - eta).max(na[0]), (u + eta).min(na[1])];
     if !(near[0] < near[1]) {
-        return false;
+        return None;
     }
     let cn = Chain2::new(a, near[0], near[1]);
     let mut hx: Option<(Interval, Interval)> = None;
@@ -326,14 +333,14 @@ fn certified(
         }
     }
     let Some((nx, ny)) = hx else {
-        return false;
+        return None;
     };
     // The stretch must straddle x = 0 for its hull to bound `f_a(0)`.
     if !(nx.lo() < -SLACK_2D && SLACK_2D < nx.hi()) {
-        return false;
+        return None;
     }
     let Some((_, slope_near, _)) = chain_bounds(f, &cn) else {
-        return false;
+        return None;
     };
     // `b` starts at `Q` up to rounding: within `|x₀|` of x = 0, so
     // `f_b(0)` is its start's height within `|x₀|` times its slopes, and
@@ -343,24 +350,25 @@ fn certified(
     let (b0x, b0y) = local(f, p0);
     let tan = (local(f, p1).0 - b0x, local(f, p1).1 - b0y);
     let Some(slope_b) = tan.1.checked_div(tan.0) else {
-        return false;
+        return None;
     };
     let x0 = iv(b0x.mag());
     // |h(0)| ≤ h0, |h'(0)| ≤ h1.
     let h0 = (b0y.abs() + ny.abs() + x0 * iv(slope_t.mag()) + slack).hi();
     let h1 = ((slope_b - slope_near).abs() + x0 * iv(fb.mag())).hi();
     // 5. One band: `σh ≥ −tol` throughout, and past `tol` at the far end.
+    let least = mu;
     let mu = iv(mu);
     let Some(dip) = (iv(h1) * iv(h1)).checked_div(iv(2.0) * mu) else {
-        return false;
+        return None;
     };
     if !((iv(h0) + dip).hi() < tol) {
-        return false;
+        return None;
     }
     // `b`'s far end, the end of its chain.
     let xf = local(f, cb.end()).0.abs();
     let far = mu * xf * xf * iv(0.5) - iv(h0) - iv(h1) * xf;
-    far.lo() > tol
+    (far.lo() > tol).then_some(least)
 }
 
 #[cfg(test)]
@@ -412,6 +420,8 @@ mod tests {
         assert_eq!(t.tb, 0.0);
         assert!((t.ta + FRAC_PI_2).abs() < 1e-12, "{}", t.ta);
         let band = (2.0 * TOL / 0.5).sqrt();
+        // The certified band holds the true one (`μ ≤ 0.5`).
+        assert!(t.band >= band && t.band < 2.0 * band, "{} {band}", t.band);
         assert!(t.na[0] <= t.ta && t.ta <= t.na[1], "{:?}", t.na);
         assert!(t.nb[0] <= t.tb && t.tb <= t.nb[1], "{:?}", t.nb);
         // Each neighbourhood reaches past the band, in the image.
