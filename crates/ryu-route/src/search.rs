@@ -120,6 +120,8 @@ struct Grid<'a, K, O, C> {
     tiles: HashMap<Cell, Vec<Item<K>>>,
     /// The widest disc a judge asks about.
     widest: Nm,
+    /// [`Clearances::reach`], asked once.
+    reach: Nm,
 }
 
 impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
@@ -136,7 +138,7 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         let key = (x.div_euclid(TILE), y.div_euclid(TILE), layer);
         let (pitch, widest) = (self.s.pitch, self.widest);
         let obstacles = self.obstacles;
-        let reach = self.clearances.reach();
+        let reach = self.reach;
         self.tiles.entry(key).or_insert_with(|| {
             let (x0, y0) = (key.0 * TILE * pitch, key.1 * TILE * pitch);
             let span = (TILE - 1) * pitch;
@@ -160,7 +162,7 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         let p = self.at(x, y);
         let disc = Body::stroke(p, p, d);
         let (s, clearances) = (self.s, self.clearances);
-        let reach = clearances.reach();
+        let reach = self.reach;
         let mut state = State::Free;
         let near = self
             .tile(x, y, layer)
@@ -496,6 +498,7 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         tiles: HashMap::new(),
         widest: (s.width.iter().copied().max().unwrap_or(0) + 2 * half_diagonal(pitch))
             .max(s.via_diameter),
+        reach: clearances.reach(),
     };
     let mut searched = Searched {
         pitch,
