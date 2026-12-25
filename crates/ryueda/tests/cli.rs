@@ -11835,7 +11835,18 @@ fn a_board_exports_its_fabrication_package() {
     let r = p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
     assert_eq!(r["out"], "fab");
     assert_eq!(r["allow_errors"], true);
-    assert!(r.get("assembly").is_none(), "no bottom parts: {r}");
+    // No bottom parts, so no bottom rotation; the breakout's SOT-23-5
+    // carries JLC's measured correction (ryueda 23.F), which the answer
+    // names.
+    assert!(
+        r["assembly"].get("bottom_rotation").is_none(),
+        "no bottom parts: {r}"
+    );
+    assert_eq!(
+        r["assembly"]["corrected"],
+        json!([{"footprint": "sot23_5", "rotation_mdeg": 270_000, "parts": ["U2"]}]),
+        "{r}"
+    );
     let files = r["files"].as_array().unwrap();
     assert!(files.iter().all(|f| f.get("text").is_none()), "{r}");
     let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
