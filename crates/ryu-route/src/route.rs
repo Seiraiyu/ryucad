@@ -268,15 +268,24 @@ fn runs<K: Clone + Ord>(
             .filter(|(_, p)| r.keep.iter().any(|&k| r.pts[k] == **p))
             .map(|(i, _)| i)
             .collect();
-        // A cut never crosses copper the shove would have to push: a
-        // track crossed has no side to go to (`Crosses`, ryueda 24.A).
+        // A cut never crosses a movable track's or via's centreline: the
+        // shove would refuse it (`Crosses`, ryueda 24.A). Copper that only
+        // overlaps the cut is pushed aside as before, so this turns a
+        // refusal into a route and never changes one that succeeds.
         let crosses = |a: Point, b: Point| {
             let body = Body::stroke(a, b, w);
             all.near(r.layer, &body, 1).into_iter().any(|i| {
-                !i.fixed
-                    && i.net != Some(ask.net)
-                    && i.blocks.stops(Placing::Track)
-                    && measure::closer(&body, &i.body, 1) != Verdict::No
+                if i.fixed || i.net == Some(ask.net) || !i.blocks.stops(Placing::Track) {
+                    return false;
+                }
+                match all.movable(&i.key) {
+                    Some(Movable::Track { pts, layer, .. }) => {
+                        layer == r.layer
+                            && pts.windows(2).any(|s| crate::shove::meet(a, b, s[0], s[1]))
+                    }
+                    Some(Movable::Via { at, .. }) => crate::shove::meet(a, b, at, at),
+                    None => false,
+                }
             })
         };
         let clear = |window: &[Point]| {
@@ -486,6 +495,51 @@ mod tests {
             unreachable!()
         };
         assert!(pts.iter().all(|p| p.y >= 300_000), "pushed up: {pts:?}");
+    }
+
+    #[test]
+    fn a_cut_is_refused_only_where_it_crosses_a_movable_centreline() {
+        // Shove mode, right angles, (0,0) to (10,10) mm. Net 2's movable
+        // V overlaps the diagonal with its apex copper, but its
+        // centreline never meets it: the diagonal is laid and the V
+        // pushed aside, as before ryueda 24.A.
+        let v = |key, pts: Vec<P>| Movable::Track {
+            key,
+            net: 2,
+            layer: 0,
+            pts,
+            width: 200_000,
+            radius: 0,
+        };
+        let mut a = ask(false, vec![], P::new(10_000_000, 10_000_000));
+        a.mode = Mode::Shove;
+        a.corners = Corners::Deg90;
+        let w = Tracks(
+            vec![v(
+                1,
+                vec![
+                    P::new(7_000_000, 3_000_000),
+                    P::new(5_200_000, 5_000_000),
+                    P::new(9_000_000, 7_000_000),
+                ],
+            )],
+            vec![],
+        );
+        let r = route(&a, &w, &Flat(150_000)).unwrap();
+        assert_eq!(r.runs[0].pts, [a.from, a.to], "the diagonal");
+        assert_eq!(r.shoved.len(), 1, "the V pushed aside");
+        // A track whose centreline crosses the diagonal: the cut would
+        // end in `Crosses`, so the corner is kept and nothing is shoved.
+        let w = Tracks(
+            vec![v(
+                1,
+                vec![P::new(3_000_000, 7_000_000), P::new(7_000_000, 3_000_000)],
+            )],
+            vec![],
+        );
+        let r = route(&a, &w, &Flat(150_000)).unwrap();
+        assert_eq!(r.runs[0].pts.len(), 3, "a corner: {:?}", r.runs[0].pts);
+        assert!(r.shoved.is_empty());
     }
 
     #[test]
