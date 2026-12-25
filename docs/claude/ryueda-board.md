@@ -1207,3 +1207,38 @@ Design 1361 phases 11 and 12, #1581.
 - **Where they live.** A footprint's `assembly.rotation_mdeg` (format 6) holds, by assembly form's name (`jlc`), the quarter turn that form's service needs added to the placement's rotation; a library component's (format 8) overrides it form by form. `check` refuses a turn that isn't 0, 90, 180 or 270 degrees (`assembly_rotation`) and a name that isn't an ID's shape (`assembly_form`); a footprint can't see a project's presets, so it doesn't judge whether a preset defines the form. `footprint edit` sets one with `{"op": "set", "assembly": "jlc", "rotation": "270deg"}` (null or `remove` drops it); `libcomp edit --assembly-rotation jlc=270deg` (`FORM=` drops it).
 - **What the CPL writes.** `assembly::form_rotation`: the placement's rotation, through the form's bottom rule on the bottom, plus the part's correction, modulo a turn, which is #1608's two measured rules (`placed + c` on top, `c − placed` on JLC's mirrored bottom). `pos_csv`, ryueda's own file, never takes one. `board export` answers `assembly.corrected`: each footprint and correction it applied, with its parts.
 - **Measured, never guessed (question 2436).** `assembly::MEASURED` holds `(form, KiCad footprint, mdeg, probe, date)`: SOT-23-5 270, SOIC-8_3.9x4.9mm 270 and LED_0603_1608Metric 0, from `tests/data/jlc/viewer-2026-12-15/RESULT.md`, 2026-12-15. Nothing applies the table: the test fixtures' footprints carry their rows, and a user's footprint carries one only when written (by `footprint edit`, or an agent the ryueda-board skill tells of the table). `partmake` and `lib import kicad` write none.
+
+## Board-scale search (decided in ryueda 24.A, #1708)
+
+Design 1731 and plan 1732. What was built differs from the plan where tracing round 3's board showed other causes; each difference is below.
+
+- **The search adopts the router's model.** The walk refused round 3's guides for three reasons, not the merged rings the design expected, so `walk::rings` and the ring raster weren't built (the coxswain agreed). The three causes and their fixes:
+  - The search's world lacked 16.E's courtyards. `guides_of` builds the router's first-pass world (`courtyards_for(true, net)`). A courtyard of a part under `warn` is a cost (`Clearances::soft`), as the router's second pass crosses it.
+  - Legs and end edges weren't judged as laid. A cell is a disc grown by half a diagonal (`half_diagonal`). A step from the start or onto the end, and every string-pulled leg, is checked as `leg::leg` lays it (posture and corners) through `walk::collisions` (`leg_clear`). 90° corners take no diagonals.
+  - Guides crossed another net's movable track (`route_crosses`). Movable copper costs a cell only where the disc doesn't touch it, and smoothing never pulls a run across one. Smoothing stays geometry-neutral: every golden and fixture outside the search sections kept its bits.
+  - `search_props`' `every_guide_the_search_returns_is_walked`: 0 of 282 guides refused (122 before).
+- **The repair is a walkaround pass.** A shove guide the router refuses because its chain reaches a pad (round 3's r101 through r59-v0 to C18) is repaired by searching again at the same pitch in walkaround (`routecmd::search_passes`). This is counted in `searched.repairs`, for `route` and `--candidates`; a walked candidate's ops carry `mode: walkaround`. The plan's `guides_walked` overlay isn't built. The repair reuses the shove search's verdicts (`search::Prior`, `guides_after`), which is exact: a cell is free in both modes or neither, a blocked one stays blocked once everything is fixed, and vias stand only on free cells.
+- **Speed, exact.** A judge takes its items from its 16×16-cell tile's single `near` query, filtered by `near`'s own `within` test (`TILE`, `TILE_SLACK` of 1 µm). `Clearances::reach` is asked once (RouteWorld caches it; it read every net's rules, about 3.5 µs, twice a cell). Together these took JP6/2 over top, bottom and in2 from 17.5 s to 4.3 s with byte-identical answers.
+- **The corridor.** At 100 µm and finer, `guides` first runs one A* four times coarser over the whole board, judged optimistically (a cell at its point with the track's width, no leg checks). It then keeps to the cells within 8 coarse cells of that path, falling back to its windows when that finds nothing.
+  - Deviation: it is the search's own, not the previous pitch's guide, because coarse pitches judged in full are shut in at fine-pitch ends (every pitch above 50 µm found nothing for JP6/2).
+  - A walkaround repair's corridor is the shove search's path.
+  - In the open, A* already runs straight and the corridor saves little.
+- **`--search-layers L,…`** (question 2465) lets a search use plane layers on the agent's word. The start's layer is always searched, an end's when it can end nowhere else, and `layers_allowed` (16.F) still holds. It is refused `invalid_param` on `search_layers` for an unknown layer (`known`), a layer the rule leaves out (`allowed`, `rule`), or where no search runs. Every searched answer lists `searched.layers`.
+- **Refusals after a search** (question 2466, agent-visible). A route the search ran for and found nothing for is `route_blocked`, an end on another layer included; it was `invalid_param` "add a via step", which stays where no search runs.
+  - `searched.best` is the refused guide with the narrowest shortfall, else the first: `steps`, `blocked_by`, `shortfall`. The walk's refusal has no position along the guide, so there is no `reached_nm`.
+  - With no guide, `searched.enclosed` is the closed cell nearest the end by octile distance: `at`, `layer`, `distance_nm`, and `blocked_by` (within reach there, nearest first, at most 8).
+  - `fix` names `--search-layers` when a plane the net may use was left out.
+  - An empty `--candidates` answer's `why` says the same.
+- **Round 3's asks, as they are.** On the open round-3 board (the `rp2040-searched-open` CLI fixture, a snapshot written at d10efdfa5: the replay can't reproduce it because the new search lays round 3's searched writes differently):
+  - R6/2 to U3/46 routes plain.
+  - JP6/2 to SW2/1 and JP6/1 to R2/2 route only with `--search-layers` in2, as round 3's agent laid N_JP6_2. Plain, they're refused saying where they stopped.
+  - U1/3 to U3/54 (qspi_sd2) is refused both ways. Round 3 laid it at 0.09 mm with any-angle corners, and that write (r14) is refused under 16.E's courtyards.
+  - Design 1731 expected all four to route both ways. Its table predates 16.E's courtyards in the search, which shut the top and bottom ways.
+- **Goldens.** Only buck's `board.route.search` and `.candidates` moved, checked answer by answer against d10efdfa5's binary:
+  - The search's guide now changes to in2 by two vias (8.9 mm, one corner warning) where the walk wound round on top (9.07 mm, two). The grown cells shut that gap.
+  - Two of the three candidates change layer rather than shove a track.
+  - New: `search-wide.txt`'s `board.route.search-wide` (JP6/2 over top, bottom and in2).
+- **Bars** (bars.yml, ryucad-bars, 3 runs, run 51770395985 against main's 51770398626).
+  - JP6/2 across the board through a warm daemon, worst of five: 2.99 to 3.10 s, which misses the design's 1 s (question 2469). The owner is deciding. The profile: the shove pass 1.27 s (its 3 guides refused for a shove chain), the repair 1.42 s.
+  - The buck's search, candidates, via and part sites held (67, 132, 77, 644 ms against main's 69, 149, 89, 655).
+  - The recorded RP2040 search went from 92 to 132 ms (bar 250): it routes at 100 µm, where 650 µm no longer leaves its start.
