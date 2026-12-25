@@ -170,6 +170,17 @@ pub struct ViaAsk {
     pub diameter_on: Option<DiameterOn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unused: Option<Unused>,
+    /// One of its net's via styles (ryueda 16.F): its drill, diameter
+    /// and span where not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_style: Option<String>,
+    /// The layer its barrel still reaches when back-drilled from the
+    /// far surface (ryueda 16.F).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrill: Option<String>,
+    /// The back-drill's diameter (the drill and 0.2 mm when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backdrill_drill: Option<Length>,
 }
 
 /// A closed contour, or a track's path with arcs: from `start`, each
@@ -906,6 +917,9 @@ pub struct RouteAsk {
     /// 1 to 8: answer that many routes, writing none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<u64>,
+    /// The via style its vias take (ryueda 16.F), of its net's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_style: Option<String>,
 }
 
 /// A differential pair (`board pair --ops`): one ask. Its `net` is the
@@ -936,6 +950,9 @@ pub struct PairAsk {
     pub mode: Option<Mode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// The via style its vias take (ryueda 16.F), of its nets'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_style: Option<String>,
 }
 
 #[cfg(test)]

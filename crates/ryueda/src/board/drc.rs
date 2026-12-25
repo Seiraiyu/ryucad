@@ -54,6 +54,10 @@ pub struct Finding {
 thread_local! {
     /// How many findings this thread cloned (a test's count, ryueda 21.D).
     pub(crate) static CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many board checks this thread built from nothing (ryueda
+    /// 23.E): every whole check, a kept one's first build included, goes
+    /// through [`check_shapes`].
+    pub(crate) static FRESH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl Clone for Finding {
@@ -95,6 +99,10 @@ pub fn own_art_id(code: Code, board: &str, refs: &[String]) -> String {
 pub fn is_finding_id(id: &str, code: Code, board: &str, refs: &[String]) -> bool {
     finding_id(code, board, refs) == id
         || (code == Code::SilkOverPad && own_art_id(code, board, refs) == id)
+        || (code == Code::TestpointStyle
+            && super::testpoint::FACTS
+                .iter()
+                .any(|f| super::testpoint::fact_id(board, refs, f) == id))
 }
 
 /// A finding's stable ID: 16 hex digits of BLAKE3 over its code, board
@@ -1042,7 +1050,7 @@ pub(crate) fn subject_of<'a>(
     }
     // Its rooms (ryueda 16.E), by its own reference: only a board with
     // rooms asks.
-    if !rules.rooms.is_empty() {
+    if !rules.rooms.is_empty() || !rules.facts.is_empty() {
         let board = c.built.board.as_str();
         let reference = match k {
             Key::Pad { occ, pad, .. } => c.built.pads.get(&(occ.clone(), pad.clone())).cloned(),
@@ -3830,8 +3838,59 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
         if ops.is_empty() && vias.is_empty() {
             continue;
         }
+        // An edit's check judges a silk item against a target only where
+        // it names one of them (ryueda 23.E): an item it doesn't name is
+        // sought only when some target is named.
+        // And then only near a named target: within the reach of its
+        // bounds, and a millimetre over for the bodies' arcs.
+        let whole = matches!(scope, Scope::All);
+        let named: Vec<ryu_board::geom::Rect> = if whole {
+            Vec::new()
+        } else {
+            ops.iter()
+                .filter(|o| scope.reference(&o.reference))
+                .filter_map(|o| o.shape.bounds())
+                .chain(
+                    vias.iter()
+                        .filter(|v| scope.reference(&format!("{board}:via/{}", v.id)))
+                        .filter_map(|v| v.shape.bounds()),
+                )
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect()
+        };
+        let mine: Vec<&SilkItem> = items
+            .iter()
+            .filter(|i| i.side == side)
+            .filter(|i| {
+                whole
+                    || scope.reference(i.owner)
+                    || i.shape
+                        .bounds()
+                        .is_none_or(|b| named.iter().any(|n| meets(n, &b)))
+            })
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        // The targets any of those could meet: in an edit's check, within
+        // the reach of one's bounds, and a millimetre over.
+        let near_mine: Vec<ryu_board::geom::Rect> = if whole {
+            Vec::new()
+        } else {
+            mine.iter()
+                .filter_map(|i| i.shape.bounds())
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect()
+        };
+        let wanted = |sh: &ryu_board::shape::Shape| {
+            whole
+                || sh
+                    .bounds()
+                    .is_none_or(|b| near_mine.iter().any(|n| meets(n, &b)))
+        };
         let mut targets: Vec<(Code, String, Body)> = ops
             .iter()
+            .filter(|o| wanted(&o.shape))
             .map(|o| {
                 (
                     Code::SilkOverPad,
@@ -3840,7 +3899,7 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 )
             })
             .collect();
-        targets.extend(vias.iter().map(|v| {
+        targets.extend(vias.iter().filter(|v| wanted(&v.shape)).map(|v| {
             (
                 Code::SilkOverVia,
                 format!("{board}:via/{}", v.id),
@@ -3856,7 +3915,6 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
                 .collect(),
             opts,
         );
-        let mine: Vec<&SilkItem> = items.iter().filter(|i| i.side == side).collect();
         let found: Vec<(Code, String, String, bool, Finding)> = mine
             .into_par_iter()
             .flat_map_iter(|it| {
@@ -3945,6 +4003,23 @@ pub fn silk_over(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> V
     out.into_values().collect()
 }
 
+/// How far past a rule's reach an edit's check seeks silk near what it
+/// names (ryueda 23.E): far more than a body's arcs stray from its shape.
+const SOUGHT_SLACK_NM: i64 = 1_000_000;
+
+/// `r` grown by `by` every way.
+fn grown_by(r: ryu_board::geom::Rect, by: i64) -> ryu_board::geom::Rect {
+    ryu_board::geom::Rect {
+        min: ryu_board::geom::Point::new(r.min.x.saturating_sub(by), r.min.y.saturating_sub(by)),
+        max: ryu_board::geom::Point::new(r.max.x.saturating_add(by), r.max.y.saturating_add(by)),
+    }
+}
+
+/// Whether two boxes share a point.
+fn meets(a: &ryu_board::geom::Rect, b: &ryu_board::geom::Rect) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+}
+
 /// Silk of two owners on one layer touching, or nearer than the larger of
 /// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
 /// widened from designators to all silk). An owner's own art and fields
@@ -3955,26 +4030,70 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
     if items.len() < 2 {
         return Vec::new();
     }
+    // An edit's check judges only pairs with an end it names (ryueda
+    // 23.E): with none, nothing; else only those ends' pairs are sought,
+    // the same pairs a whole search keeps after its filter.
+    let hot: Option<BTreeSet<usize>> = match scope {
+        Scope::All => None,
+        Scope::Dirty(_) => {
+            let h: BTreeSet<usize> = (0..items.len())
+                .filter(|&i| scope.reference(items[i].owner))
+                .collect();
+            if h.is_empty() {
+                return Vec::new();
+            }
+            Some(h)
+        }
+    };
+    let reach = rules.widest_silk();
+    // And of the rest, only those that could pair with a named one: within
+    // its reach of one's bounds, and a millimetre over for the bodies'
+    // arcs, so every pair a whole search finds with a named end is found.
+    let sought: Vec<bool> = match &hot {
+        None => vec![true; items.len()],
+        Some(h) => {
+            let near: Vec<ryu_board::geom::Rect> = h
+                .iter()
+                .filter_map(|&i| items[i].shape.bounds())
+                .map(|r| grown_by(r, reach.saturating_add(SOUGHT_SLACK_NM)))
+                .collect();
+            items
+                .par_iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    h.contains(&i)
+                        || it
+                            .shape
+                            .bounds()
+                            .is_none_or(|b| near.iter().any(|n| meets(n, &b)))
+                })
+                .collect()
+        }
+    };
     let opts = BodyOptions::default();
-    let bodies: Vec<Body> = items
+    let bodies: Vec<Option<Body>> = items
         .par_iter()
-        .map(|i| Body::of_shape(i.shape, &opts))
+        .zip(sought.par_iter())
+        .map(|(i, &w)| w.then(|| Body::of_shape(i.shape, &opts)))
         .collect();
     let index = ryu_copper::index::Index::from_bodies(
         2,
         bodies
             .iter()
             .enumerate()
-            .map(|(i, b)| (i, items[i].side, b.clone()))
+            .filter_map(|(i, b)| Some((i, items[i].side, b.clone()?)))
             .collect(),
         opts,
     );
-    let reach = rules.widest_silk();
+    let body = |i: usize| bodies[i].as_ref().expect("a paired item was sought");
     let labels = rules.labels();
     let mut best: BTreeMap<SilkKey, (i64, Finding)> = BTreeMap::new();
     for side in 0..2 {
-        let got: Vec<(SilkKey, (i64, Finding))> = index
-            .pairs(side, reach)
+        let pairs = match &hot {
+            None => index.pairs(side, reach),
+            Some(h) => index.pairs_with(side, reach, h),
+        };
+        let got: Vec<(SilkKey, (i64, Finding))> = pairs
             .into_par_iter()
             .filter_map(|p| {
                 let (a, b) = (&items[p.a], &items[p.b]);
@@ -4001,11 +4120,11 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     )),
                 );
                 let need = if y.value > x.value { y } else { x };
-                let v = near_rule(&bodies[p.a], &bodies[p.b], need.value);
+                let v = near_rule(body(p.a), body(p.b), need.value);
                 if v == Verdict::No {
                     return None;
                 }
-                let d = measure::distance(&bodies[p.a], &bodies[p.b]).map_or(0, |d| d.nm);
+                let d = measure::distance(body(p.a), body(p.b)).map_or(0, |d| d.nm);
                 let (a, b) = if a.owner <= b.owner { (a, b) } else { (b, a) };
                 let label = |o: &str| o.split_once(':').map_or(o, |x| x.1).to_owned();
                 // The designator moved, as its part places it: `--ref-at` is
@@ -4625,6 +4744,9 @@ pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 /// findings of these codes that name nothing dirty, and judges the rest
 /// again. Every other code is the whole-board rules', made again whole.
 const SCOPED: &[Code] = &[
+    Code::RouteLayer,
+    Code::RouteCorner,
+    Code::DrcViaStyle,
     Code::RoomOutside,
     Code::RoomIntruder,
     Code::DrcUnderPart,
@@ -5232,6 +5354,47 @@ fn ref_hash(s: &str) -> u64 {
 }
 
 impl BoardCheck {
+    /// Its findings, listed and past the cap (#1358): `out`, then each
+    /// finding of a truncated code that `out` leaves out, from `raw`, made
+    /// as `out`'s are (folded, severities, waivers). What a write's delta
+    /// is judged against, so a finding the cap cut before and lists now
+    /// isn't one the write added (v0.13.0-pre.3: deleting limesdr-usb's
+    /// pours listed 420 such errors, and the guard refused it). Without
+    /// a truncated code it is `out`.
+    pub(crate) fn uncapped(&self) -> Vec<Arc<Finding>> {
+        let mut all = self.out.clone();
+        if self.truncated.is_empty() {
+            return all;
+        }
+        // The truncated codes as codes, so each raw finding costs a
+        // compare, not its code's name.
+        let cut: Vec<Code> = self
+            .truncated
+            .keys()
+            .filter_map(|c| serde_json::from_value(json!(c)).ok())
+            .collect();
+        let listed: BTreeSet<&str> = self.out.iter().map(|f| f.id.as_str()).collect();
+        let extra: Vec<Arc<Finding>> = self
+            .raw
+            .iter()
+            .filter(|f| cut.contains(&f.code) && !listed.contains(f.id.as_str()))
+            .cloned()
+            .collect();
+        // As the listed ones were made: duplicates folded, then the
+        // board's severities and waivers (review of #2059: a waived
+        // finding past the cap is waived here too, so no caller counts
+        // it an error).
+        let mut extra: Vec<Finding> = unique_arcs(&extra).iter().map(|f| (**f).clone()).collect();
+        super::rules::apply_severity(&mut extra, &self.rules.file.severity);
+        let _unused = super::rules::apply_waivers(
+            &mut extra,
+            &self.rules.file.waivers,
+            self.conn.built.board.as_str(),
+        );
+        all.extend(extra.into_iter().map(Arc::new));
+        all
+    }
+
     /// Its errors, those past the cap too (#1358).
     pub fn errors(&self) -> usize {
         self.findings.iter().filter(|f| f.is_error()).count()
@@ -5814,6 +5977,655 @@ fn layer_pairs_in(
     out
 }
 
+/// Tracks on a layer their net's routing layers don't allow (ryueda
+/// 16.F): an error, one per track. Vias aren't judged: a via passes
+/// through layers it isn't routed on.
+/// Tracks turning other than their `corners` rule allows (ryueda 16.F),
+/// each turn classified exactly ([`super::angle::turn`]): one warning a
+/// corner, a short chamfer, an off-axis segment or a small arc.
+fn corners_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    use super::angle::{Turn, travel_in, travel_out, turn};
+    use super::rules::CornerStyle;
+    if !rules.sets(|s| s.corners.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in find.tracks() {
+        let r = format!("{board}:track/{}", t.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        let Some(l) = t.layer.index(n) else { continue };
+        let name = super::file::CopperLayer::at(l, n).short();
+        let mut subject = rules.subject_net(Some(&t.net));
+        subject.kind = Some(crate::query::Kind::Track);
+        subject.layer = Some(&name);
+        rules.in_rooms(&mut subject, &r);
+        let Some((rule, source)) = rules.corners_of(&subject) else {
+            continue;
+        };
+        if rule.style == CornerStyle::Any {
+            continue;
+        }
+        let path = super::pairs::edges(t);
+        let mut push = |at: ryu_board::geom::Point,
+                        angle: i64,
+                        why: &str,
+                        extra: serde_json::Value,
+                        msg: String| {
+            let mut d = json!({
+                "net": t.net, "layer": name, "at": [at.x, at.y], "angle_mdeg": angle,
+                "style": rule.style.name(), "why": why, "rule": source, "rule_kind": "corners",
+            });
+            if let (Some(m), serde_json::Value::Object(x)) = (d.as_object_mut(), extra) {
+                m.extend(x);
+            }
+            out.push(finding(
+                Code::RouteCorner,
+                Severity::Warning,
+                board,
+                vec![r.clone()],
+                format!(
+                    "track {} {msg}; {source}'s corners are {}",
+                    t.id,
+                    rule.style.name()
+                ),
+                d,
+            ));
+        };
+        let mm = crate::textconv::mm;
+        // Each joint of two edges.
+        let turns: Vec<Turn> = path
+            .windows(2)
+            .map(|w| turn(travel_in(&w[0]), travel_out(&w[1])))
+            .collect();
+        for (k, w) in path.windows(2).enumerate() {
+            let at = w[0].end();
+            let arcs = matches!(w[0], Edge::Arc(_)) || matches!(w[1], Edge::Arc(_));
+            let ok = match (rule.style, turns[k]) {
+                (_, Turn::Straight) => true,
+                (CornerStyle::Deg45, Turn::Deg45) => !arcs,
+                (CornerStyle::Deg90, Turn::Right) => !arcs,
+                _ => false,
+            };
+            if !ok {
+                let angle = super::angle::mdeg(travel_in(&w[0]), travel_out(&w[1]));
+                push(
+                    at,
+                    angle,
+                    "turn",
+                    json!({}),
+                    format!(
+                        "turns {}° at ({}, {})",
+                        super::angle::deg(angle),
+                        mm(at.x),
+                        mm(at.y)
+                    ),
+                );
+            }
+        }
+        for (k, e) in path.iter().enumerate() {
+            match (rule.style, e) {
+                (CornerStyle::Deg90, Edge::Segment(g)) if g.a.x != g.b.x && g.a.y != g.b.y => push(
+                    g.a,
+                    0,
+                    "off_axis",
+                    json!({}),
+                    format!("runs off the axes from ({}, {})", mm(g.a.x), mm(g.a.y)),
+                ),
+                // A chamfer: a segment between two 45° turns.
+                (CornerStyle::Deg45, Edge::Segment(g)) => {
+                    let Some(least) = rule.setback_min_nm.filter(|&v| v > 0) else {
+                        continue;
+                    };
+                    let chamfer = k > 0
+                        && k + 1 < path.len()
+                        && turns[k - 1] == Turn::Deg45
+                        && turns[k] == Turn::Deg45;
+                    let len2 = g.b.minus(g.a).len2();
+                    if chamfer && len2 < (least as i128) * (least as i128) {
+                        let len = ryu_math::sqrt(len2 as f64).round() as i64;
+                        push(
+                            g.a,
+                            0,
+                            "setback",
+                            json!({"setback_nm": len, "setback_min_nm": least}),
+                            format!(
+                                "chamfers {} mm at ({}, {}), under {} mm",
+                                mm(len),
+                                mm(g.a.x),
+                                mm(g.a.y),
+                                mm(least)
+                            ),
+                        );
+                    }
+                }
+                (CornerStyle::Arc, Edge::Arc(a)) => {
+                    let Some(least) = rule.radius_min_nm.filter(|&v| v > 0) else {
+                        continue;
+                    };
+                    let r2 = a.radius2();
+                    if r2 < (least as i128) * (least as i128) {
+                        let radius = ryu_math::sqrt(r2 as f64).round() as i64;
+                        push(
+                            a.start,
+                            0,
+                            "radius",
+                            json!({"radius_nm": radius, "radius_min_nm": least}),
+                            format!(
+                                "bends at {} mm radius from ({}, {}), under {} mm",
+                                mm(radius),
+                                mm(a.start.x),
+                                mm(a.start.y),
+                                mm(least)
+                            ),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// Nets holding more vias than their `vias_max` (ryueda 16.F): one
+/// warning a net, at its vias. A whole-board rule: counting a net's vias
+/// is cheaper than knowing which nets an edit's deleted vias left.
+fn via_counts(find: &Find, board: &str, rules: &Rules) -> Vec<Finding> {
+    if !rules.sets(|s| s.vias_max.is_some()) {
+        return Vec::new();
+    }
+    let mut by_net: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    for v in find.vias() {
+        by_net
+            .entry(v.net.as_str())
+            .or_default()
+            .push(format!("{board}:via/{}", v.id));
+    }
+    let mut out = Vec::new();
+    for (net, mut refs) in by_net {
+        let Some((max, source)) = rules.vias_max_of(&rules.subject_net(Some(net))) else {
+            continue;
+        };
+        let count = refs.len();
+        if count <= max as usize {
+            continue;
+        }
+        refs.sort();
+        out.push(finding(
+            Code::RouteViaCount,
+            Severity::Warning,
+            board,
+            refs,
+            format!("{net} holds {count} vias; {source} allows {max}"),
+            json!({
+                "net": net,
+                "count": count,
+                "max": max,
+                "rule": source,
+                "rule_kind": "vias_max",
+            }),
+        ));
+    }
+    out
+}
+
+/// Vias leaving a plated barrel past the last layer their net meets
+/// them on, toward either surface, longer than their `via_stub_max_nm`
+/// (ryueda 16.F): one warning a via and side. The stub runs from the
+/// outermost layer the net meets it on to the farthest layer its barrel
+/// still plates that way (a back-drill strips its span), centre to
+/// centre of the copper as `length::graph_of` counts barrels. A via its
+/// net meets on no layer isn't judged. Whole-board: a stub moves with
+/// any track or pour that meets the via, not only the via's own edits.
+/// `drc_creepage` (ryueda 16.F): on each outer layer, every two nets a
+/// creepage rule holds whose copper lies within it of each other, the
+/// shortest path over the surface between them round the board's
+/// cut-outs (`ryu_copper::measure::creepage`); shorter than the rule is a
+/// finding with the path. Inner layers are under dielectric: not judged.
+/// Layers run under rayon; findings in layer order.
+/// ryueda 16.F (Q2382): a placed part's pad whose schematic pin is on no
+/// net and not marked not connected, on a part some of whose pins are
+/// netted: ERC's `pin_unconnected`, located on the board, at the severity
+/// `erc.json` sets and gone where it waives ERC's. Its references hold
+/// the pin's ERC reference, by which `check` keeps this one.
+pub(crate) fn pins_unconnected(
+    board: &str,
+    design: &crate::id::Id,
+    occs: &[Occ],
+    s: &BoardShapes,
+    erc: &crate::erc::Config,
+) -> Vec<Finding> {
+    let severity = match erc.severity.get("pin_unconnected") {
+        Some(crate::erc::Level::Off) => return Vec::new(),
+        Some(crate::erc::Level::Error) => Severity::Error,
+        _ => Severity::Warning,
+    };
+    let by: BTreeMap<&str, &Occ> = occs
+        .iter()
+        .filter(|o| !o.nets.is_empty() && !o.unconnected.is_empty())
+        .map(|o| (o.reference.as_str(), o))
+        .collect();
+    let mut out = Vec::new();
+    if by.is_empty() {
+        return out;
+    }
+    for p in &s.pads {
+        let Some(o) = by.get(p.occurrence.as_str()) else {
+            continue;
+        };
+        let Some((pin, erc_ref)) = p.number.as_deref().and_then(|n| o.unconnected.get(n)) else {
+            continue;
+        };
+        let id =
+            crate::erc::finding_id(Code::PinUnconnected, design, std::slice::from_ref(erc_ref));
+        if erc.waivers.contains_key(&id) {
+            continue;
+        }
+        out.push(finding(
+            Code::PinUnconnected,
+            severity,
+            board,
+            vec![p.reference.clone(), erc_ref.clone()],
+            format!(
+                "pad {} of {} is pin {pin}, on no net and not marked not connected",
+                p.pad,
+                o.label()
+            ),
+            json!({"pin": pin, "pad": p.pad, "part": o.label(), "board": board}),
+        ));
+    }
+    out
+}
+
+pub(crate) fn creepage(
+    conn: &Connectivity,
+    s: &BoardShapes,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    use ryu_board::geom::{Point, Rect};
+    let Some(widest) = rules.widest_creepage() else {
+        return Vec::new();
+    };
+    let _stage = crate::profile::stage("drc.creepage");
+    let n = s.n();
+    let layout = &conn.built.layout;
+    // The nets some creepage can bind (ryueda 16.F): a pair of nets
+    // neither of which is one has no creepage, so none at all is clean
+    // without merging any copper.
+    let mut named: BTreeSet<&str> = BTreeSet::new();
+    for it in layout.items.values() {
+        if let Some(net) = it.net.as_deref() {
+            named.insert(net);
+        }
+    }
+    let reached: BTreeSet<&str> = named
+        .into_iter()
+        .filter(|net| rules.creepage_reaches(net))
+        .collect();
+    if reached.is_empty() {
+        return Vec::new();
+    }
+    let opts = ryu_copper::poly::FlattenOptions::default();
+    let obstacles: Vec<Vec<Point>> = super::pour::flat(&s.outline)
+        .polygons
+        .iter()
+        .flat_map(|p| p.holes.iter().cloned())
+        .collect();
+    let mut outer = vec![0];
+    if n > 1 {
+        outer.push(n - 1);
+    }
+    // Room for flattening's chords, which may stand a little off the
+    // shapes' exact boxes: the raw boxes only choose which pairs to merge.
+    let slack = widest + 10_000;
+    let apart = |a: &Rect, b: &Rect, by: i64| {
+        b.min.x > a.max.x + by
+            || a.min.x > b.max.x + by
+            || b.min.y > a.max.y + by
+            || a.min.y > b.max.y + by
+    };
+    let per: Vec<Vec<Finding>> = outer
+        .par_iter()
+        .map(|&l| {
+            let lname = super::file::CopperLayer::at(l, n).short();
+            let Some(li) = layout
+                .layers
+                .iter()
+                .position(|x| x.name == format!("copper.{lname}"))
+            else {
+                return Vec::new();
+            };
+            // Each net's items on the layer, with their exact box.
+            let mut raw: BTreeMap<&str, (Vec<&ryu_board::shape::Shape>, Option<Rect>)> =
+                BTreeMap::new();
+            for it in layout.items.values().filter(|it| it.layer == li) {
+                if let Some(net) = it.net.as_deref() {
+                    let e = raw.entry(net).or_default();
+                    e.0.push(&it.shape);
+                    if let Some(b) = it.shape.bounds() {
+                        e.1 = Some(e.1.map_or(b, |x| x.union(b)));
+                    }
+                }
+            }
+            let raw: Vec<(&str, Vec<&ryu_board::shape::Shape>, Rect)> = raw
+                .into_iter()
+                .filter_map(|(net, (shapes, b))| Some((net, shapes, b?)))
+                .collect();
+            // The pairs to judge, in the nets' order: one side bound by
+            // some creepage, their boxes within the widest of each other.
+            let mut pairs: Vec<(usize, usize)> = Vec::new();
+            for (i, (a, _, ba)) in raw.iter().enumerate() {
+                let ra = reached.contains(a);
+                for (j, (b, _, bb)) in raw.iter().enumerate().skip(i + 1) {
+                    if (ra || reached.contains(b)) && !apart(ba, bb, slack) {
+                        pairs.push((i, j));
+                    }
+                }
+            }
+            if pairs.is_empty() {
+                return Vec::new();
+            }
+            // Each net a pair names, merged, with its box.
+            let mut needed: Vec<usize> = pairs.iter().flat_map(|&(i, j)| [i, j]).collect();
+            needed.sort_unstable();
+            needed.dedup();
+            let merged: BTreeMap<usize, (Vec<Vec<Point>>, Rect)> = needed
+                .par_iter()
+                .filter_map(|&i| {
+                    let p: Vec<_> = raw[i]
+                        .1
+                        .iter()
+                        .flat_map(|sh| ryu_copper::poly::flatten_shape(sh, &opts))
+                        .collect();
+                    let m = ryu_copper::poly::merge_layer(&p, &[]);
+                    let rings: Vec<Vec<Point>> = m
+                        .polygons
+                        .iter()
+                        .flat_map(|x| x.rings().cloned())
+                        .collect();
+                    let b = m.bounds()?;
+                    Some((i, (rings, b)))
+                })
+                .collect();
+            let mut out = Vec::new();
+            for (i, j) in pairs {
+                let (Some((ra, ba)), Some((rb, bb))) = (merged.get(&i), merged.get(&j)) else {
+                    continue;
+                };
+                if apart(ba, bb, widest) {
+                    continue;
+                }
+                let (a, b) = (raw[i].0, raw[j].0);
+                let Some((min, source)) = rules.creepage_of(a, b) else {
+                    continue;
+                };
+                let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
+                else {
+                    continue;
+                };
+                out.push(finding(
+                    Code::DrcCreepage,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:net:{a}"), format!("{board}:net:{b}")],
+                    format!(
+                        "nets {a} and {b} are {:.3} mm apart over {lname}'s surface, under their {:.3} mm creepage",
+                        path.length_nm as f64 / 1e6,
+                        min as f64 / 1e6
+                    ),
+                    json!({"nets": [a, b], "layer": lname, "distance_nm": path.length_nm,
+                           "min_nm": min,
+                           "points": path.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                           "rule": source}),
+                ));
+            }
+            out
+        })
+        .collect();
+    per.into_iter().flatten().collect()
+}
+
+fn via_stubs(
+    s: &BoardShapes,
+    stackup: &super::stackup::Stackup,
+    pours: &[(usize, String, ryu_copper::poly::Polygons)],
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    if !rules.sets(|x| x.via_stub_max_nm.is_some()) {
+        return Vec::new();
+    }
+    let n = s.n();
+    let z = super::length::depths_of(stackup);
+    if z.len() != n {
+        return Vec::new();
+    }
+    let names = super::stackup::names(n);
+    let drilled: BTreeMap<&str, (usize, usize)> = s
+        .holes
+        .iter()
+        .filter_map(|h| match (&h.of, h.backdrilled) {
+            (super::shapes::HoleOf::Via(id), Some((span, _))) => Some((id.as_str(), span)),
+            _ => None,
+        })
+        .collect();
+    let mut out = Vec::new();
+    for v in &s.vias {
+        let mut sub = rules.subject_net(Some(&v.net));
+        sub.kind = Some(crate::query::Kind::Via);
+        let Some((max, source)) = rules.via_stub_max_of(&sub) else {
+            continue;
+        };
+        let back = drilled.get(v.id.as_str()).copied();
+        let plated = |l: usize| !back.is_some_and(|(a, b)| (a..=b).contains(&l));
+        let used: Vec<usize> = (v.from..=v.to)
+            .filter(|&l| plated(l))
+            .filter(|&l| {
+                super::shapes::net_meets(s, pours, &v.net, v.at, v.diameter_on_board(l), l)
+            })
+            .collect();
+        let (Some(&first), Some(&last)) = (used.first(), used.last()) else {
+            continue;
+        };
+        // Toward the top, then the bottom: the farthest layer still
+        // plated beyond the used ones, contiguous with them.
+        let up = (v.from..first).rev().take_while(|&l| plated(l)).last();
+        let down = ((last + 1)..=v.to).take_while(|&l| plated(l)).last();
+        for (end, from) in [(up, first), (down, last)] {
+            let Some(end) = end else { continue };
+            let length = ryu_route::length::barrel(&z, from, end).round() as i64;
+            if length <= max {
+                continue;
+            }
+            out.push(finding(
+                Code::ViaStub,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:via/{}", v.id)],
+                format!(
+                    "via {} leaves a {:.3} mm stub from {} to {}; {source} allows {:.3} mm",
+                    v.id,
+                    length as f64 / 1e6,
+                    names[from],
+                    names[end],
+                    max as f64 / 1e6
+                ),
+                json!({
+                    "via": format!("{board}:via/{}", v.id),
+                    "layer": names[end],
+                    "length_nm": length,
+                    "max_nm": max,
+                    "rule": source,
+                    "rule_kind": "via_stub_max_nm",
+                }),
+            ));
+        }
+    }
+    out
+}
+
+/// Nets routed longer on the outer layers than their `exposed_max_nm`
+/// (ryueda 16.F): one warning a net, at its outer tracks. Each layer's
+/// tracks summed as `length::of_net`'s `per_layer` sums them; inner
+/// layers aren't counted. A whole-board rule, like the via count.
+fn exposed(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<Finding> {
+    if !rules.sets(|x| x.exposed_max_nm.is_some()) {
+        return Vec::new();
+    }
+    let mut by_net: BTreeMap<&str, (i64, Vec<String>)> = BTreeMap::new();
+    for t in &s.tracks {
+        if !matches!(
+            t.layer,
+            super::file::CopperLayer::Top | super::file::CopperLayer::Bottom
+        ) {
+            continue;
+        }
+        let e = by_net.entry(t.net.as_str()).or_default();
+        e.0 += ryu_route::length::edges(&super::pairs::edges(t));
+        e.1.push(format!("{board}:track/{}", t.id));
+    }
+    let mut out = Vec::new();
+    for (net, (length, mut refs)) in by_net {
+        let Some((max, source)) = rules.exposed_max_of(&rules.subject_net(Some(net))) else {
+            continue;
+        };
+        if length <= max {
+            continue;
+        }
+        refs.sort();
+        out.push(finding(
+            Code::RouteExposed,
+            Severity::Warning,
+            board,
+            refs,
+            format!(
+                "{net} runs {:.3} mm on the outer layers; {source} allows {:.3} mm",
+                length as f64 / 1e6,
+                max as f64 / 1e6
+            ),
+            json!({
+                "net": net,
+                "length_nm": length,
+                "max_nm": max,
+                "rule": source,
+                "rule_kind": "exposed_max_nm",
+            }),
+        ));
+    }
+    out
+}
+
+/// Vias of no style their net may use (ryueda 16.F): one finding a via,
+/// judged only where some level sets `via_styles`.
+fn via_styles_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    if !rules.sets(|s| s.via_styles.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for v in find.vias() {
+        let r = format!("{board}:via/{}", v.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        let mut subject = rules.subject_net(Some(&v.net));
+        subject.kind = Some(crate::query::Kind::Via);
+        rules.in_rooms(&mut subject, &r);
+        let Some((styles, source)) = rules.via_styles_of(&subject) else {
+            continue;
+        };
+        if styles
+            .iter()
+            .any(|st| st.holds(v.drill_nm, v.diameter_nm, v.from, v.to, n))
+        {
+            continue;
+        }
+        let ids: Vec<&str> = styles.iter().map(|st| st.id.as_str()).collect();
+        let (a, b) = (
+            super::file::CopperLayer::at(v.from, n).short(),
+            super::file::CopperLayer::at(v.to, n).short(),
+        );
+        out.push(finding(
+            Code::DrcViaStyle,
+            Severity::Error,
+            board,
+            vec![r],
+            format!(
+                "via {} of {} ({} nm drill, {} nm across, {a} to {b}) is none of {source}'s styles: {}",
+                v.id,
+                v.net,
+                v.drill_nm,
+                v.diameter_nm,
+                ids.join(", ")
+            ),
+            json!({
+                "drill_nm": v.drill_nm,
+                "diameter_nm": v.diameter_nm,
+                "span": [a, b],
+                "styles": ids,
+                "rule": source,
+                "rule_kind": "via_styles",
+            }),
+        ));
+    }
+    out
+}
+
+fn route_layers_in(
+    find: &Find,
+    n: usize,
+    board: &str,
+    rules: &Rules,
+    scope: Scope,
+) -> Vec<Finding> {
+    if !rules.sets(|s| s.layers_allowed.is_some()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for t in find.tracks() {
+        let r = format!("{board}:track/{}", t.id);
+        if !scope.reference(&r) {
+            continue;
+        }
+        scope.judging();
+        let Some(l) = t.layer.index(n) else { continue };
+        let name = super::file::CopperLayer::at(l, n).short();
+        let mut subject = rules.subject_net(Some(&t.net));
+        subject.kind = Some(crate::query::Kind::Track);
+        subject.layer = Some(&name);
+        rules.in_rooms(&mut subject, &r);
+        let Some((mask, allowed, source)) = rules.layer_mask_of(&subject, n) else {
+            continue;
+        };
+        if mask[l] {
+            continue;
+        }
+        out.push(finding(
+            Code::RouteLayer,
+            Severity::Error,
+            board,
+            vec![r],
+            format!(
+                "track {} of {} is on {name}; {source} routes it on {} only",
+                t.id,
+                t.net,
+                allowed.join(", ")
+            ),
+            json!({
+                "layer": name,
+                "allowed": allowed,
+                "rule": source,
+                "rule_kind": "layers_allowed",
+            }),
+        ));
+    }
+    out
+}
+
 /// What every rule reads.
 struct Ctx<'a> {
     board: &'a str,
@@ -5833,6 +6645,10 @@ struct Ctx<'a> {
     /// The pour gaps clearance and hole clearance read and make (plan
     /// 1478 addendum 7).
     pours: PourCache,
+    /// The board's design, and `erc.json`: `pin_unconnected` on the board
+    /// keeps ERC's severity and waivers (ryueda 16.F).
+    design: &'a crate::id::Id,
+    erc: crate::erc::Config,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -5849,7 +6665,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 40] = [
+const RULES: [Rule; 52] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -5958,6 +6774,38 @@ const RULES: [Rule; 40] = [
     |c| connect_off_centre(c.conn, c.shapes, c.board, c.scope),
     |c| super::room::findings(c.shapes, c.rules, c.board, c.scope),
     |c| super::under::findings(c.shapes, c.rules, c.board, c.scope),
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        route_layers_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
+    },
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        via_styles_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
+    },
+    // Whole-board: its findings aren't kept across an edit (not in
+    // `SCOPED`), so it counts every via, not the dirty ones.
+    |c| via_counts(&Find::whole(c.shapes), c.board, c.rules),
+    |c| {
+        let f = Find::new(&c.conn.built, c.shapes, c.scope);
+        corners_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
+    },
+    |c| super::topology::findings(c.shapes, &c.stackup, c.board, c.rules),
+    |c| exposed(c.shapes, c.board, c.rules),
+    |c| super::pairs::parallel(c.shapes, c.board, c.rules),
+    |c| {
+        let pours = if c.rules.sets(|x| x.via_stub_max_nm.is_some()) {
+            super::shapes::pour_outlines(c.shapes, c.files)
+        } else {
+            Vec::new()
+        };
+        via_stubs(c.shapes, &c.stackup, &pours, c.board, c.rules)
+    },
+    |c| creepage(c.conn, c.shapes, c.board, c.rules),
+    |c| pins_unconnected(c.board, c.design, c.occs, c.shapes, &c.erc),
+    // ryueda 16.G: whole-board, as via_counts (spacing is pairwise).
+    |c| super::testpoint::style_findings(c.shapes, c.board, c.rules),
+    // Whole-board: per net, counted over the board.
+    |c| super::testpoint::usage_findings(c.shapes, &c.stackup, c.board, c.rules),
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -5966,6 +6814,18 @@ const RULES: [Rule; 40] = [
 /// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
+    Code::TestpointStyle,
+    Code::TestpointMissing,
+    Code::TestpointExtra,
+    Code::RouteLayer,
+    Code::RouteTopology,
+    Code::RouteStub,
+    Code::RouteExposed,
+    Code::RouteParallel,
+    Code::ViaStub,
+    Code::RouteCorner,
+    Code::RouteViaCount,
+    Code::DrcViaStyle,
     Code::BoardEdgeCutOutside,
     Code::BoardFootprintUnsupported,
     Code::BoardLayerEmpty,
@@ -6001,6 +6861,10 @@ pub const RAISES: &[Code] = &[
     Code::DrcKeepoutHeight,
     Code::DrcLayerPair,
     Code::DrcLength,
+    Code::DrcDelay,
+    Code::DrcPairPhase,
+    Code::DrcCreepage,
+    Code::PinUnconnected,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
     Code::DrcMaskSliver,
@@ -6199,6 +7063,8 @@ pub fn empty_layers(conn: &Connectivity, board: &str, incomplete: bool) -> Vec<F
 /// A board checked from shapes already built. A design that doesn't
 /// flatten refuses with its faults.
 pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Result<BoardCheck> {
+    #[cfg(test)]
+    FRESH.with(|c| c.set(c.get() + 1));
     let board = b.id.to_string();
     let conn = Arc::new(connect::connect(&board, &shapes));
     check_with(p, b, shapes, conn, None, None, None)
@@ -6252,6 +7118,13 @@ pub(crate) fn check_edit(
     // 16.E): never the held rules' last.
     rules.rooms = Arc::new(super::room::membership(&shapes));
     let board = b.id.to_string();
+    // What 16.F's `in_pour` and `via_style` ask, likewise from this
+    // check's shapes, and only when some scope asks.
+    rules.facts = Arc::new(super::facts::of(&rules, &shapes, &board));
+    // Topology's drivers and terminators (ryueda 16.F), from the netlist.
+    if rules.sets(|s| s.topology.is_some()) {
+        rules.roles = Arc::new(super::topology::roles(p, &netlist, &board));
+    }
     let incomplete = shapes
         .notices
         .iter()
@@ -6273,6 +7146,8 @@ pub(crate) fn check_edit(
             measured: dirty_set.and_then(PourCache::measured),
             made: Default::default(),
         },
+        design: &file.design,
+        erc: crate::erc::config(p),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -6319,6 +7194,18 @@ pub(crate) fn check_edit(
         "rule.off_centre",
         "rule.rooms",
         "rule.under",
+        "rule.route_layers",
+        "rule.via_styles",
+        "rule.via_counts",
+        "rule.corners",
+        "rule.topology",
+        "rule.exposed",
+        "rule.parallel",
+        "rule.via_stubs",
+        "rule.creepage",
+        "rule.pins_unconnected",
+        "rule.testpoint_style",
+        "rule.testpoint_usage",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -6335,7 +7222,9 @@ pub(crate) fn check_edit(
     RULES_RAN.set(ran);
     debug_assert_eq!(ran, RULES.len(), "a rule left unrun");
     let merge = crate::profile::stage("check.merge");
+    let sorting = crate::profile::stage("check.sort");
     sort(&mut raw);
+    drop(sorting);
     let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
     let index: Vec<Kept> = raw.iter().map(|f| Kept::of(f)).collect();
     let (raw, index): (Vec<Arc<Finding>>, Vec<Kept>) = match (prev, dirty_set) {
@@ -6377,36 +7266,15 @@ pub(crate) fn check_edit(
         }
         _ => (raw, index),
     };
-    let mut out = unique_arcs(&raw);
-    // The board's severities (ryueda 16.A), before the waivers. A code's
-    // order doesn't turn on its severity, so `out` stays sorted; without
-    // severities every finding stays the same one.
-    let off = if rules.file.severity.is_empty() {
-        Vec::new()
-    } else {
-        let mut v: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
-        let off = super::rules::apply_severity(&mut v, &rules.file.severity);
-        out = v.into_iter().map(Arc::new).collect();
-        off
-    };
-    // Waivers judge only the findings they name: those are made again,
-    // every other one stays the same finding.
-    let named: Vec<usize> = (0..out.len())
-        .filter(|&i| rules.file.waivers.contains_key(&out[i].id))
-        .collect();
-    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
-    let mut unused = super::rules::apply_waivers(&mut waived, &rules.file.waivers, &board);
-    for (i, f) in named.into_iter().zip(waived) {
-        out[i] = Arc::new(f);
-    }
-    sort(&mut unused);
-    let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
-    // Capped last (#1358): `findings` and `out` stay one list.
-    let truncated = cap(&mut out);
-    let findings = public(&out, given);
+    let Merged {
+        out,
+        off,
+        truncated,
+        findings,
+    } = merged(&raw, &rules.file, &board, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
-    let mut notes = Vec::new();
+    let mut notes = super::topology::notes(&shapes, &rules);
     let old = rules.file.severity.contains_key("silk_ref_overlap")
         || rules
             .file
@@ -6434,6 +7302,75 @@ pub(crate) fn check_edit(
         truncated,
         notes,
     })
+}
+
+/// A check's findings from its raw ones, as one rules file judges them.
+struct Merged {
+    out: Vec<Arc<Finding>>,
+    off: Vec<String>,
+    truncated: BTreeMap<String, Truncated>,
+    findings: Vec<Finding>,
+}
+
+/// The raw findings (sorted) folded, given `file`'s severities and
+/// waivers, and capped: the tail of every check, and of
+/// [`findings_with`].
+fn merged(
+    raw: &[Arc<Finding>],
+    file: &super::rules::RulesFile,
+    board: &str,
+    given: Option<Given>,
+) -> Merged {
+    let uniq = crate::profile::stage("check.unique");
+    let mut out = unique_arcs(raw);
+    drop(uniq);
+    let severing = crate::profile::stage("check.severity");
+    // The board's severities (ryueda 16.A), before the waivers. A code's
+    // order doesn't turn on its severity, so `out` stays sorted; without
+    // severities every finding stays the same one.
+    let off = if file.severity.is_empty() {
+        Vec::new()
+    } else {
+        let mut v: Vec<Finding> = out.iter().map(|f| (**f).clone()).collect();
+        let off = super::rules::apply_severity(&mut v, &file.severity);
+        out = v.into_iter().map(Arc::new).collect();
+        off
+    };
+    drop(severing);
+    let waiving = crate::profile::stage("check.waivers");
+    // Waivers judge only the findings they name: those are made again,
+    // every other one stays the same finding.
+    let named: Vec<usize> = (0..out.len())
+        .filter(|&i| file.waivers.contains_key(&out[i].id))
+        .collect();
+    let mut waived: Vec<Finding> = named.iter().map(|&i| (*out[i]).clone()).collect();
+    let mut unused = super::rules::apply_waivers(&mut waived, &file.waivers, board);
+    for (i, f) in named.into_iter().zip(waived) {
+        out[i] = Arc::new(f);
+    }
+    sort(&mut unused);
+    let mut out = merge_sorted(out, unused.into_iter().map(Arc::new).collect());
+    drop(waiving);
+    let publishing = crate::profile::stage("check.public");
+    // Capped last (#1358): `findings` and `out` stay one list.
+    let truncated = cap(&mut out);
+    let findings = public(&out, given);
+    drop(publishing);
+    Merged {
+        out,
+        off,
+        truncated,
+        findings,
+    }
+}
+
+/// `c`'s findings as rules `file` judges them on board `board`: `c`'s raw
+/// findings with `file`'s severities and waivers (ryueda 23.E: an import update's
+/// fork is carried to the plan with the project's waivers, which no rule
+/// reads, and the record wants the plan's). The same findings as a check
+/// under `file` when `c`'s rules differ from it only in their waivers.
+pub fn findings_with(c: &BoardCheck, file: &super::rules::RulesFile, board: &str) -> Vec<Finding> {
+    merged(&c.raw, file, board, None).findings
 }
 
 /// The findings `out` points at, by value: the last check's, moved, for
@@ -6519,9 +7456,28 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     Ok(out)
 }
 
-/// The board's findings now, if it checks (its design flattens).
+/// [`via_in_pad_of`] from a check of the same shapes, which holds their
+/// connectivity and rules already (ryueda 23.E: an import update's
+/// carried check), with `file`'s severities and waivers: the check's
+/// rules may hold other waivers, which no shape reads.
+pub fn via_in_pad_in(c: &BoardCheck, file: &super::rules::RulesFile, board: &str) -> Vec<Finding> {
+    let mut out = via_in_pad(&c.conn, &c.shapes, &c.rules, Scope::All);
+    sort(&mut out);
+    let mut out = unique(out);
+    super::rules::apply_severity(&mut out, &file.severity);
+    let _unused = super::rules::apply_waivers(&mut out, &file.waivers, board);
+    out.retain(|f| f.code == Code::DrcViaInPad);
+    out
+}
+
+/// The board's findings now, if it checks (its design flattens): those
+/// past the cap too ([`BoardCheck::uncapped`]), since every caller holds
+/// them as the findings before a write, which its delta is judged from.
 pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
-    session.board_check(id).ok().map(|c| c.findings.clone())
+    session
+        .board_check(id)
+        .ok()
+        .map(|c| c.uncapped().iter().map(|f| (**f).clone()).collect())
 }
 
 /// The findings a write's answer is a delta from: [`now`], or nothing in
@@ -6550,7 +7506,10 @@ pub fn delta(
         Err(e) => return json!({"error": e}),
     };
     let was: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
-    let is: BTreeSet<&str> = after.findings.iter().map(|f| f.id.as_str()).collect();
+    // Past the cap too, as `before` is: a finding the cap cuts now wasn't
+    // removed.
+    let all = after.uncapped();
+    let is: BTreeSet<&str> = all.iter().map(|f| f.id.as_str()).collect();
     let mut added: Vec<Finding> = after
         .findings
         .iter()
@@ -6669,6 +7628,7 @@ pub fn brief(full: &Value) -> Value {
 /// `check`'s `boards` section: each board's findings and counts, or why
 /// it doesn't check (its design's faults are counted where they are).
 pub fn section(p: &Project) -> Vec<Value> {
+    let near = crate::dreview::has_near(p);
     p.boards
         .iter()
         .map(|(id, b)| match check(p, b) {
@@ -6676,12 +7636,28 @@ pub fn section(p: &Project) -> Vec<Value> {
                 // ryueda 22.C: what each import's source carried, marked.
                 let mut findings = c.findings.clone();
                 crate::import::carried::mark(p, id, &mut findings);
+                // ryueda 22.F: the checklists' `near` findings measured on
+                // this board, the only ones that need a board.
+                let near = if near {
+                    crate::dreview::near::on_board(p, id, &c)
+                } else {
+                    Vec::new()
+                };
+                let near_errors = near
+                    .iter()
+                    .filter(|f| f.severity == crate::fault::Severity::Error)
+                    .count();
+                let near_warnings = near.len() - near_errors;
+                let mut findings = json!(findings);
+                if let Some(list) = findings.as_array_mut() {
+                    list.extend(near.iter().map(|f| json!(f)));
+                }
                 let mut v = json!({
                     "board": format!("board/{id}"),
                     "revision": b.revision,
                     "findings": findings,
-                    "errors": c.errors(),
-                    "warnings": c.warnings(),
+                    "errors": c.errors() + near_errors,
+                    "warnings": c.warnings() + near_warnings,
                 });
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());
@@ -7906,6 +8882,10 @@ mod tests {
             let s = seeded_pads_and_vias(0x5eed_0000 + seed);
             let c = connect::connect("b", &s);
             let rules = Rules::plain(&preset::JLC_2L);
+            let wide = rules_with(
+                serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":2000000}}"#).unwrap(),
+                &[],
+            );
             let judged: Vec<(&str, Judge)> = vec![
                 ("same_net", Box::new(|sc| same_net(&c, &rules, sc))),
                 (
@@ -7924,6 +8904,12 @@ mod tests {
                 // another part's designator is judged by its pads' dirty
                 // references.
                 ("silk_over", Box::new(|sc| silk_over(&s, "b", &rules, sc))),
+                // ryueda 23.E: sought only from the dirty ends; a 2 mm
+                // silk_to_silk so the seeds' silk meets often.
+                (
+                    "silk_overlap",
+                    Box::new(|sc| silk_overlap(&s, "b", &wide, sc)),
+                ),
             ];
             // A pad with no copper is named only by its placement, as
             // `dirty_of` names it: never picked alone.
@@ -10814,6 +11800,76 @@ mod tests {
         assert_eq!(f.last().unwrap().refs, ["b:x/00999"]);
     }
 
+    /// A finding past the cap is made in [`BoardCheck::uncapped`] as a
+    /// listed one is: a waiver naming it waives it there too (review of
+    /// #2059), so no caller of `uncapped` counts it an error.
+    #[test]
+    fn a_waived_finding_past_the_cap_is_waived_in_uncapped() {
+        use crate::board::file::{HOLE_KIND, Hole, RULES_KIND};
+        use crate::board::rules::{RulesFile, Waiver};
+        let (dir, _) = crate::board::shapes::tests::session_with_via_in_pour();
+        let root = dir.path().join("board");
+        let at = root.join("boards/b");
+        std::fs::create_dir_all(at.join("holes")).unwrap();
+        // Holes under the least drill, off the board: past the cap.
+        for i in 0..(CAP as i64) + 20 {
+            let h = Hole {
+                at: [-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000],
+                drill_nm: 300_000,
+                plated: false,
+                pad_nm: None,
+                net: None,
+                unused: Default::default(),
+                mcad: None,
+            };
+            std::fs::write(
+                at.join(format!("holes/h{i:04}.json")),
+                crate::doc::to_string(&h, HOLE_KIND, 1),
+            )
+            .unwrap();
+        }
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let c = s.board_check(&b).unwrap();
+        assert!(c.truncated.contains_key("drc_drill"), "{:?}", c.truncated);
+        let listed: BTreeSet<String> = c.findings.iter().map(|f| f.id.clone()).collect();
+        let cut = c
+            .uncapped()
+            .into_iter()
+            .find(|f| f.code == Code::DrcDrill && !listed.contains(&f.id))
+            .expect("a drill finding past the cap");
+        assert!(cut.waived.is_none() && cut.is_error());
+        let mut rules = RulesFile::default();
+        rules.waivers.insert(
+            cut.id.clone(),
+            Waiver {
+                code: Code::DrcDrill,
+                refs: cut.refs.clone(),
+                reason: "seeded".into(),
+                by: "test".into(),
+                limit: None,
+            },
+        );
+        std::fs::write(
+            at.join("rules.json"),
+            crate::doc::to_string(&rules, RULES_KIND, 3),
+        )
+        .unwrap();
+        let mut s = crate::session::Session::open(&root).unwrap();
+        let c = s.board_check(&b).unwrap();
+        assert!(
+            !c.findings.iter().any(|f| f.id == cut.id),
+            "the waived finding is still past the cap"
+        );
+        let again = c
+            .uncapped()
+            .into_iter()
+            .find(|f| f.id == cut.id)
+            .expect("past the cap, in uncapped");
+        assert!(again.waived.is_some(), "{:?}", again.waived);
+        assert!(!again.is_error());
+    }
+
     /// #1358: the cap never hides an error behind waived findings: a
     /// code's unwaived findings are listed first, the waived ones past the
     /// cap counted, and what is listed stays in sorted order.
@@ -10917,5 +11973,670 @@ mod tests {
                 &[(2 * MM, 5 * MM), (10 * MM, 5 * MM)],
             );
         assert!(copper(&connect::connect("b", &s), false).is_empty());
+    }
+
+    /// ryueda 16.F: two pads of nets a creepage rule holds, 2 mm apart,
+    /// on a 20 x 10 mm board with `cuts`.
+    fn occ_of(reference: &str, nets: &[&str], open: &[&str]) -> crate::board::occ::OccData {
+        crate::board::occ::OccData {
+            reference: reference.into(),
+            refdes: Some(reference.to_uppercase()),
+            value: None,
+            footprint_ref: None,
+            footprint_error: None,
+            nets: nets
+                .iter()
+                .map(|p| (p.to_string(), "a".to_owned()))
+                .collect(),
+            dnp: false,
+            jumper: None,
+            jumper_kind: None,
+            assembly: Default::default(),
+            unconnected: open
+                .iter()
+                .map(|p| (p.to_string(), (p.to_string(), format!("d:{reference}/{p}"))))
+                .collect(),
+        }
+    }
+
+    /// ryueda 16.F (Q2382): a pad whose pin is on no net is
+    /// `pin_unconnected` on the board, naming its pad, pin and part; a pin
+    /// marked not connected (never in `unconnected`) and a part with no
+    /// netted pin are clean, and `erc.json` turns it off or waives it.
+    #[test]
+    fn a_pad_whose_pin_is_on_no_net_is_pin_unconnected() {
+        let mut s = crate::board::testing::board(10 * MM, 10 * MM);
+        s.smd("u1", "1", (2 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("u1", "2", (3 * MM, 5 * MM), (MM, MM), None)
+            .smd("u2", "1", (5 * MM, 5 * MM), (MM, MM), None)
+            .smd("u3", "1", (7 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("u3", "2", (8 * MM, 5 * MM), (MM, MM), None);
+        let occs = [
+            Occ::new(occ_of("u1", &["1"], &["2"]), None),
+            Occ::new(occ_of("u2", &[], &["1"]), None),
+            Occ::new(occ_of("u3", &["1"], &[]), None),
+        ];
+        let d = crate::id::Id::parse("d", "design").unwrap();
+        let mut erc = crate::erc::Config::default();
+        let f = pins_unconnected("b", &d, &occs, &s, &erc);
+        assert_eq!(codes(&f), [Code::PinUnconnected], "{f:?}");
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:u1/2", "d:u1/2"]);
+        assert_eq!(
+            f[0].details,
+            json!({"pin": "2", "pad": "2", "part": "U1", "board": "b"})
+        );
+        let id = crate::erc::finding_id(Code::PinUnconnected, &d, &["d:u1/2".into()]);
+        erc.waivers.insert(
+            id,
+            serde_json::from_value(json!({"reason": "spare", "by": "agent"})).unwrap(),
+        );
+        assert!(
+            pins_unconnected("b", &d, &occs, &s, &erc).is_empty(),
+            "waived"
+        );
+        erc.waivers.clear();
+        erc.severity
+            .insert("pin_unconnected".into(), crate::erc::Level::Off);
+        assert!(pins_unconnected("b", &d, &occs, &s, &erc).is_empty(), "off");
+    }
+
+    fn hv(cuts: &[(i64, i64, i64, i64)], layers: usize) -> BoardShapes {
+        let mut s = crate::board::testing::cut_board(20 * MM, 10 * MM, cuts);
+        s.layers(layers);
+        s.smd("j1", "1", (8 * MM, 5 * MM), (MM, MM), Some("hv"))
+            .smd("j2", "1", (11 * MM, 5 * MM), (MM, MM), Some("lv"));
+        s.relayer();
+        s
+    }
+
+    fn creeping(s: &BoardShapes, mm: f64) -> Vec<Finding> {
+        let r = rules_16f(json!({"classes": {}, "scoped": {"hv": {
+            "priority": 1, "scope": {"net": "hv"}, "scope2": {"net": "lv"}, "set": {"creepage_nm": (mm * 1e6) as i64}}}}));
+        creepage(&connect::connect("b", s), s, "b", &r)
+    }
+
+    /// ryueda 16.F: two nets nearer over the surface than their rule.
+    #[test]
+    fn two_hv_nets_too_close_over_the_surface_are_drc_creepage() {
+        let s = hv(&[], 2);
+        let f = creeping(&s, 2.5);
+        assert_eq!(codes(&f), [Code::DrcCreepage], "{f:?}");
+        assert_eq!(f[0].details["distance_nm"], json!(2 * MM));
+        assert_eq!(f[0].details["min_nm"], json!(2_500_000));
+        assert_eq!(f[0].details["layer"], "top");
+        assert_eq!(f[0].details["points"].as_array().unwrap().len(), 2);
+        assert!(creeping(&s, 2.0).is_empty(), "exactly the rule is clean");
+    }
+
+    /// ryueda 16.F: a slot between them lengthens the path past the rule.
+    #[test]
+    fn a_slot_lengthens_the_path_past_the_rule() {
+        // A 1 mm slot across x = 9.5 mm from y = 2 mm to 8 mm: round its
+        // end from (8.5, 5.5) to (9, 8) to (10, 8) to (10.5, 5.5).
+        let s = hv(&[(9 * MM, 2 * MM, 10 * MM, 8 * MM)], 2);
+        let leg = ryu_math::sqrt(0.5 * 0.5 + 2.5 * 2.5) * 1e6;
+        let round = (2.0 * leg + 1e6).round() as i64;
+        let f = creeping(&s, 7.0);
+        assert_eq!(codes(&f), [Code::DrcCreepage], "{f:?}");
+        assert_eq!(f[0].details["distance_nm"], json!(round));
+        assert_eq!(f[0].details["points"].as_array().unwrap().len(), 4);
+        assert!(creeping(&s, 2.5).is_empty(), "{round} nm is past 2.5 mm");
+    }
+
+    /// ryueda 16.F: creepage as it was first written, every net's copper
+    /// merged and every pair tried: the reference the reaching nets and
+    /// the raw boxes are held to.
+    fn creepage_whole(
+        conn: &Connectivity,
+        s: &BoardShapes,
+        board: &str,
+        rules: &Rules,
+    ) -> Vec<Finding> {
+        use ryu_board::geom::{Point, Rect};
+        let Some(widest) = rules.widest_creepage() else {
+            return Vec::new();
+        };
+        let _stage = crate::profile::stage("drc.creepage");
+        let n = s.n();
+        let layout = &conn.built.layout;
+        let opts = ryu_copper::poly::FlattenOptions::default();
+        let obstacles: Vec<Vec<Point>> = crate::board::pour::flat(&s.outline)
+            .polygons
+            .iter()
+            .flat_map(|p| p.holes.iter().cloned())
+            .collect();
+        let mut outer = vec![0];
+        if n > 1 {
+            outer.push(n - 1);
+        }
+        let per: Vec<Vec<Finding>> = outer
+            .par_iter()
+            .map(|&l| {
+                let lname = crate::board::file::CopperLayer::at(l, n).short();
+                let Some(li) = layout
+                    .layers
+                    .iter()
+                    .position(|x| x.name == format!("copper.{lname}"))
+                else {
+                    return Vec::new();
+                };
+                // Each net's copper on the layer, merged, with its box.
+                let mut parts: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+                for it in layout.items.values().filter(|it| it.layer == li) {
+                    if let Some(net) = it.net.as_deref() {
+                        parts
+                            .entry(net)
+                            .or_default()
+                            .extend(ryu_copper::poly::flatten_shape(&it.shape, &opts));
+                    }
+                }
+                let nets: Vec<(&str, Vec<Vec<Point>>, Rect)> = parts
+                    .into_iter()
+                    .filter_map(|(net, p)| {
+                        let m = ryu_copper::poly::merge_layer(&p, &[]);
+                        let rings: Vec<Vec<Point>> = m
+                            .polygons
+                            .iter()
+                            .flat_map(|x| x.rings().cloned())
+                            .collect();
+                        let b = m.bounds()?;
+                        Some((net, rings, b))
+                    })
+                    .collect();
+                let mut out = Vec::new();
+                for (i, (a, ra, ba)) in nets.iter().enumerate() {
+                    for (b, rb, bb) in &nets[i + 1..] {
+                        if bb.min.x > ba.max.x + widest
+                            || ba.min.x > bb.max.x + widest
+                            || bb.min.y > ba.max.y + widest
+                            || ba.min.y > bb.max.y + widest
+                        {
+                            continue;
+                        }
+                        let Some((min, source)) = rules.creepage_of(a, b) else {
+                            continue;
+                        };
+                        let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
+                        else {
+                            continue;
+                        };
+                        out.push(finding(
+                            Code::DrcCreepage,
+                            Severity::Error,
+                            board,
+                            vec![format!("{board}:net:{a}"), format!("{board}:net:{b}")],
+                            format!(
+                                "nets {a} and {b} are {:.3} mm apart over {lname}'s surface, under their {:.3} mm creepage",
+                                path.length_nm as f64 / 1e6,
+                                min as f64 / 1e6
+                            ),
+                            json!({"nets": [a, b], "layer": lname, "distance_nm": path.length_nm,
+                                   "min_nm": min,
+                                   "points": path.points.iter().map(|p| [p.x, p.y]).collect::<Vec<_>>(),
+                                   "rule": source}),
+                        ));
+                    }
+                }
+                out
+            })
+            .collect();
+        per.into_iter().flatten().collect()
+    }
+
+    /// ryueda 16.F: what creepage says, through the nets some rule can
+    /// reach and the raw boxes, is exactly what merging every net says:
+    /// where a creepage rule applies (by pair, by class, by default) and
+    /// where none can (pair rules by kind, a class of no net).
+    #[test]
+    fn creepage_through_the_reached_nets_says_what_every_net_says() {
+        let mut s = crate::board::testing::cut_board(
+            30 * MM,
+            10 * MM,
+            &[(14 * MM, 2 * MM, 15 * MM, 8 * MM)],
+        );
+        s.layers(2);
+        s.smd("j1", "1", (8 * MM, 5 * MM), (MM, MM), Some("hv"))
+            .smd("j2", "1", (11 * MM, 5 * MM), (MM, MM), Some("lv"))
+            .smd("j3", "1", (13 * MM, 3 * MM), (MM, MM), Some("x"))
+            .smd("j4", "1", (17 * MM, 3 * MM), (MM, MM), Some("y"))
+            .track(
+                "t1",
+                "x",
+                CopperLayer::Bottom,
+                200 * UM,
+                &[(13 * MM, 7 * MM), (20 * MM, 7 * MM)],
+            )
+            .track(
+                "t2",
+                "hv",
+                CopperLayer::Bottom,
+                200 * UM,
+                &[(2 * MM, 8 * MM), (25 * MM, 8 * MM)],
+            );
+        s.relayer();
+        let c = connect::connect("b", &s);
+        let applies = [
+            json!({"classes": {}, "scoped": {"hv": {"priority": 1, "scope": {"net": "hv"},
+                "scope2": {"net": "lv"}, "set": {"creepage_nm": 4 * MM}}}}),
+            json!({"defaults": {"creepage_nm": 3 * MM}, "classes": {}}),
+            json!({"classes": {}, "scoped": {"one": {"priority": 1, "scope": {"net": "x"},
+                "set": {"creepage_nm": 5 * MM}}}}),
+        ];
+        let none = [
+            json!({"classes": {}, "scoped": {"kinds": {"priority": 1, "scope": {"kind": "via"},
+                "scope2": {"kind": "smd_pad"}, "set": {"creepage_nm": 4 * MM}}}}),
+            json!({"classes": {"hvc": {"creepage_nm": 4 * MM}}}),
+        ];
+        for (k, file) in applies.iter().chain(&none).enumerate() {
+            let r = rules_16f(file.clone());
+            let new = creepage(&c, &s, "b", &r);
+            let whole = creepage_whole(&c, &s, "b", &r);
+            assert_eq!(format!("{new:?}"), format!("{whole:?}"), "rules {k}");
+            let reaches = ["hv", "lv", "x", "y"].iter().any(|n| r.creepage_reaches(n));
+            if k < applies.len() {
+                assert!(!new.is_empty(), "rules {k} found nothing");
+                assert!(reaches, "rules {k}");
+            } else {
+                assert!(new.is_empty() && !reaches, "rules {k}: {new:?}");
+            }
+        }
+    }
+
+    /// ryueda 16.F: copper under dielectric isn't judged for creepage.
+    #[test]
+    fn inner_layers_are_not_judged() {
+        let mut s = crate::board::testing::cut_board(20 * MM, 10 * MM, &[]);
+        s.layers(4)
+            .track(
+                "a",
+                "hv",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+            )
+            .track(
+                "b",
+                "lv",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(9 * MM, 5 * MM), (15 * MM, 5 * MM)],
+            );
+        s.relayer();
+        assert!(creeping(&s, 5.0).is_empty());
+    }
+
+    /// ryueda 16.F: rules from JSON over JLC's two-layer preset.
+    fn rules_16f(file: serde_json::Value) -> Rules {
+        Rules::from_parts(
+            Arc::new(preset::JLC_4L.clone()),
+            Some(serde_json::from_value(file).unwrap()),
+            Default::default(),
+        )
+    }
+
+    /// ryueda 16.F: under a 45 rule a right angle is route_corner, a 45°
+    /// turn is clean; under 90 a right angle is clean.
+    #[test]
+    fn a_right_angle_under_a_45_rule_is_route_corner() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(2)
+            .track(
+                "right",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (5 * MM, MM), (5 * MM, 5 * MM)],
+            )
+            .track(
+                "chamfer",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, 7 * MM), (5 * MM, 7 * MM), (6 * MM, 8 * MM)],
+            );
+        let run = |r: &Rules| corners_in(&Find::whole(&s), 2, "b", r, Scope::All);
+        assert!(run(&rules_16f(json!({}))).is_empty(), "off until set");
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "45"}}}),
+        ));
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteCorner);
+        assert_eq!(f[0].refs, ["b:track/right"]);
+        assert_eq!(f[0].details["angle_mdeg"], 90_000);
+        assert_eq!(f[0].details["at"], json!([5 * MM, MM]));
+        assert_eq!(f[0].details["why"], "turn");
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "90"}}}),
+        ));
+        let why: Vec<(&str, &str)> = f
+            .iter()
+            .map(|f| (f.refs[0].as_str(), f.details["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            why,
+            [("b:track/chamfer", "turn"), ("b:track/chamfer", "off_axis")],
+            "{f:#?}"
+        );
+        assert!(
+            run(&rules_16f(
+                json!({"defaults": {"corners": {"style": "any"}}})
+            ))
+            .is_empty()
+        );
+    }
+
+    /// ryueda 16.F: a 45° chamfer shorter than setback_min_nm is
+    /// route_corner; one as long is clean.
+    #[test]
+    fn a_short_chamfer_is_under_its_setback() {
+        let mut s = board(20 * MM, 10 * MM);
+        // A 0.3 mm chamfer (0.3/√2 each way is not whole: 3 by 4 is 5).
+        s.layers(2).track(
+            "t",
+            "sig",
+            CopperLayer::Top,
+            200 * UM,
+            &[
+                (MM, MM),
+                (4 * MM, MM),
+                (4 * MM + 300 * UM, MM + 300 * UM),
+                (4 * MM + 300 * UM, 5 * MM),
+            ],
+        );
+        let run = |r: &Rules| corners_in(&Find::whole(&s), 2, "b", r, Scope::All);
+        let rule = |least: i64| {
+            rules_16f(json!({"defaults": {"corners": {"style": "45", "setback_min_nm": least}}}))
+        };
+        // The chamfer is 0.3·√2 ≈ 0.424 mm long.
+        let f = run(&rule(500_000));
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].details["why"], "setback");
+        assert_eq!(f[0].details["setback_nm"], 424_264);
+        assert!(run(&rule(424_264)).is_empty());
+    }
+
+    /// ryueda 16.F: under an arc rule an arc under radius_min_nm is
+    /// route_corner, and a sharp vertex is too.
+    #[test]
+    fn an_arc_under_its_radius() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(2)
+            .arc_track(
+                "arc",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                [(2 * MM, 5 * MM), (3 * MM, 6 * MM), (4 * MM, 5 * MM)],
+            )
+            .track(
+                "sharp",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (5 * MM, MM), (5 * MM, 3 * MM)],
+            );
+        let run = |r: &Rules| corners_in(&Find::whole(&s), 2, "b", r, Scope::All);
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "arc", "radius_min_nm": 2_000_000}}}),
+        ));
+        let why: Vec<(&str, &str)> = f
+            .iter()
+            .map(|f| (f.refs[0].as_str(), f.details["why"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            why,
+            [("b:track/arc", "radius"), ("b:track/sharp", "turn")],
+            "{f:#?}"
+        );
+        assert_eq!(f[0].details["radius_nm"], 1_000_000);
+        let f = run(&rules_16f(
+            json!({"defaults": {"corners": {"style": "arc", "radius_min_nm": 1_000_000}}}),
+        ));
+        assert_eq!(f.len(), 1, "{f:#?}");
+    }
+
+    /// ryueda 16.F: a net with more vias than its vias_max is one
+    /// route_via_count at its vias; at the limit it is clean.
+    #[test]
+    fn a_net_over_its_via_count_is_route_via_count() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("a", "sig", (2 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("b", "sig", (4 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("c", "sig", (6 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("d", "pwr", (8 * MM, 2 * MM), 300 * UM, 600 * UM);
+        let run = |s: &BoardShapes, r: &Rules| via_counts(&Find::whole(s), "b", r);
+        assert!(run(&s, &rules_16f(json!({}))).is_empty(), "off until set");
+        let r = rules_16f(json!({"defaults": {"vias_max": 2}}));
+        let f = run(&s, &r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteViaCount);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:via/a", "b:via/b", "b:via/c"]);
+        assert_eq!(f[0].details["count"], 3);
+        assert_eq!(f[0].details["max"], 2);
+        s.vias.pop();
+        s.vias.pop();
+        assert!(run(&s, &r).is_empty(), "two vias at a max of two");
+    }
+
+    /// A 4-layer board: a through via of net a, a track of a on in1
+    /// leaving it, and `rules`' via_stub_max.
+    fn stub_board(max: i64) -> (BoardShapes, Rules) {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .track(
+                "t",
+                "a",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(5 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            );
+        (s, rules_16f(json!({"defaults": {"via_stub_max_nm": max}})))
+    }
+
+    fn stubs(s: &BoardShapes, r: &Rules) -> Vec<Finding> {
+        via_stubs(s, &crate::board::preset::jlc_4l_stackup(), &[], "b", r)
+    }
+
+    /// ryueda 16.F: a through via used only on in1 leaves its barrel
+    /// below to the bottom, a stub longer than 1 mm on JLC's 1.6 mm
+    /// stack; above, a short one to the top.
+    #[test]
+    fn a_through_via_used_on_in1_has_a_stub_to_the_bottom() {
+        let (s, r) = stub_board(MM);
+        let f = stubs(&s, &r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::ViaStub);
+        assert_eq!(f[0].details["layer"], "copper.bottom");
+        assert_eq!(f[0].refs, ["b:via/v"]);
+        let len = f[0].details["length_nm"].as_i64().unwrap();
+        assert!(len > MM && len < 2 * MM, "{len}");
+        // Under the top's short stub too at a micron.
+        let (s, r) = stub_board(UM);
+        assert_eq!(stubs(&s, &r).len(), 2);
+        // Off until set.
+        assert!(stubs(&s, &rules_16f(json!({}))).is_empty());
+    }
+
+    /// ryueda 16.F: back-drilling in2 and the bottom clears the stub.
+    #[test]
+    fn backdrilling_it_clears_the_stub() {
+        let (mut s, r) = stub_board(MM);
+        s.holes[0].backdrilled = Some(((2, 3), 500 * UM));
+        assert!(stubs(&s, &r).is_empty(), "{:#?}", stubs(&s, &r));
+    }
+
+    /// ryueda 16.F: a blind top-in1 via used on both has no stub; its
+    /// barrel ends at in1.
+    #[test]
+    fn a_blind_via_has_no_stub_past_its_span() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .track(
+                "t",
+                "a",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(5 * MM, 5 * MM), (10 * MM, 5 * MM)],
+            )
+            .track(
+                "u",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(5 * MM, 5 * MM), (5 * MM, 8 * MM)],
+            );
+        s.vias[0].to = 1;
+        s.holes[0].span = (0, 1);
+        let r = rules_16f(json!({"defaults": {"via_stub_max_nm": UM}}));
+        assert!(stubs(&s, &r).is_empty(), "{:#?}", stubs(&s, &r));
+    }
+
+    /// ryueda 16.F: a net longer on the outer layers than its
+    /// exposed_max_nm is route_exposed; its inner-layer length isn't
+    /// counted.
+    #[test]
+    fn a_net_routed_too_long_on_outer_layers_is_route_exposed() {
+        let mut s = board(40 * MM, 10 * MM);
+        s.layers(4)
+            .track(
+                "a",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (6 * MM, MM)],
+            )
+            .track(
+                "b",
+                "sig",
+                CopperLayer::Bottom,
+                200 * UM,
+                &[(MM, 2 * MM), (5 * MM, 2 * MM)],
+            )
+            .track(
+                "c",
+                "sig",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(MM, 3 * MM), (31 * MM, 3 * MM)],
+            );
+        assert!(
+            exposed(&s, "b", &rules_16f(json!({}))).is_empty(),
+            "off until set"
+        );
+        // 9 mm outside, 30 mm inside.
+        let f = exposed(
+            &s,
+            "b",
+            &rules_16f(json!({"defaults": {"exposed_max_nm": 9 * MM - 1}})),
+        );
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteExposed);
+        assert_eq!(f[0].refs, ["b:track/a", "b:track/b"]);
+        assert_eq!(f[0].details["length_nm"], 9 * MM);
+        assert!(
+            exposed(
+                &s,
+                "b",
+                &rules_16f(json!({"defaults": {"exposed_max_nm": 9 * MM}}))
+            )
+            .is_empty()
+        );
+    }
+
+    /// ryueda 16.F: a via a micron off a style's drill or diameter is
+    /// drc_via_style; one matching is clean; nothing without a style.
+    #[test]
+    fn a_via_matching_no_style_is_drc_via_style() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("ok", "sig", (2 * MM, 2 * MM), 300 * UM, 600 * UM)
+            .via("drill", "sig", (4 * MM, 2 * MM), 301 * UM, 600 * UM)
+            .via("dia", "sig", (6 * MM, 2 * MM), 300 * UM, 599 * UM);
+        let run = |r: &Rules| via_styles_in(&Find::whole(&s), 4, "b", r, Scope::All);
+        assert!(run(&rules_16f(json!({}))).is_empty(), "off until set");
+        let r = rules_16f(json!({"defaults": {"via_styles": [
+            {"id": "std", "drill_nm": 300_000, "diameter_nm": 600_000}]}}));
+        let f = run(&r);
+        let refs: Vec<&str> = f.iter().map(|f| f.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:via/drill", "b:via/dia"], "{f:#?}");
+        assert_eq!(f[0].code, Code::DrcViaStyle);
+        assert_eq!(f[0].details["styles"], json!(["std"]));
+        assert_eq!(f[0].details["span"], json!(["top", "bottom"]));
+        assert_eq!(f[0].details["rule"], "board");
+    }
+
+    /// ryueda 16.F: a blind via matches only a style with its span; a
+    /// through via only a style without one.
+    #[test]
+    fn a_blind_via_matches_only_a_style_with_its_span() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("blind", "sig", (2 * MM, 2 * MM), 200 * UM, 450 * UM)
+            .via("through", "sig", (6 * MM, 2 * MM), 200 * UM, 450 * UM);
+        s.vias[0].to = 1;
+        let run = |r: &Rules| via_styles_in(&Find::whole(&s), 4, "b", r, Scope::All);
+        let blind = json!({"id": "blind", "drill_nm": 200_000, "diameter_nm": 450_000,
+            "from": "top", "to": "in1"});
+        let r = rules_16f(json!({"defaults": {"via_styles": [blind]}}));
+        let refs: Vec<String> = run(&r).iter().map(|f| f.refs[0].clone()).collect();
+        assert_eq!(refs, ["b:via/through"]);
+        let through = json!({"id": "through", "drill_nm": 200_000, "diameter_nm": 450_000});
+        let r = rules_16f(json!({"defaults": {"via_styles": [through]}}));
+        let refs: Vec<String> = run(&r).iter().map(|f| f.refs[0].clone()).collect();
+        assert_eq!(refs, ["b:via/blind"]);
+    }
+
+    /// ryueda 16.F: a track on a layer its net's routing layers don't
+    /// allow is route_layer, per track; a scoped rule judges only its
+    /// scope; with no rule, nothing is judged.
+    #[test]
+    fn a_track_off_its_allowed_layers_is_route_layer() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .track(
+                "t1",
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(MM, MM), (5 * MM, MM)],
+            )
+            .track(
+                "t2",
+                "sig",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(MM, 3 * MM), (5 * MM, 3 * MM)],
+            )
+            .track(
+                "t3",
+                "pwr",
+                CopperLayer::Inner(1),
+                200 * UM,
+                &[(MM, 5 * MM), (5 * MM, 5 * MM)],
+            );
+        let run = |r: &Rules| route_layers_in(&Find::whole(&s), 4, "b", r, Scope::All);
+        assert!(run(&rules_16f(json!({}))).is_empty(), "off until set");
+        let r = rules_16f(json!({"defaults": {"layers_allowed": ["top", "bottom"]}}));
+        let f = run(&r);
+        let refs: Vec<&str> = f.iter().map(|f| f.refs[0].as_str()).collect();
+        assert_eq!(refs, ["b:track/t2", "b:track/t3"], "{f:#?}");
+        assert_eq!(f[0].code, Code::RouteLayer);
+        assert_eq!(f[0].details["layer"], "in1");
+        assert_eq!(f[0].details["allowed"], json!(["top", "bottom"]));
+        assert_eq!(f[0].details["rule"], "board");
+        // Scoped: only sig is held to it.
+        let r = rules_16f(
+            json!({"scoped": {"sig": {"priority": 1, "scope": {"net": "sig"},
+            "set": {"layers_allowed": ["top", "in2"]}}}}),
+        );
+        let f = run(&r);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:track/t2"]);
+        assert_eq!(f[0].details["rule"], "rule:sig");
     }
 }

@@ -525,6 +525,28 @@ pub const CATALOGUE: &[Kind] = &[
         &["skew"],
     ),
     k(
+        "pair.neck",
+        "Pair neck gap and length",
+        "gap, length",
+        Single,
+        &["drc_pair_gap"],
+        Whole,
+        &[],
+        &["Differential pair neck gap"],
+        &[],
+    ),
+    k(
+        "pair.phase_max",
+        "Pair dynamic phase",
+        "time",
+        Single,
+        &["drc_pair_phase"],
+        Whole,
+        &[],
+        &["Dynamic phase"],
+        &[],
+    ),
+    k(
         "pair.via_pitch",
         "Pair via pitch",
         "length",
@@ -567,6 +589,50 @@ pub const CATALOGUE: &[Kind] = &[
         &["Matched Lengths"],
         &["Relative propagation delay"],
         &["skew"],
+    ),
+    k(
+        "match_groups",
+        "Match groups across classes",
+        "group",
+        Board,
+        &["drc_length", "drc_delay"],
+        Whole,
+        &["Matched Lengths (by xSignal)"],
+        &["Match groups"],
+        &[],
+    ),
+    k(
+        "length.delay_min",
+        "Least delay",
+        "time",
+        Class,
+        &["drc_delay"],
+        Whole,
+        &[],
+        &["Propagation delay"],
+        &[],
+    ),
+    k(
+        "length.delay_max",
+        "Most delay",
+        "time",
+        Class,
+        &["drc_delay"],
+        Whole,
+        &[],
+        &["Propagation delay"],
+        &[],
+    ),
+    k(
+        "length.delay_match",
+        "Matched delays",
+        "time",
+        Class,
+        &["drc_delay"],
+        Whole,
+        &[],
+        &["Relative propagation delay"],
+        &[],
     ),
     k(
         "tune.amplitude",
@@ -780,7 +846,7 @@ pub const CATALOGUE: &[Kind] = &[
     ),
     k(
         "neck",
-        "Track neck-down (used by the router, 16.F)",
+        "Track neck-down (used by the router, and excusing a pad's neck from drc_impedance, 16.F)",
         "width, length",
         Single,
         &[],
@@ -895,6 +961,240 @@ pub const CATALOGUE: &[Kind] = &[
         &["Component height"],
         &[],
     ),
+    // ryueda 16.F: off until set.
+    k(
+        "layers_allowed",
+        "Routing layers",
+        "layers",
+        Single,
+        &["route_layer"],
+        PerObject,
+        &["Routing Layers"],
+        &["Min/max routing layer", "Allow etch on subclass"],
+        &[],
+    ),
+    k(
+        "via_styles",
+        "Via styles",
+        "styles",
+        Single,
+        &["drc_via_style"],
+        PerObject,
+        &["Routing Via Style"],
+        &["Vias list per class", "Blind/buried and micro via rules"],
+        &[],
+    ),
+    k(
+        "vias_max",
+        "Most vias a net",
+        "count",
+        Single,
+        &["route_via_count"],
+        Whole,
+        &["Maximum Via Count"],
+        &["Max via count"],
+        &[],
+    ),
+    k(
+        "corners",
+        "Track corners",
+        "style, setback, radius",
+        Single,
+        &["route_corner"],
+        PerObject,
+        &["Routing Corners"],
+        &[],
+        &[],
+    ),
+    k(
+        "topology",
+        "Routing topology and its order",
+        "kind, schedule",
+        Single,
+        &["route_topology"],
+        Whole,
+        &["Routing Topology"],
+        &["Topology / wiring schedule"],
+        &[],
+    ),
+    k(
+        "stub_max",
+        "Longest stub off a daisy chain",
+        "length",
+        Single,
+        &["route_stub"],
+        Whole,
+        &["Daisy Chain Stub Length"],
+        &["Stub length"],
+        &[],
+    ),
+    k(
+        "exposed_max",
+        "Most a net runs on the outer layers",
+        "length",
+        Single,
+        &["route_exposed"],
+        Whole,
+        &[],
+        &["Exposed length"],
+        &[],
+    ),
+    k(
+        "parallel",
+        "Two nets side by side",
+        "gap, length, adjacent layers",
+        Single,
+        &["route_parallel"],
+        Pairwise,
+        &["Parallel Segment"],
+        &["Parallelism / crosstalk"],
+        &[],
+    ),
+    k(
+        "via_stub_max",
+        "Longest via stub",
+        "length",
+        Single,
+        &["via_stub"],
+        Whole,
+        &["Max Via Stub Length (Back Drilling)"],
+        &[],
+        &[],
+    ),
+    k(
+        "creepage",
+        "Creepage over the surface",
+        "length",
+        Pair,
+        &["drc_creepage"],
+        Pairwise,
+        &["Creepage Distance"],
+        &[],
+        &["creepage"],
+    ),
+    k(
+        "routing_priority",
+        "Routing order",
+        "count",
+        Single,
+        &[],
+        Not,
+        &["Routing Priority"],
+        &[],
+        &[],
+    ),
+    // ryueda 16.G.
+    k(
+        "testpoint",
+        "Test point style",
+        "size, spacing, to part, to edge, sides, under part, grid",
+        Single,
+        &["testpoint_style"],
+        Pairwise,
+        &["Fabrication Testpoint Style", "Assembly Testpoint Style"],
+        &["Testpoint constraints"],
+        &[],
+    ),
+    k(
+        "testpoint_required",
+        "Test points a net must hold",
+        "none, one or each end",
+        Single,
+        &["testpoint_missing"],
+        Whole,
+        &["Fabrication Testpoint Usage", "Assembly Testpoint Usage"],
+        &["Testpoint constraints"],
+        &[],
+    ),
+    k(
+        "testpoint_max",
+        "Most test points a net",
+        "count",
+        Single,
+        &["testpoint_extra"],
+        Whole,
+        &["Fabrication Testpoint Usage", "Assembly Testpoint Usage"],
+        &[],
+        &[],
+    ),
+    k(
+        "testpoint_pads",
+        "What else is a test point",
+        "query",
+        Single,
+        &[],
+        Not,
+        &[],
+        &[],
+        &[],
+    ),
+    // ryueda 16.G: a driven channel's limits, in its channel file.
+    k(
+        "channel.overshoot_max",
+        "Far end's overshoot at most",
+        "ppm of the settled step",
+        Single,
+        &["si_overshoot"],
+        Whole,
+        &["Overshoot / Undershoot"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.undershoot_max",
+        "Far end's ring back at most",
+        "ppm of the settled step",
+        Single,
+        &["si_undershoot"],
+        Whole,
+        &["Overshoot / Undershoot"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.top_min",
+        "Far end's settled top at least",
+        "ppm of the swing",
+        Single,
+        &["si_signal_top"],
+        Whole,
+        &["Signal Top / Base Value"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.base_max",
+        "Far end's settled base at most",
+        "ppm of the swing",
+        Single,
+        &["si_signal_base"],
+        Whole,
+        &["Signal Top / Base Value"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.flight_max",
+        "Flight time at most",
+        "time",
+        Single,
+        &["si_flight_time"],
+        Whole,
+        &["Flight Time"],
+        &[],
+        &[],
+    ),
+    k(
+        "channel.slope_min",
+        "Far end's slope at least",
+        "V/ns",
+        Single,
+        &["si_slope"],
+        Whole,
+        &["Slope"],
+        &[],
+        &[],
+    ),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -921,23 +1221,49 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::NotApplicable("net_open is always judged; it isn't a rule"),
     ),
-    ("Un-Connected Pin", "Electrical", Status::Planned("16.F")),
+    (
+        "Un-Connected Pin",
+        "Electrical",
+        Status::NotApplicable(
+            "pin_unconnected is always judged on the board (16.F); it isn't a rule",
+        ),
+    ),
     (
         "Modified Polygon",
         "Electrical",
         Status::NotApplicable("fills are derived on every write, never stale (7.D)"),
     ),
-    ("Creepage Distance", "Electrical", Status::Planned("16.F")),
+    (
+        "Creepage Distance",
+        "Electrical",
+        Status::Covered(&["creepage"]),
+    ),
     (
         "Width",
         "Routing",
         Status::Covered(&["track_width", "layer.track_width"]),
     ),
-    ("Routing Topology", "Routing", Status::Planned("16.F")),
-    ("Routing Priority", "Routing", Status::Planned("16.F")),
-    ("Routing Layers", "Routing", Status::Planned("16.F")),
-    ("Routing Corners", "Routing", Status::Planned("16.F")),
-    ("Routing Via Style", "Routing", Status::Planned("16.F")),
+    (
+        "Routing Topology",
+        "Routing",
+        Status::Covered(&["topology"]),
+    ),
+    (
+        "Routing Priority",
+        "Routing",
+        Status::Covered(&["routing_priority"]),
+    ),
+    (
+        "Routing Layers",
+        "Routing",
+        Status::Covered(&["layers_allowed"]),
+    ),
+    ("Routing Corners", "Routing", Status::Covered(&["corners"])),
+    (
+        "Routing Via Style",
+        "Routing",
+        Status::Covered(&["via", "via_styles"]),
+    ),
     // Its "Under Pads" style is where fanout vias go, a preference: never
     // a via-in-pad allowance (design 1509, 23.C). `Vias Under SMD` is.
     (
@@ -997,22 +1323,22 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Fabrication Testpoint Style",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint"]),
     ),
     (
         "Fabrication Testpoint Usage",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint_required", "testpoint_max"]),
     ),
     (
         "Assembly Testpoint Style",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint"]),
     ),
     (
         "Assembly Testpoint Usage",
         "Testpoint",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint_required", "testpoint_max"]),
     ),
     (
         "Minimum Annular Ring",
@@ -1066,7 +1392,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Manufacturing",
         Status::Covered(&["edge_clearance"]),
     ),
-    ("Parallel Segment", "High Speed", Status::Planned("16.F")),
+    (
+        "Parallel Segment",
+        "High Speed",
+        Status::Covered(&["parallel"]),
+    ),
     (
         "Length",
         "High Speed",
@@ -1080,18 +1410,22 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Daisy Chain Stub Length",
         "High Speed",
-        Status::Planned("16.F"),
+        Status::Covered(&["stub_max"]),
     ),
     (
         "Vias Under SMD",
         "High Speed",
         Status::Covered(&["via_in_pad"]),
     ),
-    ("Maximum Via Count", "High Speed", Status::Planned("16.F")),
+    (
+        "Maximum Via Count",
+        "High Speed",
+        Status::Covered(&["vias_max"]),
+    ),
     (
         "Max Via Stub Length (Back Drilling)",
         "High Speed",
-        Status::Planned("16.F"),
+        Status::Covered(&["via_stub_max"]),
     ),
     (
         "Return Path",
@@ -1124,20 +1458,36 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Overshoot / Undershoot",
         "Signal Integrity",
-        Status::Planned("16.G"),
+        Status::Covered(&["channel.overshoot_max", "channel.undershoot_max"]),
     ),
     (
         "Signal Top / Base Value",
         "Signal Integrity",
-        Status::Planned("16.G"),
+        Status::Covered(&["channel.top_min", "channel.base_max"]),
     ),
-    ("Flight Time", "Signal Integrity", Status::Planned("16.G")),
-    ("Slope", "Signal Integrity", Status::Planned("16.G")),
-    ("Supply Nets", "Signal Integrity", Status::Planned("16.G")),
+    (
+        "Flight Time",
+        "Signal Integrity",
+        Status::Covered(&["channel.flight_max"]),
+    ),
+    (
+        "Slope",
+        "Signal Integrity",
+        Status::Covered(&["channel.slope_min"]),
+    ),
+    (
+        "Supply Nets",
+        "Signal Integrity",
+        Status::NotApplicable(
+            "configuration, not a check: the rails' voltages and the channel's drive",
+        ),
+    ),
     (
         "Signal Stimulus",
         "Signal Integrity",
-        Status::Planned("16.G"),
+        Status::NotApplicable(
+            "configuration, not a check: the rails' voltages and the channel's drive",
+        ),
     ),
 ];
 
@@ -1149,17 +1499,25 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         Status::Covered(&["track_width"]),
     ),
     ("Neck width/length", "Physical", Status::Covered(&["neck"])),
-    ("Vias list per class", "Physical", Status::Planned("16.F")),
+    (
+        "Vias list per class",
+        "Physical",
+        Status::Covered(&["via_styles"]),
+    ),
     (
         "Blind/buried and micro via rules",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["via_styles"]),
     ),
-    ("Min/max routing layer", "Physical", Status::Planned("16.F")),
+    (
+        "Min/max routing layer",
+        "Physical",
+        Status::Covered(&["layers_allowed"]),
+    ),
     (
         "Allow etch on subclass",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["layers_allowed"]),
     ),
     (
         "Allow pad-pad connect",
@@ -1174,7 +1532,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Differential pair primary/neck gap",
         "Physical",
-        Status::Planned("16.F"),
+        Status::Covered(&["pair.gap", "pair.neck"]),
     ),
     (
         "Spacing object matrix",
@@ -1195,21 +1553,29 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Topology / wiring schedule",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["topology"]),
     ),
-    ("Stub length", "Electrical", Status::Planned("16.F")),
-    ("Exposed length", "Electrical", Status::Planned("16.F")),
+    ("Stub length", "Electrical", Status::Covered(&["stub_max"])),
+    (
+        "Exposed length",
+        "Electrical",
+        Status::Covered(&["exposed_max"]),
+    ),
     (
         "Propagation delay / match groups",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["length.delay_max", "match_groups"]),
     ),
     (
         "Total etch length",
         "Electrical",
         Status::Covered(&["length.min", "length.max"]),
     ),
-    ("Max via count", "Electrical", Status::Planned("16.F")),
+    (
+        "Max via count",
+        "Electrical",
+        Status::Covered(&["vias_max"]),
+    ),
     (
         "Impedance",
         "Electrical",
@@ -1218,7 +1584,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Differential pair static/dynamic phase",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["pair.skew_max", "pair.phase_max"]),
     ),
     (
         "Uncoupled length",
@@ -1228,7 +1594,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Parallelism / crosstalk",
         "Electrical",
-        Status::Planned("16.F"),
+        Status::Covered(&["parallel"]),
     ),
     (
         "Return path / reference plane",
@@ -1309,7 +1675,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Test points: probe spacing, testpoint to component",
         "Fabrication",
-        Status::Planned("16.G"),
+        Status::Covered(&["testpoint", "testpoint_required"]),
     ),
     (
         "Dangling lines / vias",
@@ -1322,6 +1688,58 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         Status::Covered(&["under_parts"]),
     ),
 ];
+
+/// The choices of the kinds whose unit says only `enum`, by key, as
+/// their rule's serde names (ryueda 23.F).
+pub const ENUM_VALUES: &[(&str, &[&str])] = &[
+    ("connect.style", &["thermal", "solid", "none"]),
+    ("return_path", &["error", "warning", "off"]),
+];
+
+impl Kind {
+    /// What `board rules set <key>=…` takes when it is a choice: an
+    /// enum's names, `true` and `false` for a flag; empty otherwise.
+    pub fn values(&self) -> Vec<&'static str> {
+        if self.unit == "bool" {
+            return vec!["true", "false"];
+        }
+        if let Some((_, v)) = ENUM_VALUES.iter().find(|(k, _)| *k == self.key) {
+            return v.to_vec();
+        }
+        if self.unit.contains('|') && !self.unit.contains(' ') {
+            return self.unit.split('|').collect();
+        }
+        Vec::new()
+    }
+
+    /// Where a rule set's file holds the kind's one value (`/silk_to_silk_nm`,
+    /// `/paste/ratio_ppm`), found by reading a rule set that holds only it;
+    /// `None` for a kind that isn't one value (a map, a pair, a list).
+    pub fn field(&self) -> Option<String> {
+        if self.key.contains('<') {
+            return None;
+        }
+        let values = self.values();
+        let parts: Vec<&str> = self.key.split('.').collect();
+        let (last, outer) = parts.split_last()?;
+        let (name, sample) = match self.unit {
+            "length" => (format!("{last}_nm"), serde_json::json!(100_000)),
+            "ppm" => (format!("{last}_ppm"), serde_json::json!(1)),
+            "count" => ((*last).to_owned(), serde_json::json!(2)),
+            _ if self.unit == "bool" => ((*last).to_owned(), serde_json::json!(true)),
+            _ if !values.is_empty() => ((*last).to_owned(), serde_json::json!(values[0])),
+            _ => return None,
+        };
+        let mut v = serde_json::json!({ name.clone(): sample });
+        for o in outer.iter().rev() {
+            v = serde_json::json!({ *o: v });
+        }
+        serde_json::from_value::<super::rules::RuleSet>(v).ok()?;
+        let mut at: Vec<&str> = outer.to_vec();
+        at.push(&name);
+        Some(format!("/{}", at.join("/")))
+    }
+}
 
 /// `board.rules.kinds`: the catalogue, and Altium's and Allegro's rows;
 /// `only` one of `altium`, `allegro` or `kicad` keeps the kinds with such
@@ -1348,6 +1766,22 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
             _ => true,
         })
         .collect();
+    // Each kind with its choices and its file's place (ryueda 23.F): what
+    // the Rules tile builds its rows and forms from.
+    let kinds: Vec<serde_json::Value> = kinds
+        .into_iter()
+        .map(|k| {
+            let mut v = json!(k);
+            let values = k.values();
+            if !values.is_empty() {
+                v["values"] = json!(values);
+            }
+            if let Some(f) = k.field() {
+                v["field"] = json!(f);
+            }
+            v
+        })
+        .collect();
     let mut v = json!({"kinds": kinds});
     if only.is_none() || only == Some("altium") {
         v["altium"] = ALTIUM.iter().map(row).collect();
@@ -1360,6 +1794,67 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    /// ryueda 23.F: every kind that is a choice has its choices, each
+    /// one its rule reads, and every one-value kind of the tile's has its
+    /// place in the file.
+    #[test]
+    fn every_choice_has_its_values_and_the_tiles_kinds_their_fields() {
+        use super::*;
+        for k in CATALOGUE {
+            let choice = k.unit == "bool" || k.unit == "enum" || k.unit.contains('|');
+            if choice && !k.unit.contains(' ') && !k.key.contains('<') {
+                assert!(!k.values().is_empty(), "{} has no values", k.key);
+            }
+        }
+        for (key, field) in [
+            ("clearance", "/clearance_nm"),
+            ("silk_to_silk", "/silk_to_silk_nm"),
+            ("mask_sliver_min", "/mask_sliver_min_nm"),
+            ("paste.ratio", "/paste/ratio_ppm"),
+            ("paste.none", "/paste/none"),
+            ("silk_text.height_min", "/silk_text/height_min_nm"),
+            ("via_mask", "/via_mask"),
+            ("designator_orientation", "/designator_orientation"),
+            ("connect.style", "/connect/style"),
+            ("return_path", "/return_path"),
+        ] {
+            let k = CATALOGUE.iter().find(|k| k.key == key).unwrap();
+            assert_eq!(k.field().as_deref(), Some(field), "{key}");
+        }
+        for key in [
+            "clearance_by",
+            "via",
+            "layer.track_width",
+            "edge_clearance_by",
+        ] {
+            let k = CATALOGUE.iter().find(|k| k.key == key).unwrap();
+            assert_eq!(k.field(), None, "{key}");
+        }
+    }
+
+    /// ryueda 16.F: every row its plan named is covered, or why not.
+    #[test]
+    fn no_row_is_planned_for_16f() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            assert!(
+                !matches!(st, Status::Planned("16.F")),
+                "{name} is still planned for 16.F"
+            );
+        }
+    }
+
+    /// ryueda 16.G: the testpoint and SI rows are covered, Supply Nets and
+    /// Signal Stimulus configuration.
+    #[test]
+    fn no_row_is_planned_for_16g() {
+        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
+            assert!(
+                !matches!(st, Status::Planned("16.G")),
+                "{name} is still planned for 16.G"
+            );
+        }
+    }
+
     #[test]
     fn no_row_is_left_planned_for_16e() {
         for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
@@ -1418,7 +1913,10 @@ mod tests {
                 out.extend(alts.split('|').map(|a| format!("{stem}.{a}")));
                 continue;
             }
-            let k = k.replace(".<L>", "").replace(".<A>/<B>", "");
+            let k = k
+                .replace(".<L>", "")
+                .replace(".<A>/<B>", "")
+                .replace(".<ID>", "");
             match k.split_once('|') {
                 Some((a, b)) => {
                     let stem = &a[..a.rfind('.').map_or(0, |i| i + 1)];
@@ -1457,8 +1955,21 @@ mod tests {
     /// its severity (ryueda 16.D); part classes are `rules.json`'s
     /// `part_classes`, written in the file, rooms are files of their own
     /// (`board room add`), and a keepout's height is its footprint's
-    /// (`footprint edit --ops`) (ryueda 16.E).
-    const NOT_SET: &[&str] = &["antennae", "part_classes", "rooms", "keepout_height"];
+    /// (`footprint edit --ops`) (ryueda 16.E). A driven channel's limits
+    /// are its channel file's (`board si channel add|edit --limits`;
+    /// ryueda 16.G).
+    const NOT_SET: &[&str] = &[
+        "antennae",
+        "part_classes",
+        "rooms",
+        "keepout_height",
+        "channel.overshoot_max",
+        "channel.undershoot_max",
+        "channel.top_min",
+        "channel.base_max",
+        "channel.flight_max",
+        "channel.slope_min",
+    ];
 
     #[test]
     fn every_kind_is_a_key_rules_set_takes() {
@@ -1498,8 +2009,9 @@ mod tests {
                     }
                 }
                 Status::Planned(plan) => assert!(
-                    // ryueda 16.D: nothing waits for 16.C or 16.D any more.
-                    ["16.E", "16.F", "16.G", "16.J", "17"].contains(plan),
+                    // ryueda 16.D: nothing waits for 16.C or 16.D any more;
+                    // 16.G: nor for 16.G.
+                    ["16.E", "16.F", "16.J", "17"].contains(plan),
                     "{name}: {plan}"
                 ),
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),

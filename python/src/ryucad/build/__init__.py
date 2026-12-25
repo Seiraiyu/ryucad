@@ -27,7 +27,19 @@ from ._errors import (
     NotSupported,
     ParamInPython,
 )
+from ._holes import CounterBoreHole, CounterSinkHole, Hole
+from ._locations import GridLocations, Locations, PolarLocations, Pos
 from ._param import Expr, Param
+from ._sketch import (
+    BuildSketch,
+    Circle,
+    Polygon,
+    Polyline,
+    Rectangle,
+    RectangleRounded,
+    extrude,
+    revolve,
+)
 from ._solids import Box, Cone, Cylinder, Sphere, Torus, chamfer, fillet
 
 __all__ = [
@@ -37,23 +49,38 @@ __all__ = [
     "BuildError",
     "BuildFailed",
     "BuildPart",
+    "BuildSketch",
+    "Circle",
     "Cone",
+    "CounterBoreHole",
+    "CounterSinkHole",
     "Cylinder",
     "Expr",
     "GeomType",
+    "GridLocations",
     "HandEdited",
+    "Hole",
+    "Locations",
     "Mode",
     "NotExpressible",
     "NotSupported",
     "Param",
     "ParamInPython",
     "Plane",
+    "PolarLocations",
+    "Polygon",
+    "Polyline",
+    "Pos",
+    "Rectangle",
+    "RectangleRounded",
     "Select",
     "Sphere",
     "Torus",
     "build_all",
     "chamfer",
+    "extrude",
     "fillet",
+    "revolve",
 ]
 
 

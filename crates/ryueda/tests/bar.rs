@@ -32,6 +32,8 @@ mod breakout_sim;
 mod buck;
 #[path = "support/buck_board.rs"]
 mod buck_board;
+#[path = "support/buck_models.rs"]
+mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
 #[path = "support/draw.rs"]
@@ -54,6 +56,8 @@ mod rp2040_board;
 mod rp2040_parts;
 #[path = "support/rules.rs"]
 mod rules;
+#[path = "support/ryucad.rs"]
+mod ryucad;
 #[path = "support/sallen_key.rs"]
 mod sallen_key;
 #[path = "support/usb_si.rs"]
@@ -1150,6 +1154,54 @@ fn a_kicad_project_imports_and_updates_within_its_bars() {
     );
 }
 
+/// ryueda 23.E's bar (#1769): the same 3,000-part project with its
+/// designators shown on silk, so the board carries tens of thousands of
+/// findings (each round asserts at least 30,000), updated after one value
+/// changed through a warm daemon within 2 s, judged like
+/// `a_kicad_project_imports_and_updates_within_its_bars`.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_dense_kicad_board_updates_within_its_bar() {
+    let mut updates = Vec::new();
+    for _ in 0..3 {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        let pro = kicad_gen::write_with(&src, 10, 300, kicad_gen::Shown::Designators);
+        let board = dir.path().join("p");
+        std::fs::create_dir_all(&board).unwrap();
+        let run = dir.path().join("run");
+        let ryueda = warm(&board, &run, dir.path());
+        ryueda(&["init"]);
+        ryueda(&["info"]);
+        ryueda(&["import", "design", pro.to_str().unwrap()]);
+        let list = ryueda(&["board", "list"]);
+        let id = list["boards"][0]["id"].as_str().unwrap().to_owned();
+        let status = ryueda(&["board", "status", &id]);
+        let findings = status["errors"].as_u64().unwrap() + status["warnings"].as_u64().unwrap();
+        assert!(findings >= 30_000, "a dense board: {status}");
+        let cell = src.join("cell.kicad_sch");
+        let text = std::fs::read_to_string(&cell).unwrap();
+        std::fs::write(
+            &cell,
+            text.replacen(kicad_gen::FIRST_VALUE, "(property \"Value\" \"22k\"", 1),
+        )
+        .unwrap();
+        let t = Instant::now();
+        let u = ryueda(&["import", "update", "gen"]);
+        updates.push(t.elapsed());
+        assert!(!u["changed"].as_array().unwrap().is_empty(), "{u}");
+        ryueda(&["daemon", "stop"]);
+    }
+    println!("a dense 3,000-part board updated after one value changed: {updates:?}");
+    assert!(
+        judged(&updates, strict()) < bar(Duration::from_secs(2)),
+        "{updates:?}"
+    );
+}
+
 /// Design 688's bar: a compare scene of the RP2040's largest sheet
 /// against HEAD through a warm daemon, under 100 ms with the revision's
 /// lay-out kept (another sheet of the block asked first: the working
@@ -1806,6 +1858,134 @@ fn scoped_rules_cost_little() {
         Duration::from_millis(50)
     };
     assert!(sj <= pj + slack, "{sj:?} against {pj:?}");
+}
+
+/// Design 1360's creepage bar (ryueda 16.F, plan 1664 Task 28):
+/// `Spec::bar()`'s 1,000 parts with ten high-voltage nets, one a
+/// channel, each held to 2.5 mm of creepage from every other net, checked
+/// cold under 500 ms (the best of three; ten times that loose). The pads
+/// beside each HV net's are 0.4 mm away, so every HV net is judged and
+/// found.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn ten_hv_nets_creepage_under_its_bar() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut scoped = serde_json::json!({});
+    for k in 0..10 {
+        scoped[format!("hv{k}")] = serde_json::json!({"priority": k,
+            "scope": {"net": format!("c{k}/n50")}, "set": {"creepage_nm": 2_500_000}});
+    }
+    let spec = board_gen::Spec {
+        rules: Some(serde_json::json!({"scoped": scoped})),
+        ..board_gen::Spec::bar()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    board_gen::write(dir.path(), &spec);
+    let p = ryueda::project::Project::load(dir.path()).unwrap();
+    let mut rounds = Vec::new();
+    let mut hv = std::collections::BTreeSet::new();
+    for _ in 0..3 {
+        let t = Instant::now();
+        let c = ryueda::board::drc::check(&p, &p.boards[&id]).unwrap();
+        rounds.push(t.elapsed());
+        hv = c
+            .findings
+            .iter()
+            .filter(|f| f.code == ryueda::error::Code::DrcCreepage)
+            .flat_map(|f| f.details["nets"].as_array().cloned().unwrap_or_default())
+            .filter_map(|n| {
+                n.as_str()
+                    .filter(|n| n.ends_with("/n50"))
+                    .map(str::to_owned)
+            })
+            .collect();
+    }
+    let best = *rounds.iter().min().unwrap();
+    println!("ten HV nets' creepage on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
+    assert_eq!(hv.len(), 10, "{hv:?}");
+    assert!(best < bar(Duration::from_millis(500)), "{best:?}");
+}
+
+/// ryueda 16.G's test point bar (plan 1701 Task 15): `Spec::bar()`'s
+/// 1,000 parts with every pad a test point (so every net holds two), a
+/// style judging each (size, spacing, to a part, to the edge, the grid),
+/// one required and two at most, checked (the best of five, taken in
+/// turn with the bare board's) within
+/// 1.2 times the bare board and 10 ms: a ratio on one machine, so not
+/// loosened.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn testpoints_at_scale_under_their_bar() {
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let project = |rules: Option<serde_json::Value>| {
+        let spec = board_gen::Spec {
+            rules,
+            ..board_gen::Spec::bar()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        board_gen::write(dir.path(), &spec);
+        let p = ryueda::project::Project::load(dir.path()).unwrap();
+        (dir, p)
+    };
+    let (_bd, bare_p) = project(None);
+    let (_td, tp_p) = project(Some(serde_json::json!({"defaults": {
+        "testpoint_pads": {"part": "R*"},
+        "testpoint": {"size_min_nm": 100_000, "spacing_min_nm": 200_000,
+            "to_part_min_nm": 100_000, "to_edge_min_nm": 100_000, "grid_nm": 1_000},
+        "testpoint_required": "one",
+        "testpoint_max": 2}})));
+    // The bar measures what its message says: 2,000 test points, and none
+    // on the bare board.
+    let count = |p: &ryueda::project::Project| {
+        let s = ryueda::board::shapes::build(p, &p.boards[&id]).unwrap();
+        let rules = ryueda::board::rules::of(p, &p.boards[&id]).unwrap();
+        ryueda::board::testpoint::testpoints(&s, "board", &rules).len()
+    };
+    assert_eq!(count(&bare_p), 0);
+    assert_eq!(count(&tp_p), 2_000);
+    let once = |p: &ryueda::project::Project| {
+        let t = Instant::now();
+        let c = ryueda::board::drc::check(p, &p.boards[&id]).unwrap();
+        let took = t.elapsed();
+        assert_eq!(
+            c.errors(),
+            0,
+            "{:?}",
+            &c.findings[..c.findings.len().min(5)]
+        );
+        let style = c
+            .findings
+            .iter()
+            .filter(|f| f.code == ryueda::error::Code::TestpointStyle)
+            .count();
+        (took, style)
+    };
+    // Rounds taken in turn, so a busy moment (other bars run beside this
+    // one) falls on both sides alike; the best of five each.
+    let (mut bare_rounds, mut tp_rounds) = (Vec::new(), Vec::new());
+    let mut found = 0;
+    for _ in 0..5 {
+        bare_rounds.push(once(&bare_p).0);
+        let (t, f) = once(&tp_p);
+        tp_rounds.push(t);
+        found = f;
+    }
+    let bare = *bare_rounds.iter().min().unwrap();
+    let tp = *tp_rounds.iter().min().unwrap();
+    println!(
+        "Spec::bar() checked cold: {bare:?} bare, {tp:?} with 2,000 test points under a style (rounds {bare_rounds:?}, {tp_rounds:?})"
+    );
+    assert_eq!(found, 0, "the style is met everywhere");
+    assert!(
+        tp.as_secs_f64() <= bare.as_secs_f64() * 1.2 + 0.010,
+        "{tp:?} against {bare:?}"
+    );
 }
 
 /// Each stage's times in a `RYUEDA_PROFILE` file (`ryueda profile <stage>
@@ -5019,10 +5199,9 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
         "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
         ops.len()
     );
-    assert!(
-        batch < bar(BATCH_BAR),
-        "one batch {batch:?} against {BATCH_BAR:?}"
-    );
+    if let Some(line) = batch_judged(batch, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
     if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
         println!("{line}");
     }
@@ -5035,9 +5214,9 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
-/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
-/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
-/// measured 238 to 252 ms.
+/// A 1,000-op batch (ryueda 15.B): the 1 s target, since twice
+/// davids-m4's worst (699 ms) passes it; cox-worker-5, quiet, measured 238
+/// to 252 ms. Judged on Linux alone, like the session (`batch_judged`).
 const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// The same 1,000 as single requests through one stdio session, judged
 /// on Linux alone, at the 10 s target (the coxswain's ruling in plan
@@ -5080,6 +5259,40 @@ fn the_refresh_split_reads_the_status_and_its_timings() {
         "refresh split: barrier 23.5 ms (longest 1.25 ms, 2 barriers); checks: 1 full, 2 narrowed, 3 writing; \
          refresh.scan 4 x, 8.0 ms (2.000 ms each); refresh.reads 5"
     );
+}
+
+/// The batch bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative, as the session's is
+/// (#2057). Hosted macOS runners stalled twice in a row on it, 21.1 s and
+/// 23.6 s (nightlies 51557338592 and 51669000237), where the same runner
+/// class measured 443 ms on release/0.13 and `bars.yml` measures about
+/// 220 ms on Linux at the same commits: no code regression. Returns the
+/// line to print, if any.
+fn batch_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(BATCH_BAR, strict),
+            "one batch {got:?} against {BATCH_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one batch {got:?} against {BATCH_BAR:?} \
+             (judged on Linux; hosted macOS runners stall on it, #2057)"
+        ))
+    }
+}
+
+#[test]
+fn the_batch_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(24);
+    assert!(
+        batch_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(batch_judged(Duration::from_millis(300), true, true), None);
+    assert!(std::panic::catch_unwind(|| batch_judged(slow, true, true)).is_err());
 }
 
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
@@ -5320,4 +5533,80 @@ fn rules_judge_the_ten_thousand_occurrence_project_within_the_bar() {
         "20 rules on 10,000 occurrences: {found} findings, judged {got:?} of {rounds:?} (bar 1 s)"
     );
     assert!(got < bar(Duration::from_secs(1)), "{got:?}");
+}
+
+/// Design 1361's mesh bars (ryueda 19.F), through a warm daemon whose
+/// parts cache starts empty, the models meshed by the built ryucad: the
+/// buck's models meshed cold (reported only), then a cached mesh served
+/// by `board model-mesh` in 20 ms, worst of five after a first. The
+/// times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_cached_mesh_is_served_within_its_bar() {
+    let ryucad = ryucad::ryucad_exe();
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let env = vec![
+        ("RYUCAD_EXE".to_owned(), ryucad.display().to_string()),
+        (
+            "RYUEDA_CACHE_DIR".to_owned(),
+            dir.path().join("cache").display().to_string(),
+        ),
+    ];
+    let ryueda = warm_with(&board, &run, dir.path(), env);
+    ryueda(&["init"]);
+    for (path, text) in buck_models::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for (path, bytes) in buck_models::models() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        ryueda(&args);
+    }
+    // Cold: `--out` waits for every model's mesh.
+    let t = Instant::now();
+    let a = ryueda(&["board", "model3d", buck_board::BOARD, "--out", "m3"]);
+    let cold = t.elapsed();
+    let meshes = a["meshes"].as_array().unwrap();
+    assert!(
+        !meshes.is_empty() && meshes.iter().all(|m| m["state"] == "cached"),
+        "{a}"
+    );
+    let key = meshes[0]["key"].as_str().unwrap().to_owned();
+    let ask = ["board", "model-mesh", key.as_str(), "--out", "one.mesh"];
+    ryueda(&ask);
+    let bytes = std::fs::read(board.join("one.mesh")).unwrap();
+    assert!(!bytes.is_empty());
+    let mut rounds = Vec::new();
+    for _ in 0..5 {
+        let t = Instant::now();
+        ryueda(&ask);
+        rounds.push(t.elapsed());
+        assert_eq!(std::fs::read(board.join("one.mesh")).unwrap(), bytes);
+    }
+    println!(
+        "the buck's {} models meshed cold by {}: {cold:?} (reported only); a cached mesh through a warm daemon: worst {:?}, rounds {rounds:?}",
+        meshes.len(),
+        ryucad.display(),
+        rounds.iter().max().unwrap()
+    );
+    ryueda(&["daemon", "stop"]);
+    let judged = judged(&rounds, strict());
+    assert!(judged <= bar(Duration::from_millis(20)), "{rounds:?}");
 }

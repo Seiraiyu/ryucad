@@ -293,6 +293,7 @@ pub(crate) fn component(
         jumper: None,
         pin_data: BTreeMap::new(),
         footprint_only: false,
+        assembly: Default::default(),
     };
     for (k, v) in props {
         let key = squash(k);
@@ -644,7 +645,13 @@ pub fn plan_with(
         .into_par_iter()
         .map(|s| {
             let mut notes = Notes::default();
-            let r = read_text(&s.file).and_then(|t| kfp::read(&t, &mut notes));
+            let mut r = read_text(&s.file).and_then(|t| kfp::read(&t, &mut notes));
+            // ryueda 16.G: KiCad's test point library's footprints.
+            if s.lib == kfp::TESTPOINT_LIBRARY
+                && let Ok(r) = r.as_mut()
+            {
+                kfp::mark_testpoint(&mut r.footprint);
+            }
             (s, notes, r)
         })
         .collect();

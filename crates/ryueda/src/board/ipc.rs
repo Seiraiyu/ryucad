@@ -352,6 +352,17 @@ fn drills(s: &BoardShapes, names: &[String], capped: &BTreeSet<String>) -> Vec<i
     let whole = (0, n - 1);
     let mut by: BTreeMap<(u8, usize, usize), Vec<ipc::Hole>> = BTreeMap::new();
     for h in &s.holes {
+        // ryueda 16.F: a back-drill, non-plated, over the span it strips.
+        if let (Some(((a, b), d)), HoleShape::Round { at, .. }) = (h.backdrilled, &h.shape) {
+            by.entry((3, a, b)).or_default().push(ipc::Hole {
+                at: *at,
+                to: None,
+                diameter: d,
+                plated: false,
+                via: false,
+                capped: false,
+            });
+        }
         let (at, to, diameter) = match &h.shape {
             HoleShape::Round { at, d } => (*at, None, *d),
             HoleShape::Slot { a, b, d } => (*a, Some(*b), *d),
@@ -375,15 +386,25 @@ fn drills(s: &BoardShapes, names: &[String], capped: &BTreeSet<String>) -> Vec<i
         });
     }
     by.into_iter()
-        .map(|((kind, a, b), holes)| ipc::DrillLayer {
-            name: match kind {
-                0 => "drill.pth".to_owned(),
-                1 => format!("drill.pth-l{}-l{}", a + 1, b + 1),
-                _ => "drill.npth".to_owned(),
-            },
-            from: names[a].clone(),
-            to: names[b].clone(),
-            holes,
+        .map(|((kind, a, b), holes)| {
+            // A back-drill's span runs from the surface it is drilled
+            // from to its deepest layer.
+            let (from, to) = if kind == 3 && b == n - 1 {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            ipc::DrillLayer {
+                name: match kind {
+                    0 => "drill.pth".to_owned(),
+                    1 => format!("drill.pth-l{}-l{}", a + 1, b + 1),
+                    3 => format!("drill.backdrill-l{}-l{}", a + 1, b + 1),
+                    _ => "drill.npth".to_owned(),
+                },
+                from: names[from].clone(),
+                to: names[to].clone(),
+                holes,
+            }
         })
         .collect()
 }

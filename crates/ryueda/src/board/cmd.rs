@@ -1040,6 +1040,11 @@ pub fn ratsnest(
 pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
     let mut out = Vec::new();
     for o in &c.conn.report.opens {
+        // A net with a planned order (ryueda 16.F's topology) follows it.
+        if let Some(links) = scheduled(c, o) {
+            out.extend(links);
+            continue;
+        }
         for x in super::connect::connections(&c.conn, o) {
             let mut v = super::connect::connection_json(&c.conn, &x);
             v["net"] = json!(o.net);
@@ -1047,6 +1052,85 @@ pub(crate) fn connections(c: &super::drc::BoardCheck) -> Vec<Value> {
         }
     }
     out
+}
+
+/// An open net's links by its topology's order (ryueda 16.F): each
+/// consecutive pair of the order on different islands for a chain (a
+/// daisy chain, a mid-driven one or a fly-by), each load off the
+/// driver's island to the driver for a star, from pad anchor to pad
+/// anchor. `None` when the net has no order, or when those links leave
+/// some island unjoined (a schedule naming only some pads): the nearest
+/// links' tree then, as for any net.
+fn scheduled(
+    c: &super::drc::BoardCheck,
+    o: &ryu_copper::netlist::Open<super::layout::Key>,
+) -> Option<Vec<Value>> {
+    use super::topology::Kind;
+    let (kind, order) = super::topology::planned(&c.shapes, &c.rules, &o.net)?;
+    let built = &c.conn.built;
+    // Each pad reference's island and key (its first, by the island's
+    // sorted keys).
+    let mut on: std::collections::BTreeMap<String, (usize, &super::layout::Key)> =
+        Default::default();
+    for (i, (_, keys)) in o.islands.iter().enumerate() {
+        for k in keys {
+            // A through-hole pad stands on its island by its drill.
+            if matches!(
+                k,
+                super::layout::Key::Pad { .. } | super::layout::Key::PadDrill { .. }
+            ) {
+                on.entry(built.reference(k)).or_insert((i, k));
+            }
+        }
+    }
+    let at = |r: &str| {
+        c.shapes
+            .pads
+            .iter()
+            .find(|p| p.reference == r)
+            .map(|p| p.at)
+    };
+    let pairs: Vec<(&String, &String)> = match kind {
+        Kind::Star => order[1..].iter().map(|l| (&order[0], l)).collect(),
+        _ => order.windows(2).map(|w| (&w[0], &w[1])).collect(),
+    };
+    let mut root: Vec<usize> = (0..o.islands.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    let mut out = Vec::new();
+    for (a, b) in pairs {
+        let (Some(&(ia, ka)), Some(&(ib, kb))) = (on.get(a), on.get(b)) else {
+            continue;
+        };
+        if ia == ib {
+            continue;
+        }
+        let (Some(pa), Some(pb)) = (at(a), at(b)) else {
+            continue;
+        };
+        let (ra, rb) = (find(&mut root, ia), find(&mut root, ib));
+        root[ra] = rb;
+        let (dx, dy) = ((pb.x - pa.x) as f64, (pb.y - pa.y) as f64);
+        out.push(json!({
+            "a": a,
+            "a_layer": built.layer_name(c.conn.layer_of(ka)),
+            "a_at": [pa.x, pa.y],
+            "b": b,
+            "b_layer": built.layer_name(c.conn.layer_of(kb)),
+            "b_at": [pb.x, pb.y],
+            "distance_nm": ryu_math::sqrt(dx * dx + dy * dy).round() as i64,
+            "net": o.net,
+        }));
+    }
+    let r0 = find(&mut root, 0);
+    (0..o.islands.len())
+        .all(|i| find(&mut root, i) == r0)
+        .then_some(out)
 }
 
 /// `<board>:<label>` of each occurrence the board doesn't place, as its
@@ -1609,20 +1693,44 @@ pub fn show(
     pours: bool,
     tracks: bool,
     vias: bool,
-    at: Option<&str>,
+    only: &TrackFilter<'_>,
 ) -> Result<Value> {
     let b = find(p, board)?;
     let mut v = answer(p, &b.id);
     if tracks {
-        v["tracks"] = match at {
+        let mut t = match only.at {
             None => tracks_json(b, None),
             Some(r) => tracks_json(b, Some(&pads_at(p, b, r)?)),
         };
-    } else if at.is_some() {
-        return Err(
-            Error::new(Code::InvalidParam, "--ref filters --tracks: give both")
-                .with("param", "ref"),
-        );
+        if let Some(n) = only.net {
+            let design = board_of(b)?.design.clone();
+            let local = super::route::nets_named(p, &design, &[n.to_owned()])?;
+            keep_tracks(&mut t, |x| local.iter().any(|l| x["net"] == l.as_str()));
+        }
+        if let Some(r) = only.near {
+            let boxes = near_boxes(p, b, r)?;
+            keep_tracks(&mut t, |x| {
+                let pts: Vec<ryu_board::geom::Point> = x["points"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|q| {
+                        Some(ryu_board::geom::Point::new(q[0].as_i64()?, q[1].as_i64()?))
+                    })
+                    .collect();
+                let one = pts.iter().map(|&p| (p, p));
+                let legs = pts.windows(2).map(|w| (w[0], w[1]));
+                one.chain(legs)
+                    .any(|(a, z)| boxes.iter().any(|b| segment_meets(a, z, b)))
+            });
+        }
+        v["tracks"] = t;
+    } else if let Some(param) = only.given() {
+        return Err(Error::new(
+            Code::InvalidParam,
+            format!("--{param} filters --tracks: give both"),
+        )
+        .with("param", param));
     }
     if vias {
         v["vias"] = vias_json(b);
@@ -1693,6 +1801,105 @@ pub fn show(
     Ok(v)
 }
 
+/// What `board show --tracks` keeps (ryueda 11.F, 15.E): tracks with an
+/// end on a part's or pad's copper (`ref`), on a net (`net`, any form the
+/// netlist reads), or with a leg touching a part's courtyard box or its
+/// pads' copper boxes (`near`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TrackFilter<'a> {
+    pub at: Option<&'a str>,
+    pub net: Option<&'a str>,
+    pub near: Option<&'a str>,
+}
+
+impl TrackFilter<'_> {
+    /// The first filter given, by its parameter's name.
+    fn given(&self) -> Option<&'static str> {
+        [("ref", self.at), ("net", self.net), ("near", self.near)]
+            .into_iter()
+            .find_map(|(k, v)| v.map(|_| k))
+    }
+}
+
+/// Whether the segment `a`–`z` touches the closed box `r` (15.E's
+/// review: `--near` judges a track's legs, not only its corners, so a
+/// leg crossing a courtyard counts). An arc is judged by its chord.
+fn segment_meets(
+    a: ryu_board::geom::Point,
+    z: ryu_board::geom::Point,
+    r: &ryu_board::geom::Rect,
+) -> bool {
+    use ryu_board::geom::Point;
+    if r.contains(a) || r.contains(z) {
+        return true;
+    }
+    let side = |p: Point, q: Point, s: Point| -> i32 {
+        let v = (q.x as i128 - p.x as i128) * (s.y as i128 - p.y as i128)
+            - (q.y as i128 - p.y as i128) * (s.x as i128 - p.x as i128);
+        v.signum() as i32
+    };
+    let within = |p: Point, q: Point, s: Point| {
+        p.x.min(q.x) <= s.x && s.x <= p.x.max(q.x) && p.y.min(q.y) <= s.y && s.y <= p.y.max(q.y)
+    };
+    let crosses = |p: Point, q: Point, s: Point, t: Point| {
+        let (d1, d2, d3, d4) = (side(s, t, p), side(s, t, q), side(p, q, s), side(p, q, t));
+        (d1 * d2 < 0 && d3 * d4 < 0)
+            || (d1 == 0 && within(s, t, p))
+            || (d2 == 0 && within(s, t, q))
+            || (d3 == 0 && within(p, q, s))
+            || (d4 == 0 && within(p, q, t))
+    };
+    let c = [
+        r.min,
+        Point::new(r.max.x, r.min.y),
+        r.max,
+        Point::new(r.min.x, r.max.y),
+    ];
+    (0..4).any(|i| crosses(a, z, c[i], c[(i + 1) % 4]))
+}
+
+fn keep_tracks(t: &mut Value, keep: impl Fn(&Value) -> bool) {
+    if let Some(a) = t.as_array_mut() {
+        a.retain(|x| x.get("error").is_some() || keep(x));
+    }
+}
+
+/// The boxes `--near` judges by: part `r`'s courtyard and its pads'
+/// copper, `r` read as the board reads a part (`R1`, `main:R1`,
+/// `breakout/r1`).
+fn near_boxes(p: &Project, b: &BoardFiles, r: &str) -> Result<Vec<ryu_board::geom::Rect>> {
+    let design = board_of(b)?.design.clone();
+    let id = b.id.as_str();
+    let full = match crate::refs::board_part(p, &design, id, r)? {
+        Some(x) => x,
+        None if r.starts_with(&format!("{id}:")) => r.to_owned(),
+        None => format!("{id}:{r}"),
+    };
+    let s = super::shapes::build(p, b)?;
+    let mut boxes: Vec<_> = s
+        .courtyards
+        .iter()
+        .filter(|c| c.owner == full)
+        .filter_map(|c| c.shape.bounds())
+        .collect();
+    boxes.extend(
+        s.pads
+            .iter()
+            .filter(|pd| pd.reference.starts_with(&format!("{full}/")))
+            .filter_map(|pd| pd.copper.bounds()),
+    );
+    if boxes.is_empty() {
+        return Err(Error::new(
+            Code::NotFound,
+            format!(
+                "board {id} has no placed part {r}; `ryueda board show {id} --pads` lists its pads"
+            ),
+        )
+        .with("ref", r));
+    }
+    Ok(boxes)
+}
+
 /// The pads `board show --tracks --ref` names: a part's (`C4`) or one pad
 /// (`C4/1`), each as its copper's bounds and the copper layers it is on.
 pub struct PadsAt {
@@ -1753,6 +1960,27 @@ fn track_ends(t: &Track) -> Option<[[i64; 2]; 2]> {
     Some([c.start, z])
 }
 
+/// A track's corner points, in order (a polyline's, or a path's start and
+/// each edge's end), and its arcs: `{"edge": i, "mid": [x, y]}`, the arc
+/// from `points[i]` to `points[i + 1]` through `mid`.
+fn track_points(t: &Track) -> (Vec<[i64; 2]>, Vec<Value>) {
+    let Some(c) = t.path.as_ref() else {
+        return (t.points.clone(), Vec::new());
+    };
+    let mut points = vec![c.start];
+    let mut arcs = Vec::new();
+    for (i, e) in c.edges.iter().enumerate() {
+        match e {
+            Op::Line { to } => points.push(*to),
+            Op::Arc { mid, to } => {
+                arcs.push(json!({"edge": i, "mid": mid}));
+                points.push(*to);
+            }
+        }
+    }
+    (points, arcs)
+}
+
 /// `board show --tracks`' list: each track's reference, net, layer,
 /// width, points and ends; a track file that doesn't read, its error.
 /// With `at`, only the tracks with an end on one of its pads' copper (by
@@ -1787,7 +2015,14 @@ pub fn tracks_json(b: &BoardFiles, at: Option<&PadsAt>) -> Value {
                         v["net"] = json!(x.net);
                         v["layer"] = json!(x.layer.name());
                         v["width_nm"] = json!(x.width_nm);
-                        v["points"] = json!(x.points.len());
+                        // ryueda 15.E (#1171): the corners themselves,
+                        // in nm; a path's arcs by their mids beside them.
+                        let (points, arcs) = track_points(x);
+                        v["point_count"] = json!(points.len());
+                        v["points"] = json!(points);
+                        if !arcs.is_empty() {
+                            v["arcs"] = json!(arcs);
+                        }
                         if let Some(e) = track_ends(x) {
                             v["ends"] = json!(e);
                         }
@@ -2154,6 +2389,25 @@ pub fn render_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 15.E's review: `--near` judges a track's legs, so a straight leg
+    /// through a courtyard with both ends outside it counts.
+    #[test]
+    fn a_leg_through_a_box_meets_it() {
+        use ryu_board::geom::{Point, Rect};
+        let r = Rect {
+            min: Point::new(0, 0),
+            max: Point::new(10, 10),
+        };
+        let p = Point::new;
+        assert!(segment_meets(p(-5, 5), p(15, 5), &r), "straight through");
+        assert!(segment_meets(p(-5, -5), p(15, 15), &r), "diagonal through");
+        assert!(segment_meets(p(-5, 10), p(15, 10), &r), "along an edge");
+        assert!(segment_meets(p(5, 5), p(5, 5), &r), "a point inside");
+        assert!(!segment_meets(p(-5, 11), p(15, 11), &r), "just past");
+        assert!(!segment_meets(p(-5, 4), p(4, -5), &r), "past a corner");
+        assert!(segment_meets(p(-5, 5), p(5, -5), &r), "through the corner");
+    }
 
     #[test]
     fn one_board_takes_the_only_board() {

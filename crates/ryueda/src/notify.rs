@@ -29,6 +29,9 @@ pub enum Topic {
     /// `comment.changed`: a comment, request or assumption made, changed
     /// or deleted (ryueda 19.A).
     Comments,
+    /// `model3d.meshed`: a footprint model meshed for the 3D board, or
+    /// failed (ryueda 19.F).
+    Models,
 }
 
 impl ryu_session::notify::Topics for Topic {
@@ -42,6 +45,7 @@ impl ryu_session::notify::Topics for Topic {
         Topic::Boards,
         Topic::Sims,
         Topic::Comments,
+        Topic::Models,
     ];
     const PARTICIPANTS: Topic = Topic::Participants;
     const ACTIVITY: Topic = Topic::Activity;

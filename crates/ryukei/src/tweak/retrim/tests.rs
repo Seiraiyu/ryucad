@@ -3042,3 +3042,105 @@ fn the_caps_retry_builds_with_its_seams_capped() {
     };
     assert!(built.edges[kept].tolerance.get() <= TOLERANCE_CAP);
 }
+
+/// #1824 (ryukei 36.D): a re-trim through its neutral wrap writes the
+/// caller's run's recipes, bit for bit: raised tops, a fillet deleted and
+/// a slot's far end deleted, through `retrim_with` and straight through
+/// `retrim_within` under the caller's key. Only the slot's pieces carry
+/// recipes: a re-trim keeps none of its input's (#2085).
+#[test]
+fn a_wrapped_retrim_writes_the_callers_recipes() {
+    use crate::codec::{encode_body, encode_journal};
+    let key = OpKey(0x36d0);
+    // unmetered: a unit test
+    let m = crate::work::Meter::free();
+    let both = |b: &Body, changes: &Changes| {
+        let w = super::retrim_with(key, b, changes, super::Narrow::AfterUncertain, &m).unwrap();
+        let d =
+            super::retrim_within(key, b, changes, super::Narrow::AfterUncertain, None, &m).unwrap();
+        (w, d)
+    };
+    let b = block();
+    let mut cases: Vec<(Body, Changes)> = [0.1, 0.2, 0.25, 0.4]
+        .into_iter()
+        .map(|h| (b.clone(), raised(&b, h)))
+        .collect();
+    let e = b
+        .edges()
+        .find(|&e| {
+            let fs: Vec<FaceId> = b
+                .edge_fins(e)
+                .map(|fin| b.loops[b.fins[fin].loop_].face)
+                .collect();
+            fs.contains(&face_of(&b, FaceRole::PlusZ))
+                && fs.contains(&face_of(&b, FaceRole::MinusY))
+        })
+        .unwrap();
+    let (r, _) = crate::blend::blend(
+        OpKey(0x13b8),
+        &b,
+        &[crate::blend::EdgeBlend {
+            edge: b.edges[e].name,
+            kind: crate::blend::BlendKind::Fillet { radius: 0.1 },
+        }],
+    )
+    .unwrap();
+    let ch = Changes {
+        deleted: curved(&r).into_iter().collect(),
+        ..Changes::default()
+    };
+    cases.push((r, ch));
+    // A blind slot along x in the top, its far end deleted: its walls and
+    // floor grow out through the +x side, which they split into pieces.
+    let (slot, _) = primitive::block(OpKey(0x36d1), 0.6, 0.1, 0.25, &Rigid::IDENTITY).unwrap();
+    let (s, _) = boolean(
+        OpKey(0x36d2),
+        BooleanOp::Subtract,
+        &b,
+        &[Tool {
+            key: ToolKey(1),
+            body: &slot,
+            place: Rigid::translation(Vector3::new(0.1, 0.25, 0.25)),
+        }],
+    )
+    .unwrap();
+    let end = s
+        .faces()
+        .find(|&f| {
+            let bx = crate::intersect::face_box(&s, f);
+            (bx.min().x - 0.7).abs() < 1e-9 && (bx.max().x - 0.7).abs() < 1e-9
+        })
+        .expect("the slot's far end");
+    let ch = Changes {
+        deleted: [end].into_iter().collect(),
+        ..Changes::default()
+    };
+    cases.push((s, ch));
+    let mut derived = 0;
+    for (k, (b, changes)) in cases.iter().enumerate() {
+        let ((wb, wj), (db, dj)) = both(b, changes);
+        assert_eq!(encode_journal(&wj), encode_journal(&dj), "case {k}");
+        derived += db
+            .faces()
+            .map(|f| db.faces[f].name)
+            .chain(db.edges().map(|e| db.edges[e].name))
+            .chain(db.vertices().map(|v| db.vertices[v].name))
+            .filter(|&n| b.by_name(n).is_none() && db.recipe(n).is_some())
+            .count();
+        let recipes = |x: &Body| -> Vec<(String, String)> {
+            let mut v: Vec<(String, String)> = x
+                .faces()
+                .map(|f| x.faces[f].name)
+                .chain(x.edges().map(|e| x.edges[e].name))
+                .chain(x.vertices().map(|v| x.vertices[v].name))
+                .filter_map(|n| x.recipe(n).map(|r| (n.to_string(), r.to_string())))
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(recipes(&wb), recipes(&db), "case {k}");
+        assert_eq!(encode_body(&wb), encode_body(&db), "case {k}");
+    }
+    // Some made name carries a recipe, or the test proves nothing.
+    assert!(derived > 0, "{derived}");
+}

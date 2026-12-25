@@ -41,7 +41,9 @@ struct Cli {
     #[arg(long = "dry-run", global = true)]
     dry_run: bool,
     /// For any write, `board drc` or `sim run`: counts of findings by
-    /// code and the first five added and removed, not every finding.
+    /// code and the first five added and removed, not every finding. For
+    /// `check`: each section's counts by code, with its first three
+    /// references.
     #[arg(long, global = true)]
     brief: bool,
     /// For any write: write it even if it adds DRC errors; without it, a
@@ -484,12 +486,16 @@ enum Command {
     /// "label N in REGION|SHEET" (any number a net), "note REGION|SHEET
     /// TEXT", "idiom X...
     /// KIND|none", "flow X... reversed", "shift X... up|down|left|right
-    /// STEPS" (a move only), "release X...|ID|net:N", "region TITLE X...",
-    /// "region none X...", "region REGION title TITLE" ("region rename
+    /// STEPS" (a move only; a step is 1.27 mm, half the 2.54 mm pin
+    /// pitch, or a length of whole steps: 10.16mm), "release
+    /// X...|ID|net:N", "region TITLE X...", "region none X...", "region REGION title TITLE" ("region rename
     /// REGION TITLE" reads so), "paper SHEET SIZE [landscape|portrait]".
     /// X is a part by designator (U3), unit (U1:2), instance
     /// (instance:<id>), port (port:SDA) or region (region:r2 or its
-    /// title); pins as U3.VDD or U3.4; nets by name or rail:<name>.
+    /// title); pins as U3.VDD, U3.4 or U3/4; nets by name or
+    /// rail:<name>. align's first part is the lead and stays, the others
+    /// move onto its line: by pins (align U1.5 J1.3 row puts J1.3 level
+    /// with U1.5) or by body middles.
     Place {
         block: String,
         instructions: Vec<String>,
@@ -1387,8 +1393,8 @@ enum FootprintCmd {
         #[arg(long)]
         mount: Option<String>,
         /// board_only, exclude_from_pos, exclude_from_bom,
-        /// allow_missing_courtyard, allow_soldermask_bridges, dnp; repeat
-        /// for more (the whole list).
+        /// allow_missing_courtyard, allow_soldermask_bridges, dnp,
+        /// testpoint; repeat for more (the whole list).
         #[arg(long = "flag")]
         flags: Vec<String>,
         /// Its tallest point above the board, placed on top (a length), or
@@ -1513,6 +1519,33 @@ struct CompArgs {
     /// test pads, fiducials): no BOM line, no sourcing finding.
     #[arg(long = "footprint-only", value_name = "true|false")]
     footprint_only: Option<bool>,
+    /// An assembly correction (ryueda 23.F): FORM=ANGLE, the quarter
+    /// turn that form's service adds (jlc=270deg), overriding the
+    /// footprint's; FORM= takes it off. Repeat for more.
+    #[arg(long = "assembly-rotation", value_name = "FORM=ANGLE")]
+    assembly_rotation: Vec<String>,
+}
+
+/// `--assembly-rotation` texts as `CompFields`' `assembly`: `FORM=ANGLE`,
+/// `FORM=` for null (ryueda 23.F).
+fn assembly_arg(given: &[String]) -> Result<Option<serde_json::Map<String, Value>>> {
+    let mut out = serde_json::Map::new();
+    for g in given {
+        let Some((form, angle)) = g.split_once('=') else {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("--assembly-rotation {g:?} isn't FORM=ANGLE (a preset's assembly form, as in FORM=270deg)"),
+            )
+            .with("param", "assembly-rotation"));
+        };
+        let v = if angle.is_empty() {
+            Value::Null
+        } else {
+            Value::String(angle.to_owned())
+        };
+        out.insert(form.to_owned(), v);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 /// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
@@ -1667,6 +1700,7 @@ impl CompArgs {
             jumper,
             pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
             footprint_only: self.footprint_only,
+            assembly: assembly_arg(&self.assembly_rotation)?,
         })
     }
 }
@@ -1891,7 +1925,9 @@ enum PropsCmd {
 #[derive(Subcommand)]
 enum PartsCmd {
     /// Parts by category and conditions: name=value, name>=value,
-    /// name<=value or name~text, each name in the part vocabulary.
+    /// name<=value or name~text, each name in the part vocabulary; and the
+    /// text fields, without regard to case: mpn=, mpn~ and mpn^ (starts
+    /// with), manufacturer= and manufacturer~, description~.
     Search {
         /// A category first if wanted (capacitor), then conditions.
         terms: Vec<String>,
@@ -2530,7 +2566,7 @@ enum RulesCmd {
         #[arg(long)]
         builtin: bool,
     },
-    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.* and layer.* are a class's: give --class. With --class, that net class's.
+    /// Set rules: KEY=VALUE (clearance, track_width, via=DRILL,DIAMETER, hole_clearance, edge_clearance, courtyard_clearance, placement_grid, pour.clearance, pour.min_width, pour.thermal_gap, pour.thermal_spoke, pair.gap, pair.width, pair.uncoupled_max, pair.skew_max, pair.via_pitch, length.min, length.max, length.match, tune.amplitude, tune.spacing, layer.<L>.track_width, layer.<L>.pair.gap, layer.<L>.pair.width, layer.<top|bottom>.fanout.<field>, pi.sources, pi.loads, pi.drop_max, pi.rise_max, pi.temperature, pi.decoupling_loop_max, fanout.direction, fanout.stub_max, fanout.pads), lengths; impedance_tolerance and pi.drop_max as 10% or ppm; pi.rise_max and pi.temperature in °C; pi.sources and pi.loads as REF/PAD lists (a load REF/PAD=CURRENT). clearance_by.<A>/<B> and same_net.<A>/<B> take two kinds (track, smd_pad, th_pad, via, pour, graphic; same_net: smd_pad/smd_pad, smd_pad/track, smd_pad/via, th_pad/via, track/via, via/via); via_in_pad=forbidden|filled|allowed. mask.expansion, paste.margin and mask_sliver_min are lengths (a negative change shrinks); mask.none and paste.none true|false; paste.ratio as -10% or ppm; via_mask=tented|untented|plugged|filled. silk_to_mask, silk_to_via, silk_to_silk, silk_to_edge, silk_text.height_min and silk_text.stroke_min are lengths; designator_orientation=two|four|any. connect.style=thermal|solid|none, connect.spokes=2|3|4, connect.angle=0|45, connect.spoke, connect.gap, plane_clearance, plane_neck_min and return_stitch_max are lengths; return_path=error|warning|off. acute_angle_min is an angle in degrees (30 or 30deg); copper_sliver_min, smd_to_corner and smd_to_plane_max are lengths; layer_pairs=FROM:TO,...; edge_clearance_by.<track|via|pad|pour|hole|silk> are lengths; smd_neck as 100% or ppm of the pad's narrower side; smd_entry.sides=any|ends|sides, smd_entry.corners=allow|forbid, smd_entry.angle=any|axis; neck=width=W,length=L (for the router). component_spacing is a length, or side=L,end=L,side_end=L[,vertical=L]; orientations=any or angles in degrees (0,90,180,270); polarised_same=true|false; sides=top|bottom|both; under_parts=allow|warn|forbid. length.delay_min, length.delay_max and length.delay_match are whole picoseconds (120 or 120ps); pair.neck=gap=G,length=L; pair.phase_max is whole picoseconds. layers_allowed=L,...; via_styles=ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons; vias_max is a whole number; corners=any|45|90|arc[,setback=L|radius=L]; topology=shortest|daisy_chain|daisy_mid_driven|star|fly_by[;PAD,PAD...]; stub_max, exposed_max, via_stub_max and creepage are lengths; routing_priority is a whole number, higher first (stored for the router, judged by nothing); parallel=GAP,LENGTH[,adjacent] by semicolons. testpoint_pads={\"all\":[{\"kind\":\"via\"},{\"net\":\"SWD*\"}]} (a query: what else is a test point); testpoint=size_min=L,spacing_min=L,to_part_min=L,to_edge_min=L,grid=L,sides=top|bottom|both,under_part=allow|forbid (any of them); testpoint_required=none|one|each_end; testpoint_max is a whole number. match_groups.<ID>={\"nets\":[...],\"pairs\":[...],\"tolerance_nm\":N,\"tolerance_ps\":N} is the board's (no --class): nets by pattern, pairs by either half's net. length.* are a class's: give --class; layer.* may be the board's or a class's (a class's first). With --class, that net class's.
     #[command(allow_missing_positional = true)]
     Set {
         /// The board's ID; the project's only board when left out.
@@ -2928,7 +2964,9 @@ enum BoardCmd {
     },
     /// A board: its file, each occurrence's placement, with --pads every
     /// pad, with --pours every pour as filled, with --tracks every track
-    /// (with its ends) and with --vias every via.
+    /// (its corners in nm as `points`, their count as `point_count`, a
+    /// path's arcs by their mids as `arcs`, and its ends) and with --vias
+    /// every via.
     Show {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -2944,6 +2982,14 @@ enum BoardCmd {
         /// or pad's (C4/1) copper, as you'd delete them to re-route it.
         #[arg(long = "ref", value_name = "REF", requires = "tracks")]
         at: Option<String>,
+        /// With --tracks: only the tracks on this net (SDA, rail:3V3,
+        /// breakout/sda).
+        #[arg(long, value_name = "NET", requires = "tracks")]
+        net: Option<String>,
+        /// With --tracks: only the tracks with a point within this part's
+        /// courtyard or on its pads (R1, main:R1).
+        #[arg(long, value_name = "REF", requires = "tracks")]
+        near: Option<String>,
         #[command(flatten)]
         rev: Rev,
     },
@@ -3068,11 +3114,15 @@ enum BoardCmd {
         /// writes it.
         #[arg(long, value_name = "K")]
         candidates: Option<u64>,
+        /// The via style its vias take, one of its net's `via_styles`
+        /// (the first by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
         /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?, search?, candidates?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?}; integers are nanometres, strings lengths.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3144,11 +3194,15 @@ enum BoardCmd {
         /// Tracks are <ID>-p0, <ID>-n0 …, vias <ID>-pv0, <ID>-nv0 …, numbered in the answer's order.
         #[arg(long)]
         id: Option<String>,
-        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?};
+        /// The via style its vias take, one of its nets' `via_styles` (the
+        /// first by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
+        /// JSON: one ask {from, to, layer?, steps?, corners?, radius?, posture?, mode?, id?, via_style?};
         /// integers are nanometres, strings lengths. NET is the pair's net.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["from", "to", "layer", "through", "via", "to_layer", "corners", "radius", "posture", "mode", "id", "via_style"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3575,6 +3629,31 @@ enum BoardCmd {
         #[arg(long, conflicts_with = "out")]
         check: Option<PathBuf>,
     },
+    /// What the 3D board draws (ryueda 19.F): the stackup's heights,
+    /// each part's models (their keys and poses) or its placeholder and
+    /// why (no_model, scaled, no_mesher, mesh_failed), and each mesh's
+    /// state. Models not yet meshed are meshed by ryucad (RYUCAD_EXE,
+    /// beside ryueda, or on PATH) in the background; ask again, or watch
+    /// for model3d.meshed. With --out, model3d.json and each meshed
+    /// model as <key>.mesh (ryucad.mesh.1) and <key>.looks.json.
+    Model3d {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// A folder to write the answer and the meshes into.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// The token of an earlier answer: an unchanged board answers its
+        /// meshes alone.
+        #[arg(long)]
+        since: Option<String>,
+    },
+    /// One model's mesh into --out as ryucad.mesh.1, by the key board
+    /// model3d gives; its colours in the answer's looks (ryueda 19.F).
+    ModelMesh {
+        key: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// The fabrication package into --out: Gerber X2 per layer, Excellon
     /// drills, the BOM and pick and place, each of the board's documents
     /// as a PDF, and manifest.json. Refused
@@ -3746,10 +3825,22 @@ enum ViaCmd {
         /// Its copper where nothing of its net connects: keep (default), remove, remove_keep_ends.
         #[arg(long)]
         unused: Option<String>,
-        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?}];
+        /// One of its net's `via_styles`: its drill, diameter and span
+        /// where --drill, --diameter, --from and --to aren't given (the
+        /// first style's sizes by default).
+        #[arg(long = "via-style", value_name = "ID")]
+        via_style: Option<String>,
+        /// Back-drilled from the far surface down to LAYER, the layer its
+        /// barrel still reaches (ryueda 16.F).
+        #[arg(long, value_name = "LAYER")]
+        backdrill: Option<String>,
+        /// The back-drill's diameter (the drill and 0.2 mm by default).
+        #[arg(long = "backdrill-drill", value_name = "SIZE", requires = "backdrill")]
+        backdrill_drill: Option<String>,
+        /// JSON: [{net, at, drill?, diameter?, from?, to?, id?, diameter_on?: {layer: size}, unused?, via_style?, backdrill?, backdrill_drill?}];
         /// integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "at", "drill", "diameter", "from", "to", "id", "diameter_on", "unused", "via_style", "backdrill", "backdrill_drill"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3799,6 +3890,17 @@ enum ViaCmd {
         /// path's net), judged by DRC.
         #[arg(long)]
         net: Option<String>,
+        /// Back-drill it from the far surface down to LAYER, the layer its
+        /// barrel still reaches (ryueda 16.F); refused where its net
+        /// meets it on a layer drilled out.
+        #[arg(long, value_name = "LAYER", conflicts_with = "no_backdrill")]
+        backdrill: Option<String>,
+        /// The back-drill's diameter (the drill and 0.2 mm by default).
+        #[arg(long = "backdrill-drill", value_name = "SIZE", requires = "backdrill")]
+        backdrill_drill: Option<String>,
+        /// Take its back-drill out.
+        #[arg(long = "no-backdrill")]
+        no_backdrill: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -4192,6 +4294,8 @@ enum EnvelopeCmd {
 }
 
 #[derive(Subcommand)]
+// Parsed once a run: a channel's flags (ryueda 16.G's --drive) outgrow `run`'s.
+#[allow(clippy::large_enum_variant)]
 enum SiCmd {
     /// Channels: a net or a pair between two ends, in
     /// boards/<b>/channels/<id>.json.
@@ -4201,10 +4305,12 @@ enum SiCmd {
     /// its band (DC to 10 GHz in 1,001 points by default), closed by its
     /// terminations; its TDR (impedance along the path, one way, with the
     /// stretches off its target), its TDT (delay, and a pair's skew), its
-    /// losses; and the findings (si_impedance, si_return_loss,
-    /// si_insertion_loss, si_stub, si_skew, si_open, si_out_of_range),
-    /// with the board's waivers; `passed` is false when one is an error
-    /// not waived.
+    /// losses; under a drive, its far end's waveform (far: top, base,
+    /// peak, ringback, flight, slope); and the findings (si_impedance,
+    /// si_return_loss, si_insertion_loss, si_stub, si_skew, si_open,
+    /// si_out_of_range, and under a drive si_overshoot, si_undershoot,
+    /// si_signal_top, si_signal_base, si_flight_time, si_slope), with the
+    /// board's waivers; `passed` is false when one is an error not waived.
     Run {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -4298,6 +4404,14 @@ enum ChannelCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
+        /// JSON: {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V",
+        /// "low": "0 V"}, or none: a single-ended driver at from, whose
+        /// impedance closes from. The far end's waveform under it is
+        /// judged by the limits overshoot_max_ppm, undershoot_max_ppm,
+        /// top_min_ppm, base_max_ppm, flight_max and slope_min_v_per_ns,
+        /// which need it. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
+        drive: Option<String>,
         #[arg(long, conflicts_with_all = ["net", "pair", "from", "to", "id"])]
         all_controlled: bool,
         #[arg(long)]
@@ -4338,6 +4452,11 @@ enum ChannelCmd {
         /// stdin.
         #[arg(long, value_name = "JSON")]
         limits: Option<String>,
+        /// The whole drive as JSON, as `channel add --drive` takes it, or
+        /// none to take it off (refused while driven limits remain).
+        /// @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON")]
+        drive: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -5501,6 +5620,11 @@ enum LintCmd {
     /// and preferred styles (resistor=us|iec, local_nets=wires|labels|grouped);
     /// `default` for a value puts it back; repeat each.
     Configure {
+        /// A rule's weight: how much its findings count in the score of
+        /// the drawn sheet. Weights don't steer the router or the layout:
+        /// to draw a net another way, give `place` an instruction (`net
+        /// N wire force` draws a wire the crowding and length limits
+        /// refused).
         #[arg(long = "weight", value_parser = pair, value_name = "CODE=N")]
         weight: Vec<(String, String)>,
         #[arg(long = "severity", value_parser = pair, value_name = "CODE=LEVEL")]
@@ -6123,27 +6247,83 @@ enum ReviewRecordCmd {
         #[command(flatten)]
         expect: Expect,
     },
-    /// Record a finding in a review, open: --code a checklist's
-    /// (review_bus_pullup, …, review_checklist) or review_note,
+    /// Record a finding in a review, open: --code any check's (ERC's,
+    /// the built-in checks', DRC's, SI's, PI's, sim_measure), a
+    /// checklist's (review_bus_pullup, …, review_checklist) or review_note,
     /// --severity error or warning (warning by default), --ref what it is
     /// about (repeat; each must resolve: <block>/<component>,
     /// <block>/<component>/<pin>, <block>/<net>, a check finding's
     /// <design>:<path> or <design>:<path>/<pin>, or a board's object as
     /// its findings name it: <board>:<refdes>, <board>:<refdes>/<pad>,
     /// <board>:track/<id>, <board>:via/<id>, …), --message what you found.
+    /// Or --from a check finding's ID (as `check` or `review brief`
+    /// lists it) to adopt it: its code, severity, refs and message come
+    /// with it (--severity and --message override), and the record says
+    /// where it came from; --board names the board whose findings it is
+    /// in (the review's, or the project's one board, by default).
     /// --dry-run judges it without recording it.
     Finding {
         review: String,
-        #[arg(long)]
-        code: String,
+        #[arg(long, required_unless_present = "from", conflicts_with = "from")]
+        code: Option<String>,
         #[arg(long)]
         severity: Option<String>,
-        #[arg(long = "ref", required = true, value_name = "REF")]
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            required_unless_present = "from",
+            conflicts_with = "from"
+        )]
         refs: Vec<String>,
-        #[arg(long)]
-        message: String,
+        #[arg(long, required_unless_present = "from")]
+        message: Option<String>,
         #[arg(long)]
         id: Option<String>,
+        #[arg(long, value_name = "FINDING")]
+        from: Option<String>,
+        #[arg(long)]
+        board: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Edit a recorded finding in place, its ID kept: --code, --severity,
+    /// --message, --ref (repeat; replaces its refs), --add-ref and
+    /// --remove-ref. Its refs must resolve as `finding`'s do. An adopted
+    /// finding (`--from`) whose code or refs change is unlinked: your
+    /// own finding from then on. --dry-run judges it without writing.
+    Edit {
+        review: String,
+        finding: String,
+        #[arg(long)]
+        code: Option<String>,
+        #[arg(long)]
+        severity: Option<String>,
+        #[arg(long)]
+        message: Option<String>,
+        #[arg(
+            long = "ref",
+            value_name = "REF",
+            conflicts_with_all = ["add_refs", "remove_refs"]
+        )]
+        refs: Vec<String>,
+        #[arg(long = "add-ref", value_name = "REF")]
+        add_refs: Vec<String>,
+        #[arg(long = "remove-ref", value_name = "REF")]
+        remove_refs: Vec<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Give a review's verdict: ready, ready_with_changes or not_ready,
+    /// with --summary why, at the files' revisions now (given again, it
+    /// replaces the last). The design's newest not_ready verdict is an
+    /// error in `check` and stops a release until a new verdict is given;
+    /// a verdict reads stale once the files move.
+    Verdict {
+        review: String,
+        #[arg(value_parser = ["ready", "ready_with_changes", "not_ready"])]
+        verdict: String,
+        #[arg(long)]
+        summary: String,
         #[command(flatten)]
         expect: Expect,
     },
@@ -6180,10 +6360,14 @@ enum ReviewChecklistCmd {
     /// review_connector_esd, review_unused_input, review_led_current,
     /// review_divider_ratio, review_checklist), all warnings, and each
     /// check's coverage: what it judged and what it skipped for want of
-    /// data. Read-only.
+    /// data. With --board, `near` checks measure on that board; without
+    /// one they are skipped no_board. Read-only.
     Run {
         #[arg(long)]
         design: Option<String>,
+        /// The board `near` checks measure distances on.
+        #[arg(long)]
+        board: Option<String>,
     },
     /// The built-in checks' codes and the project's checklist files
     /// (review/checklists/<id>.json), each with its checks and faults.
@@ -7307,7 +7491,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
         }) => {
             // A first word with no operator in it is the category.
             let (category, conditions) = match terms.split_first() {
-                Some((first, rest)) if !first.contains(['=', '<', '>', '~']) => {
+                Some((first, rest)) if !first.contains(['=', '<', '>', '~', '^']) => {
                     (Some(first.clone()), rest.to_vec())
                 }
                 _ => (None, terms.clone()),
@@ -8031,6 +8215,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             against: against.clone(),
             rev: rev.rev.clone(),
             sims: *sims,
+            brief: false,
         },
         Command::Diff {
             from,
@@ -8583,6 +8768,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks,
             vias,
             at,
+            net,
+            near,
             rev,
         }) => Request::BoardShow {
             board: board.clone().into(),
@@ -8591,10 +8778,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: *tracks,
             vias: *vias,
             at: at.clone(),
+            net: net.clone(),
+            near: near.clone(),
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, ops, expect, order,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8619,6 +8808,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         id: id.clone(),
                         search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
                         candidates: *candidates,
+                        via_style: via_style.clone(),
                     })
                 }
             };
@@ -8640,7 +8830,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Pair {
-            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, ops, expect, order,
+            board, net, from, to, layer, through, via, to_layer, corners, radius, posture, mode, id, via_style, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8659,6 +8849,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
                         mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
                         id: id.clone(),
+                        via_style: via_style.clone(),
                     })
                 }
             };
@@ -8723,8 +8914,11 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             tracks: tracks.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, ops, expect })) => Request::BoardViaAdd {
+        Command::Board(BoardCmd::Via(ViaCmd::Add { board, net, at, drill, diameter, from, to, id, diameter_on, unused, via_style, backdrill, backdrill_drill, ops, expect })) => Request::BoardViaAdd {
             diameter_on: diameter_on.clone(),
+            via_style: via_style.clone(),
+            backdrill: backdrill.clone(),
+            backdrill_drill: backdrill_drill.clone(),
             unused: unused.clone(),
             board: board.clone().into(),
             net: net.clone(),
@@ -8737,7 +8931,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, expect })) => Request::BoardViaEdit {
+        Command::Board(BoardCmd::Via(ViaCmd::Edit { board, via, lock, unlock, diameter_on, unused, net, backdrill, backdrill_drill, no_backdrill, expect })) => Request::BoardViaEdit {
+            backdrill: backdrill.clone(),
+            backdrill_drill: backdrill_drill.clone(),
+            no_backdrill: *no_backdrill,
             board: board.clone().into(),
             via: via.clone(),
             net: net.clone(),
@@ -9216,6 +9413,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination,
             band,
             limits,
+            drive,
             all_controlled,
             id,
             expect,
@@ -9231,6 +9429,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination: to_termination.clone(),
             band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
             limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
+            drive: drive.as_deref().map(|d| json_typed_or_none("--drive", "/drive", d)).transpose()?,
             all_controlled: *all_controlled,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
@@ -9248,6 +9447,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination,
             band,
             limits,
+            drive,
             expect,
         }))) => Request::BoardSiChannelEdit {
             board: board.clone().into(),
@@ -9262,6 +9462,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             to_termination: to_termination.clone(),
             band: band.as_deref().map(|b| json_typed_or_none("--band", "/band", b)).transpose()?,
             limits: limits.as_deref().map(|l| json_typed_or_none("--limits", "/limits", l)).transpose()?,
+            drive: drive.as_deref().map(|d| json_typed_or_none("--drive", "/drive", d)).transpose()?,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Si(SiCmd::Channel(ChannelCmd::Delete {
@@ -9297,9 +9498,10 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             channel: channel.clone(),
             files: out.is_some(),
         },
-        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design })) => {
+        Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::Run { design, board })) => {
             Request::ReviewChecklistRun {
                 design: design.clone(),
+                board: board.clone(),
             }
         }
         Command::Review(ReviewCmd::Checklist(ReviewChecklistCmd::List)) => {
@@ -9329,6 +9531,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs,
                 message,
                 id,
+                from,
+                board,
                 expect,
             } => Request::ReviewRecordFinding {
                 review: review.clone(),
@@ -9337,6 +9541,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 refs: refs.clone(),
                 message: message.clone(),
                 id: id.clone(),
+                from: from.clone(),
+                board: board.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::Resolve {
@@ -9361,6 +9567,38 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 finding: finding.clone(),
                 waive: true,
                 reason: Some(reason.clone()),
+                expected_revision: expect.expect.clone(),
+            },
+            ReviewRecordCmd::Edit {
+                review,
+                finding,
+                code,
+                severity,
+                message,
+                refs,
+                add_refs,
+                remove_refs,
+                expect,
+            } => Request::ReviewRecordEdit {
+                review: review.clone(),
+                finding: finding.clone(),
+                code: code.clone(),
+                severity: severity.clone(),
+                message: message.clone(),
+                refs: (!refs.is_empty()).then(|| refs.clone()),
+                add_refs: add_refs.clone(),
+                remove_refs: remove_refs.clone(),
+                expected_revision: expect.expect.clone(),
+            },
+            ReviewRecordCmd::Verdict {
+                review,
+                verdict,
+                summary,
+                expect,
+            } => Request::ReviewRecordVerdict {
+                review: review.clone(),
+                verdict: verdict.clone(),
+                summary: summary.clone(),
                 expected_revision: expect.expect.clone(),
             },
             ReviewRecordCmd::List => Request::ReviewRecordList {},
@@ -9736,6 +9974,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 board: board.clone().into(),
                 expected_revision: expect.expect.clone(),
             }
+        }
+        Command::Board(BoardCmd::Model3d { board, since, out }) => Request::BoardModel3d {
+            board: board.clone().into(),
+            since: since.clone(),
+            wait: out.is_some(),
+        },
+        Command::Board(BoardCmd::ModelMesh { key, .. }) => {
+            Request::BoardModelMesh { key: key.clone() }
         }
         Command::Board(BoardCmd::Mcad {
             board, vias, check, ..
@@ -10310,6 +10556,12 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
         result["opened"] = json!(true);
         return Ok(result);
     }
+    if let Command::Board(BoardCmd::Model3d { out: Some(out), .. }) = cmd {
+        let mut result = a.result;
+        write_model3d(&here.join(out), &mut result)?;
+        result["out"] = json!(out);
+        return Ok(result);
+    }
     if let Command::Board(BoardCmd::Mcad { out: Some(out), .. }) = cmd {
         let mut result = a.result;
         write_mcad(&here.join(out), &mut result)?;
@@ -10418,6 +10670,7 @@ fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
     | Command::Board(BoardCmd::Document(DocumentCmd::Render { out, .. }))
     | Command::Board(BoardCmd::Document(DocumentCmd::Export { out, .. }))
     | Command::Board(BoardCmd::Scene { out: Some(out), .. })
+    | Command::Board(BoardCmd::ModelMesh { out, .. })
     | Command::Footprint(FootprintCmd::Render { out, .. })
     | Command::Symbol(SymbolCmd::Render { out, .. })
     | Command::Output { out, .. }
@@ -10479,6 +10732,31 @@ fn refuse_inside(dir: &std::path::Path, root: &std::path::Path) -> Result<()> {
         .with("param", "out")
         .with("path", dir.to_string_lossy()));
     }
+    Ok(())
+}
+
+/// `board model3d`'s answer into `dir` (ryueda 19.F): `model3d.json`,
+/// and each cached mesh copied from its `path` to `<key>.mesh`, its
+/// colours beside it as `<key>.looks.json`. A mesh not yet made is
+/// left out; the answer still says it is pending.
+fn write_model3d(dir: &std::path::Path, result: &mut Value) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
+    for m in result["meshes"].as_array_mut().into_iter().flatten() {
+        let Some(path) = m.as_object_mut().and_then(|o| o.remove("path")) else {
+            continue;
+        };
+        let (Some(src), Some(key)) = (path.as_str(), m["key"].as_str()) else {
+            continue;
+        };
+        let src = std::path::Path::new(src);
+        let bytes = std::fs::read(src).map_err(|e| Error::io(src, &e))?;
+        ryueda::source::write_atomic(&dir.join(format!("{key}.mesh")), &bytes)?;
+        let looks = src.with_extension("looks.json");
+        let bytes = std::fs::read(&looks).map_err(|e| Error::io(&looks, &e))?;
+        ryueda::source::write_atomic(&dir.join(format!("{key}.looks.json")), &bytes)?;
+    }
+    let text = serde_json::to_string_pretty(result).expect("JSON");
+    ryueda::source::write_atomic(&dir.join("model3d.json"), text.as_bytes())?;
     Ok(())
 }
 
@@ -11161,7 +11439,15 @@ pub fn main() -> ExitCode {
     }
     let mut warnings = Vec::new();
     let outcome = run(&cli, &mut warnings);
-    finish(outcome, warnings, cli.pretty)
+    // `check` answers its report passing or not (ryueda 22.F); a report
+    // that doesn't pass still exits 1, for scripts and hooks.
+    let failed = matches!(cli.command, Command::Check { .. })
+        && outcome.as_ref().is_ok_and(|v| v["passed"] == false);
+    let code = finish(outcome, warnings, cli.pretty);
+    if failed {
+        return ExitCode::from(1);
+    }
+    code
 }
 
 /// `ryueda git merge-driver`: merges, writes over `ours`, and exits 0 when
@@ -11250,6 +11536,20 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     let id = w["id"].as_str().unwrap_or_default();
                     eprintln!(
                         "ryueda: note: {id}: {} (a warning; `ryueda merge resolve {id} --repair drop_ours|drop_theirs` drops one side's)",
+                        w["message"].as_str().unwrap_or_default()
+                    );
+                }
+                // Two new library components of one part (#1616): its
+                // message says how to settle it.
+                for w in a.result["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| w["kind"] == "same_part")
+                {
+                    eprintln!(
+                        "ryueda: note: {}: {}",
+                        w["id"].as_str().unwrap_or_default(),
                         w["message"].as_str().unwrap_or_default()
                     );
                 }

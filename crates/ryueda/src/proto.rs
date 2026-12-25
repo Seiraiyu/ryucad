@@ -165,6 +165,7 @@ impl Request {
             | Request::BoardUnplace { board, .. }
             | Request::BoardRender { board, .. }
             | Request::BoardScene { board, .. }
+            | Request::BoardModel3d { board, .. }
             | Request::BoardShow { board, .. }
             | Request::BoardRoute { board, .. }
             | Request::BoardPair { board, .. }
@@ -1442,6 +1443,13 @@ pub enum Request {
         /// pad's (`C4/1`) copper.
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         at: Option<String>,
+        /// With `tracks`: only those on this net (ryueda 15.E).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        net: Option<String>,
+        /// With `tracks`: only those with a point within this part's
+        /// courtyard or pads (ryueda 15.E).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        near: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
@@ -1450,7 +1458,7 @@ pub enum Request {
     /// (lengths) or a pad's or via's reference.
     /// Route a connection by intent (ryueda 8.A): `ask` is `{net, from, to
     /// | connection, layer?, steps?, width?, corners?, radius?, posture?,
-    /// mode?, id?, search?, candidates?}`, or a list of exactly one.
+    /// mode?, id?, search?, candidates?, via_style?}`, or a list of exactly one.
     #[serde(rename = "board.route")]
     BoardRoute {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
@@ -1631,7 +1639,16 @@ pub enum Request {
         /// `remove` or `remove_keep_ends` (ryueda 22.B).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
-        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?}]`, or one alone.
+        /// One of its net's via styles (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        via_style: Option<String>,
+        /// The layer its barrel still reaches, back-drilled from the far
+        /// surface (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill_drill: Option<String>,
+        /// `[{net, at, drill?, diameter?, from?, to?, id?, diameter_on?, unused?, via_style?, backdrill?, backdrill_drill?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::ViaAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1654,6 +1671,14 @@ pub enum Request {
         diameter_on: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
+        /// Back-drilled to this layer (ryueda 16.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backdrill_drill: Option<String>,
+        /// Its back-drill taken out.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_backdrill: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2027,6 +2052,9 @@ pub enum Request {
         /// `{impedance_tolerance_ppm, return_loss, insertion_loss}`, or `"none"`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
+        /// `{impedance, rise, swing, low}`, or `"none"`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::input::OrNone<crate::si::channel::Drive>>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all_controlled: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2063,6 +2091,9 @@ pub enum Request {
         /// The whole limits object, or `"none"` to take them off.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<crate::input::OrNone<crate::si::cmd::LimitsAsk>>,
+        /// The whole drive object, or `"none"` to take it off.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        drive: Option<crate::input::OrNone<crate::si::channel::Drive>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2093,6 +2124,9 @@ pub enum Request {
     ReviewChecklistRun {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         design: Option<String>,
+        /// The board `near` checks measure on (ryueda 22.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
     },
     /// A design's review brief (ryueda 12.F): its blocks, components with
     /// their part data, nets with their intent, every finding (ERC,
@@ -2128,13 +2162,26 @@ pub enum Request {
     #[serde(rename = "review.record.finding")]
     ReviewRecordFinding {
         review: String,
-        code: String,
+        /// The code; none with `from` (the adopted finding's).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         severity: Option<String>,
+        /// What it is about; none with `from` (the adopted finding's).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refs: Vec<String>,
-        message: String,
+        /// What was found; with `from`, the adopted finding's unless given.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// A check finding's ID to adopt, its code, severity, refs and
+        /// message with it (ryueda 22.F).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// The board whose findings `from` is looked for in.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        board: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2148,6 +2195,40 @@ pub enum Request {
         waive: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A recorded finding edited in place, its ID kept (ryueda 22.F):
+    /// its code, severity, message, or refs (`refs` replacing them,
+    /// `add_refs` and `remove_refs` changing them). An adopted finding
+    /// whose code or refs change is the reviewer's own after that.
+    #[serde(rename = "review.record.edit")]
+    ReviewRecordEdit {
+        review: String,
+        finding: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        severity: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refs: Option<Vec<String>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        add_refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        remove_refs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A review's verdict (ryueda 22.F): `ready`, `ready_with_changes`
+    /// or `not_ready`, with a summary, at the revisions it names now. The
+    /// design's newest `not_ready` verdict fails `check` and release.
+    #[serde(rename = "review.record.verdict")]
+    ReviewRecordVerdict {
+        review: String,
+        verdict: String,
+        summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -2666,6 +2747,28 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         check: Option<String>,
     },
+    /// What the 3D board draws (ryueda 19.F): the stackup's heights,
+    /// each part's models' keys and poses or its placeholder and why, and
+    /// each mesh's state; models not yet meshed are queued. With `since`
+    /// the answer's `token`, an unchanged board answers its meshes alone.
+    #[serde(rename = "board.model3d")]
+    BoardModel3d {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        since: Option<String>,
+        /// Wait for the models queued to be meshed (each at most
+        /// `mesher::CAP`) before answering: a script's way, where a
+        /// window watches for `model3d.meshed` instead.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        wait: bool,
+    },
+    /// A model's mesh for the 3D board (ryueda 19.F), by the key
+    /// `board.model3d` gives (a STEP file's BLAKE3): `ryucad.mesh.1`
+    /// bytes after the answer, its colours in `looks`; `state: pending`
+    /// while it is meshed.
+    #[serde(rename = "board.model_mesh")]
+    BoardModelMesh { key: String },
     #[serde(rename = "board.export")]
     BoardExport {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
@@ -3440,6 +3543,10 @@ pub enum Request {
         /// asks always: a `sims` section, its unwaived errors failing.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sims: bool,
+        /// Each section's counts by code with its first references, not
+        /// every finding (ryueda 22.F, [`crate::erc::brief`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
     },
     /// What the project folder needs that no one file says, with repairs.
     #[serde(rename = "doctor")]
@@ -3766,6 +3873,8 @@ impl Request {
                 | Request::ReviewRecordAdd { .. }
                 | Request::ReviewRecordFinding { .. }
                 | Request::ReviewRecordClose { .. }
+                | Request::ReviewRecordEdit { .. }
+                | Request::ReviewRecordVerdict { .. }
                 | Request::CommentAdd { .. }
                 | Request::CommentReply { .. }
                 | Request::CommentClaim { .. }
@@ -3966,6 +4075,8 @@ pub const WRITES: &[&str] = &[
     "review.record.add",
     "review.record.finding",
     "review.record.close",
+    "review.record.edit",
+    "review.record.verdict",
     "comment.add",
     "comment.reply",
     "comment.claim",
@@ -4086,7 +4197,7 @@ pub const OWN_DRY: [&str; 13] = [
 ];
 
 /// Reads whose own `brief` field is theirs.
-const OWN_BRIEF: [&str; 2] = ["board.drc", "sim.run"];
+const OWN_BRIEF: [&str; 3] = ["board.drc", "sim.run", "check"];
 
 impl Call {
     /// Reads a request and its preview from its method and params.
@@ -4163,7 +4274,7 @@ impl Call {
         if brief && !writes && !own_brief {
             return Err(Error::new(
                 Code::InvalidParam,
-                "--brief is for writes, board drc and sim run",
+                "--brief is for writes, board drc, sim run and check",
             )
             .with("flag", "--brief"));
         }
@@ -4547,6 +4658,8 @@ mod tests {
                 tracks: true,
                 vias: true,
                 at: None,
+                net: None,
+                near: None,
                 rev: None,
             },
             Request::BoardTrackAdd {

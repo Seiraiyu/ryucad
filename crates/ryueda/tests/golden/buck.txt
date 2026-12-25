@@ -13,7 +13,7 @@ board.buck.documents.fab.show c0c231eb377bb5c122f39d12a403bb3d
 board.buck.documents.fab.svg d3483982bedb9ef1136b9dfab21f1e1e
 board.buck.documents.lint 04d9eabba8ccf1c4955e355028ee54de
 board.buck.drc 2916c26d1f6db0954163e3dee5328f88
-board.buck.envelope a77b19c031ad8b55fde11020cd9c08a5
+board.buck.envelope ed1c7c9c6b694fb481129e0496af5c60
 board.buck.export.buck-bom-jlc.csv ddf4917beb5b611ec94b800266452f8b
 board.buck.export.buck-bom.csv 4351c6699391bb0733e4e9a43c921eb5
 board.buck.export.buck-copper-bottom.gbl e35f50d28f6eeb6089bef173e41cfd21
@@ -36,6 +36,7 @@ board.buck.ipc2581 05a753c1a01307d1e84d7b1b99ed542f
 board.buck.islands 1ee88fe71efef70630e17612870fe25a
 board.buck.layout 1291ebc3954e7023b06e2c8e7026834e
 board.buck.mcad a7bc82b62a9b2ca03a5b314c52f29c7b
+board.buck.model3d da7043e1c552eecc4093407bfcabb432
 board.buck.pours b0d39408bc7301743dec0601f729fee8
 board.buck.rules de0421958adcb019fb2f97734d490211
 board.buck.scene b810f8e3d548118e0cd787065199cd64
@@ -53,11 +54,11 @@ board.route.candidates 3f47bd70d45e16093bf533f398eb168e
 board.route.search 4467f387fae8cef75d1d090eb537f9e3
 board.swap 24c9daed2526b344b9ffe936db993691
 board.unroute faadb0f18d6b7d57ef9fa28088e5c9be
-library.buck.footprint.scene.hsop8_ep 5382976d1de56e37ed1d41cea5cf0ea6
-library.buck.footprint.scene.r_0603 1ee3ff7299ae537911caf6126639ee52
+library.buck.footprint.scene.hsop8_ep a99672c117912fc4eca90e03833d1fd0
+library.buck.footprint.scene.r_0603 10d752cd00cbdd934f80576e00b63758
 library.buck.symbol.render.tps54331.svg 83a529c269e3085a843ec339147e92c4
-library.buck.symbol.scene.tps54331.dark f49c2707c480aa0a29f0e8aaa96deb9e
-library.buck.symbol.scene.tps54331.light a1e92262d95b3e4ccbcbaa9ddc7c45a9
+library.buck.symbol.scene.tps54331.dark 2eddf16efef6b44d14731407937c6a93
+library.buck.symbol.scene.tps54331.light 0e6f5c15a4128d71de37c9cacbafd820
 query.buck.parts_c 897d087dc08c9ad15a3a90b52d122b18
 query.buck.sheet_parts 6aec1176d64ce77f87f3181827afb91b
 query.buck.vias_gnd_in1 5563e3e5d070751520fa075ca4e4443e

@@ -29,6 +29,7 @@ invalid_document exit 1 "Invalid document"
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
+  from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
   series str A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
@@ -154,6 +155,7 @@ duplicate_id exit 1 "Duplicate ID"
   rule str The user rule's full layered ID taken (ryueda 18.D).
   project str The project ID taken.
   view str The view taken.
+  from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
   part str The part asked for.
@@ -418,6 +420,12 @@ import_footprint_kept exit 1 "Import footprint kept"
   footprint str The library's footprint, kept as it was.
   kept_as str The imported footprint, under its free ID.
   components arr The library components that use the kept one.
+
+pin_unconnected exit 1 "Pin unconnected"
+  pin str The schematic pin's number.
+  pad str On a board: the footprint pad that pin lands on (ryueda 16.F).
+  part str On a board: its part, by designator (ryueda 16.F).
+  board str On a board: the board's ID (ryueda 16.F).
 
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
@@ -705,6 +713,11 @@ rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
   instruction str That instruction, in the agent's words.
   by any The instruction it gave way to, by ID; null where it couldn't hold at all.
+  set num For a set rule the solve gave way: the value set, in nanometres.
+  used num The value used instead, in nanometres.
+  source str What the used value came from, such as `impedance:coupled-coated-microstrip`.
+  net str The net it was solved for.
+  layer str The copper layer it was solved on.
 
 title_block_invalid exit 1 "Title block invalid"
 
@@ -812,6 +825,10 @@ component_redundant exit 1 "Component redundant"
   sides obj Each side's component file: `ours` and `theirs`.
   components obj Each side's component, by reference: `ours` and `theirs`.
 
+same_part exit 1 "Same part"
+  sides obj Each side's library component file: `ours` and `theirs`.
+  components obj Each side's library component, by ID: `ours` and `theirs`.
+
 board_not_released exit 1 "Board not released"
   board str The board, by ID.
   status str The board's release status now: in_work, modified, obsolete or unknown.
@@ -847,6 +864,14 @@ model_project_missing exit 1 "Model project missing"
   occurrence str The placed part whose model it is (`board mcad`).
   project str The project path the model names.
   reason str `absolute`, `outside` or `missing`.
+
+mesher_not_installed exit 4 "Mesher not installed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+
+mesher_failed exit 1 "Mesher failed"
+  model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
+  error obj ryucad's own error, when it gave one.
+  reason str `timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error.
 
 pcba_unreadable exit 1 "Pcba unreadable"
   reason str Why.
@@ -1056,6 +1081,9 @@ board_room_not_found exit 1 "Board room not found"
 part_class_not_found exit 1 "Part class not found"
   part_class str The part class the scope names.
 
+via_style_not_found exit 1 "Via style not found"
+  via_style str The via style the scope names (ryueda 16.F).
+
 libcomp_jumper_not_jumper exit 1 "Libcomp jumper not jumper"
   category str The library component's category.
 
@@ -1125,6 +1153,8 @@ pour_thermal_starved exit 1 "Pour thermal starved"
   spokes num The thermal spokes that reach the pad.
   wanted num The spokes wanted: the connection's resolved count, else 2 (ryueda 16.C).
   rule str Where the wanted count came from: `pad`, `rule:<id>`, `pour`, `class:<id>`, `board` or `ryueda`.
+  gap_nm num The connection's thermal gap (ryueda 15.E).
+  spoke_nm num The connection's spoke width (ryueda 15.E).
 
 pour_neck exit 1 "Pour neck"
   net str The pour's net.
@@ -1169,6 +1199,138 @@ drc_layer_pair exit 1 "Via span outside the layer pairs"
   allowed arr The layer pairs the rule allows, as `[from, to]` names.
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `layer_pairs`.
+
+route_layer exit 1 "Track off its routing layers"
+  layer str The track's layer.
+  allowed arr The layers its net may be routed on.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `layers_allowed`.
+
+drc_via_style exit 1 "Via of no allowed style"
+  drill_nm num The via's drill, in nanometres.
+  diameter_nm num The via's diameter, in nanometres.
+  span arr The via's first and last copper layers.
+  styles arr The style IDs its net may use.
+  rule str Where they came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `via_styles`.
+
+route_via_count exit 1 "Net over its via count"
+  net str The net.
+  count num How many vias it holds.
+  max num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `vias_max`.
+
+route_corner exit 1 "Track corner off its style"
+  net str The track's net.
+  layer str The track's layer.
+  at arr The corner, or the short chamfer's or small arc's start, [x, y] nm.
+  angle_mdeg num How far the track turns there, in millidegrees (0 for a short chamfer or a small arc).
+  style str The rule's style: `45`, `90` or `arc`.
+  why str `turn`, `off_axis`, `setback` or `radius`.
+  setback_nm num A short chamfer's length, in nanometres.
+  setback_min_nm num The rule's least chamfer, in nanometres.
+  radius_nm num A small arc's radius, in nanometres.
+  radius_min_nm num The rule's least radius, in nanometres.
+  rule str Where the rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `corners`.
+
+route_topology exit 1 "Net off its topology"
+  net str The net.
+  kind str The topology: `shortest`, `daisy_chain`, `daisy_mid_driven`, `star` or `fly_by`.
+  why str How it breaks it: `out of order`, `driven from an end`, `two loads on one branch`, `no terminator last` or `longer than the shortest tree`.
+  expected arr The pads in the order wanted (for `shortest`, the shortest tree's length in nanometres).
+  found arr The pads in the order routed (for `shortest`, the routed length).
+  rule str Where the rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `topology`.
+
+route_stub exit 1 "Stub off its chain too long"
+  net str The net.
+  pad str The load's pad.
+  length_nm num Its branch off the chain, along the copper, in nanometres.
+  max_nm num The longest its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `stub_max_nm`.
+
+route_exposed exit 1 "Net too long on the outer layers"
+  net str The net.
+  length_nm num Its tracks on the top and bottom layers, summed, in nanometres.
+  max_nm num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `exposed_max_nm`.
+
+route_parallel exit 1 "Nets side by side too long"
+  nets arr The two nets.
+  layer str The longest stretch's layer, or `a+b` across adjacent layers.
+  gap_nm num The failing entry's gap, in nanometres.
+  length_nm num Their stretches within it, summed, in nanometres.
+  max_nm num The most the entry allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `parallel`.
+
+via_stub exit 1 "Via stub too long"
+  via str The via.
+  layer str The stub's far end: the last layer its barrel still plates that way.
+  length_nm num The stub, centre to centre of the copper, in nanometres.
+  max_nm num The longest its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `via_stub_max_nm`.
+
+drc_delay exit 1 "Net delay out of its bounds"
+  net str The net.
+  delay_ps num Its longest pad-to-pad delay, picoseconds (to the femtosecond).
+  bound str min, max or match: the bound it breaks.
+  min_ps num The rule's delay_min_ps, for min.
+  max_ps num The rule's delay_max_ps, for max.
+  match_ps num The rule's delay_match_ps, for match.
+  uncertain bool True when its copper crosses a layer or dielectric with no εr: no delay is guessed.
+  at str Where, when uncertain: the copper layer or the pair of layers a barrel joins.
+  rule str The rule's source: `class:<id>`, or `group:<id>` for a match group.
+  group str The match group, when one judged it.
+
+drc_pair_phase exit 1 "Pair out of phase"
+  pair str The pair, P/N.
+  nets arr The pair's two nets.
+  phase_ps num The worst difference of the halves' delays from the start, picoseconds (to the femtosecond).
+  max_ps num The most its rule allows.
+  at arr Where, on the P half, [x, y] nm.
+  rule str The rule's source.
+
+drc_creepage exit 1 "Creepage too short"
+  nets arr The two nets.
+  layer str The outer layer.
+  distance_nm num The shortest path over the surface, nanometres.
+  min_nm num The least its rule allows.
+  points arr The path's points, [[x, y], …] nm.
+  rule str Where that came from.
+
+testpoint_style exit 1 "Test point off its style"
+  fact str What it breaks: `size`, `side`, `grid`, `to_edge`, `to_part`, `under_part` or `spacing`.
+  testpoint str Why it is a test point: `footprint`, `pad`, `category`, `rule:<id>`, `class:<id>` or `board`.
+  measured_nm num Its size, distance or spacing, or how far off the grid, in nanometres (size, grid, to_edge, to_part, spacing).
+  limit_nm num What its rule asks, in nanometres (size, grid, to_edge, to_part, spacing).
+  sides arr The sides it is probed from (side, to_part, under_part, spacing).
+  allowed arr The sides its rule allows (side).
+  part str The other part, by designator (to_part, under_part).
+  uncertain bool A distance the exact test couldn't settle (to_edge, to_part).
+  rule str Where its rule came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint`.
+
+testpoint_missing exit 1 "Net without its test point"
+  net str The net.
+  required str What its rule asks: `one` or `each_end`.
+  count num How many test points it holds.
+  end str For `each_end`: the end pad without a test point nearer it than the other end.
+  routed bool For `each_end`: whether the net's ends could be found by its routing; when not, it was judged by its count alone.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint_required`.
+
+testpoint_extra exit 1 "Net over its test points"
+  net str The net.
+  count num How many test points it holds.
+  max num The most its rule allows.
+  rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `testpoint_max`.
 
 smd_to_corner exit 1 "Pad exit shorter than its straight run"
   net str The net.
@@ -1228,6 +1390,8 @@ route_ambiguous exit 1 "Route ambiguous"
 route_no_room exit 1 "Route no room"
   blocked_by str What blocked the nearest candidate.
   searched_nm num How far from the target was searched, in nanometres.
+  rule str The routing-layers rule that leaves the end out, by its source (ryueda 16.F).
+  allowed arr The layers that rule routes the net on (ryueda 16.F).
 
 route_net_mismatch exit 1 "Route net mismatch"
   anchor str The anchor.
@@ -1329,6 +1493,7 @@ tune_no_room exit 1 "Tune no room"
   segment num The segment's index.
   available_nm num The length the legal meanders could add.
   by str What blocked the next meander, by its board reference.
+  fits arr What would fit instead, `[{side, amplitude_nm}]`: per side, the largest of eight amplitudes from the one asked down, none below the track's width (ryueda 15.E).
 
 tune_short exit 1 "Tune short"
   track str The track, by its board reference.
@@ -1343,6 +1508,7 @@ drc_pair_gap exit 1 "DRC pair gap"
   rule_nm num The gap the rules ask.
   wide bool Whether the gap is wider than the rule (else narrower).
   rule str The rule's source.
+  neck_nm num With a pair neck rule: how far the pair runs at its neck gap in all (ryueda 16.F).
 
 drc_pair_uncoupled exit 1 "DRC pair uncoupled"
   nets arr The pair's two nets.
@@ -1362,7 +1528,8 @@ drc_length exit 1 "DRC length"
   bound str min, max or match: the bound it breaks.
   target_nm num The bound's length (for match, the class's longest less match_nm).
   gap_nm num How far it is from the bound.
-  rule str The rule's source.
+  rule str The rule's source: `class:<id>`, or `group:<id>` for a match group.
+  group str The match group, when one judged it (ryueda 16.F).
 
 drc_impedance exit 1 "DRC impedance"
   net str The net.
@@ -1373,6 +1540,7 @@ drc_impedance exit 1 "DRC impedance"
   tolerance_ppm num The tolerance, millionths.
   high bool Whether it is over the target (else under).
   model str The line model.
+  necks_excused arr The track's segments not judged: necks into its own pads within the neck rule (#1997), which judges them instead.
 
 drc_reference_void exit 1 "DRC reference void"
   net str The net.
@@ -2059,6 +2227,44 @@ si_skew exit 1 "Si skew"
   max_nm num The rule's skew as written.
   reason str Why the skew has no value, when it has none (`no_delay`: a half's TDT never reaches half its final value).
 
+si_overshoot exit 1 "Far end overshoots"
+  channel str The channel.
+  measured num The far end's peak over its settled top, millionths of the settled step.
+  limit num The channel's `overshoot_max_ppm`.
+  unit str `ppm`.
+
+si_undershoot exit 1 "Far end rings back"
+  channel str The channel.
+  measured num How far it rings back under its top after the peak, millionths of the settled step.
+  limit num The channel's `undershoot_max_ppm`.
+  unit str `ppm`.
+
+si_signal_top exit 1 "Far end's top too low"
+  channel str The channel.
+  measured num The far end's settled top, millionths of the drive's swing.
+  limit num The channel's `top_min_ppm`.
+  unit str `ppm`.
+
+si_signal_base exit 1 "Far end's base too high"
+  channel str The channel.
+  measured num The far end's settled base, millionths of the drive's swing.
+  limit num The channel's `base_max_ppm`.
+  unit str `ppm`.
+
+si_flight_time exit 1 "Flight time too long"
+  channel str The channel.
+  measured num The far end's 50 % crossing after the driver's, picoseconds; absent without one.
+  limit num The channel's `flight_max`, picoseconds.
+  unit str `ps`.
+  reason str Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step).
+
+si_slope exit 1 "Far end's edge too slow"
+  channel str The channel.
+  measured num The far end's 10 to 90 % slope, volts a nanosecond to the thousandth; absent without one.
+  limit num The channel's `slope_min_v_per_ns`.
+  unit str `V/ns`.
+  reason str Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step).
+
 si_open exit 1 "Si open"
   channel str The channel.
   net str The net not routed from end to end.
@@ -2113,6 +2319,7 @@ pi_decoupling_far exit 1 "Pi decoupling far"
 pi_no_data exit 1 "Pi no data"
   rail str The rail.
   reason str Why it isn't solved: `no_voltage`, `no_source`, `no_load`, `no_current`.
+  setup bool Always true: the board's setup lacks it, not its copper (ryueda 22.F).
 
 pi_unconverged exit 1 "Pi unconverged"
   rail str The rail.
@@ -2183,6 +2390,11 @@ review_stale exit 1 "Review stale"
   review str The review.
   finding str The finding.
   refs arr Its references that no longer resolve.
+
+review_not_ready exit 1 "Review not ready"
+  review str The review whose verdict it is.
+  summary str The verdict's summary.
+  stale bool Whether the files moved since the verdict was given.
 
 review_record_not_found exit 1 "Review record not found"
   review str The review asked for.

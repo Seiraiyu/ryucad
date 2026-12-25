@@ -253,12 +253,18 @@ pub enum Query {
     /// Board only: a room the item touches, by its ID (ryueda 16.E):
     /// `region` asks for one it lies wholly inside.
     Touching(String),
+    /// Board only: whether the item's copper lies wholly inside a pour of
+    /// its own net on its layer (ryueda 16.F).
+    InPour(bool),
+    /// Board only: a via whose drill, diameter and span are a via style's,
+    /// by the style's ID (ryueda 16.F).
+    ViaStyle(String),
     /// Schematic only: comparisons over the subject's attributes
     /// (`voltage > 3.6 V`, `pins >= 8`; [`crate::rulelang::cmp`]).
     Where(String),
 }
 
-/// `{name, op, value}`: `op` is `=`, `>=`, `<=` or `~`.
+/// `{name, op, value}`: `op` is `=`, `>=`, `<=`, `~` or `^` (`mpn` only).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
@@ -270,8 +276,8 @@ pub struct Param {
 impl Param {
     /// As `parts search` reads it, or why it doesn't.
     pub fn condition(&self) -> std::result::Result<ryueda_parts::query::Condition, String> {
-        if !matches!(self.op.as_str(), "=" | ">=" | "<=" | "~") {
-            return Err(format!("{} isn't an operator: =, >=, <= or ~", self.op));
+        if !matches!(self.op.as_str(), "=" | ">=" | "<=" | "~" | "^") {
+            return Err(format!("{} isn't an operator: =, >=, <=, ~ or ^", self.op));
         }
         ryueda_parts::query::Condition::parse(&format!("{}{}{}", self.name, self.op, self.value))
             .map_err(|e| e.message)
@@ -336,6 +342,11 @@ pub struct Subject<'a> {
     pub regions: Option<&'a [String]>,
     /// The rooms it touches, by ID (ryueda 16.E), the ones it lies in too.
     pub regions_touching: Option<&'a [String]>,
+    /// Whether it lies wholly inside a pour of its own net (ryueda 16.F);
+    /// known only once the check's fills are.
+    pub in_pour: Option<bool>,
+    /// The via styles a via is, by ID (ryueda 16.F).
+    pub via_styles: Option<&'a [String]>,
     pub attrs: Option<&'a Attrs>,
 }
 
@@ -434,6 +445,13 @@ impl Query {
             },
             Query::Touching(r) => s.regions_touching.map(|v| v.iter().any(|x| x == r)),
             Query::PartClass(c) => s.part_classes.map(|v| v.iter().any(|x| x == c)),
+            Query::InPour(b) => s.in_pour.map(|x| x == *b),
+            Query::ViaStyle(id) => match (s.via_styles, s.kind) {
+                (Some(v), _) => Some(v.iter().any(|x| x == id)),
+                // Only a via is of a style.
+                (None, Some(k)) if k != Kind::Via => Some(false),
+                (None, _) => None,
+            },
             Query::Where(w) => {
                 let w = crate::rulelang::cmp::Where::parse(w).ok()?;
                 let attrs = s.attrs?;
@@ -520,6 +538,10 @@ impl Query {
             Query::PinType(t) | Query::Idiom(t) if t.trim().is_empty() => Some("name one".into()),
             Query::PartClass(c) if c.trim().is_empty() => Some("name a part class".into()),
             Query::Touching(r) if r.trim().is_empty() => Some("name a room".into()),
+            Query::ViaStyle(v) if v.trim().is_empty() => Some("name a via style".into()),
+            Query::InPour(false) => {
+                Some("in_pour is true; wrap it in not for copper outside".into())
+            }
             Query::Where(w) => crate::rulelang::cmp::Where::parse(w).err(),
             _ => None,
         }
@@ -588,6 +610,8 @@ impl Query {
             Query::Dnp(_) => "dnp",
             Query::Region(_) => "region",
             Query::Touching(_) => "touching",
+            Query::InPour(_) => "in_pour",
+            Query::ViaStyle(_) => "via_style",
             Query::PartClass(_) => "part_class",
             Query::Where(_) => "where",
         }
@@ -609,6 +633,8 @@ impl Query {
                 | Query::DiffPair(_)
                 | Query::Within(_)
                 | Query::PartClass(_)
+                | Query::InPour(_)
+                | Query::ViaStyle(_)
                 | Query::Finding(_) => Some(format!(
                     "{} is a board term; a schematic rule can't use it",
                     q.key()

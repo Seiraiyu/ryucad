@@ -175,6 +175,28 @@ impl Rail {
     }
 }
 
+/// A point read on a surface through a pcurve and an affine map from a
+/// spine's parameter, as a rail is: a fillet's foot, enclosed with its
+/// derivatives by the spine's parameter (ryukei 36.C, #2048).
+pub(crate) struct Foot(Rail);
+
+impl Foot {
+    pub(crate) fn new(pcurve: &Curve2, map: [f64; 2]) -> Option<Self> {
+        Some(Self(Rail {
+            pcurve: pcurve.clone(),
+            map,
+            lifted: lift(pcurve).ok()?,
+        }))
+    }
+
+    /// Enclosures of the foot on `surface` and its first two derivatives
+    /// by the spine's parameter over `range` of it: as
+    /// [`Pipe::rail`]'s, the pcurve's parameter clipped to its domain.
+    pub(crate) fn jet_box(&self, surface: &Surface, range: [f64; 2]) -> Option<JVec<Interval>> {
+        self.0.jet_box(surface, range)
+    }
+}
+
 /// The deepest a stretch of spine is halved while certifying a pipe.
 const MAX_DEPTH: u32 = 12;
 

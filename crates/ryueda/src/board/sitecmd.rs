@@ -317,6 +317,7 @@ fn vias(
                     p.boards[id].vias.keys().map(ToString::to_string).collect();
                 let vid = new_id(None, "via", |s| taken.contains(s))?;
                 let v = Via {
+                    backdrill: None,
                     layers: Default::default(),
                     unused: Default::default(),
                     net: net.clone(),

@@ -44,11 +44,12 @@ fn reads_at_any_revision_both_ways() {
             vec!["block", "show", "breakout", "--rev", "HEAD"],
         ] {
             let (code, v) = ryueda(&board, &run, daemon, &args);
+            // `check` answers its report passing or not (ryueda 22.F).
             assert!(
-                code == 0 || v["error"]["code"] == "check_failed",
+                code == 0 || v["error"]["code"] == "check_failed" || v["result"]["passed"] == false,
                 "{args:?}: {v}"
             );
-            if code == 0 {
+            if v["ok"] == true {
                 assert_eq!(v["result"]["commit"], at["result"]["commit"], "{args:?}");
             }
         }
@@ -430,11 +431,7 @@ fn check_reports_doctor_and_a_revision_has_none() {
     std::fs::create_dir_all(board.join("library/models")).unwrap();
     std::fs::write(board.join("library/models/old.step"), "ISO-10303-21;\n").unwrap();
     let (_, v) = ryueda(&board, &run, false, &["check"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     let doctor: Vec<&str> = report["doctor"]
         .as_array()
         .unwrap_or_else(|| panic!("{v}"))
@@ -448,11 +445,7 @@ fn check_reports_doctor_and_a_revision_has_none() {
     );
     // At a revision there is no folder to doctor.
     let (_, v) = ryueda(&board, &run, false, &["check", "--rev", "HEAD"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     assert_eq!(report["doctor"], json!([]), "{report}");
 }
 
@@ -588,12 +581,8 @@ fn check_against_a_revision_says_what_changed_electrically() {
         std::fs::create_dir_all(&top).unwrap();
         let board = edited_breakout(&top, &run);
         let (code, v) = ryueda(&board, &run, daemon, &["check", "--against", "HEAD"]);
-        let report = if code == 0 {
-            v["result"].clone()
-        } else {
-            v["error"]["details"]["report"].clone()
-        };
-        assert!(code == 0 || v["error"]["code"] == "check_failed", "{v}");
+        let report = v["result"].clone();
+        assert_eq!(code == 0, report["passed"] == true, "{v}");
         let a = &report["against"];
         assert_eq!(a["from"]["rev"], "HEAD");
         assert!(
@@ -633,12 +622,8 @@ fn an_unfinished_merge_fails_check() {
         json!({"/value": {"kind": "value", "base": "4k7", "ours": "10k", "theirs": "2k2"}});
     std::fs::write(&r1, serde_json::to_string_pretty(&c).unwrap() + "\n").unwrap();
     let (code, v) = ryueda(&board, &run, false, &["check"]);
-    assert_eq!(
-        (code, &v["error"]["code"]),
-        (1, &json!("check_failed")),
-        "{v}"
-    );
-    let report = &v["error"]["details"]["report"];
+    assert_eq!((code, &v["result"]["passed"]), (1, &json!(false)), "{v}");
+    let report = &v["result"];
     assert!(
         report["faults"]
             .as_array()
@@ -681,9 +666,7 @@ fn an_unfinished_merge_fails_check() {
     assert!(!out.status.success(), "the merge stops");
     let (code, v) = ryueda(&board, &run, false, &["check"]);
     assert_eq!(code, 1, "{v}");
-    let doctor = v["error"]["details"]["report"]["doctor"]
-        .as_array()
-        .unwrap();
+    let doctor = v["result"]["doctor"].as_array().unwrap();
     assert!(doctor.iter().any(|f| f["code"] == "unmerged_path"), "{v}");
 }
 
@@ -1203,6 +1186,11 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
         "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "1,1", "2,1",
         "--id", "t0",
     ]);
+    // ryueda 16.F: a via back-drilled on one side and locked on the
+    // other merges with both.
+    ok(&[
+        "board", "via", "add", "main", "--net", &net, "--at", "25,15", "--id", "v0",
+    ]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "board"]);
     git(&top, &["branch", "theirs"]);
@@ -1211,6 +1199,7 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
         "--id", "t1",
     ]);
     ok(&["board", "track", "edit", "main", "t0", "--width", "0.3"]);
+    ok(&["board", "via", "edit", "main", "v0", "--backdrill", "top"]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "ours"]);
     git(&top, &["checkout", "-q", "theirs"]);
@@ -1222,6 +1211,7 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
         "board", "via", "add", "main", "--net", &net, "--at", "5,5", "--id", "v1",
     ]);
     ok(&["board", "track", "edit", "main", "t0", "--width", "0.4"]);
+    ok(&["board", "via", "edit", "main", "v0", "--lock"]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "theirs"]);
     git(&top, &["checkout", "-q", "main"]);
@@ -1230,6 +1220,13 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
     let tracks = board.join("boards/main/tracks");
     assert!(tracks.join("t1.json").is_file() && tracks.join("t2.json").is_file());
     assert!(board.join("boards/main/vias/v1.json").is_file());
+    let v0: Value = serde_json::from_str(
+        &std::fs::read_to_string(board.join("boards/main/vias/v0.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v0["backdrill"], serde_json::json!({"from": "top"}), "{v0}");
+    assert_eq!(v0["locked"], true, "{v0}");
+    assert_eq!(v0["format"], 4, "{v0}");
     let t0: Value =
         serde_json::from_str(&std::fs::read_to_string(tracks.join("t0.json")).unwrap()).unwrap();
     assert_eq!(t0["conflicts"]["/width_nm"]["kind"], "value", "{t0}");
@@ -1369,11 +1366,7 @@ fn stackups_and_inner_routes_merge() {
     let (merged, err) = git_try(&top, &[], &["merge", "-q", "--no-edit", "theirs"]);
     assert!(merged, "{err}");
     let (_, v) = ryueda(&board, &run, false, &["check"]);
-    let report = if v["ok"] == true {
-        &v["result"]
-    } else {
-        &v["error"]["details"]["report"]
-    };
+    let report = &v["result"];
     let ours = report["boards"]
         .as_array()
         .unwrap()
@@ -1820,11 +1813,7 @@ fn check_against_lists_each_boards_drc_change() {
         git(&top, &["commit", "-qm", "board"]);
         ok(&["board", "place", "main", "C1", "--at", "20,10"]);
         let (_, v) = ryueda(&board, &run, daemon, &["check", "--against", "HEAD"]);
-        let report = if v["ok"] == true {
-            v["result"].clone()
-        } else {
-            v["error"]["details"]["report"].clone()
-        };
+        let report = v["result"].clone();
         let b = &report["against"]["boards"][0];
         assert_eq!(b["board"], "main", "{report}");
         assert!(
@@ -2306,7 +2295,7 @@ fn the_answer_schemas_match_the_answers() {
     }
     // The unplaced parts fail the check: its report is the error's.
     let (_, v) = ryueda(&board, &run, false, &["check"]);
-    check("check", &v["error"]["details"]["report"]);
+    check("check", &v["result"]);
     // A merge in progress, for `merge status`.
     git(&top, &["checkout", "-qb", "other"]);
     ok(&["board", "place", "main", "R1", "--at", "12,10"]);

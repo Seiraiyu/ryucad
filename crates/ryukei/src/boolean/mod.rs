@@ -180,7 +180,7 @@ fn boolean_scoped_in(
         .collect();
     let nk = neutral::boolean_key();
     let inputs: Vec<&Body> = std::iter::once(&nt).chain(&bodies).collect();
-    neutral::wrapped_with_recipes(
+    neutral::wrapped_from(
         key,
         nk,
         &from,

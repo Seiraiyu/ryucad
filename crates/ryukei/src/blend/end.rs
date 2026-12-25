@@ -323,7 +323,10 @@ impl EndCurve {
         Ok(self)
     }
 
-    /// The same curve run the other way.
+    /// The same curve run the other way. A periodic curve's interval may
+    /// land a period off its domain (#2048); its clamped pcurves are then
+    /// read past their ends, which [`EndCurve::covered`], run after this,
+    /// fits again.
     pub(crate) fn reversed(self) -> Self {
         let (curve, c) = self.curve.reversed();
         let flip = |(p, m): (Curve2, [f64; 2])| (p, [m[0] + m[1] * c, -m[1]]);

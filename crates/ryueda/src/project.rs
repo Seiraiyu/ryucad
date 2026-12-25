@@ -542,6 +542,10 @@ pub struct Project {
     /// manifest, `erc.json`, the designs, rails and classes. Writes to
     /// them are guarded by it.
     pub revision: String,
+    /// [`Project::revision`] without the recorded reviews (ryueda 22.F):
+    /// what a review's verdict was given at, so recording the verdict,
+    /// or a finding, doesn't make it stale.
+    pub reviewed: String,
     /// `self` and every alias, each its library or why it can't be used.
     /// Shared: a project carried by a board write
     /// ([`Project::with_writes`]) copies a pointer (ryueda 21.B).
@@ -881,6 +885,7 @@ impl Project {
             }
         }
         // And design review's files (ryueda 12.F), when it has any.
+        let mut reviewed: Option<blake3::Hasher> = None;
         if !checklists.is_empty() || !reviews.is_empty() {
             h.update(b"ryueda.review");
             for id in checklists.keys() {
@@ -888,12 +893,14 @@ impl Project {
                 design::piece(&mut h, path.as_bytes());
                 design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
             }
+            reviewed = Some(h.clone());
             for id in reviews.keys() {
                 let path = crate::dreview::record::path_of(id);
                 design::piece(&mut h, path.as_bytes());
                 design::piece(&mut h, &src.read(&path)?.unwrap_or_default());
             }
         }
+        let reviewed = reviewed.unwrap_or_else(|| h.clone()).finalize().to_hex()[..32].to_owned();
         let revision = h.finalize().to_hex()[..32].to_owned();
         let lint = match &lint {
             None => Loaded {
@@ -1075,6 +1082,7 @@ impl Project {
             root: root.to_path_buf(),
             manifest,
             revision,
+            reviewed,
             libraries: Arc::new(libraries),
             pinned: Arc::new(pinned),
             conn: Arc::default(),
@@ -1377,6 +1385,28 @@ impl Project {
                 let Ok(pour) = &pour.item else { continue };
                 let path = crate::board::file::route_path(id, crate::board::file::POURS, pid);
                 for f in crate::board::pour::floors(pour, &preset) {
+                    out.push(f.with("path", &path));
+                }
+            }
+        }
+        // Match groups' nets and pairs against the design's (ryueda 16.F),
+        // only for boards whose rules hold any.
+        if let (Ok(board), Some(rules)) = (&b.board.item, &b.rules)
+            && let Ok(r) = &rules.item
+            && !r.match_groups.is_empty()
+            && p.conn.designs.contains_key(&board.design)
+            && let Ok(n) = crate::netlist::flattened(p, &board.design)
+        {
+            let nets: std::collections::BTreeSet<String> = n
+                .nets
+                .iter()
+                .map(|x| crate::board::occ::local(&board.design, &x.id))
+                .collect();
+            let pair_of = crate::board::rules::NetTerms::of(&n).pair_of;
+            let path = join(&crate::board::file::board_dir(id), crate::board::RULES_FILE);
+            for (gid, g) in &r.match_groups {
+                let at = format!("/match_groups/{gid}");
+                for f in crate::board::rules::members(g, &nets, &pair_of, &at).1 {
                     out.push(f.with("path", &path));
                 }
             }

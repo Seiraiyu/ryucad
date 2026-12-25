@@ -662,6 +662,7 @@ fn in_pad_via(
     let (lo, hi) = (span[0], *span.last().expect("a span"));
     let through = !blind || (lo, hi) == (0, n - 1);
     let v = Via {
+        backdrill: None,
         net: pk.net.clone(),
         at: [at.x, at.y],
         drill_nm: via.drill_nm,

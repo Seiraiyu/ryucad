@@ -23,13 +23,31 @@ pub enum Node {
     Lint,
 }
 
+/// How a row's value is typed (ryueda 23.F): from the kind's unit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Control {
+    /// A length, typed in the window's unit and checked against the floor.
+    Length,
+    /// A number with its unit (`ppm`), typed as `board rules set` reads it.
+    Number(String),
+    /// One of these, or unset.
+    Choice(Vec<String>),
+}
+
 /// One row of a rule set's page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
-    /// The key `board rules set` takes (`clearance`).
+    /// The key `board rules set` takes (`clearance`, `paste.ratio`).
     pub key: String,
     pub label: String,
-    /// As written in this set, nanometres; `None` when the set leaves it.
+    /// The structured rule it is a field of (`paste`), its form's heading;
+    /// `None` for a rule of one value.
+    pub form: Option<String>,
+    pub control: Control,
+    /// As written in this set, as the field shows it; "" when unset.
+    pub shown: String,
+    /// A length as written in this set, nanometres; `None` when the set
+    /// leaves it or it isn't a length.
     pub written: Option<i64>,
     /// As resolved, nanometres, with its source (`board`, `preset:jlc-4l`).
     pub resolved: Option<i64>,
@@ -46,16 +64,9 @@ pub struct Class {
     pub members: Vec<String>,
 }
 
-/// The length rules a rule set holds, by `board rules set`'s key, in the
-/// order the page lists them.
-pub const LENGTH_KEYS: [&str; 6] = [
-    "clearance",
-    "track_width",
-    "hole_clearance",
-    "edge_clearance",
-    "courtyard_clearance",
-    "placement_grid",
-];
+/// The structured rules shown as forms, one control a field (ryueda
+/// 23.F): the catalogue's dotted keys under each.
+pub const FORMS: [&str; 3] = ["mask", "paste", "silk_text"];
 
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
@@ -67,6 +78,9 @@ pub struct Rules {
     pub show: Option<Value>,
     /// Each kind's label, by its key.
     pub labels: BTreeMap<String, String>,
+    /// `board.rules.kinds`' kinds, in the catalogue's order: what the
+    /// pages' rows are built from (ryueda 23.F).
+    pub kinds: Vec<Value>,
     pub classes: Vec<Class>,
     pub chosen: Option<Node>,
     /// The text typed for each key of the chosen set.
@@ -102,8 +116,9 @@ impl Rules {
         self.error = None;
     }
 
-    /// Reads `board.rules.kinds`'s answer: each kind's label.
+    /// Reads `board.rules.kinds`'s answer: each kind, and its label.
     pub fn read_kinds(&mut self, v: &Value) {
+        self.kinds = v["kinds"].as_array().cloned().unwrap_or_default();
         self.labels = v["kinds"]
             .as_array()
             .into_iter()
@@ -181,44 +196,81 @@ impl Rules {
             Node::Class(id) => (&show["file"]["classes"][id], &show["rules"]["classes"][id]),
             _ => return Vec::new(),
         };
-        LENGTH_KEYS
-            .iter()
-            .map(|k| {
-                let field = format!("{k}_nm");
-                let r = &resolved[&field];
-                // A resolved value is a bare number or {value, source}.
-                let (value, source) = match r {
-                    Value::Object(_) => (r["value"].as_i64(), r["source"].as_str().unwrap_or("")),
-                    _ => (
-                        r.as_i64(),
-                        if written[&field].is_i64() {
-                            "board"
-                        } else {
-                            ""
-                        },
-                    ),
-                };
-                Row {
-                    key: (*k).to_owned(),
-                    label: self
-                        .labels
-                        .get(*k)
-                        .cloned()
-                        .unwrap_or_else(|| k.replace('_', " ")),
-                    written: written[&field].as_i64(),
-                    resolved: value,
-                    source: source.to_owned(),
-                    floor: show["floors"][&field].as_i64(),
-                }
-            })
-            .collect()
+        let mut rows = Vec::new();
+        for k in &self.kinds {
+            let (Some(key), Some(field)) = (k["key"].as_str(), k["field"].as_str()) else {
+                continue;
+            };
+            let form = key.split_once('.').map(|(f, _)| f.to_owned());
+            if form.as_deref().is_some_and(|f| !FORMS.contains(&f)) {
+                continue;
+            }
+            let values: Vec<String> = k["values"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect();
+            let control = match k["unit"].as_str() {
+                _ if !values.is_empty() => Control::Choice(values),
+                Some("length") => Control::Length,
+                Some("ppm") => Control::Number("ppm".to_owned()),
+                _ => continue,
+            };
+            let at = written.pointer(field).unwrap_or(&Value::Null);
+            let name = field.trim_start_matches('/');
+            // A plain field's resolved value is a bare number or {value,
+            // source}; a form's field is shown as its set writes it.
+            let r = if form.is_none() {
+                &resolved[name]
+            } else {
+                &Value::Null
+            };
+            let set = match n {
+                Node::Class(id) => format!("class:{id}"),
+                _ => "board".to_owned(),
+            };
+            let (value, source) = match r {
+                Value::Object(_) => (
+                    r["value"].as_i64(),
+                    r["source"].as_str().unwrap_or("").to_owned(),
+                ),
+                Value::Number(_) => (r.as_i64(), if at.is_i64() { set } else { String::new() }),
+                _ => (at.as_i64(), if at.is_null() { String::new() } else { set }),
+            };
+            let shown = match (&control, at) {
+                (_, Value::Null) => String::new(),
+                (Control::Length, v) => v.as_i64().map(mm).unwrap_or_default(),
+                (Control::Number(u), v) => format!("{v}{u}"),
+                (Control::Choice(_), Value::String(t)) => t.clone(),
+                (Control::Choice(_), v) => v.to_string(),
+            };
+            rows.push(Row {
+                key: key.to_owned(),
+                label: k["label"]
+                    .as_str()
+                    .map_or_else(|| key.replace('_', " "), str::to_owned),
+                form,
+                written: matches!(control, Control::Length)
+                    .then(|| at.as_i64())
+                    .flatten(),
+                resolved: matches!(control, Control::Length)
+                    .then_some(value)
+                    .flatten(),
+                source,
+                floor: show["floors"][name].as_i64(),
+                control,
+                shown,
+            });
+        }
+        rows
     }
 
     /// What is wrong with a typed value before the daemon is asked: it
     /// doesn't read as a length, or it is under the preset's floor. The
     /// daemon still judges every write.
     pub fn local_fault(&self, row: &Row, text: &str, unit: Unit) -> Option<String> {
-        if text.trim().is_empty() {
+        if text.trim().is_empty() || row.control != Control::Length {
             return None;
         }
         let nm = match ryueda::coord::nm(&json!(text.trim()), unit) {
@@ -424,7 +476,10 @@ mod tests {
                       "classes": {"power": {"track_width_nm": {"value": 500000, "source": "class:power"}}}},
             "floors": {"clearance_nm": 90000, "track_width_nm": 90000}
         }));
-        r.read_kinds(&json!({"kinds": [{"key": "clearance", "label": "Clearance between nets"}]}));
+        r.read_kinds(&json!({"kinds": [
+            {"key": "clearance", "label": "Clearance between nets", "unit": "length", "field": "/clearance_nm"},
+            {"key": "track_width", "label": "Track width", "unit": "length", "field": "/track_width_nm"},
+        ]}));
         r.read_classes(&json!({"classes": [{"id": "power", "name": "Power", "members": ["buck/ph", "rail/gnd"]}]}));
         r
     }
@@ -454,6 +509,52 @@ mod tests {
             r.page(&Node::Class("power".into()))[1].resolved,
             Some(500000)
         );
+    }
+
+    /// ryueda 23.F: the rows are the catalogue's, in its order: a length
+    /// kind more is a row more, a dotted kind under a form is a row of
+    /// that form, a choice is a choice, and a kind with no field (a map,
+    /// a pair) or under no form isn't a row.
+    #[test]
+    fn the_rows_are_the_catalogues() {
+        let mut r = buck();
+        let mut kinds = r.kinds.clone();
+        kinds.extend([
+            json!({"key": "silk_to_silk", "label": "Silk to silk", "unit": "length", "field": "/silk_to_silk_nm"}),
+            json!({"key": "clearance_by", "label": "Clearance by object kinds", "unit": "length"}),
+            json!({"key": "paste.ratio", "label": "Paste ratio", "unit": "ppm", "field": "/paste/ratio_ppm"}),
+            json!({"key": "pour.clearance", "label": "Pour clearance", "unit": "length", "field": "/pour/clearance_nm"}),
+            json!({"key": "via_mask", "label": "Via tenting", "unit": "tented|untented",
+                   "values": ["tented", "untented"], "field": "/via_mask"}),
+        ]);
+        r.read_kinds(&json!({ "kinds": kinds }));
+        let mut show = r.show.clone().unwrap();
+        show["file"]["defaults"]["paste"] = json!({"ratio_ppm": -100000});
+        show["file"]["defaults"]["via_mask"] = json!("untented");
+        r.read(&show);
+        let page = r.page(&Node::Board);
+        let keys: Vec<&str> = page.iter().map(|x| x.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "clearance",
+                "track_width",
+                "silk_to_silk",
+                "paste.ratio",
+                "via_mask"
+            ]
+        );
+        assert_eq!(page[2].control, Control::Length);
+        assert_eq!(page[3].form.as_deref(), Some("paste"));
+        assert_eq!(page[3].shown, "-100000ppm");
+        assert_eq!(page[3].source, "board");
+        assert_eq!(
+            page[4].control,
+            Control::Choice(vec!["tented".into(), "untented".into()])
+        );
+        assert_eq!(page[4].shown, "untented");
+        // A choice isn't judged as a length.
+        assert_eq!(r.local_fault(&page[4], "tented", Unit::Mm), None);
     }
 
     #[test]

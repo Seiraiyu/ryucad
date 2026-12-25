@@ -424,6 +424,13 @@ pub const FLAGS: &[Flag] = &[
          "insertion_loss": [{"to": "1 GHz", "db": "3"}]}
     ),
     flag!(
+        "board si channel add",
+        "drive",
+        "/drive",
+        crate::input::OrNone<crate::si::channel::Drive>,
+        {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}
+    ),
+    flag!(
         "board si channel edit",
         "band",
         "/band",
@@ -436,6 +443,13 @@ pub const FLAGS: &[Flag] = &[
         "/limits",
         crate::input::OrNone<crate::si::cmd::LimitsAsk>,
         {"insertion_loss": [{"to": "1 GHz", "db": "0.5"}]}
+    ),
+    flag!(
+        "board si channel edit",
+        "drive",
+        "/drive",
+        crate::input::OrNone<crate::si::channel::Drive>,
+        {"impedance": "50 ohm", "rise": "1 ns", "swing": "1.8 V", "low": "0 V"}
     ),
     flag!(
         "board rules add",
@@ -683,6 +697,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("board.group.move", &["board", "group", "move"]),
     ("board.group.flip", &["board", "group", "flip"]),
     ("board.mcad", &["board", "mcad"]),
+    ("board.model3d", &["board", "model3d"]),
+    ("board.model_mesh", &["board", "model-mesh"]),
     ("board.envelope.apply", &["board", "envelope", "apply"]),
     ("board.envelope.detach", &["board", "envelope", "detach"]),
     ("board.export", &["board", "export"]),
@@ -779,6 +795,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("review.record.add", &["review", "record", "add"]),
     ("review.record.finding", &["review", "record", "finding"]),
     ("review.record.close", &["review", "record", "resolve"]),
+    ("review.record.edit", &["review", "record", "edit"]),
+    ("review.record.verdict", &["review", "record", "verdict"]),
     ("review.record.list", &["review", "record", "list"]),
     ("review.record.show", &["review", "record", "show"]),
     ("comment.add", &["comment", "add"]),

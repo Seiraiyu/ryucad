@@ -81,6 +81,8 @@ fn rules_atom(at: &str) -> bool {
         segs(at).as_slice(),
         ["waivers", _]
             | [_, "via"]
+            | [_, "via_styles"]
+            | ["classes", _, "via_styles"]
             | ["defaults", "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "via" | "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "layers", _]
@@ -148,6 +150,12 @@ fn comment_atom(at: &str) -> bool {
     )
 }
 
+/// A review's verdict is one judgement, and an adopted finding's source
+/// one link (ryueda 22.F).
+fn review_atom(at: &str) -> bool {
+    matches!(segs(at).as_slice(), ["verdict"] | ["findings", _, "from"])
+}
+
 fn no_atom(_: &str) -> bool {
     false
 }
@@ -174,6 +182,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         crate::si::channel::KIND => channel_atom,
         crate::project::LOCK_KIND => ryupdm::git::lock_atom,
         crate::comment::KIND => comment_atom,
+        crate::dreview::record::KIND => review_atom,
         _ => no_atom,
     }
 }
@@ -667,6 +676,20 @@ mod tests {
         let theirs = review(json!({"f1": f("waived")}));
         let m = merge(Some(&base), &ours, &theirs);
         assert!(!m.conflicts.is_empty());
+        // Two verdicts are one value each: never a mix of the two
+        // (ryueda 22.F).
+        let verdict = |value: &str, summary: &str| {
+            let mut r = review(json!({"f1": f("open")}));
+            r["format"] = json!(2);
+            r["verdict"] = json!({"value": value, "summary": summary,
+                                  "revision": {"project": "r1"}});
+            r
+        };
+        let base = verdict("ready", "fine");
+        let ours = verdict("not_ready", "fine");
+        let theirs = verdict("ready", "ship it");
+        let m = merge(Some(&base), &ours, &theirs);
+        assert!(!m.conflicts.is_empty(), "{:?}", m.value);
     }
 
     #[test]

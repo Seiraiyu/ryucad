@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 74] = [
+pub const KEYS: [&str; 95] = [
     "clearance",
     "track_width",
     "via",
@@ -35,9 +35,14 @@ pub const KEYS: [&str; 74] = [
     "pair.uncoupled_max",
     "pair.skew_max",
     "pair.via_pitch",
+    "pair.neck",
+    "pair.phase_max",
     "length.min",
     "length.max",
     "length.match",
+    "length.delay_min",
+    "length.delay_max",
+    "length.delay_match",
     "tune.amplitude",
     "tune.spacing",
     "impedance_tolerance",
@@ -94,7 +99,71 @@ pub const KEYS: [&str; 74] = [
     "polarised_same",
     "sides",
     "under_parts",
+    // ryueda 16.F.
+    "layers_allowed",
+    "via_styles",
+    "vias_max",
+    "corners",
+    "topology",
+    "stub_max",
+    "exposed_max",
+    "parallel",
+    "via_stub_max",
+    "creepage",
+    "routing_priority",
+    "match_groups.<ID>",
+    // ryueda 16.G.
+    "testpoint_pads",
+    "testpoint",
+    "testpoint_required",
+    "testpoint_max",
 ];
+
+/// `testpoint`'s value (ryueda 16.G): `FIELD=VALUE` by commas, lengths
+/// for `size_min`, `spacing_min`, `to_part_min`, `to_edge_min` and `grid`,
+/// `sides=top|bottom|both` and `under_part=allow|forbid`.
+fn testpoint_rule(
+    t: &str,
+    key: &str,
+    unit: crate::units::Unit,
+) -> Result<super::rules::TestpointRule> {
+    use super::file::PlacementSide;
+    let bad = || {
+        invalid(
+            "testpoint is FIELD=VALUE by commas: size_min, spacing_min, to_part_min, to_edge_min and grid lengths, sides=top|bottom|both, under_part=allow|forbid (size_min=0.8mm,sides=bottom)",
+            key,
+        )
+    };
+    let mut r = super::rules::TestpointRule::default();
+    for part in t.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let (k, v) = part.split_once('=').ok_or_else(bad)?;
+        let v = v.trim();
+        let length = || coord::nm(&json!(v), unit);
+        match k.trim() {
+            "size_min" => r.size_min_nm = Some(length()?),
+            "spacing_min" => r.spacing_min_nm = Some(length()?),
+            "to_part_min" => r.to_part_min_nm = Some(length()?),
+            "to_edge_min" => r.to_edge_min_nm = Some(length()?),
+            "grid" => r.grid_nm = Some(length()?),
+            "sides" => {
+                r.sides = Some(match v {
+                    "top" => vec![PlacementSide::Top],
+                    "bottom" => vec![PlacementSide::Bottom],
+                    "both" => vec![PlacementSide::Top, PlacementSide::Bottom],
+                    _ => return Err(bad()),
+                })
+            }
+            "under_part" => {
+                r.under_part = Some(serde_json::from_value(json!(v)).map_err(|_| bad())?)
+            }
+            _ => return Err(bad()),
+        }
+    }
+    if r == super::rules::TestpointRule::default() {
+        return Err(bad());
+    }
+    Ok(r)
+}
 
 fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
@@ -237,6 +306,50 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
             }
             s.pour = (p != PourRule::default()).then_some(p);
         }
+        // ryueda 16.F: the pair's neck, GAP=…,length=…, and its phase in
+        // whole picoseconds.
+        ("pair.neck", v) => {
+            let mut r = s.pair.unwrap_or_default();
+            r.neck = v
+                .map(|t| {
+                    let bad = || invalid("pair.neck is gap=G,length=L", key);
+                    let (mut g, mut l) = (None, None);
+                    for part in t.split(',') {
+                        match part.trim().split_once('=') {
+                            Some(("gap", x)) => g = Some(len(x.trim())?),
+                            Some(("length", x)) => l = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    match (g, l) {
+                        (Some(gap_nm), Some(length_max_nm)) => Ok(super::rules::PairNeck {
+                            gap_nm,
+                            length_max_nm,
+                        }),
+                        _ => Err(bad()),
+                    }
+                })
+                .transpose()?;
+            s.pair = (r != PairRule::default()).then_some(r);
+        }
+        ("pair.phase_max", v) => {
+            let mut r = s.pair.unwrap_or_default();
+            r.phase_max_ps = v
+                .map(|t| {
+                    let t = t.trim();
+                    t.strip_suffix("ps")
+                        .unwrap_or(t)
+                        .trim()
+                        .parse::<i64>()
+                        .ok()
+                        .filter(|x| *x >= 0)
+                        .ok_or_else(|| {
+                            invalid("pair.phase_max is whole picoseconds (2 or 2ps)", key)
+                        })
+                })
+                .transpose()?;
+            s.pair = (r != PairRule::default()).then_some(r);
+        }
         (k, v) if k.starts_with("pair.") => {
             let mut r = s.pair.unwrap_or_default();
             let x = v.map(len).transpose()?;
@@ -252,11 +365,24 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         }
         (k, v) if k.starts_with("length.") => {
             let mut r = s.length.unwrap_or_default();
-            let x = v.map(len).transpose()?;
+            // ryueda 16.F: delays in whole picoseconds (`120` or `120ps`).
+            let ps = |t: &str| -> Result<i64> {
+                let t = t.trim();
+                t.strip_suffix("ps")
+                    .unwrap_or(t)
+                    .trim()
+                    .parse::<i64>()
+                    .ok()
+                    .filter(|x| *x >= 0)
+                    .ok_or_else(|| invalid(format!("{k} is whole picoseconds (120 or 120ps)"), k))
+            };
             match &k[7..] {
-                "min" => r.min_nm = x,
-                "max" => r.max_nm = x,
-                "match" => r.match_nm = x,
+                "min" => r.min_nm = v.map(len).transpose()?,
+                "max" => r.max_nm = v.map(len).transpose()?,
+                "match" => r.match_nm = v.map(len).transpose()?,
+                "delay_min" => r.delay_min_ps = v.map(ps).transpose()?,
+                "delay_max" => r.delay_max_ps = v.map(ps).transpose()?,
+                "delay_match" => r.delay_match_ps = v.map(ps).transpose()?,
                 _ => return Err(unknown(k)),
             }
             s.length = (r != LengthRule::default()).then_some(r);
@@ -515,6 +641,38 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("plane_clearance", v) => s.plane_clearance_nm = v.map(len).transpose()?,
         ("plane_neck_min", v) => s.plane_neck_min_nm = v.map(len).transpose()?,
         ("return_stitch_max", v) => s.return_stitch_max_nm = v.map(len).transpose()?,
+        ("stub_max", v) => s.stub_max_nm = v.map(len).transpose()?,
+        ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
+        ("via_stub_max", v) => s.via_stub_max_nm = v.map(len).transpose()?,
+        ("creepage", v) => s.creepage_nm = v.map(len).transpose()?,
+        // ryueda 16.F: GAP,LENGTH[,adjacent] by semicolons.
+        ("parallel", v) => {
+            let bad = || {
+                invalid(
+                    "parallel is GAP,LENGTH[,adjacent] by semicolons (0.2,10;0.4,25,adjacent)",
+                    key,
+                )
+            };
+            s.parallel = v
+                .map(|t| {
+                    t.split(';')
+                        .map(|e| {
+                            let parts: Vec<&str> = e.split(',').map(str::trim).collect();
+                            let (gap, length, adj) = match parts.as_slice() {
+                                [g, l] => (g, l, false),
+                                [g, l, "adjacent"] => (g, l, true),
+                                _ => return Err(bad()),
+                            };
+                            Ok(super::rules::ParallelRule {
+                                gap_nm: len(gap).map_err(|_| bad())?,
+                                length_max_nm: len(length).map_err(|_| bad())?,
+                                layer_adjacent: adj,
+                            })
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .transpose()?;
+        }
         ("return_path", v) => {
             s.return_path = v
                 .map(|t| {
@@ -556,6 +714,163 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                             key,
                         )
                     })
+                })
+                .transpose()?;
+        }
+        ("layers_allowed", v) => {
+            s.layers_allowed = v.map(|t| {
+                t.split(',')
+                    .map(|l| l.trim().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            });
+        }
+        // ryueda 16.F: KIND[;PAD,PAD…] (the schedule after a semicolon).
+        ("topology", v) => {
+            s.topology = v
+                .map(|t| {
+                    let (kind, sched) = match t.split_once(';') {
+                        Some((k, rest)) => (k.trim(), Some(rest)),
+                        None => (t.trim(), None),
+                    };
+                    let kind = serde_json::from_value(json!(kind)).map_err(|_| {
+                        invalid(
+                            "topology is shortest, daisy_chain, daisy_mid_driven, star or fly_by, then ;PAD,PAD… for its schedule (daisy_chain;U1/3,R4/1,R5/1)",
+                            key,
+                        )
+                    })?;
+                    Ok(super::topology::TopologyRule {
+                        kind,
+                        schedule: sched.map(|r| {
+                            r.split(',')
+                                .map(str::trim)
+                                .filter(|x| !x.is_empty())
+                                .map(str::to_owned)
+                                .collect()
+                        }),
+                    })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.F: STYLE[,setback=L][,radius=L].
+        ("corners", v) => {
+            s.corners = v
+                .map(|t| {
+                    let bad = || {
+                        invalid(
+                            "corners is any, 45, 90 or arc, then setback=L or radius=L (45,setback=0.2mm)",
+                            key,
+                        )
+                    };
+                    let mut parts = t.split(',').map(str::trim);
+                    let style = serde_json::from_value(json!(parts.next().unwrap_or("")))
+                        .map_err(|_| bad())?;
+                    let mut c = super::rules::CornerRule {
+                        style,
+                        setback_min_nm: None,
+                        radius_min_nm: None,
+                    };
+                    for part in parts {
+                        match part.split_once('=') {
+                            Some(("setback", x)) => c.setback_min_nm = Some(len(x.trim())?),
+                            Some(("radius", x)) => c.radius_min_nm = Some(len(x.trim())?),
+                            _ => return Err(bad()),
+                        }
+                    }
+                    Ok(c)
+                })
+                .transpose()?;
+        }
+        ("routing_priority", v) => {
+            s.routing_priority = v
+                .map(|t| {
+                    t.trim().parse::<u32>().map_err(|_| {
+                        invalid("routing_priority is a whole number, higher first", key)
+                    })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.G: a query in JSON ({"all": [{"kind": "via"}, {"net": "SWD*"}]}).
+        ("testpoint_pads", v) => {
+            s.testpoint_pads = v
+                .map(|t| {
+                    serde_json::from_str(t).map_err(|e| {
+                        invalid(
+                            format!("testpoint_pads is a query in JSON ({{\"all\": [{{\"kind\": \"via\"}}, {{\"net\": \"SWD*\"}}]}}): {e}"),
+                            key,
+                        )
+                    })
+                })
+                .transpose()?;
+        }
+        // ryueda 16.G: FIELD=VALUE by commas (size_min=0.8mm,sides=bottom,
+        // under_part=forbid,grid=0.05mm).
+        ("testpoint", v) => {
+            s.testpoint = v.map(|t| testpoint_rule(t, key, unit)).transpose()?;
+        }
+        ("testpoint_required", v) => {
+            s.testpoint_required = v
+                .map(|t| {
+                    serde_json::from_value(json!(t.trim()))
+                        .map_err(|_| invalid("testpoint_required is none, one or each_end", key))
+                })
+                .transpose()?;
+        }
+        ("testpoint_max", v) => {
+            s.testpoint_max = v
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|_| invalid("testpoint_max is a whole number of test points", key))
+                })
+                .transpose()?;
+        }
+        ("vias_max", v) => {
+            s.vias_max = v
+                .map(|t| {
+                    t.trim()
+                        .parse::<u32>()
+                        .map_err(|_| invalid("vias_max is a whole number of vias", key))
+                })
+                .transpose()?;
+        }
+        // ryueda 16.F: ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons.
+        ("via_styles", v) => {
+            let bad = || {
+                invalid(
+                    "via_styles is ID,DRILL,DIAMETER[,FROM-TO][,MASK] by semicolons (std,0.3,0.6;micro,0.1,0.25,top-in1,filled)",
+                    key,
+                )
+            };
+            s.via_styles = v
+                .map(|t| {
+                    t.split(';')
+                        .filter(|x| !x.trim().is_empty())
+                        .map(|x| {
+                            let f: Vec<&str> = x.split(',').map(str::trim).collect();
+                            let [id, drill, dia, rest @ ..] = f.as_slice() else {
+                                return Err(bad());
+                            };
+                            let mut st = rules::ViaStyle {
+                                id: (*id).to_owned(),
+                                drill_nm: len(drill)?,
+                                diameter_nm: len(dia)?,
+                                from: None,
+                                to: None,
+                                mask: None,
+                            };
+                            for r in rest {
+                                if let Some((a, b)) = r.split_once('-') {
+                                    st.from = Some(a.trim().to_owned());
+                                    st.to = Some(b.trim().to_owned());
+                                } else {
+                                    st.mask =
+                                        Some(serde_json::from_value(json!(r)).map_err(|_| bad())?);
+                                }
+                            }
+                            Ok(st)
+                        })
+                        .collect::<Result<Vec<_>>>()
                 })
                 .transpose()?;
         }
@@ -888,17 +1203,18 @@ pub fn set(
             "set",
         ));
     }
-    {
-        let s = set_of(&mut f, class)?;
-        for kv in pairs {
-            if unset {
-                apply(s, kv, None, unit)?;
-            } else {
-                let (k, v) = kv
-                    .split_once('=')
-                    .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
-                apply(s, k, Some(v), unit)?;
-            }
+    for kv in pairs {
+        let (k, v) = if unset {
+            (kv.as_str(), None)
+        } else {
+            let (k, v) = kv
+                .split_once('=')
+                .ok_or_else(|| invalid(format!("{kv} isn't key=value"), "set"))?;
+            (k, Some(v))
+        };
+        match k.strip_prefix("match_groups.") {
+            Some(g) => group(&mut f, class, g, v)?,
+            None => apply(set_of(&mut f, class)?, k, v, unit)?,
         }
     }
     f.classes.retain(|_, s| !s.is_empty());
@@ -906,7 +1222,55 @@ pub fn set(
     write(session, &id, &f, &format!("board {id} rules"))?;
     let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, &id, before);
+    let p = session.project();
+    let w = overridden_warnings(&rules::of(p, &p.boards[&id])?);
+    if !w.is_empty() {
+        v["warnings"] = json!(w);
+    }
     Ok(v)
+}
+
+/// `match_groups.<ID>=JSON` (ryueda 16.F): a board's match group, set
+/// whole from its JSON (`nets`, `pairs`, `tolerance_nm`, `tolerance_ps`)
+/// or, unset, removed; never a class's.
+fn group(f: &mut RulesFile, class: Option<&str>, id: &str, value: Option<&str>) -> Result<()> {
+    let key = format!("match_groups.{id}");
+    if class.is_some() {
+        return Err(invalid(
+            "match groups are the board's: leave out --class",
+            &key,
+        ));
+    }
+    let id = Id::parse(id, "group")?;
+    match value {
+        None => {
+            f.match_groups.remove(&id);
+        }
+        Some(v) => {
+            let g: rules::MatchGroup = serde_json::from_str(v).map_err(|e| {
+                invalid(
+                    format!(
+                        "{key} is a JSON object of nets, pairs, tolerance_nm and tolerance_ps: {e}"
+                    ),
+                    &key,
+                )
+            })?;
+            f.match_groups.insert(id, g);
+        }
+    }
+    Ok(())
+}
+
+/// The `rule_overridden` warnings for every set `pair.width` the
+/// impedance solve gives way (ryueda 15.E, #1266).
+fn overridden_warnings(r: &rules::Rules) -> Vec<Value> {
+    r.overridden()
+        .iter()
+        .map(|o| {
+            let layer = super::file::CopperLayer::at(o.layer, r.copper).short();
+            serde_json::to_value(o.warning(&layer)).unwrap_or(Value::Null)
+        })
+        .collect()
 }
 
 fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
@@ -1244,7 +1608,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 19] = [
+    let fields: [Explained; 34] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1266,6 +1630,23 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("polarised_same", |s| s.polarised_same.is_some()),
         ("sides", |s| s.sides.is_some()),
         ("under_parts", |s| s.under_parts.is_some()),
+        // ryueda 16.F.
+        ("layers_allowed", |s| s.layers_allowed.is_some()),
+        ("via_styles", |s| s.via_styles.is_some()),
+        ("vias_max", |s| s.vias_max.is_some()),
+        ("corners", |s| s.corners.is_some()),
+        ("topology", |s| s.topology.is_some()),
+        ("stub_max", |s| s.stub_max_nm.is_some()),
+        ("exposed_max", |s| s.exposed_max_nm.is_some()),
+        ("parallel", |s| s.parallel.is_some()),
+        ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
+        ("creepage", |s| s.creepage_nm.is_some()),
+        ("routing_priority", |s| s.routing_priority.is_some()),
+        // ryueda 16.G.
+        ("testpoint_pads", |s| s.testpoint_pads.is_some()),
+        ("testpoint", |s| s.testpoint.is_some()),
+        ("testpoint_required", |s| s.testpoint_required.is_some()),
+        ("testpoint_max", |s| s.testpoint_max.is_some()),
     ];
     let mut taken: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
     r.order
@@ -1371,9 +1752,14 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
                     let name = super::file::CopperLayer::at(l, r.copper).short();
                     let v = if let Some((q, pol)) = r.pair_of.get(n) {
                         let pr = r.pair_on(n, l);
-                        json!({"pair": {"with": q, "polarity": pol}, "width_nm": pr.width,
+                        let mut v = json!({"pair": {"with": q, "polarity": pol}, "width_nm": pr.width,
                                "gap_nm": pr.gap, "via_pitch_nm": pr.via_pitch,
-                               "uncoupled_max_nm": pr.uncoupled_max, "skew_max_nm": pr.skew_max})
+                               "uncoupled_max_nm": pr.uncoupled_max, "skew_max_nm": pr.skew_max});
+                        // ryueda 15.E (#1266): the set width the solve gave way.
+                        if r.width_overridden(n, l).is_some() {
+                            v["overrides"] = json!("pair.width");
+                        }
+                        v
                     } else {
                         json!({"width_nm": r.track_width_on(Some(n), l)})
                     };
@@ -1425,6 +1811,10 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
                 v["pair"]["pair_rules"] = json!(pair_rules);
             }
         }
+    }
+    let w = overridden_warnings(&r);
+    if !w.is_empty() {
+        v["warnings"] = json!(w);
     }
     Ok(v)
 }
@@ -2174,5 +2564,262 @@ mod tests {
             apply(&mut s, k, None, mm).unwrap();
         }
         assert_eq!(s.pi, None);
+    }
+
+    /// ryueda 16.F: `layers_allowed` takes layers by commas, and clears.
+    #[test]
+    fn layers_allowed_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "layers_allowed", Some("top, in2"), mm).unwrap();
+        assert_eq!(
+            s.layers_allowed,
+            Some(vec!["top".to_owned(), "in2".to_owned()])
+        );
+        apply(&mut s, "layers_allowed", None, mm).unwrap();
+        assert_eq!(s.layers_allowed, None);
+    }
+
+    /// ryueda 16.F: `corners` takes a style and its lengths, and clears.
+    #[test]
+    fn corners_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "corners", Some("45,setback=0.2"), mm).unwrap();
+        let c = s.corners.unwrap();
+        assert_eq!(c.style, rules::CornerStyle::Deg45);
+        assert_eq!(c.setback_min_nm, Some(200_000));
+        apply(&mut s, "corners", Some("arc, radius=1mm"), mm).unwrap();
+        assert_eq!(s.corners.unwrap().radius_min_nm, Some(1_000_000));
+        assert!(apply(&mut s, "corners", Some("30"), mm).is_err());
+        assert!(apply(&mut s, "corners", Some("45,chamfer=1"), mm).is_err());
+        apply(&mut s, "corners", None, mm).unwrap();
+        assert_eq!(s.corners, None);
+    }
+
+    /// ryueda 16.F: `topology` takes a kind and a schedule after a
+    /// semicolon, and clears.
+    #[test]
+    fn topology_applies() {
+        use super::super::topology::Kind;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "topology", Some("star"), mm).unwrap();
+        assert_eq!(s.topology.as_ref().unwrap().kind, Kind::Star);
+        assert_eq!(s.topology.as_ref().unwrap().schedule, None);
+        apply(&mut s, "topology", Some("daisy_chain;U1/3, R4/1,R5/1"), mm).unwrap();
+        let t = s.topology.clone().unwrap();
+        assert_eq!(t.kind, Kind::DaisyChain);
+        assert_eq!(t.schedule.unwrap(), ["U1/3", "R4/1", "R5/1"]);
+        assert!(apply(&mut s, "topology", Some("ring"), mm).is_err());
+        apply(&mut s, "topology", None, mm).unwrap();
+        assert_eq!(s.topology, None);
+    }
+
+    /// ryueda 16.F: `parallel` takes entries by semicolons, and clears.
+    #[test]
+    fn parallel_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "parallel", Some("0.2,10; 0.4,25,adjacent"), mm).unwrap();
+        let p = s.parallel.clone().unwrap();
+        assert_eq!(p.len(), 2);
+        assert_eq!(
+            (p[0].gap_nm, p[0].length_max_nm, p[0].layer_adjacent),
+            (200_000, 10_000_000, false)
+        );
+        assert!(p[1].layer_adjacent);
+        assert!(apply(&mut s, "parallel", Some("0.2"), mm).is_err());
+        assert!(apply(&mut s, "parallel", Some("0.2,1,sideways"), mm).is_err());
+        apply(&mut s, "parallel", None, mm).unwrap();
+        assert_eq!(s.parallel, None);
+    }
+
+    /// ryueda 16.F: `stub_max` takes a length, and clears.
+    #[test]
+    fn stub_max_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "stub_max", Some("1.5"), mm).unwrap();
+        assert_eq!(s.stub_max_nm, Some(1_500_000));
+        apply(&mut s, "stub_max", None, mm).unwrap();
+        assert_eq!(s.stub_max_nm, None);
+        apply(&mut s, "exposed_max", Some("20"), mm).unwrap();
+        assert_eq!(s.exposed_max_nm, Some(20_000_000));
+        apply(&mut s, "via_stub_max", Some("0.25"), mm).unwrap();
+        assert_eq!(s.via_stub_max_nm, Some(250_000));
+        apply(&mut s, "creepage", Some("6.4"), mm).unwrap();
+        assert_eq!(s.creepage_nm, Some(6_400_000));
+        apply(&mut s, "routing_priority", Some("3"), mm).unwrap();
+        assert_eq!(s.routing_priority, Some(3));
+        assert!(apply(&mut s, "routing_priority", Some("high"), mm).is_err());
+    }
+
+    /// ryueda 16.F: a match group is set whole from its JSON, only on the
+    /// board, and removed.
+    #[test]
+    fn match_groups_apply() {
+        let mut f = RulesFile::default();
+        group(
+            &mut f,
+            None,
+            "ddr_dq",
+            Some(r#"{"nets":["dq*"],"pairs":["dqs_p"],"tolerance_ps":5}"#),
+        )
+        .unwrap();
+        let g = &f.match_groups[&Id::parse("ddr_dq", "group").unwrap()];
+        assert_eq!(
+            (g.nets.len(), g.pairs.len(), g.tolerance_ps),
+            (1, 1, Some(5))
+        );
+        assert!(group(&mut f, Some("fast"), "ddr_dq", None).is_err());
+        assert!(group(&mut f, None, "ddr_dq", Some(r#"{"nets":1}"#)).is_err());
+        group(&mut f, None, "ddr_dq", None).unwrap();
+        assert!(f.match_groups.is_empty());
+    }
+
+    /// ryueda 16.F: a pair's neck and phase set and clear.
+    #[test]
+    fn pair_neck_and_phase_apply() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "pair.neck", Some("gap=0.1,length=2"), mm).unwrap();
+        apply(&mut s, "pair.phase_max", Some("2ps"), mm).unwrap();
+        let p = s.pair.unwrap();
+        assert_eq!(
+            p.neck,
+            Some(crate::board::rules::PairNeck {
+                gap_nm: 100_000,
+                length_max_nm: 2_000_000
+            })
+        );
+        assert_eq!(p.phase_max_ps, Some(2));
+        assert!(apply(&mut s, "pair.neck", Some("gap=0.1"), mm).is_err());
+        apply(&mut s, "pair.neck", None, mm).unwrap();
+        apply(&mut s, "pair.phase_max", None, mm).unwrap();
+        assert_eq!(s.pair, None);
+    }
+
+    /// ryueda 16.F: a class's delays take whole picoseconds, and clear.
+    #[test]
+    fn length_delays_apply() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "length.delay_max", Some("120ps"), mm).unwrap();
+        apply(&mut s, "length.delay_match", Some("5"), mm).unwrap();
+        let l = s.length.unwrap();
+        assert_eq!((l.delay_max_ps, l.delay_match_ps), (Some(120), Some(5)));
+        assert!(apply(&mut s, "length.delay_min", Some("1.5ns"), mm).is_err());
+        apply(&mut s, "length.delay_max", None, mm).unwrap();
+        apply(&mut s, "length.delay_match", None, mm).unwrap();
+        assert_eq!(s.length, None);
+    }
+
+    /// ryueda 16.G: `testpoint` takes its fields by commas, refuses what
+    /// it can't read, and clears; `testpoint_pads` takes a query.
+    #[test]
+    fn testpoint_keys_apply() {
+        use super::super::file::PlacementSide;
+        use super::super::rules::TestpointUnder;
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(
+            &mut s,
+            "testpoint",
+            Some("size_min=0.8,spacing_min=2.54,to_part_min=1,to_edge=1,sides=bottom"),
+            mm,
+        )
+        .unwrap_err();
+        apply(
+            &mut s,
+            "testpoint",
+            Some("size_min=0.8,spacing_min=2.54,to_part_min=1,to_edge_min=1,sides=both,under_part=forbid,grid=0.05"),
+            mm,
+        )
+        .unwrap();
+        let t = s.testpoint.clone().unwrap();
+        assert_eq!(
+            (
+                t.size_min_nm,
+                t.spacing_min_nm,
+                t.to_part_min_nm,
+                t.to_edge_min_nm,
+                t.grid_nm
+            ),
+            (
+                Some(800_000),
+                Some(2_540_000),
+                Some(1_000_000),
+                Some(1_000_000),
+                Some(50_000)
+            )
+        );
+        assert_eq!(
+            t.sides,
+            Some(vec![PlacementSide::Top, PlacementSide::Bottom])
+        );
+        assert_eq!(t.under_part, Some(TestpointUnder::Forbid));
+        for bad in ["", "sides=left", "under_part=maybe", "grid"] {
+            assert!(apply(&mut s, "testpoint", Some(bad), mm).is_err(), "{bad}");
+        }
+        apply(&mut s, "testpoint", None, mm).unwrap();
+        assert_eq!(s.testpoint, None);
+        apply(&mut s, "testpoint_pads", Some(r#"{"kind": "via"}"#), mm).unwrap();
+        assert_eq!(
+            s.testpoint_pads,
+            Some(crate::query::Query::Kind(crate::query::Kind::Via))
+        );
+        assert!(apply(&mut s, "testpoint_pads", Some("via"), mm).is_err());
+        apply(&mut s, "testpoint_required", Some("each_end"), mm).unwrap();
+        assert_eq!(
+            s.testpoint_required,
+            Some(super::super::rules::TestpointRequired::EachEnd)
+        );
+        assert!(apply(&mut s, "testpoint_required", Some("two"), mm).is_err());
+        apply(&mut s, "testpoint_max", Some("2"), mm).unwrap();
+        assert_eq!(s.testpoint_max, Some(2));
+        assert!(apply(&mut s, "testpoint_max", Some("-1"), mm).is_err());
+    }
+
+    /// ryueda 16.F: `vias_max` takes a whole number, and clears.
+    #[test]
+    fn vias_max_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(&mut s, "vias_max", Some("4"), mm).unwrap();
+        assert_eq!(s.vias_max, Some(4));
+        assert!(apply(&mut s, "vias_max", Some("-1"), mm).is_err());
+        apply(&mut s, "vias_max", None, mm).unwrap();
+        assert_eq!(s.vias_max, None);
+    }
+
+    /// ryueda 16.F: `via_styles` takes styles by semicolons, a span and
+    /// a mask optional, and clears.
+    #[test]
+    fn via_styles_applies() {
+        let mm = crate::units::Unit::Mm;
+        let mut s = RuleSet::default();
+        apply(
+            &mut s,
+            "via_styles",
+            Some("std,0.3,0.6; micro,0.1,0.25,top-in1,filled"),
+            mm,
+        )
+        .unwrap();
+        let v = s.via_styles.as_ref().unwrap();
+        assert_eq!(v.len(), 2);
+        assert_eq!(
+            (v[0].id.as_str(), v[0].drill_nm, v[0].diameter_nm),
+            ("std", 300_000, 600_000)
+        );
+        assert_eq!(
+            (v[1].from.as_deref(), v[1].to.as_deref()),
+            (Some("top"), Some("in1"))
+        );
+        assert_eq!(v[1].mask, Some(rules::ViaMask::Filled));
+        assert!(apply(&mut s, "via_styles", Some("std,0.3"), mm).is_err());
+        assert!(apply(&mut s, "via_styles", Some("std,0.3,0.6,glossy"), mm).is_err());
+        apply(&mut s, "via_styles", None, mm).unwrap();
+        assert_eq!(s.via_styles, None);
     }
 }
