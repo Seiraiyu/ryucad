@@ -262,17 +262,26 @@ fn a_finding_s_show_frames_it() {
         h.query_by_label("Board buck").is_some(),
         "no Board buck group"
     );
-    let i = scene(h.state())
-        .unwrap()
-        .findings
-        .iter()
-        .position(|f| both(&f.refs))
-        .unwrap();
+    // The finding's row, read from the frame the buttons are taken from:
+    // a later scene answer may list the board's findings in another order
+    // (the line's gate runs saw it at 5, then at 0), and a stale row
+    // clicks another finding's Show.
+    let row = |h: &Harness<'static, App>| {
+        scene(h.state())
+            .unwrap()
+            .findings
+            .iter()
+            .position(|f| both(&f.refs))
+            .unwrap()
+    };
     // The board's group comes first; the tile scrolls.
-    h.get_all_by_label("Show").nth(i).unwrap().scroll_to_me();
+    h.get_all_by_label("Show")
+        .nth(row(&h))
+        .unwrap()
+        .scroll_to_me();
     for _ in 0..4 {
         h.step();
     }
-    h.get_all_by_label("Show").nth(i).unwrap().click();
+    h.get_all_by_label("Show").nth(row(&h)).unwrap().click();
     frames(&mut h, |a| a.opened().is_some_and(|w| both(&w.selection)));
 }
