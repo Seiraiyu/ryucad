@@ -13559,14 +13559,20 @@ fn the_rounds_usage_is_taken_or_explained() {
     );
 }
 
-/// ryueda 24.A (#1708, design 1731): round 3's connections route by
-/// search across the board, with no waypoint. On round 3's board just
-/// before it laid N_JP6_2 by hand, the search found guides for each and
-/// the router's walk refused every one (42 of 42 on the three long ones)
+/// ryueda 24.A (#1708, design 1731): round 3's connections searched
+/// across the board, with no waypoint. On round 3's board just before it
+/// laid N_JP6_2 by hand, the search found guides for each and the
+/// router's walk refused every one (42 of 42 on the three long ones)
 /// before DRC: the search saw no part courtyards (16.E), judged legs as
-/// straight lines and let guides cross other nets' tracks. R6/2 to U3/46
-/// now routes as asked; the plane-layer ones are `--search-layers`'
-/// (below). Release only, as 17.D's round tests.
+/// straight lines and let guides cross other nets' tracks. Now R6/2 to
+/// U3/46 routes as asked. JP6/2 and JP6/1 route only over the in2 plane
+/// (`--search-layers`, as round 3's agent laid N_JP6_2 by hand), and
+/// plain they're refused `route_blocked` saying where the search
+/// stopped (not `invalid_param` "add a via step", as before 24.A).
+/// U1/3 to U3/54 (qspi_sd2) is refused both ways: round 3 laid it at
+/// 0.09 mm with any-angle corners, and that write (r14) is refused under
+/// 16.E's courtyards. Design 1731 expected all four to route both ways.
+/// Release only, as 17.D's round tests.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -13575,17 +13581,69 @@ fn the_rounds_usage_is_taken_or_explained() {
 fn board_route_searches_across_the_board() {
     let p = Pair::fixture("rp2040-searched-open");
     let id = rp2040_board::BOARD;
-    let v = p.ok(&[
-        "--dry-run",
-        "board",
-        "route",
-        id,
-        "--from",
-        "R6/2",
-        "--to",
-        "U3/46",
-    ]);
+    let ask = |from: &'static str, to: &'static str, wide: bool| {
+        let mut a = vec![
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            from,
+            "--to",
+            to,
+        ];
+        if wide {
+            a.extend(["--search-layers", "top,bottom,in2"]);
+        }
+        a
+    };
+    let v = p.ok(&ask("R6/2", "U3/46", false));
     assert!(v["searched"]["tried"].as_u64() >= Some(1), "{v}");
+    for (from, to) in [("JP6/2", "SW2/1@p1"), ("JP6/1", "R2/2")] {
+        let v = p.ok(&ask(from, to, true));
+        assert!(v["searched"].is_object(), "{from}: {v}");
+        let e = p.fails(&ask(from, to, false), "route_blocked", 1);
+        stopped(&e);
+        assert!(
+            e["details"]["fix"]
+                .as_str()
+                .unwrap()
+                .contains("--search-layers"),
+            "{from}: {e}"
+        );
+    }
+    for wide in [false, true] {
+        let e = p.fails(&ask("U1/3", "U3/54", wide), "route_blocked", 1);
+        stopped(&e);
+    }
+    // --candidates: an empty answer says the same in its `why`.
+    let mut c = ask("U1/3", "U3/54", false);
+    c.remove(0);
+    c.extend(["--candidates", "3"]);
+    let v = p.ok(&c);
+    assert_eq!(v["candidates"], json!([]), "{v}");
+    assert_eq!(v["why"]["code"], "route_blocked", "{v}");
+    let s = &v["why"]["searched"];
+    assert!(s["best"].is_object() || s["enclosed"].is_object(), "{v}");
+}
+
+/// A refusal after a search: what it searched, and where it stopped, as
+/// the best guide it tried or the point it got nearest the end.
+fn stopped(e: &Value) {
+    let s = &e["details"]["searched"];
+    let m = e["message"].as_str().unwrap();
+    if s["best"].is_object() {
+        assert!(m.contains("stopped at"), "{e}");
+        assert!(
+            !s["best"]["blocked_by"].as_array().unwrap().is_empty(),
+            "{e}"
+        );
+    } else {
+        assert!(m.contains("found no way past"), "{e}");
+        assert!(s["enclosed"]["at"].is_array(), "{e}");
+        assert!(s["enclosed"]["layer"].is_string(), "{e}");
+    }
+    assert!(!m.contains("add a via step"), "{e}");
 }
 
 /// ryueda 24.A (question 2465): `--search-layers` lets a search use a

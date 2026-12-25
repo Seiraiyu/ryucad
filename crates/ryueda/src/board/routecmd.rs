@@ -784,6 +784,11 @@ fn route_by_id(
     let mut best = narrower(None, &err);
     let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
     let mut repairs = 0usize;
+    // The refused guide that got nearest (ryueda 24.A): the one with the
+    // narrowest shortfall, else the first; and, at the finest pitch that
+    // found no guide, where the search got nearest the end.
+    let mut dropped: Option<(Vec<Step>, Error)> = None;
+    let mut enclosed: Option<(ryu_route::search::Enclosed, Ctx)> = None;
     let layers = searched_layers(session, &ctx)?;
     // What each pitch's shove search learnt, for its walkaround repair.
     let mut prior = None;
@@ -800,6 +805,9 @@ fn route_by_id(
         expanded += searched.expanded;
         windows += searched.windows;
         last = pitch;
+        if let Some(e) = searched.enclosed {
+            enclosed = Some((e, pass.clone()));
+        }
         for (k, g) in guides.iter().enumerate() {
             tried += 1;
             repairs += usize::from(walked);
@@ -819,6 +827,12 @@ fn route_by_id(
                     return Ok(answer(session, &id, made, before));
                 }
                 Err(e) if SEARCHED.contains(&e.code) => {
+                    let nearer = dropped
+                        .as_ref()
+                        .is_none_or(|(_, d)| narrower(narrower(None, d), &e) != narrower(None, d));
+                    if nearer {
+                        dropped = Some((g.steps.clone(), e.clone()));
+                    }
                     best = narrower(best, &e);
                     continue;
                 }
@@ -826,30 +840,182 @@ fn route_by_id(
             }
         }
     }
-    let err = match best {
-        Some(s) if err.details.get("shortfall") != Some(&s) => {
-            let between = s["between"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" and ")
-                })
-                .unwrap_or_default();
-            let fix = format!(
-                "no route it searched got through: its narrowest gap, between {between}, is {} short; route narrower (--width), or move one of them",
-                crate::textconv::mm(s["short_nm"].as_i64().unwrap_or(0))
-            );
-            err.with("shortfall", s).with("fix", fix)
-        }
-        Some(s) => err.with("shortfall", s),
-        None => err,
-    };
-    Err(err.with(
-        "searched",
+    Err(searched_refusal(
+        session,
+        &ctx,
+        err,
+        best,
+        dropped,
+        enclosed,
         json!({"tried": tried, "expanded": expanded, "windows": windows, "repairs": repairs, "layers": layers, "pitch_nm": last}),
-    ))
+    )?)
+}
+
+/// The refusal after a search that found nothing (ryueda 24.A):
+/// `route_blocked` whatever the route as asked was refused for (an end
+/// on another layer too), saying how far the search got. With guides
+/// tried, the best of them (`searched.best`: its steps, what blocked it,
+/// its shortfall); with none, where it got nearest the end
+/// (`searched.enclosed`: the point, its layer, its distance, what lies
+/// round it). `fix` names `--search-layers` when the search left out a
+/// plane layer the net may use.
+fn searched_refusal(
+    session: &mut Session,
+    ctx: &Ctx,
+    asked: Error,
+    narrowest: Option<Value>,
+    dropped: Option<(Vec<Step>, Error)>,
+    enclosed: Option<(ryu_route::search::Enclosed, Ctx)>,
+    mut searched: Value,
+) -> Result<Error> {
+    let mm = crate::textconv::mm;
+    let n = ctx.n;
+    let over = searched["layers"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    let tried = searched["tried"].as_u64().unwrap_or(0);
+    // A plane layer the search left out that the net's rule allows.
+    let planes: Vec<String> = {
+        let check = session.board_check(&ctx.id)?;
+        let allowed = search_layers(&check.shapes.pours, ctx);
+        let rule = |l: usize| ctx.rule_layers.as_ref().is_none_or(|(m, _)| m[l]);
+        (0..n)
+            .filter(|&l| !allowed[l] && rule(l))
+            .map(|l| CopperLayer::at(l, n).short())
+            .collect()
+    };
+    let wider = (!planes.is_empty()).then(|| {
+        let all: Vec<String> = (0..n)
+            .filter(|&l| ctx.rule_layers.as_ref().is_none_or(|(m, _)| m[l]))
+            .map(|l| CopperLayer::at(l, n).short())
+            .collect();
+        format!(
+            "it didn't search {} (a plane): --search-layers {} lets it",
+            planes.join(", "),
+            all.join(",")
+        )
+    });
+    let gap = |s: &Value| {
+        let between = s["between"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            })
+            .unwrap_or_default();
+        (between, s["short_nm"].as_i64().unwrap_or(0))
+    };
+    let mut err;
+    if let Some((steps, e)) = dropped.filter(|_| tried > 0) {
+        let by = e
+            .details
+            .get("by")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let shortfall = e.details.get("shortfall").cloned();
+        let mut b = json!({"steps": steps_json(&steps, n), "blocked_by": [by.clone()]});
+        if let Some(s) = &shortfall {
+            b["shortfall"] = s.clone();
+        }
+        searched["best"] = b;
+        let why = match &shortfall {
+            Some(s) => {
+                let (between, short) = gap(s);
+                format!(": the gap between {between} is {} short", mm(short))
+            }
+            None => String::new(),
+        };
+        err = Error::new(
+            Code::RouteBlocked,
+            format!("searched {tried} guides over {over}; the best stopped at {by}{why}"),
+        )
+        .with("by", by.as_str());
+    } else if let Some((e, pass)) = enclosed {
+        let around = blocked_near(session, &pass, e.at, e.layer)?;
+        let layer = CopperLayer::at(e.layer, n).short();
+        searched["enclosed"] = json!({
+            "at": [e.at.x, e.at.y],
+            "layer": layer,
+            "distance_nm": e.distance_nm,
+            "blocked_by": around,
+        });
+        err = Error::new(
+            Code::RouteBlocked,
+            format!(
+                "searched over {over} and found no way past {}; the nearest it got was {}, {} on {layer}, {} from the end",
+                if around.is_empty() { "what lies round it".to_owned() } else { around.join(", ") },
+                mm(e.at.x),
+                mm(e.at.y),
+                mm(e.distance_nm)
+            ),
+        )
+        .with("at", vec![e.at.x, e.at.y]);
+    } else {
+        err = Error::new(
+            Code::RouteBlocked,
+            format!("searched over {over} and found no way"),
+        );
+    }
+    // The narrowest gap any try met (ryueda 23.D), and the fix.
+    let narrow = narrowest.or_else(|| asked.details.get("shortfall").cloned());
+    if let Some(s) = &narrow {
+        err = err.with("shortfall", s.clone());
+    }
+    let fix = match (&wider, &narrow) {
+        (Some(w), _) => format!("{w}; or give a waypoint (--through) round what stopped it"),
+        (None, Some(s)) => {
+            let (between, short) = gap(s);
+            format!(
+                "no route it searched got through: its narrowest gap, between {between}, is {} short; route narrower (--width), or move one of them",
+                mm(short)
+            )
+        }
+        (None, None) => "give a waypoint (--through) round the whole of what stopped it, or a via to another layer (--via X,Y --to-layer L); `ryueda board near` there shows what is close".to_owned(),
+    };
+    Ok(err.with("fix", fix).with("searched", searched))
+}
+
+/// What lies within reach of a track of `ctx`'s width at `at` on `layer`,
+/// by board reference, nearest first, at most eight: what shut a search in.
+fn blocked_near(session: &mut Session, ctx: &Ctx, at: Point, layer: usize) -> Result<Vec<String>> {
+    use ryu_route::world::{Clearances, Obstacles};
+    let check = session.board_check(&ctx.id)?;
+    let world = RouteWorld::new(&check)
+        .shoving(ctx.mode == Mode::Shove)
+        .courtyards_for(true, &ctx.net);
+    let w = ctx.widths.get(layer).copied().unwrap_or(ctx.widths[0]);
+    let disc = ryu_copper::measure::Body::stroke(at, at, w);
+    let net = world.net_or_new(&ctx.net);
+    let mut near: Vec<(i64, String)> = world
+        .near(layer, &disc, world.reach())
+        .into_iter()
+        .filter(|i| i.net != Some(net))
+        .map(|i| {
+            let d = i.body.bounds().map_or(i64::MAX, |b| {
+                let dx = (b.min.x - at.x).max(at.x - b.max.x).max(0);
+                let dy = (b.min.y - at.y).max(at.y - b.max.y).max(0);
+                dx.max(dy)
+            });
+            (d, world.reference(&i.key))
+        })
+        .collect();
+    near.sort();
+    let mut out: Vec<String> = Vec::new();
+    for (_, r) in near {
+        if !out.contains(&r) && out.len() < 8 {
+            out.push(r);
+        }
+    }
+    Ok(out)
 }
 
 /// What `route` resolved of its ask: everything a try with given steps
@@ -1131,7 +1297,13 @@ fn candidates(
     // K pass.
     // Each try carries the pass it's laid in: a shove's guides, then (24.A)
     // the same pitch's walkaround repair.
-    let mut tries: Vec<(Vec<Step>, Ctx)> = steps.into_iter().map(|t| (t, ctx.clone())).collect();
+    let mut tries: Vec<(Vec<Step>, Ctx, bool)> =
+        steps.into_iter().map(|t| (t, ctx.clone(), false)).collect();
+    // As route's refusal says (ryueda 24.A): the refused guide that got
+    // nearest, and where a search that found none got nearest the end.
+    let mut tried = 0usize;
+    let mut dropped: Option<(Vec<Step>, Error)> = None;
+    let mut enclosed: Option<(ryu_route::search::Enclosed, Ctx)> = None;
     let passes = if search {
         search_passes(session, ctx)?
     } else {
@@ -1149,7 +1321,7 @@ fn candidates(
         if out.len() >= k {
             break;
         }
-        let Some((t, pass)) = tries.pop() else {
+        let Some((t, pass, guided)) = tries.pop() else {
             let Some((pitch, pass)) = next.next() else {
                 break;
             };
@@ -1159,10 +1331,13 @@ fn candidates(
             windows += searched.windows;
             repairs += usize::from(pass.mode != ctx.mode);
             last = pitch;
+            if let Some(e) = searched.enclosed {
+                enclosed = Some((e, pass.clone()));
+            }
             tries = guides
                 .into_iter()
                 .rev()
-                .map(|g| (g.steps, pass.clone()))
+                .map(|g| (g.steps, pass.clone(), true))
                 .collect();
             continue;
         };
@@ -1171,9 +1346,18 @@ fn candidates(
             continue;
         }
         let first = why.is_none();
+        tried += usize::from(guided);
         let (w, ours, made, _) = match build(session, &pass, t.clone()) {
             Ok(b) => b,
             Err(e) => {
+                if guided
+                    && SEARCHED.contains(&e.code)
+                    && dropped
+                        .as_ref()
+                        .is_none_or(|(_, d)| narrower(narrower(None, d), &e) != narrower(None, d))
+                {
+                    dropped = Some((t.clone(), e.clone()));
+                }
                 if first {
                     why = Some(json!({
                         "code": e.code,
@@ -1241,7 +1425,24 @@ fn candidates(
         "candidates": list,
         "searched": {"expanded": expanded, "windows": windows, "repairs": repairs, "layers": layers, "pitch_nm": last},
     });
-    if list_empty(&answer)
+    if list_empty(&answer) && search && (dropped.is_some() || enclosed.is_some()) {
+        let e = searched_refusal(
+            session,
+            ctx,
+            Error::new(Code::RouteBlocked, ""),
+            None,
+            dropped,
+            enclosed,
+            json!({"tried": tried, "expanded": expanded, "windows": windows, "repairs": repairs, "layers": layers, "pitch_nm": last}),
+        )?;
+        let mut w = json!({"code": e.code, "message": e.message, "by": e.details.get("by").cloned().unwrap_or(Value::Null)});
+        for key in ["fix", "searched", "shortfall"] {
+            if let Some(v) = e.details.get(key) {
+                w[key] = v.clone();
+            }
+        }
+        answer["why"] = w;
+    } else if list_empty(&answer)
         && let Some(mut w) = why
     {
         w["fix"] = json!(if search {

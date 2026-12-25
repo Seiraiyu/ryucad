@@ -2173,7 +2173,9 @@ fn routes_add_no_drc_error() {
                 Err(e) => {
                     refused += 1;
                     // Ends sharing no copper layer need a via the agent
-                    // gives: the ask, not the router, is short.
+                    // gives where no search runs: the ask, not the router,
+                    // is short. A search that found none is route_blocked
+                    // (ryueda 24.A).
                     let needs_a_via =
                         e.code == Code::InvalidParam && e.message.contains("add a via step");
                     assert!(
