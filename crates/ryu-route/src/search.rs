@@ -38,6 +38,16 @@ pub const SEARCH_EXPANSIONS: usize = 2_000_000;
 pub const WINDOW_MARGIN_NM: Nm = 2_000_000;
 /// The most guides one request asks for.
 pub const MAX_CANDIDATES: usize = 8;
+/// A pitch at most this fine is searched first along a corridor (ryueda
+/// 24.A): the path of a search this many times coarser, judged
+/// optimistically.
+pub const CORRIDOR_BELOW: Nm = 100_000;
+/// How many times coarser the corridor's searches are, tried in turn.
+/// One: on round 3's board a 2× corridor that a 4× one missed held no
+/// fine path, and cost more than it saved.
+pub const CORRIDOR_SCALES: [i64; 1] = [4];
+/// The corridor's half-width, in the coarse search's cells.
+pub const CORRIDOR_CELLS: i64 = 8;
 
 /// What to search for.
 #[derive(Clone, Debug)]
@@ -122,6 +132,52 @@ struct Grid<'a, K, O, C> {
     widest: Nm,
     /// [`Clearances::reach`], asked once.
     reach: Nm,
+    /// A corridor's search (ryueda 24.A): a cell judged at its point with
+    /// the track's own width, and the ends' legs not judged. It only
+    /// finds the way for a finer search, which is judged in full.
+    optimistic: bool,
+    /// The corridor a search keeps to, when it has one.
+    band: Option<Band>,
+}
+
+/// The cells within `r` of a polyline: a corridor.
+struct Band {
+    pts: Vec<Point>,
+    r: Nm,
+    memo: HashMap<(i64, i64), bool>,
+}
+
+impl Band {
+    fn holds(&mut self, p: Point, at: (i64, i64)) -> bool {
+        let (pts, r) = (&self.pts, i128::from(self.r));
+        *self.memo.entry(at).or_insert_with(|| {
+            let near = |a: Point, b: Point| {
+                let (abx, aby) = (i128::from(b.x - a.x), i128::from(b.y - a.y));
+                let (apx, apy) = (i128::from(p.x - a.x), i128::from(p.y - a.y));
+                let len2 = abx * abx + aby * aby;
+                let dot = apx * abx + apy * aby;
+                if len2 == 0 || dot <= 0 {
+                    apx * apx + apy * apy <= r * r
+                } else if dot >= len2 {
+                    let (bpx, bpy) = (i128::from(p.x - b.x), i128::from(p.y - b.y));
+                    bpx * bpx + bpy * bpy <= r * r
+                } else {
+                    // |cross| / |ab| <= r, squared, exact; held when it
+                    // overflows (a board a metre across doesn't).
+                    let cross = (apx * aby - apy * abx).unsigned_abs();
+                    let rr = (r * r).unsigned_abs();
+                    cross
+                        .checked_mul(cross)
+                        .zip(rr.checked_mul(len2.unsigned_abs()))
+                        .is_none_or(|(c, l)| c <= l)
+                }
+            };
+            match pts.as_slice() {
+                [one] => near(*one, *one),
+                many => many.windows(2).any(|w| near(w[0], w[1])),
+            }
+        })
+    }
 }
 
 impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
@@ -219,12 +275,12 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             return *s;
         }
         let w = self.s.width.get(c.2).copied().unwrap_or(self.s.width[0]);
-        let s = self.judge(
-            (c.0, c.1),
-            w + 2 * half_diagonal(self.s.pitch),
-            c.2,
-            Placing::Track,
-        );
+        let grow = if self.optimistic {
+            0
+        } else {
+            2 * half_diagonal(self.s.pitch)
+        };
+        let s = self.judge((c.0, c.1), w + grow, c.2, Placing::Track);
         self.cells.insert(c, s);
         s
     }
@@ -360,6 +416,12 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             if nx < window.0 || nx > window.2 || ny < window.1 || ny > window.3 {
                 continue;
             }
+            let here = g.at(nx, ny);
+            if let Some(band) = &mut g.band
+                && !band.holds(here, (nx, ny))
+            {
+                continue;
+            }
             let nc = (nx, ny, l);
             let goal_cell = (nx, ny) == goal && s.ends.contains(&l);
             let st = if goal_cell { State::Free } else { g.cell(nc) };
@@ -370,7 +432,7 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             // route's own leg there: judged as laid (ryueda 24.A).
             let a = if c == start { s.from } else { g.at(x, y) };
             let b = if goal_cell { s.to } else { g.at(nx, ny) };
-            if (c == start || goal_cell) && !g.leg_clear(a, b, l) {
+            if (c == start || goal_cell) && !g.optimistic && !g.leg_clear(a, b, l) {
                 continue;
             }
             let step = if dx != 0 && dy != 0 { DIAG } else { AXIS };
@@ -481,15 +543,14 @@ fn steps_of(
     (steps, layers, vias)
 }
 
-/// Up to `s.candidates` distinct guides, cheapest first (by vias, then
-/// cost, then their steps), and what the search did.
-pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
-    s: &Search,
-    obstacles: &O,
-    clearances: &C,
-) -> (Vec<Guide>, Searched) {
+fn grid<'a, K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &'a Search,
+    obstacles: &'a O,
+    clearances: &'a C,
+    optimistic: bool,
+) -> Grid<'a, K, O, C> {
     let pitch = s.pitch.max(1);
-    let mut g = Grid {
+    Grid {
         s,
         obstacles,
         clearances,
@@ -499,33 +560,133 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         widest: (s.width.iter().copied().max().unwrap_or(0) + 2 * half_diagonal(pitch))
             .max(s.via_diameter),
         reach: clearances.reach(),
-    };
-    let mut searched = Searched {
-        pitch,
-        ..Searched::default()
-    };
-    let via_cost = (VIA_COST_NM / pitch).max(1) * AXIS;
-    let (sx, sy) = cell_of(s.from, pitch);
-    let goal = cell_of(s.to, pitch);
-    let start = (sx, sy, s.layer);
-    let b = (
+        optimistic,
+        band: None,
+    }
+}
+
+/// The board's box in cells of `pitch`.
+fn bounds_of(s: &Search, pitch: Nm) -> (i64, i64, i64, i64) {
+    (
         s.bounds.min.x.div_euclid(pitch),
         s.bounds.min.y.div_euclid(pitch),
         s.bounds.max.x.div_euclid(pitch) + 1,
         s.bounds.max.y.div_euclid(pitch) + 1,
-    );
+    )
+}
+
+/// A corridor for a fine search (ryueda 24.A): the path of a search
+/// `scale` times coarser over the whole board, judged
+/// optimistically (a coarse grid judged in full is shut in by the pads
+/// round a fine-pitch end), as a polyline from the start to the end; `None`
+/// when even that finds no way.
+fn corridor_of<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &Search,
+    scale: i64,
+    obstacles: &O,
+    clearances: &C,
+    expanded: &mut usize,
+) -> Option<Vec<Point>> {
+    let coarse = Search {
+        pitch: s.pitch.max(1) * scale,
+        candidates: 1,
+        ..s.clone()
+    };
+    let pitch = coarse.pitch;
+    let mut g = grid(&coarse, obstacles, clearances, true);
+    let (sx, sy) = cell_of(s.from, pitch);
+    let goal = cell_of(s.to, pitch);
+    let via_cost = (VIA_COST_NM / pitch).max(1) * AXIS;
+    let (path, _) = astar(
+        &mut g,
+        (sx, sy, s.layer),
+        goal,
+        bounds_of(s, pitch),
+        &HashMap::new(),
+        via_cost,
+        expanded,
+    )?;
+    let mut pts = vec![s.from];
+    for c in &path[1..path.len().saturating_sub(1)] {
+        pts.push(Point::new(c.0 * pitch, c.1 * pitch));
+    }
+    pts.push(s.to);
+    pts.dedup();
+    // Only the corners: a point in line with its neighbours adds nothing.
+    let mut out: Vec<Point> = Vec::new();
+    for p in pts {
+        if out.len() >= 2 {
+            let (a, b) = (out[out.len() - 2], out[out.len() - 1]);
+            if orient(a, b, p) == 0
+                && (b.x - a.x) * (p.x - b.x) >= 0
+                && (b.y - a.y) * (p.y - b.y) >= 0
+            {
+                out.pop();
+            }
+        }
+        out.push(p);
+    }
+    Some(out)
+}
+
+/// Up to `s.candidates` distinct guides, cheapest first (by vias, then
+/// cost, then their steps), and what the search did.
+pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &Search,
+    obstacles: &O,
+    clearances: &C,
+) -> (Vec<Guide>, Searched) {
+    guides_in(s, obstacles, clearances, true)
+}
+
+/// [`guides`], with or without the corridor (its tests compare them).
+fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &Search,
+    obstacles: &O,
+    clearances: &C,
+    corridor: bool,
+) -> (Vec<Guide>, Searched) {
+    let pitch = s.pitch.max(1);
+    let mut searched = Searched {
+        pitch,
+        ..Searched::default()
+    };
+    // A fine pitch searches a coarse corridor first (ryueda 24.A).
+    let band = if corridor && pitch <= CORRIDOR_BELOW {
+        CORRIDOR_SCALES.iter().find_map(|&k| {
+            corridor_of(s, k, obstacles, clearances, &mut searched.expanded).map(|pts| Band {
+                pts,
+                r: CORRIDOR_CELLS * k * pitch,
+                memo: HashMap::new(),
+            })
+        })
+    } else {
+        None
+    };
+    let mut g = grid(s, obstacles, clearances, false);
+    g.band = band;
+    let via_cost = (VIA_COST_NM / pitch).max(1) * AXIS;
+    let (sx, sy) = cell_of(s.from, pitch);
+    let goal = cell_of(s.to, pitch);
+    let start = (sx, sy, s.layer);
+    let b = bounds_of(s, pitch);
     let mut out: Vec<Guide> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut penalty: HashMap<Cell, i64> = HashMap::new();
     let want = s.candidates.clamp(1, MAX_CANDIDATES);
     let mut margin = WINDOW_MARGIN_NM.div_euclid(pitch).max(2);
     'grow: loop {
-        let window = (
-            (sx.min(goal.0) - margin).max(b.0),
-            (sy.min(goal.1) - margin).max(b.1),
-            (sx.max(goal.0) + margin).min(b.2),
-            (sy.max(goal.1) + margin).min(b.3),
-        );
+        // In a corridor, the whole board's window: the corridor bounds it.
+        let window = if g.band.is_some() {
+            b
+        } else {
+            (
+                (sx.min(goal.0) - margin).max(b.0),
+                (sy.min(goal.1) - margin).max(b.1),
+                (sx.max(goal.0) + margin).min(b.2),
+                (sy.max(goal.1) + margin).min(b.3),
+            )
+        };
         searched.windows += 1;
         for _ in 0..want * 2 {
             let Some((path, raw)) = astar(
@@ -560,6 +721,10 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         }
         if !out.is_empty() || searched.expanded > SEARCH_EXPANSIONS {
             break;
+        }
+        // Nothing in the corridor: the windows, as without one.
+        if g.band.take().is_some() {
+            continue;
         }
         let whole = window.0 <= b.0 && window.1 <= b.1 && window.2 >= b.2 && window.3 >= b.3;
         if whole {
@@ -760,6 +925,56 @@ mod tests {
         let (g, _) = guides(&s, &w, &Flat(150_000));
         assert_eq!(g.len(), 1, "{g:?}");
         assert_eq!(g[0].steps, vec![], "a straight leg shortcuts: {g:?}");
+    }
+
+    /// ryueda 24.A: a fine pitch searches a coarse corridor first, and
+    /// finds the same way through far fewer cells where A* would flood
+    /// (a wall on both layers with its only gap far off). In the open, A*
+    /// runs nearly straight and the corridor saves little.
+    #[test]
+    fn a_fine_search_keeps_to_the_corridor() {
+        let w = Pads(vec![
+            wall(1, 0, 15 * MM, -11 * MM, 25 * MM),
+            wall(2, 1, 15 * MM, -11 * MM, 25 * MM),
+        ]);
+        let mut s = search(P::new(0, 0), P::new(30 * MM, 0), 2);
+        s.pitch = 100_000;
+        s.bounds = Rect::new(P::new(-10 * MM, -10 * MM), P::new(40 * MM, 30 * MM));
+        let (with, a) = guides_in(&s, &w, &Flat(150_000), true);
+        let (without, b) = guides_in(&s, &w, &Flat(150_000), false);
+        assert_eq!(with.len(), 1, "{with:?}");
+        assert_eq!(
+            (&with[0].layers, with[0].vias),
+            (&without[0].layers, without[0].vias)
+        );
+        // 45,359 against 403,783 when written.
+        assert!(
+            a.expanded * 5 < b.expanded,
+            "{} against {}",
+            a.expanded,
+            b.expanded
+        );
+    }
+
+    /// Nothing in the corridor isn't nothing: the windows are searched as
+    /// without one. A wall the coarse search's optimism passes (a gap
+    /// narrower than its judge sees) leaves the fine search to go round.
+    #[test]
+    fn a_corridor_with_no_way_falls_back_to_the_windows() {
+        // Two walls on top with a gap the track can't pass but a coarse
+        // cell's point can; the bottom is barred too, far off.
+        let w = Pads(vec![
+            wall(1, 0, 15 * MM, -9 * MM, -100_000),
+            wall(2, 0, 15 * MM, 100_000, 29 * MM),
+        ]);
+        let mut s = search(P::new(0, 0), P::new(30 * MM, 0), 1);
+        s.pitch = 100_000;
+        s.via_span = None;
+        s.bounds = Rect::new(P::new(-10 * MM, -10 * MM), P::new(40 * MM, 30 * MM));
+        let (with, _) = guides_in(&s, &w, &Flat(150_000), true);
+        let (without, _) = guides_in(&s, &w, &Flat(150_000), false);
+        assert_eq!(with, without);
+        assert_eq!(with.len(), 1, "{with:?}");
     }
 
     #[test]
