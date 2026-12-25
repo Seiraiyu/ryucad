@@ -328,6 +328,7 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
         standoff_nm: None,
         jumpers: Vec::new(),
         net_ties: Vec::new(),
+        assembly: Default::default(),
         name: top.arg(0, "the footprint's name")?.to_owned(),
         description: String::new(),
         tags: Vec::new(),

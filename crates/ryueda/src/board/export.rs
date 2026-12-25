@@ -518,6 +518,29 @@ pub fn package(
             "verified": preset::bottom_verified(&form.name),
         });
     }
+    // ryueda 23.F (#1608): the footprints whose correction for the form
+    // its pick and place file added, each with its parts.
+    if let Some(form) = preset.assembly.as_ref().filter(|_| gerber) {
+        let mut corrected: std::collections::BTreeMap<(&str, i64), Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for r in &rows {
+            if let Some(c) = r.corrections.get(form.name.as_ref()) {
+                corrected
+                    .entry((r.footprint.as_str(), *c))
+                    .or_default()
+                    .push(r.designator.as_str());
+            }
+        }
+        if !corrected.is_empty() {
+            v["assembly"]["form"] = json!(form.name);
+            v["assembly"]["corrected"] = corrected
+                .into_iter()
+                .map(|((footprint, c), parts)| {
+                    json!({"footprint": footprint, "rotation_mdeg": c, "parts": parts})
+                })
+                .collect();
+        }
+    }
     Ok((v, blob))
 }
 

@@ -666,6 +666,9 @@ type BankKey = (String, usize, Vec<usize>, Option<(usize, Side)>);
 
 /// [`lint`] under a project's preferences.
 pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, Vec<Score>) {
+    // Nets in the engine's own order, never their IDs' (#1747).
+    let ranked = block.ranked();
+    let block = ranked.as_ref();
     let layout = &out.layout;
     let mut findings = Vec::new();
     let mut scores = Vec::new();

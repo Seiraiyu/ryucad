@@ -1519,6 +1519,33 @@ struct CompArgs {
     /// test pads, fiducials): no BOM line, no sourcing finding.
     #[arg(long = "footprint-only", value_name = "true|false")]
     footprint_only: Option<bool>,
+    /// An assembly correction (ryueda 23.F): FORM=ANGLE, the quarter
+    /// turn that form's service adds (jlc=270deg), overriding the
+    /// footprint's; FORM= takes it off. Repeat for more.
+    #[arg(long = "assembly-rotation", value_name = "FORM=ANGLE")]
+    assembly_rotation: Vec<String>,
+}
+
+/// `--assembly-rotation` texts as `CompFields`' `assembly`: `FORM=ANGLE`,
+/// `FORM=` for null (ryueda 23.F).
+fn assembly_arg(given: &[String]) -> Result<Option<serde_json::Map<String, Value>>> {
+    let mut out = serde_json::Map::new();
+    for g in given {
+        let Some((form, angle)) = g.split_once('=') else {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("--assembly-rotation {g:?} isn't FORM=ANGLE (a preset's assembly form, as in FORM=270deg)"),
+            )
+            .with("param", "assembly-rotation"));
+        };
+        let v = if angle.is_empty() {
+            Value::Null
+        } else {
+            Value::String(angle.to_owned())
+        };
+        out.insert(form.to_owned(), v);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 /// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
@@ -1673,6 +1700,7 @@ impl CompArgs {
             jumper,
             pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
             footprint_only: self.footprint_only,
+            assembly: assembly_arg(&self.assembly_rotation)?,
         })
     }
 }
@@ -11501,6 +11529,20 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     let id = w["id"].as_str().unwrap_or_default();
                     eprintln!(
                         "ryueda: note: {id}: {} (a warning; `ryueda merge resolve {id} --repair drop_ours|drop_theirs` drops one side's)",
+                        w["message"].as_str().unwrap_or_default()
+                    );
+                }
+                // Two new library components of one part (#1616): its
+                // message says how to settle it.
+                for w in a.result["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| w["kind"] == "same_part")
+                {
+                    eprintln!(
+                        "ryueda: note: {}: {}",
+                        w["id"].as_str().unwrap_or_default(),
                         w["message"].as_str().unwrap_or_default()
                     );
                 }

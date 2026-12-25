@@ -111,6 +111,90 @@ fn a_rule_is_edited_previewed_applied_and_undone() {
     frames_to(&mut h, "the rule undone", |a| written(a) != Some(300_000));
 }
 
+/// Types `text` into the Board defaults' field labelled `label` (its
+/// key `key`), waits for the dry run, applies it and checks the file
+/// holds `want` at `pointer`; then undoes it (ryueda 23.F).
+fn edits_through_the_dry_run(
+    name: &str,
+    key: &str,
+    label: &str,
+    text: &str,
+    pointer: &str,
+    want: Value,
+) {
+    let root = buck_board(name);
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_rules();
+    frames_to(&mut h, "the rules", |a| {
+        a.opened()
+            .is_some_and(|w| w.rules.show.is_some() && !w.rules.kinds.is_empty())
+    });
+    h.step();
+    h.get_by_label("Board defaults").click();
+    h.step();
+    let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
+    field.click();
+    field.type_text(text);
+    frames_to(&mut h, "a preview", |a| {
+        a.opened().is_some_and(|w| w.rules.preview.is_some())
+    });
+    h.get_by_label("Apply").click();
+    let shown_now = |a: &App| -> String {
+        a.opened()
+            .and_then(|w| {
+                w.rules
+                    .page(&Node::Board)
+                    .into_iter()
+                    .find(|r| r.key == key)
+                    .map(|r| r.shown)
+            })
+            .unwrap_or_default()
+    };
+    frames_to(&mut h, "the rule written", |a| !shown_now(a).is_empty());
+    let shown = agent(&root, "board.rules.show", json!({"board": BOARD}));
+    assert_eq!(
+        shown["file"]["defaults"].pointer(pointer),
+        Some(&want),
+        "{shown}"
+    );
+    h.state_mut().opened_mut().unwrap().undo();
+    frames_to(&mut h, "the rule undone", |a| shown_now(a).is_empty());
+}
+
+/// 16.B's silk rules are rows from the catalogue (ryueda 23.F, #1776).
+#[test]
+fn a_silk_length_row_edits_through_the_dry_run() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    edits_through_the_dry_run(
+        "rules-silk",
+        "silk_to_silk",
+        "Silk to silk",
+        "0.2mm",
+        "/silk_to_silk_nm",
+        json!(200_000),
+    );
+}
+
+/// A structured rule's field edits through its form (ryueda 23.F).
+#[test]
+fn the_paste_form_edits_its_ratio() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    edits_through_the_dry_run(
+        "rules-paste",
+        "paste.ratio",
+        "Paste ratio",
+        "-10%",
+        "/paste/ratio_ppm",
+        json!(-100_000),
+    );
+}
+
 /// A value set and another cleared go as one write (#1752's review: as
 /// two, the second was refused for the revision the first moved), and
 /// the dry run's delta is the whole edit's.

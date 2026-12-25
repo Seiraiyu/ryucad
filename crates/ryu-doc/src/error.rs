@@ -1320,6 +1320,13 @@ pub enum Code {
     /// 1392); `merge status`'s kind, listed under `warnings` with the
     /// repairs `drop_ours` and `drop_theirs`. It never blocks the commit.
     ComponentRedundant,
+    /// ryueda: two library components both sides of a merge added under
+    /// their own IDs, one part (equal `libcomp::identity`; ryueda 23.F,
+    /// #1616); `merge status`'s kind, listed under `warnings` with the
+    /// repairs `keep_ours` and `keep_theirs`, each deleting the other
+    /// side's file and pointing its users at the kept ID. It never blocks
+    /// the commit.
+    SamePart,
     /// ryueda: a design's board has no official release whose content is
     /// its current content (design 1035); a problem of
     /// `release_not_ready`, never a `check` fault.
@@ -2785,6 +2792,7 @@ impl Code {
         Code::LayoutWhole,
         Code::BoardRedundant,
         Code::ComponentRedundant,
+        Code::SamePart,
         Code::BoardNotReleased,
         Code::BoardDrcError,
         Code::ComponentNotReleased,
@@ -4660,6 +4668,7 @@ mod tests {
             (Code::LayoutWhole, "layout_whole"),
             (Code::BoardRedundant, "board_redundant"),
             (Code::ComponentRedundant, "component_redundant"),
+            (Code::SamePart, "same_part"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

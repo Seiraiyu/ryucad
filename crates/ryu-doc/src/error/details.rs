@@ -1540,6 +1540,10 @@ details! {
         key("sides", Obj, "Each side's component file: `ours` and `theirs`."),
         key("components", Obj, "Each side's component, by reference: `ours` and `theirs`."),
     ],
+    SamePart => [
+        key("sides", Obj, "Each side's library component file: `ours` and `theirs`."),
+        key("components", Obj, "Each side's library component, by ID: `ours` and `theirs`."),
+    ],
     BoardNotReleased => [
         key("board", Str, "The board, by ID."),
         key("status", Str, "The board's release status now: in_work, modified, obsolete or unknown."),

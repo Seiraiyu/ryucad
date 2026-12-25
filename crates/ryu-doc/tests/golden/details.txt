@@ -827,6 +827,10 @@ component_redundant exit 1 "Component redundant"
   sides obj Each side's component file: `ours` and `theirs`.
   components obj Each side's component, by reference: `ours` and `theirs`.
 
+same_part exit 1 "Same part"
+  sides obj Each side's library component file: `ours` and `theirs`.
+  components obj Each side's library component, by ID: `ours` and `theirs`.
+
 board_not_released exit 1 "Board not released"
   board str The board, by ID.
   status str The board's release status now: in_work, modified, obsolete or unknown.

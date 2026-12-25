@@ -393,6 +393,20 @@ pub fn tables() -> Vec<(&'static str, &'static str, Vec<P>)> {
     ]
 }
 
+/// `text` with the correction measured for KiCad footprint `kicad` in
+/// JLC's viewer, if one was (ryueda 23.F; as `breakout::corrected`).
+fn corrected(text: String, kicad: &str) -> String {
+    match ryueda::board::assembly::measured("jlc", kicad) {
+        Some(mdeg) => {
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v["assembly"] = json!({"rotation_mdeg": {"jlc": mdeg}});
+            v["format"] = json!(6);
+            ryueda::canonical::to_string(&v)
+        }
+        None => text,
+    }
+}
+
 /// The footprints' files, by path within the project.
 pub fn footprints() -> Vec<(String, String)> {
     tables()
@@ -401,7 +415,7 @@ pub fn footprints() -> Vec<(String, String)> {
             let name = kicad.rsplit(':').next().unwrap();
             (
                 format!("library/footprints/{id}.json"),
-                footprint(name, &pads),
+                corrected(footprint(name, &pads), kicad),
             )
         })
         .collect()

@@ -153,6 +153,16 @@ fn field_slot<'a>(
     }
 }
 
+/// The assembly form an op names (`jlc`).
+fn assembly_form(v: &Value, i: usize) -> Result<String> {
+    let text = v
+        .as_str()
+        .ok_or_else(|| op_error(i, "assembly", "assembly is a form's name, as text"))?;
+    Id::parse(text, "assembly")
+        .map(|id| id.to_string())
+        .map_err(|e| e.with("pointer", format!("/ops/{i}/assembly")))
+}
+
 /// The model an op names, by its index.
 fn model_index(f: &Footprint, v: &Value, i: usize) -> Result<usize> {
     let n = v
@@ -350,7 +360,7 @@ fn fields_into(
 
 /// The object an op names: its key and its value.
 fn object(o: &Map<String, Value>, i: usize) -> Result<(&'static str, &Value)> {
-    let mut found = ["pad", "graphic", "keepout", "field", "model"]
+    let mut found = ["pad", "graphic", "keepout", "field", "model", "assembly"]
         .into_iter()
         .filter_map(|k| o.get(k).map(|v| (k, v)));
     match (found.next(), found.next()) {
@@ -358,7 +368,7 @@ fn object(o: &Map<String, Value>, i: usize) -> Result<(&'static str, &Value)> {
         _ => Err(op_error(
             i,
             "",
-            "an op names one pad, graphic, keepout, field or model",
+            "an op names one pad, graphic, keepout, field, model or assembly",
         )),
     }
 }
@@ -652,6 +662,50 @@ fn apply_to(
                     "a model is placed by set offset, not moved",
                 ));
             }
+            // An assembly correction (ryueda 23.F, #1608), by its form's
+            // name: `rotation` a multiple of 90°, null to drop it.
+            (Some("set"), "assembly") => {
+                only(o, i, &["op", "assembly", "rotation"])?;
+                let form = assembly_form(v, i)?;
+                match o.get("rotation") {
+                    None => return Err(op_error(i, "rotation", "set assembly takes a rotation")),
+                    Some(Value::Null) => {
+                        f.assembly.rotation_mdeg.remove(&form);
+                    }
+                    Some(r) => {
+                        let mdeg = coord::mdeg(r)
+                            .map_err(|e| e.with("pointer", format!("/ops/{i}/rotation")))?
+                            .rem_euclid(360_000);
+                        if mdeg % 90_000 != 0 {
+                            return Err(Error::new(
+                                Code::InvalidParam,
+                                "an assembly correction is a quarter turn: 0, 90, 180 or 270 degrees",
+                            )
+                            .with("pointer", format!("/ops/{i}/rotation"))
+                            .with("wanted", json!(["0deg", "90deg", "180deg", "270deg"])));
+                        }
+                        f.assembly.rotation_mdeg.insert(form, mdeg);
+                    }
+                }
+            }
+            (Some("remove"), "assembly") => {
+                only(o, i, &["op", "assembly"])?;
+                let form = assembly_form(v, i)?;
+                if f.assembly.rotation_mdeg.remove(&form).is_none() {
+                    return Err(Error::new(
+                        Code::NotFound,
+                        format!("the footprint has no {form} correction"),
+                    )
+                    .with("pointer", format!("/ops/{i}/assembly")));
+                }
+            }
+            (Some(_), "assembly") => {
+                return Err(op_error(
+                    i,
+                    "op",
+                    "an assembly correction is set or removed",
+                ));
+            }
             _ => return Err(op_error(i, "op", "op is add, remove, set or move")),
         }
     }
@@ -683,6 +737,51 @@ pub(crate) mod tests {
         crate::error::details::check(&e);
         let at = e.details["pointer"].as_str().unwrap_or("").to_owned();
         (e.code, at)
+    }
+
+    /// ryueda 23.F (#1608): an assembly correction is set by its form,
+    /// a turn read as an angle and taken modulo a turn; a turn that isn't
+    /// a quarter is refused with the turns wanted; null or remove drops it.
+    #[test]
+    fn an_assembly_correction_is_set_and_removed() {
+        let mut f = empty();
+        ok(
+            &mut f,
+            json!([{"op": "set", "assembly": "jlc", "rotation": "-90deg"}]),
+        );
+        assert_eq!(f.assembly.rotation_mdeg["jlc"], 270_000);
+        assert_eq!(crate::footprint::format_of(&f), 6);
+        let mut t = f.clone();
+        let e = apply(
+            &mut t,
+            &[json!({"op": "set", "assembly": "jlc", "rotation": "45deg"})],
+            Unit::Mm,
+            &no_models,
+        )
+        .unwrap_err();
+        crate::error::details::check(&e);
+        assert_eq!(e.code, Code::InvalidParam);
+        assert_eq!(e.details["pointer"], "/ops/0/rotation");
+        assert_eq!(e.details["wanted"][3], "270deg");
+        assert_eq!(
+            fails(&f, json!([{"op": "add", "assembly": "jlc", "rotation": 0}])),
+            (Code::InvalidParam, "/ops/0/op".to_owned())
+        );
+        assert_eq!(
+            fails(&f, json!([{"op": "remove", "assembly": "pnp"}])).0,
+            Code::NotFound
+        );
+        ok(
+            &mut f,
+            json!([{"op": "set", "assembly": "jlc", "rotation": null}]),
+        );
+        assert!(f.assembly.is_empty());
+        ok(
+            &mut f,
+            json!([{"op": "set", "assembly": "jlc", "rotation": "90deg"},
+                   {"op": "remove", "assembly": "jlc"}]),
+        );
+        assert!(f.assembly.is_empty());
     }
 
     #[test]

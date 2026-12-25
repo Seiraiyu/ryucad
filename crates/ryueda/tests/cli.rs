@@ -11835,7 +11835,18 @@ fn a_board_exports_its_fabrication_package() {
     let r = p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
     assert_eq!(r["out"], "fab");
     assert_eq!(r["allow_errors"], true);
-    assert!(r.get("assembly").is_none(), "no bottom parts: {r}");
+    // No bottom parts, so no bottom rotation; the breakout's SOT-23-5
+    // carries JLC's measured correction (ryueda 23.F), which the answer
+    // names.
+    assert!(
+        r["assembly"].get("bottom_rotation").is_none(),
+        "no bottom parts: {r}"
+    );
+    assert_eq!(
+        r["assembly"]["corrected"],
+        json!([{"footprint": "sot23_5", "rotation_mdeg": 270_000, "parts": ["U2"]}]),
+        "{r}"
+    );
     let files = r["files"].as_array().unwrap();
     assert!(files.iter().all(|f| f.get("text").is_none()), "{r}");
     let names: Vec<&str> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
@@ -31829,4 +31840,93 @@ fn net_wire_force_draws_a_long_wire_and_keeps_it() {
     held(&v);
     let v = p.ok(&["place", "breakout", "--move", "shift J1 up 1"]);
     held(&v);
+}
+
+/// ryueda 23.F (#1608): `footprint edit` sets a footprint's assembly
+/// correction by form, a turn modulo 360 and a quarter one only, and
+/// `libcomp edit --assembly-rotation` a library component's.
+#[test]
+fn footprint_edit_sets_an_assembly_correction() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "set", "assembly": "jlc", "rotation": "-90deg"}]"#,
+    ]);
+    let v = p.ok(&["footprint", "show", "r_0402"]);
+    assert!(
+        v.to_string().contains(r#""rotation_mdeg":{"jlc":270000}"#),
+        "{v}"
+    );
+    p.fails(
+        &[
+            "footprint",
+            "edit",
+            "r_0402",
+            "--ops",
+            r#"[{"op": "set", "assembly": "jlc", "rotation": "45deg"}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_4k7",
+        "--assembly-rotation",
+        "jlc=90deg",
+    ]);
+    let v = p.ok(&["libcomp", "show", "r_4k7"]);
+    assert_eq!(
+        v["libcomp"]["assembly"],
+        json!({"rotation_mdeg": {"jlc": 90000}}),
+        "{v}"
+    );
+    p.ok(&["libcomp", "edit", "r_4k7", "--assembly-rotation", "jlc="]);
+    let v = p.ok(&["libcomp", "show", "r_4k7"]);
+    assert!(v["libcomp"].get("assembly").is_none(), "{v}");
+}
+
+/// ryueda 23.F (#1608): the jlc pick and place file adds a footprint's
+/// correction, ryueda's own file doesn't, and the export's answer names
+/// what it corrected.
+#[test]
+fn board_export_names_the_corrected_footprints() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        r#"[{"op": "set", "assembly": "jlc", "rotation": "90deg"}]"#,
+    ]);
+    let exported = p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    let corrected = exported["assembly"]["corrected"].as_array().unwrap();
+    let r = corrected
+        .iter()
+        .find(|c| c["footprint"] == "r_0402")
+        .unwrap_or_else(|| panic!("{exported}"));
+    assert_eq!(r["rotation_mdeg"], 90000);
+    assert!(r["parts"].as_array().unwrap().contains(&json!("R1")), "{r}");
+    let dir = p.direct.join("board/fab");
+    let read = |suffix: &str| -> String {
+        let f = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|f| f.to_string_lossy().ends_with(suffix))
+            .unwrap_or_else(|| panic!("no {suffix} in {dir:?}"));
+        fs::read_to_string(f).unwrap()
+    };
+    let jlc = read("-pos-jlc.csv");
+    let line = jlc.lines().find(|l| l.starts_with("R1,")).unwrap();
+    assert!(line.ends_with(",Top,90"), "{line}");
+    let own = read("-pos.csv");
+    let line = own.lines().find(|l| l.starts_with("R1,")).unwrap();
+    assert!(line.ends_with(",0,top"), "{line}");
 }
