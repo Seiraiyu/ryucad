@@ -126,8 +126,8 @@ type Cell = (i64, i64, usize);
 #[derive(Clone, Debug, Default)]
 pub struct Prior {
     pitch: Nm,
-    /// Each judged cell: free (`true`) or blocked; movable ones left out.
-    cells: HashMap<Cell, bool>,
+    /// Each judged cell's state; movable ones left out.
+    cells: HashMap<Cell, State>,
     vias: HashMap<(i64, i64, usize, usize), bool>,
     path: Option<Vec<Point>>,
 }
@@ -137,6 +137,11 @@ pub struct Prior {
 enum State {
     Free,
     Movable,
+    /// Free for the track's own width at its point, but not for the
+    /// width grown by the pitch that keeps a step between free cells
+    /// clear unjudged: every step into or out of it is judged as the
+    /// router lays it (#2099: a pad's escape off the grid's rows).
+    Tight,
     Blocked,
 }
 
@@ -305,8 +310,7 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         if let Some(s) = self.cells.get(&c) {
             return *s;
         }
-        if let Some(&free) = self.prior.and_then(|p| p.cells.get(&c)) {
-            let s = if free { State::Free } else { State::Blocked };
+        if let Some(&s) = self.prior.and_then(|p| p.cells.get(&c)) {
             self.cells.insert(c, s);
             return s;
         }
@@ -316,7 +320,13 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         } else {
             2 * half_diagonal(self.s.pitch)
         };
-        let s = self.judge((c.0, c.1), w + grow, c.2, Placing::Track);
+        let mut s = self.judge((c.0, c.1), w + grow, c.2, Placing::Track);
+        if s == State::Blocked
+            && grow > 0
+            && self.judge((c.0, c.1), w, c.2, Placing::Track) == State::Free
+        {
+            s = State::Tight;
+        }
         self.cells.insert(c, s);
         s
     }
@@ -444,6 +454,7 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             return Some((path, raw));
         }
         let mut next: Vec<(Cell, i64)> = Vec::new();
+        let here_tight = g.cells.get(&c) == Some(&State::Tight);
         for (dx, dy) in [
             (1, 0),
             (-1, 0),
@@ -474,10 +485,12 @@ fn astar<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
                 continue;
             }
             // A step from the exact start, or onto the exact end, is the
-            // route's own leg there: judged as laid (ryueda 24.A).
+            // route's own leg there: judged as laid (ryueda 24.A); so is
+            // a step into or out of a tight cell.
             let a = if c == start { s.from } else { g.at(x, y) };
             let b = if goal_cell { s.to } else { g.at(nx, ny) };
-            if (c == start || goal_cell) && !g.optimistic && !g.leg_clear(a, b, l) {
+            let exact = c == start || goal_cell || st == State::Tight || here_tight;
+            if exact && !g.optimistic && !g.leg_clear(a, b, l) {
                 continue;
             }
             let step = if dx != 0 && dy != 0 { DIAG } else { AXIS };
@@ -659,7 +672,12 @@ fn corridor_of<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
 /// A path as a polyline from the start to the end, its corners only.
 fn polyline(s: &Search, path: &[Cell], pitch: Nm) -> Vec<Point> {
     let mut pts = vec![s.from];
-    for c in &path[1..path.len().saturating_sub(1)] {
+    // Its cells between the ends; none on a one-cell path (the start's
+    // cell is the end's: fuzz route, #2099).
+    for c in path
+        .get(1..path.len().saturating_sub(1))
+        .unwrap_or_default()
+    {
         pts.push(Point::new(c.0 * pitch, c.1 * pitch));
     }
     pts.push(s.to);
@@ -829,7 +847,7 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             .cells
             .iter()
             .filter(|(_, st)| **st != State::Movable)
-            .map(|(c, st)| (*c, *st == State::Free))
+            .map(|(c, st)| (*c, *st))
             .collect(),
         vias: g.vias,
         path: first,
@@ -1126,6 +1144,50 @@ mod tests {
         let (without, _, _) = guides_in(&s, &w, &Flat(150_000), false, None);
         assert_eq!(with, without);
         assert_eq!(with.len(), 1, "{with:?}");
+    }
+
+    /// The fuzzer's crash-e242dc15 (route, #2099 review): ends 0.1 mm
+    /// apart, one 0.4 mm cell, under a via and a track of another net in
+    /// shove mode at 90° corners. The one-cell path sliced its interior
+    /// as `path[1..0]`; it is a polyline from the start to the end.
+    #[test]
+    fn ends_in_one_cell_make_a_polyline_not_a_panic() {
+        let w = crate::testing::Tracks(
+            vec![
+                crate::world::Movable::Track {
+                    key: 1,
+                    net: 2,
+                    layer: 1,
+                    pts: vec![P::new(0, 6_400_000), P::new(0, 0)],
+                    width: 200_000,
+                    radius: 0,
+                },
+                crate::world::Movable::Via {
+                    key: 100,
+                    net: 2,
+                    at: P::new(0, 0),
+                    diameter: 600_000,
+                    drill: 300_000,
+                    span: (0, 1),
+                    diameters: Vec::new(),
+                },
+            ],
+            vec![],
+        );
+        let mut s = search(P::new(0, 0), P::new(100_000, 0), 2);
+        s.ends = vec![0, 1];
+        s.shove = true;
+        s.candidates = 2;
+        s.corners = Corners::Deg90;
+        s.bounds = Rect::new(
+            P::new(-1_000_000, -1_000_000),
+            P::new(21_000_000, 21_000_000),
+        );
+        let _ = guides(&s, &w, &Flat(150_000));
+        assert_eq!(
+            polyline(&s, &[(0, 0, 0)], s.pitch),
+            [P::new(0, 0), P::new(100_000, 0)]
+        );
     }
 
     #[test]
