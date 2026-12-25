@@ -5190,10 +5190,9 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
         "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
         ops.len()
     );
-    assert!(
-        batch < bar(BATCH_BAR),
-        "one batch {batch:?} against {BATCH_BAR:?}"
-    );
+    if let Some(line) = batch_judged(batch, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
     if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
         println!("{line}");
     }
@@ -5206,9 +5205,9 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
-/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
-/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
-/// measured 238 to 252 ms.
+/// A 1,000-op batch (ryueda 15.B): the 1 s target, since twice
+/// davids-m4's worst (699 ms) passes it; cox-worker-5, quiet, measured 238
+/// to 252 ms. Judged on Linux alone, like the session (`batch_judged`).
 const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// The same 1,000 as single requests through one stdio session, judged
 /// on Linux alone, at the 10 s target (the coxswain's ruling in plan
@@ -5251,6 +5250,40 @@ fn the_refresh_split_reads_the_status_and_its_timings() {
         "refresh split: barrier 23.5 ms (longest 1.25 ms, 2 barriers); checks: 1 full, 2 narrowed, 3 writing; \
          refresh.scan 4 x, 8.0 ms (2.000 ms each); refresh.reads 5"
     );
+}
+
+/// The batch bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative, as the session's is
+/// (#2057). Hosted macOS runners stalled twice in a row on it, 21.1 s and
+/// 23.6 s (nightlies 51557338592 and 51669000237), where the same runner
+/// class measured 443 ms on release/0.13 and `bars.yml` measures about
+/// 220 ms on Linux at the same commits: no code regression. Returns the
+/// line to print, if any.
+fn batch_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(BATCH_BAR, strict),
+            "one batch {got:?} against {BATCH_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one batch {got:?} against {BATCH_BAR:?} \
+             (judged on Linux; hosted macOS runners stall on it, #2057)"
+        ))
+    }
+}
+
+#[test]
+fn the_batch_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(24);
+    assert!(
+        batch_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(batch_judged(Duration::from_millis(300), true, true), None);
+    assert!(std::panic::catch_unwind(|| batch_judged(slow, true, true)).is_err());
 }
 
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
