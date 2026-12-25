@@ -3514,6 +3514,54 @@ fn the_rp2040_searched_board_is_bit_exact() {
     golden.finish();
 }
 
+/// A board-crossing search (ryueda 24.A): round 3's N_JP6_2, JP6/2 to
+/// SW2/1 on the open round-3 board (the committed `rp2040-searched-open`
+/// CLI fixture), searched over top, bottom and in2 as a dry run: its
+/// whole answer (`searched`, the route's tracks and vias), alike on one
+/// thread and eight, in a golden file of its own, release builds only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_board_crossing_search_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/search-wide.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/rp2040-searched-open");
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let at = dir.path().join(format!("t{threads}"));
+        copy_dir(&fixture, &at);
+        let v = ryueda(
+            &at.join("board"),
+            threads,
+            &[
+                "--dry-run",
+                "board",
+                "route",
+                rp2040_board::BOARD,
+                "--from",
+                "JP6/2",
+                "--to",
+                "SW2/1@p1",
+                "--search-layers",
+                "top,bottom,in2",
+            ],
+        );
+        assert!(v["searched"].is_object(), "{v}");
+        match &first {
+            None => first = Some(v),
+            Some(f) => assert_eq!(f, &v, "one thread against eight"),
+        }
+    }
+    golden.json("board.route.search-wide", &first.unwrap());
+    golden.finish();
+}
+
 /// `board fanout` on the RP2040 (ryueda 17.C), in a golden file of its
 /// own and in release builds only: the board placed (76 writes) at one
 /// thread and eight, without the 450 of its routed replay.
