@@ -103,6 +103,22 @@ pub struct Searched {
 
 type Cell = (i64, i64, usize);
 
+/// What a shove-mode search learnt that its walkaround repair (the same
+/// ask at the same pitch, every movable item fixed) reuses (ryueda 24.A).
+/// A cell free in one is free in the other (freedom doesn't depend on
+/// what moves), and a blocked one stays blocked once everything is
+/// fixed; so are its vias, which stand only on free cells. Only a cell
+/// over movable copper is judged again. Its first path is the repair's
+/// corridor.
+#[derive(Clone, Debug, Default)]
+pub struct Prior {
+    pitch: Nm,
+    /// Each judged cell: free (`true`) or blocked; movable ones left out.
+    cells: HashMap<Cell, bool>,
+    vias: HashMap<(i64, i64, usize, usize), bool>,
+    path: Option<Vec<Point>>,
+}
+
 /// A cell's state on its layer: free, over movable copper, blocked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -138,6 +154,8 @@ struct Grid<'a, K, O, C> {
     optimistic: bool,
     /// The corridor a search keeps to, when it has one.
     band: Option<Band>,
+    /// A shove search's verdicts, for its walkaround repair.
+    prior: Option<&'a Prior>,
 }
 
 /// The cells within `r` of a polyline: a corridor.
@@ -274,6 +292,11 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         if let Some(s) = self.cells.get(&c) {
             return *s;
         }
+        if let Some(&free) = self.prior.and_then(|p| p.cells.get(&c)) {
+            let s = if free { State::Free } else { State::Blocked };
+            self.cells.insert(c, s);
+            return s;
+        }
         let w = self.s.width.get(c.2).copied().unwrap_or(self.s.width[0]);
         let grow = if self.optimistic {
             0
@@ -297,6 +320,10 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         let (lo, hi) = self.s.via_span.unwrap_or((a.min(b), a.max(b)));
         if let Some(v) = self.vias.get(&(x, y, lo, hi)) {
             return *v;
+        }
+        if let Some(&v) = self.prior.and_then(|p| p.vias.get(&(x, y, lo, hi))) {
+            self.vias.insert((x, y, lo, hi), v);
+            return v;
         }
         let d = self.s.via_diameter;
         let ok = (lo..=hi).all(|l| self.judge((x, y), d, l, Placing::Via) == State::Free);
@@ -562,6 +589,7 @@ fn grid<'a, K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         reach: clearances.reach(),
         optimistic,
         band: None,
+        prior: None,
     }
 }
 
@@ -606,6 +634,11 @@ fn corridor_of<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         via_cost,
         expanded,
     )?;
+    Some(polyline(s, &path, pitch))
+}
+
+/// A path as a polyline from the start to the end, its corners only.
+fn polyline(s: &Search, path: &[Cell], pitch: Nm) -> Vec<Point> {
     let mut pts = vec![s.from];
     for c in &path[1..path.len().saturating_sub(1)] {
         pts.push(Point::new(c.0 * pitch, c.1 * pitch));
@@ -626,7 +659,7 @@ fn corridor_of<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         }
         out.push(p);
     }
-    Some(out)
+    out
 }
 
 /// Up to `s.candidates` distinct guides, cheapest first (by vias, then
@@ -636,7 +669,20 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
     obstacles: &O,
     clearances: &C,
 ) -> (Vec<Guide>, Searched) {
-    guides_in(s, obstacles, clearances, true)
+    let (g, searched, _) = guides_in(s, obstacles, clearances, true, None);
+    (g, searched)
+}
+
+/// [`guides`], reusing a shove search's verdicts when `s` is its
+/// walkaround repair (same pitch, not shoving; else `prior` is unused),
+/// and what this one learnt, for its own repair.
+pub fn guides_after<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
+    s: &Search,
+    obstacles: &O,
+    clearances: &C,
+    prior: Option<&Prior>,
+) -> (Vec<Guide>, Searched, Prior) {
+    guides_in(s, obstacles, clearances, true, prior)
 }
 
 /// [`guides`], with or without the corridor (its tests compare them).
@@ -645,14 +691,25 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
     obstacles: &O,
     clearances: &C,
     corridor: bool,
-) -> (Vec<Guide>, Searched) {
+    prior: Option<&Prior>,
+) -> (Vec<Guide>, Searched, Prior) {
     let pitch = s.pitch.max(1);
     let mut searched = Searched {
         pitch,
         ..Searched::default()
     };
-    // A fine pitch searches a coarse corridor first (ryueda 24.A).
-    let band = if corridor && pitch <= CORRIDOR_BELOW {
+    let prior = prior.filter(|p| p.pitch == pitch && !s.shove);
+    // A fine pitch searches a corridor first (ryueda 24.A): the shove
+    // search's path for its repair, else a coarse search's.
+    let band = if !(corridor && pitch <= CORRIDOR_BELOW) {
+        None
+    } else if let Some(pts) = prior.and_then(|p| p.path.clone()) {
+        Some(Band {
+            pts,
+            r: CORRIDOR_CELLS * CORRIDOR_SCALES[0] * pitch,
+            memo: HashMap::new(),
+        })
+    } else {
         CORRIDOR_SCALES.iter().find_map(|&k| {
             corridor_of(s, k, obstacles, clearances, &mut searched.expanded).map(|pts| Band {
                 pts,
@@ -660,11 +717,11 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
                 memo: HashMap::new(),
             })
         })
-    } else {
-        None
     };
     let mut g = grid(s, obstacles, clearances, false);
     g.band = band;
+    g.prior = prior;
+    let mut first: Option<Vec<Point>> = None;
     let via_cost = (VIA_COST_NM / pitch).max(1) * AXIS;
     let (sx, sy) = cell_of(s.from, pitch);
     let goal = cell_of(s.to, pitch);
@@ -703,6 +760,9 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
             for c in &path {
                 *penalty.entry(*c).or_insert(0) += DIVERSITY_COST;
             }
+            if first.is_none() {
+                first = Some(polyline(s, &path, pitch));
+            }
             let mut clear =
                 |a: Point, z: Point, l: usize| leg_clear(s, a, z, l, obstacles, clearances);
             let (steps, layers, vias) = steps_of(&path, s, pitch, &mut clear);
@@ -735,7 +795,18 @@ fn guides_in<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
     out.sort_by(|a, b| {
         (a.vias, a.cost, format!("{:?}", a.steps)).cmp(&(b.vias, b.cost, format!("{:?}", b.steps)))
     });
-    (out, searched)
+    let learnt = Prior {
+        pitch,
+        cells: g
+            .cells
+            .iter()
+            .filter(|(_, st)| **st != State::Movable)
+            .map(|(c, st)| (*c, *st == State::Free))
+            .collect(),
+        vias: g.vias,
+        path: first,
+    };
+    (out, searched, learnt)
 }
 
 #[cfg(test)]
@@ -940,8 +1011,8 @@ mod tests {
         let mut s = search(P::new(0, 0), P::new(30 * MM, 0), 2);
         s.pitch = 100_000;
         s.bounds = Rect::new(P::new(-10 * MM, -10 * MM), P::new(40 * MM, 30 * MM));
-        let (with, a) = guides_in(&s, &w, &Flat(150_000), true);
-        let (without, b) = guides_in(&s, &w, &Flat(150_000), false);
+        let (with, a, _) = guides_in(&s, &w, &Flat(150_000), true, None);
+        let (without, b, _) = guides_in(&s, &w, &Flat(150_000), false, None);
         assert_eq!(with.len(), 1, "{with:?}");
         assert_eq!(
             (&with[0].layers, with[0].vias),
@@ -954,6 +1025,38 @@ mod tests {
             a.expanded,
             b.expanded
         );
+    }
+
+    /// ryueda 24.A: a walkaround repair reusing its shove search's
+    /// verdicts finds what it finds alone.
+    #[test]
+    fn a_repair_reuses_its_shove_searchs_verdicts() {
+        let mut t = wall(1, 0, 5 * MM, -9 * MM, 29 * MM);
+        t.fixed = false;
+        t.body = Body::stroke(P::new(5 * MM, -9 * MM), P::new(5 * MM, 29 * MM), 200_000);
+        let w = Pads(vec![t, pad(2, 8 * MM, MM)]);
+        let mut s = search(P::new(0, 0), P::new(10 * MM, 0), 2);
+        s.shove = true;
+        let (_, _, prior) = guides_after(&s, &w, &Flat(150_000), None);
+        // The repair: everything fixed. The pads world's items are fixed
+        // by their flag, so the walk's world is the same items, fixed.
+        let mut fixed = w.0.clone();
+        for i in &mut fixed {
+            i.fixed = true;
+        }
+        let walled = Pads(fixed);
+        s.shove = false;
+        let (alone, ..) = guides_after(&s, &walled, &Flat(150_000), None);
+        let (reused, ..) = guides_after(&s, &walled, &Flat(150_000), Some(&prior));
+        assert!(!alone.is_empty(), "{alone:?}");
+        // No corridor at this pitch: the verdicts are the same, so the
+        // guides are too.
+        assert_eq!(alone, reused);
+        // Another pitch's verdicts are never used.
+        s.pitch *= 2;
+        let (other, ..) = guides_after(&s, &walled, &Flat(150_000), Some(&prior));
+        let (fresh, ..) = guides_after(&s, &walled, &Flat(150_000), None);
+        assert_eq!(other, fresh);
     }
 
     /// Nothing in the corridor isn't nothing: the windows are searched as
@@ -971,8 +1074,8 @@ mod tests {
         s.pitch = 100_000;
         s.via_span = None;
         s.bounds = Rect::new(P::new(-10 * MM, -10 * MM), P::new(40 * MM, 30 * MM));
-        let (with, _) = guides_in(&s, &w, &Flat(150_000), true);
-        let (without, _) = guides_in(&s, &w, &Flat(150_000), false);
+        let (with, _, _) = guides_in(&s, &w, &Flat(150_000), true, None);
+        let (without, _, _) = guides_in(&s, &w, &Flat(150_000), false, None);
         assert_eq!(with, without);
         assert_eq!(with.len(), 1, "{with:?}");
     }

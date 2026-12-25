@@ -785,9 +785,18 @@ fn route_by_id(
     let (mut tried, mut expanded, mut windows, mut last) = (0usize, 0usize, 0usize, 0i64);
     let mut repairs = 0usize;
     let layers = searched_layers(session, &ctx)?;
+    // What each pitch's shove search learnt, for its walkaround repair.
+    let mut prior = None;
     for (pitch, pass) in search_passes(session, &ctx)? {
         let walked = pass.mode != ctx.mode;
-        let (guides, searched) = guides_of(session, &pass, 1 + SEARCH_ALTERNATIVES, pitch)?;
+        let (guides, searched, learnt) = guides_of(
+            session,
+            &pass,
+            1 + SEARCH_ALTERNATIVES,
+            pitch,
+            prior.as_ref(),
+        )?;
+        prior = Some(learnt);
         expanded += searched.expanded;
         windows += searched.windows;
         last = pitch;
@@ -1129,6 +1138,7 @@ fn candidates(
         Vec::new()
     };
     let mut repairs = 0usize;
+    let mut prior = None;
     let layers = if search {
         searched_layers(session, ctx)?
     } else {
@@ -1143,7 +1153,8 @@ fn candidates(
             let Some((pitch, pass)) = next.next() else {
                 break;
             };
-            let (guides, searched) = guides_of(session, &pass, k, pitch)?;
+            let (guides, searched, learnt) = guides_of(session, &pass, k, pitch, prior.as_ref())?;
+            prior = Some(learnt);
             expanded += searched.expanded;
             windows += searched.windows;
             repairs += usize::from(pass.mode != ctx.mode);
@@ -1427,7 +1438,12 @@ pub(crate) fn guides_of(
     ctx: &Ctx,
     candidates: usize,
     pitch: i64,
-) -> Result<(Vec<ryu_route::search::Guide>, ryu_route::search::Searched)> {
+    prior: Option<&ryu_route::search::Prior>,
+) -> Result<(
+    Vec<ryu_route::search::Guide>,
+    ryu_route::search::Searched,
+    ryu_route::search::Prior,
+)> {
     let check = session.board_check(&ctx.id)?;
     // The router's own first-pass world (`build_over`'s `world_of(true)`),
     // courtyards included (ryueda 16.E): a guide threading a part the
@@ -1463,7 +1479,7 @@ pub(crate) fn guides_of(
         corners: ctx.corners,
         posture: ctx.posture,
     };
-    Ok(ryu_route::search::guides(&s, &seen, &world))
+    Ok(ryu_route::search::guides_after(&s, &seen, &world, prior))
 }
 
 /// How a reference guard names itself after its track's reference:
