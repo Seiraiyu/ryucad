@@ -20,7 +20,7 @@ use ryu_copper::measure::{self, Body, Verdict};
 
 use crate::leg::{Corners, Posture, leg};
 use crate::route::Step;
-use crate::world::{Clearances, Obstacles, Placing};
+use crate::world::{Clearances, Item, Obstacles, Placing};
 
 /// An axis step's cost, per pitch.
 pub const AXIS: i64 = 1_000;
@@ -101,13 +101,25 @@ enum State {
     Blocked,
 }
 
+/// The side of a tile of cells whose nearby items one query fetches.
+const TILE: i64 = 16;
+
+/// How much larger than its discs a tile's query body is: far above any
+/// rounding in [`measure::within`], so the tile's items are a superset
+/// of each disc's however its verdicts round.
+const TILE_SLACK: Nm = 1_000;
+
 struct Grid<'a, K, O, C> {
     s: &'a Search,
     obstacles: &'a O,
     clearances: &'a C,
     cells: HashMap<Cell, State>,
     vias: HashMap<(i64, i64, usize, usize), bool>,
-    _k: std::marker::PhantomData<K>,
+    /// Each tile's items within the clearance reach of any disc a judge
+    /// there may ask about (ryueda 24.A): one query a tile, not a cell.
+    tiles: HashMap<Cell, Vec<Item<K>>>,
+    /// The widest disc a judge asks about.
+    widest: Nm,
 }
 
 impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
@@ -115,29 +127,59 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         Point::new(x * self.s.pitch, y * self.s.pitch)
     }
 
+    /// The items of the tile holding cell `(x, y)` on `layer`: every item
+    /// `near` gives for a body covering each disc of up to `widest` at the
+    /// tile's cells. A disc's own items are those of its tile with
+    /// `within(disc, item, reach)` not `No`, `near`'s own test, in the
+    /// same order, so judging from the tile is judging from `near`.
+    fn tile(&mut self, x: i64, y: i64, layer: usize) -> &[Item<K>] {
+        let key = (x.div_euclid(TILE), y.div_euclid(TILE), layer);
+        let (pitch, widest) = (self.s.pitch, self.widest);
+        let obstacles = self.obstacles;
+        let reach = self.clearances.reach();
+        self.tiles.entry(key).or_insert_with(|| {
+            let (x0, y0) = (key.0 * TILE * pitch, key.1 * TILE * pitch);
+            let span = (TILE - 1) * pitch;
+            let mid = y0 + span / 2;
+            let body = Body::stroke(
+                Point::new(x0 - TILE_SLACK, mid),
+                Point::new(x0 + span + TILE_SLACK, mid),
+                span + 2 + widest + 2 * TILE_SLACK,
+            );
+            obstacles.near(layer, &body, reach)
+        })
+    }
+
     /// A disc of `d` at `p` on `layer` against the copper that stops
     /// `what`: blocked by fixed copper, or only movable copper. A via
     /// keeps its floors as the legaliser does ([`crate::via::via_blocker`]):
     /// from its own net's copper only by one (#1475; ryueda 16.A's
     /// same-net spacing), and never nearer another net's than one.
-    fn judge(&self, p: Point, d: Nm, layer: usize, what: Placing) -> State {
+    fn judge(&mut self, (x, y): (i64, i64), d: Nm, layer: usize, what: Placing) -> State {
+        debug_assert!(d <= self.widest);
+        let p = self.at(x, y);
         let disc = Body::stroke(p, p, d);
+        let (s, clearances) = (self.s, self.clearances);
+        let reach = clearances.reach();
         let mut state = State::Free;
-        for i in self.obstacles.near(layer, &disc, self.clearances.reach()) {
+        let near = self
+            .tile(x, y, layer)
+            .iter()
+            .filter(|i| measure::within(&disc, &i.body, reach) != Verdict::No);
+        for i in near {
             if !i.blocks.stops(what) {
                 continue;
             }
             let floor = match what {
-                Placing::Via => self.clearances.via_floor(self.s.net, &i, layer),
+                Placing::Via => clearances.via_floor(s.net, i, layer),
                 Placing::Track => None,
             };
-            let own = i.net == Some(self.s.net);
+            let own = i.net == Some(s.net);
             let need = match (own, floor) {
                 (true, None) => continue,
                 (true, Some(f)) => f,
-                (false, f) => self
-                    .clearances
-                    .need_placing(self.s.net, what, &i, layer)
+                (false, f) => clearances
+                    .need_placing(s.net, what, i, layer)
                     .max(f.unwrap_or(0)),
             };
             // A track's waypoint must also lie outside the item's hull, as
@@ -152,11 +194,11 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
                 continue;
             }
             // What the router crosses on its second pass is a cost here.
-            if self.clearances.soft(&i) {
+            if clearances.soft(i) {
                 state = State::Movable;
                 continue;
             }
-            if own || i.fixed || !self.s.shove {
+            if own || i.fixed || !s.shove {
                 return State::Blocked;
             }
             // Movable copper is pushed aside, never crossed: a shove has
@@ -175,11 +217,12 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             return *s;
         }
         let w = self.s.width.get(c.2).copied().unwrap_or(self.s.width[0]);
-        // Grown by the farthest a step's stroke gets from its nearer cell
-        // (half a diagonal, rounded up): a step between two free cells is
-        // then clear, so the walk never has to go round it (ryueda 24.A).
-        let reach = (self.s.pitch * 7_072 + 9_999) / 10_000;
-        let s = self.judge(self.at(c.0, c.1), w + 2 * reach, c.2, Placing::Track);
+        let s = self.judge(
+            (c.0, c.1),
+            w + 2 * half_diagonal(self.s.pitch),
+            c.2,
+            Placing::Track,
+        );
         self.cells.insert(c, s);
         s
     }
@@ -197,9 +240,8 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
         if let Some(v) = self.vias.get(&(x, y, lo, hi)) {
             return *v;
         }
-        let p = self.at(x, y);
-        let ok =
-            (lo..=hi).all(|l| self.judge(p, self.s.via_diameter, l, Placing::Via) == State::Free);
+        let d = self.s.via_diameter;
+        let ok = (lo..=hi).all(|l| self.judge((x, y), d, l, Placing::Via) == State::Free);
         self.vias.insert((x, y, lo, hi), ok);
         ok
     }
@@ -226,6 +268,14 @@ fn leg_clear<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
                     || (s.shove && !i.fixed && measure::closer(&stroke, &i.body, 1) == Verdict::No)
             })
     })
+}
+
+/// The farthest a step's stroke gets from its nearer cell, half a
+/// diagonal, rounded up: a cell's disc is grown by it, so a step between
+/// two free cells is clear and the walk never has to go round it (ryueda
+/// 24.A).
+fn half_diagonal(pitch: Nm) -> Nm {
+    (pitch * 7_072 + 9_999) / 10_000
 }
 
 fn cell_of(p: Point, pitch: Nm) -> (i64, i64) {
@@ -443,7 +493,9 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
         clearances,
         cells: HashMap::new(),
         vias: HashMap::new(),
-        _k: std::marker::PhantomData,
+        tiles: HashMap::new(),
+        widest: (s.width.iter().copied().max().unwrap_or(0) + 2 * half_diagonal(pitch))
+            .max(s.via_diameter),
     };
     let mut searched = Searched {
         pitch,
@@ -522,7 +574,7 @@ pub fn guides<K: Clone, O: Obstacles<K>, C: Clearances<K>>(
 mod tests {
     use super::*;
     use crate::testing::{Flat, Pads, pad};
-    use crate::world::{Blocks, Item};
+    use crate::world::Blocks;
     use ryu_board::geom::Point as P;
 
     const MM: i64 = 1_000_000;
