@@ -262,10 +262,12 @@ fn a_finding_s_show_frames_it() {
         h.query_by_label("Board buck").is_some(),
         "no Board buck group"
     );
-    // The finding's row, read from the frame the buttons are taken from:
-    // a later scene answer may list the board's findings in another order
-    // (the line's gate runs saw it at 5, then at 0), and a stale row
-    // clicks another finding's Show.
+    // The finding's row. A `board.checked` delta appends its findings and
+    // the next scene lists them in the daemon's order (#2090), and a step
+    // may draw the buttons before it takes an answer, so a row read once
+    // can name another finding's Show. Wait until the row holds for 25
+    // frames, then click; should the selection still come out another
+    // finding's (a late answer), read the row again and click again.
     let row = |h: &Harness<'static, App>| {
         scene(h.state())
             .unwrap()
@@ -274,14 +276,38 @@ fn a_finding_s_show_frames_it() {
             .position(|f| both(&f.refs))
             .unwrap()
     };
-    // The board's group comes first; the tile scrolls.
-    h.get_all_by_label("Show")
-        .nth(row(&h))
-        .unwrap()
-        .scroll_to_me();
-    for _ in 0..4 {
-        h.step();
+    let steady = |h: &mut Harness<'static, App>| {
+        let end = Instant::now() + Duration::from_secs(60);
+        let (mut last, mut held) = (row(h), 0);
+        while held < 25 {
+            assert!(Instant::now() < end, "the findings never held one order");
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+            let now = row(h);
+            held = if now == last { held + 1 } else { 0 };
+            last = now;
+        }
+        last
+    };
+    let mut selected = false;
+    for _ in 0..3 {
+        let i = steady(&mut h);
+        // The board's group comes first; the tile scrolls.
+        h.get_all_by_label("Show").nth(i).unwrap().scroll_to_me();
+        for _ in 0..4 {
+            h.step();
+        }
+        let i = steady(&mut h);
+        h.get_all_by_label("Show").nth(i).unwrap().click();
+        for _ in 0..10 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if h.state().opened().is_some_and(|w| both(&w.selection)) {
+            selected = true;
+            break;
+        }
     }
-    h.get_all_by_label("Show").nth(row(&h)).unwrap().click();
+    assert!(selected, "Show never selected C7 and R8");
     frames(&mut h, |a| a.opened().is_some_and(|w| both(&w.selection)));
 }
