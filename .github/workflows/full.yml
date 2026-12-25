@@ -31,11 +31,23 @@ env:
 
 jobs:
   native:
-    name: ${{ matrix.os }}
+    # Windows runs in two parts, side by side: in one job its debug tests
+    # ran 227 to 339 minutes and were cancelled at GitHub's 360 on
+    # nightly 51700048338. Part 2 is ryueda, ryueda-app and ryucad-app
+    # (75, 33 and 17 minutes of tests, averaged over nightlies 51557338592
+    # and 51669000237), part 1 fmt, clippy and every other crate (ryukei
+    # 63, ryucad 43, the rest 21); each test runs in one part only. Every
+    # other platform runs it all in one job (no part).
+    name: ${{ matrix.os }}${{ matrix.part && format(' ({0}/2)', matrix.part) || '' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        include:
+          - os: windows-latest
+            part: 1
+          - os: windows-latest
+            part: 2
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -51,16 +63,20 @@ jobs:
       - if: runner.os == 'Linux'
         name: a software graphics adapter (lavapipe) for ryucad-app's tests, and Xvfb for its window
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - if: matrix.part != 2
+        run: cargo fmt --all --check
+      - if: matrix.part != 2
+        run: cargo clippy --workspace --all-targets -- -D warnings
       # ryupdm's core without ryucad's half, as ci.yml's clippy job checks
       # it; here for macOS above all, which ci.yml doesn't run.
-      - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
+      - if: matrix.part != 2
+        run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
       # Every failing test binary, not only the first: a red night names
       # every red test (ryucad 51.D).
       # Timing bars out of this gate (release 13, the owner's choice A):
       # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
-      - run: cargo test --workspace --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
+      # Windows' part 1 every crate but part 2's three, part 2 those three.
+      - run: cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app' || matrix.part == 2 && '-p ryueda -p ryueda-app -p ryucad-app' || '--workspace' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
         env:
           # Debug info is most of target/: with it, every test binary of the
           # workspace didn't fit the 37 GB a smaller runner leaves (v0.8.0-pre.3).
@@ -87,7 +103,7 @@ jobs:
         name: the viewport as drawn, if it no longer matches its snapshot
         uses: actions/upload-artifact@v4
         with:
-          name: viewport-${{ matrix.os }}
+          name: viewport-${{ matrix.os }}${{ matrix.part && format('-{0}', matrix.part) || '' }}
           path: crates/ryucad-app/tests/snapshots/*.new.png
           if-no-files-found: ignore
 
@@ -97,7 +113,7 @@ jobs:
     # 43-54 min in all).
     # Windows runs them in two parts, side by side: in one job they ran past
     # GitHub's six hours and were cancelled (#1107). Part 1 is ryukei's and
-    # ryustep's suites and the benches' build, part 2 the rest; every other
+    # ryustep's suites, part 2 the rest; every other
     # platform runs both in one job (no part). A slow run fails at the
     # timeout rather than being cancelled at six hours.
     name: release suites on ${{ matrix.os }}${{ matrix.part && format(' ({0}/2)', matrix.part) || '' }}
@@ -412,11 +428,6 @@ jobs:
         run: cargo test -p ryu-copper --release --test poly_props
       - if: matrix.part != 1
         run: cargo test -p ryu-copper --release --test connect_props
-      # Not on macOS: its job ran past 330 minutes with every test passed,
-      # cancelled here (release 13); ubuntu's, arm's and windows' compile
-      # the benches.
-      - if: matrix.part != 2 && matrix.os != 'macos-latest'
-        run: cargo bench --workspace --no-run
 
   release-only:
     # Release-only tests that no other suite runs (ryucad 51.D, #1774):
@@ -483,6 +494,12 @@ jobs:
       # The RP2040's USB channels (ryueda 12.D), beside its board's replay.
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --test cli the_rp2040s_usb_channels_run_clean_and_find_seeded_faults
+      # The benches compile (not on macOS, as before). Here, not in the
+      # release suites: ubuntu's ran past its 330 minutes in this step on
+      # nightly 51700048338 (23.8 minutes of it), while this job takes 41
+      # to 49 minutes on ubuntu, 43 to 47 on arm and 64 to 114 on windows.
+      - if: ${{ !cancelled() && matrix.os != 'macos-latest' }}
+        run: cargo bench --workspace --no-run
 
   kicad-corpus:
     # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
