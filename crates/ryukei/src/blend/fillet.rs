@@ -10,6 +10,7 @@
 //! seam edge.
 
 use super::spine::Spine;
+use crate::geom::jet::JVec;
 use crate::geom::{Circle, Curve, Cylinder, Frame, Pipe, Point3, Revolution, Surface, Torus};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::Sense;
@@ -59,7 +60,10 @@ pub(crate) fn fillet_surface(
             Ok(p) => p,
             // Past half the edge's curvature radius the whole turn folds,
             // but the section between the feet may not: the pipe over the
-            // band of θ the feet span, certified there (#1835).
+            // band of θ the feet span, certified there (#1835). The
+            // folding pipe is certified as the regular one but for `r κ <
+            // 1`, so a spine refused for anything else is refused here
+            // too and never banded (#2048).
             Err(_) => {
                 let raw = made(curve.clone(), true).map_err(|_| SurfaceFail::TooLarge)?;
                 let [d0, d1] = curve.domain();
@@ -74,8 +78,13 @@ pub(crate) fn fillet_surface(
                 // Only a pipe that carries the feet (the rails) is the
                 // fillet: one displaced from them (#2048, NIST FTC 07's
                 // spline chain) is refused, as before 34.A.
+                // The 65 samples first, cheap, then certified over the whole
+                // spine (ryukei 36.C): a pipe displaced only between the
+                // samples is refused too.
                 let params = (0..=64).map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0);
-                if !within_reach(feet_off(&banded, spine, params), spine.radius) {
+                if !within_reach(feet_off(&banded, spine, params), spine.radius)
+                    || !feet_carried(spine, [d0, d1])
+                {
                     return Err(SurfaceFail::TooLarge);
                 }
                 banded
@@ -201,6 +210,116 @@ fn feet_off(pipe: &Pipe, spine: &Spine, params: impl IntoIterator<Item = f64>) -
         }
     }
     Some(far)
+}
+
+/// The most cells [`feet_carried`] visits, over the whole spine.
+const FEET_CELLS: usize = 1 << 14;
+
+/// Whether every foot of `spine` over `[d0, d1]` of its parameter is
+/// certified within [`FEET_REACH`] of the circle of its radius about the
+/// spine at that parameter, in the plane normal to the spine: the circle
+/// any pipe about the spine has there, so the banded pipe carries it
+/// (ryukei 36.C, #2048). Whether the foot's angle stays in the band is
+/// the rails' to show: a rail that leaves it fails its pcurve's fit.
+///
+/// A clamped pcurve read past its ends (#2048's fault) is refused
+/// outright. Otherwise, over cells of the parameter, halved up to 12
+/// times, with `w = foot − c` and `δ` the offset from a cell's middle `m`:
+/// `q₁ = |w|² − r²` and `q₂ = w · c'` are enclosed by their mean value
+/// forms, `q(m) + q'(cell) δ`, sound across a spline's knots (the
+/// derivatives' enclosures hull both sides) and as tight as `δ²` where
+/// both vanish (the feet on the circle, `q'` too). The foot is `|q₂|/|c'|`
+/// from the circle's plane and `|ρ − r| ≤ (|q₁| + along²)/r` from the
+/// circle within it. A cell undecided at the deepest, or past
+/// [`FEET_CELLS`], refuses. Its work is held by that fixed cap, as a
+/// pipe's certification is by `THETA_CELLS`, so it takes no meter: the
+/// same cells on every machine, whatever the budget.
+fn feet_carried(spine: &Spine, [d0, d1]: [f64; 2]) -> bool {
+    use crate::geom::pipe::Foot;
+    use crate::interval::Interval;
+    type V = [Interval; 3];
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let sub = |a: V, b: V| -> V { core::array::from_fn(|k| a[k] - b[k]) };
+    let two = Interval::point(2.0);
+    let r = spine.radius;
+    let reach = FEET_REACH * r;
+    let mut feet = Vec::with_capacity(2);
+    for (k, (pc, map)) in spine.pcurves.iter().enumerate() {
+        if pc.period().is_none() {
+            let [p0, p1] = pc.domain();
+            if p0.is_finite() && p1.is_finite() {
+                let (a, b) = (map[0] + map[1] * d0, map[0] + map[1] * d1);
+                let slack = 1e-9 * (p1 - p0);
+                if a.min(b) < p0 - slack || a.max(b) > p1 + slack {
+                    return false;
+                }
+            }
+        }
+        let Some(foot) = Foot::new(pc, *map) else {
+            return false;
+        };
+        feet.push((foot, &spine.supports[k]));
+    }
+    // Whether the feet over `[a, b]` are carried: `None` where rounding
+    // can't tell.
+    let cell = |[a, b]: [f64; 2]| -> Option<bool> {
+        let m = (a + b) / 2.0;
+        let h = Interval::new(a - m, b - m)?;
+        let cm = spine.curve.jet_box([m, m]);
+        let ct = spine.curve.jet_box([a, b]);
+        let speed = dot(ct[1], ct[1]).sqrt()?;
+        if speed.lo() <= 0.0 {
+            return None;
+        }
+        let mut carried = true;
+        for (foot, support) in &feet {
+            let fm = foot.jet_box(support, [m, m])?;
+            let ft = foot.jet_box(support, [a, b])?;
+            let v = |j: &JVec<Interval>, n: usize| -> V {
+                core::array::from_fn(|k| if n == 0 { j[k].v } else { j[k].d[0] })
+            };
+            let w = sub(v(&fm, 0), cm[0]);
+            let (x0, x1) = (sub(v(&ft, 0), ct[0]), sub(v(&ft, 1), ct[1]));
+            let q1 = dot(w, w) - Interval::point(r * r) + two * dot(x0, x1) * h;
+            let q2 = dot(w, cm[1]) + (dot(x1, ct[1]) + dot(x0, ct[2])) * h;
+            let along_hi = q2.mag() / speed.lo();
+            let along_lo = q2.abs().lo() / speed.hi();
+            let q1_lo = q1.abs().lo();
+            if along_lo > reach || q1_lo - along_hi * along_hi > reach * (2.0 * r + reach) {
+                return Some(false);
+            }
+            // A NaN bound isn't carried either.
+            let far = along_hi + (q1.mag() + along_hi * along_hi) / r;
+            if far.is_nan() || far > reach {
+                carried = false;
+            }
+        }
+        carried.then_some(true)
+    };
+    let mut stack: Vec<([f64; 2], u32)> = (0..16)
+        .map(|i| {
+            let at = |i: i32| d0 + (d1 - d0) * f64::from(i) / 16.0;
+            ([at(i), at(i + 1)], 0)
+        })
+        .collect();
+    let mut visited = 0;
+    while let Some((range, depth)) = stack.pop() {
+        visited += 1;
+        if visited > FEET_CELLS {
+            return false;
+        }
+        match cell(range) {
+            Some(true) => {}
+            Some(false) => return false,
+            None if depth < 12 => {
+                let m = (range[0] + range[1]) / 2.0;
+                stack.push(([range[0], m], depth + 1));
+                stack.push(([m, range[1]], depth + 1));
+            }
+            None => return false,
+        }
+    }
+    true
 }
 
 /// Whether feet `off` a banded pipe of `radius` are carried by it:
@@ -371,5 +490,76 @@ mod tests {
         let (f, _) = fillet_of(&b, n, 0.2);
         let Surface::Pipe(p) = &f else { panic!() };
         assert_eq!(p.band(), None);
+    }
+
+    /// #2048 (ryukei 36.C): feet displaced only between the 65 samples
+    /// of 34.A's guard are refused by the certified one. The elliptic
+    /// rim's spine at r = 0.4 (banded) gets, on its planar face, a
+    /// polyline pcurve of 1,024 spans through its own pcurve's points,
+    /// which carries its feet; then one vertex midway between two
+    /// samples (seeds 0..8 place it) is moved ten reaches off in u and v.
+    /// At every sample the bumped feet are the unbumped ones, bit for
+    /// bit, so the sampled guard can't see it.
+    #[test]
+    fn a_pipe_displaced_between_samples_is_refused() {
+        use crate::geom::nurbs::{KnotVector, NurbsCurve2};
+        use crate::geom::{Curve2, Point2};
+        let b = crate::blend::tests::elliptic();
+        let rim = b
+            .edges()
+            .find(|&e| {
+                let x = b.edge(e).unwrap();
+                matches!(b.curve(x.curve), Some(Curve::Ellipse(_)))
+                    && b.vertex(x.start).unwrap().point.z > 0.5
+            })
+            .unwrap();
+        let r = 0.4;
+        let spec = resolve(
+            &b,
+            &[EdgeBlend {
+                edge: b.edge(rim).unwrap().name,
+                kind: BlendKind::Fillet { radius: r },
+            }],
+        )
+        .unwrap()
+        .remove(0);
+        // unmetered: a test
+        let s = spine(&b, &spec, r, &crate::work::Meter::free()).unwrap();
+        let k = (0..2)
+            .find(|&k| matches!(s.supports[k], Surface::Plane(_)))
+            .expect("a planar face");
+        let [d0, d1] = s.curve.domain();
+        const SPANS: usize = 1024;
+        let at = |i: usize| d0 + (d1 - d0) * i as f64 / SPANS as f64;
+        let (pc, m) = &s.pcurves[k];
+        let pts: Vec<Point2> = (0..=SPANS).map(|i| pc.point(m[0] + m[1] * at(i))).collect();
+        let breaks: Vec<f64> = (0..=SPANS).map(at).collect();
+        let mut mults = vec![1; SPANS + 1];
+        mults[0] = 2;
+        mults[SPANS] = 2;
+        let knots = KnotVector::clamped(1, &breaks, &mults).unwrap();
+        let polyline = |pts: Vec<Point2>| {
+            let mut t = s.clone();
+            let n = NurbsCurve2::new(knots.clone(), pts, None).unwrap();
+            t.pcurves[k] = (Curve2::Nurbs2(Arc::new(n)), [0.0, 1.0]);
+            t
+        };
+        let plain = polyline(pts.clone());
+        assert!(feet_carried(&plain, [d0, d1]));
+        let off = 10.0 * FEET_REACH * r;
+        let samples: Vec<f64> = (0..=64)
+            .map(|i| d0 + (d1 - d0) * f64::from(i) / 64.0)
+            .collect();
+        for seed in 0..8 {
+            // Midway between samples 3 + 7 seed and the next.
+            let j = (SPANS / 64) * (3 + 7 * seed) + SPANS / 128;
+            let mut bumped = pts.clone();
+            bumped[j] = Point2::new(bumped[j].x + off, bumped[j].y + off);
+            let bumped = polyline(bumped);
+            for &t in &samples {
+                assert_eq!(bumped.foot(k, t), plain.foot(k, t), "seed {seed} at {t}");
+            }
+            assert!(!feet_carried(&bumped, [d0, d1]), "seed {seed}");
+        }
     }
 }

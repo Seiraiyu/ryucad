@@ -574,6 +574,56 @@ fn nurbs_within_a_tolerance() {
     );
 }
 
+/// #2048 (ryukei 36.C): a fillet bands a folding pipe only where
+/// `Pipe::new` refuses and `Pipe::new_folding` builds, and the two differ
+/// only in `r κ < 1`: every other refusal of `refusals` is the folding
+/// pipe's too, so a spine refused for anything but folding never reaches
+/// the band. The fold alone is built folding.
+#[test]
+fn only_a_fold_is_built_folding() {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    let p = on_plane();
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0)).unwrap());
+    let circle = Curve::Circle(Circle::new(Frame::WORLD, 1.0).unwrap());
+    let (n, _) = Surface::Sphere(Sphere::new(Frame::WORLD, 1.0).unwrap())
+        .to_nurbs([[0.0; 2]; 2])
+        .unwrap();
+    let low = Surface::Plane(Plane::new(
+        Frame::new(
+            Point3::new(0.0, 0.0, R),
+            Vector3::new(0.0, 1.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+    ));
+    let k = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
+    let up = NurbsCurve::new(
+        k,
+        vec![
+            Point3::new(0.0, 0.0, 1.0),
+            Point3::new(1.0, 0.0, 1.0),
+            Point3::new(1.0, 0.0, 3.0),
+        ],
+        None,
+    )
+    .unwrap();
+    let others = [
+        (line, 0.5, plane.clone()),
+        (circle, 0.5, plane.clone()),
+        (p.spine().clone(), 1e-9, plane.clone()),
+        (p.spine().clone(), R, Surface::Nurbs(Arc::new(n))),
+        (p.spine().clone(), R, low),
+        (Curve::Nurbs(Arc::new(up)), 0.1, plane.clone()),
+    ];
+    for (k, (spine, r, anchor)) in others.into_iter().enumerate() {
+        assert!(Pipe::new(spine.clone(), r, anchor.clone()).is_err(), "{k}");
+        assert!(Pipe::new_folding(spine, r, anchor).is_err(), "{k}");
+    }
+    assert!(Pipe::new(p.spine().clone(), 5.0, plane.clone()).is_err());
+    assert!(Pipe::new_folding(p.spine().clone(), 5.0, plane).is_ok());
+}
+
 /// A spline circle of radius 0.5 a unit above the plane `z = 0`: a pipe
 /// of radius 0.6 about it folds past the circle's curvature, so
 /// `Pipe::new` refuses it and `Pipe::new_folding` builds it, with the
