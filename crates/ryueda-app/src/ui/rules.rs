@@ -52,6 +52,9 @@ const TREE_WIDTH: f32 = 180.0;
 /// About what a rule set's rows take: a label, the field, what it
 /// resolves to and its floor.
 const PAGE_WIDTH: f32 = 420.0;
+/// A rule row's value field or choice: one width for both, so the grid
+/// keeps its Resolved and Floor columns inside the tile.
+const VALUE_WIDTH: f32 = 64.0;
 
 fn tree(ui: &mut egui::Ui, w: &mut Window) {
     new_rule(ui, w);
@@ -88,6 +91,9 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     egui::Grid::new("rules-rows")
         .striped(true)
         .num_columns(5)
+        // The catalogue's longest labels wrap rather than push Resolved
+        // and Floor off the tile (23.F review).
+        .max_col_width(150.0)
         .show(ui, |ui| {
             ui.strong("Rule");
             ui.strong("Value");
@@ -120,7 +126,11 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
                             text.as_str()
                         }
                         .to_owned();
+                        // As narrow as a text field, so the Resolved and
+                        // Floor columns stay on the tile (23.F review).
                         let r = egui::ComboBox::from_id_salt(("rule", row.key.as_str()))
+                            .width(VALUE_WIDTH)
+                            .truncate()
                             .selected_text(shown)
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(&mut text, String::new(), "unset");
@@ -137,7 +147,7 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
                     Control::Length | Control::Number(_) => {
                         let r = ui.add(
                             egui::TextEdit::singleline(&mut text)
-                                .desired_width(90.0)
+                                .desired_width(VALUE_WIDTH)
                                 .hint_text("unset"),
                         );
                         r.widget_info(|| {
