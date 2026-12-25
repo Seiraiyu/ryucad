@@ -605,15 +605,12 @@ mod tests {
                     let shift = ((d0 - s.range[0]) / period).round() * period;
                     s.range = s.range.map(|t| t + shift);
                     s.mid += shift;
+                    // unmetered: a test
+                    let free = crate::work::Meter::free();
                     for k in 0..2 {
-                        // unmetered: a test
-                        let (fit, bound) = intersect::fit_pcurve(
-                            &s.offsets[k],
-                            &s.curve,
-                            s.curve.domain(),
-                            &crate::work::Meter::free(),
-                        )
-                        .unwrap();
+                        let (fit, bound) =
+                            intersect::fit_pcurve(&s.offsets[k], &s.curve, s.curve.domain(), &free)
+                                .unwrap();
                         s.pcurves[k] = (Curve2::Nurbs2(std::sync::Arc::new(fit)), [0.0, 1.0]);
                         s.tolerance = s.tolerance.max(bound);
                     }

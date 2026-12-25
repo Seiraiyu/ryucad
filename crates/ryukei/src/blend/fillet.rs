@@ -231,7 +231,9 @@ const FEET_CELLS: usize = 1 << 14;
 /// both vanish (the feet on the circle, `q'` too). The foot is `|q₂|/|c'|`
 /// from the circle's plane and `|ρ − r| ≤ (|q₁| + along²)/r` from the
 /// circle within it. A cell undecided at the deepest, or past
-/// [`FEET_CELLS`], refuses.
+/// [`FEET_CELLS`], refuses. Its work is held by that fixed cap, as a
+/// pipe's certification is by `THETA_CELLS`, so it takes no meter: the
+/// same cells on every machine, whatever the budget.
 fn feet_carried(spine: &Spine, [d0, d1]: [f64; 2]) -> bool {
     use crate::geom::pipe::Foot;
     use crate::interval::Interval;
