@@ -1534,7 +1534,7 @@ fn assembly_arg(given: &[String]) -> Result<Option<serde_json::Map<String, Value
         let Some((form, angle)) = g.split_once('=') else {
             return Err(Error::new(
                 Code::InvalidParam,
-                format!("--assembly-rotation {g:?} isn't FORM=ANGLE (jlc=270deg)"),
+                format!("--assembly-rotation {g:?} isn't FORM=ANGLE (a preset's assembly form, as in FORM=270deg)"),
             )
             .with("param", "assembly-rotation"));
         };
