@@ -175,13 +175,36 @@ fn readiness_in(session: &mut Session, part: &Id, shared: &Shared) -> Result<Rea
 /// A board's DRC problems (design 1035, plan 14.D): each error not waived
 /// as `board_unplaced`, `board_footprint_unsupported` (a warning too:
 /// its pads are left out) or `board_drc_error`, with the board and the
-/// finding; the board's own error when it doesn't check. Its channels'
-/// and rails' unwaived errors too (ryueda 12.F), each a `board_drc_error`
-/// holding the SI or PI finding.
+/// finding; the board's own error, once, when it doesn't check (#1561).
+/// Then its channels' and rails' unwaived errors (ryueda 12.F), each a
+/// `board_drc_error` holding the SI or PI finding.
 pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Value>) {
     let Ok(bid) = Id::parse(part.as_str(), "board") else {
         return;
     };
+    // The board's check first: a board that doesn't check is that one
+    // error (#1561), not again through PI's and each SI channel's check.
+    match session.board_check(&bid) {
+        Err(e) => {
+            out.push(json!(e));
+            return;
+        }
+        Ok(c) => {
+            for f in c.findings.iter().filter(|f| {
+                f.is_error() || (f.code == Code::BoardFootprintUnsupported && f.waived.is_none())
+            }) {
+                let code = match f.code {
+                    Code::BoardUnplaced | Code::BoardFootprintUnsupported => f.code,
+                    _ => Code::BoardDrcError,
+                };
+                out.push(json!(
+                    Error::new(code, format!("board {part}: {}", f.message))
+                        .with("board", part)
+                        .with("finding", f)
+                ));
+            }
+        }
+    }
     // The board's channels and rails (ryueda 12.F): their unwaived errors.
     let waivers = session
         .project()
@@ -210,24 +233,6 @@ pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Val
                             .with("finding", f)
                     ));
                 }
-            }
-        }
-    }
-    match session.board_check(&bid) {
-        Err(e) => out.push(json!(e)),
-        Ok(c) => {
-            for f in c.findings.iter().filter(|f| {
-                f.is_error() || (f.code == Code::BoardFootprintUnsupported && f.waived.is_none())
-            }) {
-                let code = match f.code {
-                    Code::BoardUnplaced | Code::BoardFootprintUnsupported => f.code,
-                    _ => Code::BoardDrcError,
-                };
-                out.push(json!(
-                    Error::new(code, format!("board {part}: {}", f.message))
-                        .with("board", part)
-                        .with("finding", f)
-                ));
             }
         }
     }

@@ -1701,6 +1701,36 @@ fn a_boards_readiness_is_its_drc_and_its_properties() {
     assert_eq!(drc["details"]["board"], b);
 }
 
+/// A board that doesn't check is one readiness error (#1561): its check's
+/// error once, not again through PI's and each SI channel's check.
+#[test]
+fn a_board_that_doesnt_check_is_one_readiness_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    ok(&board, &run, false, &["pdm", "init"]);
+    std::fs::write(board.join(format!("boards/{b}/board.json")), "{").unwrap();
+    for daemon in [false, true] {
+        let (_, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["release", "propose", b, "--dry-run"],
+        );
+        let found = v["result"]["parts"][0]["problems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_else(|| panic!("no problems: {v}"));
+        let board_errors: Vec<&Value> = found
+            .iter()
+            .filter(|p| p["code"] != "property_invalid")
+            .collect();
+        assert_eq!(board_errors.len(), 1, "{found:#?}");
+    }
+    ryueda(&board, &run, true, &["daemon", "stop"]);
+}
+
 /// A board's proposal records its own content and its results, `drc` and
 /// `islands` (plan 14.D).
 #[test]
