@@ -1859,11 +1859,13 @@ const KNOWN_DRC: &[(&str, &str, &str)] = &[
     // schematic; ryueda follows the schematic (#1386, settled).
     ("osm-l-bmc-som", "unconnected-(U19A-V_BAT-PadAA18)", "#1386"),
     // KiCad 9.0.8 reports the In4 and In6 GND zones unconnected, at the
-    // zones' anchor (217, 136). ryueda's refill covers every polygon of
-    // KiCad's saved In4 fill and ties it, so KiCad's item comes from its
-    // zone connectivity, not the copper (#1399, open: KiCad's In6 ties).
-    // The TMS_JTAG vias KiCad counts are ryueda's copper_dangling since
-    // #1388.
+    // zones' anchor (217, 136), on the board's saved fill only: refilled
+    // by KiCad itself (pcbnew's ZONE_FILLER on every zone, then the same
+    // DRC) the item is gone. ryueda refills every pour (design 1145), and
+    // its fill covers every polygon of KiCad's saved In4 fill, so the item
+    // is the saved fill's staleness, a documented difference (#1399,
+    // closed so in ryueda-release 4.A). The TMS_JTAG vias KiCad counts are
+    // ryueda's copper_dangling since #1388.
     ("lpddr4-test-board", "GND", "#1399"),
 ];
 
