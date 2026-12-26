@@ -1423,3 +1423,77 @@ fn a_lead_out_is_a_thickness_and_a_ramps_back() {
     let straight = open_bead_at(true, Flat, [Square, Ramp { run }]);
     assert_eq!(super::bead_lead_outs(&straight, T), [None, None]);
 }
+
+/// Round ends glued (ryukei 37, #1541) give the old join's tools: equal
+/// counts and face names, volumes, both checks clean, no wider edges.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "the old join's tangent unions: minutes in debug"
+)]
+fn round_ends_glued_match_the_old_join() {
+    use super::super::{BeadEnd, BeadProfile};
+    use super::tools::JOIN_ONLY;
+    let straight =
+        || vec![super::section::line(1, Point2::new(0.0, 0.0), Point2::new(0.06, 0.0)).unwrap()];
+    let vol = |b: &Body| {
+        crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default())
+            .unwrap()
+            .volume
+            .value()
+    };
+    let widest = |b: &Body| {
+        b.edges()
+            .map(|e| b.edges[e].tolerance.get())
+            .fold(0.0, f64::max)
+    };
+    let names = |b: &Body| {
+        let mut n: Vec<_> = b.faces().map(|f| b.faces[f].name).collect();
+        n.sort();
+        n
+    };
+    for (path, chain) in [("line", straight()), ("arc", bend_chain())] {
+        for (w, profile) in [(0.005, BeadProfile::Round), (0.010, BeadProfile::Flat)] {
+            for up in [true, false] {
+                for ends in [
+                    [BeadEnd::Round, BeadEnd::Round],
+                    [BeadEnd::Round, BeadEnd::Open],
+                    [BeadEnd::Square, BeadEnd::Round],
+                ] {
+                    let mut s = bead_at(up, w, profile);
+                    s.chain = chain.clone();
+                    if let FormShape::Bead { ends: e, .. } = &mut s.shape {
+                        *e = ends;
+                    }
+                    let what = format!("{path} {profile:?} up {up} {ends:?}");
+                    let t0 = std::time::Instant::now();
+                    let glued = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap();
+                    let tg = t0.elapsed();
+                    JOIN_ONLY.with(|j| j.set(true));
+                    let t1 = std::time::Instant::now();
+                    let joined = super::tools::tools(OpKey(3), OpKey(4), &s, T);
+                    let tj = t1.elapsed();
+                    JOIN_ONLY.with(|j| j.set(false));
+                    let joined = joined.unwrap();
+                    eprintln!("{what}: glued {tg:?}, joined {tj:?}");
+                    for (g, j) in [(&glued.0, &joined.0), (&glued.1, &joined.1)] {
+                        assert_eq!(g.faces().count(), j.faces().count(), "{what}");
+                        assert_eq!(g.edges().count(), j.edges().count(), "{what}");
+                        assert_eq!(g.vertices().count(), j.vertices().count(), "{what}");
+                        assert_eq!(names(g), names(j), "{what}");
+                        let (vg, vj) = (vol(g), vol(j));
+                        assert!((vg - vj).abs() <= 1e-12 * vj, "{what}: {vg} {vj}");
+                        assert!(crate::check::check(g).is_empty(), "{what}");
+                        assert!(crate::check::check_intersections(g).is_empty(), "{what}");
+                        assert!(
+                            widest(g) <= widest(j) * 1.0001,
+                            "{what}: {} {}",
+                            widest(g),
+                            widest(j)
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
