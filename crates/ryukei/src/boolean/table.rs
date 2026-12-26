@@ -26,11 +26,11 @@
 
 use super::{EdgeRef, FaceRef, Fail, VertexRef, face_tolerance};
 use crate::geom::{Box3, Curve, Curve2, Point2, Point3};
-use crate::intersect::Seams;
 use crate::intersect::broad::BoxTree;
 use crate::intersect::{
     CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_in, point_in_face,
 };
+use crate::intersect::{Glued, Seams};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, FaceId, Sense};
 use crate::work::Meter;
@@ -294,7 +294,7 @@ pub(crate) fn build(ops: &[Body], m: &Meter) -> Result<Table, Fail> {
 
 /// Builds the table for `ops` within `scope`.
 pub(crate) fn build_in(ops: &[Body], scope: Scope, m: &Meter) -> Result<Table, Fail> {
-    build_capped(ops, scope, None, None, m)
+    build_capped(ops, scope, None, None, None, m)
 }
 
 /// [`build_in`] for one body whose pairs in `seams` are known to meet
@@ -308,7 +308,7 @@ pub(crate) fn build_seamed(
     seams: &Seams,
     m: &Meter,
 ) -> Result<Table, Fail> {
-    build_capped(ops, scope, None, Some(seams), m)
+    build_capped(ops, scope, None, Some(seams), None, m)
 }
 
 /// The units a pair with known seams is first traced under, before it is
@@ -319,12 +319,16 @@ const SEAM_TRACE_FIRST: u64 = 1 << 16;
 /// file's union, #550; a re-trim's table, plan 25.D), and the pairs in `seams` met along them where
 /// their first trace fails. A pair withheld there is traced whole, unless
 /// every one of its seams is tangent all along (`Seam::smooth`, plan
-/// 26.A): it answers `Uncertain` as its meeting along them did.
+/// 26.A): it answers `Uncertain` as its meeting along them did. Pairs of
+/// different operands in `glued` (a glued unite's, ryukei 37) are met
+/// along their seams first, with no first trace, and traced whole where
+/// withheld: a glue is a hint, never a refusal.
 pub(crate) fn build_capped(
     ops: &[Body],
     scope: Scope,
     pair: Option<crate::work::Scope>,
     seams: Option<&Seams>,
+    glued: Option<&Glued>,
     m: &Meter,
 ) -> Result<Table, Fail> {
     let faces: Vec<FaceRef> = ops
@@ -352,6 +356,32 @@ pub(crate) fn build_capped(
             let (a, b) = (faces[i], faces[j]);
             let meet = |m: &Meter| -> Result<FaceMeet, Failure> {
                 let trace = |m: &Meter| face_face_in((&ops[a.op], a.face), (&ops[b.op], b.face), m);
+                if a.op != b.op {
+                    let ka = (a.op, a.face);
+                    let kb = (b.op, b.face);
+                    let (key, flip) = if ka <= kb {
+                        ((ka, kb), false)
+                    } else {
+                        ((kb, ka), true)
+                    };
+                    if let Some(known) = glued.and_then(|g| g.get(&key)) {
+                        let (x, y) = if flip { (b, a) } else { (a, b) };
+                        // Along the glue's seams first, no first trace
+                        // (design 1739, Decision 3); traced whole where
+                        // withheld, never refused for being smooth
+                        // (Decision 4).
+                        return match crate::intersect::known_seam(
+                            (&ops[x.op], x.face),
+                            (&ops[y.op], y.face),
+                            known,
+                            m,
+                        ) {
+                            Ok(meet) if !flip => Ok(meet),
+                            Ok(meet) => Ok(meet.swapped()),
+                            Err(_) => trace(m),
+                        };
+                    }
+                }
                 let key = (a.face.min(b.face), a.face.max(b.face));
                 let known = seams.filter(|_| a.op == b.op).and_then(|s| s.get(&key));
                 let Some(known) = known else {
@@ -2374,6 +2404,74 @@ mod tests {
                 .collect();
             assert_eq!(ends.len(), 2);
         }
+    }
+
+    /// Two crossing blocks, and A's +x face and B's +y face, which cross.
+    fn glue_blocks() -> ([Body; 2], (FaceId, FaceId)) {
+        let a = primitive::block(OpKey(1), 2.0, 2.0, 2.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let b = primitive::block(OpKey(2), 2.0, 1.0, 1.0, &at(1.0, 0.5, 0.5))
+            .unwrap()
+            .0;
+        let facing = |body: &Body, n: Vector3, d: f64| {
+            body.faces()
+                .find(|&f| {
+                    let Some(Surface::Plane(pl)) = body.surface(body.faces[f].surface) else {
+                        return false;
+                    };
+                    let z = pl.frame().z().get();
+                    let sense = if body.faces[f].sense == crate::topo::Sense::Forward {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    (z * sense - n).length() < 1e-12
+                        && (z.dot(pl.frame().origin() - Point3::ORIGIN) * sense - d).abs() < 1e-12
+                })
+                .unwrap()
+        };
+        let fa = facing(&a, Vector3::new(1.0, 0.0, 0.0), 2.0);
+        let fb = facing(&b, Vector3::new(0.0, 1.0, 0.0), 1.5);
+        ([a, b], (fa, fb))
+    }
+
+    #[test]
+    fn no_glue_builds_the_same_table() {
+        let (ops, _) = glue_blocks();
+        let m = Meter::free(); // unmetered: a test
+        let plain = build_capped(&ops, Scope::Operands, None, None, None, &m).unwrap();
+        let empty = Glued::new();
+        let glued = build_capped(&ops, Scope::Operands, None, None, Some(&empty), &m).unwrap();
+        assert_eq!(format!("{plain:?}"), format!("{glued:?}"));
+    }
+
+    #[test]
+    fn a_withheld_glued_seam_is_traced() {
+        use crate::geom::{Curve2, Line, Line2, Point2, Vector2};
+        use crate::intersect::{Seam, SeamKind};
+        let (ops, (fa, fb)) = glue_blocks();
+        let m = Meter::free(); // unmetered: a test
+        let plain = build_capped(&ops, Scope::Operands, None, None, None, &m).unwrap();
+        // The faces cross along x = 2, y = 1.5; a seam 1 mm off it is on
+        // neither surface, so it is withheld.
+        let line2 =
+            || Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+        let seam = Seam {
+            curve: Curve::Line(
+                Line::new(Point3::new(2.001, 1.5, 0.5), Vector3::new(0.0, 0.0, 1.0)).unwrap(),
+            ),
+            interval: [0.0, 1.0],
+            tolerance: 1e-8,
+            pcurves: [(line2(), [0.0, 1.0]), (line2(), [0.0, 1.0])],
+            kind: SeamKind::Glued,
+            stopped: false,
+            capped: false,
+            smooth: true,
+        };
+        let glued: Glued = [(((0, fa), (1, fb)), vec![seam])].into();
+        let traced = build_capped(&ops, Scope::Operands, None, None, Some(&glued), &m).unwrap();
+        assert_eq!(format!("{plain:?}"), format!("{traced:?}"));
     }
 
     #[test]

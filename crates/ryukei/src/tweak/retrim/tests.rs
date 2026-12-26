@@ -2892,6 +2892,7 @@ fn ftc_07s_smooth_seam_withheld_is_not_traced_whole() {
                 Scope::Pairs(&pairs),
                 Some(crate::work::Scope::Meet),
                 Some(&seams),
+                None,
                 &m,
             )
         });
