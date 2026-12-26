@@ -267,14 +267,14 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
   - A pair the polylines miss by less than a polyline's sag is refused later, by recognition (`NotSheetAfter`).
   - `form_outline` gives the reach in closed form, with no sweep. It matches the tools' float association: `0.5·width + ((r + t) + t)` for a bead, `run + ((r + t) + t)` for an offset.
 - **Performance.**
-  - A bead takes about 25 s in release. Of that, 23.9 s is the union of its sweep with its two caps, which meet it tangentially (a sphere against a cylinder). The idea is to build sewn sheets instead (#1541).
+  - A bead took about 25 s in release, almost all of it the union of its sweep with its round caps (#1541): each bend's cylinder against its torus, tangent along the bend's arc. Since ryukei 37 the caps are glued (`kernel-booleans.md`, Glued unites). The line-arc-line round bead, round at both ends, piece and cut, takes 0.22 s on one thread on cox-worker-3. `sheet_metal_bar`'s `a_round_beads_tools_bar` holds it within 0.5 s; on `bars.yml`'s runner it read 0.258-0.260 s.
   - For comparison: an offset round a circle takes 64 ms, a flanged cut-out 39 ms, a dimple 9 ms.
   - Design 1320 sets no time for beads; the forms bar is dimples and bridges.
 - **Testing.**
   - `form/tests.rs` covers chains, sections along arcs, each piece and cut sound both ways, both bead profiles, refusals, whole circles both ways round and from any start (`chain::whole` compares within `ANGULAR_RESOLUTION`; `forward` makes one again exactly `0..2π`), and footprints meeting.
   - `tests/sheet_metal.rs` presses beads, offsets and cut-outs, recognizes, unfolds and refolds them, and checks volumes and names across sizes (release only).
   - The `beads_and_offsets` golden section holds a round bead, an offset and a flanged cut-out. No other golden moved.
-  - Every test that builds a bead's tools is ignored in debug builds, where a bead takes minutes and CI's tests time out at 300 s. That covers the unit tests and `tests/sheet_metal.rs`'s path forms; offsets and cut-outs stay. `full.yml`'s release suites run them (`--lib sheet_metal::form`, `--test sheet_metal`). The golden runs in every build.
+  - Until ryukei 37 every test that built a round bead's tools was ignored in debug builds, where a bead took minutes. They run in debug again, each in seconds (the slowest, `a_path_forms_outline_reaches_as_its_tools_do`, 17.8 s on cox-worker-3). Only the tests that run the old traced union stay release only.
   - Seeded parts (`sheet_metal_bytes`) now press up to two dimples or bridges before the unfold, cut and refold. The trip renames each form through the journals and recognizes it again: 9 of 59 held parts are formed.
 - **Limits.**
   - Open ends came in ryucad 45.A (#1538): see below. Square and ramp bead ends are 45.B's.
@@ -290,7 +290,7 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **The flat.** A rim loop's pieces between runs bordering a form, each run bounded by open faces, are joined end to start across the form's mouth by a straight segment naming the open face: the blank's straight edge. A bead across a plate splits its side in two, so pieces join across loops.
 - **Footprints** end on the wall; `form_footprint` gives the polygon and its sides on the wall.
 - **Names.** An end's kind changes nothing at the other end; along the sweep only the leads, which merge with a cap's (and into the plate when pressed).
-- **Timings** (release, cox-worker-2, one thread, quiet machine): `form` takes 4.4-5.3 ms for a bead open at both ends, 33 ms for a line-arc-line bead open at both ends and 30-31 ms for a strip open along the edge; a bead with one round end takes 3.5-4.9 s, which is its cap (#1541). ryucad's forms bar: cold 16.9 s against the kernel's 15.9 s (ratio 1.07, bar 1.5), warm `flat.get` 3 ms.
+- **Timings** (release, cox-worker-2, one thread, quiet machine): `form` takes 4.4-5.3 ms for a bead open at both ends, 33 ms for a line-arc-line bead open at both ends and 30-31 ms for a strip open along the edge; a bead with one round end took 3.5-4.9 s then, which was its cap (#1541; glued since ryukei 37). ryucad's forms bar: cold 16.9 s against the kernel's 15.9 s (ratio 1.07, bar 1.5), warm `flat.get` 3 ms.
 - **`FormIn`'s `Debug`** leaves out an empty `open`, so models of closed forms hash as before.
 
 ## Square and ramp ends (decided in ryucad 45.B, design 1386)
@@ -304,6 +304,6 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Footprints** are square across a square or ramp end at its reach; `form_footprint` gives them.
 - **Fitting.** `bead_end_axes` gives, past each end, where its level end bends' axes cross the path's line: a square end's half section's arc centres; a ramp's floor bend at `-r tan(φ/2)` and mouth bend at `run + (r + t) tan(φ/2)`, standing up or down.
 - **Names.** An end's kind changes no name at the other end: a square start keeps its faces when the end goes from square to ramp.
-- **Timings** (release, cox-worker-2, one thread, median of three, another session's single-threaded test beside it): a 60 mm bead's tools (piece and cut) take 105-110 ms square at both ends, 111-119 ms square and ramped (45 or 30 deg), 113-126 ms ramped at both ends, flat or round, up or down; a round bead square at both 140-162 ms. A round end on the same bead takes 3.7-3.8 s (#1541). The press adds 0-20 ms.
+- **Timings** (release, cox-worker-2, one thread, median of three, another session's single-threaded test beside it): a 60 mm bead's tools (piece and cut) take 105-110 ms square at both ends, 111-119 ms square and ramped (45 or 30 deg), 113-126 ms ramped at both ends, flat or round, up or down; a round bead square at both 140-162 ms. A round end on the same bead took 3.7-3.8 s then (#1541; glued since ryukei 37). The press adds 0-20 ms.
 - **Goldens.** ryukei's `bead_ends` section is new (a round bead square at both ends, a flat one standing down ramped then square, a round bead open then square beside an offset strip); nothing else moved.
 
