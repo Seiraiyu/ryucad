@@ -159,3 +159,21 @@ Plan 1682 (design 1512, phase 8).
   - The band where they stay within tolerance is about √(2·tol·R) long, against a touch of `OVERLAP`·tol. The subdivision spends `MEET_CELLS` there, and `events::meet` halves.
   - The design's disc shrinks to the resolution at a tangency, and an injectivity certificate fails there, so neither settles it.
   - A tangency-aware certificate that keeps the touch, overlap and unsure events is the next speed item. Its diagnosis is on #608.
+
+## Tangent ends met at once (decided in ryukei 36.E, #2035)
+
+Plan 1727 (design 1708, phase 6), the step 31.E deferred.
+
+- **The case.** Where a silhouette ends on its rim, its image ends on the rim's image, tangent to it. The two stay within the tolerance over a band about `√(2·tol/Δκ)` long (2e-4 at the race's median, 1.4e-3 at its least), against a touch's `OVERLAP`·tol. On main the subdivision spent `MEET_CELLS` on the band's edge and `events::meet` halved. That was 242 of the race's 283 pairs over 10 ms and 25.2 s of `Meet`'s 30.4 s (cox-worker-3, one thread); 8 of its 11 unsure pairs were this case.
+- **The certificate** (`project::tangent::tangent_end`). It is tried in `meet` before the subdivision, for an end of either image lying on the other's interior. Floats only choose the candidate (a projection within `tol`, tangents within a sine of 1e-4), the frame `e`, `n` at the shared point `Q`, and a ladder of neighbourhoods. Everything else is an interval range of a Bernstein polynomial of `Chain2`'s pieces, in homogeneous coordinates `(x̂, ŷ, W)` in that frame:
+  - both images are graphs over `e`: `D = x̂'W − x̂W'` is one-signed on every sixteenth of every piece;
+  - `a`'s neighbourhood reaches past `b`'s x-extent on both sides, by 4·tol and the slack;
+  - `h = f_b − f_a` has `h''` one-signed, from the hulls of `K W³ / D³` (`K = det(H, H', H'')`), with least magnitude `μ`;
+  - `|h(0)| + h'(0)²/(2μ) ≤ tol`, from the hulls of a short stretch of `a` straddling `x = 0` and of `b`'s first control points;
+  - at `b`'s far end, `μx²/2 − |h(0)| − |h'(0)||x| > tol`.
+
+  So the curves come within the tolerance over `U × T` only in one band at `Q`. That band is one touch, at `Q`, however long it is: a tangency at an end is a touch, not an overlap. `TangentEnd::band` is `√(2·tol/μ)`.
+- **The rest.** `a` outside its neighbourhood against all of `b`, and `a`'s neighbourhood against `b` outside its own, go to `view_crossings_in`. If any of them is uncertain, the pair is met exactly as before. No candidate, no certificate, no change.
+- **Lengths move, by rule.** The touch is now at the shared point, where the silhouette ends and the rim's visibility changes. Main's was the Newton middle of the band's cells, up to about 1e-4 away, or an unsure stretch, or nothing. So a short stretch of rim or silhouette can change from hidden to visible or back. The coxswain's rule, the accepted reading of the design's "lengths unchanged": a body's visible and hidden lengths may each move by at most the sum, over its certified tangent ends, of each curve's distance from main's touch to `Q` (or from the far end of main's unsure stretch about it; the band's half-width where main made no touch), plus 1e-9 relative; its uncertain length may only fall; the same bodies draw and refuse. It was checked for every body with a scratch probe (branch `scratch/ryukei-36e-lengths`): 96 bodies changed, none past its bound, the largest at half of it.
+- **Figures** (cox-worker-3, one thread, release, main 55b8b1f38): the race 73.8 s to 51.2 s; `Meet` 30.4 s to 8.9 s; 1,625 pairs certified. The uncertain length went from 1.580e-2 to 1.442e-2: 23 bodies to zero, body 320 halved, none up. The 3 unsure pairs left are body 205's lines along splines, not tangent ends. Body 205 is the slowest `Meet` left, 5.1 s.
+- **Tests.** `project::tangent`'s unit tests (a parabola ending on a circle, either order, reversed ranges; equal curvatures, a crossing end, an end off the rim, an end-to-end join refused); `events`' `a_silhouette_ending_tangent_on_its_rim_is_met_at_once` and `a_tangent_end_and_a_crossing_beyond_it_are_both_found`; `hidden_lines`' `race_tangent_ends_leave_nothing_unsure` (release).
