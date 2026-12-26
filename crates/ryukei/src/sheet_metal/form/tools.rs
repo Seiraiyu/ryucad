@@ -696,7 +696,64 @@ fn closed_ends(
     if caps.is_empty() {
         return Ok(body);
     }
-    joined(key, &body, &caps)
+    // Each round cap glued to the sweep's end face it stands on: the
+    // faces either side of their shared section meet along it as known
+    // seams, not traced (ryukei 37, #1541: a bend's cylinder against its
+    // torus traced for about 3 s). A glue whose faces aren't found is
+    // left out, and its cap is united as any other.
+    let mut glue = Vec::new();
+    for (i, (k, cap)) in caps.iter().enumerate() {
+        let (p, t) = match *k {
+            1 if close[0] == Close::Round => (p0, t0),
+            2 if close[1] == Close::Round => (p1, t1),
+            _ => continue,
+        };
+        let (target_faces, tool_faces) = (end_faces(&body, p, t), end_faces(cap, p, t));
+        if !target_faces.is_empty() && !tool_faces.is_empty() {
+            glue.push(crate::intersect::Glue {
+                tool: i + 1,
+                target_faces,
+                tool_faces,
+            });
+        }
+    }
+    if glue.is_empty() || join_only() {
+        return joined(key, &body, &caps);
+    }
+    glued_join(key, &body, &caps, &glue)
+}
+
+// The old join, for tests comparing glued caps with it (ryukei 37).
+#[cfg(test)]
+thread_local!(pub(crate) static JOIN_ONLY: core::cell::Cell<bool> = const { core::cell::Cell::new(false) });
+
+#[cfg(test)]
+fn join_only() -> bool {
+    JOIN_ONLY.with(core::cell::Cell::get)
+}
+
+#[cfg(not(test))]
+fn join_only() -> bool {
+    false
+}
+
+/// [`joined`] with `glue` ([`crate::boolean::unite_glued`]): one body
+/// under the piece's part 3, each cheek its part's tool.
+fn glued_join(
+    piece: OpKey,
+    body: &Body,
+    cheeks: &[(u128, Body)],
+    glue: &[crate::intersect::Glue],
+) -> Result<Body, Error> {
+    let tools: Vec<Tool<'_>> = cheeks
+        .iter()
+        .map(|(k, b)| Tool {
+            key: ToolKey(part(piece, *k).0),
+            body: b,
+            place: Rigid::IDENTITY,
+        })
+        .collect();
+    Ok(crate::boolean::unite_glued(part(piece, 3), body, &tools, glue)?.0)
 }
 
 /// The rectangle `[a0, a1] × [b0, b1]` as a loop.
