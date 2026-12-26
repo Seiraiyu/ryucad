@@ -320,10 +320,14 @@ pub fn design_with(
         pcb,
         scope: model.scope.clone(),
     };
+    // A cancel is taken between every phase before the write (#2113):
+    // the plan, via-in-pad and findings can outlast the read.
+    job.check()?;
     let mut planned = {
         let _s = crate::profile::stage("import.plan");
         super::write::plan(session, &name, &model, &opts)?
     };
+    job.check()?;
     let built = {
         let _s = crate::profile::stage("import.via_in_pad");
         super::carried::via_in_pad(session, &name, &model, &opts, &mut planned)?
@@ -351,10 +355,12 @@ pub fn design_with(
     for (p, b) in &planned.blobs {
         written.insert(p.clone(), hash(b));
     }
+    job.check()?;
     let findings = {
         let _s = crate::profile::stage("import.findings");
         super::carried::of_planned(session, &name, &model, &opts, &planned, built)?
     };
+    job.check()?;
     let rec = Record {
         findings,
         source: model.kind,
@@ -494,6 +500,7 @@ pub(crate) fn again(
             None => read(&path, job)?,
         }
     };
+    job.check()?;
     let base = super::write::baseline(r);
     let planned = {
         let _s = crate::profile::stage("import.again.plan");
@@ -531,6 +538,7 @@ pub fn update_with(
         let _s = crate::profile::stage("import.again");
         again(session, &id, &r, job, read)?
     };
+    job.check()?;
     // The same waivers the import wrote (ryueda 23.C), before the source's
     // files are compared with ours.
     let built = {
@@ -626,6 +634,7 @@ pub fn update_with(
         w.0.push((attrs.to_owned(), Some(text)));
     }
     drop(compare);
+    job.check()?;
     // ryueda 23.E (#1686): the source planned what the record says it
     // wrote, layouts aside (no check reads them), so the boards are as the
     // record judged them: its findings are kept.
@@ -636,6 +645,7 @@ pub fn update_with(
             let _s = crate::profile::stage("import.findings");
             super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
         };
+    job.check()?;
     let rec = Record {
         findings,
         source: r.source,
