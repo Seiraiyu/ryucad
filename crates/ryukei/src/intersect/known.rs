@@ -133,14 +133,11 @@ pub(crate) fn glued_seams(ops: &[Body], glue: &[Glue], m: &Meter) -> Result<Glue
                 // One line or circle over one stretch needs no reach
                 // search (its pcurves are certified after); anything
                 // else, `along_rims`' pairing.
-                let gap = if same_stretch((ta, ea), (tb, eb)) {
-                    0.0
-                } else {
-                    let Some(gap) = edges_together((ta, ea), (tb, eb), &stop) else {
-                        continue;
-                    };
-                    gap
-                };
+                if !same_stretch((ta, ea), (tb, eb))
+                    && edges_together((ta, ea), (tb, eb), &stop).is_none()
+                {
+                    continue;
+                }
                 let across = |b: &Body, e: EdgeId, glued: &[FaceId]| {
                     b.edge_fins(e).find_map(|fin| {
                         let face = b.loops[b.fins[fin].loop_].face;
@@ -153,7 +150,7 @@ pub(crate) fn glued_seams(ops: &[Body], glue: &[Glue], m: &Meter) -> Result<Glue
                 ) else {
                     continue;
                 };
-                if let Some(seam) = glued_seam((ta, ea, fa_fin, fa), (tb, eb, fb_fin, fb), gap, m) {
+                if let Some(seam) = glued_seam((ta, ea, fa_fin, fa), (tb, eb, fb_fin, fb), m) {
                     let key = ((0, fa), (g.tool, fb));
                     out.entry(key).or_default().push(seam);
                 }
@@ -168,7 +165,6 @@ pub(crate) fn glued_seams(ops: &[Body], glue: &[Glue], m: &Meter) -> Result<Glue
 fn glued_seam(
     (ta, ea, fa_fin, fa): (&Body, EdgeId, FinId, FaceId),
     (tb, eb, fb_fin, fb): (&Body, EdgeId, FinId, FaceId),
-    gap: f64,
     m: &Meter,
 ) -> Option<Seam> {
     let (sa, sb) = (surface_of((ta, fa)).ok()?, surface_of((tb, fb)).ok()?);
@@ -194,10 +190,8 @@ fn glued_seam(
             .map(|pc| (b.curves2[pc.curve].clone(), pc.map))
     };
     let pa = pcurve(ta, fa_fin)?;
-    // The edges' own tolerances: `gap` is the reach `edges_together`
-    // proved them within, not how far apart they are, and `branch`
-    // certifies both pcurves against their surfaces after.
-    let _ = gap;
+    // The edges' own tolerances, not the reach they were paired within:
+    // `branch` certifies both pcurves against their surfaces after.
     let mut tolerance = x.tolerance.get().max(y.tolerance.get());
     let pb = match (pcurve(tb, fb_fin), reparam(ca, cb, x.interval, y.interval)) {
         (Some((c2, [m0, m1])), Some((c, s))) => (c2, [m0 + m1 * c, m1 * s]),
