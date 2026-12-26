@@ -3679,6 +3679,69 @@ fn the_rp2040s_search_is_recorded() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1731's bar (ryueda 24.A, question 2469): round 3's N_JP6_2,
+/// JP6/2 to SW2/1 across the open round-3 board (the committed
+/// `rp2040-searched-open` CLI fixture), searched over top, bottom and in2
+/// and routed, a dry run through a warm daemon, worst of five, under 3.5 s
+/// (5.3 s to refuse it before 24.A). The design's 1 s was re-baselined by
+/// the owner's choice (A) for 24.A: 2.99 to 3.10 s at 12dcfa95e, 1.97 to
+/// 2.00 s at 6a9109500 on bars.yml; #2119 takes it back to 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_board_crossing_search_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/rp2040-searched-open");
+    copy_dir(&fixture, dir.path());
+    let board = dir.path().join("board");
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let args = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "JP6/2",
+        "--to",
+        "SW2/1@p1",
+        "--search-layers",
+        "top,bottom,in2",
+    ];
+    let mut worst = Duration::ZERO;
+    let mut searched = serde_json::Value::Null;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&args);
+        worst = worst.max(t.elapsed());
+        assert!(v["searched"].is_object(), "the route as asked passed: {v}");
+        searched = v["searched"].clone();
+    }
+    println!("JP6/2 to SW2/1 across the board, worst {worst:?}; searched {searched}");
+    ryueda(&["daemon", "stop"]);
+    // The owner's choice A (ryueda 24.A): 3.5 s until #2119 reaches 1 s.
+    assert!(worst < bar(Duration::from_millis(3_500)), "{worst:?}");
+}
+
+/// `from`'s files and folders copied into `to`.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
 /// Design 1036's router bar (ryueda 8.A): `ryu_route::route::route` alone
 /// on `Spec::bar()`'s board, routing a deleted track's connection, in
 /// 20 ms, worst of five.

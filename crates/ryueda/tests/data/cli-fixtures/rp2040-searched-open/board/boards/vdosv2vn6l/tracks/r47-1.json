@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "kind": "ryueda.track",
+  "layer": "bottom",
+  "net": "xout",
+  "points": [
+    [
+      28850000,
+      11090000
+    ],
+    [
+      29600000,
+      11090000
+    ]
+  ],
+  "width_nm": 150000
+}

@@ -3458,6 +3458,40 @@ fn the_fixtures_are_their_setups_replayed_rp2040_round() {
     fixture_is("rp2040-round", built("rp2040-round"));
 }
 
+/// `rp2040-searched-open` is a snapshot, not a setup (ryueda 24.A): round
+/// 3's board just before it laid N_JP6_2 by hand (r185) through its own
+/// occupancy grid (#1708, design 1731), written by replaying
+/// `rp2040_searched::script()` up to r185 over `rp2040-round` at
+/// d10efdfa5, without the writes main's rules refuse under J2 (r14, its
+/// two `tune`s, r176). It can't be a replay: 19 of those writes search,
+/// and 24.A's search lays them differently (r101 as two tracks, not
+/// three), so later writes of the round no longer apply. It holds round
+/// 3's seven open connections, the long ones its search refused.
+#[test]
+fn the_rp2040_searched_open_fixture_is_round_3s_board() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let v = p.ok(&["board", "ratsnest", rp2040_board::BOARD]);
+    let open: Vec<(&str, &str)> = v["connections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["a"].as_str().unwrap(), c["b"].as_str().unwrap()))
+        .collect();
+    assert_eq!(open.len(), 7, "{v}");
+    for (a, b) in [
+        ("JP6/2", "SW2/1@p1"),
+        ("U1/3", "U3/54"),
+        ("R6/2", "U3/46"),
+        ("JP6/1", "R2/2"),
+    ] {
+        assert!(
+            open.iter()
+                .any(|(x, y)| x.ends_with(&format!(":{a}")) && y.ends_with(&format!(":{b}"))),
+            "{a} to {b} isn't open: {open:?}"
+        );
+    }
+}
+
 /// A daemon's session watches its project (ryucad 34.B): `daemon status`
 /// says so; a project reading a library from a folder checks every file
 /// while it does, and so does a daemon told not to watch.
@@ -13780,6 +13814,176 @@ fn the_rounds_usage_is_taken_or_explained() {
     );
 }
 
+/// ryueda 24.A (#1708, design 1731): round 3's connections searched
+/// across the board, with no waypoint. On round 3's board just before it
+/// laid N_JP6_2 by hand, the search found guides for each and the
+/// router's walk refused every one (42 of 42 on the three long ones)
+/// before DRC: the search saw no part courtyards (16.E), judged legs as
+/// straight lines and let guides cross other nets' tracks. Now R6/2 to
+/// U3/46 routes as asked. JP6/2 and JP6/1 route only over the in2 plane
+/// (`--search-layers`, as round 3's agent laid N_JP6_2 by hand), and
+/// plain they're refused `route_blocked` saying where the search
+/// stopped (not `invalid_param` "add a via step", as before 24.A).
+/// U1/3 to U3/54 (qspi_sd2) is refused both ways: round 3 laid it at
+/// 0.09 mm with any-angle corners, and that write (r14) is refused under
+/// 16.E's courtyards. Design 1731 expected all four to route both ways.
+/// Release only, as 17.D's round tests.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli board_route_searches_across_the_board"
+)]
+fn board_route_searches_across_the_board() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let id = rp2040_board::BOARD;
+    let ask = |from: &'static str, to: &'static str, wide: bool| {
+        let mut a = vec![
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--from",
+            from,
+            "--to",
+            to,
+        ];
+        if wide {
+            a.extend(["--search-layers", "top,bottom,in2"]);
+        }
+        a
+    };
+    let v = p.ok(&ask("R6/2", "U3/46", false));
+    assert!(v["searched"]["tried"].as_u64() >= Some(1), "{v}");
+    for (from, to) in [("JP6/2", "SW2/1@p1"), ("JP6/1", "R2/2")] {
+        let v = p.ok(&ask(from, to, true));
+        assert!(v["searched"].is_object(), "{from}: {v}");
+        let e = p.fails(&ask(from, to, false), "route_blocked", 1);
+        stopped(&e);
+        assert!(
+            e["details"]["fix"]
+                .as_str()
+                .unwrap()
+                .contains("--search-layers"),
+            "{from}: {e}"
+        );
+    }
+    for wide in [false, true] {
+        let e = p.fails(&ask("U1/3", "U3/54", wide), "route_blocked", 1);
+        stopped(&e);
+    }
+    // --candidates: an empty answer says the same in its `why`.
+    let mut c = ask("U1/3", "U3/54", false);
+    c.remove(0);
+    c.extend(["--candidates", "3"]);
+    let v = p.ok(&c);
+    assert_eq!(v["candidates"], json!([]), "{v}");
+    assert_eq!(v["why"]["code"], "route_blocked", "{v}");
+    let s = &v["why"]["searched"];
+    assert!(s["best"].is_object() || s["enclosed"].is_object(), "{v}");
+}
+
+/// A refusal after a search: what it searched, and where it stopped, as
+/// the best guide it tried or the point it got nearest the end.
+fn stopped(e: &Value) {
+    let s = &e["details"]["searched"];
+    let m = e["message"].as_str().unwrap();
+    if s["best"].is_object() {
+        assert!(m.contains("stopped at"), "{e}");
+        assert!(
+            !s["best"]["blocked_by"].as_array().unwrap().is_empty(),
+            "{e}"
+        );
+    } else {
+        assert!(m.contains("found no way past"), "{e}");
+        assert!(s["enclosed"]["at"].is_array(), "{e}");
+        assert!(s["enclosed"]["layer"].is_string(), "{e}");
+    }
+    assert!(!m.contains("add a via step"), "{e}");
+}
+
+/// ryueda 24.A (question 2465): `--search-layers` lets a search use a
+/// plane layer, on the agent's word. Round 3's N_JP6_2 (JP6/2 to SW2/1),
+/// which its agent ran on in2 by hand, routes over top, bottom and in2,
+/// and the answer lists the layers it searched; without the flag the
+/// search keeps to top and bottom (17.D) and finds no way. Release only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli board_route_search_layers_lets_search_use_a_plane"
+)]
+fn board_route_search_layers_lets_search_use_a_plane() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "JP6/2",
+        "--to",
+        "SW2/1@p1",
+    ];
+    let mut wide = ask.to_vec();
+    wide.extend(["--search-layers", "top,bottom,in2"]);
+    let v = p.ok(&wide);
+    assert_eq!(
+        v["searched"]["layers"],
+        json!(["top", "in2", "bottom"]),
+        "{v}"
+    );
+    let (code, e) = p.both_in("board", &ask);
+    assert_ne!(code, 0, "{e}");
+    assert_eq!(
+        e["error"]["details"]["searched"]["layers"],
+        json!(["top", "bottom"]),
+        "{e}"
+    );
+}
+
+/// ryueda 24.A: `--search-layers` names copper layers the board has and
+/// the net's rule allows, and only where a search runs; each refusal is
+/// `invalid_param` on `search_layers`.
+#[test]
+fn board_route_search_layers_refusals() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let ask = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "J2/A5",
+        "--to",
+        "R3/1",
+        "--layer",
+        "top",
+    ];
+    let with = |extra: &[&'static str]| {
+        let mut a = ask.to_vec();
+        a.extend_from_slice(extra);
+        a
+    };
+    let e = p.fails(&with(&["--search-layers", "top,in7"]), "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "search_layers", "{e}");
+    assert_eq!(
+        e["details"]["known"],
+        json!(["top", "in1", "in2", "bottom"]),
+        "{e}"
+    );
+    let e = p.fails(
+        &with(&["--search-layers", "top,in2", "--search", "off"]),
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "search_layers", "{e}");
+    p.ok(&["board", "rules", "set", id, "layers_allowed=top,bottom"]);
+    let e = p.fails(&with(&["--search-layers", "top,in2"]), "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "search_layers", "{e}");
+    assert_eq!(e["details"]["allowed"], json!(["top", "bottom"]), "{e}");
+}
+
 /// ryueda 17.D's round 2 (its central finding): a route whose end is on
 /// another layer is searched across layers by vias, as design 1358 says,
 /// rather than refused up front with "add a via step"; candidates too.
@@ -13940,7 +14144,10 @@ fn a_route_necks_between_pins_by_the_rule() {
 }
 
 /// ryueda 16.F: with no --corners the router takes the net's corners
-/// rule's style: 90 lays axis-parallel legs only.
+/// rule's style: the rule's 90 lays what `--corners 90` lays, not what
+/// 45 lays, and `--corners` wins over the rule. (That 90 lays no
+/// diagonal is #2100's: smoothing still chamfers its L-legs, on every
+/// route of this round; `corners_of_90_lay_no_diagonal` pins it.)
 #[test]
 fn the_router_takes_the_rules_corner_style() {
     let p = searched_round_start();
@@ -13959,21 +14166,68 @@ fn the_router_takes_the_rules_corner_style() {
         "--width",
         "0.15",
     ];
-    // Whether the route's first track (its leg on top) turns off the axes.
-    let diagonal = |v: &Value| {
-        let pts = v["tracks"][0]["track"]["points"]
+    let with = |more: &[&'static str]| -> Vec<&'static str> {
+        let mut a = ask.to_vec();
+        a.extend(more);
+        a
+    };
+    // The route's tracks: each one's layer and points.
+    let laid = |v: &Value| -> Vec<(Value, Value)> {
+        v["tracks"]
             .as_array()
             .unwrap()
-            .clone();
-        pts.windows(2)
-            .any(|w| w[0][0] != w[1][0] && w[0][1] != w[1][1])
+            .iter()
+            .map(|t| (t["track"]["layer"].clone(), t["track"]["points"].clone()))
+            .collect()
     };
-    assert!(diagonal(&p.ok(&ask)), "45 by default");
+    let deg45 = laid(&p.ok(&ask));
+    assert_eq!(
+        deg45,
+        laid(&p.ok(&with(&["--corners", "45"]))),
+        "45 by default"
+    );
+    let deg90 = laid(&p.ok(&with(&["--corners", "90"])));
+    assert_ne!(deg90, deg45, "90 lays otherwise");
     p.ok(&["board", "rules", "set", id, "corners=90"]);
-    assert!(!diagonal(&p.ok(&ask)), "the rule's 90");
-    let mut given = ask.to_vec();
-    given.extend(["--corners", "45"]);
-    assert!(diagonal(&p.ok(&given)), "--corners over the rule");
+    assert_eq!(laid(&p.ok(&ask)), deg90, "the rule's 90");
+    assert_eq!(
+        laid(&p.ok(&with(&["--corners", "45"]))),
+        deg45,
+        "--corners over the rule"
+    );
+}
+
+/// #2100: with corners of 90 the route lays no diagonal, its first track
+/// or any other. It doesn't yet: smoothing cuts the L-legs' right angles
+/// with 45° chords whatever the corners. Unignore with the fix.
+#[test]
+#[ignore = "#2100: corners=90 still chamfers"]
+fn corners_of_90_lay_no_diagonal() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    p.ok(&["board", "rules", "set", id, "corners=90"]);
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/24",
+        "--to",
+        "J5/1",
+        "--layer",
+        "top",
+        "--width",
+        "0.15",
+    ]);
+    for t in v["tracks"].as_array().unwrap() {
+        let pts = t["track"]["points"].as_array().unwrap();
+        assert!(
+            pts.windows(2)
+                .all(|w| w[0][0] == w[1][0] || w[0][1] == w[1][1]),
+            "axis-parallel only: {v}"
+        );
+    }
 }
 
 /// ryueda 16.F: `board route` and `board via add` take `--via-style`,

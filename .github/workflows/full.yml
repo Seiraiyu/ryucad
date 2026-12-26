@@ -389,6 +389,10 @@ jobs:
       # In1 drops that layer (release only, as the board's replay is).
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
+      # Plan 24.A: route's search across the RP2040's board, and over a
+      # plane --search-layers names (release only, as the board's replay is).
+      - if: matrix.part != 1
+        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane
       # Plan 12.F: design review on the RP2040, clean and with the review
       # round's eight seeded faults (release only, as the board's replay is).
       - if: matrix.part != 1

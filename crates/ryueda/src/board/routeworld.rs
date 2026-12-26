@@ -52,6 +52,9 @@ pub struct RouteWorld<'a> {
     shoving: bool,
     /// The shapes' tracks and vias by ID, built when a shove first asks.
     by_id: std::cell::OnceCell<(BTreeMap<String, usize>, BTreeMap<String, usize>)>,
+    /// [`Clearances::reach`], worked out once: it reads every net's rules
+    /// (ryueda 24.A: a search asked it once a cell).
+    reach: std::cell::OnceCell<Nm>,
     /// The widest mask opening's change of any pad (ryueda 16.B).
     widest_mask: Nm,
     /// Whether courtyards are obstacles at all (ryueda 16.E): only for
@@ -102,6 +105,7 @@ impl<'a> RouteWorld<'a> {
             copper_layers,
             shoving: false,
             by_id: std::cell::OnceCell::new(),
+            reach: std::cell::OnceCell::new(),
             widest_mask: check
                 .shapes
                 .pads
@@ -636,6 +640,12 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
 }
 
 impl Clearances<RouteKey> for RouteWorld<'_> {
+    /// A part's courtyard under `warn`, which `two_pass` crosses when the
+    /// first pass is refused (ryueda 16.E): a cost to the search.
+    fn soft(&self, other: &Item<RouteKey>) -> bool {
+        self.soft_courtyard(&other.key)
+    }
+
     fn need(&self, net: u32, other: &Item<RouteKey>, layer: usize) -> Nm {
         let rules = &self.check.rules;
         let mine = self.name(net);
@@ -768,6 +778,14 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
     }
 
     fn reach(&self) -> Nm {
+        *self.reach.get_or_init(|| self.reach_now())
+    }
+}
+
+impl RouteWorld<'_> {
+    /// The farthest any clearance reaches: what [`Clearances::reach`]
+    /// caches.
+    fn reach_now(&self) -> Nm {
         let p = &self.check.preset;
         [
             self.check.rules.widest_clearance(),

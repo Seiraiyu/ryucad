@@ -118,6 +118,8 @@ fn search(a: &Ask) -> Search {
             P::new(22_000_000, 10_000_000),
         ),
         candidates: 3,
+        corners: a.corners,
+        posture: a.posture,
     }
 }
 
@@ -187,4 +189,50 @@ fn guides_rescue_refused_routes_and_are_alike_on_any_thread_count() {
     println!("search props: 256 worlds, {refused} refused as asked, {rescued} rescued by a guide");
     assert!(refused > 0);
     assert!(rescued * 4 >= refused * 3, "{rescued} of {refused}");
+}
+
+/// ryueda 24.A (design 1731): every guide the search returns is laid by
+/// the walk. A guide the router's walk refuses (`Blocked`, `Ambiguous`,
+/// `NoRoom`) means the search and the walk saw the board differently: on
+/// round 3's RP2040 board 42 of 42 guides on its long connections were.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryu-route --release --test search_props"
+)]
+fn every_guide_the_search_returns_is_walked() {
+    use ryu_route::walk::Refusal;
+    let mut refused: Vec<String> = Vec::new();
+    let mut guides_seen = 0;
+    for seed in 0..256 {
+        let w = world(seed);
+        let a = ask();
+        if route(&a, &w, &F).is_ok() {
+            continue;
+        }
+        let (gs, _) = guides(&search(&a), &w, &F);
+        for (k, g) in gs.iter().enumerate() {
+            guides_seen += 1;
+            let mut t = a.clone();
+            t.steps = g.steps.clone();
+            if let Err(e) = route(&t, &w, &F)
+                && matches!(
+                    e,
+                    Refusal::Blocked { .. } | Refusal::Ambiguous { .. } | Refusal::NoRoom { .. }
+                )
+            {
+                refused.push(format!("seed {seed} guide {k}: {e:?}"));
+            }
+        }
+    }
+    println!(
+        "search props: {guides_seen} guides, {} refused by the walk",
+        refused.len()
+    );
+    assert!(
+        refused.is_empty(),
+        "{} guides refused by the walk; first: {:?}",
+        refused.len(),
+        &refused[..refused.len().min(5)]
+    );
 }

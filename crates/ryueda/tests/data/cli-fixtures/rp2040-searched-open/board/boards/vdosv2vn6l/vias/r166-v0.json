@@ -1,0 +1,11 @@
+{
+  "at": [
+    7350000,
+    9050000
+  ],
+  "diameter_nm": 600000,
+  "drill_nm": 300000,
+  "format": 1,
+  "kind": "ryueda.via",
+  "net": "n_j2_b5"
+}

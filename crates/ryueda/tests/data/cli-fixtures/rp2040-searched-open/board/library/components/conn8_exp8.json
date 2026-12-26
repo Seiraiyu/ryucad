@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "header_2x04"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "J",
+  "symbol": {
+    "id": "conn8"
+  },
+  "value": "EXP8"
+}

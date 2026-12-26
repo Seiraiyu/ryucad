@@ -3118,11 +3118,18 @@ enum BoardCmd {
         /// (the first by default).
         #[arg(long = "via-style", value_name = "ID")]
         via_style: Option<String>,
+        /// The layers a search (and --candidates) may lay the route on,
+        /// comma-separated (top,bottom,in2), a plane layer included: the
+        /// one way to search on an inner layer another net's pour holds.
+        /// The start's layer and an end's are always searched; the net's
+        /// `layers_allowed` rule still holds.
+        #[arg(long = "search-layers", value_name = "L,…")]
+        search_layers: Option<String>,
         /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?, search_layers?}; integers are nanometres, strings lengths.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style", "search_layers"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -8783,7 +8790,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, ops, expect, order,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, search_layers, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8809,6 +8816,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
                         candidates: *candidates,
                         via_style: via_style.clone(),
+                        search_layers: search_layers
+                            .as_deref()
+                            .map(|l| l.split(',').map(|s| s.trim().to_owned()).collect()),
                     })
                 }
             };
