@@ -12,6 +12,8 @@ pub mod breakout;
 pub mod buck;
 #[path = "../../../ryueda/tests/support/buck_board.rs"]
 pub mod buck_board;
+#[path = "../../../ryueda/tests/support/buck_models.rs"]
+pub mod buck_models;
 #[path = "../../../ryueda/tests/support/buck_parts.rs"]
 pub mod buck_parts;
 #[path = "../../../ryueda/tests/support/draw.rs"]
@@ -227,6 +229,88 @@ pub fn ryueda_exe() -> PathBuf {
         assert!(cmd.status().unwrap().success(), "cargo build -p ryueda");
     }
     exe
+}
+
+/// The `ryucad` beside this test's profile, built once per test process
+/// unless `RYUCAD_TEST_PREBUILT` says it is there (CI's archive holds
+/// it): the mesher the 3D tile's models are meshed by (ryueda 19.F).
+pub fn ryucad_exe() -> PathBuf {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            let profile = std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_owned();
+            let exe = profile.join(format!("ryucad{}", std::env::consts::EXE_SUFFIX));
+            if std::env::var("RYUCAD_TEST_PREBUILT").is_ok_and(|v| !v.is_empty()) {
+                assert!(
+                    exe.is_file(),
+                    "RYUCAD_TEST_PREBUILT, but no {}",
+                    exe.display()
+                );
+                return exe;
+            }
+            let mut cmd = Command::new(env!("CARGO"));
+            cmd.args(["build", "-p", "ryucad", "--bin", "ryucad"]);
+            match profile.file_name().and_then(|n| n.to_str()) {
+                Some("debug") | None => {}
+                Some("release") => {
+                    cmd.arg("--release");
+                }
+                Some(other) => {
+                    cmd.args(["--profile", other]);
+                }
+            }
+            for (k, _) in std::env::vars() {
+                if k.starts_with("CARGO_PKG_")
+                    || k.starts_with("CARGO_MANIFEST_")
+                    || k.starts_with("CARGO_BIN_EXE_")
+                    || [
+                        "CARGO_CRATE_NAME",
+                        "CARGO_PRIMARY_PACKAGE",
+                        "CARGO_TARGET_TMPDIR",
+                    ]
+                    .contains(&k.as_str())
+                {
+                    cmd.env_remove(k);
+                }
+            }
+            assert!(cmd.status().unwrap().success(), "cargo build -p ryucad");
+            exe
+        })
+        .clone()
+}
+
+/// The buck as [`buck_board`] lays it out, its footprints given STEP
+/// models (`buck_models`: the inductor, the regulator, the capacitors),
+/// in a folder of its own.
+pub fn buck_modelled(name: &str) -> PathBuf {
+    let board = shared().join(name);
+    let _ = std::fs::remove_dir_all(&board);
+    std::fs::create_dir_all(&board).unwrap();
+    cli(&board, &["init"]);
+    for (path, text) in buck_models::footprints() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    }
+    for (path, bytes) in buck_models::models() {
+        let at = board.join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    }
+    for args in buck::script()
+        .into_iter()
+        .chain(buck_parts::script())
+        .chain(buck_board::script())
+    {
+        cli(&board, &args.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    std::fs::canonicalize(board).unwrap()
 }
 
 pub fn daemon() -> &'static Daemon {
@@ -551,4 +635,67 @@ pub fn rp2040_in_git(name: &str) -> PathBuf {
         cli(&board, &args);
     }
     std::fs::canonicalize(board).unwrap()
+}
+
+/// A channel further off than this makes a pixel differ.
+pub const CHANNEL: u8 = 24;
+/// At most this share of pixels may differ.
+pub const SHARE: f64 = 0.01;
+
+pub fn looks_as_it_did(img: &image::RgbaImage, name: &str) {
+    if let Some(why) = differs(img, name) {
+        panic!("{why}");
+    }
+}
+
+/// Why `img` doesn't look as snapshot `name` did (its `.new.png` written
+/// beside it), or `None` when it does, isn't compared here, or was saved.
+pub fn differs(img: &image::RgbaImage, name: &str) -> Option<String> {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/snapshots/{name}-lavapipe.png"));
+    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        img.save(&path).unwrap();
+        return None;
+    }
+    let (adapter, _, _) = ryueda_app::ui::smoke::headless().unwrap();
+    let info = adapter.get_info();
+    if !format!("{} {}", info.name, info.driver).contains("llvmpipe") {
+        let drawn = img
+            .pixels()
+            .filter(|p| p.0[..3] != img.get_pixel(0, 0).0[..3])
+            .count();
+        assert!(drawn > 20_000, "{} drew {drawn} pixels", info.name);
+        eprintln!(
+            "{}: drawn, not compared (the picture is lavapipe's)",
+            info.name
+        );
+        return None;
+    }
+    // A snapshot not yet committed: the picture is written as its
+    // `.new.png`, which CI uploads, so a new one is taken from there.
+    let want = match image::open(&path) {
+        Ok(want) => want.to_rgba8(),
+        Err(e) => {
+            img.save(path.with_extension("new.png")).unwrap();
+            return Some(format!(
+                "{}: {e}; see {name}-lavapipe.new.png",
+                path.display()
+            ));
+        }
+    };
+    assert_eq!(want.dimensions(), img.dimensions(), "{name}");
+    let differ = img
+        .pixels()
+        .zip(want.pixels())
+        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > CHANNEL))
+        .count();
+    let limit = (f64::from(img.width() * img.height()) * SHARE) as usize;
+    if differ <= limit {
+        return None;
+    }
+    img.save(path.with_extension("new.png")).unwrap();
+    Some(format!(
+        "{differ} pixels differ (at most {limit}); see {name}-lavapipe.new.png"
+    ))
 }

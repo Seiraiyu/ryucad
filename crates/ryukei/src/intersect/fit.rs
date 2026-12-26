@@ -326,6 +326,8 @@ fn pcurve_bound(
         if meter.charge(1).is_err() {
             return f64::INFINITY;
         }
+        #[cfg(test)]
+        BOUND_CALLS.with(|n| n.set(n.get() + 1));
         let part = sub(p, x0, x1);
         let (lo, hi) = part.hull();
         let ranges = [[lo.x, hi.x], [lo.y, hi.y]];
@@ -379,7 +381,9 @@ fn pcurve_bound(
             meter,
         ))
     }
-    go(s, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    crate::timing::timed(crate::timing::Phase::LiftBound, || {
+        go(s, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    })
 }
 
 /// The box of a polynomial piece's `k`-th derivative's control points
@@ -436,6 +440,8 @@ fn sheet_pcurve_bound(
         if meter.charge(sheet.cost()).is_err() {
             return f64::INFINITY;
         }
+        #[cfg(test)]
+        BOUND_CALLS.with(|n| n.set(n.get() + 1));
         let part = sub(p, x0, x1);
         let cpart = sub(c, x0, x1);
         let w = x1 - x0;
@@ -538,7 +544,15 @@ fn sheet_pcurve_bound(
         ))
     }
     let sheet = Sheet::of(s);
-    go(s, &sheet, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    crate::timing::timed(crate::timing::Phase::LiftBound, || {
+        go(s, &sheet, p, c, [0.0, 1.0], target, MAX_HALVINGS, meter)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Spans the lift's bounds read, halvings included (31.E's tests).
+    pub(crate) static BOUND_CALLS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
 }
 
 /// The value and first two derivatives of a polynomial piece at `x`, by
@@ -1236,6 +1250,32 @@ pub(crate) fn fit_pcurve(
     fit_pcurve_within(surface, curve, range, LINEAR_RESOLUTION, MAX_SAMPLES, m)
 }
 
+/// [`fit_pcurve`] for an edge whose curve has `points` control points
+/// (#2066, ryukei 36.B), in at most `max(1024, 2 × points)` samples.
+/// Where the fit at resolution ends within that it is [`fit_pcurve`]'s,
+/// bit for bit. Past it, the curve lies off the surface by about
+/// resolution itself (a rail of a pipe about a fold, 2.3e-8 off, whose
+/// fit took 15,022 samples and 45,064 points against its edge's 73), and
+/// the capped fit is kept with its certified bound, at most ten
+/// resolutions, which the caller makes the edge's tolerance. Only where
+/// the capped fit can't get within that is [`fit_pcurve`] run in full.
+pub(crate) fn fit_pcurve_lean(
+    surface: &Surface,
+    curve: &Curve,
+    range: [f64; 2],
+    points: usize,
+    m: &Meter,
+) -> Result<(NurbsCurve2, f64), Failure> {
+    let cap = (2 * points).max(1024);
+    let hit = std::cell::Cell::new(false);
+    let fit =
+        fit_pcurve_within_noting(surface, curve, range, LINEAR_RESOLUTION, cap, Some(&hit), m);
+    if !hit.get() || fit.is_ok() || m.halted() {
+        return fit;
+    }
+    fit_pcurve(surface, curve, range, m)
+}
+
 /// [`fit_pcurve`] with spans split until their bound is within `target`
 /// (at least resolution) and at most `max_samples` samples: for an edge
 /// from a file, which may lie its tolerance off the surface, or nowhere
@@ -1247,6 +1287,18 @@ pub(crate) fn fit_pcurve_within(
     range: [f64; 2],
     target: f64,
     max_samples: usize,
+    m: &Meter,
+) -> Result<(NurbsCurve2, f64), Failure> {
+    fit_pcurve_within_noting(surface, curve, range, target, max_samples, None, m)
+}
+
+fn fit_pcurve_within_noting(
+    surface: &Surface,
+    curve: &Curve,
+    range: [f64; 2],
+    target: f64,
+    max_samples: usize,
+    hit: Option<&std::cell::Cell<bool>>,
     m: &Meter,
 ) -> Result<(NurbsCurve2, f64), Failure> {
     let [t0, t1] = range;
@@ -1294,13 +1346,14 @@ pub(crate) fn fit_pcurve_within(
         }
         Err(Failure::Uncertain)
     };
-    fit_pcurve_with(
+    fit_pcurve_noting(
         surface,
         curve,
         range,
         &at,
         target.max(LINEAR_RESOLUTION),
         max_samples,
+        hit,
         m,
     )
 }
@@ -1370,8 +1423,24 @@ fn fit_pcurve_with(
     max_samples: usize,
     m: &Meter,
 ) -> Result<(NurbsCurve2, f64), Failure> {
+    fit_pcurve_noting(surface, curve, [t0, t1], at, target, max_samples, None, m)
+}
+
+/// [`fit_pcurve_with`], setting `hit` where `max_samples` stopped the
+/// sampling or the splitting short.
+#[allow(clippy::too_many_arguments)]
+fn fit_pcurve_noting(
+    surface: &Surface,
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    at: &dyn Fn(f64, Option<Point2>) -> Result<PcurveSample, Failure>,
+    target: f64,
+    max_samples: usize,
+    hit: Option<&std::cell::Cell<bool>>,
+    m: &Meter,
+) -> Result<(NurbsCurve2, f64), Failure> {
     m.capped(Scope::Fit, || {
-        pcurve_fitted(surface, curve, [t0, t1], at, target, max_samples, m)
+        pcurve_fitted(surface, curve, [t0, t1], at, target, max_samples, hit, m)
     })
 }
 
@@ -1383,8 +1452,14 @@ fn pcurve_fitted(
     at: &dyn Fn(f64, Option<Point2>) -> Result<PcurveSample, Failure>,
     target: f64,
     max_samples: usize,
+    hit: Option<&std::cell::Cell<bool>>,
     m: &Meter,
 ) -> Result<(NurbsCurve2, f64), Failure> {
+    let note = || {
+        if let Some(h) = hit {
+            h.set(true);
+        }
+    };
     // A sample whose foot is found.
     let at = |t: f64, near: Option<Point2>| -> Result<PcurveSample, Failure> {
         m.charge(1)?;
@@ -1415,7 +1490,11 @@ fn pcurve_fitted(
     while let Some(t) = ahead.pop() {
         let last = *samples.last().expect("one sample");
         let s = at(t, Some(last.1))?;
-        if small(&last, &s) || samples.len() + ahead.len() > max_samples {
+        let full = samples.len() + ahead.len() > max_samples;
+        if small(&last, &s) || full {
+            if full && !small(&last, &s) {
+                note();
+            }
             samples.push(s);
         } else {
             ahead.push(t);
@@ -1450,7 +1529,11 @@ fn pcurve_fitted(
                 split.push(i);
             }
         }
-        if split.is_empty() || round == MAX_ROUNDS || samples.len() + split.len() > max_samples {
+        let full = samples.len() + split.len() > max_samples;
+        if full && !split.is_empty() {
+            note();
+        }
+        if split.is_empty() || round == MAX_ROUNDS || full {
             if worst > 10.0 * target || m.halted() {
                 return Err(Failure::Uncertain);
             }
@@ -1522,11 +1605,18 @@ pub(crate) fn fit_along(
     range: [f64; 2],
     m: &Meter,
 ) -> Result<Lifted, Failure> {
-    m.capped(Scope::Fit, || lifted(surface, pcurve, map, range, 8, m))
+    m.capped(Scope::Fit, || {
+        lifted(surface, pcurve, map, range, 8, m, false)
+    })
 }
 
 /// [`fit_along`] starting from `n` equal spans rather than eight (plan
-/// 29.D: a silhouette's span, one cubic piece of its pcurve, needs few).
+/// 29.D: a silhouette's span, one cubic piece of its pcurve, needs few),
+/// each span bounded to third order about its middle where the surface
+/// has third derivatives ([`sheet_pcurve_bound`], plan 31.E): the error
+/// vanishes to second order where the lift follows the surface, so a
+/// span needs fewer halvings. Only silhouettes take it, so `fit_along`'s
+/// callers (booleans, blends, heal) keep their bits.
 pub(crate) fn fit_along_from(
     surface: &Surface,
     pcurve: &Curve2,
@@ -1535,7 +1625,7 @@ pub(crate) fn fit_along_from(
     m: &Meter,
 ) -> Result<Lifted, Failure> {
     m.capped(Scope::Fit, || {
-        lifted(surface, pcurve, [0.0, 1.0], range, n, m)
+        lifted(surface, pcurve, [0.0, 1.0], range, n, m, true)
     })
 }
 
@@ -1546,7 +1636,19 @@ fn lifted(
     [t0, t1]: [f64; 2],
     n: usize,
     m: &Meter,
+    third: bool,
 ) -> Result<Lifted, Failure> {
+    // Third order where the surface has third derivatives
+    // ([`Sheet::jet3_box`]); analytic surfaces and pipes as before.
+    let third = third
+        && matches!(
+            Sheet::of(surface),
+            Sheet::Nurbs(_)
+                | Sheet::Extrusion(_)
+                | Sheet::Revolution(_)
+                | Sheet::Sweep(_)
+                | Sheet::Bent(_)
+        );
     let at = |t: f64| -> Result<Sample, Failure> {
         // A sample whose foot is found.
         m.charge(1)?;
@@ -1591,7 +1693,11 @@ fn lifted(
         let drift = surface
             .point(q.x, q.y)
             .distance(surface.point(want.x, want.y));
-        let bound = pcurve_bound(surface, &p2, &SpanTarget(&span), LINEAR_RESOLUTION, m);
+        let bound = if third {
+            sheet_pcurve_bound(surface, &p2, &span, LINEAR_RESOLUTION, m)
+        } else {
+            pcurve_bound(surface, &p2, &SpanTarget(&span), LINEAR_RESOLUTION, m)
+        };
         if drift > LINEAR_RESOLUTION {
             (bound, true)
         } else {
@@ -2527,7 +2633,7 @@ mod helix_tests {
 #[cfg(test)]
 mod stalled_row_tests {
     use super::*;
-    use crate::geom::{KnotVector, Line, NurbsSurface};
+    use crate::geom::{Frame, KnotVector, Line, NurbsSurface, Sphere, Torus};
     use std::sync::Arc;
 
     /// Issue #240: a spline whose `v` direction repeats its first row of
@@ -2572,5 +2678,106 @@ mod stalled_row_tests {
             let q = pc.point(t);
             assert!(s.point(q.x, q.y).distance(line.point(t)) <= b);
         }
+    }
+
+    /// Plan 31.E, Task 4: a contour's span lifted to third order
+    /// (`sheet_pcurve_bound`) is certified as the second order's is, at
+    /// resolution, with fewer bound calls: the error vanishes to second
+    /// order where the fit follows the surface.
+    #[test]
+    fn a_contour_lift_is_certified_to_third_order() {
+        let tau = core::f64::consts::TAU;
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 2.0, 0.5).unwrap());
+        let (n, _) = torus.to_nurbs([[0.0, tau], [0.0, tau]]).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(n));
+        let pc = NurbsCurve2::new(
+            KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap(),
+            vec![
+                Point2::new(0.2, 0.3),
+                Point2::new(0.6, 0.5),
+                Point2::new(1.0, 0.8),
+                Point2::new(1.4, 1.1),
+            ],
+            None,
+        )
+        .unwrap();
+        let c = Curve2::Nurbs2(std::sync::Arc::new(pc));
+        let mut got = Vec::new();
+        for third in [false, true] {
+            BOUND_CALLS.with(|n| n.set(0));
+            // unmetered: a test
+            let m = crate::work::Meter::free();
+            let l = lifted(&s, &c, [0.0, 1.0], [0.0, 1.0], 1, &m, third).unwrap();
+            assert!(l.tolerance <= LINEAR_RESOLUTION, "{third}: {}", l.tolerance);
+            got.push(BOUND_CALLS.with(|n| n.get()));
+        }
+        assert!(
+            got[1] < got[0],
+            "bound calls, second order then third: {got:?}"
+        );
+    }
+
+    /// Plan 31.E, Task 4: seeded cubic pcurves on spline tori and spheres,
+    /// lifted to third order: the lifted curve stays within its certified
+    /// tolerance of the surface along its pcurve, at 1,001 samples.
+    #[test]
+    fn third_order_contour_lifts_bound_the_error() {
+        let tau = core::f64::consts::TAU;
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 2.0, 0.5).unwrap());
+        let (nt, _) = torus.to_nurbs([[0.0, tau], [0.0, tau]]).unwrap();
+        let sphere = Surface::Sphere(Sphere::new(Frame::WORLD, 1.0).unwrap());
+        let (ns, _) = sphere.to_nurbs([[0.0; 2]; 2]).unwrap();
+        let surfaces = [
+            (
+                Surface::Nurbs(std::sync::Arc::new(nt)),
+                [[0.1, 6.0], [0.1, 6.0]],
+            ),
+            (
+                Surface::Nurbs(std::sync::Arc::new(ns)),
+                [[0.1, 6.0], [-1.2, 1.2]],
+            ),
+        ];
+        let mut state = 0x31e_u64;
+        let mut next = |lo: f64, hi: f64| {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            lo + (hi - lo) * ((state >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let mut lifted_count = 0;
+        for k in 0..64 {
+            let (s, [ru, rv]) = &surfaces[k % 2];
+            let u0 = next(ru[0], ru[1] - 0.6);
+            let v0 = next(rv[0], rv[1] - 0.6);
+            let pts: Vec<Point2> = (0..4)
+                .map(|i| {
+                    let t = f64::from(i) / 3.0;
+                    Point2::new(
+                        u0 + 0.5 * t + next(-0.03, 0.03),
+                        v0 + 0.4 * t + next(-0.03, 0.03),
+                    )
+                })
+                .collect();
+            let pc = NurbsCurve2::new(
+                KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap(),
+                pts,
+                None,
+            )
+            .unwrap();
+            let c = Curve2::Nurbs2(std::sync::Arc::new(pc));
+            // unmetered: a test
+            let m = crate::work::Meter::free();
+            let Ok(l) = lifted(s, &c, [0.0, 1.0], [0.0, 1.0], 1, &m, true) else {
+                continue;
+            };
+            lifted_count += 1;
+            for i in 0..=1000 {
+                let t = f64::from(i) / 1000.0;
+                let q = l.pcurve.point(t);
+                let gap = s.point(q.x, q.y).distance(l.curve.point(t));
+                assert!(gap <= l.tolerance, "case {k}: {gap} past {}", l.tolerance);
+            }
+        }
+        assert!(lifted_count >= 60, "{lifted_count} of 64 lifted");
     }
 }

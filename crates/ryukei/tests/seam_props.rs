@@ -67,13 +67,20 @@ fn closed_along_own_edge(b: &Body) -> usize {
 /// #1767's kind, seeded: a torus less a coaxial rod whose cap lies in the
 /// torus's middle plane, so the rod's rim runs on the torus's inner
 /// equator (its seam), and less a block under that plane across the tube,
-/// which splits the rim into arcs. The torus's face is closed along the
-/// arcs outside the block. Each rod and block a residue off.
+/// which splits the rim into arcs. Each rod and block a residue off.
+///
+/// The rim's arcs outside the block have the torus's face on both sides.
+/// Until ryukei 33.A the boolean kept them, a face closed along its own
+/// edge; since 33.A (#1951) `boolean::merge` takes such an edge out,
+/// like the rings of #890 and #1031, since it bounds nothing. Either
+/// outcome is sound: every case built must pass the check and mesh, and
+/// both are counted. The closed face's own meshing (31.A) is held by
+/// recorded bodies, `recorded_faces_closed_along_a_torus_seam_mesh`.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "seconds in release, minutes in debug")]
 fn faces_closed_along_a_torus_seam_mesh() {
     let mut g = Lcg::new(1767);
-    let mut closed = 0;
+    let (mut closed, mut merged) = (0, 0);
     for i in 0..48 {
         let major = 0.75 + g.next_f64(0.0, 1.0);
         let minor = 0.1 + 0.25 * g.next_f64(0.0, 1.0);
@@ -106,18 +113,60 @@ fn faces_closed_along_a_torus_seam_mesh() {
         let Some(b) = subtract(&torus, &[&rod, &block]) else {
             continue;
         };
-        closed += closed_along_own_edge(&b);
-        meshed(
-            &b,
-            1e-2,
-            &format!("case {i}: R {major}, r {minor}, {dr:e} {dz:e} {db:e}"),
-        );
+        let what = format!("case {i}: R {major}, r {minor}, {dr:e} {dz:e} {db:e}");
+        assert_eq!(ryukei::check::check(&b), [], "{what}");
+        if closed_along_own_edge(&b) > 0 {
+            closed += 1;
+        } else {
+            merged += 1;
+        }
+        meshed(&b, 1e-2, &what);
     }
-    // Refusals are few: 3 of the 48 on the prototype.
+    // Refusals are few: 3 of the 48 on 31.A's prototype. Since 33.A every
+    // case built has its rim merged away (45 of 45).
+    println!("{closed} closed along their own edge, {merged} merged");
     assert!(
-        closed >= 40,
-        "only {closed} faces closed along their own edge"
+        closed + merged >= 40,
+        "only {} of 48 built",
+        closed + merged
     );
+}
+
+/// A body of `tests/data`.
+fn recorded(name: &str) -> Body {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data")
+            .join(name),
+    )
+    .unwrap();
+    ryukei::codec::decode_body(&bytes).unwrap()
+}
+
+/// #1767's kind as the boolean built it before ryukei 33.A merged the
+/// rim away (#1951), recorded so the meshing of a face closed along its
+/// own edge on a torus's seam (31.A) doesn't rest on the boolean keeping
+/// one. Exact: a torus of R 1, r 0.25 less a rod of radius 0.75 whose cap
+/// lies in its middle plane and a block 0.3 wide across the tube below.
+/// Tolerant: #1767's own case's tolerant twin (`tolerant` moves of
+/// 1e-7), its edges carrying their own tolerances. Both were recorded
+/// from main at 72294bd34 with 33.A's merge branch taken out.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "seconds in release, minutes in debug")]
+fn recorded_faces_closed_along_a_torus_seam_mesh() {
+    for (name, tolerant) in [
+        ("torus_seam_closed_exact.body", false),
+        ("torus_seam_closed_tolerant.body", true),
+    ] {
+        let b = recorded(name);
+        assert_eq!(closed_along_own_edge(&b), 1, "{name}");
+        let wide = b
+            .edges()
+            .any(|e| b.edge(e).unwrap().tolerance != ryukei::tol::Tolerance::RESOLUTION);
+        assert_eq!(wide, tolerant, "{name}");
+        assert_eq!(ryukei::check::check(&b), [], "{name}");
+        meshed(&b, 1e-2, name);
+    }
 }
 
 fn hex(h: &str) -> Vec<u8> {

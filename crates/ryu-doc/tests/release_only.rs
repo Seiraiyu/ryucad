@@ -296,6 +296,12 @@ const TIMING_BARS: &[(&str, &str, &str, &str)] = &[
     (
         "ryueda",
         "bar",
+        "ten_thousand_occurrences_flatten_and_check_within_the_bars",
+        "RYUEDA_BARS",
+    ),
+    (
+        "ryueda",
+        "bar",
         "a_scale_board_is_checked_and_edited_within_its_bars",
         "RYUEDA_BARS",
     ),
@@ -309,6 +315,12 @@ const TIMING_BARS: &[(&str, &str, &str, &str)] = &[
         "ryueda",
         "bar",
         "the_rp2040s_pair_and_route_are_within_their_bars",
+        "RYUEDA_BARS",
+    ),
+    (
+        "ryueda",
+        "bar",
+        "the_bucks_queries_and_swap_are_within_their_bars",
         "RYUEDA_BARS",
     ),
     (

@@ -76,6 +76,9 @@ pub(crate) fn reference_texts(part: &Id, s: &Sketch, v: &mut Value) {
         if let Some(r) = &on.origin {
             v["origin"] = json!(r.text(part));
         }
+        if on.centre {
+            v["origin"] = json!(crate::doc::sketch::CENTRE);
+        }
         if let Some(r) = &on.x {
             v["x"] = json!(r.text(part));
         }

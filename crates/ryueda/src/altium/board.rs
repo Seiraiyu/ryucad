@@ -1689,6 +1689,7 @@ fn free_copper(
                 };
                 let (by, unused) = via_stack(stack, diameter_nm, &span_of, r);
                 let v = Via {
+                    backdrill: None,
                     layers: by,
                     unused,
                     net: String::new(),

@@ -490,7 +490,7 @@ fn mid(a: Point, b: Point, c: Point, dir: Dir) -> [i64; 2] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
 
     #[test]
     fn a_ryucad_project_may_not_leave_the_repository() {
@@ -524,7 +524,7 @@ mod tests {
     use crate::board::shapes::tests::{placed, with_edge};
 
     /// Every footprint of `p` given a STEP model at `path` with `blake3`.
-    fn with_model(p: &mut Project, path: &str, blake3: &str) {
+    pub(crate) fn with_model(p: &mut Project, path: &str, blake3: &str) {
         for lib in std::sync::Arc::make_mut(&mut p.libraries)
             .values_mut()
             .flatten()

@@ -78,6 +78,33 @@ pub enum Reads {
     Across,
 }
 
+/// Which parts a `near` requirement looks among.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NearOn {
+    /// Parts with a pin on the subject's net (a component's: on a net
+    /// of any of its pins).
+    SameNet,
+    /// Parts with a pin on a net of any pin of the subject's part.
+    PinNet,
+    /// Any part of the category.
+    Any,
+}
+
+/// How a `near` distance is measured (ryueda 22.F).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NearBy {
+    /// The exact closest distance between the two parts' pads, in the
+    /// plane, as `board measure` measures.
+    Edge,
+    /// The decoupling loop through the copper, as PI's
+    /// `pi_decoupling_far` measures it: from the subject's pad along its
+    /// net to the part's pad on it, and from the part's other pad to the
+    /// nearest via on that pad's net.
+    Loop,
+}
+
 /// How a value is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -153,6 +180,20 @@ pub enum Require {
     },
     /// The value written so.
     ValueFormat(ValueFormat),
+    /// A part of `category` (its value within the bounds) within
+    /// `within_mm` of the subject on the board (ryueda 22.F): judged in
+    /// review, with a board.
+    Near {
+        #[schemars(with = "crate::schema::foreign::Category")]
+        category: Category,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max: Option<String>,
+        on: NearOn,
+        within_mm: String,
+        by: NearBy,
+    },
 }
 
 const ELECTRICAL: &[Kind] = &[Kind::Pin, Kind::Net, Kind::Rail];
@@ -175,6 +216,14 @@ fn length(text: &str) -> bool {
     crate::coord::nm(&serde_json::Value::from(text), crate::units::Unit::Mm).is_ok()
 }
 
+/// A `near` distance in nanometres: a length (a bare number is in
+/// millimetres), `None` unless it reads and is positive.
+pub fn near_nm(text: &str) -> Option<i64> {
+    crate::coord::nm(&serde_json::Value::from(text), crate::units::Unit::Mm)
+        .ok()
+        .filter(|n| *n > 0)
+}
+
 impl Require {
     /// Its JSON key.
     pub fn key(&self) -> &'static str {
@@ -195,6 +244,7 @@ impl Require {
             Require::LabelReads(_) => "label_reads",
             Require::TextSize { .. } => "text_size",
             Require::ValueFormat(_) => "value_format",
+            Require::Near { .. } => "near",
         }
     }
 
@@ -337,6 +387,28 @@ impl Require {
             Require::ValueFormat(_) => {
                 push(at.clone(), takes(&[Kind::Component], kind, "value_format"))
             }
+            Require::Near {
+                min,
+                max,
+                within_mm,
+                ..
+            } => {
+                push(
+                    at.clone(),
+                    takes(&[Kind::Pin, Kind::Component], kind, "near"),
+                );
+                for (k, b) in [("min", min), ("max", max)] {
+                    if b.as_deref().is_some_and(|t| t.trim().is_empty()) {
+                        push(format!("{at}/{k}"), Some("a bound can't be empty".into()));
+                    }
+                }
+                if near_nm(within_mm).is_none() {
+                    push(
+                        format!("{at}/within_mm"),
+                        Some("within_mm is a positive length (3, 3mm, 120mil)".into()),
+                    );
+                }
+            }
         }
         out
     }
@@ -385,5 +457,24 @@ mod tests {
         assert_eq!(o[0].0, "/orient/rotation");
         assert!(r(json!({"orient": {"rotation": 90}})).steers());
         assert!(!r(json!({"name": "*"})).steers());
+    }
+
+    #[test]
+    fn near_takes_pins_and_components_only() {
+        let near = |within: &str| {
+            serde_json::from_value::<Require>(json!({"near": {"category": "capacitor",
+                "min": "100nF", "on": "same_net", "within_mm": within, "by": "loop"}}))
+            .unwrap()
+        };
+        let r = near("3");
+        assert!(r.faults(Kind::Pin).is_empty());
+        assert!(r.faults(Kind::Component).is_empty());
+        assert_eq!(r.faults(Kind::Net)[0].0, "/near");
+        assert!(!r.steers());
+        assert!(near("120mil").faults(Kind::Pin).is_empty());
+        for bad in ["0", "-2mm", "far"] {
+            let f = near(bad).faults(Kind::Pin);
+            assert_eq!(f[0].0, "/near/within_mm", "{bad}: {f:?}");
+        }
     }
 }

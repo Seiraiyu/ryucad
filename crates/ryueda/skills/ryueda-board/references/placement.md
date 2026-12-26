@@ -32,7 +32,7 @@ ryueda board measure main R1/1 R2/1
 ryueda board describe main
 ```
 
-- **`find-site`.** Answers legal places, each judged by DRC, with the exact `--ops` that would write it. It writes nothing. `--designator REF` finds where a designator's silk fits.
+- **`find-site`.** Answers legal places, each judged by DRC, with the exact `--ops` that would write it. It writes nothing. `--designator REF` finds where a designator's silk fits. `--part` also answers where the part is now, marked `current`, with `legal` and, when it isn't, the `findings` it has; legal sites come first, then by `ratsnest_nm`, the unrouted length the part would leave, which counts a net a pour already joins as done.
 - **`board describe`.** Gives the board in words: each part with its neighbours.
 - **Taking a part off.** `board unplace main R3` takes it off the board (its tracks become ratsnest).
 

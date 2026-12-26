@@ -38,6 +38,10 @@ const ALLOWED: &[(&str, &str)] = &[
     ),
     ("si/cache.rs", "the SI results cache, outside the project"),
     (
+        "board/meshcache.rs",
+        "the models' mesh cache, in the parts cache outside the project (19.F)",
+    ),
+    (
         "sim/cache.rs",
         "the simulation results cache, outside the project",
     ),

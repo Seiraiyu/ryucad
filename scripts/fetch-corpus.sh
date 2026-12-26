@@ -33,7 +33,7 @@ done | while read -r _ name hash url action; do
     if [ ! -f "$target" ] || [ "$(sha "$target")" != "$hash" ]; then
         mkdir -p "$(dirname "$target")"
         echo "fetching $name"
-        curl -fsSL -o "$target.part" "$url"
+        curl -fsSL --retry 3 --retry-all-errors -o "$target.part" "$url"
         got=$(sha "$target.part")
         if [ "$got" != "$hash" ]; then
             echo "$name: SHA-256 $got, pinned $hash" >&2

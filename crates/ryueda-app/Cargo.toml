@@ -21,6 +21,8 @@ rfd = "0.17"
 ryu-app = { path = "../ryu-app" }
 ryu-doc = { path = "../ryu-doc" }
 ryu-math = { path = "../ryu-math" }
+# The 3D tile decodes the meshes ryueda serves (ryueda 19.F).
+ryu-mcad = { path = "../ryu-mcad" }
 ryu-session = { path = "../ryu-session" }
 # proto, client and the Eda marker: the daemon's requests and answers.
 ryueda = { path = "../ryueda" }
@@ -33,6 +35,9 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
+# Only for the buck's modelled footprints shared with ryueda's tests
+# (`tests/support/buck_models.rs` hashes its models); ryueda has it.
+blake3 = { version = "1", features = ["pure"] }
 # Only for the breakout fixture shared with ryueda's tests
 # (`tests/support/draw.rs` measures pin names with the engine's font).
 ryusch = { path = "../ryusch" }

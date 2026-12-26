@@ -27,13 +27,13 @@ fn version_says_the_schema_of_its_outputs() {
     let run = dir.path().join("run");
     std::fs::create_dir_all(dir.path().join("p")).unwrap();
     let v = ok(&dir.path().join("p"), &run, false, &["version"]);
-    assert_eq!(v["schema_outputs"], 2, "{v}");
+    assert_eq!(v["schema_outputs"], 3, "{v}");
     assert_eq!(v["schema_outputs"], json!(ryueda::OUTPUT_SCHEMA));
 }
 
-/// `check`'s report says its schema whether it passed or failed (the
-/// report in `check_failed`'s details), at the working files, at a
-/// revision and with `--against`.
+/// `check`'s report says its schema whether it passed or failed (its
+/// result either way since schema 3, ryueda 22.F), at the working files,
+/// at a revision and with `--against`.
 #[test]
 fn check_reports_say_their_schema() {
     for daemon in [false, true] {
@@ -48,12 +48,8 @@ fn check_reports_say_their_schema() {
             vec!["check", "--offline", "--against", "HEAD"],
         ] {
             let (code, v) = ryueda(&board, &run, daemon, &args);
-            let report = if code == 0 {
-                &v["result"]
-            } else {
-                assert_eq!(v["error"]["code"], "check_failed", "{args:?}: {v}");
-                &v["error"]["details"]["report"]
-            };
+            let report = &v["result"];
+            assert_eq!(code == 0, report["passed"] == true, "{args:?}: {v}");
             assert_eq!(report["schema"], ryueda::OUTPUT_SCHEMA, "{args:?}: {v}");
         }
         if daemon {

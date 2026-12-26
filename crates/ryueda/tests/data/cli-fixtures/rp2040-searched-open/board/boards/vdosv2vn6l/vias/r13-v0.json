@@ -1,0 +1,11 @@
+{
+  "at": [
+    4750000,
+    4365000
+  ],
+  "diameter_nm": 600000,
+  "drill_nm": 300000,
+  "format": 1,
+  "kind": "ryueda.via",
+  "net": "qspi_sd1"
+}

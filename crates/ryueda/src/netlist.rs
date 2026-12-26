@@ -163,6 +163,10 @@ pub struct Occurrence {
     /// component's default.
     #[serde(skip)]
     pub jumper_from: Option<crate::conn::JumperFrom>,
+    /// Its library component's assembly corrections, by form (ryueda
+    /// 23.F, #1608): they override its footprint's.
+    #[serde(skip)]
+    pub assembly: BTreeMap<String, i64>,
 }
 
 /// Nets a bridged jumper joins (ryueda 16.E): one net for ERC, review
@@ -1060,6 +1064,9 @@ fn component(
         file: crate::design::part_path(&occ.files.id, crate::design::Part::Component, cid),
         jumper: jumper.as_ref().map(|(s, _, j)| (*s, j.clone())),
         jumper_from: jumper.map(|(_, f, _)| f),
+        assembly: lc
+            .map(|l| l.assembly.rotation_mdeg.clone())
+            .unwrap_or_default(),
     };
     (occurrence, keys)
 }
@@ -1234,6 +1241,22 @@ pub(crate) mod tests {
         let e = flatten(&q, &Id::parse("d", "d").unwrap()).unwrap_err();
         assert_eq!(e.details["faults"][0]["code"], "not_a_git_repo", "{e:?}");
         assert!(crate::erc::placed_libcomp(&q, "lib/passives/libcomp/r_100k").is_none());
+    }
+    #[test]
+    fn a_designs_refusal_declares_its_details() {
+        // The eda fuzzer's crash (#1499): a design whose file is unsound is
+        // refused under its file's code (`invalid_document` there), with the
+        // design named, and that code didn't declare `design`, so a debug
+        // build's check panicked as the error left ryueda.
+        let (dir, _) = project(&[]);
+        let board = dir.path().join("board");
+        write_atomic(&board.join("designs/d.json"), "{\"kind\":\"design\"}").unwrap();
+        let q = Project::load(&board).unwrap();
+        let e = flatten(&q, &Id::parse("d", "d").unwrap()).unwrap_err();
+        assert_eq!(e.details["design"], "d", "{e:?}");
+        assert!(crate::error::details::keys(e.code).is_some(), "{e:?}");
+        let problems = crate::error::details::problems(e.code, &e.details);
+        assert!(problems.is_empty(), "{e:?}: {problems:?}");
     }
     use super::*;
     use crate::project::ProjectKind;

@@ -210,6 +210,79 @@ fn voiding_vias(
     out
 }
 
+/// Where `net`'s vias would void another net's controlled reference
+/// (ryueda 23.D, #1710): per reference layer, the box of each controlled
+/// track's region grown by the via's reach less its radius, so a via
+/// centre outside it reaches no region, as [`voiding_vias`]' box test
+/// judges, with the track's ID. None on layers `net` is poured on (its
+/// own plane), and none for `net`'s own tracks.
+pub(crate) fn void_guards(
+    s: &BoardShapes,
+    rules: &Rules,
+    net: &str,
+    diameter: i64,
+    drill: i64,
+) -> Vec<(usize, Rect, String)> {
+    if rules.target_of.is_empty() || rules.lines.is_empty() {
+        return Vec::new();
+    }
+    let n = s.n();
+    let mut out = Vec::new();
+    for cnet in rules.target_of.keys() {
+        if cnet == net {
+            continue;
+        }
+        for t in s.tracks.iter().filter(|t| &t.net == cnet) {
+            let Some(l) = t.layer.index(n).filter(|l| *l < rules.lines.len()) else {
+                continue;
+            };
+            let Ok(g) = &rules.lines[l] else {
+                continue;
+            };
+            for (r, h) in references(g, l, n) {
+                let poured: Vec<&super::pour::PourInfo> =
+                    s.pours.iter().filter(|p| p.layer == r).collect();
+                if poured.iter().any(|p| p.net == net) {
+                    continue;
+                }
+                let inner = r != 0 && r + 1 != n;
+                let mut copper = rules.clearance(Some(net)).value;
+                let mut hole = rules.hole_clearance(Some(net)).map_or(0, |x| x.value);
+                for p in &poured {
+                    copper = copper.max(p.rules.clearance.value);
+                    hole = hole.max(
+                        rules
+                            .hole_clearance(Some(p.net.as_str()))
+                            .map_or(0, |x| x.value),
+                    );
+                }
+                hole = hole.max(
+                    rules
+                        .preset
+                        .hole_clearance(super::preset::HoleKind::Via, inner),
+                );
+                let reach = super::pour::reach((diameter / 2 + copper).max(drill / 2 + hole))
+                    + ryu_copper::fill::BOUND;
+                let grow = (reach - diameter / 2).max(1);
+                for region in grown(t, h) {
+                    let Some(b) = region.bounds() else {
+                        continue;
+                    };
+                    out.push((
+                        r,
+                        Rect::new(
+                            Point::new(b.min.x - grow, b.min.y - grow),
+                            Point::new(b.max.x + grow, b.max.y + grow),
+                        ),
+                        t.id.to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// A segment judged: its model, its impedance in milliohms, and whether
 /// its geometry is in the model's range.
 pub type Judged = (z::Model, i64, bool);
@@ -253,6 +326,55 @@ pub fn segments(
             )
         })
         .collect()
+}
+
+/// The segments of `t` that neck into a pad of its own net within the
+/// neck rule (#1997, ryueda 16.F): the edge leaving the pad, and any
+/// inside it, when the track is at least the rule's least width and the
+/// edge runs at most its longest length past the pad's outline. The neck
+/// rule judges them, not impedance, as Altium's and Allegro's neck-down
+/// allowances do.
+fn necks(s: &BoardShapes, rules: &Rules, net: &str, t: &TrackInfo) -> BTreeSet<usize> {
+    let mut out = BTreeSet::new();
+    let layer = t.layer.short();
+    let mut subject = rules.subject_net(Some(net));
+    subject.kind = Some(crate::query::Kind::Track);
+    subject.layer = Some(&layer);
+    let Some((rule, _)) = rules.neck_of(&subject) else {
+        return out;
+    };
+    if t.width_nm < rule.width_min_nm {
+        return out;
+    }
+    let path = super::pairs::edges(t);
+    let on = |p: &&super::shapes::PadInfo| match t.layer {
+        super::file::CopperLayer::Top => p.top,
+        super::file::CopperLayer::Bottom => p.bottom,
+        _ => false,
+    };
+    for pd in s
+        .pads
+        .iter()
+        .filter(|p| p.net.as_deref() == Some(net))
+        .filter(on)
+    {
+        let Some(e) = super::pad_frame::entry(pd, t) else {
+            continue;
+        };
+        let Some(edge) = path.get(e.edge) else {
+            continue;
+        };
+        let far = if e.from_end { edge.start() } else { edge.end() };
+        let (dx, dy) = ((far.x - e.crossing.x) as f64, (far.y - e.crossing.y) as f64);
+        if (ryu_math::sqrt(dx * dx + dy * dy).round() as i64) <= rule.length_max_nm {
+            if e.from_end {
+                out.extend(e.edge..path.len());
+            } else {
+                out.extend(0..=e.edge);
+            }
+        }
+    }
+    out
 }
 
 /// Each reference layer's copper flattened once per check, with each
@@ -839,10 +961,17 @@ fn judge_with(
                     details,
                 ));
             }
-            // The worst judged segment of this track.
+            // The worst judged segment of this track; a neck into its own
+            // pad within the neck rule is the neck rule's (#1997).
+            let excused = necks(s, rules, net, t);
+            let mut necked: Vec<usize> = Vec::new();
             let mut worst: Option<(usize, i64, &'static str)> = None;
             let mut out_of_range = None;
             for (k, judged) in segments(rules, &g, net, t, &partner, n) {
+                if excused.contains(&k) {
+                    necked.push(k);
+                    continue;
+                }
                 let Some((model, got, ok)) = judged else {
                     continue;
                 };
@@ -874,6 +1003,12 @@ fn judge_with(
                 ));
             }
             if let Some((k, got, model)) = worst {
+                let mut details = json!({"net": net, "layer": lname, "segment": k, "impedance_mohm": got,
+                       "target_mohm": target, "tolerance_ppm": tol.value,
+                       "high": got > target, "model": model});
+                if !necked.is_empty() {
+                    details["necks_excused"] = json!(necked);
+                }
                 out.push(finding(
                     Code::DrcImpedance,
                     Severity::Error,
@@ -886,9 +1021,7 @@ fn judge_with(
                         target as f64 / 1000.0,
                         tol.value
                     ),
-                    json!({"net": net, "layer": lname, "segment": k, "impedance_mohm": got,
-                           "target_mohm": target, "tolerance_ppm": tol.value,
-                           "high": got > target, "model": model}),
+                    details,
                 ));
             }
             // Its reference copper.
@@ -1085,6 +1218,83 @@ pub(crate) mod tests {
             vec![plane()],
         );
         assert!(f.is_empty(), "{f:?}");
+    }
+
+    /// #1997 (ryueda 16.F): an RP2040-style neck, 0.2 mm into a 0.2 mm
+    /// pad of a fine-pitch part, is the neck rule's to judge, not
+    /// impedance's: clean within the rule, `drc_impedance` without it or a
+    /// nanometre past its length.
+    #[test]
+    fn a_neck_into_its_own_pad_within_the_neck_rule_is_not_judged() {
+        let mut pad = crate::board::length::tests::pad_on("b:u3/46", "sig", [0, 0], true, false);
+        pad.size = [400_000, 200_000];
+        pad.copper = std::sync::Arc::new(rect(-200_000, -100_000, 200_000, 100_000));
+        let tracks = vec![
+            // 0.3 mm outside the pad, at the pad's own 0.2 mm.
+            track("n", "sig", 0, &[[0, 0], [500_000, 0]], 200_000),
+            track("t", "sig", 0, &[[500_000, 0], [5_000_000, 0]], 359_000),
+        ];
+        let judged = |neck: Option<crate::board::rules::NeckRule>| {
+            let mut r = controlled();
+            r.file.defaults.neck = neck;
+            let s = BoardShapes {
+                pads: vec![pad.clone()],
+                tracks: tracks.clone(),
+                copper_layers: 4,
+                ..Default::default()
+            };
+            judge(&s, &layout(vec![plane()]), "b", &r)
+        };
+        let rule = |length_max_nm| {
+            Some(crate::board::rules::NeckRule {
+                width_min_nm: 200_000,
+                length_max_nm,
+            })
+        };
+        let f = judged(rule(300_000));
+        assert!(f.is_empty(), "{f:?}");
+        for f in [judged(None), judged(rule(299_999))] {
+            assert_eq!(f.len(), 1, "{f:?}");
+            assert_eq!(f[0].code, Code::DrcImpedance);
+            assert_eq!(f[0].refs, ["b:track/n"]);
+        }
+        // A neck narrower than the rule's least width is judged.
+        let narrow = crate::board::rules::NeckRule {
+            width_min_nm: 250_000,
+            length_max_nm: 300_000,
+        };
+        assert_eq!(judged(Some(narrow)).len(), 1);
+    }
+
+    /// #1997: a track whose other segments are judged says which it
+    /// excused as necks.
+    #[test]
+    fn an_excused_neck_is_named_on_its_tracks_finding() {
+        let mut pad = crate::board::length::tests::pad_on("b:u3/46", "sig", [0, 0], true, false);
+        pad.size = [400_000, 200_000];
+        pad.copper = std::sync::Arc::new(rect(-200_000, -100_000, 200_000, 100_000));
+        let mut r = controlled();
+        r.file.defaults.neck = Some(crate::board::rules::NeckRule {
+            width_min_nm: 200_000,
+            length_max_nm: 300_000,
+        });
+        let s = BoardShapes {
+            pads: vec![pad],
+            // One 0.2 mm track: its neck excused, its long run judged.
+            tracks: vec![track(
+                "n",
+                "sig",
+                0,
+                &[[0, 0], [500_000, 0], [5_000_000, 0]],
+                200_000,
+            )],
+            copper_layers: 4,
+            ..Default::default()
+        };
+        let f = judge(&s, &layout(vec![plane()]), "b", &r);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["segment"], 1);
+        assert_eq!(f[0].details["necks_excused"], serde_json::json!([0]));
     }
 
     #[test]

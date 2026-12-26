@@ -320,7 +320,12 @@ const PLATE_BAR: f64 = 1.0;
 /// decision 525 (question 1 of plan 29.D) the bar is the measured ratio
 /// times 1.25, rounded up to one significant figure; the rest (certified
 /// bounds per span, and crossings near silhouettes' ends) stays on #608.
-const RACE_BAR: f64 = 100.0;
+///
+/// Plan 31.E lifted silhouettes' spans to third order and memoised each
+/// span's F bound: the race measured 31.4, 31.6 and 32.3 times OCCT in
+/// the devcontainer (three runs, 2026-12-23, through the coxswain), so
+/// the bar is the design's 50 (question 2011) and #608 closes.
+const RACE_BAR: f64 = 50.0;
 
 #[test]
 fn the_1000_hole_plates_iso_view_against_occt_on_one_thread() {

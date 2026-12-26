@@ -147,7 +147,7 @@ impl<'a> Frame<'a> {
 
 /// sRGB to linear: the target is sRGB, its blending linear. ryucad-app's
 /// `ui::scene::linear`, copied.
-fn linear(c: [u8; 3], alpha: u8) -> [f32; 4] {
+pub(crate) fn linear(c: [u8; 3], alpha: u8) -> [f32; 4] {
     let l = |x: u8| {
         let x = f32::from(x) / 255.0;
         if x <= 0.04045 {
@@ -161,7 +161,7 @@ fn linear(c: [u8; 3], alpha: u8) -> [f32; 4] {
 
 /// `size` in pixels, at least one each way, shrunk by one factor until
 /// neither side passes `max`: ryucad-app's `ui::scene::fit_texture`.
-fn fit_texture(size: [u32; 2], max: u32) -> [u32; 2] {
+pub(crate) fn fit_texture(size: [u32; 2], max: u32) -> [u32; 2] {
     let max = max.max(1);
     let [w, h] = [size[0].max(1), size[1].max(1)];
     let long = w.max(h);
@@ -660,6 +660,12 @@ impl Gpu {
         }
         queue.submit([enc.finish()]);
         &self.target.as_ref().expect("just made").shown
+    }
+
+    /// The last frame's texture as an sRGB view, for sampling (the 3D
+    /// tile's faces, ryueda 19.F); `None` before the first frame.
+    pub fn sampled(&self) -> Option<&wgpu::TextureView> {
+        self.target.as_ref().map(|t| &t.view)
     }
 
     /// The last frame's pixels, RGBA (sRGB), rows top first: ryucad-app's

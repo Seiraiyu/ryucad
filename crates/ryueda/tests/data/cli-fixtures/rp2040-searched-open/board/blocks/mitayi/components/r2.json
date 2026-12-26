@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "r_1k"
+  },
+  "pins": {
+    "1": "qspi_ss",
+    "2": "usb_boot"
+  },
+  "refdes": "R2"
+}

@@ -831,9 +831,18 @@ pub(crate) fn pcurves(body: &mut Body, meter: &crate::work::Meter) -> Result<(),
         let (c, map, bound) = match crate::pcurve::exact(&surface, &curve, edge.interval, tol) {
             Some((c, m)) => (c, m, tol),
             None => {
-                let (n, bound) =
-                    crate::intersect::fit_pcurve(&surface, &curve, edge.interval, meter)
-                        .map_err(|_| Error::NoPcurve { edge: e, face })?;
+                let points = match &curve {
+                    crate::geom::Curve::Nurbs(n) => n.control_points().len(),
+                    _ => 4,
+                };
+                let (n, bound) = crate::intersect::fit_pcurve_lean(
+                    &surface,
+                    &curve,
+                    edge.interval,
+                    points,
+                    meter,
+                )
+                .map_err(|_| Error::NoPcurve { edge: e, face })?;
                 (Curve2::Nurbs2(std::sync::Arc::new(n)), [0.0, 1.0], bound)
             }
         };

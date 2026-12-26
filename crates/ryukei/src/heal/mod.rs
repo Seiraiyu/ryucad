@@ -363,6 +363,7 @@ pub fn heal_with(
         key,
         neutral,
         &BTreeMap::new(),
+        &[],
         || crate::work::run(work, |m| heal_in(neutral, shape, options, m)),
         |r, f| r.renamed(f),
     )

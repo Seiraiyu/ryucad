@@ -3,7 +3,7 @@
 
 use super::Failure;
 use super::fit::{Lifted, fit_along_from};
-use super::pipe::{Cell, Field, Form, signed};
+use super::pipe::{Cell, Field, Form, JetMemo, signed};
 use super::ss_trace::Traced;
 use crate::geom::nurbs::BezierCurve;
 use crate::geom::sheet::Sheet;
@@ -52,10 +52,14 @@ fn fitted(
     traced: &Traced,
     m: &Meter,
 ) -> Result<ContourFit, Failure> {
+    // Each span's F bound reads its cells' jets once (plan 31.E): the
+    // memo is cleared as each span is fitted, so it holds one span's.
+    let memo = JetMemo::default();
     let field = Field {
         sheet: Sheet::of(surface),
         form: Form::Contour(towards),
         table: m.enclosures(),
+        memo: Some(&memo),
     };
     let anchors = unwrapped(surface, &traced.params, traced.closed);
     if anchors.len() < 2 {
@@ -141,13 +145,20 @@ impl Span<'_> {
         count: &mut usize,
         out: &mut Vec<SpanFit>,
     ) -> Result<(), Failure> {
+        if let Some(memo) = self.field.memo {
+            memo.borrow_mut().clear();
+        }
         let (pc, h) = piece(a, b)?;
         let curve = Curve2::Nurbs2(Arc::new(pc.clone()));
-        let lifted = fit_along_from(self.surface, &curve, [0.0, h], 1, self.m)?;
-        let worst = bounds(self.field, &lifted.pcurve, self.anchors, self.m)?
-            .iter()
-            .map(|s| s.1)
-            .fold(0.0, f64::max);
+        let lifted = crate::timing::timed(crate::timing::Phase::Lift, || {
+            fit_along_from(self.surface, &curve, [0.0, h], 1, self.m)
+        })?;
+        let worst = crate::timing::timed(crate::timing::Phase::FBound, || {
+            bounds(self.field, &lifted.pcurve, self.anchors, self.m)
+        })?
+        .iter()
+        .map(|s| s.1)
+        .fold(0.0, f64::max);
         let short = h <= 1e-12 * (1.0 + a.at.x.abs() + a.at.y.abs());
         if worst <= LINEAR_RESOLUTION || halvings == 0 || short || *count + 1 >= MAX_POINTS {
             out.push(SpanFit { lifted, worst });
@@ -591,6 +602,7 @@ fn newton(field: &Field, mut q: Point2) -> Point2 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::pipe::JETS_COMPUTED;
     use super::*;
     use crate::geom::{Box3, Frame, Point3, Torus};
 
@@ -638,6 +650,7 @@ mod tests {
             sheet: Sheet::of(&torus),
             form: Form::Contour(t),
             table: m.enclosures(),
+            memo: None,
         };
         let anchors = unwrapped(&torus, &b.params, b.closed);
         let pts = presampled(&torus, &field, anchors.clone(), &m).unwrap();
@@ -680,5 +693,57 @@ mod tests {
         );
         let q = pcurve.point(at);
         assert!(torus.point(q.x, q.y).distance(curve.point(at)) <= 1e-7);
+    }
+
+    /// Plan 31.E, Task 7: a span's F bound encloses each cell once.
+    /// Its bounds read the same cell's jets again and again (`along`'s
+    /// box, then `certified`'s, the ends' points); with the span's memo
+    /// each is computed once, and the bounds are bit for bit the same.
+    #[test]
+    fn a_spans_cells_are_enclosed_once() {
+        let torus = Surface::Torus(Torus::new(Frame::WORLD, 1.0, 0.3).unwrap());
+        let t = Vector3::new(1.0, 0.2, 1.0);
+        let t = t / t.length();
+        let region = Box3::new(Point3::new(-2.0, -2.0, -2.0), Point3::new(2.0, 2.0, 2.0));
+        // unmetered: a unit test
+        let m = Meter::free();
+        let topo = super::super::sheet_trace::trace_contour(&torus, t, &region, &m).unwrap();
+        let b = &topo.branches[0];
+        let memo = JetMemo::default();
+        let plain = Field {
+            sheet: Sheet::of(&torus),
+            form: Form::Contour(t),
+            table: m.enclosures(),
+            memo: None,
+        };
+        let memoised = Field {
+            memo: Some(&memo),
+            ..plain
+        };
+        let anchors = unwrapped(&torus, &b.params, b.closed);
+        let pts = presampled(&torus, &plain, anchors.clone(), &m).unwrap();
+        let knot = |i: usize| Knot {
+            at: pts[i],
+            d: tangent(&plain, pts[i], pts[i + 1] - pts[i - 1]),
+        };
+        let (pc, h) = piece(knot(2), knot(3)).unwrap();
+        let curve = Curve2::Nurbs2(Arc::new(pc));
+        let lifted = fit_along_from(&torus, &curve, [0.0, h], 1, &m).unwrap();
+        let count = |f: &Field| {
+            JETS_COMPUTED.with(|n| n.set(0));
+            let out = bounds(f, &lifted.pcurve, &anchors, &m).unwrap();
+            (out, JETS_COMPUTED.with(|n| n.get()))
+        };
+        let (a, n_plain) = count(&plain);
+        let (b, n_memo) = count(&memoised);
+        assert_eq!(
+            a.iter().map(|x| x.1.to_bits()).collect::<Vec<_>>(),
+            b.iter().map(|x| x.1.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(n_memo, memo.borrow().len(), "each cell once");
+        assert!(
+            n_memo < n_plain,
+            "computed {n_memo} with the memo, {n_plain} without"
+        );
     }
 }

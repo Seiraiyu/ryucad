@@ -15,6 +15,7 @@
 
 pub(crate) mod body;
 pub mod core;
+pub mod creepage;
 mod distance;
 mod estimate;
 pub mod exact;

@@ -761,6 +761,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
                 bus: None,
+                force: false,
             },
         );
         let l = crate::engine::lay_out(&b).unwrap().layout;

@@ -19,10 +19,30 @@ pub(crate) type Piece = (Body, Option<(Key, u32)>);
 pub(crate) type ByLayer = BTreeMap<usize, Vec<Piece>>;
 
 /// What a reference stands for: copper pieces by layer (with each piece's
-/// island and net), or a shape on no layer (a hole, a courtyard).
+/// island and net), or a shape on no layer: a courtyard, a hole (with its
+/// kind and net, judged by its own clearance: ryueda 23.D), or a keepout
+/// (judged as touching).
 pub(crate) enum Target {
     Copper(ByLayer, Vec<String>),
     Plane(Body),
+    Hole(Body, super::preset::HoleKind, Option<String>),
+    Keepout(Body),
+}
+
+impl Target {
+    /// The shape of a target on no layer.
+    pub(crate) fn plane(&self) -> Option<&Body> {
+        match self {
+            Target::Plane(b) | Target::Hole(b, ..) | Target::Keepout(b) => Some(b),
+            Target::Copper(..) => None,
+        }
+    }
+}
+
+/// A hole as a target: its body, kind and net.
+fn hole(s: &BoardShapes, h: &super::shapes::HoleInfo) -> Target {
+    let (kind, net) = super::near::hole_kind_net(s, h);
+    Target::Hole(h.shape.body(), kind, net)
 }
 
 pub(crate) fn full(board: &str, r: &str) -> String {
@@ -69,14 +89,14 @@ pub(crate) fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Targe
             .iter()
             .find(|h| h.owner == owner)
             .ok_or_else(not_found)?;
-        return Ok(Target::Plane(h.shape.body()));
+        return Ok(hole(s, h));
     }
     if let Some(h) = s
         .holes
         .iter()
         .find(|h| h.owner == f && matches!(h.of, super::shapes::HoleOf::Hole(_)))
     {
-        return Ok(Target::Plane(h.shape.body()));
+        return Ok(hole(s, h));
     }
     let keys: Vec<Key> = c
         .built
@@ -93,13 +113,16 @@ pub(crate) fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Targe
             .collect();
         return Ok(copper(c, &keys, nets));
     }
+    if let Some(k) = s.keepouts.iter().find(|k| k.reference == f) {
+        return Ok(Target::Keepout(Body::of_shape(&k.shape, &opts)));
+    }
     if let Some(ct) = s.courtyards.iter().find(|ct| ct.owner == f) {
         return Ok(Target::Plane(Body::of_shape(&ct.shape, &opts)));
     }
     // An unplated pad by the name the router gives it (`J11/@p5`, a
     // TC2030's leg: ryueda 17.D's round), which has no copper.
     if let Some(h) = s.holes.iter().find(|h| h.owner == f) {
-        return Ok(Target::Plane(h.shape.body()));
+        return Ok(hole(s, h));
     }
     Err(not_found())
 }
@@ -154,7 +177,8 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
 fn nets(t: &Target) -> Vec<&str> {
     match t {
         Target::Copper(_, n) => n.iter().map(String::as_str).collect(),
-        Target::Plane(_) => Vec::new(),
+        Target::Hole(_, _, Some(n)) => vec![n.as_str()],
+        Target::Plane(_) | Target::Hole(..) | Target::Keepout(_) => Vec::new(),
     }
 }
 
@@ -186,10 +210,29 @@ pub fn measure(
         ),
     };
     let (ta, tb) = (target(c, s, a)?, target(c, s, b)?);
-    let need = rules.pair_clearance(&nets(&ta), &nets(&tb));
+    // The clearance a pair needs on a layer (ryueda 23.D): a keepout's 0,
+    // a hole's own (its kind's floor, inner or outer, raised by a hole
+    // rule of either side's nets), else the copper pair's.
+    let n = c.built.layout.layers.len();
+    let need_at = |l: Option<usize>| -> super::rules::Resolved {
+        let inner = l.is_some_and(|l| l != 0 && l + 1 != n);
+        match (&ta, &tb) {
+            (Target::Keepout(_), _) | (_, Target::Keepout(_)) => super::rules::Resolved {
+                value: 0,
+                source: "ryueda".into(),
+            },
+            (Target::Hole(_, k, _), _) | (_, Target::Hole(_, k, _)) => {
+                let mut ns = nets(&ta);
+                ns.extend(nets(&tb));
+                super::drc::hole_need(rules, *k, inner, &ns)
+            }
+            _ => rules.pair_clearance(&nets(&ta), &nets(&tb)),
+        }
+    };
     let mut layers = Vec::new();
     let with = |v: Option<Value>, l: Option<usize>| -> Option<Value> {
         let mut v = v?;
+        let need = need_at(l);
         v["layer"] = json!(l.map(|l| c.built.layer_name(l)));
         v["clearance"] = json!(need);
         let d = v["distance_nm"].as_i64().unwrap_or(0);
@@ -209,7 +252,8 @@ pub fn measure(
                 }
             }
         }
-        (Target::Copper(x, _), Target::Plane(p)) | (Target::Plane(p), Target::Copper(x, _)) => {
+        (Target::Copper(x, _), o) | (o, Target::Copper(x, _)) => {
+            let p = o.plane().expect("not copper");
             let plane = vec![(p.clone(), None)];
             for (l, xs) in x {
                 if only.is_some_and(|o| o != *l) {
@@ -220,7 +264,8 @@ pub fn measure(
                 }
             }
         }
-        (Target::Plane(p), Target::Plane(q)) => {
+        (o, t) => {
+            let (p, q) = (o.plane().expect("a plane"), t.plane().expect("a plane"));
             if let Some(v) = with(closest(c, &[(p.clone(), None)], &[(q.clone(), None)]), None) {
                 layers.push(v);
             }
@@ -340,7 +385,7 @@ mod tests {
                 assert_eq!(by.keys().copied().collect::<Vec<_>>(), vec![0]);
                 assert_eq!(nets, vec!["a".to_owned()]);
             }
-            super::Target::Plane(_) => panic!("a track is copper"),
+            _ => panic!("a track is copper"),
         }
     }
 

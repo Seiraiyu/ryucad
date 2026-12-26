@@ -239,6 +239,8 @@ pub fn over(a: &RuleSet, b: &RuleSet) -> RuleSet {
                 uncoupled_max_nm: y.uncoupled_max_nm.or(x.uncoupled_max_nm),
                 skew_max_nm: y.skew_max_nm.or(x.skew_max_nm),
                 via_pitch_nm: y.via_pitch_nm.or(x.via_pitch_nm),
+                neck: y.neck.or(x.neck),
+                phase_max_ps: y.phase_max_ps.or(x.phase_max_ps),
             }),
             (x, y) => y.or(x),
         },

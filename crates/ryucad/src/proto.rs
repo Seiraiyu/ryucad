@@ -307,7 +307,8 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<String>,
     /// A sketch on a face: a vertex for its origin (`""` for the default,
-    /// the part origin projected onto the face).
+    /// the part origin projected onto the face; `"centre"` for the centre
+    /// of the face's box).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_origin: Option<String>,
     /// A sketch on a face: a straight edge for its `x` (`""` for the

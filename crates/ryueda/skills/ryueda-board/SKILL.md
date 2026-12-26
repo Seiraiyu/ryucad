@@ -79,6 +79,10 @@ One call writes a laid-out drawing for the fab (outline, drill marks, dimensions
 
 `--type assembly` writes the assembler's drawing (parts with designators, pin 1 and polarity, the BOM and DNP tables). `ryueda board document lint main` scores each sheet and offers fixes as edit ops; `board export` packages every document as a PDF: [assembly documents and the lint](references/documents.md#assembly-documents).
 
+## Pick and place rotations
+
+An assembler's viewer turns some packages from the rotation you placed: JLC's SOT-23-5 and SOIC-8 models lie 270° from KiCad's, its 0603 LED doesn't. A footprint carries the measured turn as an assembly correction, and `board export` adds it in that form's pick and place file (never in `-pos.csv`) and lists what it corrected under `assembly.corrected`. Set one only from a measurement, never a guess: `ryueda footprint edit sot23_5 --ops '[{"op":"set","assembly":"jlc","rotation":"270deg"}]'`, or on one library component `ryueda libcomp edit ldo --assembly-rotation jlc=270deg`. Measured in JLC's viewer on 2026-12-15 (`ryueda::board::assembly::MEASURED`): `Package_TO_SOT_SMD:SOT-23-5` 270, `Package_SO:SOIC-8_3.9x4.9mm_P1.27mm` 270, `LED_SMD:LED_0603_1608Metric` 0. Footprints imported from KiCad carry none until you set them.
+
 ## Before you call it done
 
 Work through [the release checklist](references/release-checklist.md): DRC clean, each layer rendered and looked at, designators readable, what DRC doesn't check yet, then the outputs:
@@ -92,7 +96,7 @@ ryueda board export main --out ipc --format ipc2581
 
 | Code | It means | Do this |
 |---|---|---|
-| `route_blocked` | the route would add a DRC error; `details.findings` names it, `details.fix` what to try | move the blocker, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way |
+| `route_blocked` | the route would add a DRC error; `details.findings` names it, `details.fix` what to try; a gap too narrow says by how much in `details.shortfall` | move the blocker, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way; for a shortfall, route narrower or move a side, not a waypoint |
 | `route_crosses` | the path crosses another net on that layer | `--via X,Y --to-layer bottom`, or go round with `--through` |
 | `route_ambiguous` | walkaround could pass either side | a `--through X,Y` waypoint on the side you want |
 | `board_document_not_found` | no such document on the board; `details.documents` lists them | `ryueda board document list main` |

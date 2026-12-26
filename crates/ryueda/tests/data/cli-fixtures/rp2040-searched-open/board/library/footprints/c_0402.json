@@ -1,0 +1,79 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        1260000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1010000,
+        -560000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -1010000,
+        560000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "C_0402_1005Metric",
+  "pads": {
+    "p1": {
+      "at": [
+        -480000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        560000,
+        620000
+      ]
+    },
+    "p2": {
+      "at": [
+        480000,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        560000,
+        620000
+      ]
+    }
+  }
+}

@@ -42,6 +42,9 @@ pub struct Model<'a> {
     pub groups: std::sync::OnceLock<std::collections::BTreeMap<usize, Vec<usize>>>,
     /// `0..nets`, so an untied net's group is a slice of itself.
     pub index: Vec<usize>,
+    /// The board `near` requirements measure on, when review was given
+    /// one (ryueda 22.F).
+    pub board: Option<&'a super::near::BoardView>,
 }
 
 /// A name normalised for matching: letters and digits, upper case
@@ -49,6 +52,16 @@ pub struct Model<'a> {
 pub fn norm(s: &str) -> String {
     s.chars()
         .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// A pattern normalised as [`norm`] normalises the names it matches: its
+/// glob characters (`*` any run, `#` digits) kept, so `*VDD` still
+/// matches `IOVDD`.
+pub fn norm_pattern(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '*' | '#'))
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }
@@ -127,6 +140,7 @@ impl<'a> Model<'a> {
             tie_of: nl.tied(),
             groups: Default::default(),
             index: (0..nl.nets.len()).collect(),
+            board: None,
         }
     }
 

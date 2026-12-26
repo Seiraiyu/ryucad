@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "impedance": "90 Ohm",
+  "kind": "ryueda.net",
+  "name": "USB_D-",
+  "pair": {
+    "polarity": "n",
+    "with": "usb_dp"
+  }
+}

@@ -890,12 +890,17 @@ fn a_path_forms_outline_reaches_as_its_tools_do() {
         }
         for s in specs {
             let reach = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap().2;
-            assert_eq!(
+            // The same points, to a rounding: the two walk a bead's round
+            // ends by different arithmetic, an ulp apart in places (every
+            // platform's release build; the v0.13.0 gate, release 13; #1973).
+            let (a, b) = (
                 super::form_outline(&s, T).unwrap(),
                 super::footprint(&s, reach, T),
-                "{:?} {up}",
-                s.shape
             );
+            assert_eq!(a.len(), b.len(), "{:?} {up}", s.shape);
+            for (p, q) in a.iter().zip(&b) {
+                assert!(p.distance(*q) < 1e-12, "{:?} {up}: {p:?} {q:?}", s.shape);
+            }
         }
     }
 }

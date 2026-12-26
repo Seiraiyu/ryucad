@@ -1,0 +1,74 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "fill": "none",
+      "points": [
+        [
+          -1524000,
+          0
+        ],
+        [
+          1524000,
+          1016000
+        ]
+      ],
+      "type": "polyline"
+    },
+    "g2": {
+      "fill": "none",
+      "points": [
+        [
+          0,
+          1016000
+        ],
+        [
+          0,
+          1778000
+        ]
+      ],
+      "type": "polyline"
+    },
+    "g3": {
+      "fill": "none",
+      "points": [
+        [
+          -1016000,
+          1778000
+        ],
+        [
+          1016000,
+          1778000
+        ]
+      ],
+      "type": "polyline"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "SW_Push",
+  "pins": {
+    "1": {
+      "at": [
+        -3810000,
+        0
+      ],
+      "length_nm": 2286000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        3810000,
+        0
+      ],
+      "length_nm": 2286000,
+      "name": "~",
+      "shape": "line",
+      "side": "right",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

@@ -1,0 +1,733 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        12700000,
+        -20320000
+      ],
+      "fill": "body",
+      "start": [
+        -12700000,
+        20320000
+      ],
+      "type": "rect",
+      "unit": 1
+    },
+    "g2": {
+      "end": [
+        10160000,
+        -15240000
+      ],
+      "fill": "body",
+      "start": [
+        -10160000,
+        15240000
+      ],
+      "type": "rect",
+      "unit": 2
+    },
+    "g3": {
+      "end": [
+        12700000,
+        -12700000
+      ],
+      "fill": "body",
+      "start": [
+        -12700000,
+        12700000
+      ],
+      "type": "rect",
+      "unit": 3
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "RP2040",
+  "pins": {
+    "1": {
+      "at": [
+        -12700000,
+        12700000
+      ],
+      "length_nm": 2540000,
+      "name": "IOVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "10": {
+      "at": [
+        -12700000,
+        10160000
+      ],
+      "length_nm": 2540000,
+      "name": "IOVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "11": {
+      "at": [
+        -15240000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO8",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "12": {
+      "at": [
+        -15240000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO9",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "13": {
+      "at": [
+        -15240000,
+        -7620000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO10",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "14": {
+      "at": [
+        -15240000,
+        -10160000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO11",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "15": {
+      "at": [
+        -15240000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO12",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "16": {
+      "at": [
+        -15240000,
+        -15240000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO13",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "17": {
+      "at": [
+        -15240000,
+        -17780000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO14",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "18": {
+      "at": [
+        15240000,
+        17780000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO15",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "19": {
+      "at": [
+        -15240000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "TESTEN",
+      "shape": "line",
+      "side": "left",
+      "type": "input",
+      "unit": 3
+    },
+    "2": {
+      "at": [
+        -15240000,
+        17780000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO0",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "20": {
+      "at": [
+        -15240000,
+        10160000
+      ],
+      "length_nm": 2540000,
+      "name": "XIN",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "21": {
+      "at": [
+        -15240000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "XOUT",
+      "shape": "line",
+      "side": "left",
+      "type": "output",
+      "unit": 3
+    },
+    "22": {
+      "at": [
+        -12700000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "IOVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "23": {
+      "at": [
+        12700000,
+        10160000
+      ],
+      "length_nm": 2540000,
+      "name": "DVDD",
+      "shape": "line",
+      "side": "right",
+      "type": "power_in",
+      "unit": 2
+    },
+    "24": {
+      "at": [
+        -15240000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "SWCLK",
+      "shape": "line",
+      "side": "left",
+      "type": "unspecified",
+      "unit": 3
+    },
+    "25": {
+      "at": [
+        -15240000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "SWDIO",
+      "shape": "line",
+      "side": "left",
+      "type": "unspecified",
+      "unit": 3
+    },
+    "26": {
+      "at": [
+        -15240000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "RUN",
+      "shape": "line",
+      "side": "left",
+      "type": "input",
+      "unit": 3
+    },
+    "27": {
+      "at": [
+        15240000,
+        15240000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO16",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "28": {
+      "at": [
+        15240000,
+        12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO17",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "29": {
+      "at": [
+        15240000,
+        10160000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO18",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "3": {
+      "at": [
+        -15240000,
+        15240000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO1",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "30": {
+      "at": [
+        15240000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO19",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "31": {
+      "at": [
+        15240000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO20",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "32": {
+      "at": [
+        15240000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO21",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "33": {
+      "at": [
+        -12700000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "IOVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "34": {
+      "at": [
+        15240000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO22",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "35": {
+      "at": [
+        15240000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO23",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "36": {
+      "at": [
+        15240000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO24",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "37": {
+      "at": [
+        15240000,
+        -7620000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO25",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "38": {
+      "at": [
+        15240000,
+        -10160000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO26/ADC0",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "39": {
+      "at": [
+        15240000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO27/ADC1",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "4": {
+      "at": [
+        -15240000,
+        12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO2",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "40": {
+      "at": [
+        15240000,
+        -15240000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO28/ADC2",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "41": {
+      "at": [
+        15240000,
+        -17780000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO29/ADC3",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "42": {
+      "at": [
+        -12700000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "IOVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "43": {
+      "at": [
+        -12700000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "ADC-AVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "44": {
+      "at": [
+        -12700000,
+        -7620000
+      ],
+      "length_nm": 2540000,
+      "name": "VREG-VIN",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "45": {
+      "at": [
+        12700000,
+        12700000
+      ],
+      "length_nm": 2540000,
+      "name": "VREG-VOUT",
+      "shape": "line",
+      "side": "right",
+      "type": "power_out",
+      "unit": 2
+    },
+    "46": {
+      "at": [
+        15240000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "USB-DM",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "47": {
+      "at": [
+        15240000,
+        10160000
+      ],
+      "length_nm": 2540000,
+      "name": "USB-DP",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "48": {
+      "at": [
+        -12700000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "USB-VDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "49": {
+      "at": [
+        -12700000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "IOVDD",
+      "shape": "line",
+      "side": "left",
+      "type": "power_in",
+      "unit": 2
+    },
+    "5": {
+      "at": [
+        -15240000,
+        10160000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO3",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "50": {
+      "at": [
+        12700000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "DVDD",
+      "shape": "line",
+      "side": "right",
+      "type": "power_in",
+      "unit": 2
+    },
+    "51": {
+      "at": [
+        15240000,
+        -7620000
+      ],
+      "length_nm": 2540000,
+      "name": "QSPI-SD3",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "52": {
+      "at": [
+        15240000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "QSPI-SCLK",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "53": {
+      "at": [
+        15240000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "QSPI-SD0",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "54": {
+      "at": [
+        15240000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "QSPI-SD2",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "55": {
+      "at": [
+        15240000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "QSPI-SD1",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "56": {
+      "at": [
+        15240000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "QSPI-SS-N",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional",
+      "unit": 3
+    },
+    "57": {
+      "at": [
+        0,
+        -17780000
+      ],
+      "length_nm": 2540000,
+      "name": "GND",
+      "shape": "line",
+      "side": "down",
+      "type": "power_in",
+      "unit": 2
+    },
+    "6": {
+      "at": [
+        -15240000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO4",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "7": {
+      "at": [
+        -15240000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO5",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "8": {
+      "at": [
+        -15240000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO6",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    },
+    "9": {
+      "at": [
+        -15240000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "GPIO7",
+      "shape": "line",
+      "side": "left",
+      "type": "bidirectional",
+      "unit": 1
+    }
+  },
+  "units": 3
+}

@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "c_1uf"
+  },
+  "pins": {
+    "1": {
+      "rail": "v1v1"
+    },
+    "2": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "C4"
+}

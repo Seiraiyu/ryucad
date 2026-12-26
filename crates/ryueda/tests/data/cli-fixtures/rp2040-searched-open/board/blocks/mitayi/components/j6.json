@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "usb_micro_usb_b_micro"
+  },
+  "pins": {
+    "1": {
+      "rail": "vbus"
+    },
+    "2": "usb_dm",
+    "3": "usb_dp",
+    "4": "nc",
+    "5": {
+      "rail": "gnd"
+    },
+    "6": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "J6"
+}

@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "mic5219_mic5219_3_3ym5"
+  },
+  "pins": {
+    "1": {
+      "rail": "vsys"
+    },
+    "2": {
+      "rail": "gnd"
+    },
+    "3": "v_en",
+    "4": "n_c16_1",
+    "5": {
+      "rail": "v3v3"
+    }
+  },
+  "refdes": "U2"
+}

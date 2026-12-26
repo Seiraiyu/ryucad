@@ -12,11 +12,36 @@ use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use crate::hull;
 use crate::world::{Clearances, Item, Obstacles, Placing};
 
+/// A gap the walker couldn't use (ryueda 23.D, #1704): between `a` and
+/// `b` it had `had_nm`; a track of `width_nm` needs `need_nm` from each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gap<K> {
+    pub a: K,
+    pub b: K,
+    pub had_nm: Nm,
+    pub width_nm: Nm,
+    pub need_nm: [Nm; 2],
+}
+
+impl<K> Gap<K> {
+    /// The room a track needs between the two: its width and each side's
+    /// clearance.
+    pub fn needed_nm(&self) -> Nm {
+        self.width_nm + self.need_nm[0] + self.need_nm[1]
+    }
+    /// How much more room it needs than it had.
+    pub fn short_nm(&self) -> Nm {
+        self.needed_nm() - self.had_nm
+    }
+}
+
 /// Why a route can't be made legal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal<K> {
-    /// Nothing legal goes round `by` (or the detour grew past its cap).
-    Blocked { by: K },
+    /// Nothing legal goes round `by` (or the detour grew past its cap);
+    /// `narrowest`: the gap closest to passing among what it walked round,
+    /// when one was too narrow (ryueda 23.D).
+    Blocked { by: K, narrowest: Option<Gap<K>> },
     /// Both sides of `by` are equally short: the caller gives a waypoint.
     Ambiguous { by: K, sides: [Vec<Point>; 2] },
     /// No via place within the search.
@@ -125,7 +150,7 @@ fn before(x: Frac, y: Frac) -> bool {
 
 /// The whole box as a body: what a hull may meet anywhere inside it (a
 /// corner-to-corner probe misses obstacles near the other two corners).
-fn box_body(r: Rect) -> Body {
+pub fn box_body(r: Rect) -> Body {
     let c = [
         r.min,
         Point::new(r.max.x, r.min.y),
@@ -142,6 +167,9 @@ fn box_body(r: Rect) -> Body {
     }
 }
 
+/// What a ring was gathered from: each item with its need.
+type Members<K> = Vec<(Item<K>, Nm)>;
+
 /// The hull round `items` (each grown by its need, half the width and a
 /// nanometre), gathering every other item whose hull meets it, unless that
 /// item's hull holds `a` or `b`.
@@ -155,10 +183,11 @@ fn gathered<K: Clone + Ord>(
     w: Nm,
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
-) -> (Vec<Point>, K) {
+) -> (Vec<Point>, K, Members<K>) {
     let grow = |need: Nm| need + w / 2 + w % 2 + 1;
     let by = first.0.key.clone();
     let mut keys = vec![first.0.key.clone()];
+    let mut members = vec![first.clone()];
     let mut boxed: Rect = first.0.body.bounds().expect("an obstacle has a body");
     let mut g = grow(first.1);
     loop {
@@ -175,7 +204,8 @@ fn gathered<K: Clone + Ord>(
                 continue;
             }
             let Some(ib) = it.body.bounds() else { continue };
-            let ig = grow(clearances.need_placing(net, crate::world::Placing::Track, &it, layer));
+            let need = clearances.need_placing(net, crate::world::Placing::Track, &it, layer);
+            let ig = grow(need);
             let ih = hull::hull(ib, ig);
             if inside(&ih, a) || inside(&ih, b) {
                 continue;
@@ -187,15 +217,52 @@ fn gathered<K: Clone + Ord>(
                 && ihb.max.y >= rb.min.y;
             if meets {
                 keys.push(it.key.clone());
+                members.push((it.clone(), need));
                 boxed = hull::union(boxed, ib);
                 g = g.max(ig);
                 joined = true;
             }
         }
         if !joined {
-            return (ring, by);
+            return (ring, by, members);
         }
     }
+}
+
+/// The gap closest to passing among `members` (ryueda 23.D): each pair
+/// measured exactly, the smallest shortfall first, then the least room,
+/// then the keys; a pair with room enough is no gap.
+fn narrowest<K: Clone + Ord>(members: &[(Item<K>, Nm)], w: Nm) -> Option<Gap<K>> {
+    let mut best: Option<Gap<K>> = None;
+    for (i, (x, nx)) in members.iter().enumerate() {
+        for (y, ny) in &members[i + 1..] {
+            let Some(d) = measure::distance(&x.body, &y.body) else {
+                continue;
+            };
+            let (a, b, need) = if x.key <= y.key {
+                (x.key.clone(), y.key.clone(), [*nx, *ny])
+            } else {
+                (y.key.clone(), x.key.clone(), [*ny, *nx])
+            };
+            let g = Gap {
+                a,
+                b,
+                had_nm: d.nm,
+                width_nm: w,
+                need_nm: need,
+            };
+            if g.had_nm >= g.needed_nm() {
+                continue;
+            }
+            let better = best.as_ref().is_none_or(|e| {
+                (g.short_nm(), g.had_nm, &g.a, &g.b) < (e.short_nm(), e.had_nm, &e.a, &e.b)
+            });
+            if better {
+                best = Some(g);
+            }
+        }
+    }
+    best
 }
 
 /// The box round a ring.
@@ -278,7 +345,10 @@ pub fn walk<K: Clone + Ord>(
         for (it, need) in hits {
             let ring = hull::hull(it.body.bounds().expect("a body"), need + w / 2 + w % 2 + 1);
             if inside(&ring, a) || inside(&ring, b) {
-                return Err(Refusal::Blocked { by: it.key });
+                return Err(Refusal::Blocked {
+                    by: it.key,
+                    narrowest: None,
+                });
             }
             let c = Point::new((ring[0].x + ring[4].x) / 2, (ring[0].y + ring[4].y) / 2);
             let t = (0..8)
@@ -296,12 +366,14 @@ pub fn walk<K: Clone + Ord>(
             }
         }
         let (_, hit) = first.expect("a hit");
-        let (ring, by) = gathered(hit, a, b, layer, net, w, obstacles, clearances);
+        let (ring, by, members) = gathered(hit, a, b, layer, net, w, obstacles, clearances);
         if inside(&ring, a) || inside(&ring, b) {
-            return Err(Refusal::Blocked { by });
+            let narrowest = narrowest(&members, w);
+            return Err(Refusal::Blocked { by, narrowest });
         }
         let Some([ccw, cw]) = detour(a, b, &ring) else {
-            return Err(Refusal::Blocked { by });
+            let narrowest = narrowest(&members, w);
+            return Err(Refusal::Blocked { by, narrowest });
         };
         let (lc, lw) = (path_len(&ccw), path_len(&cw));
         if (lc - lw).abs() < 1.0 {
@@ -320,7 +392,8 @@ pub fn walk<K: Clone + Ord>(
         whole.extend(todo.iter().rev().copied());
         let so_far = path_len(&whole);
         if splices > MAX_SPLICES || so_far > detour_max as f64 {
-            return Err(Refusal::Blocked { by });
+            let narrowest = narrowest(&members, w);
+            return Err(Refusal::Blocked { by, narrowest });
         }
         todo.push(b);
         for p in side.into_iter().rev() {
@@ -358,7 +431,7 @@ mod tests {
             pad(1, 5_000_000, 300_000),
             pad(2, 5_900_000, -450_000),
         ]);
-        let (ring, _) = gathered(
+        let (ring, _, _) = gathered(
             (w.0[0].clone(), 150_000),
             P::new(0, 0),
             P::new(10_000_000, 0),
@@ -466,7 +539,7 @@ mod tests {
             &Flat(150_000),
             i64::MAX,
         );
-        assert!(matches!(r, Err(Refusal::Blocked { by: 1 })), "{r:?}");
+        assert!(matches!(r, Err(Refusal::Blocked { by: 1, .. })), "{r:?}");
     }
 
     #[test]
@@ -515,6 +588,69 @@ mod tests {
             &Flat(150_000),
             10_000_000,
         );
-        assert!(matches!(r, Err(Refusal::Blocked { by: 1 })), "{r:?}");
+        assert!(matches!(r, Err(Refusal::Blocked { by: 1, .. })), "{r:?}");
+    }
+
+    #[test]
+    fn a_gap_too_narrow_says_by_how_much() {
+        // Two pads 0.4 mm apart (edges at y = ±200 µm), a 0.2 mm track with
+        // 0.15 mm clearance each side: it needs 0.5 mm. The way round is past
+        // the cap, so the walker refuses and says the gap it couldn't use.
+        let w = Pads(vec![
+            pad(1, 5_000_000, 450_000),
+            pad(2, 5_000_000, -450_000),
+        ]);
+        let r = walk(
+            &[P::new(0, 50_000), P::new(10_000_000, 50_000)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            10_100_000,
+        );
+        let Err(Refusal::Blocked {
+            narrowest: Some(g), ..
+        }) = r
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!((g.a, g.b), (1, 2), "{g:?}");
+        assert_eq!(g.had_nm, 400_000, "{g:?}");
+        assert_eq!(
+            (g.width_nm, g.need_nm),
+            (200_000, [150_000, 150_000]),
+            "{g:?}"
+        );
+        assert_eq!(g.needed_nm(), 500_000);
+        assert_eq!(g.short_nm(), 100_000);
+    }
+
+    #[test]
+    fn hulls_merged_with_room_between_them_are_no_gap() {
+        // 2 mm apart: room enough, but past the cap all the same.
+        let w = Pads(vec![
+            pad(1, 5_000_000, 1_250_000),
+            pad(2, 5_000_000, -1_250_000),
+        ]);
+        let r = walk(
+            &[P::new(0, 50_000), P::new(10_000_000, 50_000)],
+            0,
+            1,
+            200_000,
+            &w,
+            &Flat(150_000),
+            10_100_000,
+        );
+        assert!(
+            matches!(
+                r,
+                Err(Refusal::Blocked {
+                    narrowest: None,
+                    ..
+                }) | Ok(_)
+            ),
+            "{r:?}"
+        );
     }
 }

@@ -530,6 +530,38 @@ fn a_kicad_10_symbol_folder_imports_as_one_library() {
     assert!(!codes.contains(&"import_version_newer"), "{r}");
 }
 
+/// KiCad's `TestPoint` library's footprints import as test points; the
+/// same footprint from another library doesn't (ryueda 16.G).
+#[test]
+fn testpoint_library_footprints_carry_the_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fp = r#"(footprint "TestPoint_Pad_D1.0mm" (version 20240108) (generator "pcbnew")
+  (layer "F.Cu")
+  (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask")))"#;
+    for lib in ["TestPoint", "Other"] {
+        let pretty = tmp.path().join(format!("{lib}.pretty"));
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(pretty.join("TestPoint_Pad_D1.0mm.kicad_mod"), fp).unwrap();
+    }
+    let (dir, mut s) = project();
+    let opts = Options {
+        paths: vec![
+            tmp.path().join("TestPoint.pretty"),
+            tmp.path().join("Other.pretty"),
+        ],
+        ..Options::default()
+    };
+    ryueda::kicad::import::import(&mut s, &opts, None).unwrap();
+    let root = dir.path();
+    let tp: Footprint = read(
+        root,
+        "library/footprints/testpoint_testpoint_pad_d1_0mm.json",
+    );
+    let other: Footprint = read(root, "library/footprints/other_testpoint_pad_d1_0mm.json");
+    assert_eq!(tp.flags, [ryueda::footprint::Flag::Testpoint]);
+    assert!(other.flags.is_empty());
+}
+
 /// A KiCad 10 footprint's `${KICAD10_3DMODEL_DIR}` model is found where
 /// the variable points, and the answer says where; one found nowhere
 /// names the variable and every place tried (ryueda 22.C, #1575).
@@ -617,4 +649,99 @@ fn a_kicad_10_model_is_found_through_its_variable_and_says_where() {
         .collect();
     assert_eq!(tried, ["given", "default"], "{n}");
     assert!(r["models"].get("found").is_none(), "{r}");
+}
+
+/// A KiCad symbol whose footprint has no pad for one of its pins (KiCad
+/// 9.0.9's IR4302 on PQFN-44 has no pads 15, 18, 25 or 28) imports as it
+/// did in 0.12: the library's own checks report the pin, and the import
+/// isn't refused for the errors it brings (#1807; ryueda 15.A had sent
+/// library imports through the judging write path).
+#[test]
+fn a_symbol_with_a_pin_its_footprint_lacks_imports_and_is_reported() {
+    let (_dir, mut s) = project();
+    let src = tempfile::tempdir().unwrap();
+    let sym = src.path().join("Ryu_Gap.kicad_sym");
+    std::fs::write(
+        &sym,
+        r#"(kicad_symbol_lib
+	(version 20241209)
+	(generator "ryueda_tests")
+	(generator_version "9.0")
+	(symbol "AMP"
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(property "Reference" "U"
+			(at 0 0 0)
+		)
+		(property "Value" "AMP"
+			(at 0 0 0)
+		)
+		(property "Footprint" "Ryu_Gap:Gap"
+			(at 0 0 0)
+			(hide yes)
+		)
+		(symbol "AMP_1_1"
+			(pin power_in line
+				(at 0 3.81 270)
+				(length 1.27)
+				(name "VCC")
+				(number "1")
+			)
+			(pin power_in line
+				(at 0 -3.81 90)
+				(length 1.27)
+				(name "COM")
+				(number "2")
+			)
+			(pin power_in line
+				(at 2.54 -3.81 90)
+				(length 1.27)
+				(name "COM")
+				(number "3")
+			)
+		)
+		(embedded_fonts no)
+	)
+)
+"#,
+    )
+    .unwrap();
+    let pretty = src.path().join("Ryu_Gap.pretty");
+    std::fs::create_dir(&pretty).unwrap();
+    std::fs::write(
+        pretty.join("Gap.kicad_mod"),
+        r#"(footprint "Gap"
+	(version 20241229)
+	(generator "ryueda_tests")
+	(layer "F.Cu")
+	(attr smd)
+	(pad "1" smd rect
+		(at -0.51 0)
+		(size 0.54 0.64)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+	)
+	(pad "2" smd rect
+		(at 0.51 0)
+		(size 0.54 0.64)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+	)
+	(embedded_fonts no)
+)
+"#,
+    )
+    .unwrap();
+    let opts = Options {
+        paths: vec![sym, pretty],
+        ..Options::default()
+    };
+    let r = import(&mut s, &opts, None).unwrap_or_else(|e| panic!("refused: {e:?}"));
+    assert_eq!(
+        r["components"]["added"],
+        json!(["lib/self/libcomp/ryu_gap_amp"]),
+        "{r}"
+    );
+    // The library's own check still names the pin with no pad.
+    let found: Vec<Code> = s.project().faults().iter().map(|f| f.error.code).collect();
+    assert!(found.contains(&Code::PinWithoutPad), "{found:?}");
 }

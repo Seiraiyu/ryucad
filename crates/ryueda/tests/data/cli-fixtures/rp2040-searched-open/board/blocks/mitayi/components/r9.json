@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "r_10k"
+  },
+  "pins": {
+    "1": {
+      "rail": "v3v3"
+    },
+    "2": "run"
+  },
+  "refdes": "R9"
+}

@@ -473,7 +473,7 @@ fn a_librarys_review_rule_lists_and_finds_in_review() {
     let p = ryueda::project::Project::load(&dir).unwrap();
     let d = p.conn.designs.keys().next().unwrap().clone();
     let nl = ryueda::netlist::flatten(&p, &d).unwrap();
-    let (found, _) = ryueda::dreview::checklists(&p, &d, &nl);
+    let (found, _) = ryueda::dreview::checklists(&p, &d, &nl, None);
     let of = |layer: &str| {
         found
             .iter()

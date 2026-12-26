@@ -1223,6 +1223,7 @@ mod tests {
                 net: "rail:gnd".into(),
                 style: NetStyle::Grouped,
                 bus: None,
+                force: false,
             },
         );
         ours_block.previous = Some(base.clone());

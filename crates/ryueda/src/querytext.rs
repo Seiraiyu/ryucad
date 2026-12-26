@@ -35,6 +35,8 @@ pub const KEYS: &[&str] = &[
     "dnp",
     "region",
     "where",
+    "in_pour",
+    "via_style",
 ];
 
 /// Keys whose value is a pattern, so `~` is theirs too.
@@ -312,6 +314,17 @@ fn build(key: &str, op: &str, value: Value, term: &str, at: usize) -> Result<Que
             "idiom" => Query::Idiom(v.into()),
             "region" => Query::Region(v.into()),
             "touching" => Query::Touching(v.into()),
+            "via_style" => Query::ViaStyle(v.into()),
+            "in_pour" => match v {
+                "true" => Query::InPour(true),
+                _ => {
+                    return Err(invalid(
+                        term,
+                        at,
+                        "in_pour is true; !in_pour=true for outside",
+                    ));
+                }
+            },
             "where" => Query::Where(v.into()),
             "dnp" => match v {
                 "true" => Query::Dnp(true),
@@ -383,6 +396,7 @@ fn grouped(q: &Query, in_any: bool) -> String {
         Query::Side(s) => format!("side={}", if *s == Side::Top { "top" } else { "bottom" }),
         Query::Kind(k) => format!("kind={}", k.as_str()),
         Query::Dnp(b) => format!("dnp={b}"),
+        Query::InPour(b) => format!("in_pour={b}"),
         Query::Param(p) => format!("{}{}{}", p.name, p.op, quoted(&p.value)),
         Query::Within(w) => format!("within={}:{}", mm(w.distance_nm), paren(&w.of)),
         other => {
@@ -419,6 +433,7 @@ fn pair(q: &Query) -> Option<(&'static str, &str)> {
         Query::Idiom(v) => ("idiom", v),
         Query::Region(v) => ("region", v),
         Query::Touching(v) => ("touching", v),
+        Query::ViaStyle(v) => ("via_style", v),
         Query::Where(v) => ("where", v),
         _ => return None,
     })

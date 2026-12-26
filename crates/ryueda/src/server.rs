@@ -555,6 +555,7 @@ pub fn answer(
         publish_pdm(l, session);
         publish_boards(l, session);
         publish_comments(l, session);
+        publish_models(l, session);
     }
     crate::refs::answered(result)
 }
@@ -718,6 +719,7 @@ pub(crate) fn working(
             &format,
             sheet.as_deref(),
         ),
+        Request::BoardModelMesh { key } => crate::board::model3d::mesh_answer(session, &key),
         Request::BoardScene {
             board,
             layers,
@@ -1337,13 +1339,24 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             "--against compares the working files with a revision; leave out --rev",
         )
         .with("param", "against")),
-        Request::Check { sims, .. } => {
+        Request::Check { sims, brief, .. } => {
             let cats = session.catalogues()?;
             let sims = (sims || crate::erc::config(p).check.is_some_and(|c| c.sims))
                 .then(|| crate::sim::run::all_in(p, &ryu_session::job::Job::default()))
                 .transpose()?;
-            crate::erc::check_project(p, &cats, &[], &[], &[], &[], None, sims.as_deref())
-                .map(Answer::json)
+            crate::erc::check_project(
+                p,
+                &cats,
+                &[],
+                &[],
+                &[],
+                &[],
+                None,
+                sims.as_deref(),
+                &Default::default(),
+            )
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
+            .map(Answer::json)
         }
         Request::Describe {
             design,
@@ -1431,9 +1444,23 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
-        } => crate::board::cmd::show(p, &board, pads, pours, tracks, vias, at.as_deref())
-            .map(Answer::json),
+        } => crate::board::cmd::show(
+            p,
+            &board,
+            pads,
+            pours,
+            tracks,
+            vias,
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
+        )
+        .map(Answer::json),
         Request::BoardScene {
             board,
             layers,
@@ -2277,8 +2304,8 @@ fn dispatch(
         Request::BoardSiTouchstoneCheck { file, .. } => {
             crate::si::cmd::touchstone_check(session.project(), &file)
         }
-        Request::ReviewChecklistRun { design } => {
-            crate::dreview::checklist_run(session, design.as_deref())
+        Request::ReviewChecklistRun { design, board } => {
+            crate::dreview::checklist_run(session, design.as_deref(), board.as_deref())
         }
         Request::ReviewChecklistList {} => Ok(crate::dreview::checklist_list(session.project())),
         Request::ReviewBrief {
@@ -2313,6 +2340,8 @@ fn dispatch(
             refs,
             message,
             id,
+            from,
+            board,
             expected_revision,
         } => {
             check_revision(
@@ -2324,11 +2353,56 @@ fn dispatch(
                 session,
                 &review,
                 &crate::dreview::record::New {
-                    code: &code,
+                    code: code.as_deref(),
                     severity: severity.as_deref(),
                     refs: &refs,
-                    message: &message,
+                    message: message.as_deref(),
                     id: id.as_deref(),
+                    from: from.as_deref(),
+                    board: board.as_deref(),
+                },
+            )
+        }
+        Request::ReviewRecordVerdict {
+            review,
+            verdict,
+            summary,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::verdict(session, &review, &verdict, &summary)
+        }
+        Request::ReviewRecordEdit {
+            review,
+            finding,
+            code,
+            severity,
+            message,
+            refs,
+            add_refs,
+            remove_refs,
+            expected_revision,
+        } => {
+            check_revision(
+                "the project",
+                &session.project().revision,
+                expected_revision.as_deref(),
+            )?;
+            crate::dreview::record::edit(
+                session,
+                &review,
+                &finding,
+                &crate::dreview::record::Edit {
+                    code: code.as_deref(),
+                    severity: severity.as_deref(),
+                    message: message.as_deref(),
+                    refs: refs.as_deref(),
+                    add_refs: &add_refs,
+                    remove_refs: &remove_refs,
                 },
             )
         }
@@ -2351,7 +2425,10 @@ fn dispatch(
             };
             crate::dreview::record::close(session, &review, &finding, status, reason.as_deref())
         }
-        Request::ReviewRecordList {} => Ok(crate::dreview::record::list(session.project())),
+        Request::ReviewRecordList {} => {
+            let reads = crate::dreview::record::reads(session, None);
+            Ok(crate::dreview::record::list(session.project(), &reads))
+        }
         Request::CommentList {
             open,
             kind,
@@ -2435,7 +2512,8 @@ fn dispatch(
             crate::comment::delete(session, by, &comment)
         }
         Request::ReviewRecordShow { review } => {
-            crate::dreview::record::show(session.project(), &review)
+            let reads = crate::dreview::record::reads(session, None);
+            crate::dreview::record::show(session.project(), &review, &reads)
         }
         Request::BoardPiRun { board, rail, files } => {
             crate::board::picmd::run(session, &board, rail.as_deref(), files)
@@ -2457,6 +2535,7 @@ fn dispatch(
             to_termination,
             band,
             limits,
+            drive,
             all_controlled,
             id,
             expected_revision,
@@ -2475,6 +2554,7 @@ fn dispatch(
                 to_termination,
                 band: band.map(|b| serde_json::to_value(b).expect("inputs serialize")),
                 limits: limits.map(|l| serde_json::to_value(l).expect("inputs serialize")),
+                drive: drive.map(|d| serde_json::to_value(d).expect("inputs serialize")),
             },
             all_controlled,
             expected_revision.as_deref(),
@@ -2492,6 +2572,7 @@ fn dispatch(
             to_termination,
             band,
             limits,
+            drive,
             expected_revision,
         } => crate::si::cmd::edit(
             session,
@@ -2508,6 +2589,7 @@ fn dispatch(
                 to_termination,
                 band: band.map(|b| serde_json::to_value(b).expect("inputs serialize")),
                 limits: limits.map(|l| serde_json::to_value(l).expect("inputs serialize")),
+                drive: drive.map(|d| serde_json::to_value(d).expect("inputs serialize")),
             },
             expected_revision.as_deref(),
         ),
@@ -3144,10 +3226,13 @@ fn dispatch(
             id,
             diameter_on,
             unused,
+            via_style,
+            backdrill,
+            backdrill_drill,
             ops,
             expected_revision,
         } => {
-            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused});
+            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused, "via_style": via_style, "backdrill": backdrill, "backdrill_drill": backdrill_drill});
             crate::board::route::via_add(
                 session,
                 &board,
@@ -3162,6 +3247,9 @@ fn dispatch(
             lock,
             diameter_on,
             unused,
+            backdrill,
+            backdrill_drill,
+            no_backdrill,
             expected_revision,
         } => crate::board::route::via_edit(
             session,
@@ -3171,6 +3259,11 @@ fn dispatch(
             lock,
             &diameter_on,
             unused.as_deref(),
+            crate::board::route::Backdrilling::of(
+                backdrill.as_deref(),
+                backdrill_drill.map(|d| json!(d)).as_ref(),
+                no_backdrill,
+            )?,
             expected_revision.as_deref(),
         ),
         Request::BoardViaDelete {
@@ -3704,6 +3797,9 @@ fn dispatch(
                 expected_revision.as_deref(),
             )
         }
+        Request::BoardModel3d { board, since, wait } => {
+            crate::board::model3d::run(session, &board, since.as_deref(), wait)
+        }
         Request::BoardMcad { board, vias, check } => crate::board::mcad::run(
             session,
             &board,
@@ -3719,6 +3815,8 @@ fn dispatch(
             tracks,
             vias,
             at,
+            net,
+            near,
             ..
         } => crate::board::cmd::show(
             session.project(),
@@ -3727,7 +3825,11 @@ fn dispatch(
             pours,
             tracks,
             vias,
-            at.as_deref(),
+            &crate::board::cmd::TrackFilter {
+                at: at.as_deref(),
+                net: net.as_deref(),
+                near: near.as_deref(),
+            },
         ),
         Request::BlockCreate {
             name,
@@ -3948,7 +4050,12 @@ fn dispatch(
                 layers: drc,
             },
         ),
-        Request::Check { against, sims, .. } => {
+        Request::Check {
+            against,
+            sims,
+            brief,
+            ..
+        } => {
             let diff = match &against {
                 Some(rev) => Some(crate::diff::between(
                     session,
@@ -3986,6 +4093,9 @@ fn dispatch(
             .transpose()?;
             // Every board document's build and lint findings (20.E).
             let documents = crate::board::document::lint::faults(session);
+            // Each adopted finding read against its check now (22.F),
+            // after the testbenches ran, so their runs are cached.
+            let reads = crate::dreview::record::reads(session, None);
             match (
                 crate::erc::check(
                     session.root(),
@@ -3995,6 +4105,7 @@ fn dispatch(
                     &bom,
                     &documents,
                     sims.as_deref(),
+                    &reads,
                 ),
                 diff,
             ) {
@@ -4002,12 +4113,9 @@ fn dispatch(
                     v["against"] = d;
                     Ok(v)
                 }
-                (Err(mut e), Some(d)) if e.code == Code::CheckFailed => {
-                    e.details["report"]["against"] = d;
-                    Err(e)
-                }
                 (r, _) => r,
             }
+            .map(|r| if brief { crate::erc::brief(&r) } else { r })
         }
         Request::LintGet { explain } => crate::lint::get(session.project(), explain.as_deref()),
         Request::LintConfigure {
@@ -4218,6 +4326,7 @@ fn dispatch(
         | Request::BoardDocumentExport { .. }
         | Request::BoardExport { .. }
         | Request::BoardScene { .. }
+        | Request::BoardModelMesh { .. }
         | Request::FootprintRender { .. }
         | Request::SymbolRender { .. }
         | Request::CommentAdd { .. }
@@ -5032,6 +5141,15 @@ pub fn publish_pdm(live: &mut Live<Eda>, session: &mut Session) {
 /// were last told (ryueda 7.E): its revision, what the change added and
 /// removed, and its counts. A board first seen while watched is told
 /// whole. Nothing is checked while nobody watches `boards`.
+/// `model3d.meshed` for each footprint model meshed (or failed) since
+/// last told (ryueda 19.F): `{key, ok, error?}`, to the 3D board's
+/// watchers, which then ask `board.model_mesh`.
+pub fn publish_models(live: &mut Live<Eda>, session: &mut Session) {
+    for told in session.models().take_told() {
+        live.hub.send(Topic::Models, "model3d.meshed", &told);
+    }
+}
+
 pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
     if !live.hub.watches_topic(Topic::Boards) {
         live.seen.boards.clear();
@@ -5111,6 +5229,7 @@ pub fn settle(slot: &mut Option<Session>, live: &mut Live<Eda>, root: &Path) {
         publish_merge(live, s);
         publish_pdm(live, s);
         publish_boards(live, s);
+        publish_models(live, s);
         Ok(())
     });
 }

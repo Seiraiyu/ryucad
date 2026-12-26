@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "c_0402"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "C",
+  "symbol": {
+    "id": "c"
+  },
+  "value": "0.1uF"
+}

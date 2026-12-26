@@ -5,7 +5,8 @@
 mod common;
 
 use common::{
-    agent, breakout, breakout_in_git, buck_board, buck_board_in_git, daemon, gpu, one_at_a_time,
+    agent, breakout, breakout_in_git, buck_board, buck_board_in_git, daemon, differs, gpu,
+    looks_as_it_did, one_at_a_time,
 };
 use eframe::egui;
 use egui_kittest::Harness;
@@ -17,11 +18,6 @@ use std::time::{Duration, Instant};
 
 const W: f32 = 1200.0;
 const H: f32 = 800.0;
-/// A channel further off than this makes a pixel differ.
-const CHANNEL: u8 = 24;
-/// At most this share of pixels may differ.
-const SHARE: f64 = 0.01;
-
 fn loaded(root: &Path, dark: bool) -> Harness<'static, App> {
     loaded_block(root, dark, "breakout")
 }
@@ -57,64 +53,6 @@ fn loaded_block(root: &Path, dark: bool, block: &str) -> Harness<'static, App> {
         h.step();
     }
     h
-}
-
-fn looks_as_it_did(img: &image::RgbaImage, name: &str) {
-    if let Some(why) = differs(img, name) {
-        panic!("{why}");
-    }
-}
-
-/// Why `img` doesn't look as snapshot `name` did (its `.new.png` written
-/// beside it), or `None` when it does, isn't compared here, or was saved.
-fn differs(img: &image::RgbaImage, name: &str) -> Option<String> {
-    let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/snapshots/{name}-lavapipe.png"));
-    if std::env::var_os("UPDATE_SNAPSHOTS").is_some() {
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        img.save(&path).unwrap();
-        return None;
-    }
-    let (adapter, _, _) = ryueda_app::ui::smoke::headless().unwrap();
-    let info = adapter.get_info();
-    if !format!("{} {}", info.name, info.driver).contains("llvmpipe") {
-        let drawn = img
-            .pixels()
-            .filter(|p| p.0[..3] != img.get_pixel(0, 0).0[..3])
-            .count();
-        assert!(drawn > 20_000, "{} drew {drawn} pixels", info.name);
-        eprintln!(
-            "{}: drawn, not compared (the picture is lavapipe's)",
-            info.name
-        );
-        return None;
-    }
-    // A snapshot not yet committed: the picture is written as its
-    // `.new.png`, which CI uploads, so a new one is taken from there.
-    let want = match image::open(&path) {
-        Ok(want) => want.to_rgba8(),
-        Err(e) => {
-            img.save(path.with_extension("new.png")).unwrap();
-            return Some(format!(
-                "{}: {e}; see {name}-lavapipe.new.png",
-                path.display()
-            ));
-        }
-    };
-    assert_eq!(want.dimensions(), img.dimensions(), "{name}");
-    let differ = img
-        .pixels()
-        .zip(want.pixels())
-        .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > CHANNEL))
-        .count();
-    let limit = (f64::from(img.width() * img.height()) * SHARE) as usize;
-    if differ <= limit {
-        return None;
-    }
-    img.save(path.with_extension("new.png")).unwrap();
-    Some(format!(
-        "{differ} pixels differ (at most {limit}); see {name}-lavapipe.new.png"
-    ))
 }
 
 #[test]

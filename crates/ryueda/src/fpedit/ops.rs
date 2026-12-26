@@ -522,8 +522,25 @@ pub struct RemoveModel {
     pub model: u64,
 }
 
+/// `set` an assembly correction (ryueda 23.F, #1608), by its form's
+/// name (`jlc`): a quarter turn, null to drop it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAssembly {
+    pub assembly: String,
+    #[serde(default, skip_serializing_if = "Nullable::is_absent")]
+    pub rotation: Nullable<Angle>,
+}
+
+/// `remove` an assembly correction, by its form's name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveAssembly {
+    pub assembly: String,
+}
+
 /// One op of a footprint batch: a verb (`op`) on one pad, graphic,
-/// keepout, field or model, named by its key.
+/// keepout, field, model or assembly correction, named by its key.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "op")]
 #[allow(clippy::large_enum_variant)]
@@ -566,10 +583,14 @@ pub enum FootprintOp {
     SetModel(SetModel),
     #[serde(rename = "remove")]
     RemoveModel(RemoveModel),
+    #[serde(rename = "set")]
+    SetAssembly(SetAssembly),
+    #[serde(rename = "remove")]
+    RemoveAssembly(RemoveAssembly),
 }
 
 /// The objects an op names, one per op.
-const OBJECTS: [&str; 5] = ["pad", "graphic", "keepout", "field", "model"];
+const OBJECTS: [&str; 6] = ["pad", "graphic", "keepout", "field", "model", "assembly"];
 
 /// The verbs, as `apply` names them.
 const VERBS: &[&str] = &["add", "remove", "set", "move"];
@@ -589,7 +610,7 @@ impl<'de> Deserialize<'de> for FootprintOp {
         let named: Vec<&str> = OBJECTS.into_iter().filter(|k| m.contains_key(*k)).collect();
         let [object] = named.as_slice() else {
             return Err(D::Error::custom(
-                "an op names one pad, graphic, keepout, field or model",
+                "an op names one pad, graphic, keepout, field, model or assembly",
             ));
         };
         let verb = match m.remove("op") {
@@ -623,6 +644,8 @@ impl<'de> Deserialize<'de> for FootprintOp {
             ("add", "model") => fields::<D, _>(body, FootprintOp::AddModel),
             ("set", "model") => fields::<D, _>(body, FootprintOp::SetModel),
             ("remove", "model") => fields::<D, _>(body, FootprintOp::RemoveModel),
+            ("set", "assembly") => fields::<D, _>(body, FootprintOp::SetAssembly),
+            ("remove", "assembly") => fields::<D, _>(body, FootprintOp::RemoveAssembly),
             ("move", "model") => {
                 input::at_op();
                 Err(D::Error::custom(

@@ -3,6 +3,9 @@
 //! `package~SOT`), and supply conditions (`--stock N`, `--basic`). The
 //! same judging serves every source.
 //!
+//! Three text fields are searched too (ryueda 15.E): `mpn` (`=`, `~`, `^` for starts with), `manufacturer` (`=`,
+//! `~`) and `description` (`~`), each without regard to ASCII case.
+//!
 //! A part whose stated value fails a condition is left out. One that
 //! doesn't state a parameter, or states one that doesn't read, stays, its
 //! `unknown` naming it, and ranks after parts meeting more conditions.
@@ -24,6 +27,8 @@ pub enum Op {
     Le,
     /// Text contains, without regard to case.
     Contains,
+    /// Text starts with, without regard to case (text fields only).
+    Prefix,
 }
 
 impl Op {
@@ -33,15 +38,34 @@ impl Op {
             Op::Ge => ">=",
             Op::Le => "<=",
             Op::Contains => "~",
+            Op::Prefix => "^",
         }
     }
 }
+
+/// What a condition is judged on: a vocabulary parameter, or one of a
+/// record's text fields (ryueda 15.E).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Param(&'static str),
+    Mpn,
+    Manufacturer,
+    Description,
+}
+
+/// The text fields and the operators each takes.
+pub const TEXT_FIELDS: &[(&str, Field, &[Op])] = &[
+    ("mpn", Field::Mpn, &[Op::Eq, Op::Contains, Op::Prefix]),
+    ("manufacturer", Field::Manufacturer, &[Op::Eq, Op::Contains]),
+    ("description", Field::Description, &[Op::Contains]),
+];
 
 /// `name=value`, `name>=value`, `name<=value` or `name~text`, the name in
 /// the vocabulary and the value read for its kind.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Condition {
     pub name: &'static str,
+    pub field: Field,
     pub op: Op,
     pub text: String,
     asked: Option<Value>,
@@ -50,14 +74,16 @@ pub struct Condition {
 fn usage(s: &str) -> Error {
     Error::new(
         Code::InvalidParam,
-        format!("a condition is name=value, name>=value, name<=value or name~text, not {s:?}"),
+        format!(
+            "a condition is name=value, name>=value, name<=value, name~text or mpn^text, not {s:?}"
+        ),
     )
     .with("condition", s)
 }
 
 impl Condition {
     pub fn parse(s: &str) -> Result<Condition> {
-        let at = s.find(['=', '<', '>', '~']).ok_or_else(|| usage(s))?;
+        let at = s.find(['=', '<', '>', '~', '^']).ok_or_else(|| usage(s))?;
         let rest = &s[at..];
         let (op, len) = if rest.starts_with(">=") {
             (Op::Ge, 2)
@@ -67,25 +93,62 @@ impl Condition {
             (Op::Eq, 1)
         } else if rest.starts_with('~') {
             (Op::Contains, 1)
+        } else if rest.starts_with('^') {
+            (Op::Prefix, 1)
         } else {
             return Err(usage(s));
         };
         let wanted = s[..at].trim();
+        let text = s[at + len..].trim().to_owned();
+        if let Some((name, field, ops)) = TEXT_FIELDS.iter().find(|(n, _, _)| *n == wanted) {
+            if text.is_empty() {
+                return Err(usage(s));
+            }
+            if !ops.contains(&op) {
+                let took: Vec<&str> = ops.iter().map(|o| o.text()).collect();
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "{name} is compared with {}, not {}",
+                        took.join(" or "),
+                        op.text()
+                    ),
+                )
+                .with("param", *name));
+            }
+            return Ok(Condition {
+                name,
+                field: *field,
+                op,
+                text,
+                asked: None,
+            });
+        }
         let Some((name, kind, example)) = param::VOCABULARY.iter().find(|(n, _, _)| *n == wanted)
         else {
+            let known: Vec<&str> = param::names()
+                .into_iter()
+                .chain(TEXT_FIELDS.iter().map(|(n, _, _)| *n))
+                .collect();
             return Err(Error::new(
                 Code::InvalidParam,
                 format!(
                     "{wanted:?} isn't a parameter searches know: {}",
-                    param::names().join(", ")
+                    known.join(", ")
                 ),
             )
             .with("param", wanted)
-            .with("known", param::names()));
+            .with("known", known));
         };
-        let text = s[at + len..].trim().to_owned();
         if text.is_empty() {
             return Err(usage(s));
+        }
+        if op == Op::Prefix {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("{name} is compared with =, >=, <= or ~, not ^ (only mpn takes ^)"),
+            )
+            .with("param", *name));
         }
         let ordered = matches!(
             kind,
@@ -99,7 +162,7 @@ impl Condition {
             .with("param", *name));
         }
         let asked = match op {
-            Op::Contains => None,
+            Op::Contains | Op::Prefix => None,
             _ => Some(read(*kind, &text).ok_or_else(|| {
                 Error::new(
                     Code::InvalidQuantity,
@@ -111,6 +174,7 @@ impl Condition {
         };
         Ok(Condition {
             name,
+            field: Field::Param(name),
             op,
             text,
             asked,
@@ -128,7 +192,13 @@ impl Condition {
     pub fn judge(&self, text: Option<&str>) -> Option<bool> {
         let text = text?;
         let Some(asked) = &self.asked else {
-            return Some(text.to_lowercase().contains(&self.text.to_lowercase()));
+            let (have, want) = (text.to_ascii_lowercase(), self.text.to_ascii_lowercase());
+            return Some(match (self.field, self.op) {
+                (Field::Param(_), _) => text.to_lowercase().contains(&self.text.to_lowercase()),
+                (_, Op::Eq) => have == want,
+                (_, Op::Prefix) => have.starts_with(&want),
+                _ => have.contains(&want),
+            });
         };
         let have = param::read_kind(param::kind_of(self.name)?, text)?;
         compare(&have, self.op, asked)
@@ -136,6 +206,18 @@ impl Condition {
 
     /// [`Condition::judge`] by a value already read: `text` is still
     /// needed for `~`, which compares text.
+    /// The text of `r` this condition judges: the parameter's, or the
+    /// text field's (`None` where the record leaves it empty).
+    pub fn text_of<'a>(&self, r: &'a Record) -> Option<&'a str> {
+        let t = match self.field {
+            Field::Param(n) => return r.parameters.get(n).map(String::as_str),
+            Field::Mpn => &r.mpn,
+            Field::Manufacturer => &r.manufacturer,
+            Field::Description => &r.description,
+        };
+        (!t.is_empty()).then_some(t.as_str())
+    }
+
     pub fn judge_value(&self, value: Option<&Value>, text: Option<&str>) -> Option<bool> {
         let Some(asked) = &self.asked else {
             return self.judge(text);
@@ -180,7 +262,7 @@ fn by(op: Op, have: Dec, asked: Dec) -> bool {
         Op::Eq => have == asked,
         Op::Ge => have >= asked,
         Op::Le => have <= asked,
-        Op::Contains => false,
+        Op::Contains | Op::Prefix => false,
     }
 }
 
@@ -203,7 +285,7 @@ fn compare(have: &Value, op: Op, asked: &Value) -> Option<bool> {
             Op::Eq => a == c && b == d,
             Op::Ge => a <= c && b >= d,
             Op::Le => a >= c && b <= d,
-            Op::Contains => false,
+            Op::Contains | Op::Prefix => false,
         },
         _ => return None,
     })
@@ -237,14 +319,12 @@ impl Query {
     /// `r` as a hit, or `None` where it is another category or fails a
     /// condition it can be judged by.
     pub fn judge(&self, r: &Record) -> Option<Hit> {
-        self.judge_with(r, |c| c.judge(r.parameters.get(c.name).map(String::as_str)))
+        self.judge_with(r, |c| c.judge(c.text_of(r)))
     }
 
     /// [`Query::judge`] with the record's values read already.
     pub fn judge_typed(&self, r: &Record, t: &Typed) -> Option<Hit> {
-        self.judge_with(r, |c| {
-            c.judge_value(t.get(c.name), r.parameters.get(c.name).map(String::as_str))
-        })
+        self.judge_with(r, |c| c.judge_value(t.get(c.name), c.text_of(r)))
     }
 
     fn judge_with(&self, r: &Record, cond: impl Fn(&Condition) -> Option<bool>) -> Option<Hit> {
@@ -354,6 +434,77 @@ mod tests {
             basic: false,
             limit: LIMIT,
         }
+    }
+
+    fn texts(mpn: &str, manufacturer: &str, description: &str) -> Record {
+        let mut r = Record::new("library", "k");
+        r.mpn = mpn.into();
+        r.manufacturer = manufacturer.into();
+        r.description = description.into();
+        r
+    }
+
+    #[test]
+    fn text_fields_parse_and_match_in_any_case() {
+        let r = texts(
+            "RC0402FR-0710KL",
+            "YAGEO",
+            "10kΩ ±1% 1/16W thick film resistor",
+        );
+        let judge = |c: &str| {
+            let c = Condition::parse(c).unwrap();
+            c.judge(c.text_of(&r))
+        };
+        assert_eq!(judge("mpn=rc0402fr-0710kl"), Some(true));
+        assert_eq!(judge("mpn=RC0402"), Some(false));
+        assert_eq!(judge("mpn^rc0402"), Some(true));
+        assert_eq!(judge("mpn^0402"), Some(false));
+        assert_eq!(judge("mpn~0710K"), Some(true));
+        assert_eq!(judge("manufacturer=yageo"), Some(true));
+        assert_eq!(judge("manufacturer~AGE"), Some(true));
+        assert_eq!(judge("manufacturer=Murata"), Some(false));
+        assert_eq!(judge("description~THICK FILM"), Some(true));
+        assert_eq!(judge("description~ceramic"), Some(false));
+        // An empty field is unknown, not a miss.
+        let c = Condition::parse("description~film").unwrap();
+        let blank = texts("X", "Y", "");
+        assert_eq!(c.judge(c.text_of(&blank)), None);
+        assert_eq!(Condition::parse("mpn^RC").unwrap().to_text(), "mpn^RC");
+        // Through a query, too.
+        let q = Query {
+            category: None,
+            conditions: vec![Condition::parse("mpn^rc04").unwrap()],
+            stock: None,
+            basic: false,
+            limit: LIMIT,
+        };
+        assert_eq!(q.judge(&r).unwrap().meets, 1);
+        assert!(q.judge(&texts("GRM155", "Murata", "")).is_none());
+    }
+
+    #[test]
+    fn a_text_field_refuses_ge_and_le() {
+        for c in [
+            "mpn>=A",
+            "mpn<=A",
+            "manufacturer^Y",
+            "description=x",
+            "capacitance^1",
+        ] {
+            let e = Condition::parse(c).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{c}");
+            assert!(e.message.contains("compared with"), "{c}: {}", e.message);
+        }
+    }
+
+    #[test]
+    fn unknown_names_list_the_text_fields() {
+        let e = Condition::parse("colour=red").unwrap_err();
+        for f in ["mpn", "manufacturer", "description", "capacitance"] {
+            assert!(e.message.contains(f), "{f}: {}", e.message);
+        }
+        let known = e.details["known"].as_array().unwrap();
+        assert_eq!(known.last().unwrap(), "description");
     }
 
     #[test]

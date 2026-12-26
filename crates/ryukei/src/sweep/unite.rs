@@ -938,13 +938,10 @@ mod tests {
         let whole = &loops[2].segments[0];
         let mid = whole.curve.point((whole.t0 + whole.t1) / 2.0);
         assert!((reach(whole, mid) - 2.0 * (4.0 * 60.0 / 64.0 + 0.1)).abs() < 1e-12);
-        // 556 ms in debug and 140 ms in release before; about 20 ms and
-        // 3 ms now, so the bounds leave room for a loaded box.
-        let bound = if cfg!(debug_assertions) { 250 } else { 50 };
-        let t = std::time::Instant::now();
+        // Its time bar is `unite_glyphs::a_whole_circle_round_two_loops_unites_within_its_bar`,
+        // in release (#2026): a wall clock in a debug unit test failed on
+        // loaded runners.
         let u = unite_loops(K, Frame::WORLD, loops).unwrap();
-        let took = t.elapsed();
-        assert!(took.as_millis() < bound, "{took:?} against {bound} ms");
         assert_eq!(u.profile.lumps().len(), 1);
     }
 }

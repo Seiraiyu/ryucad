@@ -1,0 +1,90 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1524000,
+        381000
+      ],
+      "fill": "none",
+      "start": [
+        -1524000,
+        635000
+      ],
+      "type": "rect"
+    },
+    "g2": {
+      "fill": "none",
+      "points": [
+        [
+          -1524000,
+          -381000
+        ],
+        [
+          0,
+          -635000
+        ],
+        [
+          1524000,
+          -381000
+        ]
+      ],
+      "type": "polyline"
+    },
+    "g3": {
+      "fill": "none",
+      "points": [
+        [
+          -1270000,
+          1524000
+        ],
+        [
+          -508000,
+          1524000
+        ]
+      ],
+      "type": "polyline"
+    },
+    "g4": {
+      "fill": "none",
+      "points": [
+        [
+          -889000,
+          1905000
+        ],
+        [
+          -889000,
+          1143000
+        ]
+      ],
+      "type": "polyline"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "C_Polarized",
+  "pins": {
+    "1": {
+      "at": [
+        0,
+        2540000
+      ],
+      "length_nm": 1905000,
+      "name": "~",
+      "shape": "line",
+      "side": "up",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        0,
+        -2540000
+      ],
+      "length_nm": 1905000,
+      "name": "~",
+      "shape": "line",
+      "side": "down",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

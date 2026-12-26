@@ -2488,3 +2488,31 @@ fn names_derived_again_under_another_key_are_that_keys() {
     // Under the neutral key every tie is broken alike (plan 25.C): all ten.
     assert_eq!(same, 10, "{same} of 10 healed alike");
 }
+
+/// #1824 (ryukei 36.D): a heal runs under the neutral key, and no recipe
+/// it leaves names that key (heals record none of their own today; a
+/// recipe they keep is the input's, under the input's key).
+#[test]
+fn a_heals_recipes_are_never_neutral() {
+    let t = tilted();
+    let k = OpKey(1);
+    for b in [
+        primitive::block(k, 1.0, 2.0, 3.0, &t).unwrap().0,
+        primitive::cylinder(k, 1.0, 2.0, &t).unwrap().0,
+        primitive::torus(k, 2.0, 0.5, &t).unwrap().0,
+    ] {
+        for s in [plain(&b), seamed(&b, 1e-7).unwrap()] {
+            let (h, _, _) = heal(OpKey(0x36d3), &s, &HealOptions::default()).unwrap();
+            let names = h
+                .faces()
+                .map(|f| h.face(f).unwrap().name)
+                .chain(h.edges().map(|e| h.edge(e).unwrap().name))
+                .chain(h.vertices().map(|v| h.vertex(v).unwrap().name));
+            for n in names {
+                if let Some(r) = h.recipe(n) {
+                    assert!(!r.contains("6e657574"), "{n}: {r}");
+                }
+            }
+        }
+    }
+}

@@ -789,6 +789,32 @@ fn amp_titled_scores_full() {
     );
 }
 
+/// #1747's repro (ryueda 23.F): the front end's `amp`, laid out from
+/// nothing, draws and lints the same with its nets' keys permuted
+/// (`ryusch::testing::net_keys_permuted`), keys mapped back. Release
+/// only.
+#[test]
+#[cfg_attr(debug_assertions, ignore)]
+fn amp_with_net_ids_permuted_draws_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let (board, _) = fresh(dir.path(), "frontend");
+    let p = ryueda::project::Project::load(&board).unwrap();
+    let b = p
+        .conn
+        .block(&ryueda::id::Id::parse("amp", "b").unwrap())
+        .unwrap();
+    let mut input = ryueda::schem::build(&p, b).unwrap().input;
+    input.previous = None;
+    let failed: Vec<String> = (0..4)
+        .filter_map(|k| {
+            ryusch::testing::permuted_draws_the_same(&input, k)
+                .err()
+                .map(|e| format!("permutation {k}: {e}"))
+        })
+        .collect();
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
 /// `v` without its revisions, at any depth.
 fn without_revisions(mut v: Value) -> Value {
     fn strip(v: &mut Value) {

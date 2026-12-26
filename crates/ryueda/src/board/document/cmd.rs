@@ -921,11 +921,20 @@ pub(crate) mod tests {
         let cats = s.catalogues().unwrap();
         let faults = crate::board::document::lint::faults(&mut s);
         // The fixture's board has errors: the report is the refusal's.
-        let check =
-            |d| match crate::erc::check_project(s.project(), &cats, &[], &[], &[], &[], d, None) {
-                Ok(v) => v,
-                Err(e) => e.details["report"].clone(),
-            };
+        let check = |d| match crate::erc::check_project(
+            s.project(),
+            &cats,
+            &[],
+            &[],
+            &[],
+            &[],
+            d,
+            None,
+            &Default::default(),
+        ) {
+            Ok(v) => v,
+            Err(e) => e.details["report"].clone(),
+        };
         let linted = check(Some(&faults[..]));
         assert_eq!(
             linted["documents"]["warnings"],

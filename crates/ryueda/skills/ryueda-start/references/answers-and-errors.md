@@ -36,7 +36,8 @@
 | `conflict` | the files changed since the revision you gave `--expect` | read again (the answer's `revision`), check that your change still makes sense, and retry with the new revision |
 | `project_not_found` | no ryueda.json here or above | `cd` into the project, use `-C path`, or `ryueda init` |
 | `project_exists` | `init` in a folder that has a project | use it; don't init again |
-| `check_failed` | `ryueda check` found errors | its `details.report` lists them by file and design; fix each, then check again |
+| `check_failed` | a release, an import or a board command refused for the errors a check found | its `details` list them; fix each, then try again |
+| `review_not_ready` | a review's newest verdict on the design is `not_ready` | read its `summary`, fix the design, and record a new verdict |
 | `route_blocked` | a route would add a DRC error; `details.findings` names it, and `details.fix` what to try | move what blocks it, give `--through X,Y`, change layer with `--via X,Y --to-layer bottom`, or route another way |
 | `route_crosses` | the route crosses another net on that layer | change layer with `--via`, or go round with `--through` |
 | `route_ambiguous` | walkaround could pass either side | give a `--through X,Y` waypoint on the side you want |
@@ -48,6 +49,8 @@
 | `io` | a file couldn't be read or written; `details.path` names it | check the path and its permissions |
 
 Any other code: `ryueda errors <code>` gives its title and the keys of its details.
+
+**`check`'s answer.** `check` answers its report whether it passes or not: `ok` is `true`, `result.passed` says whether it passed, and the command exits 1 when it didn't. The report lists findings by section (`faults`, `erc`, `boards`, `supply`, `review`, …). `ryueda check --brief` gives each section's counts grouped by code, with the first three references of each.
 
 **`check`'s warnings.** `check` also reports warnings that don't fail it: library lint on parts you don't place (`sym_*`, `pad_without_pin`), `parts_cache_stale` when this machine's catalogues are old, and a new board's `board_layer_empty`. Read them once; act on the ones about parts you use.
 

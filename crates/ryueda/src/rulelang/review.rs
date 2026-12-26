@@ -10,7 +10,7 @@ use crate::dreview::checklist::{
     Checklist, Require as CheckReq, part_on_net, pulled_to, value_within,
 };
 use crate::dreview::checks::Coverage;
-use crate::dreview::model::{Model, norm};
+use crate::dreview::model::Model;
 use crate::erc::{Finding, finding_id};
 use crate::error::Code;
 use crate::fault::Severity;
@@ -49,9 +49,9 @@ pub fn as_rules(c: &Checklist) -> Vec<Rule> {
                     terms.push(Query::Part(r.clone()));
                 }
                 // The checklist matches pin names normalised: letters and
-                // digits, upper case.
+                // digits, upper case, a pattern's `*` and `#` kept.
                 if let Some(n) = &s.pin_name {
-                    terms.push(Query::PinName(norm(n)));
+                    terms.push(Query::PinName(crate::dreview::model::norm_pattern(n)));
                 }
                 if let Some(t) = s.pin_type {
                     terms.push(Query::PinType(type_word(t)));
@@ -76,6 +76,21 @@ pub fn as_rules(c: &Checklist) -> Vec<Rule> {
                     max: max.clone(),
                 },
                 CheckReq::PulledTo { rail } => Req::PulledTo { rail: rail.clone() },
+                CheckReq::Near {
+                    category,
+                    min,
+                    max,
+                    on,
+                    within_mm,
+                    by,
+                } => Req::Near {
+                    category: *category,
+                    min: min.clone(),
+                    max: max.clone(),
+                    on: *on,
+                    within_mm: within_mm.clone(),
+                    by: *by,
+                },
             };
             Rule {
                 id: ch.id.clone(),
@@ -206,6 +221,135 @@ impl Facts {
     }
 }
 
+/// How a `near` requirement went for one subject.
+enum Near {
+    /// Not judged, and why: `no_board`, `unplaced`, `no_pad`.
+    Skipped(&'static str),
+    /// Judged: whether it holds, and what a finding adds (its details,
+    /// and what its message says of the distance).
+    Judged {
+        holds: bool,
+        details: (serde_json::Value, String),
+    },
+}
+
+/// A subject's nets: a pin's own, or all of its part's pins'.
+fn nets_of(m: &Model, c: usize, pin: Option<usize>) -> BTreeSet<usize> {
+    let pins = &m.nl.occurrences[c].pins;
+    let mut out = BTreeSet::new();
+    let each = match pin {
+        Some(i) => &pins[i..=i],
+        None => &pins[..],
+    };
+    for p in each {
+        if let Some(n) = p.net {
+            out.extend(m.group(n));
+        }
+    }
+    out
+}
+
+/// A distance in nanometres as millimetres to the micrometre.
+fn mm(nm: f64) -> f64 {
+    (nm / 1000.0).round() / 1000.0
+}
+
+/// `near` judged for subject `on` of component `c` (ryueda 22.F): the
+/// nearest part of the category among those `on` selects, measured on
+/// the model's board.
+fn near(m: &Model, on: On, c: usize, req: &Req) -> Near {
+    use super::require::NearOn;
+    let Req::Near {
+        category,
+        min,
+        max,
+        on: among,
+        within_mm,
+        by,
+    } = req
+    else {
+        unreachable!("near judged only for near")
+    };
+    let Some(v) = m.board else {
+        return Near::Skipped("no_board");
+    };
+    let refdes = &m.comps[c].refdes;
+    if !v.placed(refdes) {
+        return Near::Skipped("unplaced");
+    }
+    let pin = match on {
+        On::Pin(_, i) => Some(i),
+        _ => None,
+    };
+    let from: Vec<usize> = match pin {
+        Some(i) => m.nl.occurrences[c].pins[i]
+            .pads
+            .iter()
+            .filter_map(|p| v.pad(refdes, p))
+            .collect(),
+        None => v.part(refdes).to_vec(),
+    };
+    if from.is_empty() {
+        return Near::Skipped("no_pad");
+    }
+    // A rule whose distance doesn't read is a rule fault, not judged.
+    let Some(limit) = super::require::near_nm(within_mm) else {
+        return Near::Skipped("no_distance");
+    };
+    let nets = match among {
+        NearOn::SameNet => nets_of(m, c, pin),
+        NearOn::PinNet => nets_of(m, c, None),
+        NearOn::Any => BTreeSet::new(),
+    };
+    let mut best: Option<(f64, usize)> = None;
+    for x in 0..m.comps.len() {
+        let comp = &m.comps[x];
+        if x == c
+            || comp.dnp
+            || comp.category != Some(*category)
+            || !crate::dreview::checklist::value_of(m, x, *category, min.as_ref(), max.as_ref())
+        {
+            continue;
+        }
+        if *among != NearOn::Any && nets_of(m, x, None).is_disjoint(&nets) {
+            continue;
+        }
+        let to = v.part(&comp.refdes);
+        if to.is_empty() {
+            continue;
+        }
+        if let Some(d) = v.distance(*by, &from, to, best.map(|b| b.0))
+            && best.is_none_or(|(b, _)| d < b)
+        {
+            best = Some((d, x));
+        }
+    }
+    let by_word = match by {
+        super::require::NearBy::Edge => "edge",
+        super::require::NearBy::Loop => "loop",
+    };
+    let details = json!({
+        "distance_mm": best.map(|b| mm(b.0)),
+        "nearest": best.map(|b| m.comp_ref(b.1)),
+        "within_mm": mm(limit as f64),
+        "by": by_word,
+        "board": format!("board/{}", v.board),
+    });
+    let says = match best {
+        Some((d, x)) => format!(
+            "{} is {} mm by {by_word}, over {} mm",
+            m.comps[x].refdes,
+            mm(d),
+            mm(limit as f64)
+        ),
+        None => format!("none found to measure by {by_word}"),
+    };
+    Near::Judged {
+        holds: best.is_some_and(|b| b.0 <= limit as f64),
+        details: (details, says),
+    }
+}
+
 /// `rules` of checklist (or layer) `cid` judged on design `d`: findings
 /// coded `review_checklist`, each check's coverage.
 pub fn judge_review(d: &Id, m: &Model, cid: &str, rules: &[Rule]) -> (Vec<Finding>, Vec<Coverage>) {
@@ -256,6 +400,7 @@ pub fn judge_review(d: &Id, m: &Model, cid: &str, rules: &[Rule]) -> (Vec<Findin
                     None,
                 ),
             };
+            let mut extra: Option<(serde_json::Value, String)> = None;
             let holds = match &r.require {
                 Req::PartOnNet {
                     category,
@@ -277,11 +422,28 @@ pub fn judge_review(d: &Id, m: &Model, cid: &str, rules: &[Rule]) -> (Vec<Findin
                 }
                 Req::PulledTo { rail } => net.is_some_and(|n| pulled_to(m, n, rail)),
                 Req::Name(p) => super::pattern::matches(p, &label),
+                Req::Near { .. } => {
+                    let Some(c) = comp else { continue };
+                    match near(m, on, c, &r.require) {
+                        Near::Skipped(why) => {
+                            cov.skipped.push(json!({"ref": subject_ref, "reason": why}));
+                            continue;
+                        }
+                        Near::Judged { holds, details } => {
+                            extra = Some(details);
+                            holds
+                        }
+                    }
+                }
                 // Review judges the design, not its drawing.
                 _ => continue,
             };
-            cov.judged += 1;
-            if !holds {
+            if holds {
+                cov.judged(subject_ref, true);
+                continue;
+            }
+            cov.judged(subject_ref.clone(), false);
+            {
                 let refs = vec![subject_ref];
                 findings.push(Finding {
                     id: finding_id(
@@ -293,8 +455,19 @@ pub fn judge_review(d: &Id, m: &Model, cid: &str, rules: &[Rule]) -> (Vec<Findin
                     severity: Severity::Warning,
                     design: d.clone(),
                     refs,
-                    message: format!("{} ({label})", r.what),
-                    details: json!({"checklist": cid, "check": r.id}),
+                    message: match &extra {
+                        Some((_, says)) => format!("{} ({label}: {says})", r.what),
+                        None => format!("{} ({label})", r.what),
+                    },
+                    details: {
+                        let mut d = json!({"checklist": cid, "check": r.id});
+                        if let Some((more, _)) = extra {
+                            d.as_object_mut()
+                                .unwrap()
+                                .extend(more.as_object().cloned().unwrap_or_default());
+                        }
+                        d
+                    },
                     waived: None,
                 });
             }
@@ -302,4 +475,124 @@ pub fn judge_review(d: &Id, m: &Model, cid: &str, rules: &[Rule]) -> (Vec<Findin
         coverage.push(cov);
     }
     (findings, coverage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dreview::checks::tests::{c, model_of, netlist_of, part};
+    use crate::dreview::near::BoardView;
+    use crate::dreview::near::tests::u1_c1;
+    use crate::symbol::PinType::{Passive, PowerIn};
+    use ryueda_parts::category::Category;
+
+    /// U1's VDD (pin 1) on 3V3, C1 100 nF from 3V3 to ground.
+    fn parts() -> Vec<crate::dreview::checks::tests::Part> {
+        vec![
+            part(
+                "U1",
+                Category::Ic,
+                &[],
+                &[("VDD", PowerIn, "3V3"), ("GND", Passive, "GND")],
+            ),
+            c("C1", "100n", "3V3"),
+        ]
+    }
+
+    /// One check: U1's VDD has a 100 nF capacitor on its net within
+    /// `within` mm, measured `by`.
+    fn rules(within: &str, by: &str) -> Vec<Rule> {
+        let c: Checklist = serde_json::from_value(json!({"name": "Near", "checks": [
+            {"id": "vdd", "message": "VDD has its capacitor near",
+             "select": {"refdes": "U1", "pin_name": "VDD"},
+             "require": {"near": {"category": "capacitor", "min": "100nF",
+                                  "on": "same_net", "within_mm": within, "by": by}}}]}))
+        .unwrap();
+        assert!(crate::dreview::checklist::judge(&c).is_empty());
+        as_rules(&c)
+    }
+
+    fn judged(board: Option<&BoardView>, within: &str, by: &str) -> (Vec<Finding>, Coverage) {
+        let ps = parts();
+        let nl = netlist_of(&ps);
+        let mut m = model_of(&nl, &ps, &[]);
+        m.board = board;
+        let d = nl.design.clone();
+        let (f, mut cov) = judge_review(&d, &m, "near", &rules(within, by));
+        (f, cov.remove(0))
+    }
+
+    #[test]
+    fn near_is_met_within_the_distance_and_missed_past_it() {
+        // Pads 2 mm apart: 1.4 mm between edges, about 3 mm of loop.
+        let close = u1_c1(2_000_000);
+        let (f, cov) = judged(Some(&close), "2", "edge");
+        assert!(f.is_empty(), "{f:?}");
+        assert_eq!((cov.passed.len(), cov.findings), (1, 0));
+        let (f, _) = judged(Some(&close), "2", "loop");
+        assert_eq!(f.len(), 1, "the loop is longer than the gap");
+        assert_eq!(f[0].details["by"], "loop");
+        let l = f[0].details["distance_mm"].as_f64().unwrap();
+        assert!(l > 2.5 && l < 3.5, "{l}");
+        assert!(judged(Some(&close), "4mm", "loop").0.is_empty());
+        // 10 mm apart: 9.4 mm between edges.
+        let far = u1_c1(10_000_000);
+        let (f, cov) = judged(Some(&far), "3", "edge");
+        assert_eq!(cov.findings, 1);
+        assert_eq!(f[0].code, Code::ReviewChecklist);
+        assert_eq!(f[0].details["distance_mm"], 9.4);
+        assert_eq!(f[0].details["within_mm"], 3.0);
+        assert_eq!(f[0].details["nearest"], "top/c1");
+        assert_eq!(f[0].details["check"], "vdd");
+        assert!(
+            f[0].message.contains("C1 is 9.4 mm by edge"),
+            "{}",
+            f[0].message
+        );
+    }
+
+    /// A checklist's pin name is a pattern: normalised, its `*` kept
+    /// (`*DD` selects VDD; before 22.F the `*` was dropped).
+    #[test]
+    fn a_checklist_pin_pattern_keeps_its_wildcard() {
+        let ps = parts();
+        let nl = netlist_of(&ps);
+        let m = model_of(&nl, &ps, &[]);
+        for (pattern, selected) in [("*DD", 1), ("v*", 1), ("*X*", 0)] {
+            let c: Checklist = serde_json::from_value(json!({"name": "P", "checks": [
+                {"id": "p", "message": "m", "select": {"refdes": "U1", "pin_name": pattern},
+                 "require": {"part_on_net": {"category": "capacitor", "to": "ground"}}}]}))
+            .unwrap();
+            let (_, cov) = judge_review(&nl.design, &m, "p", &as_rules(&c));
+            assert_eq!(cov[0].judged, selected, "{pattern}");
+            let (_, old) = crate::dreview::checklist::run(
+                &nl.design,
+                &m,
+                &crate::id::Id::parse("p", "checklist").unwrap(),
+                &c,
+            );
+            assert_eq!(old[0].judged, selected, "{pattern}: the file's own judge");
+        }
+    }
+
+    #[test]
+    fn near_without_a_board_is_skipped_no_board() {
+        let (f, cov) = judged(None, "3", "edge");
+        assert!(f.is_empty());
+        assert!(cov.passed.is_empty());
+        assert_eq!(cov.skipped.len(), 1);
+        assert_eq!(cov.skipped[0]["reason"], "no_board");
+    }
+
+    #[test]
+    fn an_unplaced_part_is_skipped_unplaced() {
+        let empty = BoardView::new(
+            "b",
+            std::sync::Arc::new(Default::default()),
+            crate::board::length::tests::st(),
+        );
+        let (f, cov) = judged(Some(&empty), "3", "edge");
+        assert!(f.is_empty());
+        assert_eq!(cov.skipped[0]["reason"], "unplaced");
+    }
 }

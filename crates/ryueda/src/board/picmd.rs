@@ -405,6 +405,13 @@ pub fn findings(session: &mut Session, bid: &Id) -> Result<Vec<Finding>> {
     Ok(ran(session, bid, None, false)?.findings)
 }
 
+/// [`findings`], with each rail's answer (`rail`, `solved`, and why not):
+/// what the review brief counts as PI's coverage (ryueda 22.F).
+pub fn findings_and_rails(session: &mut Session, bid: &Id) -> Result<(Vec<Finding>, Vec<Value>)> {
+    let r = ran(session, bid, None, false)?;
+    Ok((r.findings, r.rails))
+}
+
 fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Result<Ran> {
     let bid = bid.clone();
     let check = session.board_check(&bid)?;
@@ -457,7 +464,8 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
                     b,
                     refs,
                     format!("rail {} isn't solved: {}", r.name, reason.replace('_', " ")),
-                    json!({"rail": r.name, "reason": reason}),
+                    json!({"rail": r.name, "reason": reason, "setup": true,
+                           "hint": pi::setup_hint(reason, b, &r.name)}),
                 ));
                 answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
                 continue;
@@ -488,7 +496,8 @@ fn ran(session: &mut Session, bid: &Id, only: Option<&str>, files: bool) -> Resu
                     b,
                     refs,
                     format!("rail {} isn't solved: {}", r.name, reason.replace('_', " ")),
-                    json!({"rail": r.name, "reason": reason}),
+                    json!({"rail": r.name, "reason": reason, "setup": true,
+                           "hint": pi::setup_hint(reason, b, &r.name)}),
                 ));
                 answers.push(json!({"rail": r.name, "solved": false, "reason": reason}));
             }

@@ -110,3 +110,8 @@ The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; th
 - **Two categories.** `tvs` (designators `D`) protects a connector's nets (`sch_connector_unprotected`), and `test_point` (designators `TP`) is a test point (`sch_testpoint_missing`).
 - **No adapter fills `pin_data`.** Pin I/O data comes from the library author (`libcomp edit --pin-data`), never from a catalogue or KiCad import, which write it empty. Without it the rules fall back to pin names and the part's supply rails.
 
+
+## Text fields in searches (decided in ryueda 15.E)
+
+- `parts search` and part classes' queries take three record fields beside the vocabulary, matched without regard to ASCII case: `mpn` (`=`, `~`, and `^` for starts with), `manufacturer` (`=`, `~`) and `description` (`~`). Any other operator on them is refused, and `^` is refused on parameters. An unknown name's refusal lists them after the vocabulary. A record that leaves the field empty is unknown there, not a miss (`Condition::text_of`).
+- Every source judges them through `Query::judge` or `judge_typed`. DigiKey sends a `^` value as a keyword, as it sends `=` and `~` values.

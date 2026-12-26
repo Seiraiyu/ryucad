@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        -1016000,
+        -762000
+      ],
+      "fill": "outline",
+      "start": [
+        -2032000,
+        762000
+      ],
+      "type": "rect"
+    },
+    "g2": {
+      "end": [
+        508000,
+        -762000
+      ],
+      "fill": "outline",
+      "start": [
+        -508000,
+        762000
+      ],
+      "type": "rect"
+    },
+    "g3": {
+      "end": [
+        2032000,
+        -762000
+      ],
+      "fill": "outline",
+      "start": [
+        1016000,
+        762000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "SolderJumper_3",
+  "pins": {
+    "1": {
+      "at": [
+        -5080000,
+        0
+      ],
+      "length_nm": 3048000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        0,
+        -2540000
+      ],
+      "length_nm": 1778000,
+      "name": "~",
+      "shape": "line",
+      "side": "down",
+      "type": "input"
+    },
+    "3": {
+      "at": [
+        5080000,
+        0
+      ],
+      "length_nm": 3048000,
+      "name": "~",
+      "shape": "line",
+      "side": "right",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

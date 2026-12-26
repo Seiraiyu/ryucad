@@ -82,6 +82,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
         crate::import::record::KIND if v.get("findings").is_some() => return 3,
+        crate::dreview::record::KIND => crate::dreview::record::needs_2(v),
         crate::import::record::KIND => v["options"].get("scope").is_some(),
         crate::board::BOARD_KIND if crate::board::stackup::has_build_data(&v["stackup"]) => {
             return 6;
@@ -151,6 +152,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v.get("path").is_some()
                 || v.get("locked").is_some()
         }
+        crate::board::VIA_KIND if v.get("backdrill").is_some() => return 4,
         crate::board::VIA_KIND if v.get("layers").is_some() || v.get("unused").is_some() => {
             return 3;
         }

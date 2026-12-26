@@ -551,6 +551,7 @@ pub fn of_face(
     let on = crate::doc::sketch::OnFace {
         face: face.clone(),
         origin: None,
+        centre: false,
         x: None,
     };
     let rigid = crate::sketch::face_frame(part, order, owner, &on, results)?;

@@ -71,7 +71,8 @@ pub enum Plane {
 }
 
 /// A sketch on a planar face: its normal is the face's outward normal, its
-/// origin the part origin projected onto the face's plane or a vertex, its
+/// origin the part origin projected onto the face's plane, a vertex, or the
+/// centre of the face's box (`"origin": "centre"`, ryucad 54.B), its
 /// `x` the part's `x` projected (the part's `y` when `x` is along the
 /// normal) or a straight edge, from its start.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,8 +80,19 @@ pub struct OnFace {
     pub face: Reference,
     /// Any point (a vertex, a datum point), projected onto the face.
     pub origin: Option<GeomRef>,
+    /// The origin at the centre of the face's tight box, projected onto
+    /// its plane: the centre query terms read. Never with `origin`.
+    pub centre: bool,
     /// Any axis (a straight edge, a datum axis), projected onto the face.
     pub x: Option<GeomRef>,
+}
+
+/// How a file and a request name a face's centre as a sketch's origin.
+pub const CENTRE: &str = "centre";
+
+/// Whether a face origin names the face's centre: `centre`, or `center`.
+pub fn is_centre(v: &Value) -> bool {
+    matches!(v.as_str(), Some("centre" | "center"))
 }
 
 impl Plane {
@@ -612,6 +624,9 @@ impl Sketch {
                 if let Some(r) = &on.origin {
                     v["origin"] = r.to_json();
                 }
+                if on.centre {
+                    v["origin"] = json!(CENTRE);
+                }
                 if let Some(r) = &on.x {
                     v["x"] = r.to_json();
                 }
@@ -649,8 +664,10 @@ impl Sketch {
             }
             (None, None, Some(f)) => Plane::Face(OnFace {
                 face: Reference::from_json(&f, "/face")?,
+                centre: origin.as_ref().is_some_and(is_centre),
                 origin: origin
                     .as_ref()
+                    .filter(|v| !is_centre(v))
                     .map(|v| GeomRef::from_json(v, "/origin"))
                     .transpose()?,
                 x: x.as_ref()

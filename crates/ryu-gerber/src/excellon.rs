@@ -145,7 +145,7 @@ mod tests {
                 },
                 Hole {
                     drill: Drill::Round {
-                        at: p(1_000_000, 1_000_000),
+                        at: Point::new(1_000_000, 1_000_000),
                         d: 300_000,
                     },
                     function: Some("Plated,PTH,ViaDrill".into()),
@@ -167,6 +167,32 @@ mod tests {
                 },
             ],
         }
+    }
+
+    /// ryueda 16.F: a back-drill file says it is non-plated and blind
+    /// over its span, its tool a back-drill.
+    #[test]
+    fn a_backdrill_file_carries_its_span() {
+        let d = Drills {
+            function: "NonPlated,3,4,Blind,Drill".into(),
+            holes: vec![Hole {
+                drill: Drill::Round {
+                    at: Point::new(1_000_000, 1_000_000),
+                    d: 500_000,
+                },
+                function: Some("BackDrill".into()),
+            }],
+        };
+        let text = write(&d, &sw(), SlotForm::G85).unwrap();
+        assert!(
+            text.contains("; #@! TF.FileFunction,NonPlated,3,4,Blind,Drill\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("; #@! TA.AperFunction,BackDrill\nT1C0.5\n"),
+            "{text}"
+        );
+        assert!(text.contains("T1\nX1.0Y1.0\n"), "{text}");
     }
 
     #[test]

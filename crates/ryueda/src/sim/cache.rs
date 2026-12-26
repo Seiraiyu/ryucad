@@ -227,6 +227,19 @@ pub fn cached(
     Ok((ran, from))
 }
 
+/// The run `key` names when a cache holds it (the session's, then the
+/// disk's), never running it (ryueda 22.F: what a review reads of the
+/// benches it wasn't asked to run). A disk hit joins the session's.
+pub fn peek(memo: &mut Memo, disk: Option<&Disk>, key: &str) -> Option<(Arc<Ran>, Cached)> {
+    if let Some((_, r)) = memo.iter().find(|(k, _)| k == key) {
+        return Some((r.clone(), Cached::Session));
+    }
+    let r = Arc::new(disk?.read(key)?);
+    memo.insert(0, (key.to_owned(), r.clone()));
+    memo.truncate(SESSION);
+    Some((r, Cached::Disk))
+}
+
 /// Whether every number of `w` is finite, so JSON holds it.
 fn finite(w: &Waveforms) -> bool {
     w.x.iter()

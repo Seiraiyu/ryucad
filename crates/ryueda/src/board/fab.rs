@@ -319,11 +319,13 @@ fn table(n: usize) -> Vec<Row> {
     table
 }
 
-/// The drill files by name (`pth`, `pth-l1-l2`, `npth`): the plated
-/// holes through the board first, one file per other via span in use
-/// next (`Blind` when it reaches an outer layer, else `Buried`), the
-/// unplated holes last; each with its holes' functions. The first and
-/// last are there even when empty.
+/// The drill files by name (`pth`, `pth-l1-l2`, `backdrill-l3-l4`,
+/// `npth`): the plated holes through the board first, one file per other
+/// via span in use next (`Blind` when it reaches an outer layer, else
+/// `Buried`), one per back-drilled span then (ryueda 16.F: non-plated,
+/// blind, only when some via holds one), the unplated holes last; each
+/// with its holes' functions. The first and last are there even when
+/// empty.
 pub fn drills(s: &BoardShapes) -> Vec<(String, Drills)> {
     let n = s.n();
     let whole = (0, n - 1);
@@ -333,7 +335,17 @@ pub fn drills(s: &BoardShapes) -> Vec<(String, Drills)> {
     let mut spans: std::collections::BTreeMap<(usize, usize), Vec<Hole>> =
         std::collections::BTreeMap::new();
     let mut unplated = Vec::new();
+    let mut back: std::collections::BTreeMap<(usize, usize), Vec<Hole>> =
+        std::collections::BTreeMap::new();
     for h in &s.holes {
+        // ryueda 16.F: a back-drill is a non-plated blind drill of its
+        // own over the span it strips.
+        if let (Some((span, d)), HoleShape::Round { at, .. }) = (h.backdrilled, &h.shape) {
+            back.entry(span).or_default().push(Hole {
+                drill: Drill::Round { at: *at, d },
+                function: Some("BackDrill".to_owned()),
+            });
+        }
         let drill = match &h.shape {
             HoleShape::Round { at, d } => Drill::Round { at: *at, d: *d },
             HoleShape::Slot { a, b, d } => Drill::Slot {
@@ -375,6 +387,15 @@ pub fn drills(s: &BoardShapes) -> Vec<(String, Drills)> {
             format!("pth-l{}-l{}", a + 1, b + 1),
             Drills {
                 function: format!("Plated,{},{},{}", a + 1, b + 1, kind((a, b))),
+                holes,
+            },
+        ));
+    }
+    for ((a, b), holes) in back {
+        out.push((
+            format!("backdrill-l{}-l{}", a + 1, b + 1),
+            Drills {
+                function: format!("NonPlated,{},{},Blind,Drill", a + 1, b + 1),
                 holes,
             },
         ));
@@ -658,6 +679,42 @@ mod tests {
                 ("pth-l2-l3", "Plated,2,3,Buried", 1),
                 ("npth", "NonPlated,1,4,NPTH", 1),
             ]
+        );
+    }
+
+    /// ryueda 16.F: a back-drilled via gives a non-plated blind drill
+    /// file over its stripped span, at the back-drill's diameter; none
+    /// without one.
+    #[test]
+    fn a_backdrill_gives_its_own_drill_file() {
+        use crate::board::testing::{MM, UM, board};
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4)
+            .via("v", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM);
+        let names =
+            |s: &BoardShapes| -> Vec<String> { drills(s).into_iter().map(|x| x.0).collect() };
+        assert_eq!(names(&s), ["pth", "npth"]);
+        s.holes[0].backdrilled = Some(((2, 3), 500 * UM));
+        let d = drills(&s);
+        let (name, f) = &d[1];
+        assert_eq!(name, "backdrill-l3-l4");
+        assert_eq!(f.function, "NonPlated,3,4,Blind,Drill");
+        assert_eq!(f.holes.len(), 1);
+        assert_eq!(f.holes[0].drill.diameter(), 500 * UM);
+        assert_eq!(f.holes[0].function.as_deref(), Some("BackDrill"));
+        let text = ryu_gerber::excellon::write(
+            f,
+            &ryu_gerber::Software {
+                vendor: "v".into(),
+                application: "a".into(),
+                version: "1".into(),
+            },
+            ryu_gerber::excellon::SlotForm::G85,
+        )
+        .unwrap();
+        assert!(
+            text.contains("TF.FileFunction,NonPlated,3,4,Blind,Drill"),
+            "{text}"
         );
     }
 

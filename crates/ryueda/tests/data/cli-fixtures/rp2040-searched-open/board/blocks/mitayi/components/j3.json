@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "conn20_header_1"
+  },
+  "pins": {
+    "1": "gpio0",
+    "10": "gpio9",
+    "11": "gpio10",
+    "12": "gpio11",
+    "13": "gpio12",
+    "14": "gpio13",
+    "15": "gpio14",
+    "16": "gpio15",
+    "17": "gpio16",
+    "18": "gpio17",
+    "19": "gpio18",
+    "2": "gpio1",
+    "20": {
+      "rail": "gnd"
+    },
+    "3": "gpio2",
+    "4": "gpio3",
+    "5": "gpio4",
+    "6": "gpio5",
+    "7": "gpio6",
+    "8": "gpio7",
+    "9": "gpio8"
+  },
+  "refdes": "J3"
+}

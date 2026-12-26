@@ -11,13 +11,14 @@ The examples continue the divider from `ryueda-start`: design `d` and board `mai
 
 ```sh run=divider
 ryueda check
-ryueda review checklist run
+ryueda check --brief
+ryueda review checklist run --board main
 ryueda review brief --board main --out brief
 ```
 
-- **`check`.** Loads the project from nothing and reports file faults, ERC, the boards, supply, open review findings and open assumptions. It fails (`check_failed`) on any error.
-- **`review checklist run`.** Runs the design-review checks every design gets (bus pull-ups, floating resets, regulator capacitors, crystal load, USB-C CC, connector ESD, unused inputs, LED current, divider ratios) and the project's own checklists. Its answer gives findings and coverage.
-- **`review brief`.** One answer with everything a reviewer needs: blocks, parts with their data and datasheets, nets with their intent, ERC, testbenches, and with `--board` DRC, SI and PI, plus the checklists and recorded reviews. `--out` also writes each sheet and the board as SVG and PNG. Read it, look at the pictures, then record what you find.
+- **`check`.** Loads the project from nothing and reports file faults, ERC, the boards, supply, open review findings and open assumptions. Its answer is the report, passing or not: `passed` says which, and the command exits 1 when it is `false`. `--brief` gives each section's errors and warnings grouped by code, with the first three references of each.
+- **`review checklist run`.** Runs the design-review checks every design gets (bus pull-ups, floating resets, regulator capacitors, crystal load, USB-C CC, connector ESD, unused inputs, LED current, divider ratios) and the project's own checklists. Its answer gives findings and coverage: per check, what it `judged`, the references that `passed`, how many had `findings`, and what it `skipped` and why. A checklist's `near` check measures on the board `--board` names, and is skipped `no_board` without one.
+- **`review brief`.** One answer with everything a reviewer needs: blocks, parts with their data and datasheets, nets with their intent, ERC, testbenches, and with `--board` DRC, SI and PI, plus the checklists and recorded reviews. `coverage` says what each family judged and what passed. `board.pi.setup` lists rails that couldn't be solved for want of data, each with the command that supplies it: setup to do, not a fault on the board. `--out` also writes each sheet and the board as SVG and PNG. Read it, look at the pictures, then record what you find.
 
 ## Record findings, then close them
 
@@ -28,7 +29,13 @@ ryueda review record list
 ryueda review record show rv1
 ```
 
-An open finding of severity error fails `check` until it is resolved or waived. Every `--ref` form, and closing findings: [review records](references/review-records.md).
+An open finding of severity error fails `check` until it is resolved or waived.
+
+- **A check's finding.** Adopt it by its ID rather than retyping it: `review record finding rv1 --from <finding ID>` (add `--board main` for a DRC, SI or PI finding). It takes the check's code, severity and references, and is `cleared` once the check stops reporting it.
+- **Fix a finding.** `review record edit rv1 <finding ID>` changes its code, severity, message or references in place.
+- **Your verdict.** `review record verdict rv1 ready|ready_with_changes|not_ready --summary "..."` records it against the design's revision. A current `not_ready` fails `check` (`review_not_ready`); after the design changes, the verdict reads `stale`.
+
+Every `--ref` form, adopting, clearing and the verdict: [review records](references/review-records.md).
 
 ## Simulate
 

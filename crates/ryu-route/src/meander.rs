@@ -50,9 +50,10 @@ pub struct Fitted {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Unfit {
-    /// Bump `at` isn't legal; the bumps before it add `available`.
-    NoRoom { at: usize, available: i64 },
+pub enum Unfit<B = ()> {
+    /// Bump `at` isn't legal; the bumps before it add `available`. `by`
+    /// is what the legality judgement named (ryueda 15.E, #1265).
+    NoRoom { at: usize, available: i64, by: B },
     /// Every bump that fits adds only `reached`.
     Short { reached: i64 },
 }
@@ -171,6 +172,13 @@ fn added(t: &Tune, f: &Fitted) -> i64 {
 /// The meanders that add `t.extra`, each bump judged by `legal` (given
 /// the whole new path so far) before the next is tried.
 pub fn fit(t: &Tune, legal: impl Fn(&[Point]) -> bool) -> Result<Fitted, Unfit> {
+    fit_by(t, |pts| if legal(pts) { Ok(()) } else { Err(()) })
+}
+
+/// [`fit`], with `legal` naming what makes a path illegal (ryueda 15.E,
+/// #1265): the first bump it refuses ends the fit as
+/// [`Unfit::NoRoom`] carrying that name.
+pub fn fit_by<B>(t: &Tune, legal: impl Fn(&[Point]) -> Result<(), B>) -> Result<Fitted, Unfit<B>> {
     let (dx, dy) = ((t.b.x - t.a.x) as f64, (t.b.y - t.a.y) as f64);
     let l = ryu_math::sqrt(dx * dx + dy * dy);
     let s = t.spacing as f64;
@@ -184,10 +192,11 @@ pub fn fit(t: &Tune, legal: impl Fn(&[Point]) -> bool) -> Result<Fitted, Unfit> 
     for k in 0..max {
         amps.push(t.amplitude);
         let f = build(t, &amps);
-        if !legal(&f.pts) {
+        if let Err(by) = legal(&f.pts) {
             return Err(Unfit::NoRoom {
                 at: k,
                 available: have,
+                by,
             });
         }
         let now = added(t, &f);
@@ -354,8 +363,26 @@ mod tests {
             pts.iter().all(|p| p.y == 0 || p.x <= 3_000_000)
         });
         match r {
-            Err(Unfit::NoRoom { at, available }) => {
+            Err(Unfit::NoRoom { at, available, .. }) => {
                 assert_eq!((at, available), (4, 4 * 1_200_000))
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn no_room_names_the_obstacle() {
+        // The same wall, named: the fit answers what stopped it.
+        let r = fit_by(&ask(5_000_000, Side::Left, Corners::Deg90), |pts| {
+            if pts.iter().all(|p| p.y == 0 || p.x <= 3_000_000) {
+                Ok(())
+            } else {
+                Err("wall")
+            }
+        });
+        match r {
+            Err(Unfit::NoRoom { at, available, by }) => {
+                assert_eq!((at, available, by), (4, 4 * 1_200_000, "wall"))
             }
             other => panic!("{other:?}"),
         }

@@ -105,7 +105,10 @@ pub fn track<K: Clone>(
         })
         .collect();
     if near.is_empty() {
-        return Err(Refusal::Blocked { by: key.clone() });
+        return Err(Refusal::Blocked {
+            by: key.clone(),
+            narrowest: None,
+        });
     }
     let rings = Rings {
         rings: near.iter().map(|&(c, d)| hull::segment(c, d, g)).collect(),
@@ -116,7 +119,10 @@ pub fn track<K: Clone>(
     let (first, last) = (pts[0], pts[pts.len() - 1]);
     if in_union(first) || in_union(last) {
         // An end on a pad or a via never moves: nothing bends before it.
-        return Err(Refusal::Blocked { by: key.clone() });
+        return Err(Refusal::Blocked {
+            by: key.clone(),
+            narrowest: None,
+        });
     }
     let mut out = vec![first];
     let mut todo: Vec<Point> = pts[1..].iter().rev().copied().collect();
@@ -135,7 +141,10 @@ pub fn track<K: Clone>(
             continue;
         }
         let Some([ccw, cw]) = union.polygons.iter().find_map(|pg| detour(a, b, &pg.outer)) else {
-            return Err(Refusal::Blocked { by: key.clone() });
+            return Err(Refusal::Blocked {
+                by: key.clone(),
+                narrowest: None,
+            });
         };
         // Its own side: away from the first part of the pusher it nears.
         let (c, d) = near
@@ -153,7 +162,10 @@ pub fn track<K: Clone>(
         };
         splices += 1;
         if splices > MAX_SPLICES {
-            return Err(Refusal::Blocked { by: key.clone() });
+            return Err(Refusal::Blocked {
+                by: key.clone(),
+                narrowest: None,
+            });
         }
         todo.push(b);
         for q in side.into_iter().rev() {
@@ -202,7 +214,10 @@ pub fn via<K: Clone>(key: &K, at: Point, d: Nm, p: &Pusher, need: Nm) -> Result<
         }
         c = Point::new(c.x + step.0, c.y + step.1);
     }
-    Err(Refusal::Blocked { by: key.clone() })
+    Err(Refusal::Blocked {
+        by: key.clone(),
+        narrowest: None,
+    })
 }
 
 /// A track with an end at `from` following its via to `to`: that end
@@ -316,7 +331,7 @@ type Job<K> = (usize, K, usize, Nm);
 
 fn with_chain<K>(r: Refusal<K>, chain: Vec<K>) -> Refusal<K> {
     match r {
-        Refusal::Blocked { by } => Refusal::Pushed { by, chain },
+        Refusal::Blocked { by, .. } => Refusal::Pushed { by, chain },
         other => other,
     }
 }
@@ -343,7 +358,10 @@ fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
         }
         let blocked = || {
             if chains[i].is_empty() {
-                Refusal::Blocked { by: it.key.clone() }
+                Refusal::Blocked {
+                    by: it.key.clone(),
+                    narrowest: None,
+                }
             } else {
                 Refusal::Pushed {
                     by: it.key.clone(),
@@ -489,7 +507,10 @@ pub fn clear<K: Clone + Ord, O: Obstacles<K>>(
                     != Verdict::No
             })
         {
-            return Err(Refusal::Blocked { by: it.key });
+            return Err(Refusal::Blocked {
+                by: it.key,
+                narrowest: None,
+            });
         }
     }
     Ok(())
@@ -755,7 +776,7 @@ mod tests {
             &p,
             150_000,
         );
-        assert!(matches!(r, Err(Refusal::Blocked { by: 7 })), "{r:?}");
+        assert!(matches!(r, Err(Refusal::Blocked { by: 7, .. })), "{r:?}");
     }
 
     #[test]

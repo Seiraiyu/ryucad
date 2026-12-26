@@ -1,0 +1,1232 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        4825000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        4125000,
+        -4125000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -4125000,
+        4125000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm",
+  "pads": {
+    "p1": {
+      "at": [
+        -3438000,
+        2600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p10": {
+      "at": [
+        -3438000,
+        -1000000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "10",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p11": {
+      "at": [
+        -3438000,
+        -1400000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "11",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p12": {
+      "at": [
+        -3438000,
+        -1800000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "12",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p13": {
+      "at": [
+        -3438000,
+        -2200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "13",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p14": {
+      "at": [
+        -3438000,
+        -2600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "14",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p15": {
+      "at": [
+        -2600000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "15",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p16": {
+      "at": [
+        -2200000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "16",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p17": {
+      "at": [
+        -1800000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "17",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p18": {
+      "at": [
+        -1400000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "18",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p19": {
+      "at": [
+        -1000000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "19",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p2": {
+      "at": [
+        -3438000,
+        2200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p20": {
+      "at": [
+        -600000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "20",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p21": {
+      "at": [
+        -200000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "21",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p22": {
+      "at": [
+        200000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "22",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p23": {
+      "at": [
+        600000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "23",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p24": {
+      "at": [
+        1000000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "24",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p25": {
+      "at": [
+        1400000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "25",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p26": {
+      "at": [
+        1800000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "26",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p27": {
+      "at": [
+        2200000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "27",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p28": {
+      "at": [
+        2600000,
+        -3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "28",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p29": {
+      "at": [
+        3438000,
+        -2600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "29",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p3": {
+      "at": [
+        -3438000,
+        1800000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "3",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p30": {
+      "at": [
+        3438000,
+        -2200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "30",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p31": {
+      "at": [
+        3438000,
+        -1800000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "31",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p32": {
+      "at": [
+        3438000,
+        -1400000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "32",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p33": {
+      "at": [
+        3438000,
+        -1000000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "33",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p34": {
+      "at": [
+        3438000,
+        -600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "34",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p35": {
+      "at": [
+        3438000,
+        -200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "35",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p36": {
+      "at": [
+        3438000,
+        200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "36",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p37": {
+      "at": [
+        3438000,
+        600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "37",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p38": {
+      "at": [
+        3438000,
+        1000000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "38",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p39": {
+      "at": [
+        3438000,
+        1400000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "39",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p4": {
+      "at": [
+        -3438000,
+        1400000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "4",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p40": {
+      "at": [
+        3438000,
+        1800000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "40",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p41": {
+      "at": [
+        3438000,
+        2200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "41",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p42": {
+      "at": [
+        3438000,
+        2600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "42",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p43": {
+      "at": [
+        2600000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "43",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p44": {
+      "at": [
+        2200000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "44",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p45": {
+      "at": [
+        1800000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "45",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p46": {
+      "at": [
+        1400000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "46",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p47": {
+      "at": [
+        1000000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "47",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p48": {
+      "at": [
+        600000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "48",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p49": {
+      "at": [
+        200000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "49",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p5": {
+      "at": [
+        -3438000,
+        1000000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "5",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p50": {
+      "at": [
+        -200000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "50",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p51": {
+      "at": [
+        -600000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "51",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p52": {
+      "at": [
+        -1000000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "52",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p53": {
+      "at": [
+        -1400000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "53",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p54": {
+      "at": [
+        -1800000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "54",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p55": {
+      "at": [
+        -2200000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "55",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p56": {
+      "at": [
+        -2600000,
+        3438000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "56",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        200000,
+        875000
+      ]
+    },
+    "p57": {
+      "at": [
+        0,
+        0
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top"
+      ],
+      "number": "57",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        3200000,
+        3200000
+      ]
+    },
+    "p6": {
+      "at": [
+        -3438000,
+        600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "6",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p7": {
+      "at": [
+        -3438000,
+        200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "7",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p8": {
+      "at": [
+        -3438000,
+        -200000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "8",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    },
+    "p9": {
+      "at": [
+        -3438000,
+        -600000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "9",
+      "shape": {
+        "ratio_ppm": 250000,
+        "type": "roundrect"
+      },
+      "size": [
+        875000,
+        200000
+      ]
+    }
+  }
+}

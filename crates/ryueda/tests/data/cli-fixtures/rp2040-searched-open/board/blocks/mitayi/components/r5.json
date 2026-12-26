@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "r_27r"
+  },
+  "pins": {
+    "1": "usb_dp",
+    "2": "n_r5_2"
+  },
+  "refdes": "R5"
+}

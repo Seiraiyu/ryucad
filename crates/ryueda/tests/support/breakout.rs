@@ -53,6 +53,22 @@ pub fn footprint(name: &str, pads: &[(&str, i64, i64, i64, i64)], drill: Option<
     ryueda::canonical::to_string(&v)
 }
 
+/// `text`, a footprint's file, with the correction measured for KiCad
+/// footprint `kicad` in JLC's viewer, if one was (ryueda 23.F, #1608;
+/// `ryueda::board::assembly::MEASURED`), written as `footprint edit`
+/// writes it.
+pub fn corrected(text: String, kicad: &str) -> String {
+    match ryueda::board::assembly::measured("jlc", kicad) {
+        Some(mdeg) => {
+            let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+            v["assembly"] = json!({"rotation_mdeg": {"jlc": mdeg}});
+            v["format"] = json!(6);
+            ryueda::canonical::to_string(&v)
+        }
+        None => text,
+    }
+}
+
 /// The library's footprints, by path within the project.
 pub fn footprints() -> Vec<(String, String)> {
     let two = [("1", -480, 0, 560, 620), ("2", 480, 0, 560, 620)];
@@ -61,16 +77,19 @@ pub fn footprints() -> Vec<(String, String)> {
         ("c_0402", footprint("C_0402_1005Metric", &two, None)),
         (
             "sot23_5",
-            footprint(
-                "SOT-23-5",
-                &[
-                    ("1", -1_140, 950, 1_060, 650),
-                    ("2", -1_140, 0, 1_060, 650),
-                    ("3", -1_140, -950, 1_060, 650),
-                    ("4", 1_140, -950, 1_060, 650),
-                    ("5", 1_140, 950, 1_060, 650),
-                ],
-                None,
+            corrected(
+                footprint(
+                    "SOT-23-5",
+                    &[
+                        ("1", -1_140, 950, 1_060, 650),
+                        ("2", -1_140, 0, 1_060, 650),
+                        ("3", -1_140, -950, 1_060, 650),
+                        ("4", 1_140, -950, 1_060, 650),
+                        ("5", 1_140, 950, 1_060, 650),
+                    ],
+                    None,
+                ),
+                "Package_TO_SOT_SMD:SOT-23-5",
             ),
         ),
         (

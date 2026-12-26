@@ -32,7 +32,7 @@ pub(crate) fn bus_pullup(o: &mut Out, m: &Model) {
         if !named {
             continue;
         }
-        o.coverage[k].judged += 1;
+        o.judge(k, m.nl.nets[n].id.clone());
         let ups = pullups(m, n);
         let names: Vec<&str> = ups.iter().map(|r| m.comps[*r].refdes.as_str()).collect();
         let reason = match ups.len() {
@@ -77,6 +77,7 @@ pub(crate) fn regulator_caps(o: &mut Out, m: &Model) {
         if !is(m, c, Category::Regulator) {
             continue;
         }
+        let since = o.findings.len();
         let mut sides = 0;
         for (i, pin) in occ.pins.iter().enumerate() {
             let name = m.pin_name(c, i);
@@ -107,7 +108,7 @@ pub(crate) fn regulator_caps(o: &mut Out, m: &Model) {
             o.coverage[k].skipped.push(json!({"ref": m.comp_ref(c),
                 "reason": "no pin named as an input or an output (VIN, IN, VOUT, OUT)"}));
         } else {
-            o.coverage[k].judged += 1;
+            o.judged_since(k, m.comp_ref(c), since);
         }
     }
 }
@@ -133,7 +134,7 @@ pub(crate) fn connector_esd(o: &mut Out, m: &Model) {
         nets.sort();
         nets.dedup();
         for n in nets {
-            o.coverage[k].judged += 1;
+            o.judge(k, m.nl.nets[n].id.clone());
             let protected = diode_to_rail(m, n);
             if protected {
                 continue;
@@ -163,7 +164,7 @@ pub(crate) fn unused_input(o: &mut Out, m: &Model) {
         if !(is(m, c, Category::Ic) || is(m, c, Category::Regulator)) {
             continue;
         }
-        o.coverage[k].judged += 1;
+        o.judge(k, m.comp_ref(c));
         for (i, pin) in occ.pins.iter().enumerate() {
             if open_input(pin) {
                 let label = m.pin_label(c, i);

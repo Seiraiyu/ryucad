@@ -189,6 +189,10 @@ impl<'a> Scene<'a> {
 
     /// The faces a ray from `p` towards the viewer crosses in front of it.
     pub(super) fn count(&self, p: Point3, ray: &Ray, m: &Meter) -> Count {
+        crate::timing::timed(crate::timing::Phase::Rays, || self.count_in(p, ray, m))
+    }
+
+    fn count_in(&self, p: Point3, ray: &Ray, m: &Meter) -> Count {
         let Ok(line) = Line::new(p, self.view.towards().get()) else {
             return Count::Unsure;
         };

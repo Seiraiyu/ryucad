@@ -16,7 +16,8 @@ ryueda board route main --connection ratsnest:rail:gnd:0 --layer top --via 6.5,5
 - **Shape.** `--through X,Y` is a waypoint (repeat for several). `--via X,Y` (or `near:REF`, the nearest legal place) changes layer onto its `--to-layer`, in order; steps follow the command line's order across `--through` and `--via`; the route starts on `--layer`, which must be a layer its first end is on (a top pad: `top`). `--corners 45` (the default), `90`, `any` or `arc` (with `--radius`).
 - **Width and vias.** These come from the rules unless given (`--width`).
 - **`--mode`.** `shove` (the default) pushes other nets' unlocked tracks aside. `walkaround` goes round everything. `strict` refuses any obstacle.
-- **When a route is refused.** A refusal is searched for alternatives first (`--search off` turns that off). When it still fails, the error says why; see the table below.
+- **When a route is refused.** A refusal is searched for alternatives first, across the board and by vias to other layers (`--search off` turns that off). An end on another layer is searched for too. When nothing passes, the refusal is `route_blocked` and `details.searched` says where it stopped. `best` is the guide that got furthest (its `steps`, `blocked_by` and `shortfall`), and `enclosed` is the point nearest the end when no way was found (`at`, `layer`, `distance_nm`, `blocked_by`). An empty `--candidates` answer's `why` says the same.
+- **Plane layers.** A search keeps off inner layers another net's pour holds (planes). `--search-layers top,bottom,in2` lets it use the layers you name. A refusal's `fix` names the flag when a plane was left out. The answer's `searched.layers` lists what was searched.
 - **Order.** `--ops` takes the same steps as JSON: `"steps": [{"through": [x, y]}, {"via": [x, y], "to_layer": "bottom"}]`.
 - **Unrouting.** `board unroute` takes parts, pads, `track/<id>`, `via/<id>` or `--net` (a comma list works: `--net gnd,SDA`). Its answer's `removed` is what went, and `kept` lists the tracks and vias it met and kept, each with `why`: `locked`, `pour`, `hole` or `graphic` (what it touches, in `by`), or `junction` (it meets three items or more). `board swap`'s `stranded` copper says the same in `stranded_why`.
 
@@ -28,7 +29,19 @@ ryueda board via add main --net out --at 4.5,1.5 --dry-run
 ryueda board find-site main --via --net out --for R1/2 --count 1
 ```
 
-`track add`, `track edit`, `via add` and `hole add`, like every write, refuse a write that adds a DRC error (`route_blocked`, with the findings); `--allow-errors` writes anyway and lists them in `allowed`. Use `--dry-run` and read its `checks.boards[].drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them. Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
+`track add`, `track edit`, `via add` and `hole add`, like every write, refuse a write that adds a DRC error (`route_blocked`, with the findings); `--allow-errors` writes anyway and lists them in `allowed`. Use `--dry-run` and read its `checks.boards[].drc.added` first. `find-site --via` gives legal via spots with the `--ops` to write them, those clear of silk first: one under silk carries `silk` (`owner`, and whether it is a `designator`). `board route` and `board fanout` also put their vias clear of silk when a near site is, and a fanned pad whose via is still under a designator says so with the `--ref-at` fix that moves it (`silk.fix`). Edit with `track edit|drag|delete` and `via move|delete`; `board unroute main R3` takes a part's tracks off (a junction that other routes use stays).
+
+## Via styles and back-drills
+
+```sh
+ryueda board route main --from R1/1 --to R3/1 --layer top --via-style std --dry-run
+ryueda board via add main --net out --at 4.5,1.5 --via-style micro --dry-run
+ryueda board via edit main v1 --backdrill in1
+ryueda board via edit main v1 --no-backdrill
+```
+
+- **`--via-style ID`.** One of the net's `via_styles`: the via takes its drill, diameter and span. A style the net hasn't is refused `invalid_param`.
+- **`--backdrill L`.** Drills the via out from the far surface up to layer `L`, keeping `L`: on four layers `in1` drills out `bottom` and `in2`. The drill is 0.2 mm over the via's unless `--backdrill-drill` says. It is refused where the via's net meets it on a layer it would drill out, or where it removes nothing; `--no-backdrill` takes it out. The export writes a non-plated Excellon file per span (`backdrill-l3-l4.drl`) and an IPC-2581 drill layer for it, only when a via holds a back-drill.
 
 ## Differential pairs and length
 
@@ -46,7 +59,7 @@ ryueda board tune main clk --target 30mm --side both
 
 | Code | It means | Do this |
 |---|---|---|
-| `route_blocked` | DRC would reject the route; `details.findings` and `details.by` name the blocker, `details.fix` what to try | move it, waypoint round it, change layer, or loosen a rule if the person agrees |
+| `route_blocked` | DRC would reject the route; `details.findings` and `details.by` name the blocker, `details.fix` what to try. When the narrowest gap is too narrow, `details.shortfall` gives the two sides, what it has and what it needs (`needs 0.38 mm between J2/A4 and J2/B8, has 0.2 mm`). When the route's own via would void a controlled track's reference plane, `details.vias` lists those vias and `details.by` the track. After a search found nothing, `details.searched.best` or `.enclosed` says where it stopped | for a shortfall, route narrower or move a side; a waypoint can't widen the gap. For a void, put the via farther from the track, or route without it |
 | `route_crosses` | the path crosses another net on this layer | `--via X,Y --to-layer bottom` before the crossing |
 | `route_ambiguous` | walkaround could go either side | `--through X,Y` on the side you want |
 | `tune_no_room` | the meanders aren't legal where they would go | another side, segment or amplitude |
@@ -66,3 +79,21 @@ Warnings unless a severity says otherwise; `drc_layer_pair` is an error. Rules i
 | `smd_neck` | a track is wider than `smd_neck` of the pad face it enters | narrow the track at the pad (`board track edit --width`), or relax `smd_neck` for the part |
 | `smd_entry` | a track enters a pad at a corner, a side the rule forbids, or off its axis (`details.broken`) | enter through the middle of a face the rule allows, along the pad's axis |
 | `smd_to_plane` | a decoupling capacitor's pad is far from a via into its plane, or reaches none (`details.length_nm`, `details.via`) | add a via by the pad, or in it where `via_in_pad` allows |
+
+## Routing rule findings
+
+Warnings but `route_layer`, `drc_via_style` and `drc_creepage`, which are errors. Rules in `stackup-and-rules.md`.
+
+| Code | It means | Do this |
+|---|---|---|
+| `route_layer` | a track is on a layer its net's `layers_allowed` leaves out | move it (`board unroute`, then `board route --layer`) |
+| `drc_via_style` | a via is none of its net's `via_styles` | delete it and add it with `--via-style` |
+| `route_via_count` | a net holds more vias than `vias_max` | route it with fewer layer changes |
+| `route_corner` | a track turns other than `corners` allows | re-route it (`board route` takes the net's corners) |
+| `route_topology` | the net's copper isn't its `topology` (`details.expected`, `details.found`) | unroute it and route the pads in the schedule's order |
+| `route_stub` | a chain's branch to a pad is longer than `stub_max` | bring the chain past the pad |
+| `route_exposed` | a net runs longer than `exposed_max` on the outer layers | route it inside |
+| `route_parallel` | two nets run side by side too long (`details.length_nm`) | space them out or split the run |
+| `via_stub` | a via's barrel runs past its last connected layer | `board via edit --backdrill`, or a blind via |
+| `drc_delay` | a net's delay is outside its class's (`details.delay_ps`); uncertain where a layer has no εr | tune it, or give the stackup's `er_ppm` |
+| `drc_creepage` | two nets are nearer than `creepage` over the surface (`details.points`) | move them apart, or cut a slot between them |

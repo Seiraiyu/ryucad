@@ -49,6 +49,14 @@ pub fn status_with(root: &Path, timings: bool) -> Result<Value> {
     ryu_session::client::status_with::<Eda>(root, timings)
 }
 
+/// Cancels the running request `token` of the agent `name` (`agent` when
+/// `None`) on a connection with no hello, so it never waits for the
+/// session a long request holds (#1536). `cancelled: false` when no daemon
+/// runs.
+pub fn cancel(root: &Path, name: Option<&str>, token: &str) -> Result<Value> {
+    ryu_session::client::cancel::<Eda>(root, name, token)
+}
+
 /// Stops the project's daemon, if one is running.
 pub fn stop(root: &Path) -> Result<Value> {
     ryu_session::client::stop::<Eda>(root)

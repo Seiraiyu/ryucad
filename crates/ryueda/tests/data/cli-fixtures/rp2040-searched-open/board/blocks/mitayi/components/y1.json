@@ -1,0 +1,18 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "xtal4_yic_12m20p2_xt324_10_10"
+  },
+  "pins": {
+    "1": "xin",
+    "2": {
+      "rail": "gnd"
+    },
+    "3": "n_c18_1",
+    "4": {
+      "rail": "gnd"
+    }
+  },
+  "refdes": "Y1"
+}

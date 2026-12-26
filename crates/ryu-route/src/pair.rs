@@ -258,7 +258,10 @@ pub fn route_pair<K: Clone + Ord>(
                                 != Verdict::No
                         })
                     {
-                        return Err(Refusal::Blocked { by: it.key });
+                        return Err(Refusal::Blocked {
+                            by: it.key,
+                            narrowest: None,
+                        });
                     }
                 }
                 s.pts.clone()

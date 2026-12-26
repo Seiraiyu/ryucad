@@ -40,6 +40,11 @@ impl Connect {
     }
 }
 
+/// The thermal spokes a pad wants when no rule sets a count (ryueda
+/// 15.E, #1198): one place for the rules' default, the finding and its
+/// documented `wanted`.
+pub const WANTED_SPOKES: u8 = 2;
+
 /// A pad or via a fill reaches by spokes (ryueda 16.C: what it wants
 /// too).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +55,9 @@ pub struct Thermal {
     pub wanted: u8,
     /// Where `wanted` came from ([`super::rules::ConnectOf::spokes_source`]).
     pub source: String,
+    /// The connection's thermal gap and spoke width (ryueda 15.E, #1250).
+    pub gap_nm: i64,
+    pub spoke_nm: i64,
 }
 
 /// A pour's subject to the rules (ryueda 16.C): its net, `plane` when
@@ -659,7 +667,7 @@ fn fill_one(
                 spokes: c.spokes,
                 angle_mdeg: i64::from(c.angle) * 1_000,
             });
-            names.push((pd.reference.clone(), c.wanted, c.spokes_source));
+            names.push((pd.reference.clone(), c.wanted, c.spokes_source, gap, spoke));
         }
     }
     for t in s.tracks.iter().filter(|t| t.layer.index(n) == Some(l)) {
@@ -707,6 +715,8 @@ fn fill_one(
                     format!("{}:via/{}", s.id, v.id.as_str()),
                     c.wanted,
                     c.spokes_source,
+                    c.gap_nm,
+                    c.spoke_nm,
                 ));
             }
         }
@@ -855,11 +865,13 @@ fn fill_one(
         thermals: names
             .into_iter()
             .zip(t.spokes.iter().copied())
-            .map(|((pad, wanted, source), kept)| Thermal {
+            .map(|((pad, wanted, source, gap_nm, spoke_nm), kept)| Thermal {
                 pad,
                 kept,
                 wanted,
                 source,
+                gap_nm,
+                spoke_nm,
             })
             .collect(),
         polygons: t.polygons(),
@@ -1346,15 +1358,21 @@ pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::
                     vec![me.clone(), pad.clone()],
                     format!(
                         "{pad} meets {me} by {kept} thermal spoke(s), and at least {wanted} are \
-                         wanted{}: clear the copper or keepout blocking the pad's other sides, or \
-                         connect the pour solid (board pour edit … --connect solid)",
+                         wanted{}; its thermal gap is {} and its spokes {} wide: a smaller gap or \
+                         narrower spokes may fit (board rules set {board} pour.thermal_gap=… \
+                         pour.thermal_spoke=…), else clear the copper or keepout blocking the \
+                         pad's other sides, or connect the pour solid (board pour edit … \
+                         --connect solid)",
                         if source == "ryueda" {
                             String::new()
                         } else {
                             format!(" ({source})")
-                        }
+                        },
+                        crate::textconv::mm(t.gap_nm),
+                        crate::textconv::mm(t.spoke_nm),
                     ),
-                    json!({"spokes": kept, "wanted": wanted, "rule": source}),
+                    json!({"spokes": kept, "wanted": wanted, "rule": source,
+                           "gap_nm": t.gap_nm, "spoke_nm": t.spoke_nm}),
                 ));
             }
         }
@@ -2008,7 +2026,10 @@ mod tests {
         s.pours = fill_all(&pours, &s, &said, &JLC_2L, &[]);
         assert_eq!(
             starved(&s),
-            [serde_json::json!({"spokes": 3, "wanted": 4, "rule": "board"})]
+            [
+                serde_json::json!({"spokes": 3, "wanted": 4, "rule": "board",
+                                "gap_nm": 500_000, "spoke_nm": 500_000})
+            ]
         );
     }
 
@@ -2138,7 +2159,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pad_boxed_in_on_three_sides_is_starved() {
+    fn a_starved_thermal_wants_wanted_spokes() {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
             .smd("r2", "1", (34 * MM / 10, 5 * MM), (MM, MM), Some("sig"))
@@ -2154,9 +2175,11 @@ mod tests {
         assert_eq!(starved.len(), 1, "{f:?}");
         assert_eq!(starved[0].details["spokes"], 1);
         // It says what is wanted and the ways out (round 7.G, buck-1).
-        assert_eq!(starved[0].details["wanted"], 2);
+        assert_eq!(starved[0].details["wanted"], WANTED_SPOKES);
         assert!(
-            starved[0].message.contains("at least 2"),
+            starved[0]
+                .message
+                .contains(&format!("at least {WANTED_SPOKES}")),
             "{}",
             starved[0].message
         );
@@ -2165,7 +2188,27 @@ mod tests {
             "{}",
             starved[0].message
         );
+        // ryueda 15.E (#1250): the gap and spoke it was drawn with, and the
+        // rules that change them offered first.
+        let d = &starved[0].details;
+        assert!(d["gap_nm"].as_i64().is_some_and(|g| g > 0), "{d}");
+        assert!(d["spoke_nm"].as_i64().is_some_and(|w| w > 0), "{d}");
+        let m = &starved[0].message;
+        let at = |k: &str| m.find(k).unwrap_or_else(|| panic!("{k} in {m}"));
+        assert!(at("pour.thermal_gap") < at("--connect solid"), "{m}");
+        assert!(at("pour.thermal_spoke") < at("--connect solid"), "{m}");
         assert!(starved[0].refs.contains(&"b:r1/1".to_owned()));
+    }
+
+    #[test]
+    fn the_details_text_names_wanted_spokes() {
+        // ryu-doc can't read the constant; this holds the two together.
+        let k = crate::error::details::find(Code::PourThermalStarved, "wanted").unwrap();
+        assert!(
+            k.about.contains(&format!("else {WANTED_SPOKES}")),
+            "{}",
+            k.about
+        );
     }
 
     #[test]

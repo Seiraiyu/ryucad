@@ -103,6 +103,9 @@ pub struct Session {
     /// What the request's writes spent by phase (#1050), taken by the
     /// daemon into its timings.
     phases: Vec<(&'static str, std::time::Duration)>,
+    /// Footprint models' meshes for the 3D board (ryueda 19.F): their
+    /// cache and meshers, made the first time a board's models are asked.
+    models: std::sync::OnceLock<crate::board::meshcache::Models>,
     /// Each of the last [`BOARDS`] boards' flattened shapes (ryueda
     /// 14.A): those its last scene drew, most recently used first.
     flattened: Vec<(crate::id::Id, crate::board::scene::Flattened)>,
@@ -373,6 +376,7 @@ impl Session {
             sims: Vec::new(),
             channels: Vec::new(),
             phases: Vec::new(),
+            models: std::sync::OnceLock::new(),
         })
     }
 
@@ -437,6 +441,16 @@ impl Session {
         self.lives.insert(0, (board.clone(), key, live));
         self.lives.truncate(BOARDS);
         Ok(c)
+    }
+
+    /// A fork of the board's kept check ([`Session::board_check`], brought
+    /// up to date or built first), for a caller to carry to a project it
+    /// only proposes (ryueda 23.E: an import's planned boards). The kept
+    /// state is left as it was.
+    pub fn board_fork(&mut self, board: &crate::id::Id) -> Result<crate::board::live::Live> {
+        self.board_check(board)?;
+        // `board_check` leaves the board's state first.
+        Ok(self.lives[0].2.fork())
     }
 
     /// The board's shapes, as its check has them; a board that can't be
@@ -656,6 +670,13 @@ impl Session {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The session's footprint models' meshes (ryueda 19.F): the user's
+    /// cache, meshed by the ryucad `mesher::find` finds when first asked.
+    pub fn models(&self) -> &crate::board::meshcache::Models {
+        self.models
+            .get_or_init(crate::board::meshcache::Models::for_user)
     }
 
     pub fn project(&self) -> &Project {
@@ -893,6 +914,8 @@ impl Session {
             self.lives.iter().map(|(i, _, _)| i.to_string()).collect();
         // Each touched board's findings before, by pointer: not the check,
         // which held would make the board's update copy its connectivity.
+        // Those past the cap too, so the write's delta doesn't count a
+        // finding the cap cut before and lists after as added.
         let mut checks: Vec<(
             crate::id::Id,
             Vec<std::sync::Arc<crate::board::drc::Finding>>,
@@ -900,7 +923,7 @@ impl Session {
             .lives
             .iter()
             .filter(|(i, _, _)| touched.contains(i.as_str()) && !already.contains(i.as_str()))
-            .map(|(i, _, l)| (i.clone(), l.check().out.clone()))
+            .map(|(i, _, l)| (i.clone(), l.check().uncapped()))
             .collect();
         // A touched board the session keeps no state for has it built from
         // the project before the dry run, so its findings before are known.
@@ -922,7 +945,7 @@ impl Session {
             }
         }
         for (b, key, live) in built {
-            checks.push((b.clone(), live.check().out.clone()));
+            checks.push((b.clone(), live.check().uncapped()));
             self.lives.insert(0, (b, key, live));
         }
         // What the dry run leaves no state for: every touched board the
@@ -1591,6 +1614,37 @@ mod tests {
             changed,
             std::sync::Arc::as_ptr(&s.board_check(&id).unwrap())
         );
+    }
+
+    /// ryueda 23.E: a fork carried to a proposed project judges it as a
+    /// fresh check would, and leaves the kept check as it was.
+    #[test]
+    fn a_fork_leaves_the_kept_check_as_it_was() {
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let kept = std::sync::Arc::as_ptr(&s.board_check(&b).unwrap());
+        let path = "boards/b/vias/v1.json";
+        let mut v: serde_json::Value = serde_json::from_slice(&s.files()[path]).unwrap();
+        v["at"][0] = serde_json::json!(v["at"][0].as_i64().unwrap() + 2_000_000);
+        let mut w = crate::write::Writes::default();
+        w.0.push((path.into(), Some(crate::canonical::to_string(&v))));
+        let view = crate::write::proposed_with(&s, &w, &[]).unwrap();
+        let fresh = crate::board::drc::FRESH.with(|c| c.get());
+        let mut f = s.board_fork(&b).unwrap();
+        f.update(&view, &view.boards[&b]).unwrap();
+        assert_eq!(crate::board::drc::FRESH.with(|c| c.get()), fresh);
+        let whole = crate::board::drc::check(&view, &view.boards[&b]).unwrap();
+        let ids = |c: &crate::board::drc::BoardCheck| -> Vec<String> {
+            c.findings.iter().map(|f| f.id.clone()).collect()
+        };
+        assert_eq!(ids(f.check()), ids(&whole));
+        assert_eq!(
+            serde_json::to_value(&f.check().findings).unwrap(),
+            serde_json::to_value(&whole.findings).unwrap()
+        );
+        let checks = s.board_checks;
+        assert_eq!(std::sync::Arc::as_ptr(&s.board_check(&b).unwrap()), kept);
+        assert_eq!(s.board_checks, checks + 1);
     }
 
     #[test]
