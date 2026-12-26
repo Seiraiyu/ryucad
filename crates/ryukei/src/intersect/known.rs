@@ -36,7 +36,7 @@ use super::face::{
 };
 use super::fit::{fit_pcurve, fit_pcurve_within, pcurve_certified};
 use super::ss::Branch;
-use crate::geom::{Box3, Curve, Curve2, Surface, Vector2};
+use crate::geom::{Box3, Curve, Curve2, Point3, Surface, Vector2};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, FinId};
 use crate::work::Meter;
@@ -130,8 +130,16 @@ pub(crate) fn glued_seams(ops: &[Body], glue: &[Glue], m: &Meter) -> Result<Glue
         for &ea in &eas {
             for &eb in &ebs {
                 m.charge(1)?;
-                let Some(gap) = edges_together((ta, ea), (tb, eb), &stop) else {
-                    continue;
+                // One line or circle over one stretch needs no reach
+                // search (its pcurves are certified after); anything
+                // else, `along_rims`' pairing.
+                let gap = if same_stretch((ta, ea), (tb, eb)) {
+                    0.0
+                } else {
+                    let Some(gap) = edges_together((ta, ea), (tb, eb), &stop) else {
+                        continue;
+                    };
+                    gap
                 };
                 let across = |b: &Body, e: EdgeId, glued: &[FaceId]| {
                     b.edge_fins(e).find_map(|fin| {
@@ -211,6 +219,24 @@ fn glued_seam(
     })
 }
 
+/// Whether two edges lie on one line or one circle ([`reparam`]) over
+/// one stretch: `a`'s ends carried onto `b`'s parameter land on `b`'s
+/// ends, within the touch reach of their tolerances. A float filter:
+/// the seam's pcurves are certified after.
+fn same_stretch((ba, ea): (&Body, EdgeId), (bb, eb): (&Body, EdgeId)) -> bool {
+    let (x, y) = (&ba.edges[ea], &bb.edges[eb]);
+    let (ca, cb) = (&ba.curves[x.curve], &bb.curves[y.curve]);
+    let Some((c, s)) = reparam(ca, cb, x.interval, y.interval) else {
+        return false;
+    };
+    let reach = crate::tol::touch_reach(x.tolerance.get().max(y.tolerance.get()));
+    let ends = x.interval.map(|t| cb.point(c + s * t));
+    let want = [y.interval[0], y.interval[1]].map(|t| cb.point(t));
+    let near = |p: Point3, q: Point3| p.distance(q) <= reach;
+    (near(ends[0], want[0]) && near(ends[1], want[1]))
+        || (near(ends[0], want[1]) && near(ends[1], want[0]))
+}
+
 /// The affine map `t_b = c + s t_a` from `a`'s parameter to `b`'s where
 /// both are one line or one circle (`s = ±1`), chosen so `a`'s
 /// interval's middle maps into `b`'s interval; `None` for anything else.
@@ -221,6 +247,9 @@ fn reparam(a: &Curve, b: &Curve, ia: [f64; 2], ib: [f64; 2]) -> Option<(f64, f64
         (Curve::Line(la), Curve::Line(lb)) => {
             let s = la.dir().get().dot(lb.dir().get());
             if s.abs() < PARALLEL {
+                return None;
+            }
+            if b.project(la.origin()).distance > LINEAR_RESOLUTION {
                 return None;
             }
             let s = s.signum();
