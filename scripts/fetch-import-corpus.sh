@@ -74,7 +74,7 @@ grep -E '^kicad ' "$list" | while read -r _ name repo commit project licence has
         echo "fetching $name ($repo at $commit)"
         rm -rf "$src"
         mkdir -p "$src"
-        curl -fsSL -o "$src.tar.gz.part" "https://github.com/$repo/archive/$commit.tar.gz"
+        curl -fsSL --retry 3 --retry-all-errors -o "$src.tar.gz.part" "https://github.com/$repo/archive/$commit.tar.gz"
         tar -xzf "$src.tar.gz.part" -C "$src" --strip-components=1
         rm -f "$src.tar.gz.part"
         if [ ! -f "$src/$project" ]; then
@@ -118,7 +118,7 @@ grep -E '^altium ' "$list" | while read -r _ set repo commit path licence hash; 
     mkdir -p "$out"
     if [ ! -f "$file" ] || [ "$(sha "$file" | cut -d' ' -f1)" != "$hash" ]; then
         echo "fetching $set: $path"
-        curl -fsSL -o "$file.part" "https://raw.githubusercontent.com/$repo/$commit/$path"
+        curl -fsSL --retry 3 --retry-all-errors -o "$file.part" "https://raw.githubusercontent.com/$repo/$commit/$path"
         got=$(sha "$file.part" | cut -d' ' -f1)
         if [ "$got" != "$hash" ]; then
             echo "$set: $path hashes $got, pinned $hash" >&2
@@ -139,7 +139,7 @@ grep -E '^altium-(project|ref) ' "$list" | while read -r kind set repo commit pa
     mkdir -p "$(dirname "$file")"
     if [ ! -f "$file" ] || [ "$(sha "$file" | cut -d' ' -f1)" != "$hash" ]; then
         echo "fetching $set: $rel"
-        curl -fsSL -o "$file.part" "https://raw.githubusercontent.com/$repo/$commit/$path"
+        curl -fsSL --retry 3 --retry-all-errors -o "$file.part" "https://raw.githubusercontent.com/$repo/$commit/$path"
         got=$(sha "$file.part" | cut -d' ' -f1)
         if [ "$got" != "$hash" ]; then
             echo "$set: $rel hashes $got, pinned $hash" >&2
@@ -173,7 +173,7 @@ fetch_checked() { # url file hash what
     fi
     echo "fetching $4"
     mkdir -p "$(dirname "$2")"
-    curl -fsSL -o "$2.part" "$1"
+    curl -fsSL --retry 3 --retry-all-errors -o "$2.part" "$1"
     got=$(sha "$2.part" | cut -d' ' -f1)
     if [ "$got" != "$3" ]; then
         echo "$4 hashes $got, pinned $3" >&2
