@@ -669,7 +669,6 @@ fn chains(s: &mut Session) {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn a_bead_an_offset_and_a_flanged_cutout_build_and_list() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -794,7 +793,6 @@ fn a_bead_round_a_sharp_corner_is_refused_with_a_hint() {
 /// A straight bead and a flanged cut-out, each patterned three times
 /// 19 mm apart in y, are three forms each.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn beads_and_offsets_pattern() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -840,7 +838,6 @@ fn beads_and_offsets_pattern() {
 /// A bead's and an offset's marks: their notes, the bead's path in the
 /// flat, as long as the sketch's (30 + 10π + 15 mm).
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn a_beads_and_an_offsets_marks() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -885,7 +882,6 @@ fn a_beads_and_an_offsets_marks() {
 /// is 300 mm long; the DXF holds its note once; a flanged cut-out beside
 /// it lists its pilot as a loop.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn acceptance_2_a_300_mm_bead_is_one_note_with_its_path() {
     let (dir, mut s) = project();
     add(&mut s, json!({"type": "sketch", "id": "s", "plane": "xy"}));
@@ -986,7 +982,6 @@ fn acceptance_2_a_300_mm_bead_is_one_note_with_its_path() {
 /// forms.list centres an offset on its region and a bead on its path's
 /// middle (by length), round its turn too.
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn forms_list_centres_path_and_region_forms() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -1203,10 +1198,6 @@ fn forms_list_gives_open_and_leaves_the_open_edge_out_of_its_clearance() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "a bead's round end: minutes in debug (#1541)"
-)]
 fn a_closed_end_on_a_wall_is_refused_with_the_flag_that_opens_it() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -1344,10 +1335,6 @@ fn an_open_bead_patterned_along_the_edge_and_mirrored() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "a bead's round end: minutes in debug (#1541)"
-)]
 fn a_bead_open_at_the_edge_and_round_inside_lists_and_marks() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);
@@ -1554,7 +1541,6 @@ fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
 /// (The kernel's tests cover a ramp's longer lead-out; this sketch's
 /// 8 mm arc is too tight for a flat bead deep enough to ramp.)
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead: minutes in debug (#1541)")]
 fn a_square_end_after_an_arc_is_led_out_and_warned() {
     let (_dir, mut s) = project();
     plate_with_points(&mut s, &[]);

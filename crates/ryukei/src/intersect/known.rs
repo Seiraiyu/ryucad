@@ -624,7 +624,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(debug_assertions, ignore = "a bead's sweep and cap: slow in debug")]
     fn a_cap_on_a_bent_sweep_gives_one_seam_per_tangent_pair() {
         for flat in [false, true] {
             let (sweep, cap, glue) = crate::sheet_metal::glue_fixture(flat);

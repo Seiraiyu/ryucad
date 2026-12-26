@@ -700,7 +700,6 @@ fn bead_at(up: bool, width: f64, profile: super::super::BeadProfile) -> FormSpec
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead's tools: minutes in debug (#1541)")]
 fn a_beads_piece_is_one_sound_body_round_or_flat() {
     use super::super::BeadProfile::{Flat, Round};
     for up in [true, false] {
@@ -828,7 +827,6 @@ fn an_offset_and_a_flanged_cutout_go_round_a_whole_circle() {
 }
 
 #[test]
-#[cfg_attr(debug_assertions, ignore = "a bead's tools: minutes in debug (#1541)")]
 fn a_bead_and_a_dimple_meet_by_their_outlines() {
     let mut b = bead_at(true, 0.005, super::super::BeadProfile::Round);
     b.key = Name::from_u128(10);
@@ -883,11 +881,8 @@ fn a_path_forms_outline_reaches_as_its_tools_do() {
             ),
             region_at(up, FormShape::FlangedCutout { height: 0.003 }),
         ];
-        // A bead's tools take minutes in a debug build (#1541).
-        if !cfg!(debug_assertions) {
-            specs.push(bead_at(up, 0.005, Round));
-            specs.push(bead_at(up, 0.010, Flat));
-        }
+        specs.push(bead_at(up, 0.005, Round));
+        specs.push(bead_at(up, 0.010, Flat));
         for s in specs {
             let reach = super::tools::tools(OpKey(3), OpKey(4), &s, T).unwrap().2;
             // The same points, to a rounding: the two walk a bead's round
