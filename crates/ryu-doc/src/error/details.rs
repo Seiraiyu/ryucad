@@ -2336,6 +2336,11 @@ details! {
         key("reason", Str, "Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`)."),
         key("count", Num, "How many of the kind were left out."),
     ],
+    ImportViaNetInferred => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The kind counted (`vias`)."),
+        key("count", Num, "How many vias of no net took the one net their copper touches."),
+    ],
     ImportJoinMissing => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The designator."),

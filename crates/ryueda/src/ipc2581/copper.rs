@@ -257,12 +257,151 @@ fn rank(layers: &Layers, l: &str) -> Option<usize> {
     layers.order.iter().position(|x| x == l)
 }
 
+/// A path's corners, an arc by its ends (as a chord).
+fn corners(p: &Path) -> Vec<Point> {
+    std::iter::once(p.start)
+        .chain(p.steps.iter().map(Step::to))
+        .collect()
+}
+
+/// Whether `p` is within `r` of the segment `a`–`b`.
+fn near_segment(p: Point, a: Point, b: Point, r: i64) -> bool {
+    let (px, py) = ((p[0] - a[0]) as f64, (p[1] - a[1]) as f64);
+    let (dx, dy) = ((b[0] - a[0]) as f64, (b[1] - a[1]) as f64);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        ((px * dx + py * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let (ex, ey) = (px - t * dx, py - t * dy);
+    let r = r as f64;
+    ex * ex + ey * ey <= r * r
+}
+
+/// Whether `p` is within `r` of a path's line (its arcs as chords).
+fn near_path(p: Point, pts: &[Point], r: i64) -> bool {
+    match pts {
+        [one] => near_segment(p, *one, *one, r),
+        _ => pts.windows(2).any(|w| near_segment(p, w[0], w[1], r)),
+    }
+}
+
+/// Whether `p` is inside a closed path (its arcs as chords), by the
+/// crossings of a ray to +x, exact in integers.
+fn inside(p: Point, pts: &[Point]) -> bool {
+    let mut odd = false;
+    let n = pts.len();
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            // x of the edge at p's y, against p's x, without dividing.
+            let lhs = i128::from(p[0] - a[0]) * i128::from(b[1] - a[1]);
+            let rhs = i128::from(b[0] - a[0]) * i128::from(p[1] - a[1]);
+            if (b[1] > a[1] && lhs < rhs) || (b[1] < a[1] && lhs > rhs) {
+                odd = !odd;
+            }
+        }
+    }
+    odd
+}
+
+/// The nets whose copper touches each place's pad (#1520): a net's pad
+/// within reach of it, a stroke passing within its radius and the pen's,
+/// an area holding its centre (outside the area's holes) or passing
+/// within its radius. Only copper layers; clearances don't count.
+fn touching_nets(
+    doc: &Doc,
+    layers: &Layers,
+    places: &[(Point, i64)],
+) -> BTreeMap<Point, BTreeSet<String>> {
+    let mut out: BTreeMap<Point, BTreeSet<String>> = BTreeMap::new();
+    if places.is_empty() {
+        return out;
+    }
+    let reach = places.iter().map(|p| p.1).max().unwrap_or(0);
+    // Which places a box (grown by the largest radius) may touch.
+    let within = |pts: &[Point], grow: i64| -> Vec<usize> {
+        let (mut lo, mut hi) = ([i64::MAX; 2], [i64::MIN; 2]);
+        for q in pts {
+            for k in 0..2 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        let g = grow + reach;
+        places
+            .iter()
+            .enumerate()
+            .filter(|(_, (at, _))| {
+                (0..2).all(|k| at[k] >= lo[k].saturating_sub(g) && at[k] <= hi[k].saturating_add(g))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
+    for f in &doc.step.features {
+        if !layers.copper.contains_key(&f.layer) {
+            continue;
+        }
+        for s in f.sets.iter().filter(|s| !s.negative) {
+            let Some(net) = &s.net else { continue };
+            let mut touch = |i: usize| {
+                out.entry(places[i].0).or_default().insert(net.clone());
+            };
+            for pad in &s.pads {
+                let w = pad
+                    .primitive
+                    .as_ref()
+                    .and_then(|(id, user)| primitive_width(doc, id, *user))
+                    .unwrap_or(0);
+                for i in within(&[pad.at], w / 2) {
+                    let (at, r) = places[i];
+                    if near_segment(at, pad.at, pad.at, r + w / 2) {
+                        touch(i);
+                    }
+                }
+            }
+            for d in &s.features {
+                match d {
+                    Drawn::Stroke { path, pen } => {
+                        let pts = corners(path);
+                        for i in within(&pts, pen.width / 2) {
+                            let (at, r) = places[i];
+                            if near_path(at, &pts, r + pen.width / 2) {
+                                touch(i);
+                            }
+                        }
+                    }
+                    Drawn::Area { contour, fill, .. } if *fill != Fill::Void => {
+                        let pts = corners(&contour.outer);
+                        for i in within(&pts, 0) {
+                            let (at, r) = places[i];
+                            let held = inside(at, &pts)
+                                && !contour.holes.iter().any(|h| inside(at, &corners(h)));
+                            let mut ring = pts.clone();
+                            ring.push(pts[0]);
+                            if held || near_path(at, &ring, r) {
+                                touch(i);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Vias from via pads and their holes, and the board's holes (Task 17):
 /// each `VIA` set's pads at one place (and Zuken's placed pad stacks with
 /// a hole at no pin) one via, its copper from its top pad, its drill the
-/// hole there, its span its pads' first and last layers. A non-plated
-/// hole at no pin and no via is a board hole; a plated one a via of no
-/// net, left out. `pin_holes` are the holes placed pins took.
+/// hole there, its span its pads' first and last layers. A via the file
+/// leaves on no net takes the net whose copper touches its pad when
+/// exactly one net's does, counted in one `import_via_net_inferred` note
+/// (#1520); otherwise it is left out. A non-plated hole at no pin and no
+/// via is a board hole; a plated one a via of no net, left out.
+/// `pin_holes` are the holes placed pins took.
 pub fn vias(
     doc: &Doc,
     layers: &Layers,
@@ -369,6 +508,18 @@ pub fn vias(
     }
     let last = layers.order.len().saturating_sub(1);
     let copper_at = |r: usize| layers.copper[&layers.order[r]];
+    // #1520: the places of vias of no net, with their pads' radii.
+    let netless: Vec<(Point, i64)> = found
+        .iter()
+        .filter(|((net, _), _)| net.is_empty())
+        .filter_map(|((_, at), pads)| {
+            let drill = holes.list[holes.index_at(*at, "")?].1;
+            let d = pads.iter().find_map(|p| p.1).unwrap_or(drill).max(drill);
+            Some((*at, d / 2))
+        })
+        .collect();
+    let touching = touching_nets(doc, layers, &netless);
+    let mut inferred = 0usize;
     for ((net, at), mut pads) in found {
         pads.sort();
         let Some(i) = holes.index_at(at, "") else {
@@ -376,10 +527,25 @@ pub fn vias(
             continue;
         };
         used.insert(i);
-        if net.is_empty() {
-            left.add("no_net");
-            continue;
-        }
+        let net = if net.is_empty() {
+            let one = touching
+                .get(&at)
+                .filter(|nets| nets.len() == 1)
+                .and_then(|nets| nets.first())
+                .filter(|n| refs.contains_key(*n));
+            match one {
+                Some(n) => {
+                    inferred += 1;
+                    n.clone()
+                }
+                None => {
+                    left.add("no_net");
+                    continue;
+                }
+            }
+        } else {
+            net
+        };
         let Some(nr) = refs.get(&net) else {
             left.add("no_pad");
             continue;
@@ -417,6 +583,19 @@ pub fn vias(
         }
     }
     left.notes(source, "vias", notes);
+    if inferred > 0 {
+        notes.push(
+            Note::warning(
+                Code::ImportViaNetInferred,
+                source,
+                "vias",
+                &format!(
+                    "{inferred} vias on no net: each took the one net whose copper touches its pad"
+                ),
+            )
+            .with("count", inferred),
+        );
+    }
     let mut stray = Left::default();
     for (i, (at, d, plated, _)) in holes.list.iter().enumerate() {
         if used.contains(&i) {

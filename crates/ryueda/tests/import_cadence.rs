@@ -11,6 +11,7 @@ mod netlist;
 
 use netlist::netlist;
 use ryu_session::job::Job;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -142,4 +143,66 @@ fn a_cancelled_job_stops_each_cadence_reader() {
     // Uncancelled, each reads.
     assert!(ryueda::ipc2581::read(&xml, &Job::default()).is_ok());
     assert!(ryueda::edif::read_with_board(&edf, &pcb, &Job::default()).is_ok());
+}
+
+/// allegro-small.xml with its GND via at (0.6, 0.75) written on no net,
+/// as Zuken T4 writes its placed stacks (#1520), and `extra` copper added
+/// on the top layer.
+fn netless_gnd_via(extra: &str) -> (ryueda::import::model::Import, tempfile::TempDir) {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581");
+    let text = std::fs::read_to_string(data.join("allegro-small.xml")).unwrap();
+    let via = r#"<Set net="GND" testPoint="false" plate="true" padUsage="VIA" geometry="VIA"><Pad padstackDefRef="VIA"><Location x="0.600" y="0.750"/>"#;
+    assert_eq!(text.matches(via).count(), 2);
+    let netless = via.replace(r#"<Set net="GND" "#, "<Set ");
+    let top = r#"<LayerFeature layerRef="TOP">"#;
+    let text = text
+        .replace(via, &netless)
+        .replacen(top, &format!("{top}\n{extra}"), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("netless.xml");
+    std::fs::write(&file, text).unwrap();
+    let (m, _) = ryueda::ipc2581::read(&file, &Job::default()).unwrap();
+    (m, dir)
+}
+
+/// The vias at (0.6, 0.75) inch, and the vias' inferred-net notes' count.
+fn gnd_via(m: &ryueda::import::model::Import) -> (usize, Vec<Value>) {
+    let at = [15_240_000, 19_050_000];
+    let b = m.boards.values().next().unwrap();
+    let n = b.vias.values().filter(|(_, v)| v.at == at).count();
+    let notes = m
+        .notes
+        .iter()
+        .filter(|n| n.0.error.code == ryueda::error::Code::ImportViaNetInferred)
+        .map(|n| n.0.error.details["count"].clone())
+        .collect();
+    (n, notes)
+}
+
+/// A via the file leaves on no net takes the one net whose copper touches
+/// it: GND's track on top and GND's pour on the bottom (#1520).
+#[test]
+fn a_netless_via_takes_the_one_net_it_touches() {
+    let (m, _dir) = netless_gnd_via("");
+    assert_eq!(gnd_via(&m), (1, vec![json!(1)]));
+    let b = m.boards.values().next().unwrap();
+    assert_eq!(b.vias.len(), 3);
+    // On GND's net, as the GND pour is.
+    let (via_net, _) = b
+        .vias
+        .values()
+        .find(|(_, v)| v.at == [15_240_000, 19_050_000])
+        .unwrap();
+    let (pour_net, _) = b.pours.values().next().unwrap();
+    assert_eq!(via_net, pour_net);
+}
+
+/// A netless via that two nets' copper touches stays out (#1520): a SIG
+/// track drawn through it beside GND's.
+#[test]
+fn a_netless_via_touching_two_nets_stays_out() {
+    let sig = r#"<Set net="SIG"><Features><Location x="0.0" y="0.0"/><Polyline><PolyBegin x="0.600" y="0.750"/><PolyStepSegment x="0.700" y="0.750"/><LineDescRef id="ROUND_8"/></Polyline></Features></Set>"#;
+    let (m, _dir) = netless_gnd_via(sig);
+    assert_eq!(gnd_via(&m), (0, vec![]));
+    assert_eq!(m.boards.values().next().unwrap().vias.len(), 2);
 }

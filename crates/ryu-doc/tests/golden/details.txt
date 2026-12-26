@@ -544,6 +544,11 @@ import_feature_dropped exit 1 "Import feature dropped"
   reason str Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`).
   count num How many of the kind were left out.
 
+import_via_net_inferred exit 1 "Import via net inferred"
+  source str The source file, as the import names it.
+  item str The kind counted (`vias`).
+  count num How many vias of no net took the one net their copper touches.
+
 import_join_missing exit 1 "Import join missing"
   source str The source file, as the import names it.
   item str The designator.

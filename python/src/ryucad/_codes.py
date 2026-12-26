@@ -216,6 +216,7 @@ class Code(str, Enum):
     IMPORT_SCOPE_AMBIGUOUS = "import_scope_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     IMPORT_FEATURE_DROPPED = "import_feature_dropped"
+    IMPORT_VIA_NET_INFERRED = "import_via_net_inferred"
     IMPORT_JOIN_MISSING = "import_join_missing"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
@@ -970,6 +971,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_SCOPE_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.IMPORT_FEATURE_DROPPED: 1,
+    Code.IMPORT_VIA_NET_INFERRED: 1,
     Code.IMPORT_JOIN_MISSING: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
