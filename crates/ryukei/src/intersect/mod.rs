@@ -18,7 +18,7 @@ pub(crate) mod cells;
 pub(crate) mod coincide;
 mod contour;
 mod cs;
-mod face;
+pub(crate) mod face;
 mod fit;
 mod general;
 pub(crate) mod implicit;

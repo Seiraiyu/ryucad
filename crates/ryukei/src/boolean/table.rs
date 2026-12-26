@@ -354,8 +354,22 @@ pub(crate) fn build_capped(
                 let trace = |m: &Meter| face_face_in((&ops[a.op], a.face), (&ops[b.op], b.face), m);
                 let key = (a.face.min(b.face), a.face.max(b.face));
                 let known = seams.filter(|_| a.op == b.op).and_then(|s| s.get(&key));
-                let Some(known) = known else {
-                    return trace(m);
+                let rims;
+                let known = match known {
+                    Some(k) => k,
+                    None if a.op != b.op && std::env::var_os("R37_RIMS").is_some() => {
+                        rims = crate::intersect::face::rim_seams((&ops[a.op], a.face), (&ops[b.op], b.face), m);
+                        if rims.is_empty() {
+                            return trace(m);
+                        }
+                        if let Ok(meet) = m.capped_by(SEAM_TRACE_FIRST, || trace(m)) {
+                            return Ok(meet);
+                        }
+                        let r = crate::intersect::known_seam((&ops[a.op], a.face), (&ops[b.op], b.face), &rims, m);
+                        eprintln!("RIMS {} seams -> {}", rims.len(), if r.is_ok() {"ok"} else {"withheld"});
+                        return match r { Ok(meet) => Ok(meet), Err(_) => trace(m) };
+                    }
+                    None => return trace(m),
                 };
                 // Traced first under a small cap, so a pair that settles
                 // there settles as before; then along its seams; then

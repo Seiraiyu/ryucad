@@ -251,6 +251,27 @@ pub(crate) fn face_face_over(
     region: &Box3,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
+    let t0 = std::time::Instant::now();
+    let r = face_face_over_probe(a, b, region, m);
+    let dt = t0.elapsed();
+    if dt.as_millis() > 20 {
+        let kind = |s: Result<&Surface, Failure>| s.map(|s| format!("{:?}", core::mem::discriminant(s))).unwrap_or_default();
+        let nm = |s: Result<&Surface, Failure>| match s { Ok(Surface::Plane(_))=>"plane", Ok(Surface::Cylinder(_))=>"cyl", Ok(Surface::Cone(_))=>"cone", Ok(Surface::Sphere(_))=>"sphere", Ok(Surface::Torus(_))=>"torus", _=>"other" };
+        let _ = kind;
+        eprintln!("PAIR {} x {} {:?} {}", nm(surface_of(a)), nm(surface_of(b)), dt, match &r { Ok(FaceMeet::Meet{stretches,contacts}) => format!("meet s={} c={} tangent={:?}", stretches.len(), contacts.len(), stretches.iter().map(|s| s.tangent).collect::<Vec<_>>()), Ok(_) => "apart/other".into(), Err(e) => format!("err {e:?}") });
+        eprintln!("PATH {}", PROBE_PATH.with(|c| c.get()));
+    }
+    r
+}
+thread_local!(static PROBE_PATH: core::cell::Cell<&'static str> = const { core::cell::Cell::new("") });
+fn probe_path(s: &'static str) { PROBE_PATH.with(|c| c.set(s)); }
+fn face_face_over_probe(
+    a: (&Body, FaceId),
+    b: (&Body, FaceId),
+    region: &Box3,
+    m: &Meter,
+) -> Result<FaceMeet, Failure> {
+    probe_path("first");
     let region = *region;
     let faces = [a, b];
     let sa = surface_of(a)?;
@@ -306,9 +327,12 @@ pub(crate) fn face_face_over(
             if super::beside::faces_apart(a, b, FACES_APART, m) {
                 return Ok(FaceMeet::apart());
             }
+            probe_path("after-first-uncertain");
             if let Some(meet) = along_rims(a, b, sa, sb, m)? {
+                probe_path("along_rims");
                 return Ok(meet);
             }
+            probe_path("retrace");
             if sharing(a, b) && !ends_together(sa, sb) {
                 return Err(Failure::Uncertain);
             }
@@ -2670,4 +2694,69 @@ mod swap_tests {
         assert_eq!(contacts[0].places, [Place::Outside, Place::Inside]);
         assert_eq!(s.swapped(), meet);
     }
+}
+
+/// PROTOTYPE (ryukei 37): seams between faces of different bodies along
+/// edges of each lying together, tangent there.
+pub(crate) fn rim_seams(
+    a: (&Body, FaceId),
+    b: (&Body, FaceId),
+    m: &Meter,
+) -> Vec<super::Seam> {
+    let (Ok(sa), Ok(sb)) = (surface_of(a), surface_of(b)) else {
+        return Vec::new();
+    };
+    let stop = || m.poll().is_err();
+    let fin_pcurve = |(body, face): (&Body, FaceId), e: EdgeId| {
+        body.face_loops(face)
+            .flat_map(|l| body.loop_fins(l).collect::<Vec<_>>())
+            .find(|&fin| body.fins[fin].edge == e)
+            .and_then(|fin| body.fins[fin].pcurve)
+            .map(|pc| (body.curves2[pc.curve].clone(), pc.map))
+    };
+    let mut out = Vec::new();
+    for ea in edges(a) {
+        for eb in edges(b) {
+            let Some(gap) = edges_together((a.0, ea), (b.0, eb), &stop) else {
+                continue;
+            };
+            let x = &a.0.edges[ea];
+            let y = &b.0.edges[eb];
+            let curve = a.0.curves[x.curve].clone();
+            let p = curve.point(0.5 * (x.interval[0] + x.interval[1]));
+            let normal = |s: &Surface| {
+                let (u, v) = s.project(p).param;
+                s.normal(u, v)
+            };
+            let (Some(na), Some(nb)) = (normal(sa), normal(sb)) else {
+                continue;
+            };
+            if na.get().cross(nb.get()).length() > NEARLY_TANGENT {
+                continue;
+            }
+            let Some(pa) = fin_pcurve(a, ea) else { continue };
+            let mut tolerance = x.tolerance.get().max(y.tolerance.get()).max(gap);
+            let pb = match fin_pcurve(b, eb) {
+                Some(pc) if b.0.curves[y.curve] == curve && y.interval == x.interval => pc,
+                _ => match fit_pcurve(sb, &curve, x.interval, m) {
+                    Ok((n, bound)) => {
+                        tolerance = tolerance.max(bound);
+                        (Curve2::Nurbs2(Arc::new(n)), [0.0, 1.0])
+                    }
+                    Err(_) => continue,
+                },
+            };
+            out.push(super::Seam {
+                curve,
+                interval: x.interval,
+                tolerance,
+                pcurves: [pa, pb],
+                kind: super::SeamKind::Fixed,
+                stopped: false,
+                capped: false,
+                smooth: true,
+            });
+        }
+    }
+    out
 }

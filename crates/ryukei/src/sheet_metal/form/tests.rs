@@ -1423,3 +1423,33 @@ fn a_lead_out_is_a_thickness_and_a_ramps_back() {
     let straight = open_bead_at(true, Flat, [Square, Ramp { run }]);
     assert_eq!(super::bead_lead_outs(&straight, T), [None, None]);
 }
+
+#[test]
+#[ignore = "scratch probe (ryukei 37)"]
+fn probe_bead_times() {
+    use super::super::{BeadEnd, BeadProfile};
+    use crate::sweep::Segment;
+    let p = Point2::new;
+    let straight = || vec![super::section::line(1, p(0.0, 0.0), p(0.06, 0.0)).unwrap()];
+    for (name, chain) in [("line", straight()), ("bend", bend_chain())] {
+        for prof in [BeadProfile::Round, BeadProfile::Flat] {
+            for ends in [[BeadEnd::Round; 2]] {
+                let w = if prof == BeadProfile::Round { 0.005 } else { 0.010 };
+                let mut s = bead_at(true, w, prof);
+                s.chain = chain.clone();
+                if let FormShape::Bead { ends: e, .. } = &mut s.shape { *e = ends; }
+                let t0 = std::time::Instant::now();
+                let r = super::tools::tools(OpKey(3), OpKey(4), &s, T);
+                eprintln!("PROBE {name} {prof:?} {ends:?}: {:?} ok={}", t0.elapsed(), r.is_ok());
+                let (piece, cut, _) = r.unwrap();
+                for b in [&piece, &cut] {
+                    let v = crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default()).unwrap().volume.value();
+                    eprintln!("BODY f={} e={} v={} check={} si={:?}", b.faces().count(), b.edges().count(), v, crate::check::check(b).is_empty(), crate::check::check_intersections(b).len());
+                    let mut tols: Vec<f64> = b.edges().map(|e| b.edges[e].tolerance.get()).collect(); tols.sort_by(f64::total_cmp);
+                    eprintln!("  max edge tol {:?}", tols.last());
+                }
+                let _: Option<Vec<Segment>> = None;
+            }
+        }
+    }
+}
