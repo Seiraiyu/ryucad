@@ -214,3 +214,75 @@ fn the_bar() {
         );
     });
 }
+
+/// A round bead's tools (ryukei 37, design 1739, #1541): a 5 mm-wide,
+/// 1.5 mm-deep bead on a 1 mm sheet along a 30 mm line, a 20 mm-radius
+/// turn and a 20 mm line, round at both ends, piece and cut, on one
+/// thread within 0.5 s (median of three after a warm-up). Before its caps
+/// were glued, one round end alone took 12.5 s on one thread.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn a_round_beads_tools_bar() {
+    use ryukei::geom::{Circle2, Curve2, Frame2, Line2, Point2, Vector2};
+    use ryukei::sheet_metal::{BeadEnd, BeadProfile, FormShape, FormSpec, form_tools};
+    use ryukei::sweep::{Segment, SegmentKey};
+    let line = |k: u128, a: Point2, b: Point2| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    };
+    // A left turn of 20 mm about (30, 20) mm, from (30, 0) to (50, 20).
+    let turn = Segment {
+        key: SegmentKey(2),
+        curve: Curve2::Circle2(
+            Circle2::new(
+                Frame2::new(Point2::new(0.03, 0.02), Vector2::new(0.0, -1.0), true).unwrap(),
+                0.02,
+            )
+            .unwrap(),
+        ),
+        t0: 0.0,
+        t1: FRAC_PI_2,
+    };
+    let spec = FormSpec {
+        key: Name::from_u128(9),
+        frame: Frame::new(
+            Point3::new(0.03, 0.02, T),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up: true,
+        shape: FormShape::Bead {
+            width: 0.005,
+            depth: 0.0015,
+            profile: BeadProfile::Round,
+            ends: [BeadEnd::Round; 2],
+        },
+        radius: 0.0005,
+        chain: vec![
+            line(1, Point2::new(0.0, 0.0), Point2::new(0.03, 0.0)),
+            turn,
+            line(3, Point2::new(0.05, 0.02), Point2::new(0.05, 0.04)),
+        ],
+        open: Vec::new(),
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        form_tools(&spec, T).unwrap();
+        let mut secs: Vec<f64> = (0..3)
+            .map(|_| {
+                let t = Instant::now();
+                form_tools(&spec, T).unwrap();
+                t.elapsed().as_secs_f64()
+            })
+            .collect();
+        eprintln!("a round bead's tools, one thread: {secs:?} s");
+        secs.sort_by(f64::total_cmp);
+        assert!(secs[1] < bar(0.5), "median {} s", secs[1]);
+    });
+}
