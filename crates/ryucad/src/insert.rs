@@ -599,7 +599,8 @@ pub(crate) mod tests {
             &mut s,
             "feature.add",
             json!({"part": "enclosure", "type": "boolean", "id": "b",
-            "op": "subtract", "target": "lid", "tools": ["pcb/u1"]}),
+            "op": "subtract", "target": "lid", "tools": ["pcb/u1"],
+            "allow_no_effect": true}),
         )
         .unwrap();
         let p = s.project().part(&id("enclosure")).unwrap().clone();

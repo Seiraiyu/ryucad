@@ -196,13 +196,13 @@ fn refuse_no_effect(
             .project()
             .part(&j.part)
             .is_ok_and(|p| p.features.contains_key(&j.feature));
-        if existed && !crate::server::feature::has_effect(working, &j.part, &j.feature) {
+        if existed && !crate::no_effect::has_effect(working, &j.part, &j.feature) {
             continue;
         }
         let Ok(r) = capture.rebuilt(&j.part) else {
             continue;
         };
-        if let Some(e) = crate::server::feature::no_effect_error(&j.part, &j.feature, &f, r) {
+        if let Some(e) = crate::no_effect::refusal(&j.part, &j.feature, &f, r) {
             let method = ops.get(j.op).map_or("", |o| o.method.as_str());
             return Err(at_op(e, j.op, method));
         }

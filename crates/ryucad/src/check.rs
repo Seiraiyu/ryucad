@@ -1249,7 +1249,8 @@ mod tests {
         for f in [
             json!({"type": "box", "id": "base", "params": {"x": 20, "y": 20, "z": 6}}),
             json!({"type": "box", "id": "miss", "operation": "cut", "targets": ["base"],
-                   "params": {"x": 1, "y": 1, "z": 1}, "placement": {"origin": [100, 100, 100]}}),
+                   "params": {"x": 1, "y": 1, "z": 1}, "placement": {"origin": [100, 100, 100]},
+                   "allow_no_effect": true}),
         ] {
             let mut f = f;
             f["part"] = json!("demo");

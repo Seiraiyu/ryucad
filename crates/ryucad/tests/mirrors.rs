@@ -267,15 +267,24 @@ fn mirrors_say_what_they_cant_do() {
         (Code::ReferenceWrongKind, Some("plane"))
     );
     // Mirrored in a plane of its own symmetry, a joined copy changes
-    // nothing: the solid passes through with a warning (#816).
+    // nothing: refused (#1944), and written when said so, the solid
+    // passing through with a warning (#816).
     add(
         &mut s,
         json!({"type": "plane", "id": "mid", "by": "offset", "from": "yz",
                        "distance": "10 mm"}),
     );
+    let e = call(
+        &mut s,
+        "feature.add",
+        json!({"part": "p", "type": "mirror", "id": "m", "solid": "b", "plane": "p/mid"}),
+    )
+    .unwrap_err();
+    assert_eq!(e.code, Code::OperationNoEffect, "{e}");
     add(
         &mut s,
-        json!({"type": "mirror", "id": "m", "solid": "b", "plane": "p/mid"}),
+        json!({"type": "mirror", "id": "m", "solid": "b", "plane": "p/mid",
+               "allow_no_effect": true}),
     );
     let part = Id::parse("p", "part").unwrap();
     let w = s.rebuilt(&part).unwrap().warnings(&part);

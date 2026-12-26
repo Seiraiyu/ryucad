@@ -138,7 +138,7 @@ fn check_references(
 /// builds nothing here, inside a batch, which reports its rebuild at
 /// its end, or when the part fails to rebuild (its report says why).
 fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<Value> {
-    if !applies_tools(f) || session.defers_solves() {
+    if !crate::no_effect::applies_tools(f) || session.defers_solves() {
         return Vec::new();
     }
     match session.rebuilt(pid) {
@@ -148,16 +148,6 @@ fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<V
             .unwrap_or_default(),
         Err(_) => Vec::new(),
     }
-}
-
-/// Whether `f` applies tools to targets: a join, cut or intersect, a
-/// hole, a boolean, a pattern or a mirror. Only those can change nothing.
-fn applies_tools(f: &Feature) -> bool {
-    rebuild::applies(f)
-        || matches!(
-            f,
-            Feature::Boolean(_) | Feature::Pattern(_) | Feature::Mirror(_)
-        )
 }
 
 /// Refuses writing feature `fid` (`f`) at `list` of part `pid` when it
@@ -174,10 +164,10 @@ pub(crate) fn refuse_no_effect(
     f: &Feature,
     edit: bool,
 ) -> Result<()> {
-    if !applies_tools(f) || session.note_no_effect(pid, fid) {
+    if !crate::no_effect::applies_tools(f) || session.note_no_effect(pid, fid) {
         return Ok(());
     }
-    if edit && !has_effect(session, pid, fid) {
+    if edit && !crate::no_effect::has_effect(session, pid, fid) {
         return Ok(());
     }
     let q = proposed(session.project().part(pid)?, list, &[(fid, f)]);
@@ -185,49 +175,10 @@ pub(crate) fn refuse_no_effect(
         // The rebuild's own error is the write's to report, as today.
         return Ok(());
     };
-    match no_effect_error(pid, fid, f, &r) {
+    match crate::no_effect::refusal(pid, fid, f, &r) {
         Some(e) => Err(e),
         None => Ok(()),
     }
-}
-
-/// The `operation_no_effect` refusing feature `fid` (`f`) of part `pid`
-/// if `r` built it changing nothing ([`refuse_no_effect`]).
-pub(crate) fn no_effect_error(
-    pid: &Id,
-    fid: &Id,
-    f: &Feature,
-    r: &rebuild::PartResult,
-) -> Option<Error> {
-    let o = r.output(fid).filter(|o| o.no_effect())?;
-    let skipped = o.own_warnings();
-    Some(
-        Error::new(
-            Code::OperationNoEffect,
-            format!(
-                "{} {fid} changes nothing: each of its {} tools missed its targets or lay inside them; nothing was written",
-                f.type_name(),
-                skipped.len()
-            ),
-        )
-        .with("part", pid)
-        .with("feature", fid)
-        .with("skipped", skipped)
-        .with(
-            "hint",
-            "read each skipped tool's hint and move it onto the part; pass --allow-no-effect (allow_no_effect: true) to write it anyway",
-        ),
-    )
-}
-
-/// Whether feature `fid` of part `pid` changes something as the part now
-/// rebuilds: false when it changes nothing, failed or isn't there.
-pub(crate) fn has_effect(session: &mut Session, pid: &Id, fid: &Id) -> bool {
-    session
-        .rebuilt(pid)
-        .ok()
-        .and_then(|r| r.output(fid).map(|o| !o.no_effect()))
-        .unwrap_or(false)
 }
 
 /// [`check_references`] against `results`: the kind's own checks.

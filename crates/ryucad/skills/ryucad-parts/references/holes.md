@@ -24,9 +24,10 @@ ryucad rebuild housing
 - On a side face, the sketch's x and y run the face's way (on a face
   facing `-x`, x may run `+y` and y `-z`): `feature add`'s answer for the
   sketch gives its `frame`, as `ryucad sketch get` (or `sketch show`) does.
-  A point that misses the part only warns `feature_no_effect`, with a
-  `hint` naming the frame and the point's `at`, and the hole cuts nothing
-  (#1944).
+  A hole whose every point misses the part is refused
+  `operation_no_effect`, each point in `skipped` with a `hint` naming the
+  frame and its `at_m`; one that misses only some of its points warns
+  `feature_no_effect` for those (#1944).
 
 ## Coaxial with a boss: a bore
 

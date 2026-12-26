@@ -17,6 +17,9 @@ where each flag lands.
 
 An empty `features` over a part that has features is refused
 `ensure_empties_part`; add `"empty": true` to clear the part on purpose.
+A declared feature that would change nothing (a hole whose every point
+misses) is refused `operation_no_effect`; `"allow_no_effect": true` on it,
+or on the ensure for every feature, writes it anyway.
 
 ## A coaxial hole: a bearing seat
 

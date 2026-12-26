@@ -3134,13 +3134,21 @@ pub(crate) mod tests {
                    "ops": [{"op": "add", "id": "p1", "type": "point", "at": [100, 100]}]}),
         )
         .unwrap();
-        let h = call(
-            &mut s,
-            "feature.add",
-            json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
-                   "diameter": 2, "depth": "through_all", "targets": ["b"]}),
-        )
-        .unwrap();
+        // Refused (design 1685), the skipped point saying where it fell.
+        let hole = json!({"part": "p", "type": "hole", "id": "h", "sketch": "s",
+                          "diameter": 2, "depth": "through_all", "targets": ["b"]});
+        let e = call(&mut s, "feature.add", hole.clone()).unwrap_err();
+        assert_eq!(e.code, Code::OperationNoEffect, "{e}");
+        let skipped = &e.details["skipped"][0];
+        assert_eq!(skipped["point"], "p1", "{e}");
+        assert!(
+            skipped["hint"].is_string() && skipped["frame"].is_object(),
+            "{e}"
+        );
+        // Said on purpose, written with the warning.
+        let mut hole = hole;
+        hole["allow_no_effect"] = json!(true);
+        let h = call(&mut s, "feature.add", hole).unwrap();
         let w = h["warnings"]
             .as_array()
             .unwrap()

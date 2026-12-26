@@ -837,7 +837,7 @@ fn mirrors_and_splits_through_the_protocol() {
     add(
         &mut s,
         json!({"type": "box", "id": "on", "operation": "join", "targets": ["sp"],
-                       "params": {"x": 1, "y": 1, "z": 1}}),
+                       "params": {"x": 1, "y": 1, "z": 1}, "allow_no_effect": true}),
     )
     .unwrap();
     let e = call(
@@ -858,7 +858,7 @@ fn mirrors_and_splits_through_the_protocol() {
         &mut s,
         "feature.edit",
         json!({"part": "p", "id": "c", "operation": "cut",
-                                                "targets": ["half"]}),
+                                                "targets": ["half"], "allow_no_effect": true}),
     )
     .unwrap();
     assert_eq!(v["feature"]["targets"], json!(["half"]));
@@ -2382,7 +2382,12 @@ fn patterns_through_the_protocol() {
     assert_eq!(r["feature"]["angle"]["value"], "90 deg");
     assert_eq!(r["feature"]["features"], json!(["h"]));
     let top = format!("p/b/{}", face_along(&body, [0.0, 0.0, 1.0]));
-    let r = edit(&mut s, json!({"form": "mirror", "plane": top})).unwrap();
+    // In the top face the mirrored hole cuts nothing: said so (#1944).
+    let r = edit(
+        &mut s,
+        json!({"form": "mirror", "plane": top, "allow_no_effect": true}),
+    )
+    .unwrap();
     assert_eq!(r["feature"]["plane"], top);
     assert!(r["feature"].get("count").is_none());
     assert_eq!(file(&dir)["plane"]["feature"], "b");
@@ -2459,7 +2464,7 @@ fn patterns_through_the_protocol() {
     let r = add(
         &mut s,
         json!({"type": "pattern", "id": "turn", "features": ["h"], "axis": "z",
-               "count": 2, "angle": 90}),
+               "count": 2, "angle": 90, "allow_no_effect": true}),
     )
     .unwrap();
     assert_eq!(r["feature"]["form"], "circular");
@@ -5836,10 +5841,10 @@ fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
         json!({"type": "cylinder", "id": "base", "params": {"radius": 20, "height": 10}}),
     );
     add(&mut s, cylinder("bore", "cut", 6.0, 14.0, [0.0, 0.0, -2.0]));
-    let v = add(
-        &mut s,
-        cylinder("redundant", "cut", 5.0, 14.0, [0.0, 0.0, -2.0]),
-    );
+    // Said on purpose (#1944): refused without allow_no_effect.
+    let mut redundant = cylinder("redundant", "cut", 5.0, 14.0, [0.0, 0.0, -2.0]);
+    redundant["allow_no_effect"] = json!(true);
+    let v = add(&mut s, redundant);
     let w = &v["warnings"][0];
     assert_eq!(
         (&w["code"], &w["feature"], &w["target"], &w["tool"]),

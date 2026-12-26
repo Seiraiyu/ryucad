@@ -991,7 +991,7 @@ fn a_bore_too_large_for_the_thread_is_still_no_effect() {
         &mut s,
         "feature.add",
         json!({"part": "p", "type": "hole", "id": "t", "sketch": "top",
-               "points": ["c"], "spec": "M6x1.0-6H THRU"}),
+               "points": ["c"], "spec": "M6x1.0-6H THRU", "allow_no_effect": true}),
     );
     let w = &v["warnings"][0];
     assert_eq!(

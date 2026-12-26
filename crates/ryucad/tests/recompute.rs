@@ -941,8 +941,9 @@ fn mirrors_and_splits_recompute_as_from_nothing() {
     }
 }
 
-/// #816: a cut that changes nothing passes its solid through. Edits that
-/// make it cut, or miss again, rebuild incrementally to what a rebuild
+/// #816: a cut that changes nothing passes its solid through (written
+/// with `allow_no_effect`, #1944). Edits that make it cut, or miss again,
+/// rebuild incrementally to what a rebuild
 /// from nothing gives on one thread and on eight, warnings and all.
 #[test]
 fn no_effect_cuts_recompute_as_from_nothing() {
@@ -965,7 +966,8 @@ fn no_effect_cuts_recompute_as_from_nothing() {
         add(
             &mut s,
             json!({"type": "cylinder", "id": id, "operation": op, "targets": ["base"],
-                   "params": {"radius": r, "height": h}, "placement": {"origin": at}}),
+                   "params": {"radius": r, "height": h}, "placement": {"origin": at},
+                   "allow_no_effect": true}),
         );
     }
     // Radii inside the bore change nothing; past it, they cut. Never 6,
@@ -978,7 +980,8 @@ fn no_effect_cuts_recompute_as_from_nothing() {
         must(
             &mut s,
             "feature.edit",
-            json!({"part": "p", "id": "redundant", "params": {"radius": format!("{r} mm")}}),
+            json!({"part": "p", "id": "redundant", "params": {"radius": format!("{r} mm")},
+                   "allow_no_effect": true}),
         );
         let (one, eight) = (full(&s, 1), full(&s, 8));
         let p = s.project().part(&part).unwrap().clone();
