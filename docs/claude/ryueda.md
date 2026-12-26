@@ -76,6 +76,17 @@ The design is document 157 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The second release** (design 1050, ryueda-release 2): ryueda-v0.2.0 ships ryueda 7 (Board), cut on `release/ryueda-0.2` once release 10's forward is on main, since its `full.yml` carried #1191's bar fixes (#1201 to #1203).
 - **The third release** (design 1219, ryueda-release 3): ryueda-v0.3.0 ships ryueda 8.D, 9 (outputs and MCAD) and 14 (the board in the app, Git and PDM), with ryueda 11.A to 11.C (KiCad projects and Altium libraries) as they stood on main at the cut. It is the first ryueda release paired with ryucad. The PCBA document (format 1) imports into ryucad v0.11.0 or later. `ryucad envelope` (9.C) and a model with no body warning `pcba_model_empty` instead of refusing the PCBA (9.D, #1400) need ryucad v0.12.0. Any envelope file at format 1 works in ryueda meanwhile. Its e2e pairs with the newest ryucad that has PCBA import, and runs the envelope round on linux-x64 with a ryucad built from the tag. Boards move to format 3 (`mcad`) and holes and keepouts to item format 2: v0.2.0's open with no step, and v0.2.0 refuses v0.3.0's as too new. A final release's notes start at the final release before it (`scripts/notes-start-tag.sh`, #1302).
 - **The first patch** (design 1296, ryueda-release 3p1): ryueda-v0.3.1, on `release/ryueda-0.3`, carries #1451's two fixes cherry-picked from #1454 and nothing else. `board drc` and every write's DRC delta measure each pair of a net's pad islands once a check, and only the pairs that could be a tree's next link: the answers are byte for byte v0.3.0's, but dangling copper on a net of many pad islands no longer costs minutes. An Altium footprint's polygon cutout (a copper region of `KIND=1`) imports as a keepout of pours, not copper. No format, flag or error code moves, and it pairs with ryucad as v0.3.0 does. The coxswain pushed every tag of the patch, pre-releases included.
+- **The fourth release** (ryueda-release 4, plan 1736): ryueda-v0.4.0 is cut from main on `release/ryueda-0.4`, after ryueda-v0.3.2. The owner tied it to v0.3.2 and to ryueda 15 (agent ergonomics) and 19 (the app's board tooling). It ships everything on main at the cut:
+  - ryueda 11.D to 11.F (Altium designs, Cadence through IPC-2581 and EDIF), 12 (simulation, SI, PI, design review), 15, 17 to 23, and 16 as far as it had merged;
+  - 3p2's fixes, by their forwards;
+  - before the cut, the six issues 3p2 moved to it: #1561 (a board that doesn't check is one readiness error), #1563 (`review brief`'s `--board` checked against `--design`, and alone taking the board's design), #1520, #1534 and #1399 (IPC-2581's netless vias and small fills, and lpddr4's zone ties); #1597 was #1680, already fixed.
+
+  It pairs with ryucad v0.13.1. Files new since v0.3.x are written at format 1, or 2 for testbenches and review records: comments, harnesses, rule files, checklists, title blocks, rooms, channels, documents and KiCad sync records. The newest format read moved for these files (many are still written at the old format unless they use the new fields):
+  - library components 2 → 8, footprints 3 → 6;
+  - schematic layouts 5 → 7, board rules 1 → 3, import records 1 → 3;
+  - ERC waivers 1 → 2, standards 1 → 2, the MCAD envelope 1 → 2.
+
+  v0.3.x refuses a file at a newer format as too new. Its e2e is `e2e.yml` with agent sessions: the window on mac-m4, and the CLI round on linux-x64 and windows-x64. Its notes start at `ryueda-v0.3.2` (`scripts/notes-start-tag.sh`).
 
 ## JSON-valued flags (decided in ryueda-release 2.A)
 
