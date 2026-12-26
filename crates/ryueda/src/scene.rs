@@ -857,16 +857,25 @@ pub fn scene(p: &Project, ask: &Ask) -> Result<String> {
 /// `compare::marks` and `ryusch::paint::decide` as `render --compare`.
 pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<String> {
     let b = crate::schemcmd::blocks(p, ask.design.as_deref(), ask.block.as_deref())?[0];
+    let stage = crate::profile::stage("scene.lay");
     let mut laid = schem::lay(p, b, None, &[], ryusch::input::Relayout::None)?;
+    drop(stage);
+    let stage = crate::profile::stage("scene.layer");
     let (layers, shown) = crate::schemcmd::show_layer(p, b, &mut laid, ask.layer.as_deref())?;
+    drop(stage);
     let layout = &laid.outcome.layout;
     let sheets = sheets_of(layout);
     let sid = sheet_named(&b.id, &sheets, ask.sheet.as_deref())?;
     let place = sheets.iter().position(|(k, _)| *k == sid).unwrap_or(0);
     let name = sheets[place].1.as_str();
+    let stage = crate::profile::stage("scene.looks");
     let looks = crate::schemcmd::looks(p, b, &laid.built, layout, ask.theme);
+    drop(stage);
     let look = looks.get(&sid).cloned().unwrap_or_default();
+    let stage = crate::profile::stage("scene.paint");
     let painted = ryusch::paint::sheet_in(&laid.built.input, layout, &sid, &look);
+    drop(stage);
+    let stage = crate::profile::stage("scene.compare");
     // The compare (plan 13.A): decided once, as `render --compare`
     // decides it.
     let compared = against.map(|a| {
@@ -915,6 +924,7 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             removed,
         }
     });
+    drop(stage);
     let parts: BTreeSet<&str> = laid
         .built
         .input
@@ -925,6 +935,7 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
         .map(|(part, _)| part.key.as_str())
         .collect();
     // The paper as the PDF pages it, in the sheet's frame.
+    let stage = crate::profile::stage("scene.paper");
     let (paper, origin, under) = sheet_paper(p, b, &laid, shown.as_ref(), &sid, &look, &ask.dates);
     let design = shown.as_ref().map(|l| l.design.to_string());
     // #1218: what a port, a rail or a net is called, by layout key.
@@ -973,6 +984,8 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
             None => (all.clone(), all),
         }
     };
+    drop(stage);
+    let stage = crate::profile::stage("scene.owners");
     let owned = owned(
         &b.id,
         &under,
@@ -987,11 +1000,17 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
         &names,
         &harnesses,
     );
+    drop(stage);
+    let stage = crate::profile::stage("scene.lint");
     let (found, _) =
         ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
     // The rules' findings on the sheet, and the scores with them.
     let personal = crate::rulelang::layers::personal();
+    drop(stage);
+    let stage = crate::profile::stage("scene.rules");
     let (rules, scores) = crate::rulelang::block_findings(p, b, &laid, personal.as_ref());
+    drop(stage);
+    let _json = crate::profile::stage("scene.json");
     let revs = revisions(p, b);
     let blocks = shown.as_ref().and_then(|l| design_blocks(p, &l.design));
     let head = Head {
@@ -1133,11 +1152,13 @@ struct Compared<'a> {
 /// else it is drawn and kept.
 pub fn answer(session: &mut crate::session::Session, ask: &Ask) -> Result<crate::proto::Answer> {
     use ryu_session::rpc::Raw;
+    let keying = crate::profile::stage("scene.key");
     let key = {
         let p = session.project();
         let b = crate::schemcmd::blocks(p, ask.design.as_deref(), ask.block.as_deref())?[0];
         format!("{ask:?}\u{0}{}", revision(&revisions(p, b)))
     };
+    drop(keying);
     let text = match session.scene(&key) {
         Some(t) => t,
         None => {

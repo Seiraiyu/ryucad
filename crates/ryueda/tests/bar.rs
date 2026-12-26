@@ -768,11 +768,14 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     // One channel of 500 resistors: block `ch`.
     generated::write(&board, 1, 500);
     let run = dir.path().join("run");
+    // The read's stages (ryueda 26.A): the daemon inherits this.
+    let profile = dir.path().join("profile.txt");
     let ryueda = |args: &[&str]| {
         let mut cmd = Command::cargo_bin("ryueda").unwrap();
         // No repository above the test's folder is found (#1004).
         cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         cmd.current_dir(&board)
+            .env("RYUEDA_PROFILE", &profile)
             .env("RYUEDA_RUNTIME_DIR", &run)
             .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
             .env("RYUEDA_IDLE_TIMEOUT", "120")
@@ -824,9 +827,15 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let start = Instant::now();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
     let wrote = start.elapsed();
+    std::fs::write(&profile, "").unwrap();
     let start = Instant::now();
     let after = ryueda(&["scene", "--block", "ch", "--sheet", &sheet]);
     let drawn = start.elapsed();
+    print_stages(&profile, drawn);
+    println!(
+        "  {}",
+        refresh_split(&ryueda(&["daemon", "status", "--timings"]))
+    );
     ryueda(&["daemon", "stop"]);
     let hash = |v: &serde_json::Value| {
         v["owners"]
@@ -1352,7 +1361,17 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     let board = dir.path().join("board");
     generated::write(&board, 1, 500);
     let run = dir.path().join("run");
-    let ryueda = warm(&board, &run, dir.path());
+    // The read's stages (ryueda 26.A): the daemon inherits this.
+    let profile = dir.path().join("profile.txt");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![(
+            "RYUEDA_PROFILE".into(),
+            profile.to_string_lossy().into_owned(),
+        )],
+    );
     ryueda(&["layout", "--block", "ch"]);
     git(&board, &["init", "-q"]);
     git(&board, &["add", "."]);
@@ -1370,6 +1389,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
     let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    std::fs::write(&profile, "").unwrap();
     let start = Instant::now();
     let after = ryueda(&[
         "scene",
@@ -1381,6 +1401,11 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         "HEAD",
     ]);
     let drawn = start.elapsed();
+    print_stages(&profile, drawn);
+    println!(
+        "  {}",
+        refresh_split(&ryueda(&["daemon", "status", "--timings"]))
+    );
     // The bar's intent on any machine (#1679): HEAD came from the
     // session's caches, neither read from Git nor laid out again; only
     // the working block was.
@@ -5222,6 +5247,28 @@ const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// on Linux alone, at the 10 s target (the coxswain's ruling in plan
 /// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
 const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The stages of a timed read (ryueda 26.A), from the `RYUEDA_PROFILE`
+/// file the daemon appended to, and what the request didn't spend: the
+/// client's start, its connection and the transport. Printed, never
+/// asserted, so the next creep names its stage in the log.
+fn print_stages(profile: &Path, total: Duration) {
+    let text = std::fs::read_to_string(profile).unwrap_or_default();
+    let mut request = None;
+    println!("  stages of the timed read:");
+    for l in text.lines() {
+        println!("    {l}");
+        if let Some(ms) = l.strip_prefix("ryueda profile request ") {
+            request = ms.trim().parse::<f64>().ok();
+        }
+    }
+    if let Some(ms) = request {
+        println!(
+            "    client and transport: {:.3} ms",
+            total.as_secs_f64() * 1e3 - ms
+        );
+    }
+}
 
 /// The freshness checks' split from `daemon status --timings` (#1750):
 /// the watch's barrier (`session.watch`), the checks of each kind, and the
