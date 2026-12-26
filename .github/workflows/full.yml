@@ -577,10 +577,21 @@ jobs:
           CARGO_TARGET_DIR: target/stamped
 
   devcontainer:
-    name: devcontainer
+    name: devcontainer (${{ matrix.part }}/2)
     runs-on: ubuntu-latest
     # Under the 6 h cap, so a slow run fails with its log (release 10.B).
     timeout-minutes: 345
+    # The workspace's debug tests in two parts, as the Windows job's
+    # (#2098): in one they took 182 to 340 min of the 345 over seven
+    # nightlies (51888371161: 340, every binary about 1.45 times
+    # 51840862796's, the runner's doing). Per crate in those two runs,
+    # ryueda, ryueda-app and ryucad-app took 100 and 149 min, the rest 103
+    # and 155. Part 1 runs the rest and ryudfm's pinned boards; part 2
+    # ryueda and the apps. Nothing runs twice.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
@@ -625,7 +636,7 @@ jobs:
       # jobs have: debug builds with line tables only and no incremental
       # caches (with full debug info the workspace's test binaries filled
       # 116 GB in 15 minutes, the dry run of 2026-11-11, job 130297078919).
-      - name: the workspace in the devcontainer
+      - name: the workspace in the devcontainer (part ${{ matrix.part }} of 2)
         uses: devcontainers/ci@v0.3
         with:
           # Every test of the workspace, as the devcontainer builds it.
@@ -636,10 +647,11 @@ jobs:
             export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
             df -h / && free -m
             # Timing bars out of this gate (release 13): strict on bars.yml.
-            RYUCAD_REQUIRE_GPU=1 cargo test --workspace --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
+            RYUCAD_REQUIRE_GPU=1 cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app' || '-p ryueda -p ryueda-app -p ryucad-app' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
             df -h / && free -m
           push: never
-      - name: ryudfm's pinned boards
+      - if: matrix.part == 1
+        name: ryudfm's pinned boards
         uses: devcontainers/ci@v0.3
         with:
           # ryudfm's pinned boards, exported by its KiCad, and its bars on the
