@@ -5040,7 +5040,9 @@ pub(crate) mod tests {
             .iter()
             .map(|f| f.id.clone())
             .collect();
-        assert_eq!(ids, ["f2", "f3"]);
+        // In the scene's order, not appended (#2090): one code, and f3's
+        // references (`b:R1/1`) come before f2's (`b:R1/1`, `b:R2/1`).
+        assert_eq!(ids, ["f3", "f2"]);
         assert!(
             w.sent_for_test()
                 .iter()
