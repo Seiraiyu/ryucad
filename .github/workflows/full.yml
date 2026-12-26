@@ -111,21 +111,28 @@ jobs:
     # Beside the workspace's tests, not after them, so neither waits for
     # the other (issue #63: the Windows job ran them one after the other,
     # 43-54 min in all).
-    # Windows runs them in two parts, side by side: in one job they ran past
-    # GitHub's six hours and were cancelled (#1107). Part 1 is ryukei's and
-    # ryustep's suites, part 2 the rest; every other
-    # platform runs both in one job (no part). A slow run fails at the
+    # Windows and macOS run them in two parts, side by side: in one job
+    # they ran past GitHub's six hours on Windows and were cancelled
+    # (#1107), and past the 330 min cap on macOS (#2116: release run
+    # 51934024394; nightly 51888371161 took 5 h 21 min, its part 1 steps
+    # 147 min, part 2's 146 and the macOS race 26). Part 1 is ryukei's and
+    # ryustep's suites (and macOS's race), part 2 the rest; the Linux
+    # runners run both in one job (no part). A slow run fails at the
     # timeout rather than being cancelled at six hours.
     name: release suites on ${{ matrix.os }}${{ matrix.part && format(' ({0}/2)', matrix.part) || '' }}
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm]
         include:
           - os: windows-latest
             part: 1
           - os: windows-latest
+            part: 2
+          - os: macos-latest
+            part: 1
+          - os: macos-latest
             part: 2
     runs-on: ${{ matrix.os }}
     steps:
@@ -399,7 +406,7 @@ jobs:
       # Each run prints its misses, a missed round's trace and what a check
       # took. It reports and fails nothing: macos-latest's runners missed
       # nothing in ryucad 39, so they can't prove a barrier either way.
-      - if: runner.os == 'macOS'
+      - if: runner.os == 'macOS' && matrix.part != 2
         run: |
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=create cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=both cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
