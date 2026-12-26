@@ -656,6 +656,55 @@ pub fn pin_holes(doc: &Doc, placed: &[(Point, String)]) -> BTreeSet<usize> {
 /// The largest side of a copper area left out rather than poured: 3 mm.
 const SMALL_AREA_NM: i64 = 3_000_000;
 
+/// How far past a pad a small area may reach and still be its copper (a
+/// teardrop's reach): 0.5 mm (#1534).
+const PAD_REACH_NM: i64 = 500_000;
+
+/// Each copper layer's pads by net: their centres and half their larger
+/// side, from the sets' pads (pins and vias) and Zuken's placed stacks.
+fn pads_by_layer(doc: &Doc, layers: &Layers) -> BTreeMap<(String, String), Vec<(Point, i64)>> {
+    let mut out: BTreeMap<(String, String), Vec<(Point, i64)>> = BTreeMap::new();
+    let half = |pad: &ryu_ipc2581::parse::step::Pad| {
+        let Some((id, false)) = pad.primitive.as_ref().map(|(i, u)| (i, *u)) else {
+            return 0;
+        };
+        match doc.dict.standard.get(id).map(|e| &e.primitive) {
+            Some(Primitive::Symbol(s)) => match simple_pad(s) {
+                Some((_, size)) => size[0].max(size[1]) / 2,
+                None => ryu_board::shape::symbol_shape(s)
+                    .ok()
+                    .and_then(|sh| sh.bounds())
+                    .map_or(0, |r| (r.max.x - r.min.x).max(r.max.y - r.min.y) / 2),
+            },
+            _ => 0,
+        }
+    };
+    for f in &doc.step.features {
+        if !layers.copper.contains_key(&f.layer) {
+            continue;
+        }
+        for s in f.sets.iter().filter(|s| !s.negative) {
+            let Some(net) = &s.net else { continue };
+            for pad in &s.pads {
+                out.entry((f.layer.clone(), net.clone()))
+                    .or_default()
+                    .push((pad.at, half(pad)));
+            }
+        }
+    }
+    for st in &doc.step.stacks {
+        let Some(net) = &st.net else { continue };
+        for (l, pad) in &st.pads {
+            if layers.copper.contains_key(l) {
+                out.entry((l.clone(), net.clone()))
+                    .or_default()
+                    .push((pad.at, half(pad)));
+            }
+        }
+    }
+    out
+}
+
 /// Copper areas as pours, the features ryueda doesn't hold left out and
 /// said, and silkscreen and document layers' drawings (Task 18).
 pub fn shapes(
@@ -669,6 +718,7 @@ pub fn shapes(
     let mut left = Left::default();
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
     let mut poured: BTreeSet<(String, String)> = BTreeSet::new();
+    let pads = pads_by_layer(doc, layers);
     let function: BTreeMap<&str, (&Function, &str)> = doc
         .layers
         .iter()
@@ -714,17 +764,28 @@ pub fn shapes(
                         left.add("degenerate");
                         continue;
                     };
-                    // A small area is a pad's or a teardrop's copper drawn
-                    // beside its tracks (Zuken draws thousands): its pads
-                    // and tracks join it, so it is counted, not poured.
+                    // A small area on a pad of its net, within a
+                    // teardrop's reach of it, is the pad's or a teardrop's
+                    // copper drawn beside its tracks (Zuken draws
+                    // thousands): its pads and tracks join it, so it is
+                    // counted, not poured. Any other is a zone's fill and
+                    // poured (KiCad writes small fills so, #1534).
                     let pts: Vec<Point> = std::iter::once(contour.outer.start)
                         .chain(contour.outer.steps.iter().map(Step::to))
                         .collect();
-                    let span = |k: usize| {
-                        pts.iter().map(|p| p[k]).max().unwrap_or(0)
-                            - pts.iter().map(|p| p[k]).min().unwrap_or(0)
+                    let lo = |k: usize| pts.iter().map(|p| p[k]).min().unwrap_or(0);
+                    let hi = |k: usize| pts.iter().map(|p| p[k]).max().unwrap_or(0);
+                    let small = hi(0) - lo(0) <= SMALL_AREA_NM && hi(1) - lo(1) <= SMALL_AREA_NM;
+                    let on_pad = || {
+                        pads.get(&(f.layer.clone(), net.clone()))
+                            .is_some_and(|list| {
+                                list.iter().any(|(at, half)| {
+                                    let g = half + PAD_REACH_NM;
+                                    (0..2).all(|k| lo(k) >= at[k] - g && hi(k) <= at[k] + g)
+                                })
+                            })
                     };
-                    if span(0) <= SMALL_AREA_NM && span(1) <= SMALL_AREA_NM {
+                    if small && on_pad() {
                         *dropped.entry("small_area".into()).or_default() += 1;
                         continue;
                     }
@@ -1184,11 +1245,12 @@ mod tests {
     }
 
     #[test]
-    fn a_small_area_is_counted_not_poured() {
-        // A 2 mm square of ZEROCROSS (Zuken draws a pad's copper so).
+    fn a_small_area_beside_one_pad_is_counted() {
+        // A 0.5 mm square of ZEROCROSS on U13's pin 13 at (1, 1) inch (Zuken
+        // draws a pad's copper so): counted, not poured.
         let text = samples::SETS_DOC.replace(
             "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
-            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="2" y="2"/><PolyStepSegment x="2.08" y="2"/><PolyStepSegment x="2.08" y="2.08"/><PolyStepSegment x="2" y="2"/></Polygon></Contour></Features></Set></LayerFeature>
+            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="0.99" y="0.99"/><PolyStepSegment x="1.01" y="0.99"/><PolyStepSegment x="1.01" y="1.01"/><PolyStepSegment x="0.99" y="0.99"/></Polygon></Contour></Features></Set></LayerFeature>
         <LayerFeature layerRef="DRILL_1-6">"#,
         );
         let (doc, layers, refs) = board(&text);
@@ -1201,5 +1263,25 @@ mod tests {
             .find(|n| n.0.error.details["reason"] == "small_area")
             .unwrap();
         assert_eq!(n.0.error.details["count"], 1);
+    }
+    #[test]
+    fn a_small_area_off_any_pad_is_poured() {
+        // A 2 mm square of ZEROCROSS at (2, 2) inch, no pad of its net
+        // near (a small zone fill as KiCad writes one, #1534): a pour.
+        let text = samples::SETS_DOC.replace(
+            "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
+            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="2" y="2"/><PolyStepSegment x="2.08" y="2"/><PolyStepSegment x="2.08" y="2.08"/><PolyStepSegment x="2" y="2"/></Polygon></Contour></Features></Set></LayerFeature>
+        <LayerFeature layerRef="DRILL_1-6">"#,
+        );
+        let (doc, layers, refs) = board(&text);
+        let mut b = empty();
+        let mut notes = Vec::new();
+        shapes(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        assert_eq!(b.pours.len(), 1);
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] != "small_area")
+        );
     }
 }
