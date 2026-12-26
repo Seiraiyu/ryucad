@@ -53,6 +53,8 @@ mod unfold;
 
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+pub(crate) use form::tools::glue_fixture;
 
 pub use flange::{bend_ends, flange, flange_with, notch_key};
 pub use form::{

@@ -577,7 +577,7 @@ pub(super) fn placed(
 /// theirs lying along each other, for [`along_rims`] to take them as
 /// tangent there: a hundredth of a radian, the self-intersection check's
 /// rule for faces tangent along an edge they share.
-const NEARLY_TANGENT: f64 = 1e-2;
+pub(super) const NEARLY_TANGENT: f64 = 1e-2;
 
 /// Faces of different bodies, tangent along edges of each that lie on one
 /// curve (a file's two solids glued across a plane, a torus tube running
@@ -775,7 +775,7 @@ fn either_side(
 /// their tolerances, and every point of each certified within a reach of
 /// the other ([`within_reach`]), the least of a ladder from their
 /// tolerances' sum up to that touch reach. `None` otherwise.
-fn edges_together(
+pub(super) fn edges_together(
     (ba, ea): (&Body, EdgeId),
     (bb, eb): (&Body, EdgeId),
     stop: &dyn Fn() -> bool,
@@ -1035,7 +1035,7 @@ fn sharing(a: (&Body, FaceId), b: (&Body, FaceId)) -> bool {
 }
 
 /// A face's edges, each once, in loop order.
-fn edges((body, face): (&Body, FaceId)) -> Vec<EdgeId> {
+pub(super) fn edges((body, face): (&Body, FaceId)) -> Vec<EdgeId> {
     let mut out: Vec<EdgeId> = Vec::new();
     for l in body.face_loops(face) {
         for fin in body.loop_fins(l) {

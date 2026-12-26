@@ -30,12 +30,15 @@ use super::Failure;
 use super::beside::{
     face_beside_rails, face_beside_rails_near, face_boxes, opposite_sides, section_plane,
 };
-use super::face::{FaceMeet, face_box, max_tolerance, overlap, placed, shifted, surface_of};
-use super::fit::{fit_pcurve_within, pcurve_certified};
+use super::face::{
+    FaceMeet, NEARLY_TANGENT, edges, edges_together, face_box, max_tolerance, overlap, placed,
+    shifted, surface_of,
+};
+use super::fit::{fit_pcurve, fit_pcurve_within, pcurve_certified};
 use super::ss::Branch;
 use crate::geom::{Box3, Curve, Curve2, Surface, Vector2};
 use crate::tol::LINEAR_RESOLUTION;
-use crate::topo::{Body, FaceId};
+use crate::topo::{Body, EdgeId, FaceId, FinId};
 use crate::work::Meter;
 use std::collections::BTreeMap;
 
@@ -49,6 +52,10 @@ pub(crate) enum SeamKind {
     Frontier,
     Fixed,
     Running,
+    /// A glue's (ryukei 37): fixed, its pcurves certified within its own
+    /// tolerance where they can be, so a glued unite's edges are as tight
+    /// as a traced union's; else within the slack, as a fixed seam's.
+    Glued,
 }
 
 /// A curve two faces are known to meet along: an edge's curve over its
@@ -81,6 +88,167 @@ pub(crate) struct Seam {
 /// Known seams by pair of one body's faces, each pair and each seam's
 /// pcurves in face order.
 pub(crate) type Seams = BTreeMap<(FaceId, FaceId), Vec<Seam>>;
+
+/// Faces of the target (operand 0) and of one tool that coincide: the
+/// caller's hint that their edges are shared, so the faces either side
+/// of them meet along those edges (ryukei 37, design 1739, #1541). A
+/// hint only: every seam made from it is certified by [`known_seam`].
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Glue {
+    /// The tool's operand index (1 for the first tool).
+    pub(crate) tool: usize,
+    pub(crate) target_faces: Vec<FaceId>,
+    pub(crate) tool_faces: Vec<FaceId>,
+}
+
+/// Seams between faces of different operands, keyed by `((op, face),
+/// (op, face))`, the lesser first.
+pub(crate) type Glued = BTreeMap<((usize, FaceId), (usize, FaceId)), Vec<Seam>>;
+
+/// The seams `glue` names: each boundary edge of the target's glued
+/// faces paired with one of the tool's lying along it end to end
+/// ([`edges_together`]), the faces across both from the glued ones
+/// keeping a seam along it where they are tangent there (`along_rims`'
+/// rule). Its pcurves are both faces' own, the tool's carried onto the
+/// target edge's parameter where both edges lie on one line or circle,
+/// else fitted. Edges with no partner (a crown arc the cap's two half
+/// faces split) make none: their faces are traced as ever.
+pub(crate) fn glued_seams(ops: &[Body], glue: &[Glue], m: &Meter) -> Result<Glued, Failure> {
+    let mut out = Glued::new();
+    for g in glue {
+        let (Some(ta), Some(tb)) = (ops.first(), ops.get(g.tool)) else {
+            continue;
+        };
+        let boundary = |b: &Body, faces: &[FaceId]| -> Vec<EdgeId> {
+            let mut e: Vec<EdgeId> = faces.iter().flat_map(|&f| edges((b, f))).collect();
+            e.sort_unstable();
+            e.dedup();
+            e
+        };
+        let (eas, ebs) = (boundary(ta, &g.target_faces), boundary(tb, &g.tool_faces));
+        let stop = || m.poll().is_err();
+        for &ea in &eas {
+            for &eb in &ebs {
+                m.charge(1)?;
+                let Some(gap) = edges_together((ta, ea), (tb, eb), &stop) else {
+                    continue;
+                };
+                let across = |b: &Body, e: EdgeId, glued: &[FaceId]| {
+                    b.edge_fins(e).find_map(|fin| {
+                        let face = b.loops[b.fins[fin].loop_].face;
+                        (!glued.contains(&face)).then_some((fin, face))
+                    })
+                };
+                let (Some((fa_fin, fa)), Some((fb_fin, fb))) = (
+                    across(ta, ea, &g.target_faces),
+                    across(tb, eb, &g.tool_faces),
+                ) else {
+                    continue;
+                };
+                if let Some(seam) = glued_seam((ta, ea, fa_fin, fa), (tb, eb, fb_fin, fb), gap, m) {
+                    let key = ((0, fa), (g.tool, fb));
+                    out.entry(key).or_default().push(seam);
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The seam along `ea` between `fa` and `fb`, where they are tangent at
+/// its middle; `None` where they aren't, or a pcurve is missing.
+fn glued_seam(
+    (ta, ea, fa_fin, fa): (&Body, EdgeId, FinId, FaceId),
+    (tb, eb, fb_fin, fb): (&Body, EdgeId, FinId, FaceId),
+    gap: f64,
+    m: &Meter,
+) -> Option<Seam> {
+    let (sa, sb) = (surface_of((ta, fa)).ok()?, surface_of((tb, fb)).ok()?);
+    // Planes in one plane are coincident faces, which the table meets as
+    // such (`coincide::planes_within`), never as a seam.
+    if matches!((sa, sb), (Surface::Plane(_), Surface::Plane(_))) {
+        return None;
+    }
+    let (x, y) = (&ta.edges[ea], &tb.edges[eb]);
+    let (ca, cb) = (&ta.curves[x.curve], &tb.curves[y.curve]);
+    let p = ca.point(0.5 * (x.interval[0] + x.interval[1]));
+    let normal = |s: &Surface| {
+        let (u, v) = s.project(p).param;
+        s.normal(u, v)
+    };
+    let (na, nb) = (normal(sa)?, normal(sb)?);
+    if na.get().cross(nb.get()).length() > NEARLY_TANGENT {
+        return None;
+    }
+    let pcurve = |b: &Body, fin: FinId| {
+        b.fins[fin]
+            .pcurve
+            .map(|pc| (b.curves2[pc.curve].clone(), pc.map))
+    };
+    let pa = pcurve(ta, fa_fin)?;
+    // The edges' own tolerances: `gap` is the reach `edges_together`
+    // proved them within, not how far apart they are, and `branch`
+    // certifies both pcurves against their surfaces after.
+    let _ = gap;
+    let mut tolerance = x.tolerance.get().max(y.tolerance.get());
+    let pb = match (pcurve(tb, fb_fin), reparam(ca, cb, x.interval, y.interval)) {
+        (Some((c2, [m0, m1])), Some((c, s))) => (c2, [m0 + m1 * c, m1 * s]),
+        _ => {
+            let (n, bound) = fit_pcurve(sb, ca, x.interval, m).ok()?;
+            tolerance = tolerance.max(bound);
+            (Curve2::Nurbs2(std::sync::Arc::new(n)), [0.0, 1.0])
+        }
+    };
+    Some(Seam {
+        curve: ca.clone(),
+        interval: x.interval,
+        tolerance,
+        pcurves: [pa, pb],
+        kind: SeamKind::Glued,
+        stopped: false,
+        capped: false,
+        smooth: true,
+    })
+}
+
+/// The affine map `t_b = c + s t_a` from `a`'s parameter to `b`'s where
+/// both are one line or one circle (`s = ±1`), chosen so `a`'s
+/// interval's middle maps into `b`'s interval; `None` for anything else.
+/// Floats propose it: the seam's pcurves are certified after.
+fn reparam(a: &Curve, b: &Curve, ia: [f64; 2], ib: [f64; 2]) -> Option<(f64, f64)> {
+    const PARALLEL: f64 = 1.0 - 1e-12;
+    match (a, b) {
+        (Curve::Line(la), Curve::Line(lb)) => {
+            let s = la.dir().get().dot(lb.dir().get());
+            if s.abs() < PARALLEL {
+                return None;
+            }
+            let s = s.signum();
+            Some((b.project(la.origin()).param, s))
+        }
+        (Curve::Circle(ka), Curve::Circle(kb)) => {
+            let (fa, fb) = (ka.frame(), kb.frame());
+            if (ka.radius() - kb.radius()).abs() > LINEAR_RESOLUTION
+                || fa.origin().distance(fb.origin()) > LINEAR_RESOLUTION
+            {
+                return None;
+            }
+            let s = fa.z().get().dot(fb.z().get());
+            if s.abs() < PARALLEL {
+                return None;
+            }
+            let s = s.signum();
+            let mut c = b.project(a.point(0.0)).param;
+            // Whole turns, so the middle lands in `b`'s interval.
+            let (mid_a, lo, hi) = (0.5 * (ia[0] + ia[1]), ib[0].min(ib[1]), ib[0].max(ib[1]));
+            let turn = core::f64::consts::TAU;
+            let mid_b = 0.5 * (lo + hi);
+            c += turn * ((mid_b - (c + s * mid_a)) / turn).round();
+            Some((c, s))
+        }
+        _ => None,
+    }
+}
 
 /// The touch rule's reach, in tolerances (`check::intersect`'s `TOUCH`).
 const TOUCH: f64 = 100.0;
@@ -250,7 +418,13 @@ fn branch(s: &Seam, surfaces: [&Surface; 2], region: &Box3, m: &Meter) -> Option
     let mut pcurves = s.pcurves.clone();
     for (k, surface) in surfaces.into_iter().enumerate() {
         let (c2, map) = &s.pcurves[k];
-        let bound = match pcurve_certified(surface, &s.curve, range, c2, *map, target, m) {
+        let tight = (s.kind == SeamKind::Glued)
+            .then(|| pcurve_certified(surface, &s.curve, range, c2, *map, tolerance, m))
+            .flatten()
+            .filter(|&b| b <= tolerance);
+        let certified =
+            tight.or_else(|| pcurve_certified(surface, &s.curve, range, c2, *map, target, m));
+        let bound = match certified {
             Some(bound) => bound,
             // A conic or a rational pcurve isn't certified as it is (CTC
             // 02's closed ellipse, FTC 07's partly smooth one; plan 19.A,
@@ -418,6 +592,86 @@ mod tests {
             smooth: false,
         };
         (a, b, seam)
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "a bead's sweep and cap: slow in debug")]
+    fn a_cap_on_a_bent_sweep_gives_one_seam_per_tangent_pair() {
+        for flat in [false, true] {
+            let (sweep, cap, glue) = crate::sheet_metal::glue_fixture(flat);
+            assert_eq!(glue.target_faces.len(), 1, "{flat}: the sweep's end face");
+            assert_eq!(glue.tool_faces.len(), 2, "{flat}: the cap's half faces");
+            let ops = [sweep, cap];
+            let m = Meter::free(); // unmetered: a test
+            let glued = glued_seams(&ops, &[glue], &m).unwrap();
+            // Each bend's cylinders against its torus, drawn and offset,
+            // left and right: four a bend a side, round (one bend a side)
+            // or flat (two: the sheet's and the top's). Never the crown, which no edge pairs,
+            // and never two planes, which are coincident faces.
+            let bends = glued
+                .keys()
+                .filter(|&&((_, fa), (_, fb))| {
+                    matches!(
+                        (surface_of((&ops[0], fa)), surface_of((&ops[1], fb))),
+                        (Ok(Surface::Cylinder(_)), Ok(Surface::Torus(_)))
+                    )
+                })
+                .count();
+            assert_eq!(bends, if flat { 8 } else { 4 }, "{flat}: {glued:?}");
+            for (&((oa, fa), (ob, fb)), seams) in &glued {
+                assert_eq!((oa, ob), (0, 1));
+                let (sa, sb) = (
+                    surface_of((&ops[0], fa)).unwrap(),
+                    surface_of((&ops[1], fb)).unwrap(),
+                );
+                assert!(!matches!(sa, Surface::Plane(_)) || !matches!(sb, Surface::Plane(_)));
+                for s in seams {
+                    let region = face_box(&ops[0], fa).union(&face_box(&ops[1], fb));
+                    let br = branch(s, [sa, sb], &region, &m).expect("certified");
+                    assert!(br.tolerance <= 1e-8 * 1.0001, "{flat}: {}", br.tolerance);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn circles_reparameterize_either_way_round() {
+        let f = |z: f64, x: Vector3| {
+            Frame::new(Point3::new(1.0, 2.0, 3.0), Vector3::new(0.0, 0.0, z), x).unwrap()
+        };
+        let a = Curve::Circle(Circle::new(f(1.0, Vector3::new(1.0, 0.0, 0.0)), 0.5).unwrap());
+        let b = Curve::Circle(Circle::new(f(-1.0, Vector3::new(0.0, 1.0, 0.0)), 0.5).unwrap());
+        // `b`'s interval the arc's image a turn on, as an edge's may be.
+        let ia = [0.2, 1.2];
+        let at = |t: f64| b.project(a.point(t)).param + core::f64::consts::TAU;
+        let ib = [at(1.2), at(0.2)];
+        let (c, s) = reparam(&a, &b, ia, ib).unwrap();
+        assert_eq!(s, -1.0);
+        for t in [0.2, 0.7, 1.2] {
+            let tb = c + s * t;
+            assert!(a.point(t).distance(b.point(tb)) <= 1e-12, "{t}");
+        }
+        let mid = c + s * 0.7;
+        assert!((ib[0]..=ib[1]).contains(&mid), "{mid}");
+    }
+
+    #[test]
+    fn a_glue_of_faces_that_dont_meet_gives_nothing() {
+        let block = |x: f64| {
+            let at = crate::geom::Rigid::translation(Vector3::new(x, 0.0, 0.0));
+            crate::primitive::block(OpKey(1), MM, MM, MM, &at)
+                .unwrap()
+                .0
+        };
+        let ops = [block(0.0), block(3.0 * MM)];
+        let faces = |b: &Body| b.faces().collect::<Vec<_>>();
+        let glue = Glue {
+            tool: 1,
+            target_faces: faces(&ops[0]),
+            tool_faces: faces(&ops[1]),
+        };
+        let m = Meter::free(); // unmetered: a test
+        assert!(glued_seams(&ops, &[glue], &m).unwrap().is_empty());
     }
 
     #[test]

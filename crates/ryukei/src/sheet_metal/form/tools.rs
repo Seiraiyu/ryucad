@@ -61,6 +61,27 @@ fn joined(piece: OpKey, body: &Body, cheeks: &[(u128, Body)]) -> Result<Body, Er
     Ok(boolean(part(piece, 3), BooleanOp::Unite, body, &tools)?.0)
 }
 
+/// The faces of `body` lying in the plane through `p` square to `t`: a
+/// sweep's end face there, or a round cap's two half faces (ryukei 37).
+/// Floats pick them: a glue is a hint the boolean certifies.
+pub(crate) fn end_faces(body: &Body, p: Point3, t: Vector3) -> Vec<crate::topo::FaceId> {
+    let along = t * (1.0 / t.length());
+    let mut out: Vec<crate::topo::FaceId> = body
+        .faces()
+        .filter(|&f| {
+            let Some(crate::geom::Surface::Plane(pl)) = body.surface(body.faces[f].surface) else {
+                return false;
+            };
+            let fr = pl.frame();
+            let n = fr.z().get();
+            n.cross(along).length() <= crate::tol::ANGULAR_RESOLUTION
+                && n.dot(fr.origin() - p).abs() <= crate::tol::LINEAR_RESOLUTION
+        })
+        .collect();
+    out.sort_unstable();
+    out
+}
+
 /// How far a louvre's cut and cheeks reach ahead of its centre, across:
 /// its incline's tip and the tip's thickness, and the kerf.
 pub(crate) fn louvre_end(width: f64, height: f64, kerf: f64, t: f64) -> f64 {
@@ -1384,4 +1405,69 @@ fn cutout(
     let outer = chain::offset(&lp, -rim, 40).ok_or_else(|| bad(FormSize::Width, s))?;
     let cut_body = slab(cut, s, outer, -2.0 * t, 3.0 * t)?;
     Ok((body, cut_body, rim))
+}
+
+/// A straight 20 mm bead's sweep (`width` 5 mm, 1.5 mm deep, a 1 mm
+/// sheet, bends of 0.5 mm) and its end's round cap, unjoined, with the
+/// glue naming the faces where they coincide: the boolean's and the
+/// seams' tests' case (ryukei 37). `flat` takes the flat profile, 10 mm
+/// wide.
+#[cfg(test)]
+pub(crate) fn glue_fixture(flat: bool) -> (Body, Body, crate::intersect::Glue) {
+    use super::super::BeadProfile;
+    let t = 0.001;
+    let profile = if flat {
+        BeadProfile::Flat
+    } else {
+        BeadProfile::Round
+    };
+    let width = if flat { 0.010 } else { 0.005 };
+    let s = FormSpec {
+        key: Name::from_u128(9),
+        frame: Frame::new(
+            Point3::new(0.0, 0.0, t),
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap(),
+        up: true,
+        shape: FormShape::Bead {
+            width,
+            depth: 0.0015,
+            profile,
+            ends: [BeadEnd::Open, BeadEnd::Round],
+        },
+        radius: 0.0005,
+        chain: vec![
+            super::section::line(1, Point2::new(0.0, 0.0), Point2::new(0.02, 0.0)).unwrap(),
+        ],
+        open: Vec::new(),
+    };
+    let (full, half, _) = bead_sections(&s, t, 1.0).unwrap();
+    let (path, ends) = path_of(&s).unwrap();
+    let z = s.frame.z().get();
+    let key = OpKey(0x37a);
+    let (p0, t0) = ends[0];
+    let (sweep, _) = along(
+        key,
+        &across(p0, z.cross(t0), z, full).unwrap(),
+        &path,
+        &AlongOptions::default(),
+    )
+    .unwrap();
+    let (p1, t1) = ends[1];
+    let (cap, _) = revolve(
+        part(key, 2),
+        &across(p1, z.cross(t1), z, half).unwrap(),
+        Axis::new(p1, z * -1.0).unwrap(),
+        0.0,
+        PI,
+    )
+    .unwrap();
+    let glue = crate::intersect::Glue {
+        tool: 1,
+        target_faces: end_faces(&sweep, p1, t1),
+        tool_faces: end_faces(&cap, p1, t1),
+    };
+    (sweep, cap, glue)
 }
