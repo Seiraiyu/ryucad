@@ -1241,6 +1241,6 @@ Design 1731 and plan 1732. What was built differs from the plan where tracing ro
   - The first two candidates keep to top through other waypoints and shove nothing (main shoved one track each).
   - New: `search-wide.txt`'s `board.route.search-wide` (JP6/2 over top, bottom and in2).
 - **Bars** (bars.yml, ryucad-bars, 3 runs, run 51770395985 against main's 51770398626).
-  - JP6/2 across the board through a warm daemon, worst of five: 2.99 to 3.10 s, which misses the design's 1 s (question 2469). The owner is deciding. The profile: the shove pass 1.27 s (its 3 guides refused for a shove chain), the repair 1.42 s.
+  - JP6/2 across the board through a warm daemon, worst of five: 2.99 to 3.10 s at 12dcfa95e, against the design's 1 s (question 2469). The profile then: the shove pass 1.27 s (its 3 guides refused for a shove chain), the repair 1.42 s. At 6a9109500, 1.97 to 2.00 s (run 51795403775). The owner chose A and re-baselined the bar to 3.5 s for 24.A. #2119 takes it back to 1 s.
   - The buck's search, candidates, via and part sites held (67, 132, 77, 644 ms against main's 69, 149, 89, 655).
   - The recorded RP2040 search went from 92 to 132 ms (bar 250): it routes at 100 µm, where 650 µm no longer leaves its start.

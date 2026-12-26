@@ -3673,8 +3673,10 @@ fn the_rp2040s_search_is_recorded() {
 /// Design 1731's bar (ryueda 24.A, question 2469): round 3's N_JP6_2,
 /// JP6/2 to SW2/1 across the open round-3 board (the committed
 /// `rp2040-searched-open` CLI fixture), searched over top, bottom and in2
-/// and routed, a dry run through a warm daemon, worst of five, under 1 s
-/// (5.3 s to refuse it before 24.A).
+/// and routed, a dry run through a warm daemon, worst of five, under 3.5 s
+/// (5.3 s to refuse it before 24.A). The design's 1 s was re-baselined by
+/// the owner's choice (A) for 24.A: 2.99 to 3.10 s at 12dcfa95e, 1.97 to
+/// 2.00 s at 6a9109500 on bars.yml; #2119 takes it back to 1 s.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -3714,7 +3716,8 @@ fn a_board_crossing_search_is_within_its_bar() {
     }
     println!("JP6/2 to SW2/1 across the board, worst {worst:?}; searched {searched}");
     ryueda(&["daemon", "stop"]);
-    assert!(worst < bar(Duration::from_secs(1)), "{worst:?}");
+    // The owner's choice A (ryueda 24.A): 3.5 s until #2119 reaches 1 s.
+    assert!(worst < bar(Duration::from_millis(3_500)), "{worst:?}");
 }
 
 /// `from`'s files and folders copied into `to`.
