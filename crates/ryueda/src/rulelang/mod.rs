@@ -27,17 +27,21 @@ use rayon::prelude::*;
 
 /// Every rule in effect judged on block `b` as `laid` lays it out: each
 /// `design` rule that isn't `off`, in parallel, their findings in rule
-/// order; and the sheets' scores, the lint's (under the project's lint
-/// preferences) with each finding's points but a personal rule's added.
+/// order, then the built-in correctness rules'. The sheets' scores are
+/// [`scored`]'s, from the lint the caller already ran (ryueda 26.A: the
+/// rules never lint again, #1892).
 pub fn judge_block(
     p: &Project,
     b: &crate::design::BlockFiles,
     laid: &crate::schem::Laid,
     nl: &crate::netlist::Netlist,
     layers: &Layers,
-) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
+) -> Vec<Found> {
+    let stage = crate::profile::stage("rules.subjects");
     let s = Subjects::of(p, b, laid, nl);
     let cx = judge::Cx::new(p, nl);
+    drop(stage);
+    let stage = crate::profile::stage("rules.judge");
     let first_sheet = laid
         .outcome
         .layout
@@ -61,6 +65,8 @@ pub fn judge_block(
             f
         })
         .collect();
+    drop(stage);
+    let stage = crate::profile::stage("rules.correct");
     let prefs = crate::lint::prefs(p);
     // The built-in correctness rules (ryueda 18.E).
     let ccx = crate::correct::Cx::new(p, nl, &cx.m, Some(laid));
@@ -74,8 +80,16 @@ pub fn judge_block(
                 f
             }),
     );
-    let (_, mut scores) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
-    for sc in &mut scores {
+    drop(stage);
+    found
+}
+
+/// The sheets' scores with the rules' findings: the lint's own `lint`
+/// scores (from the `lint_with` the caller ran under the project's lint
+/// preferences), each sheet's penalty grown by its findings' points but a
+/// personal rule's.
+pub fn scored(mut lint: Vec<ryusch::lint::Score>, found: &[Found]) -> Vec<ryusch::lint::Score> {
+    for sc in &mut lint {
         let points: i64 = found
             .iter()
             .filter(|f| f.sheet == sc.sheet && f.severity != rule::Severity::Preference)
@@ -84,7 +98,7 @@ pub fn judge_block(
         sc.penalty += points;
         sc.score = (100 - sc.penalty).clamp(0, 100) as u32;
     }
-    (found, scores)
+    lint
 }
 
 /// The design a block is judged in: the first, by ID, whose root reaches
@@ -96,8 +110,8 @@ pub fn design_of(p: &Project, b: &crate::id::Id) -> Option<crate::id::Id> {
     })
 }
 
-/// Block `b`'s rule findings and its sheets' scores with them (see
-/// [`judge_block`]), judged in the design that reaches it (with no
+/// Block `b`'s rule findings (see [`judge_block`]; scores are
+/// [`scored`]'s), judged in the design that reaches it (with no
 /// netlist, and so no electrical findings, when none does or it doesn't
 /// flatten); `personal` is the person's rules (`None` for `check`).
 pub fn block_findings(
@@ -105,8 +119,10 @@ pub fn block_findings(
     b: &crate::design::BlockFiles,
     laid: &crate::schem::Laid,
     personal: Option<&serde_json::Value>,
-) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
+) -> Vec<Found> {
+    let stage = crate::profile::stage("rules.layers");
     let layers = cache::layers(p, personal);
+    drop(stage);
     block_findings_with(p, b, laid, &layers)
 }
 
@@ -116,7 +132,7 @@ pub fn block_findings_with(
     b: &crate::design::BlockFiles,
     laid: &crate::schem::Laid,
     layers: &Layers,
-) -> (Vec<Found>, Vec<ryusch::lint::Score>) {
+) -> Vec<Found> {
     let nl = design_of(p, &b.id).and_then(|d| crate::netlist::flattened(p, &d).ok());
     let empty;
     let nl = match &nl {
@@ -155,7 +171,7 @@ pub fn check_faults(
     use crate::error::Code;
     use crate::fault::Fault;
     let layers = cache::layers(p, None);
-    let (found, _) = block_findings_with(p, b, laid, &layers);
+    let found = block_findings_with(p, b, laid, &layers);
     found
         .into_iter()
         .filter_map(|f| {

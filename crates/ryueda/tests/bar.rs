@@ -5495,7 +5495,7 @@ fn rule_rounds(
 ) -> (Vec<Duration>, usize) {
     let judge = || {
         laid.iter()
-            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0.len())
+            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).len())
             .sum::<usize>()
     };
     let found = judge(); // warm
@@ -5504,7 +5504,7 @@ fn rule_rounds(
     // skipping them.
     let builtins = laid
         .iter()
-        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0)
+        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None))
         .filter(|f| f.code.starts_with("sch_") && ryueda::correct::rule(&f.code).is_some())
         .count();
     assert!(builtins > 0, "the built-ins judged inside the bar");

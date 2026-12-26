@@ -1163,6 +1163,23 @@ thread_local! {
     pub(crate) static ENGINE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// How many times a layout was linted on this thread (tests): a scene
+    /// lints once, and the rules take its scores (ryueda 26.A, #1892).
+    pub(crate) static LINT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The lint of `laid` under `prefs`: its findings and its sheets' scores.
+/// Every lint of a layout in ryueda goes through here, so tests can
+/// count them ([`LINT_RUNS`]).
+pub fn lint(
+    laid: &Laid,
+    prefs: &ryusch::lint::Prefs,
+) -> (Vec<ryusch::lint::Finding>, Vec<ryusch::lint::Score>) {
+    LINT_RUNS.with(|n| n.set(n.get() + 1));
+    ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs)
+}
+
 /// [`ryusch::engine::lay_out`], remembered by its input. The engine runs
 /// outside the lock: two threads asking at once may both run it, and
 /// both get the same outcome.
@@ -1414,8 +1431,18 @@ pub fn checked_findings(
     laid: &Laid,
     prefs: &ryusch::lint::Prefs,
 ) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
+    let (found, _) = crate::schem::lint(&laid, prefs);
+    checked_findings_of(laid, prefs, found)
+}
+
+/// [`checked_findings`] of findings the caller's own `lint_with` gave
+/// under `prefs`, so a caller that wants the scores too lints once.
+pub fn checked_findings_of(
+    laid: &Laid,
+    prefs: &ryusch::lint::Prefs,
+    mut found: Vec<ryusch::lint::Finding>,
+) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
     use rayon::prelude::*;
-    let (mut found, _) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs);
     let before = found.clone();
     let mut order: Vec<usize> = (0..found.len())
         .filter(|i| !found[*i].fixes.is_empty())

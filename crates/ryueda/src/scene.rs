@@ -1002,13 +1002,13 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
     );
     drop(stage);
     let stage = crate::profile::stage("scene.lint");
-    let (found, _) =
-        ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
+    let (found, lint_scores) = crate::schem::lint(&laid, &crate::lint::prefs(p));
     // The rules' findings on the sheet, and the scores with them.
     let personal = crate::rulelang::layers::personal();
     drop(stage);
     let stage = crate::profile::stage("scene.rules");
-    let (rules, scores) = crate::rulelang::block_findings(p, b, &laid, personal.as_ref());
+    let rules = crate::rulelang::block_findings(p, b, &laid, personal.as_ref());
+    let scores = crate::rulelang::scored(lint_scores, &rules);
     drop(stage);
     let _json = crate::profile::stage("scene.json");
     let revs = revisions(p, b);
@@ -1667,6 +1667,32 @@ mod tests {
                 .any(|(r, n)| r.starts_with("s/port:") && n == "SDA"),
             "{named:?}"
         );
+    }
+
+    /// A scene lints its layout once: the rules' scores are the lint's,
+    /// never a second lint's (ryueda 26.A, #1892: the second cost the
+    /// redraw bars 27 ms on the strict runner).
+    #[test]
+    fn a_scene_lints_its_layout_once() {
+        use crate::project::tests::{design_in, library_in, manifest};
+        use crate::project::{Project, ProjectKind};
+        let dir = tempfile::tempdir().unwrap();
+        let board = dir.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        library_in(&board);
+        design_in(&board);
+        let p = Project::load(&board).unwrap();
+        let ask = Ask {
+            block: Some("top".into()),
+            ..Ask::default()
+        };
+        let runs = || crate::schem::LINT_RUNS.with(std::cell::Cell::get);
+        let before = runs();
+        let text = scene(&p, &ask).unwrap();
+        assert_eq!(runs() - before, 1, "lints in one scene");
+        // The sheet's score is still in the head.
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert!(v["score"].is_u64(), "{}", v["score"]);
     }
 
     #[test]

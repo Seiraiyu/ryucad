@@ -44,12 +44,12 @@ pub(crate) fn blocks<'a>(
 /// A block's summary after a layout: sheets with their scores, notes,
 /// findings and whether its file was stale or invalid.
 fn summary(p: &Project, b: &BlockFiles, laid: &Laid) -> Value {
-    let (findings, _) =
-        ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &crate::lint::prefs(p));
+    let (findings, lint_scores) = crate::schem::lint(&laid, &crate::lint::prefs(p));
     // The rules' findings count, and cost their sheets, beside the lint's
     // (ryueda 18.D).
     let personal = crate::rulelang::layers::personal();
-    let (rules, scores) = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
+    let rules = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
+    let scores = crate::rulelang::scored(lint_scores, &rules);
     let sheets: Vec<Value> = laid
         .outcome
         .layout
@@ -597,12 +597,16 @@ pub fn place(
     // findings that grew (round 1, F5: moves scattered what they touched).
     if let Ok(was) = schem::lay(p, b, None, &[], Relayout::None) {
         let prefs = crate::lint::prefs(p);
-        let (f0, _) = ryusch::lint::lint_with(&was.built.input, &was.outcome, &prefs);
-        let (f1, _) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
+        let (f0, l0) = crate::schem::lint(&was, &prefs);
+        let (f1, l1) = crate::schem::lint(&laid, &prefs);
         // Scores with the rules' findings, whose points count too.
         let rules = crate::rulelang::Layers::of(p, crate::rulelang::layers::personal().as_ref());
-        let (r0, s0) = crate::rulelang::block_findings_with(p, b, &was, &rules);
-        let (r1, s1) = crate::rulelang::block_findings_with(p, b, &laid, &rules);
+        let r0 = crate::rulelang::block_findings_with(p, b, &was, &rules);
+        let r1 = crate::rulelang::block_findings_with(p, b, &laid, &rules);
+        let (s0, s1) = (
+            crate::rulelang::scored(l0, &r0),
+            crate::rulelang::scored(l1, &r1),
+        );
         for after in &s1 {
             let Some(before) = s0.iter().find(|x| x.sheet == after.sheet) else {
                 continue;
@@ -847,10 +851,12 @@ fn block_description(
     let prefs = crate::lint::prefs(p);
     // The rules' findings and the scores with them (ryueda 18.D).
     let personal = crate::rulelang::layers::personal();
-    let (rules, scores) = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
+    let rules = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
     // Every fix tried by a dry run first: those that don't hold aren't
-    // offered.
-    let (findings, checked, withheld) = schem::checked_findings(laid, &prefs);
+    // offered. One lint gives the findings and the scores (#1892).
+    let (findings, lint_scores) = crate::schem::lint(&laid, &prefs);
+    let (findings, checked, withheld) = schem::checked_findings_of(laid, &prefs, findings);
+    let scores = crate::rulelang::scored(lint_scores, &rules);
     let mut d = ryusch::describe::describe(&laid.built.input, &laid.outcome, &findings, &scores);
     let unchecked: Vec<(&str, &str, &Vec<String>)> = findings
         .iter()

@@ -133,7 +133,9 @@ pub fn rule_bytes(data: &[u8]) -> String {
     };
     let mut l = Layers::default();
     l.rules.push(super::Effective::project(r));
-    let (found, scores) = super::judge_block(p, b, laid, nl, &l);
+    let found = super::judge_block(p, b, laid, nl, &l);
+    let (_, lint) = crate::schem::lint(&laid, &crate::lint::prefs(p));
+    let scores = super::scored(lint, &found);
     let text = json!({"found": found, "scores": scores.iter().map(|s| (s.score, s.penalty)).collect::<Vec<_>>()});
     crate::canonical::to_string(&text)
 }
