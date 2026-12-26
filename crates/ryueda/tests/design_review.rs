@@ -466,3 +466,65 @@ fn pi_setup_findings_stand_apart_in_the_brief() {
         b["board"]["pi"]
     );
 }
+
+/// The buck with a second design of the same root block, `two` (#1563).
+fn buck_with_two_designs(dir: &Path) -> std::path::PathBuf {
+    let board = dir.join("buck");
+    projects::make_buck(&board, &|d, a| {
+        ryueda(d, a);
+    });
+    ryueda(
+        &board,
+        &["design", "create", "Two", "--root", "buck", "--id", "two"],
+    );
+    board
+}
+
+/// `review brief --design two --board <the buck's board>` is refused: the
+/// board is design `supply`'s (#1563).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn a_brief_refuses_another_designs_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = buck_with_two_designs(dir.path());
+    let id = buck_board::BOARD;
+    let v = envelope(
+        &board,
+        &["review", "brief", "--design", "two", "--board", id],
+    );
+    assert_eq!(v["ok"], false, "{v}");
+    let e = &v["error"];
+    assert_eq!(e["code"], "invalid_param", "{e}");
+    assert_eq!(e["details"]["param"], "board", "{e}");
+    assert_eq!(e["details"]["board"], id, "{e}");
+    assert_eq!(e["details"]["value"], "two", "{e}");
+    assert_eq!(e["details"]["wanted"], "supply", "{e}");
+}
+
+/// `review brief --board` alone briefs the board's design, even in a
+/// project of two designs (#1563).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test design_review"
+)]
+fn a_brief_takes_the_design_from_its_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = buck_with_two_designs(dir.path());
+    let id = buck_board::BOARD;
+    let alone = ryueda(&board, &["review", "brief", "--board", id]);
+    let named = ryueda(
+        &board,
+        &["review", "brief", "--design", "supply", "--board", id],
+    );
+    assert_eq!(alone, named);
+    assert_eq!(
+        alone["board"]["board"],
+        format!("board/{id}"),
+        "{}",
+        alone["board"]
+    );
+}

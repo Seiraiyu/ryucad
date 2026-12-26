@@ -6071,6 +6071,8 @@ enum ReviewCmd {
     /// intent, ERC, testbench, and with --board DRC, SI and PI findings with
     /// waivers, the checklists' findings and coverage, recorded reviews).
     /// --out DIR writes each block's sheets and the board as SVG and PNG.
+    /// --board alone briefs the board's design; a board of another design
+    /// than --design is refused (invalid_param).
     /// Read-only; the same project gives the same brief, byte for byte.
     Brief {
         #[arg(long)]

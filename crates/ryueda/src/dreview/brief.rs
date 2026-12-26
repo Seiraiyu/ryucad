@@ -11,7 +11,7 @@
 //! and the board drawn as SVG. The same project gives the same brief,
 //! byte for byte.
 
-use crate::error::Result;
+use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
 use serde_json::{Value, json};
@@ -58,19 +58,47 @@ fn jumpers_of(nl: &crate::netlist::Netlist, m: &super::model::Model) -> Vec<Valu
 }
 
 /// `review.brief`: a design's brief (the project's only design unless
-/// named), its board's when `board` is given.
+/// named, or the board's when only `board` is given), its board's when
+/// `board` is given; a board of another design is refused (#1563).
 pub fn brief(
     session: &mut Session,
     design: Option<&str>,
     board: Option<&str>,
     files: bool,
 ) -> Result<Value> {
-    let d = crate::netlist::one_design(session.project(), design)?;
-    let nl = session.netlist(&d)?;
-    let bid: Option<Id> = match board {
-        Some(b) => Some(crate::board::cmd::find(session.project(), b)?.id.clone()),
+    // The board's design (#1563): the design when only --board is given;
+    // with both, a board of another design is refused.
+    let board_of: Option<(Id, Id)> = match board {
+        Some(b) => {
+            let files = crate::board::cmd::find(session.project(), b)?;
+            let id = files.id.clone();
+            let of = crate::board::cmd::board_of(files)?.design.clone();
+            Some((id, of))
+        }
         None => None,
     };
+    let d = match (&board_of, design) {
+        (Some((_, of)), None) => of.clone(),
+        (Some((bid, of)), Some(_)) => {
+            let d = crate::netlist::one_design(session.project(), design)?;
+            if d != *of {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!(
+                        "board {bid} is design {of}'s, not {d}'s: give --design {of}, or --board alone"
+                    ),
+                )
+                .with("param", "board")
+                .with("board", bid.as_str())
+                .with("value", d.as_str())
+                .with("wanted", of.as_str()));
+            }
+            d
+        }
+        (None, _) => crate::netlist::one_design(session.project(), design)?,
+    };
+    let nl = session.netlist(&d)?;
+    let bid: Option<Id> = board_of.map(|(b, _)| b);
     let view = match &bid {
         Some(b) => Some(super::near::view(session, b)?),
         None => None,
