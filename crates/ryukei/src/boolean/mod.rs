@@ -28,6 +28,8 @@ pub(crate) mod build;
 pub(crate) mod classify;
 mod divide;
 pub(crate) mod flat;
+#[cfg(test)]
+mod glue_tests;
 mod merge;
 mod names;
 mod place;
@@ -124,8 +126,38 @@ pub fn unite_solids_with(
             target,
             tools,
             Some(crate::work::Scope::Union),
+            &[],
             m,
         )
+    })
+}
+
+/// [`boolean`]'s unite of `target` and `tools` with `glue`, faces of the
+/// target and of an unplaced tool that coincide (a bead's sweep's end
+/// face and its round cap's half faces): the faces either side of their
+/// shared edges, tangent there, are met along those edges as known
+/// seams instead of traced (ryukei 37, design 1739, #1541). A hint only:
+/// what isn't certified is traced as [`boolean`] traces it, and with no
+/// glue it is [`boolean`]'s unite.
+pub(crate) fn unite_glued(
+    key: OpKey,
+    target: &Body,
+    tools: &[Tool],
+    glue: &[crate::intersect::Glue],
+) -> Result<(Body, Journal), Error> {
+    unite_glued_with(key, target, tools, glue, &Work::unlimited())
+}
+
+/// [`unite_glued`] under `work`.
+pub(crate) fn unite_glued_with(
+    key: OpKey,
+    target: &Body,
+    tools: &[Tool],
+    glue: &[crate::intersect::Glue],
+    work: &Work,
+) -> Result<(Body, Journal), Error> {
+    crate::work::run(work, |m| {
+        boolean_scoped_in(key, BooleanOp::Unite, target, tools, None, glue, m)
     })
 }
 
@@ -137,7 +169,7 @@ pub(crate) fn boolean_in(
     tools: &[Tool],
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
-    boolean_scoped_in(key, op, target, tools, None, m)
+    boolean_scoped_in(key, op, target, tools, None, &[], m)
 }
 
 /// [`boolean_in`], each face pair of the table met under `pair`'s cap
@@ -148,6 +180,7 @@ fn boolean_scoped_in(
     target: &Body,
     tools: &[Tool],
     pair: Option<crate::work::Scope>,
+    glue: &[crate::intersect::Glue],
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
     // Under the neutral key, every operand on names that depend on its
@@ -185,7 +218,7 @@ fn boolean_scoped_in(
         nk,
         &from,
         &inputs,
-        || boolean_neutral_in(nk, op, &nt, &ntools, pair, m).map(|(b, j)| (b, j, ())),
+        || boolean_neutral_in(nk, op, &nt, &ntools, pair, glue, m).map(|(b, j)| (b, j, ())),
         |(), _| (),
     )
     .map(|(b, j, ())| (b, splits_in_name_order(&j)))
@@ -219,6 +252,7 @@ fn boolean_neutral_in(
     target: &Body,
     tools: &[Tool],
     pair: Option<crate::work::Scope>,
+    glue: &[crate::intersect::Glue],
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
     // A sheet is trimmed by solids (plan 12.D); a sheet as a tool divides
@@ -257,8 +291,27 @@ fn boolean_neutral_in(
     // (design 551, #585); operands without the case are as they were.
     let (ops, split) = flat::split_operands(ops, key);
     let named = |f: Fail| error(&ops, f);
-    let table =
-        table::build_capped(&ops, table::Scope::Operands, pair, None, None, m).map_err(named)?;
+    // A glue names faces of unplaced, unsplit operands: placing or
+    // splitting would move or renumber them. A glue that fails is no
+    // seam: the pairs are traced (ryukei 37).
+    let unplaced = |g: &crate::intersect::Glue| {
+        g.tool >= 1
+            && tools
+                .get(g.tool - 1)
+                .is_some_and(|t| t.place == Rigid::IDENTITY)
+    };
+    let glue: Vec<crate::intersect::Glue> = if split.is_empty() {
+        glue.iter().filter(|g| unplaced(g)).cloned().collect()
+    } else {
+        Vec::new()
+    };
+    let glued = if glue.is_empty() {
+        None
+    } else {
+        crate::intersect::glued_seams(&ops, &glue, m).ok()
+    };
+    let table = table::build_capped(&ops, table::Scope::Operands, pair, None, glued.as_ref(), m)
+        .map_err(named)?;
     let pieces = crate::split::split_all(&ops, &table, m).map_err(named)?;
     let (kept, built) = if sheet {
         // Only the sheet's pieces are kept, by their class against the
@@ -581,7 +634,7 @@ mod wrap_tests {
         }];
         let (wb, wj) = boolean(OpKey(3), BooleanOp::Subtract, &a, &tools).unwrap();
         let (db, dj) = crate::work::run(&Work::unlimited(), |m| {
-            boolean_neutral_in(OpKey(3), BooleanOp::Subtract, &a, &tools, None, m)
+            boolean_neutral_in(OpKey(3), BooleanOp::Subtract, &a, &tools, None, &[], m)
         })
         .unwrap();
         assert_eq!(encode_journal(&wj), encode_journal(&dj));
