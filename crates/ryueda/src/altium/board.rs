@@ -647,6 +647,21 @@ fn home(design: &crate::import::model::Design, path: Vec<Key>) -> Option<Vec<Key
 
 /// Each component's designator on the board: its designator text's
 /// (a `WideStrings6` text when it names one), by component index.
+/// A board string's rotation as ryueda stores it (#1814, ryueda 26.B).
+/// ryueda draws a drawing on a bottom layer turned, then mirrored
+/// (`M·R(θ)`: `board::drawing` negates the turn under a mirroring place);
+/// Altium's mirrored string is mirrored, then turned (`R(θ)·M`, its box
+/// hanging from its lower right, as `text::from_corner` takes it). The
+/// two agree at 0° and 180° and differ by a half turn at 90° and 270°,
+/// so a bottom string's turn is stored negated: `M·R(−θ) = R(θ)·M`.
+pub(crate) fn drawn_rotation(rot: i64, bottom: bool) -> i64 {
+    if bottom {
+        (-rot).rem_euclid(360_000)
+    } else {
+        rot
+    }
+}
+
 pub fn designators(doc: &PcbDoc) -> BTreeMap<usize, String> {
     let mut out = BTreeMap::new();
     for (_, _, pre, p) in &doc.prims {
@@ -2236,6 +2251,7 @@ fn shapes(
                     let corner = [nm(at[0], r), nm(at[1], r)];
                     let centre =
                         crate::board::text::from_corner(&t, corner, rot, [s, h], *mirrored);
+                    let drawn = drawn_rotation(rot, l.ends_with(".bottom"));
                     b.drawings.insert(
                         Key::new("drawing", format!("text:{layer}:{},{}:{t}", at[0], at[1])),
                         Graphic {
@@ -2243,7 +2259,7 @@ fn shapes(
                             shape: Shape::Text {
                                 text: t,
                                 at: centre,
-                                rotation_mdeg: rot,
+                                rotation_mdeg: drawn,
                                 size_nm: [s, s],
                                 thickness_nm: stroke,
                                 hidden: false,
@@ -2929,6 +2945,57 @@ mod tests {
             .angle(120.0),
             270.0
         );
+    }
+
+    /// #1814: Altium's bottom string reads mirrored, then turned (its
+    /// first glyph toward `R(θ)·(+1, 0)` from its centre: the mirrored
+    /// string runs leftward from its lower-right corner); a top string's
+    /// first glyph lies toward `R(θ)·(−1, 0)`. "W." has its ink in its
+    /// first glyph, so the ink's mean says which end that is.
+    #[test]
+    fn a_bottom_strings_first_glyph_is_where_altium_turns_it() {
+        use crate::footprint::{Graphic, Shape as Drawn};
+        let ink = |layer: &str, rot: i64| {
+            let g = Graphic {
+                layer: layer.into(),
+                shape: Drawn::Text {
+                    text: "W.".into(),
+                    at: [0, 0],
+                    rotation_mdeg: drawn_rotation(rot, layer.ends_with(".bottom")),
+                    size_nm: [1_000_000, 1_000_000],
+                    thickness_nm: 150_000,
+                    hidden: false,
+                },
+            };
+            let (shape, _) = crate::board::drawing::shape(&g).unwrap();
+            let (mut x, mut y, mut n) = (0.0, 0.0, 0.0);
+            for part in &shape.parts {
+                let one = ryu_board::shape::Shape {
+                    parts: vec![part.clone()],
+                    ..Default::default()
+                };
+                if let Some(b) = one.bounds() {
+                    x += (b.min.x + b.max.x) as f64 / 2.0;
+                    y += (b.min.y + b.max.y) as f64 / 2.0;
+                    n += 1.0;
+                }
+            }
+            [x / n, y / n]
+        };
+        for (deg, c, s) in [
+            (0i64, 1.0, 0.0),
+            (90, 0.0, 1.0),
+            (180, -1.0, 0.0),
+            (270, 0.0, -1.0),
+        ] {
+            let bottom = ink("silk.bottom", deg * 1000);
+            assert!(
+                bottom[0] * c + bottom[1] * s > 0.0,
+                "bottom at {deg}°: ink {bottom:?}"
+            );
+            let top = ink("silk.top", deg * 1000);
+            assert!(top[0] * c + top[1] * s < 0.0, "top at {deg}°: ink {top:?}");
+        }
     }
 
     /// A footprint's text placed on top and on the bottom comes back to one
