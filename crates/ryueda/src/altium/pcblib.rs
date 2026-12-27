@@ -1320,7 +1320,10 @@ pub fn to_footprint(
                     size_nm,
                     thickness_nm: stroke,
                     hidden: false,
-                    mirrored: None,
+                    // Its own mirror in the footprint's front form
+                    // (#1814): a bottom part's mirrored text (Altium's
+                    // way for back silk) is the front's plain text.
+                    mirrored: (*mirrored != *flipped).then_some(true),
                 };
                 match text.to_ascii_lowercase().as_str() {
                     ".designator" => f.fields.reference = Some(field),
