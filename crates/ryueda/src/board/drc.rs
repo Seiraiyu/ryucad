@@ -4785,6 +4785,7 @@ const SCOPED: &[Code] = &[
     Code::DesignatorUnderPart,
     Code::SilkOffBoard,
     Code::DrcConnectOffCentre,
+    Code::PcbIdiomApart,
 ];
 
 /// The codes the regional rules make (ryueda 16.D): their verdicts turn
@@ -4792,7 +4793,7 @@ const SCOPED: &[Code] = &[
 /// such a finding while nothing it names is dirty and its `details.at`
 /// lies beyond every mark grown by its `details.reach_nm`; the rule
 /// judges again exactly those places ([`Scope::near`]).
-pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver];
+pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver, Code::PcbDecapFar];
 
 /// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
 /// finding with no place never does.
@@ -6655,6 +6656,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) erc: crate::erc::Config,
     /// The board's lint preferences (ryueda 16.H): its rules' thresholds.
     pub(crate) lint: super::lint::Prefs,
+    /// The design's idiom parts and the pins they serve (ryueda 16.H's
+    /// placement lint), from the project's memo.
+    pub(crate) served: Arc<Vec<super::picmd::Served>>,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -7160,6 +7164,7 @@ pub(crate) fn check_edit(
         design: &file.design,
         erc: crate::erc::config(p),
         lint: super::lint::prefs(b),
+        served: super::picmd::served(p, &netlist),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.

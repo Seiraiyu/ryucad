@@ -680,6 +680,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
         &["board", "document", "describe"],
     ),
     ("board.document.lint", &["board", "document", "lint"]),
+    ("board.lint", &["board", "lint"]),
     ("board.document.edit", &["board", "document", "edit"]),
     ("board.document.layout", &["board", "document", "layout"]),
     ("board.document.render", &["board", "document", "render"]),

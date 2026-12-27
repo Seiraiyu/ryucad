@@ -156,6 +156,29 @@ pub struct Copper {
 
 /// `net`'s copper at `cell`.
 pub fn copper(s: &BoardShapes, st: &Stackup, net: &str, t_mc: i64, cell: i64) -> Copper {
+    copper_in(s, st, net, t_mc, cell, None)
+}
+
+/// [`copper`] within `window` when one is given (ryueda 16.H's lint): the
+/// pads, tracks and vias whose boxes meet it, and the pours cut to it. A
+/// subset of the net's copper holding all of it in the window, so a way
+/// through it no longer than the window's margin around its ends is the
+/// shortest way through the whole net's.
+pub fn copper_in(
+    s: &BoardShapes,
+    st: &Stackup,
+    net: &str,
+    t_mc: i64,
+    cell: i64,
+    window: Option<ryu_board::geom::Rect>,
+) -> Copper {
+    let meets = |b: Option<ryu_board::geom::Rect>| match (window, b) {
+        (Some(w), Some(b)) => {
+            b.min.x <= w.max.x && w.min.x <= b.max.x && b.min.y <= w.max.y && w.min.y <= b.max.y
+        }
+        (Some(_), None) => false,
+        (None, _) => true,
+    };
     let n = s.n();
     let r = rho(t_mc);
     let th = thicknesses(st);
@@ -168,13 +191,21 @@ pub fn copper(s: &BoardShapes, st: &Stackup, net: &str, t_mc: i64, cell: i64) ->
         for p in s
             .pads
             .iter()
-            .filter(|p| p.net.as_deref() == Some(net) && p.on(l, n))
+            .filter(|p| p.net.as_deref() == Some(net) && p.on(l, n) && meets(p.copper.bounds()))
         {
             parts.extend(ryu_copper::poly::flatten_shape(&p.copper, &opts));
         }
         for pour in s.pours.iter().filter(|x| x.net == net && x.layer == l) {
-            for region in &pour.regions {
-                parts.extend(ryu_copper::poly::flatten_shape(region, &opts));
+            for region in pour.regions.iter().filter(|r| meets(r.bounds())) {
+                let flat = ryu_copper::poly::flatten_shape(region, &opts);
+                match window {
+                    Some(w) => parts.extend(
+                        flat.into_iter()
+                            .map(|(p, r)| (p, ryu_copper::poly::clip(&r, w)))
+                            .filter(|(_, r)| !r.rings.is_empty()),
+                    ),
+                    None => parts.extend(flat),
+                }
             }
         }
         if parts.is_empty() {
@@ -191,6 +222,20 @@ pub fn copper(s: &BoardShapes, st: &Stackup, net: &str, t_mc: i64, cell: i64) ->
     for t in s.tracks.iter().filter(|t| t.net == net) {
         let l = t.layer.index(n).unwrap_or(0);
         let edges = super::pairs::edges(t);
+        if window.is_some() {
+            let half = t.width_nm / 2 + 1;
+            let b = edges
+                .iter()
+                .map(ryu_board::geom::Rect::of_edge)
+                .reduce(ryu_board::geom::Rect::union)
+                .map(|r| ryu_board::geom::Rect {
+                    min: Point::new(r.min.x - half, r.min.y - half),
+                    max: Point::new(r.max.x + half, r.max.y + half),
+                });
+            if !meets(b) {
+                continue;
+            }
+        }
         let mut path: Vec<Point> = edges.first().map(Edge::start).into_iter().collect();
         path.extend(edges.iter().map(Edge::end));
         tracks.push((t.id.to_string(), l, t.width_nm));
@@ -204,7 +249,13 @@ pub fn copper(s: &BoardShapes, st: &Stackup, net: &str, t_mc: i64, cell: i64) ->
     let mut barrels = Vec::new();
     let mut vias = Vec::new();
     let mut spans = Vec::new();
-    for v in s.vias.iter().filter(|v| v.net == net) {
+    for v in s.vias.iter().filter(|v| {
+        v.net == net
+            && meets(Some(ryu_board::geom::Rect {
+                min: Point::new(v.at.x - v.diameter_nm / 2, v.at.y - v.diameter_nm / 2),
+                max: Point::new(v.at.x + v.diameter_nm / 2, v.at.y + v.diameter_nm / 2),
+            }))
+    }) {
         let layers: Vec<usize> = (v.from..=v.to).collect();
         let annulus = std::f64::consts::PI * (v.drill_nm + PLATING_NM) as f64 * PLATING_NM as f64;
         let lens: Vec<f64> = layers

@@ -6,6 +6,7 @@
 //! board's preferences, `boards/<b>/lint.json`. DRC holds the hard rules;
 //! lint never fails `check` unless a preference makes a rule an error.
 
+pub mod cmd;
 pub(crate) mod placement;
 pub(crate) mod planes;
 pub(crate) mod routing;

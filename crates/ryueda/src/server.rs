@@ -3301,6 +3301,20 @@ fn dispatch(
         Request::BoardDrc {
             board, codes, si, ..
         } => crate::board::cmd::drc(session, &board, &codes, si),
+        Request::BoardLint {
+            board,
+            region,
+            codes,
+            explain,
+            brief,
+        } => crate::board::lint::cmd::lint(
+            session,
+            &board,
+            region.as_deref(),
+            &codes,
+            explain.as_deref(),
+            brief,
+        ),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board, builtin } => {
             crate::board::rulecmd::show(session.project(), &board, builtin)

@@ -184,6 +184,7 @@ impl Request {
             | Request::BoardHoleAdd { board, .. }
             | Request::BoardHoleDelete { board, .. }
             | Request::BoardDrc { board, .. }
+            | Request::BoardLint { board, .. }
             | Request::BoardRulesShow { board, .. }
             | Request::BoardRulesSet { board, .. }
             | Request::BoardRulesUnset { board, .. }
@@ -1725,6 +1726,23 @@ pub enum Request {
         holes: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
+    },
+    /// A board's lint findings and score (ryueda 16.H), in a region or of
+    /// codes; with `explain`, one rule.
+    #[serde(rename = "board.lint")]
+    BoardLint {
+        /// Answer with counts and the first findings.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region: Option<String>,
+        /// Only findings of these codes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explain: Option<String>,
     },
     /// A board's DRC findings; `check_failed` when one is an error.
     #[serde(rename = "board.drc")]
@@ -4197,7 +4215,7 @@ pub const OWN_DRY: [&str; 13] = [
 ];
 
 /// Reads whose own `brief` field is theirs.
-const OWN_BRIEF: [&str; 3] = ["board.drc", "sim.run", "check"];
+const OWN_BRIEF: [&str; 4] = ["board.drc", "board.lint", "sim.run", "check"];
 
 impl Call {
     /// Reads a request and its preview from its method and params.
@@ -4274,7 +4292,7 @@ impl Call {
         if brief && !writes && !own_brief {
             return Err(Error::new(
                 Code::InvalidParam,
-                "--brief is for writes, board drc, sim run and check",
+                "--brief is for writes, board drc, board lint, sim run and check",
             )
             .with("flag", "--brief"));
         }

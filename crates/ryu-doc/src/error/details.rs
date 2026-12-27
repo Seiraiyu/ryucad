@@ -822,6 +822,12 @@ details! {
         key("loop_nm", Num, "The loop: the supply half plus the return half, in nanometres."),
         key("supply_nm", Num, "From the served pin to the capacitor, along the copper."),
         key("return_nm", Num, "From the capacitor's other pad to its nearest via on that net."),
+        key("at", Arr, "The served pin's pad: `[x, y]`, nanometres."),
+        key(
+            "reach_nm",
+            Num,
+            "How far from `at` the loop was measured, in nanometres: an edit nearer judges it again.",
+        ),
     ],
     PcbIdiomApart => [
         key("board", Str, "The board."),

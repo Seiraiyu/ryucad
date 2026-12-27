@@ -3301,6 +3301,26 @@ enum BoardCmd {
     /// out by ryueda, edited by ops, exported as PDF, SVG and DXF.
     #[command(subcommand)]
     Document(DocumentCmd),
+    /// Board lint (ryueda 16.H): soft findings about the board's quality
+    /// (placement, routing, planes, silk), each with its points, and the
+    /// board's score, 100 less the points spread over its parts, and each
+    /// region's. Never fails: DRC holds the hard rules.
+    Lint {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// Only a region's findings and score: a room's ID, or a block's
+        /// (`block:<path>`).
+        #[arg(long)]
+        region: Option<String>,
+        /// Only findings of this code; repeat for more. The score stays
+        /// the board's.
+        #[arg(long = "code")]
+        codes: Vec<String>,
+        /// One rule: its words, weight and unit, and each parameter's
+        /// default and this board's value.
+        #[arg(long, value_name = "CODE")]
+        explain: Option<String>,
+    },
     /// Routed lengths (ryueda 8.C).
     ///
     /// Each net's longest pad-to-pad path along its tracks' centrelines,
@@ -8936,6 +8956,18 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             board: board.clone().into(),
             holes: holes.clone(),
             expected_revision: expect.expect.clone(),
+        },
+        Command::Board(BoardCmd::Lint {
+            board,
+            region,
+            codes,
+            explain,
+        }) => Request::BoardLint {
+            brief: false,
+            board: board.clone().into(),
+            region: region.clone(),
+            codes: codes.clone(),
+            explain: explain.clone(),
         },
         Command::Board(BoardCmd::Drc {
             board,

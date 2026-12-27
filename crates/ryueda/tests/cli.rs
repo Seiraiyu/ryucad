@@ -31844,3 +31844,93 @@ fn net_wire_force_draws_a_long_wire_and_keeps_it() {
     let v = p.ok(&["place", "breakout", "--move", "shift J1 up 1"]);
     held(&v);
 }
+
+/// Board lint's placement rules on the buck (ryueda 16.H Task 4): every
+/// decoupling loop PI measures between lint's 5 mm and PI's 10 mm is
+/// `pcb_decap_far`, with PI's very halves (C1's 6.56 mm), and none other
+/// (C2's 4.46 mm, C3's 2.50 mm); C5, the schematic's series termination
+/// of U1/6, stands 5.09 mm from it (`pcb_idiom_apart`) until moved 0.4 mm
+/// nearer.
+#[test]
+fn board_lint_finds_decoupling_and_idioms_apart() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let pi = p.ok(&["board", "pi", "run", id]);
+    let lint = p.ok(&["board", "lint", id]);
+    let of = |v: &Value, code: &str| -> Vec<Value> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let mut want: Vec<(String, i64, i64, i64)> = pi["decoupling"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| (5_000_001..=10_000_000).contains(&c["loop_nm"].as_i64().unwrap()))
+        .map(|c| {
+            (
+                c["capacitor"].as_str().unwrap().to_owned(),
+                c["loop_nm"].as_i64().unwrap(),
+                c["supply_nm"].as_i64().unwrap(),
+                c["return_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    want.sort();
+    let mut got: Vec<(String, i64, i64, i64)> = of(&lint, "pcb_decap_far")
+        .iter()
+        .map(|f| {
+            let d = &f["details"];
+            (
+                d["capacitor"].as_str().unwrap().to_owned(),
+                d["loop_nm"].as_i64().unwrap(),
+                d["supply_nm"].as_i64().unwrap(),
+                d["return_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(got, want, "{lint}");
+    assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["C1"]);
+    let f = &of(&lint, "pcb_decap_far")[0];
+    assert_eq!(
+        (
+            &f["details"]["pin"],
+            &f["details"]["points"],
+            &f["details"]["limit"]
+        ),
+        (&json!("U1/2"), &json!(5), &json!(5_000_000))
+    );
+    let c5 = |v: &Value| -> Vec<Value> {
+        of(v, "pcb_idiom_apart")
+            .into_iter()
+            .filter(|f| f["details"]["part"] == "C5")
+            .collect()
+    };
+    let f = &c5(&lint)[0];
+    assert_eq!(
+        (
+            &f["details"]["kind"],
+            &f["details"]["serves"],
+            &f["details"]["points"]
+        ),
+        (&json!("series_termination"), &json!("U1/6"), &json!(3))
+    );
+    let d = f["details"]["distance_nm"].as_i64().unwrap();
+    assert!((5_000_001..5_200_000).contains(&d), "{f}");
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C5",
+        "--at",
+        "22.0,7.3",
+        "--allow-errors",
+    ]);
+    let lint = p.ok(&["board", "lint", id]);
+    assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
+}
