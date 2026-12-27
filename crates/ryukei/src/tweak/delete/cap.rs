@@ -45,6 +45,9 @@ pub(crate) fn cap(
         solid(key, body, &lay, &copied).ok_or_else(uncertain)??
     };
     let mut out = built.body.clone();
+    // Recipes on before the kept names go back, so each keeps its input's
+    // recipe, as booleans and blends do (#2085).
+    out.set_recipes(true);
     crate::sheet::name_copied(&mut out, body, &copied, &built);
     if !crate::check::check(&out).is_empty() {
         return Err(Error::Topology(TopologyError::Inconsistent));
