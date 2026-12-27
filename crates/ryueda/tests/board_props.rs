@@ -1164,6 +1164,7 @@ fn the_legaliser_finds_room_or_says_why() {
                     side: PlacementSide::Top,
                     constraints: &cs,
                     now: None,
+                    fields: &Default::default(),
                 },
             )
         };

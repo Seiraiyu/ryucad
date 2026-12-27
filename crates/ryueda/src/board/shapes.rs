@@ -1353,6 +1353,25 @@ pub(crate) fn part(
     (one.pads, one.courtyards.into_iter().next())
 }
 
+/// [`part`] and its designator as drawn, if it shows one on silk (ryueda
+/// 26.B, #1813: the legaliser judges a candidate's own designator).
+pub(crate) fn part_drawn(
+    board: &str,
+    o: &Occ,
+    f: &Footprint,
+    place: Place,
+    preset: &preset::Preset,
+    n: usize,
+    fields: &super::file::PartFields,
+) -> (Vec<PadInfo>, Option<CourtyardInfo>, Option<DesignatorInfo>) {
+    let one = one(board, o, f, place, preset, n, fields, None);
+    (
+        one.pads,
+        one.courtyards.into_iter().next(),
+        one.designators.into_iter().next(),
+    )
+}
+
 /// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
 /// at the origin on top: its layers, pads, holes, courtyard and keepouts,
 /// for `footprint render` and the lint. Its reference reads `REF**` and

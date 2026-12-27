@@ -1567,12 +1567,26 @@ pub fn place(
                     side: pl.side,
                     constraints: &pl.constraints,
                     now: had.as_ref().map(|h| h.at),
+                    fields: &pl.fields,
                 };
                 let found =
                     super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
                 pl.at = coord::point(&found["at"], unit)?;
-                legalised =
-                    Some(json!({"searched_nm": found["searched_nm"], "tried": found["tried"]}));
+                let mut l = json!({"searched_nm": found["searched_nm"], "tried": found["tried"]});
+                // Its designator moved clear where the part stands (#1813),
+                // written as --ref-at and --ref-rotation write it; a
+                // designator given on the board below stands instead.
+                if found.get("designator").is_some() && given(a, "ref_at_board").is_none() {
+                    let d = &found["designator"];
+                    let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
+                    r.at = Some([
+                        d["ref_at"][0].as_i64().unwrap_or(0),
+                        d["ref_at"][1].as_i64().unwrap_or(0),
+                    ]);
+                    r.rotation_mdeg = d["rotation_mdeg"].as_i64();
+                    l["designator"] = d.clone();
+                }
+                legalised = Some(l);
                 moved_from = had.as_ref().map(|h| h.at).filter(|from| *from != pl.at);
             }
         } else if had.is_none() {

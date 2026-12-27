@@ -18112,6 +18112,40 @@ fn a_designator_on_a_pad_is_refused_with_fixes_that_land_clean() {
     );
 }
 
+/// #1813: the legaliser's place passes the write guard. R2 near R1/2
+/// with no designator given lands where its default designator would
+/// cover R1's pads; the legaliser moves the designator to a clear site
+/// and says so, and the write needs no --allow-errors.
+#[test]
+fn a_legalised_place_passes_the_guard() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+    ]);
+    let l = &v["placed"][0]["legalised"];
+    assert_eq!(l["designator"]["moved"], true, "{v}");
+    let r2 = placement_of(&p, "main", "R2");
+    assert_eq!(
+        r2["fields"]["reference"]["at"], l["designator"]["ref_at"],
+        "the moved designator is written: {r2}"
+    );
+    // The board's other parts aren't placed, so DRC fails on those; R2's
+    // silk is clean.
+    let (_, v) = p.both_in("board", &["board", "drc", "main"]);
+    let d = &v["error"]["details"]["report"];
+    assert!(
+        !d["findings"].as_array().unwrap().iter().any(|x| {
+            x["refs"].as_array().unwrap().iter().any(|r| r == "main:R2")
+                && x["code"].as_str().unwrap().starts_with("silk")
+        }),
+        "{d}"
+    );
+}
+
 /// Placement by constraint from the CLI (ryueda 7.C): a part put near a
 /// pin by the legaliser, the constraint kept and judged; a part moved off
 /// it is a finding; re-placing keeps the constraint and the group; the

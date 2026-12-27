@@ -292,6 +292,9 @@ pub struct Ask<'a> {
     pub constraints: &'a [Constraint],
     /// Where the part is now, if it is placed.
     pub now: Option<[i64; 2]>,
+    /// The placement's field overrides: its designator is judged where
+    /// they put it, and one they place is never moved (#1813).
+    pub fields: &'a super::file::PartFields,
 }
 
 fn apart(a: Rect, b: Rect, d: i64) -> bool {
@@ -557,13 +560,25 @@ pub fn legalise(
     ask: &Ask,
 ) -> Result<Value> {
     let (sites, searched) = legal_sites(board, s, rules, preset, ask, 1)?;
-    let (p, tried) = sites[0];
-    Ok(json!({"at": [p.x, p.y], "searched_nm": searched, "tried": tried}))
+    let (p, tried, moved) = &sites[0];
+    let mut v = json!({"at": [p.x, p.y], "searched_nm": searched, "tried": tried});
+    if let Some(site) = moved {
+        v["designator"] = designator_json(site);
+    }
+    Ok(v)
+}
+
+/// A designator the legaliser moved, as answers say it (#1813).
+pub fn designator_json(site: &super::refsite::Site) -> Value {
+    json!({"ref_at": site.ref_at, "rotation_mdeg": site.rotation_mdeg, "moved": true})
 }
 
 /// Up to `count` places the legaliser takes (ryueda 17.B's site finder),
-/// in its order, each with how many candidates were tried to reach it,
-/// and how far it searched; `placement_no_room` when there is none.
+/// in its order, each with how many candidates were tried to reach it
+/// and the site its designator moved to, if it moved; and how far it
+/// searched; `placement_no_room` when there is none. A place is taken
+/// only when the part's own designator can stand there too (#1813): as
+/// drawn, or at refsite's first clear site unless the caller placed it.
 pub fn legal_sites(
     board: &str,
     s: &BoardShapes,
@@ -571,7 +586,7 @@ pub fn legal_sites(
     preset: &Preset,
     ask: &Ask,
     count: usize,
-) -> Result<(Vec<(Point, usize)>, i64)> {
+) -> Result<(Vec<(Point, usize, Option<super::refsite::Site>)>, i64)> {
     let o = ask.occ;
     let f = o.footprint.ok_or_else(|| {
         Error::new(
@@ -613,7 +628,9 @@ pub fn legal_sites(
     }
     let opts = BodyOptions::default();
     let n = s.n();
-    let fields = super::file::PartFields::default();
+    let fields = ask.fields;
+    // The designator was placed by the caller: it is judged, never moved.
+    let given = fields.reference.as_ref().is_some_and(|r| r.at.is_some());
     let place_at = |p: Point| Place {
         at: p,
         rot: Mdeg::new(ask.rotation_mdeg),
@@ -622,7 +639,7 @@ pub fn legal_sites(
     };
     // The part's copper radius about its origin.
     let (pads0, _) =
-        super::shapes::part(board, o, f, place_at(Point::new(0, 0)), preset, n, &fields);
+        super::shapes::part(board, o, f, place_at(Point::new(0, 0)), preset, n, fields);
     let r_part = union(pads0.iter().map(|p| &*p.copper))
         .bounds()
         .map_or(0, |b| {
@@ -695,11 +712,17 @@ pub fn legal_sites(
     });
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
-    let mut found: Vec<(Point, usize)> = Vec::new();
+    let mut found: Vec<(Point, usize, Option<super::refsite::Site>)> = Vec::new();
+    // What a designator must clear, built once, when one is first judged.
+    let mut world: Option<super::refsite::World> = None;
     for (tried, p) in cands.iter().enumerate() {
-        let (pads, court) = super::shapes::part(board, o, f, place_at(*p), preset, n, &fields);
+        let (pads, court, designator) =
+            super::shapes::part_drawn(board, o, f, place_at(*p), preset, n, fields);
         let copper = union(pads.iter().map(|x| &*x.copper));
-        let body = court.map(|c| c.shape).unwrap_or_else(|| copper.clone());
+        let body = court
+            .as_ref()
+            .map(|c| c.shape.clone())
+            .unwrap_or_else(|| copper.clone());
         let cb = Body::of_shape(&copper, &opts);
         let ok = ask
             .constraints
@@ -713,9 +736,33 @@ pub fn legal_sites(
             s, rules, &owner, ask.side, &pads, &body, &others, &rooms, &opts,
         ) {
             None => {
-                found.push((*p, tried + 1));
-                if found.len() >= count {
-                    break;
+                let moved = match &designator {
+                    None => Ok(None),
+                    Some(d) => {
+                        let w = world
+                            .get_or_insert_with(|| super::refsite::World::new(s, board, rules));
+                        match super::refsite::Own::drawn(d, &pads, court.as_ref()) {
+                            None => Ok(None),
+                            Some(own) if super::refsite::clear_at(w, rules, d, &own) => Ok(None),
+                            Some(_) if given => Err(()),
+                            Some(own) => super::refsite::sites_with(w, rules, d, &own, 1)
+                                .into_iter()
+                                .next()
+                                .map(Some)
+                                .ok_or(()),
+                        }
+                    }
+                };
+                match moved {
+                    Ok(site) => {
+                        found.push((*p, tried + 1, site));
+                        if found.len() >= count {
+                            break;
+                        }
+                    }
+                    Err(()) => {
+                        first_block.get_or_insert_with(|| "its own designator".into());
+                    }
                 }
             }
             Some(b) => {
@@ -738,6 +785,7 @@ pub fn legal_sites(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::file::PartFields;
     use crate::board::preset::JLC_2L;
     use crate::board::rules::Rules;
     use crate::board::testing::{MM, UM, board};
@@ -766,6 +814,11 @@ mod tests {
         )
     }
 
+    static NO_FIELDS: PartFields = PartFields {
+        reference: None,
+        value: None,
+    };
+
     fn rules() -> Rules {
         Rules::from_parts(std::sync::Arc::new(JLC_2L), None, Default::default())
     }
@@ -787,6 +840,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let at = v["at"]
@@ -837,6 +891,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let (sites, _) = legal_sites("b", &s, &rules(), &JLC_2L, &ask, 3).unwrap();
         assert_eq!(sites.len(), 3);
@@ -846,6 +901,96 @@ mod tests {
             sites.windows(2).all(|w| w[0].1 < w[1].1),
             "in the legaliser's order: {sites:?}"
         );
+    }
+
+    /// #1813: at the nearest clear spot, the part's own designator (R9,
+    /// 1.17 mm above its origin, r0402's default) would cover u2's pad.
+    /// The legaliser takes the spot and moves the designator to refsite's
+    /// first clear site; given a designator by the caller, it moves on.
+    fn with_u2_over_the_designator() -> (crate::footprint::Footprint, BoardShapes, Point) {
+        let fp = crate::footprint::tests::r0402();
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let p = {
+            let o = r(&fp);
+            let c = near_u1();
+            let fields = PartFields::default();
+            let ask = top_ask(&o, &c, &fields);
+            let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
+            Point::new(v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap())
+        };
+        s.smd(
+            "u2",
+            "1",
+            (p.x, p.y + 1_170 * UM),
+            (600 * UM, 600 * UM),
+            Some("c"),
+        );
+        (fp, s, p)
+    }
+
+    fn near_u1() -> [Constraint; 1] {
+        [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: MM,
+        }]
+    }
+
+    fn top_ask<'a>(o: &'a Occ<'a>, c: &'a [Constraint], fields: &'a PartFields) -> Ask<'a> {
+        Ask {
+            occ: o,
+            rotation_mdeg: 0,
+            side: PlacementSide::Top,
+            constraints: c,
+            now: None,
+            fields,
+        }
+    }
+
+    #[test]
+    fn a_candidates_own_designator_moves_to_a_clear_site() {
+        let (fp, s, p) = with_u2_over_the_designator();
+        let o = r(&fp);
+        let c = near_u1();
+        let fields = PartFields::default();
+        let v = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &fields)).unwrap();
+        assert_eq!(v["at"], json!([p.x, p.y]), "the same spot: {v}");
+        let d = &v["designator"];
+        assert_eq!(d["moved"], true, "{v}");
+        assert_ne!(d["ref_at"], json!([0, 1_170 * UM]), "{v}");
+        // Drawn where the answer puts it, the designator is clear.
+        let moved = PartFields {
+            reference: Some(super::super::file::FieldPlace {
+                at: Some([
+                    d["ref_at"][0].as_i64().unwrap(),
+                    d["ref_at"][1].as_i64().unwrap(),
+                ]),
+                rotation_mdeg: Some(d["rotation_mdeg"].as_i64().unwrap()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let again = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &moved)).unwrap();
+        assert_eq!(again["at"], v["at"], "{again}");
+        assert!(again["designator"].is_null(), "{again}");
+    }
+
+    #[test]
+    fn a_given_designator_is_never_moved() {
+        let (fp, s, p) = with_u2_over_the_designator();
+        let o = r(&fp);
+        let c = near_u1();
+        let given = PartFields {
+            reference: Some(super::super::file::FieldPlace {
+                at: Some([0, 1_170 * UM]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let v = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &given)).unwrap();
+        assert_ne!(v["at"], json!([p.x, p.y]), "the next spot: {v}");
+        assert!(v["designator"].is_null(), "{v}");
     }
 
     /// ryueda 16.E: R9 belongs in room power, asked near a pad just
@@ -869,6 +1014,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let free = {
             let mut t = s.clone();
@@ -918,6 +1064,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let at = |mut s: BoardShapes| {
             s.smd("u1", "7", (9 * MM, 5 * MM), (MM, MM), Some("a"))
@@ -954,6 +1101,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let first = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let x = first["at"][0].as_i64().unwrap();
@@ -1010,6 +1158,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let e = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap_err();
         assert_eq!(e.code, Code::PlacementNoRoom);
@@ -1024,6 +1173,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         assert_eq!(
             legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap_err().code,
@@ -1046,6 +1196,7 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: Some([10 * MM, 5 * MM]),
+            fields: &NO_FIELDS,
         };
         let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let x = v["at"][0].as_i64().unwrap();
@@ -1253,6 +1404,7 @@ mod tests {
             side,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
         };
         let e = legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Bottom), 1).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
