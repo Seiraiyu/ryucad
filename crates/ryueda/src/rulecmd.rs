@@ -396,11 +396,11 @@ fn counts(
         let Ok(laid) = crate::schem::lay(p, b, None, &[], ryusch::input::Relayout::None) else {
             continue;
         };
-        let (found, _) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &prefs);
+        let (found, _) = crate::schem::lint(&laid, &prefs);
         for f in found {
             *builtin.entry(f.code.to_string()).or_insert(0) += 1;
         }
-        let (found, _) = crate::rulelang::block_findings_with(p, b, &laid, &all);
+        let found = crate::rulelang::block_findings_with(p, b, &laid, &all);
         for f in found {
             if crate::correct::rule(&f.code).is_some() {
                 *builtin.entry(f.code.clone()).or_insert(0) += 1;
@@ -547,8 +547,14 @@ fn tried(session: &Session, writes: &crate::write::Writes, r: Option<&Rule>) -> 
     );
     let mut blocks = Vec::new();
     for (b, laid) in laid_blocks(p) {
-        let (f0, s0) = crate::rulelang::block_findings_with(p, b, &laid, &now);
-        let (f1, s1) = crate::rulelang::block_findings_with(p, b, &laid, &then);
+        let f0 = crate::rulelang::block_findings_with(p, b, &laid, &now);
+        let f1 = crate::rulelang::block_findings_with(p, b, &laid, &then);
+        // One lint for both: the layout is the same (#1892).
+        let (_, lint) = crate::schem::lint(&laid, &crate::lint::prefs(p));
+        let (s0, s1) = (
+            crate::rulelang::scored(lint.clone(), &f0),
+            crate::rulelang::scored(lint, &f1),
+        );
         let same = |a: &crate::rulelang::Found, b: &crate::rulelang::Found| {
             a.code == b.code && a.sheet == b.sheet && a.refs == b.refs
         };
@@ -625,7 +631,7 @@ pub fn test(p: &Project, rule_or_full: &Value) -> Result<Value> {
     };
     let mut findings = Vec::new();
     for (b, laid) in laid_blocks(p) {
-        let (found, _) = crate::rulelang::block_findings_with(p, b, &laid, &one);
+        let found = crate::rulelang::block_findings_with(p, b, &laid, &one);
         // The one rule's findings only, not the built-ins' that
         // judge_block adds (ryueda 18.E).
         findings.extend(
@@ -804,7 +810,7 @@ fn case(root: &std::path::Path, e: &crate::rulelang::Effective, name: &str) -> V
         let Ok(laid) = crate::schem::lay(&p, b, None, &[], ryusch::input::Relayout::None) else {
             continue;
         };
-        let (found, _) = crate::rulelang::block_findings_with(&p, b, &laid, &l);
+        let found = crate::rulelang::block_findings_with(&p, b, &laid, &l);
         got.extend(
             found
                 .into_iter()

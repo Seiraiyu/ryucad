@@ -1163,6 +1163,38 @@ thread_local! {
     pub(crate) static ENGINE_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+thread_local! {
+    /// How many times a layout was linted on this thread (tests): a scene
+    /// lints once, and the rules take its scores (ryueda 26.A, #1892).
+    pub(crate) static LINT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The lint of `laid` under `prefs`: its findings and its sheets' scores.
+/// Every lint of a layout in ryueda goes through here, so tests can
+/// count them ([`LINT_RUNS`]).
+pub fn lint(
+    laid: &Laid,
+    prefs: &ryusch::lint::Prefs,
+) -> (Vec<ryusch::lint::Finding>, Vec<ryusch::lint::Score>) {
+    LINT_RUNS.with(|n| n.set(n.get() + 1));
+    let _lint = crate::profile::stage("lint.whole");
+    ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs)
+}
+
+/// [`lint`] of one sheet, `sid`: its findings and its score (none when
+/// the layout has no such sheet), what the whole lint says of it. A view
+/// of one sheet lints only that sheet (ryueda 26.A, #1892).
+pub fn lint_sheet(
+    laid: &Laid,
+    prefs: &ryusch::lint::Prefs,
+    sid: &str,
+) -> (Vec<ryusch::lint::Finding>, Vec<ryusch::lint::Score>) {
+    LINT_RUNS.with(|n| n.set(n.get() + 1));
+    let _lint = crate::profile::stage("lint.sheet");
+    ryusch::lint::lint_sheet_with(&laid.built.input, &laid.outcome, prefs, sid)
+        .map_or_else(|| (Vec::new(), Vec::new()), |(f, s)| (f, vec![s]))
+}
+
 /// [`ryusch::engine::lay_out`], remembered by its input. The engine runs
 /// outside the lock: two threads asking at once may both run it, and
 /// both get the same outcome.
@@ -1205,7 +1237,9 @@ pub fn lay_restoring(
     relayout: ryusch::input::Relayout,
     restore: BTreeMap<String, ryusch::layout::Placed>,
 ) -> Result<Laid> {
+    let building = crate::profile::stage("schem.build");
     let mut built = build(p, b)?;
+    drop(building);
     built.input.restore = restore;
     let stored = match &b.layout {
         Some(Ok(l)) => Some(l.clone()),
@@ -1220,10 +1254,12 @@ pub fn lay_restoring(
         // A pin the file doesn't draw joined is connectivity the file
         // hasn't caught up with (stale), not a broken file; nor a label
         // saying a net's or pin's old name (`label_text`, plan 18.B).
+        let checking = crate::profile::stage("schem.check_stored");
         let broken: Vec<_> = ryusch::rules::check(&built.input, l)
             .into_iter()
             .filter(|v| !matches!(v.rule, "connected" | "label_text"))
             .collect();
+        drop(checking);
         if let Some(v) = broken.first() {
             invalid = Some(
                 Error::new(
@@ -1252,9 +1288,15 @@ pub fn lay_restoring(
     }
     built.input.moves = moves.to_vec();
     built.input.relayout = relayout;
+    let noting = crate::profile::stage("schem.notes");
     let unknown = fill_notes(p, b, &mut built.input);
+    drop(noting);
+    let keeping = crate::profile::stage("schem.kept");
     let mut outcome = lay_out_kept(&built.input).map_err(|r| refusal(&b.id, r))?;
+    drop(keeping);
+    let giving = crate::profile::stage("schem.give_way");
     give_way(&mut built.input, &mut outcome).map_err(|r| refusal(&b.id, r))?;
+    drop(giving);
     outcome.notes.extend(unknown);
     let stale = invalid.is_none()
         && instructions.is_none()
@@ -1414,8 +1456,18 @@ pub fn checked_findings(
     laid: &Laid,
     prefs: &ryusch::lint::Prefs,
 ) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
+    let (found, _) = crate::schem::lint(laid, prefs);
+    checked_findings_of(laid, prefs, found)
+}
+
+/// [`checked_findings`] of findings the caller's own `lint_with` gave
+/// under `prefs`, so a caller that wants the scores too lints once.
+pub fn checked_findings_of(
+    laid: &Laid,
+    prefs: &ryusch::lint::Prefs,
+    mut found: Vec<ryusch::lint::Finding>,
+) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
     use rayon::prelude::*;
-    let (mut found, _) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs);
     let before = found.clone();
     let mut order: Vec<usize> = (0..found.len())
         .filter(|i| !found[*i].fixes.is_empty())

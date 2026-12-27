@@ -321,6 +321,8 @@ pub fn answer(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     let Call { req, preview } = call;
+    // The whole request, printed last (ryueda 26.A's stage timings).
+    let _request = crate::profile::stage("request");
     // What the request's references were read as (ryueda 15.D).
     crate::refs::begin();
     // A write starts from the disk as it is, events late or not (#1373).
