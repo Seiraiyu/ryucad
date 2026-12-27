@@ -2130,9 +2130,10 @@ fn lint_at_scale_under_its_bars() {
     board_gen::age(&board);
     git(&board, &["init", "-q"]);
     let profile = dir.path().join("profile.txt");
+    let run = dir.path().join("run");
     let ryueda = warm_with(
         &board,
-        &dir.path().join("run"),
+        &run,
         dir.path(),
         vec![(
             "RYUEDA_PROFILE".to_owned(),
