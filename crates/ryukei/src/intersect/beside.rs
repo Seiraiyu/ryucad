@@ -793,8 +793,8 @@ fn outside(
 }
 
 /// The most parts [`box_off_face`] examines over one search's calls: a
-/// crossing's parts, which never sign, each ask it again, and each fails
-/// only at [`OFF_DEPTH`] (#1697's twin made 134,000 calls without it).
+/// crossing's parts, which never sign, each ask it again (#1697's twin
+/// asked 134,000 times without a cap).
 pub(crate) const OFF_PARTS: usize = 1 << 14;
 
 /// The deepest [`box_off_face`] quarters a part.
@@ -821,6 +821,23 @@ pub(crate) fn box_off_face(
     let Some(boundary) = boundary_of(body, face) else {
         return false;
     };
+    // A point of the face in the box settles it: no part holding that
+    // point could ever be left out, and quartering towards it would only
+    // end at [`OFF_DEPTH`]. Its vertices first (parts beside the shared
+    // vertex hold it), then each part's middle.
+    let holds = |p: Point3| {
+        let (lo, hi) = (bx.min(), bx.max());
+        (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y) && (lo.z..=hi.z).contains(&p.z)
+    };
+    let vertex_in = body.face_loops(face).any(|l| {
+        body.loop_fins(l).any(|fin| {
+            let e = &body.edges[body.fins[fin].edge];
+            holds(body.vertices[e.start].point) || holds(body.vertices[e.end].point)
+        })
+    });
+    if m.charge(1).is_err() || vertex_in {
+        return false;
+    }
     let periods = surface.periods();
     let sheet = Sheet::of(surface);
     let mut stack = vec![(parameter_box(body, face), 0u32)];
@@ -845,6 +862,14 @@ pub(crate) fn box_off_face(
         }
         let [[u0, u1], [v0, v1]] = c;
         let (um, vm) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+        if holds(surface.point(um, vm))
+            && matches!(
+                point_in_face(body, face, Point2::new(um, vm)),
+                Ok(Place::Inside)
+            )
+        {
+            return false;
+        }
         for q in [
             [[u0, um], [v0, vm]],
             [[um, u1], [v0, vm]],
