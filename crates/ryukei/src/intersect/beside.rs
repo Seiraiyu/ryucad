@@ -101,6 +101,7 @@ pub(crate) fn beside_in(
             cell,
             (rails, &[]),
             strip,
+            0.0,
             &|_| true,
             true,
             CELLS,
@@ -117,7 +118,8 @@ pub(crate) fn beside_in(
 
 /// [`beside`] for a face of a body, touching `other` along `edges` of
 /// its own and at `vertices` (the strip round a vertex is the ball of its
-/// radius): the box is the face's in its surface's parameter plane, the
+/// radius, excusing only parts certified within `ball_reach` of `other`,
+/// none where `other` has no implicit form; #1697): the box is the face's in its surface's parameter plane, the
 /// rails are the edges' pcurves on it, and parts of the box certified
 /// outside the face are left out too. A part is outside when the face's
 /// boundary doesn't pass through it (each fin's pcurve, by the boxes of
@@ -138,10 +140,22 @@ pub(crate) fn face_beside(
     edges: &[EdgeId],
     vertices: &[VertexId],
     strip: f64,
+    ball_reach: f64,
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
-    face_beside_skipping(body, face, other, edges, vertices, &[], strip, cells, m)
+    face_beside_skipping(
+        body,
+        face,
+        other,
+        edges,
+        vertices,
+        &[],
+        strip,
+        ball_reach,
+        cells,
+        m,
+    )
 }
 
 /// [`face_beside`] leaving out, too, every part whose certified box lies
@@ -158,6 +172,7 @@ pub(crate) fn face_beside_skipping(
     vertices: &[VertexId],
     skip: &[Box3],
     strip: f64,
+    ball_reach: f64,
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
@@ -202,6 +217,7 @@ pub(crate) fn face_beside_skipping(
         parameter_box(body, face),
         (&rails, &points),
         strip,
+        ball_reach,
         &keep,
         false,
         cells.min(CELLS),
@@ -239,6 +255,7 @@ pub(crate) fn face_keeps_off(
         other,
         parameter_box(body, face),
         (&[], &[]),
+        0.0,
         0.0,
         &keep,
         true,
@@ -327,6 +344,7 @@ fn rails_in(
         parameter_box(body, face),
         (rails, &[]),
         strip,
+        0.0,
         &keep,
         false,
         cells.min(CELLS),
@@ -434,6 +452,7 @@ pub(crate) fn face_off_ball(
         &ball,
         parameter_box(body, face),
         (&[], &[]),
+        0.0,
         0.0,
         &keep,
         true,
@@ -1067,6 +1086,7 @@ fn run(
     cell: Cell,
     (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
     strip: f64,
+    ball_reach: f64,
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
@@ -1080,6 +1100,7 @@ fn run(
             cell,
             (rails, points),
             strip,
+            ball_reach,
             keep,
             stop,
             cells,
@@ -1151,6 +1172,7 @@ fn signs(
     cell: Cell,
     (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
     strip: f64,
+    ball_reach: f64,
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
@@ -1172,21 +1194,32 @@ fn signs(
     let ends: Vec<Point3> = rails
         .iter()
         .flat_map(|&(c, [r0, r1])| [r0, r1].map(|t| surface.point_at(c, t)))
-        .chain(points.iter().copied())
         .collect();
-    let near_end = |c: Cell| {
+    // Whether every point of a part lies within `r` of one of `qs`.
+    let near = |qs: &[Point3], c: Cell, r: f64| {
+        if qs.is_empty() {
+            return false;
+        }
         let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
             return false;
         };
-        ends.iter().any(|q| {
+        qs.iter().any(|q| {
             let far = |k: usize, x: f64| (p[k].v.lo() - x).abs().max((p[k].v.hi() - x).abs());
             let q = q.to_array();
             let d2: f64 = (0..3).map(|k| far(k, q[k]) * far(k, q[k])).sum();
-            d2 <= strip * strip
+            d2 <= r * r
         })
     };
-    let within =
-        |c: Cell| covered(&pieces, c, 0, w[1]) || covered(&pieces, c, 1, w[0]) || near_end(c);
+    // Round a vertex only parts within `ball_reach` of it are excused
+    // (#1697, design 1763): its points touch by the touch rule. A tangent
+    // wedge's longer tip, out to the strip, may hold a crossing inside
+    // both faces, which a surface alone can't tell from a wedge.
+    let within = |c: Cell| {
+        covered(&pieces, c, 0, w[1])
+            || covered(&pieces, c, 1, w[0])
+            || near(&ends, c, strip)
+            || near(points, c, ball_reach)
+    };
     // A surface with no implicit form has no side to be on: every part is
     // certified apart from it instead, under the same share of its own
     // budget as `cells` is of [`CELLS`] (a search ending within a smaller
@@ -1957,14 +1990,25 @@ mod cone_tests {
             })
             .collect();
         let surface = &body.surfaces[body.faces[side].surface];
-        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, CELLS, &m).unwrap();
+        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, 0.0, CELLS, &m).unwrap();
         let none =
-            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, CELLS, &m).unwrap();
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, 0.0, CELLS, &m)
+                .unwrap();
         assert_eq!(plain, none);
         let all = Box3::new(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 3.0));
-        let skipped =
-            face_beside_skipping(&body, cap, surface, &edges, &[], &[all], 0.01, CELLS, &m)
-                .unwrap();
+        let skipped = face_beside_skipping(
+            &body,
+            cap,
+            surface,
+            &edges,
+            &[],
+            &[all],
+            0.01,
+            0.0,
+            CELLS,
+            &m,
+        )
+        .unwrap();
         assert_eq!(skipped, [false, false]);
     }
 

@@ -262,8 +262,20 @@ pub(crate) fn stop_plane(body: &Body, f: FaceId, h: &Held, m: &Meter) -> Option<
     };
     let d = margin(body, h);
     let plane = Surface::Plane(p);
-    let side =
-        |k: FaceId| face_beside(body, k, &plane, &[h.edge], &[], 2.0 * d, BESIDE_CELLS, m).ok();
+    let side = |k: FaceId| {
+        face_beside(
+            body,
+            k,
+            &plane,
+            &[h.edge],
+            &[],
+            2.0 * d,
+            0.0,
+            BESIDE_CELLS,
+            m,
+        )
+        .ok()
+    };
     let (sf, sg) = (side(f)?, side(g)?);
     if !opposite_sides(sf, sg) {
         return None;
