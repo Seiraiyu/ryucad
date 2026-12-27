@@ -31,6 +31,16 @@ drilled into the material from its top face, both picked by geometry
 {"part": "housing", "features": [{"id": "flange", "type": "box", "params": {"x": "80 mm", "y": "80 mm", "z": "10 mm"}, "placement": {"origin": ["-40 mm", "-40 mm", "0 mm"]}}, {"id": "boss", "type": "cylinder", "operation": "join", "targets": ["flange"], "params": {"radius": "25 mm", "height": "30 mm"}, "placement": {"origin": ["0 mm", "0 mm", "10 mm"]}}, {"id": "seat", "type": "hole", "form": "counterbore", "diameter": "30 mm", "counterbore": {"diameter": "40 mm", "depth": "12 mm"}, "depth": "through_all", "places": {"a": {"coaxial": "query:type=circle radius=25mm z=max", "face": "query:type=plane normal=+z z=max"}}}]}
 ```
 
+## A chamfer
+
+A chamfer's groups each name their `form` (`equal` with `d`; `distances`
+and `distance_angle` are in `ryucad docs blends`). The CLI fills in `equal`
+for you, but a request has to say it.
+
+```json op=part.ensure
+{"part": "plate", "features": [{"id": "base", "type": "box", "params": {"x": "40 mm", "y": "40 mm", "z": "10 mm"}}, {"id": "top-edges", "type": "chamfer", "groups": [{"form": "equal", "d": "1 mm", "edges": ["query:type=line z=10mm"]}]}]}
+```
+
 ## feature.add and feature.edit
 
 ```json op=feature.add
