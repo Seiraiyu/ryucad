@@ -3730,6 +3730,71 @@ pub(crate) mod tests {
     /// ryueda 25.A: [`unflash`] gives back the shapes as their pieces
     /// hold them. The same board with every via `keep` has the same
     /// entries (pours aside) and every via's copper on its whole span.
+    /// ryueda 25.A: flash's verdicts and places are found in parallel, and
+    /// come out in one order whatever the threads: the lists, what was
+    /// left out and where it stood, whole and on an edit, on one thread
+    /// and on eight.
+    #[test]
+    fn flash_is_the_same_on_any_number_of_threads() {
+        let (_d, p0, _) = placed();
+        let net = a_net(&p0);
+        let files = |x0: i64| -> Vec<(String, String)> {
+            let mut v: Vec<(String, String)> = (0..400i64)
+                .map(|i| {
+                    let unused = ["remove", "remove_keep_ends", "keep"][i as usize % 3];
+                    let (x, y) = (1_000_000 + i % 20 * 1_000_000, 1_000_000 + i / 20 * 1_000_000);
+                    (
+                        format!("boards/b/vias/v{i:03}.json"),
+                        format!(
+                            r#"{{"at":[{x},{y}],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"{unused}"}}"#
+                        ),
+                    )
+                })
+                .collect();
+            v.push((
+                "boards/b/tracks/t1.json".into(),
+                format!(
+                    r#"{{"format":2,"kind":"ryueda.track","layer":"in1","net":"{net}","points":[[{x0},1000000],[{},1000000]],"width_nm":200000}}"#,
+                    x0 + 3_000_000
+                ),
+            ));
+            v
+        };
+        let (_d1, p1, id) = placed_on(4, &files(1_000_000));
+        let (_d2, p2, _) = placed_on(4, &files(9_000_000));
+        let run = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let was = pieces(&p1, &p1.boards[&id], None).unwrap();
+                let old = assemble(&p1, &p1.boards[&id], &was, &[]).unwrap();
+                let b2 = &p2.boards[&id];
+                let now = pieces(&p2, b2, Some(&was)).unwrap();
+                let whole = assemble(&p2, b2, &now, &[]).unwrap();
+                let (edited, _, _, reflashed) =
+                    assemble_edit_with(&p2, b2, &was, &now, old.clone(), &Spans::of(&was), None)
+                        .unwrap();
+                assert!(old.flashed_off.len() > 200, "{}", old.flashed_off.len());
+                assert!(!reflashed.is_empty());
+                assert_eq!(edited.layers, whole.layers);
+                let said = |s: &BoardShapes| {
+                    format!(
+                        "{:?} {:?} {:?} {:?}",
+                        s.layers, s.flashed_off, s.vias, s.pads
+                    )
+                };
+                assert_eq!(said(&edited), said(&whole));
+                (said(&old), said(&edited), format!("{reflashed:?}"))
+            })
+        };
+        let one = run(1);
+        for _ in 0..4 {
+            assert!(run(8) == one, "eight threads flash as one does");
+        }
+    }
+
     #[test]
     fn unflash_gives_back_the_shapes_before_flash() {
         let (_d, p0, _) = placed();

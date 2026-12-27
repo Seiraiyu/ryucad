@@ -762,6 +762,48 @@ mod tests {
         assert_eq!(fills[1..6], [300_000, 300_000, 300_000, 900_000, 900_000]);
     }
 
+    /// ryueda 25.A: pads' places are kept by their position in the list,
+    /// so a part taken off or put back, which shifts every pad after it,
+    /// must look them up again: each place is a rebuild's.
+    #[test]
+    fn pads_places_follow_a_list_that_shifts() {
+        let (_d, p, id) = placed();
+        let net = crate::board::shapes::tests::a_net(&p);
+        let track = (
+            "boards/b/tracks/t1.json".to_owned(),
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[4000000,1000000]],"width_nm":250000}}"#
+            ),
+        );
+        let occs: Vec<String> = p.boards[&id]
+            .placements
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert!(occs.len() > 1);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let same = |live: &Live, p: &Project, what: &str| {
+            let fresh = crate::board::drc::check(p, &p.boards[&id]).unwrap();
+            let (a, b) = (&live.check().conn, &fresh.conn);
+            assert_eq!(a.built.layout.points, b.built.layout.points, "{what}");
+            assert_eq!(a.placed, b.placed, "{what}");
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+            a.placed.len()
+        };
+        let all = same(&live, &p, "as built");
+        for occ in &occs {
+            let (_d2, mut less, _) = placed_with(std::slice::from_ref(&track));
+            less.boards.get_mut(&id).unwrap().placements.remove(occ);
+            assert_eq!(
+                live.update(&less, &less.boards[&id]).unwrap(),
+                Update::Edited
+            );
+            assert!(same(&live, &less, occ) < all, "{occ}'s pads went");
+            assert_eq!(live.update(&p, &p.boards[&id]).unwrap(), Update::Edited);
+            assert_eq!(same(&live, &p, occ), all, "{occ}'s pads are back");
+        }
+    }
+
     #[test]
     fn an_edge_cut_that_changes_rebuilds_and_equals_a_rebuild() {
         use crate::board::shapes::tests::with_edge;

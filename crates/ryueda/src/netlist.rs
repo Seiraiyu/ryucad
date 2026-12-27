@@ -1567,6 +1567,22 @@ pub(crate) mod tests {
         let c = flattened(&q, &id("d")).unwrap();
         assert!(!std::sync::Arc::ptr_eq(&a, &c));
         assert_eq!(format!("{a:?}"), format!("{c:?}"));
+        // Its net index is kept beside it, the netlist's own (ryueda
+        // 25.A), and never outlives it.
+        let nets = |p: &Project| crate::board::route::nets(p, &id("d")).unwrap();
+        let x = nets(&p);
+        assert!(std::sync::Arc::ptr_eq(&x, &nets(&p)));
+        let of = |n: &Netlist| format!("{:?}", crate::netref::Index::of(n));
+        assert_eq!(format!("{x:?}"), of(&a));
+        let mut renamed = p.clone();
+        let conn = std::sync::Arc::make_mut(&mut renamed.conn);
+        for r in conn.rails.values_mut() {
+            r.item.as_mut().unwrap().name = "RENAMED".into();
+        }
+        let y = nets(&renamed);
+        assert!(!std::sync::Arc::ptr_eq(&x, &y));
+        assert!(x.find("RENAMED").unwrap().is_none());
+        assert_eq!(format!("{y:?}"), of(&flatten(&renamed, &id("d")).unwrap()));
         // A design that doesn't flatten keeps its refusal.
         assert!(flattened(&p, &id("nope")).is_err());
         assert!(flattened(&p, &id("nope")).is_err());
