@@ -94,6 +94,11 @@ pub(crate) struct Cdt {
     born: Vec<u32>,
     /// The origin of the triangles being made.
     origin: u32,
+    /// Whether an exact tie in the empty-circle test is broken by vertex
+    /// id ([`Cdt::incircle_by_id`]) everywhere it is asked, the restore
+    /// after a segment included. Off, a tie never flips. Points inserted
+    /// in id order make the same flips either way (ryukei 36.F, #1810).
+    by_id: bool,
 }
 
 impl Cdt {
@@ -121,6 +126,7 @@ impl Cdt {
             turn: 0,
             born: vec![0, 1],
             origin: 0,
+            by_id: false,
         }
     }
 
@@ -450,10 +456,55 @@ impl Cdt {
             self.point(tri.v[next(i)]),
             self.point(tri.v[prev(i)]),
         );
+        let inside = if self.by_id {
+            self.incircle_by_id([tri.v[i], tri.v[next(i)], tri.v[prev(i)], d])
+        } else {
+            incircle(a, b, c, self.point(d))
+        };
         let d = self.point(d);
-        incircle(a, b, c, d) == Sign::Positive
+        inside == Sign::Positive
             && orient2d(a, b, d) == Sign::Positive
             && orient2d(a, d, c) == Sign::Positive
+    }
+
+    /// `incircle` of four vertices, an exact tie broken by their ids: the
+    /// highest id is lifted highest off the paraboloid (a symbolic
+    /// perturbation), so the sign is that of its cofactor in the lifted
+    /// determinant, `a` → `+orient(b, c, d)`, `b` → `−orient(a, c, d)`,
+    /// `c` → `+orient(a, b, d)`, `d` → `−orient(a, b, c)`; where that is
+    /// zero (the other three collinear), the next id decides.
+    ///
+    /// Why it keeps today's triangles (ryukei 36.F, #1810): Lawson's flips
+    /// after an insert only ask about edges opposite the new vertex, `a`,
+    /// which has the highest id so far. `d` lies across `bc` from it, so
+    /// `orient(b, c, d)` is negative: no flip, as a tie never flipped. It
+    /// can't be zero, since `d` on circle `abc` and on line `bc` is `b` or
+    /// `c`. So inserting in id order decides every flip as before, and with
+    /// every tie broken, the Delaunay triangulation of a point set is one
+    /// set of triangles whatever the order the points go in.
+    pub(crate) fn incircle_by_id(&self, [a, b, c, d]: [u32; 4]) -> Sign {
+        let p = |v: u32| self.point(v);
+        let exact = incircle(p(a), p(b), p(c), p(d));
+        if exact != Sign::Zero {
+            return exact;
+        }
+        let negate = |s: Sign| match s {
+            Sign::Positive => Sign::Negative,
+            Sign::Negative => Sign::Positive,
+            Sign::Zero => Sign::Zero,
+        };
+        let mut lifted = [
+            (a, orient2d(p(b), p(c), p(d))),
+            (b, negate(orient2d(p(a), p(c), p(d)))),
+            (c, orient2d(p(a), p(b), p(d))),
+            (d, negate(orient2d(p(a), p(b), p(c)))),
+        ];
+        lifted.sort_by(|x, y| y.0.cmp(&x.0));
+        lifted
+            .iter()
+            .map(|&(_, s)| s)
+            .find(|&s| s != Sign::Zero)
+            .unwrap_or(Sign::Zero)
     }
 
     /// Lawson's flips after inserting a vertex: each entry is an edge
@@ -1163,5 +1214,71 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(build(), build());
+    }
+
+    /// The grid's points and a seeded scatter with segments, built in id
+    /// order (ryukei 36.F, #1810).
+    fn grid_and_scatter(by_id: bool) -> Vec<Cdt> {
+        let mut grid = square();
+        grid.by_id = by_id;
+        for i in 0..9 {
+            for j in 0..9 {
+                grid.insert(Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0))
+                    .unwrap();
+            }
+        }
+        let mut scatter = square();
+        scatter.by_id = by_id;
+        let mut seed = 2035;
+        let ids: Vec<u32> = (0..2000)
+            .map(|_| {
+                scatter
+                    .insert(Point2::new(lcg(&mut seed), lcg(&mut seed)))
+                    .unwrap()
+            })
+            .collect();
+        for w in ids.windows(2).step_by(11) {
+            let _ = scatter.insert_segment(w[0], w[1]);
+        }
+        vec![grid, scatter]
+    }
+
+    /// ryukei 36.F (#1810): points inserted in id order make the same
+    /// flips whether an exact tie is broken by id or never flips, so the
+    /// triangles, their corners and their slots are all the same.
+    #[test]
+    fn in_order_ties_are_ties_by_id() {
+        for (plain, by_id) in grid_and_scatter(false).iter().zip(&grid_and_scatter(true)) {
+            by_id.validate();
+            assert_eq!(plain.tris, by_id.tris);
+            assert_eq!(plain.points, by_id.points);
+        }
+    }
+
+    /// ryukei 36.F (#1810): the unit square's four corners, cocircular,
+    /// asked in several orders. A tie goes the way the
+    /// highest id's cofactor says: `a` → `+orient(b, c, d)`, `b` →
+    /// `−orient(a, c, d)`, `c` → `+orient(a, b, d)`, `d` →
+    /// `−orient(a, b, c)`.
+    #[test]
+    fn a_tie_by_id_follows_the_highest_id() {
+        let mut c = square();
+        // Ids 0-3 are the square's corners: (0,0) (1,0) (1,1) (0,1).
+        assert_eq!(
+            incircle(c.point(0), c.point(1), c.point(2), c.point(3)),
+            Sign::Zero
+        );
+        c.by_id = true;
+        // d (3) highest: outside, no flip.
+        assert_eq!(c.incircle_by_id([0, 1, 2, 3]), Sign::Negative);
+        // a (3) highest of [3, 0, 1, 2]: orient(0, 1, 2) is +.
+        assert_eq!(c.incircle_by_id([3, 0, 1, 2]), Sign::Positive);
+        // b (3) highest of [0, 3, 1, 2]: −orient(0, 1, 2) is −.
+        assert_eq!(c.incircle_by_id([0, 3, 1, 2]), Sign::Negative);
+        // c (3) highest of [1, 2, 3, 0]: +orient(1, 2, 0) is +.
+        assert_eq!(c.incircle_by_id([1, 2, 3, 0]), Sign::Positive);
+        // Off a tie, the exact sign.
+        let v = c.insert(Point2::new(0.5, 0.5)).unwrap();
+        assert_eq!(c.incircle_by_id([0, 1, 2, v]), Sign::Positive);
     }
 }
