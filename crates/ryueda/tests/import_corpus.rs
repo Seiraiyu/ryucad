@@ -3247,6 +3247,40 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
                 flags.get(&(alt_layer, text.to_owned())),
                 layer == "silk.bottom"
             );
+            // In two dimensions, 0.1 mm cells: Altium's ink against
+            // ryueda's as drawn, mirrored along the string, mirrored
+            // across it, and turned a half turn. The best says how
+            // ryueda's string differs from Altium's, if it does.
+            let (cols, rows) = (
+                ((2.0 * half[0]) / 0.1).ceil() as usize,
+                ((2.0 * half[1]) / 0.1).ceil() as usize,
+            );
+            let ra = strokes::raster(&a, at, deg, half, cols, rows);
+            let rr = strokes::raster(&r, at, deg, half, cols, rows);
+            let scores: Vec<(&str, f64)> = [
+                ("as drawn", false, false),
+                ("mirrored along", true, false),
+                ("mirrored across", false, true),
+                ("half turn", true, true),
+            ]
+            .into_iter()
+            .map(|(name, u, v)| {
+                (
+                    name,
+                    strokes::correlation(&ra, &strokes::flipped(&rr, cols, rows, u, v)),
+                )
+            })
+            .collect();
+            let best = scores.iter().max_by(|x, y| x.1.total_cmp(&y.1)).unwrap();
+            println!(
+                "  2D: best {} ({})",
+                best.0,
+                scores
+                    .iter()
+                    .map(|(n, c)| format!("{n} {c:.2}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             assert!(
                 across < 0.1,
                 "{layer} {text}: {across:.3} mm across from Altium's"
