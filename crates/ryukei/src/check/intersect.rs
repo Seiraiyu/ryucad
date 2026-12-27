@@ -497,11 +497,11 @@ fn face_off_edges(
 /// near the vertices: a can's rim tangent to its wall along the rim's
 /// edge with a third face, the wall's own edge running on from the vertex
 /// the other way (#302's CP_Radial, design 444). That face keeps off the
-/// other's surface outside strips round those edges and balls round the
-/// vertices ([`face_beside`], under `cells` parts; inside a ball, only
-/// parts within the reach of the other surface), and the other face
-/// keeps off the strips outside balls of two strips ([`face_off_edges`]).
-/// The faces' common points then lie within three strips of a vertex,
+/// other's surface outside strips round those edges and balls of the
+/// touch reach round the vertices ([`face_beside`], under `cells` parts),
+/// and the other face keeps off the strips outside balls of the touch
+/// reach ([`face_off_edges`]; two strips before #1697, design 1763).
+/// The faces' common points then lie within the touch reach of a vertex,
 /// where tangent wedges touch.
 fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter) -> bool {
     let vertices = shared_vertices(body, a, b);
@@ -1101,11 +1101,11 @@ fn shared_vertices(body: &Body, a: FaceId, b: FaceId) -> Vec<VertexId> {
 
 /// Whether two faces sharing vertices but no edge, which may touch at
 /// those vertices as tangent wedges do, are certified apart outside the
-/// balls round them as wide as the reach allows a tangent wedge
-/// ([`face_beside`]), one face keeping off the other's surface there.
-/// Inside a ball only parts certified within the reach of the other
-/// surface are excused: a crossing inside both faces past the reach is
-/// not (#1697, design 1763).
+/// balls of the touch reach round them ([`face_beside`]), one face
+/// keeping off the other's surface there. The balls were as wide as a
+/// tangent wedge's tip, `sqrt(2 × size × reach)`, until a crossing
+/// inside both faces past the reach was found excused in them (#1697,
+/// design 1763): a surface alone can't tell the two apart.
 fn apart_at_vertices(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter) -> bool {
     let shared = shared_vertices(body, a, b);
     if shared.is_empty() {

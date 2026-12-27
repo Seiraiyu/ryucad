@@ -117,9 +117,9 @@ pub(crate) fn beside_in(
 }
 
 /// [`beside`] for a face of a body, touching `other` along `edges` of
-/// its own and at `vertices` (the strip round a vertex is the ball of its
-/// radius, excusing only parts certified within `ball_reach` of `other`,
-/// none where `other` has no implicit form; #1697): the box is the face's in its surface's parameter plane, the
+/// its own and at `vertices` (round a vertex only the ball of radius
+/// `ball_reach`, the touch reach, is left out; #1697): the box is the
+/// face's in its surface's parameter plane, the
 /// rails are the edges' pcurves on it, and parts of the box certified
 /// outside the face are left out too. A part is outside when the face's
 /// boundary doesn't pass through it (each fin's pcurve, by the boxes of
