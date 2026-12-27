@@ -148,7 +148,7 @@
             "t1": "hole table of housing, 16 holes"
           },
           "findings": {},
-          "pdf": "5133598bc6ba6732053d56e55f824c3d2878b6ebea6402b0472a6190b6e0039c",
+          "pdf": "5b697606d8583813105150b4e83fc7fa995c3379c1e29763352d7aa1c8d39e13",
           "scores": {
             "s1": 100
           },
@@ -696,7 +696,7 @@
             "dwg_hole_uncalled": 2,
             "dwg_outside": 1
           },
-          "pdf": "1e83f5ecdef200f9f7892e374c97d7d3f9452681bb90c87a16bf3180ca833916",
+          "pdf": "c0a022b0f778c623869ebe27fa691bf2f0a8904ad0048d1e87386a122a5775bf",
           "scores": {
             "s1": 89
           },
@@ -827,7 +827,7 @@
           "findings": {
             "drawing_view_uncertain": 4
           },
-          "pdf": "c7f7301e348e93b179c1d1662e4b26ffbfc2a8527b4ceedbe8a214da8494da26",
+          "pdf": "ed872aff4b2cda20a2ec4a4b5b314e8bf782b002d940a1bd9fed709adb02be94",
           "scores": {
             "s1": 100
           },
@@ -836,8 +836,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 37,
-                "visible": 517
+                "uncertain": 42,
+                "visible": 521
               },
               "scale": "1:2",
               "type": "base"
@@ -847,7 +847,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 17,
-                "visible": 293
+                "visible": 290
               },
               "scale": "1:2",
               "type": "projected"
@@ -894,7 +894,7 @@
           "findings": {
             "drawing_view_uncertain": 1
           },
-          "pdf": "607cf4c22a544cc0a8651f2d5746bb21be1ce606820d61bc5a162169ca51a502",
+          "pdf": "1dffe3d05ee09e6754e8c7444d1debbab7dbe2167b25e2b78538644108be445f",
           "scores": {
             "s1": 100
           },
@@ -904,7 +904,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 680,
-                "visible": 67686
+                "visible": 67687
               },
               "scale": "1:2",
               "type": "base"
