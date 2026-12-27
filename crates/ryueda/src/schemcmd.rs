@@ -44,7 +44,7 @@ pub(crate) fn blocks<'a>(
 /// A block's summary after a layout: sheets with their scores, notes,
 /// findings and whether its file was stale or invalid.
 fn summary(p: &Project, b: &BlockFiles, laid: &Laid) -> Value {
-    let (findings, lint_scores) = crate::schem::lint(&laid, &crate::lint::prefs(p));
+    let (findings, lint_scores) = crate::schem::lint(laid, &crate::lint::prefs(p));
     // The rules' findings count, and cost their sheets, beside the lint's
     // (ryueda 18.D).
     let personal = crate::rulelang::layers::personal();
@@ -854,7 +854,7 @@ fn block_description(
     let rules = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
     // Every fix tried by a dry run first: those that don't hold aren't
     // offered. One lint gives the findings and the scores (#1892).
-    let (findings, lint_scores) = crate::schem::lint(&laid, &prefs);
+    let (findings, lint_scores) = crate::schem::lint(laid, &prefs);
     let (findings, checked, withheld) = schem::checked_findings_of(laid, &prefs, findings);
     let scores = crate::rulelang::scored(lint_scores, &rules);
     let mut d = ryusch::describe::describe(&laid.built.input, &laid.outcome, &findings, &scores);

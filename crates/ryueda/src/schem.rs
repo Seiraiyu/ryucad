@@ -1456,7 +1456,7 @@ pub fn checked_findings(
     laid: &Laid,
     prefs: &ryusch::lint::Prefs,
 ) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
-    let (found, _) = crate::schem::lint(&laid, prefs);
+    let (found, _) = crate::schem::lint(laid, prefs);
     checked_findings_of(laid, prefs, found)
 }
 
