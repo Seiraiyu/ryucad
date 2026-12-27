@@ -984,6 +984,51 @@ fn a_tapped_hole_threads_a_bore_already_there() {
 }
 
 #[test]
+fn a_tapped_hole_that_only_claims_a_bore_is_written() {
+    // A hole that drills nothing but threads a bore already there has an
+    // effect (#1463 a), so feature.add writes it without allow_no_effect
+    // (ryucad 57, #1944): alone, and beside a point that misses the part,
+    // whose feature_no_effect is then the only warning.
+    let (_dir, mut s) = block(20.0);
+    bore(&mut s, "bore", 2.5, 20.0);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "top", "ops": [
+            {"op": "add", "id": "off", "type": "point", "at": [100.0, 100.0]},
+            {"op": "add", "type": "fix", "a": "off"}]}),
+    );
+    let part = Id::parse("p", "part").unwrap();
+    for (id, points) in [("one", json!(["c"])), ("two", json!(["c", "off"]))] {
+        let v = must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": id, "sketch": "top",
+                   "points": points, "spec": "M6x1.0-6H THRU"}),
+        );
+        let r = s.rebuilt(&part).unwrap().clone();
+        let o = r.output(&Id::parse(id, "feature").unwrap()).unwrap();
+        assert_eq!(
+            o.applied().unwrap().claimed,
+            [0],
+            "{id}: c threads the bore"
+        );
+        assert!(!o.no_effect(), "{id}: {v}");
+        let points: Vec<&Value> = v["warnings"]
+            .as_array()
+            .map(|w| w.iter().map(|w| &w["point"]).collect())
+            .unwrap_or_default();
+        if id == "one" {
+            assert!(v.get("warnings").is_none(), "{v}");
+        } else {
+            assert_eq!(points, [&json!("off")], "{v}");
+            assert_eq!(v["warnings"][0]["code"], "feature_no_effect", "{v}");
+        }
+        must(&mut s, "feature.delete", json!({"part": "p", "id": id}));
+    }
+}
+
+#[test]
 fn a_bore_too_large_for_the_thread_is_still_no_effect() {
     let (_dir, mut s) = block(20.0);
     bore(&mut s, "bore", 3.0, 20.0);
