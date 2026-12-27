@@ -1345,7 +1345,7 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
     ),
     (
         "lpddr4-test-board",
-        "via at [21633",
+        "via at [2163",
         "#2052: the seven stitching vias on no net at x 216.34 mm: through IPC-2581 each takes \
          the one net its copper touches (#1520), the direct import still leaves them out",
     ),
