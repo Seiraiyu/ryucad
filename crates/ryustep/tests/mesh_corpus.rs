@@ -48,7 +48,10 @@ fn the_switchwire_toolhead_meshes_at_two_and_a_half_microns() {
     let (body, _, _) = opened.body(k, &opts).result.unwrap();
     assert_eq!(body.faces().count(), 718);
     let params = MeshParams::new(2.5e-6, 0.5);
-    // Within a budget: 6.8 M units on bc2 (31 s in release).
+    // Within a budget: 7.6 M units. Its mesh took 43 s in release on
+    // cox-worker-4 once large faces' domains went in a batch (ryukei 36.F,
+    // #1810), against 215 s before, run alternately on that box; 1,581,528
+    // triangles against 1,582,186.
     let w = Work::default().with_budget(20_000_000);
     let m = tessellate_with(&body, &params, &w).unwrap();
     // One face is a BadDomain fault at every chord (not #1602's).
