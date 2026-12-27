@@ -892,7 +892,7 @@ pub fn map(
         }
         let drawn = if head == "gr_text" {
             field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
-                layer: fl.layer,
+                layer: fl.layer.clone(),
                 shape: Shape::Text {
                     text: g.arg(0, "the text").unwrap_or("").to_owned(),
                     at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm),
@@ -900,7 +900,12 @@ pub fn map(
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
                     hidden: fl.hidden,
-                    mirrored: None,
+                    // Written only where it isn't its layer's way: back
+                    // silk reads mirrored, the rest doesn't (#1814).
+                    mirrored: {
+                        let m = super::footprint::mirror_word(g);
+                        (m != fl.layer.ends_with(".bottom")).then_some(m)
+                    },
                 },
             })
         } else {
@@ -1703,6 +1708,42 @@ mod tests {
         // Mirrored: left runs leftward from its place, right rightward.
         assert_eq!(at("m"), [c[0] - w / 2, c[1]]);
         assert_eq!(at("n"), [c[0] + w / 2, c[1]]);
+        // #1814: a text's own mirror is written only where it isn't its
+        // layer's way: back silk mirrored (as KiCad writes it) and front
+        // plain carry none.
+        let flag = |uuid: &str| {
+            let (_, g) = b
+                .drawings
+                .iter()
+                .find(|(k, _)| k.key == format!("gr_text:{uuid}"))
+                .unwrap();
+            match &g.shape {
+                Shape::Text { mirrored, .. } => *mirrored,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(flag("m"), None);
+        assert_eq!(flag("c"), None);
+        let items = [
+            text("bp", "10 5", "").replace("F.SilkS", "B.SilkS"),
+            text("fm", "10 5", "(justify mirror)"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        let flag = |uuid: &str| {
+            let (_, g) = b
+                .drawings
+                .iter()
+                .find(|(k, _)| k.key == format!("gr_text:{uuid}"))
+                .unwrap();
+            match &g.shape {
+                Shape::Text { mirrored, .. } => *mirrored,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(flag("bp"), Some(false), "unmirrored back silk");
+        assert_eq!(flag("fm"), Some(true), "mirrored front silk");
     }
 
     #[test]

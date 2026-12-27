@@ -24,8 +24,14 @@ fn flip_shape(s: &mut Shape) {
     for p in s.points_mut() {
         flip_point(p);
     }
-    if let Shape::Text { rotation_mdeg, .. } = s {
+    if let Shape::Text {
+        rotation_mdeg,
+        mirrored,
+        ..
+    } = s
+    {
         *rotation_mdeg = norm(-*rotation_mdeg);
+        *mirrored = unflipped(*mirrored);
     }
 }
 
@@ -89,6 +95,18 @@ fn flip(f: &mut Footprint) {
         flip_point(&mut fl.at);
         fl.rotation_mdeg = norm(-fl.rotation_mdeg);
         fl.layer = swap_side(&fl.layer);
+        fl.mirrored = unflipped(fl.mirrored);
+    }
+}
+
+/// A bottom part's text's own mirror in its footprint's front form
+/// (#1814): KiCad flips a part by mirroring its text, so the back's
+/// mirrored text (`Some(true)`, as KiCad writes it) is the front's plain
+/// one (absent), and an unmirrored one on the back is mirrored in front.
+fn unflipped(m: Option<bool>) -> Option<bool> {
+    match m {
+        Some(true) => None,
+        _ => Some(true),
     }
 }
 
@@ -192,6 +210,38 @@ mod tests {
         assert_eq!(f.pads, lib.pads);
         assert_eq!(f.graphics, lib.graphics);
         assert_eq!(f.name, "R_0402");
+    }
+
+    /// #1814: a part's text reads as KiCad's `mirror` says, in the
+    /// footprint's front form. KiCad flips a part by mirroring its text:
+    /// on a bottom part, mirrored back silk is the front's plain text (no
+    /// flag), and unmirrored back silk is mirrored in front. On a top
+    /// part a `mirror` is the footprint's own.
+    #[test]
+    fn a_parts_text_keeps_its_own_mirror_through_the_flip() {
+        let fp = |layer: &str, silk: &str, justify: &str| {
+            format!(
+                r#"(footprint "x" (layer "{layer}") (at 10 20)
+                  (property "Reference" "R1" (at 0 1 0) (layer "{silk}") (effects (font (size 1 1) (thickness 0.15)) {justify}))
+                  (fp_text user "T" (at 0 2 0) (layer "{silk}") (effects (font (size 1 1) (thickness 0.15)) {justify})))"#
+            )
+        };
+        for (layer, silk, justify, want) in [
+            ("B.Cu", "B.SilkS", "(justify mirror)", None),
+            ("B.Cu", "B.SilkS", "", Some(true)),
+            ("F.Cu", "F.SilkS", "", None),
+            ("F.Cu", "F.SilkS", "(justify mirror)", Some(true)),
+        ] {
+            let (f, _, _) = library_form(&read(&fp(layer, silk, justify), true));
+            let r = f.fields.reference.as_ref().unwrap();
+            assert_eq!(r.layer, "silk.top", "{layer} {justify}");
+            assert_eq!(r.mirrored, want, "{layer} {justify}: the field");
+            let t = f.graphics.values().find_map(|g| match &g.shape {
+                Shape::Text { mirrored, .. } => Some(*mirrored),
+                _ => None,
+            });
+            assert_eq!(t, Some(want), "{layer} {justify}: the text");
+        }
     }
 
     #[test]
