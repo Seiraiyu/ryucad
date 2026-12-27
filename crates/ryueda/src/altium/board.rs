@@ -647,18 +647,48 @@ fn home(design: &crate::import::model::Design, path: Vec<Key>) -> Option<Vec<Key
 
 /// Each component's designator on the board: its designator text's
 /// (a `WideStrings6` text when it names one), by component index.
+/// A board string's rotation as ryueda stores it (#1814, ryueda 26.B).
+/// ryueda draws a mirrored drawing turned, then mirrored (`M·R(θ)`:
+/// `board::drawing` negates the turn under a mirroring place); Altium's
+/// mirrored string is mirrored, then turned (`R(θ)·M`, its box hanging
+/// from its lower right, as `text::from_corner` takes it). The two agree
+/// at 0° and 180° and differ by a half turn at 90° and 270°, so a
+/// mirrored string's turn is stored negated: `M·R(−θ) = R(θ)·M`.
+pub(crate) fn drawn_rotation(rot: i64, mirrored: bool) -> i64 {
+    if mirrored {
+        (-rot).rem_euclid(360_000)
+    } else {
+        rot
+    }
+}
+
 pub fn designators(doc: &PcbDoc) -> BTreeMap<usize, String> {
+    placed_texts(doc, true)
+}
+
+/// Each component's comment as the board shows it (#1815).
+fn comments(doc: &PcbDoc) -> BTreeMap<usize, String> {
+    placed_texts(doc, false)
+}
+
+/// Each component's designator (`designator`) or comment string, the
+/// first its primitives hold.
+fn placed_texts(doc: &PcbDoc, designator: bool) -> BTreeMap<usize, String> {
     let mut out = BTreeMap::new();
     for (_, _, pre, p) in &doc.prims {
         let super::pcblib::Prim::Text {
             text,
             wide,
-            designator: true,
+            designator: d,
+            comment: c,
             ..
         } = p
         else {
             continue;
         };
+        if !(if designator { *d } else { *c }) {
+            continue;
+        }
         let Some(ci) = pre.component else { continue };
         let t = u32::try_from(*wide)
             .ok()
@@ -1204,6 +1234,7 @@ fn field_place(
         rotation_mdeg: Some(f.rotation_mdeg),
         hidden: Some(f.hidden || hidden),
         size_nm: Some(f.size_nm),
+        mirrored: f.mirrored,
     })
 }
 
@@ -1247,6 +1278,7 @@ pub fn footprints(
         BTreeMap::new();
     let mut keys = BTreeMap::new();
     let mut noted = super::pcblib::Noted::default();
+    let (placed_des, placed_com) = (designators(doc), comments(doc));
     for (ci, c) in doc.components.iter().enumerate() {
         let pattern = c.get("PATTERN").unwrap_or("").trim().to_owned();
         let mut params = Props::default();
@@ -1290,10 +1322,23 @@ pub fn footprints(
             *mends.entry(pattern.clone()).or_default() = mended;
         }
         // The designator's and comment's places are the placement's: one
-        // footprint however a designer moved them.
+        // footprint however a designer moved them, each box measured on
+        // the string this part shows, so its corner is Altium's (#1815).
+        let shown = super::pcblib::placed_fields(
+            &raw,
+            mech,
+            placed_des.get(&ci).map_or("", String::as_str),
+            placed_com.get(&ci).map_or("", String::as_str),
+        );
         let fields = crate::board::file::PartFields {
-            reference: field_place(&fp.fields.reference, !c.yes("NAMEON")),
-            value: field_place(&fp.fields.value, !c.yes("COMMENTON")),
+            reference: field_place(
+                &shown.reference.or_else(|| fp.fields.reference.clone()),
+                !c.yes("NAMEON"),
+            ),
+            value: field_place(
+                &shown.value.or_else(|| fp.fields.value.clone()),
+                !c.yes("COMMENTON"),
+            ),
         };
         let own = std::mem::take(&mut fp.fields);
         let base = format!("{board} {pattern}");
@@ -2236,6 +2281,11 @@ fn shapes(
                     let corner = [nm(at[0], r), nm(at[1], r)];
                     let centre =
                         crate::board::text::from_corner(&t, corner, rot, [s, h], *mirrored);
+                    // Turned as the string itself is mirrored, whatever its
+                    // layer; the flag written only where the string isn't
+                    // its layer's way (bottom silk reads mirrored, #1814).
+                    let drawn = drawn_rotation(rot, *mirrored);
+                    let own = (*mirrored != l.ends_with(".bottom")).then_some(*mirrored);
                     b.drawings.insert(
                         Key::new("drawing", format!("text:{layer}:{},{}:{t}", at[0], at[1])),
                         Graphic {
@@ -2243,10 +2293,11 @@ fn shapes(
                             shape: Shape::Text {
                                 text: t,
                                 at: centre,
-                                rotation_mdeg: rot,
+                                rotation_mdeg: drawn,
                                 size_nm: [s, s],
                                 thickness_nm: stroke,
                                 hidden: false,
+                                mirrored: own,
                             },
                         },
                     );
@@ -2931,11 +2982,116 @@ mod tests {
         );
     }
 
+    /// #1814: Altium's bottom string reads mirrored, then turned (its
+    /// first glyph toward `R(θ)·(+1, 0)` from its centre: the mirrored
+    /// string runs leftward from its lower-right corner); a top string's
+    /// first glyph lies toward `R(θ)·(−1, 0)`. "W." has its ink in its
+    /// first glyph, so the ink's mean says which end that is.
+    #[test]
+    fn a_bottom_strings_first_glyph_is_where_altium_turns_it() {
+        use crate::footprint::{Graphic, Shape as Drawn};
+        let ink = |layer: &str, rot: i64| {
+            let g = Graphic {
+                layer: layer.into(),
+                shape: Drawn::Text {
+                    text: "W.".into(),
+                    at: [0, 0],
+                    rotation_mdeg: drawn_rotation(rot, layer.ends_with(".bottom")),
+                    size_nm: [1_000_000, 1_000_000],
+                    thickness_nm: 150_000,
+                    hidden: false,
+                    mirrored: None,
+                },
+            };
+            let (shape, _) = crate::board::drawing::shape(&g).unwrap();
+            let (mut x, mut y, mut n) = (0.0, 0.0, 0.0);
+            for part in &shape.parts {
+                let one = ryu_board::shape::Shape {
+                    parts: vec![part.clone()],
+                    ..Default::default()
+                };
+                if let Some(b) = one.bounds() {
+                    x += (b.min.x + b.max.x) as f64 / 2.0;
+                    y += (b.min.y + b.max.y) as f64 / 2.0;
+                    n += 1.0;
+                }
+            }
+            [x / n, y / n]
+        };
+        for (deg, c, s) in [
+            (0i64, 1.0, 0.0),
+            (90, 0.0, 1.0),
+            (180, -1.0, 0.0),
+            (270, 0.0, -1.0),
+        ] {
+            let bottom = ink("silk.bottom", deg * 1000);
+            assert!(
+                bottom[0] * c + bottom[1] * s > 0.0,
+                "bottom at {deg}°: ink {bottom:?}"
+            );
+            let top = ink("silk.top", deg * 1000);
+            assert!(top[0] * c + top[1] * s < 0.0, "top at {deg}°: ink {top:?}");
+        }
+    }
+
     /// A footprint's text placed on top and on the bottom comes back to one
     /// centre (#1685). Altium places a string by its box's lower left, or
     /// its lower right when mirrored, as a bottom part's text is; the
     /// bottom part's frame is the board's mirror image, so `local_prim`
     /// says so (`flipped`) and the box hangs from that corner.
+    /// #1814: a footprint's text and fields keep their own mirror in the
+    /// footprint's front form: MIRROR on a part's own text is `true`; a
+    /// bottom part's mirrored text (its mirror-image frame, `flipped`) is
+    /// the front's plain text, and says nothing.
+    #[test]
+    fn a_footprints_text_keeps_its_own_mirror() {
+        use crate::altium::pcblib::{Mechanical, Noted, Prim, Raw, to_footprint};
+        use crate::footprint::Shape;
+        let text = |s: &str, mirrored: bool, flipped: bool, designator: bool| Prim::Text {
+            layer: 33,
+            at: [0, 0],
+            height: 393_700,
+            rotation: 0.0,
+            stroke: 1_000,
+            wide: -1,
+            text: s.into(),
+            mirrored,
+            comment: false,
+            designator,
+            flipped,
+        };
+        for (mirrored, flipped, want) in [
+            (true, false, Some(true)),
+            (false, false, None),
+            (true, true, None),
+            (false, true, Some(true)),
+        ] {
+            let raw = Raw {
+                name: "X".into(),
+                params: Props::default(),
+                wide: Vec::new(),
+                prims: vec![
+                    text("AB", mirrored, flipped, false),
+                    text(".Designator", mirrored, flipped, true),
+                ],
+            };
+            let (fp, _) = to_footprint(
+                &raw,
+                &Mechanical::default(),
+                &mut Rounding::default(),
+                &mut Noted::default(),
+            )
+            .unwrap();
+            let t = fp.graphics.values().find_map(|g| match &g.shape {
+                Shape::Text { mirrored, .. } => Some(*mirrored),
+                _ => None,
+            });
+            assert_eq!(t, Some(want), "text {mirrored} {flipped}");
+            let r = fp.fields.reference.as_ref().map(|f| f.mirrored);
+            assert_eq!(r, Some(want), "field {mirrored} {flipped}");
+        }
+    }
+
     #[test]
     fn a_placed_texts_corner_comes_back_to_one_centre() {
         use crate::altium::pcblib::{Mechanical, Noted, Prim, Raw, to_footprint};
@@ -3018,6 +3174,77 @@ mod tests {
                 (got[0] - want[0]).abs() <= 10 && (got[1] - want[1]).abs() <= 10,
                 "{centres:?}, not {want:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_placed_designators_corner_comes_back_by_its_own_length() {
+        // #1815: a board part's designator is measured on the string it
+        // shows, not on `REF**`, so its box's corner is where Altium put
+        // it whatever its length, top and bottom (within the 10 nm the
+        // check above allows: Altium's unit is 2.54 nm, and the size rounds).
+        use crate::altium::pcblib::{Mechanical, Prim, Raw, placed_fields};
+        let (h, stroke) = (393_700i32, 1_000i32);
+        let size = (f64::from(h - stroke) * 127.0 / 50.0).round() as i64;
+        let (c, th) = ([400_000.0, 200_000.0], 90.0f64);
+        let want = [1_016_000, 508_000];
+        for name in ["R1", "BAT1", "CONN123"] {
+            let l = crate::board::text::drawn_width(name, size) as f64 * 50.0 / 127.0;
+            for f in [
+                Frame {
+                    at: [1_000_000, 2_000_000],
+                    rot: 0.0,
+                    bottom: false,
+                },
+                Frame {
+                    at: [5_000_000, 2_000_000],
+                    rot: 90.0,
+                    bottom: true,
+                },
+            ] {
+                let tb = if f.bottom { f.rot - th } else { th + f.rot };
+                let cb = place(&f, c);
+                let (s, co) = (
+                    ryu_math::sin(tb.to_radians()),
+                    ryu_math::cos(tb.to_radians()),
+                );
+                let v = [
+                    if f.bottom { l / 2.0 } else { -l / 2.0 },
+                    -f64::from(h) / 2.0,
+                ];
+                let corner = [
+                    (f64::from(cb[0]) + v[0] * co - v[1] * s).round() as i32,
+                    (f64::from(cb[1]) + v[0] * s + v[1] * co).round() as i32,
+                ];
+                let p = Prim::Text {
+                    layer: if f.bottom { 34 } else { 33 },
+                    at: corner,
+                    height: h,
+                    rotation: tb.rem_euclid(360.0),
+                    stroke,
+                    wide: -1,
+                    text: ".Designator".into(),
+                    mirrored: f.bottom,
+                    comment: false,
+                    designator: true,
+                    flipped: false,
+                };
+                let raw = Raw {
+                    name: "X".into(),
+                    params: Props::default(),
+                    wide: Vec::new(),
+                    prims: vec![local_prim(&p, &f, &BTreeMap::new(), &BTreeMap::new())],
+                };
+                let got = placed_fields(&raw, &Mechanical::default(), name, "")
+                    .reference
+                    .unwrap_or_else(|| panic!("{name} {f:?}"));
+                assert_eq!(got.rotation_mdeg, 90_000, "{name} {f:?}");
+                assert!(
+                    (got.at[0] - want[0]).abs() <= 10 && (got.at[1] - want[1]).abs() <= 10,
+                    "{name} {f:?}: {:?}, not {want:?}",
+                    got.at
+                );
+            }
         }
     }
 
@@ -3243,6 +3470,87 @@ mod tests {
         assert_eq!(b.keepouts.len(), 3);
         assert_eq!(b.drawings.len(), 1);
         assert_eq!(b.drawings.values().next().unwrap().layer, "silk.top");
+    }
+
+    /// #1814: board text keeps its own mirror. An unmirrored string on
+    /// the bottom overlay says `mirrored: false` and is stored at its own
+    /// turn; a mirrored one there says nothing (its layer's way) and is
+    /// stored turned the other way; a mirrored one on the top says `true`.
+    /// Each keeps the centre its corner gives (`from_corner`).
+    #[test]
+    fn board_text_keeps_its_own_mirror() {
+        use crate::altium::pcblib::{Prefix, Prim};
+        use crate::footprint::Shape;
+        let pre = |layer: u8| Prefix {
+            layer,
+            flags: 0x0C,
+            net: None,
+            polygon: None,
+            component: None,
+        };
+        let text = |layer: u8, x: i32, s: &str, mirrored: bool| Prim::Text {
+            layer,
+            at: [x, 100_000],
+            height: 600_000,
+            rotation: 90.0,
+            stroke: 100_000,
+            wide: -1,
+            text: s.into(),
+            mirrored,
+            comment: false,
+            designator: false,
+            flipped: false,
+        };
+        let doc = PcbDoc {
+            prims: vec![
+                ("Texts6", 0, pre(34), text(34, 100_000, "P", false)),
+                ("Texts6", 1, pre(34), text(34, 2_000_000, "M", true)),
+                ("Texts6", 2, pre(33), text(33, 4_000_000, "T", true)),
+            ],
+            ..PcbDoc::default()
+        };
+        let mut b = empty_board();
+        shapes(
+            &doc,
+            &Layers::default(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut b,
+            "b",
+            &mut Vec::new(),
+            &mut Rounding::default(),
+        );
+        let r = &mut Rounding::default();
+        let (h, stroke) = (units::nm(600_000, r), units::nm(100_000, r));
+        let size = [(h - stroke).max(stroke), h];
+        for (s, x, layer, mirrored, flag, rot) in [
+            ("P", 100_000, "silk.bottom", false, Some(false), 90_000),
+            ("M", 2_000_000, "silk.bottom", true, None, 270_000),
+            ("T", 4_000_000, "silk.top", true, Some(true), 270_000),
+        ] {
+            let g = b
+                .drawings
+                .values()
+                .find(|g| matches!(&g.shape, Shape::Text { text, .. } if text == s))
+                .unwrap_or_else(|| panic!("{s}: {:?}", b.drawings));
+            assert_eq!(g.layer, layer, "{s}");
+            let corner = [units::nm(i64::from(x), r), units::nm(100_000, r)];
+            let Shape::Text {
+                at,
+                rotation_mdeg,
+                mirrored: m,
+                ..
+            } = &g.shape
+            else {
+                unreachable!()
+            };
+            assert_eq!((*m, *rotation_mdeg), (flag, rot), "{s}");
+            assert_eq!(
+                *at,
+                crate::board::text::from_corner(s, corner, 90_000, size, mirrored),
+                "{s}"
+            );
+        }
     }
 
     fn empty_board() -> crate::import::model::Board {

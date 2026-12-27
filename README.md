@@ -96,13 +96,13 @@ Each of these shares ryucad's files, sessions and CLI conventions, and has its o
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.1/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.2/install-ryueda.sh | sh
 curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.1/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.2/install-ryueda.ps1 | iex
 irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.ps1 | iex
 ```
 
@@ -145,10 +145,19 @@ The default build has no C++ dependency. OCCT and SMLib are used only behind `ry
 | [v0.10.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.10.0) | 2026-12-01 | Meshes shared across placements, following the agent's work in the window, typed error details, partial blend deletes, and NIST CTC 02's blends deleted in one operation |
 | [v0.11.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.11.0) | 2026-12-06 | Rotation like SolidWorks and SpaceMouse, Find in tree, Measure at parity with saved measurements and uncertainty marks, and ryueda's PCBA imported as an assembly |
 | [v0.11.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.11.1) | 2026-12-07 | Fixes: a PCBA part whose model is empty imports, and View > Panels runs to the window's bottom |
+| [v0.12.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.0) | 2026-12-13 | `check` finds thin walls and faces left too close, booleans with no effect pass with a warning, STEP exports say which features they skipped, and blend deletes that can't be done are refused faster |
+| [v0.12.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.1) | 2026-12-16 | Fixes: solved poses no longer leave float noise in Git, editing a base flange's sketch no longer panics, countersinks and counterbores keep a flange readable as sheet metal, and reliefs where four edge flanges meet |
+| [v0.12.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.2) | 2026-12-16 | A fix: the app draws every occurrence of nested inserts |
+| [v0.12.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.3) | 2026-12-17 | A fix: coloured bodies of more than about two million triangles no longer crash the app |
+| [v0.12.4](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.4) | 2026-12-22 | Fillet fixes: blends that stop at a free end, fillets past half an arc's radius, rails across kinks and smooth runs, and capped trims |
+| [v0.13.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.0) | 2026-12-24 | Sheet-metal forms (beads, louvres, bridges, dimples), fields and lattice infill, component parts with the JLCMC catalogue and fastener stacks, standards tables, coordinate systems, mate frames, motion playback, and agent skills in the binary |
+| [v0.13.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.1) | 2026-12-25 | Fillet fixes: fillets past half their edge's curvature, an opening's corners on a curved wall, and deleting or resizing more blends |
+| [v0.13.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.2) | 2026-12-27 | A patch: beads build much faster, flat beads' outlines and banded fillet pipes fixed, `sketch show`, a new sketch's frame in its answer, and cheaper writing checks on macOS |
 | [ryueda-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.1.0) | 2026-11-30 | ryueda's first release, with its own installers: libraries with KiCad import, the netlist and ERC, schematics laid out and drawn, the window, a first board routed and exported |
 | [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: any layer count, placement by constraint, rules as data, pours, continuous DRC, footprints by command, push-and-shove routing, pairs and impedance |
 | [ryueda-v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.0) | 2026-12-08 | Boards with ryucad (the PCBA, envelopes, edge cuts), IPC-2581, boards in Git and PDM with merges and release packages, KiCad projects and Altium libraries imported |
 | [ryueda-v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.1) | 2026-12-09 | Fixes: DRC on a net with dangling copper and many pad islands answers in a fraction of a second instead of minutes, and Altium footprints' polygon cutouts import as pour keepouts, not copper |
+| [ryueda-v0.3.2](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.2) | 2026-12-27 | A patch: parts tagged `dnp` left out of BOMs and assembly files, vias kept out of surface pads, routes and vias refused when they add a DRC error, plated holes of no part, unused inner via and pad copper, organisation styles pinned from another repository, nets by name in board commands, and fixes to KiCad import |
 | [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, with its own installers: catalogues of items in Git, numbering schemes, AMLs, releases, BOMs across ryucad and ryueda, where-used, imports by mapping |
 | [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
 | [ryuplm-v0.2.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.1) | 2026-12-27 | A patch: BOMs through ryueda boards and PCBA-imported ryucad assemblies, import mappings with constants and incomplete AML groups, `git install` from linked worktrees, the review client's retry, streamed document bytes, writes and text filters at 100,000 items, and ledger imports without quadratic time |

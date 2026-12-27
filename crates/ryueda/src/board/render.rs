@@ -364,6 +364,7 @@ fn comment_marks(pins: &[Pinned]) -> (Vec<Shape>, Vec<Shape>) {
             0,
             [700_000, 900_000],
             120_000,
+            false,
         ) {
             out.push(t);
         }

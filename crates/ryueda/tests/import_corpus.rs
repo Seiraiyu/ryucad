@@ -3216,11 +3216,12 @@ fn the_gate_rounds_replay() {
 /// in Altium's (after the outlines' offset) are boxed: across the
 /// reading direction their edges are within 0.1 mm, and along it the
 /// box's nearer end is within 0.35 mm. Only one end is held, because
-/// ryueda's stroke font is longer than Altium's. And ryueda draws
-/// mirrored text unmirrored, so a mirrored string's glyphs run the other
-/// way in its box (CHG5V+'s `+`, inset 0.32 mm, sits where Altium's `C`
-/// does). Before ryueda 23.B every string was centred on its corner:
-/// 0.4 mm off across, and half its length along.
+/// ryueda's stroke font is longer than Altium's. The bottom strings'
+/// glyphs run Altium's way (#1814): Altium mirrors, then turns, so the
+/// import stores a bottom string's turn negated; before ryueda 26.B the
+/// vertical ones ran backwards (CHG5V+'s `+`, 0.32 mm in, sat where
+/// Altium's `C` does). Before ryueda 23.B every string was centred on its
+/// corner: 0.4 mm off across, and half its length along.
 #[test]
 #[ignore = "needs the fetched import corpus: scripts/fetch-import-corpus.sh --no-kicad"]
 fn pinned_gbpp_text_sits_where_altium_draws_it() {
@@ -3258,7 +3259,65 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
         strokes::lower_left(&read(&fab.join("main-profile.gm1"))),
     );
     let off = [ryu_o[0] - alt_o[0], ryu_o[1] - alt_o[1]];
+    // Altium's own mirror flag on each silk string (ryueda 26.B, #1814):
+    // the board document's text primitives on the overlays (33 top, 34
+    // bottom), by string; and how many there are of each kind.
+    let pcbdoc = std::fs::read_dir(src.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("PcbDoc"))
+        })
+        .expect("gbpp's board document");
+    let doc = ryueda::altium::pcb::read(&std::fs::read(&pcbdoc).unwrap()).unwrap();
+    let mut flags: BTreeMap<(u8, String), bool> = BTreeMap::new();
+    let mut kinds: BTreeMap<(u8, &str, bool), usize> = BTreeMap::new();
+    for (_, _, _, p) in &doc.prims {
+        if let ryueda::altium::pcblib::Prim::Text {
+            layer,
+            text,
+            wide,
+            mirrored,
+            comment,
+            designator,
+            ..
+        } = p
+            && (*layer == 33 || *layer == 34)
+        {
+            let t = u32::try_from(*wide)
+                .ok()
+                .and_then(|w| doc.wide.get(&w))
+                .cloned()
+                .unwrap_or_else(|| text.clone());
+            let kind = if *designator {
+                "designator"
+            } else if *comment {
+                "comment"
+            } else {
+                "text"
+            };
+            *kinds.entry((*layer, kind, *mirrored)).or_default() += 1;
+            flags.insert((*layer, t), *mirrored);
+        }
+    }
+    println!("Altium's overlay strings (layer, kind, MIRROR): {kinds:?}");
     let mut seen = 0;
+    // The placed designators as ryueda draws them (#1815).
+    let designators = {
+        let p = ryueda::project::Project::load(&root).unwrap();
+        let b = p
+            .boards
+            .iter()
+            .find(|(k, _)| k.as_str() == board)
+            .unwrap()
+            .1;
+        ryueda::board::shapes::build(&p, b).unwrap().designators
+    };
+    let (mut placed, mut unturned) = (0, 0);
+    // The strings whose glyph order is held (#1814).
+    const ORDERED: [&str; 4] = ["GND", "CHG5V+", "VBAT+", "VBAT-"];
+    let mut ordered = 0;
     for (layer, alt, ryu) in [
         ("silk.top", "main.GTO", "main-silk-top.gto"),
         ("silk.bottom", "main.GBO", "main-silk-bottom.gbo"),
@@ -3303,6 +3362,61 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
             println!(
                 "{layer} {text:>8} ryueda {rb:.2?} Altium {ab:.2?} along {along:.3} across {across:.3} mm"
             );
+            // Glyph order: Altium's ink along the string against ryueda's,
+            // and against ryueda's reversed (a string drawn the other way).
+            let bins = (n as usize * 4).max(8);
+            let pa = strokes::profile(&a, at, deg, half, bins);
+            let pr = strokes::profile(&r, at, deg, half, bins);
+            let rev: Vec<f64> = pr.iter().rev().copied().collect();
+            let (same, other) = (
+                strokes::correlation(&pa, &pr),
+                strokes::correlation(&pa, &rev),
+            );
+            let alt_layer = if layer == "silk.top" { 33 } else { 34 };
+            println!(
+                "  glyph order: {} (same way {same:.2}, reversed {other:.2}); Altium MIRROR {:?}, ryueda drawn mirrored {}",
+                if same >= other {
+                    "as Altium's"
+                } else {
+                    "REVERSED"
+                },
+                flags.get(&(alt_layer, text.to_owned())),
+                layer == "silk.bottom"
+            );
+            // In two dimensions, 0.1 mm cells: Altium's ink against
+            // ryueda's as drawn, mirrored along the string, mirrored
+            // across it, and turned a half turn. The best says how
+            // ryueda's string differs from Altium's, if it does.
+            let (cols, rows) = (
+                ((2.0 * half[0]) / 0.1).ceil() as usize,
+                ((2.0 * half[1]) / 0.1).ceil() as usize,
+            );
+            let ra = strokes::raster(&a, at, deg, half, cols, rows);
+            let rr = strokes::raster(&r, at, deg, half, cols, rows);
+            let scores: Vec<(&str, f64)> = [
+                ("as drawn", false, false),
+                ("mirrored along", true, false),
+                ("mirrored across", false, true),
+                ("half turn", true, true),
+            ]
+            .into_iter()
+            .map(|(name, u, v)| {
+                (
+                    name,
+                    strokes::correlation(&ra, &strokes::flipped(&rr, cols, rows, u, v)),
+                )
+            })
+            .collect();
+            let best = scores.iter().max_by(|x, y| x.1.total_cmp(&y.1)).unwrap();
+            println!(
+                "  2D: best {} ({})",
+                best.0,
+                scores
+                    .iter()
+                    .map(|(n, c)| format!("{n} {c:.2}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             assert!(
                 across < 0.1,
                 "{layer} {text}: {across:.3} mm across from Altium's"
@@ -3311,10 +3425,70 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
                 along < 0.35,
                 "{layer} {text}: {along:.3} mm along from Altium's"
             );
+            // #1814: the glyphs run Altium's way, held only where the
+            // profiles say so clearly: a margin of 0.1 between the two
+            // correlations (the bottom four measured 0.14 to 0.47 at
+            // ad06ebace). The top two are left out: SYS's profile is
+            // as like itself reversed (0.23 and 0.23), and CHG5V's
+            // correlates with neither (-0.18 and -0.10), so a font
+            // change could flip either without anything being wrong.
+            if layer == "silk.bottom" && ORDERED.contains(&text) {
+                assert!(
+                    same - other >= 0.1,
+                    "{layer} {text}: glyphs same way {same:.2}, reversed {other:.2}"
+                );
+                ordered += 1;
+            }
             seen += 1;
+        }
+        // #1815: every placed designator's box comes back where Altium
+        // drew it, measured on its own string: one end within 0.35 mm
+        // along and every edge within 0.1 mm across, as the texts above.
+        for d in designators.iter().filter(|d| d.layer == layer) {
+            let Some(bx) = d.shape.bounds() else { continue };
+            let mm = |v: i64| v as f64 / 1e6;
+            let at = [mm(bx.min.x + bx.max.x) / 2.0, mm(bx.min.y + bx.max.y) / 2.0];
+            let size = [mm(bx.max.x - bx.min.x) / 2.0, mm(bx.max.y - bx.min.y) / 2.0];
+            let along_x = match d.reading_mdeg.rem_euclid(180_000) {
+                0 => true,
+                90_000 => false,
+                other => {
+                    println!("{layer} {}: reads at {other} mdeg, not checked", d.refdes);
+                    unturned += 1;
+                    continue;
+                }
+            };
+            let (u, v) = if along_x { (0, 1) } else { (1, 0) };
+            let mut half = [0.0; 2];
+            half[u] = size[u] + 0.5;
+            half[v] = size[v] + 0.15;
+            let (Some(ab), Some(rb)) = (
+                strokes::within(&a, at, 0.0, half),
+                strokes::within(&r, at, 0.0, half),
+            ) else {
+                panic!(
+                    "{layer} {}: no strokes about {at:?} in one of the Gerbers",
+                    d.refdes
+                );
+            };
+            let along = (ab[u] - rb[u]).abs().min((ab[u + 2] - rb[u + 2]).abs());
+            let across = (ab[v] - rb[v]).abs().max((ab[v + 2] - rb[v + 2]).abs());
+            println!(
+                "{layer} {:>8} designator ryueda {rb:.2?} Altium {ab:.2?} along {along:.3} across {across:.3} mm",
+                d.refdes
+            );
+            assert!(
+                across < 0.1 && along < 0.35,
+                "{layer} {}: {along:.3} mm along, {across:.3} mm across from Altium's",
+                d.refdes
+            );
+            placed += 1;
         }
     }
     assert_eq!(seen, 6, "gbpp's six board texts");
+    println!("{placed} placed designators checked, {unturned} at other angles");
+    assert!(placed > 0, "gbpp's placed designators");
+    assert_eq!(ordered, ORDERED.len(), "gbpp's bottom strings");
 }
 
 /// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's

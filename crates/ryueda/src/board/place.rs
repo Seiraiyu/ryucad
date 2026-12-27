@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::fault::Severity;
 use ryu_board::geom::Rect;
 use ryu_board::geom::{Mdeg, Place, Point};
+use ryu_board::model::Polarity;
 use ryu_board::shape::Shape;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use serde_json::{Value, json};
@@ -292,6 +293,14 @@ pub struct Ask<'a> {
     pub constraints: &'a [Constraint],
     /// Where the part is now, if it is placed.
     pub now: Option<[i64; 2]>,
+    /// The placement's field overrides: its designator is judged where
+    /// they put it, and one they place is never moved (#1813).
+    pub fields: &'a super::file::PartFields,
+    /// Whether the guard judges the place (not `--allow-errors`): then a
+    /// candidate whose openings meet another part's silk is skipped and
+    /// its own designator moved clear (#1813). Otherwise the legaliser
+    /// places as it always has, the caller having taken the errors.
+    pub strict: bool,
 }
 
 fn apart(a: Rect, b: Rect, d: i64) -> bool {
@@ -557,13 +566,29 @@ pub fn legalise(
     ask: &Ask,
 ) -> Result<Value> {
     let (sites, searched) = legal_sites(board, s, rules, preset, ask, 1)?;
-    let (p, tried) = sites[0];
-    Ok(json!({"at": [p.x, p.y], "searched_nm": searched, "tried": tried}))
+    let (p, tried, moved) = &sites[0];
+    let mut v = json!({"at": [p.x, p.y], "searched_nm": searched, "tried": tried});
+    if let Some(site) = moved {
+        v["designator"] = designator_json(site);
+    }
+    Ok(v)
 }
 
+/// A designator the legaliser moved, as answers say it (#1813).
+pub fn designator_json(site: &super::refsite::Site) -> Value {
+    json!({"ref_at": site.ref_at, "rotation_mdeg": site.rotation_mdeg, "moved": true})
+}
+
+/// A place the legaliser takes: where, how many candidates it tried to
+/// reach it, and the site its designator moved to, if it moved.
+pub type LegalSite = (Point, usize, Option<super::refsite::Site>);
+
 /// Up to `count` places the legaliser takes (ryueda 17.B's site finder),
-/// in its order, each with how many candidates were tried to reach it,
-/// and how far it searched; `placement_no_room` when there is none.
+/// in its order, each with how many candidates were tried to reach it
+/// and the site its designator moved to, if it moved; and how far it
+/// searched; `placement_no_room` when there is none. A place is taken
+/// only when the part's own designator can stand there too (#1813): as
+/// drawn, or at refsite's first clear site unless the caller placed it.
 pub fn legal_sites(
     board: &str,
     s: &BoardShapes,
@@ -571,7 +596,7 @@ pub fn legal_sites(
     preset: &Preset,
     ask: &Ask,
     count: usize,
-) -> Result<(Vec<(Point, usize)>, i64)> {
+) -> Result<(Vec<LegalSite>, i64)> {
     let o = ask.occ;
     let f = o.footprint.ok_or_else(|| {
         Error::new(
@@ -613,7 +638,9 @@ pub fn legal_sites(
     }
     let opts = BodyOptions::default();
     let n = s.n();
-    let fields = super::file::PartFields::default();
+    let fields = ask.fields;
+    // The designator was placed by the caller: it is judged, never moved.
+    let given = fields.reference.as_ref().is_some_and(|r| r.at.is_some());
     let place_at = |p: Point| Place {
         at: p,
         rot: Mdeg::new(ask.rotation_mdeg),
@@ -621,8 +648,10 @@ pub fn legal_sites(
         scale: None,
     };
     // The part's copper radius about its origin.
-    let (pads0, _) =
-        super::shapes::part(board, o, f, place_at(Point::new(0, 0)), preset, n, &fields);
+    // The part drawn once at the origin; each candidate is it moved,
+    // exactly (`a_part_drawn_moved_is_the_part_drawn_there`).
+    let (pads0, court0, designator0) =
+        super::shapes::part_drawn(board, o, f, place_at(Point::new(0, 0)), preset, n, fields);
     let r_part = union(pads0.iter().map(|p| &*p.copper))
         .bounds()
         .map_or(0, |b| {
@@ -695,11 +724,46 @@ pub fn legal_sites(
     });
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
-    let mut found: Vec<(Point, usize)> = Vec::new();
+    let mut found: Vec<LegalSite> = Vec::new();
+    // What a designator must clear, built once, when one is first judged.
+    let mut world: Option<super::refsite::World> = None;
+    // The part's mask openings at the origin, by side, in pads_in_silk's
+    // order: a candidate's are these moved, exactly (a Place adds its
+    // offset after turning; `masks_move_with_the_part_exactly`).
+    let masks0: Vec<(usize, Shape)> = (0..2)
+        .flat_map(|side| {
+            pads0
+                .iter()
+                .filter_map(move |p| p.mask[side].as_deref().map(|m| (side, m.clone())))
+        })
+        .collect();
+    let mut silk_block: Option<String> = None;
     for (tried, p) in cands.iter().enumerate() {
-        let (pads, court) = super::shapes::part(board, o, f, place_at(*p), preset, n, &fields);
+        // Strict, its openings clear of other parts' silk first (#1813):
+        // the part drawn once at the origin, its openings moved here, so
+        // the spots under another's designator aren't drawn at all.
+        if ask.strict {
+            let w = world.get_or_insert_with(|| super::refsite::World::new(s, board, rules));
+            let here = Place::at(*p);
+            let moved: Vec<(usize, Shape)> = masks0
+                .iter()
+                .map(|(side, m)| (*side, m.placed(&here, Polarity::Positive)))
+                .collect();
+            if let Some(them) =
+                super::refsite::masks_in_silk(w, &owner, moved.iter().map(|(sd, m)| (*sd, m)))
+            {
+                silk_block.get_or_insert_with(|| format!("{them}'s silk"));
+                continue;
+            }
+        }
+        let pads: Vec<PadInfo> = pads0.iter().map(|x| x.moved(*p)).collect();
+        let court = court0.as_ref().map(|c| c.moved(*p));
+        let designator = designator0.as_ref().map(|d| d.moved(*p));
         let copper = union(pads.iter().map(|x| &*x.copper));
-        let body = court.map(|c| c.shape).unwrap_or_else(|| copper.clone());
+        let body = court
+            .as_ref()
+            .map(|c| c.shape.clone())
+            .unwrap_or_else(|| copper.clone());
         let cb = Body::of_shape(&copper, &opts);
         let ok = ask
             .constraints
@@ -712,10 +776,37 @@ pub fn legal_sites(
         match blocked(
             s, rules, &owner, ask.side, &pads, &body, &others, &rooms, &opts,
         ) {
-            None => {
-                found.push((*p, tried + 1));
+            None if !ask.strict => {
+                found.push((*p, tried + 1, None));
                 if found.len() >= count {
                     break;
+                }
+            }
+            None => {
+                let w = world.get_or_insert_with(|| super::refsite::World::new(s, board, rules));
+                let moved = match &designator {
+                    None => Ok(None),
+                    Some(d) => match super::refsite::Own::drawn(d, &pads, court.as_ref()) {
+                        None => Ok(None),
+                        Some(own) if super::refsite::clear_at(w, rules, d, &own) => Ok(None),
+                        Some(_) if given => Err(()),
+                        Some(own) => super::refsite::sites_with(w, rules, d, &own, 1)
+                            .into_iter()
+                            .next()
+                            .map(Some)
+                            .ok_or(()),
+                    },
+                };
+                match moved {
+                    Ok(site) => {
+                        found.push((*p, tried + 1, site));
+                        if found.len() >= count {
+                            break;
+                        }
+                    }
+                    Err(()) => {
+                        first_block.get_or_insert_with(|| "its own designator".into());
+                    }
                 }
             }
             Some(b) => {
@@ -726,7 +817,9 @@ pub fn legal_sites(
     if !found.is_empty() {
         return Ok((found, k * g));
     }
-    let by = first_block.unwrap_or_else(|| "constraint".into());
+    let by = first_block
+        .or(silk_block)
+        .unwrap_or_else(|| "constraint".into());
     Err(Error::new(
         Code::PlacementNoRoom,
         format!("no point of the {g} nm grid within {} nm of the target holds {}'s constraints and is clear; the nearest that held was blocked by {by}", k * g, o.label()),
@@ -738,6 +831,7 @@ pub fn legal_sites(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::file::PartFields;
     use crate::board::preset::JLC_2L;
     use crate::board::rules::Rules;
     use crate::board::testing::{MM, UM, board};
@@ -766,6 +860,11 @@ mod tests {
         )
     }
 
+    static NO_FIELDS: PartFields = PartFields {
+        reference: None,
+        value: None,
+    };
+
     fn rules() -> Rules {
         Rules::from_parts(std::sync::Arc::new(JLC_2L), None, Default::default())
     }
@@ -787,6 +886,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let at = v["at"]
@@ -837,6 +938,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let (sites, _) = legal_sites("b", &s, &rules(), &JLC_2L, &ask, 3).unwrap();
         assert_eq!(sites.len(), 3);
@@ -846,6 +949,169 @@ mod tests {
             sites.windows(2).all(|w| w[0].1 < w[1].1),
             "in the legaliser's order: {sites:?}"
         );
+    }
+
+    /// #1813: at the nearest clear spot, the part's own designator (R9,
+    /// 1.17 mm above its origin, r0402's default) would cover u2's pad.
+    /// The legaliser takes the spot and moves the designator to refsite's
+    /// first clear site; given a designator by the caller, it moves on.
+    fn with_u2_over_the_designator() -> (crate::footprint::Footprint, BoardShapes, Point) {
+        let fp = crate::footprint::tests::r0402();
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let p = {
+            let o = r(&fp);
+            let c = near_u1();
+            let fields = PartFields::default();
+            let ask = top_ask(&o, &c, &fields);
+            let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
+            Point::new(v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap())
+        };
+        s.smd(
+            "u2",
+            "1",
+            (p.x, p.y + 1_170 * UM),
+            (600 * UM, 600 * UM),
+            Some("c"),
+        );
+        (fp, s, p)
+    }
+
+    fn near_u1() -> [Constraint; 1] {
+        [Constraint::Near {
+            near: "u1/7".into(),
+            within_nm: MM,
+        }]
+    }
+
+    fn top_ask<'a>(o: &'a Occ<'a>, c: &'a [Constraint], fields: &'a PartFields) -> Ask<'a> {
+        Ask {
+            occ: o,
+            rotation_mdeg: 0,
+            side: PlacementSide::Top,
+            constraints: c,
+            now: None,
+            fields,
+            strict: true,
+        }
+    }
+
+    #[test]
+    fn a_candidates_own_designator_moves_to_a_clear_site() {
+        let (fp, s, p) = with_u2_over_the_designator();
+        let o = r(&fp);
+        let c = near_u1();
+        let fields = PartFields::default();
+        let v = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &fields)).unwrap();
+        assert_eq!(v["at"], json!([p.x, p.y]), "the same spot: {v}");
+        let d = &v["designator"];
+        assert_eq!(d["moved"], true, "{v}");
+        assert_ne!(d["ref_at"], json!([0, 1_170 * UM]), "{v}");
+        // Drawn where the answer puts it, the designator is clear.
+        let moved = PartFields {
+            reference: Some(super::super::file::FieldPlace {
+                at: Some([
+                    d["ref_at"][0].as_i64().unwrap(),
+                    d["ref_at"][1].as_i64().unwrap(),
+                ]),
+                rotation_mdeg: Some(d["rotation_mdeg"].as_i64().unwrap()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let again = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &moved)).unwrap();
+        assert_eq!(again["at"], v["at"], "{again}");
+        assert!(again["designator"].is_null(), "{again}");
+    }
+
+    #[test]
+    fn a_given_designator_is_never_moved() {
+        let (fp, s, p) = with_u2_over_the_designator();
+        let o = r(&fp);
+        let c = near_u1();
+        let given = PartFields {
+            reference: Some(super::super::file::FieldPlace {
+                at: Some([0, 1_170 * UM]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let v = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &given)).unwrap();
+        assert_ne!(v["at"], json!([p.x, p.y]), "the next spot: {v}");
+        assert!(v["designator"].is_null(), "{v}");
+    }
+
+    /// #1813: a spot whose pads would sit under another part's
+    /// designator is skipped (the guard's `silk_over_pad`); without the
+    /// guard (`--allow-errors`, not strict) it is taken as before.
+    #[test]
+    fn a_spot_under_anothers_designator_is_skipped_unless_errors_are_allowed() {
+        let fp = crate::footprint::tests::r0402();
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let o = r(&fp);
+        let c = near_u1();
+        let at = |v: &Value| Point::new(v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap());
+        let p = at(&legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &NO_FIELDS)).unwrap());
+        s.designator("U9", (p.x, p.y), "silk.top");
+        let strict = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &NO_FIELDS)).unwrap();
+        assert_ne!(at(&strict), p, "{strict}");
+        let loose = Ask {
+            strict: false,
+            ..top_ask(&o, &c, &NO_FIELDS)
+        };
+        let v = legalise("b", &s, &rules(), &JLC_2L, &loose).unwrap();
+        assert_eq!(at(&v), p, "{v}");
+        // Nor is its own designator moved without the guard.
+        let (fp, s, p) = with_u2_over_the_designator();
+        let o = r(&fp);
+        let loose = Ask {
+            strict: false,
+            ..top_ask(&o, &c, &NO_FIELDS)
+        };
+        let v = legalise("b", &s, &rules(), &JLC_2L, &loose).unwrap();
+        assert_eq!(at(&v), p, "{v}");
+        assert!(v["designator"].is_null(), "{v}");
+    }
+
+    /// ryueda 26.B: the legaliser judges a candidate's openings against
+    /// other parts' silk before drawing it, by moving the openings of the
+    /// part drawn at the origin. That is exact: a placement turns, then
+    /// adds its offset, so the moved openings are the drawn ones, bit for
+    /// bit, at quarter and odd turns, on either side.
+    #[test]
+    fn masks_move_with_the_part_exactly() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let f = o.footprint.unwrap();
+        let p = Point::new(3_141_593, -2_718_281);
+        for (rot, mirror) in [(0, false), (90_000, false), (45_000, false), (30_000, true)] {
+            let place = |at: Point| Place {
+                at,
+                rot: Mdeg::new(rot),
+                mirror,
+                scale: None,
+            };
+            let masks = |at: Point| -> Vec<Shape> {
+                let (pads, _) =
+                    super::super::shapes::part("b", &o, f, place(at), &JLC_2L, 2, &NO_FIELDS);
+                (0..2)
+                    .flat_map(|side| {
+                        pads.iter()
+                            .filter_map(move |x| x.mask[side].as_deref().cloned())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            };
+            let moved: Vec<Shape> = masks(Point::ORIGIN)
+                .iter()
+                .map(|m| m.placed(&Place::at(p), Polarity::Positive))
+                .collect();
+            assert!(!moved.is_empty());
+            assert_eq!(moved, masks(p), "rot {rot} mirror {mirror}");
+        }
     }
 
     /// ryueda 16.E: R9 belongs in room power, asked near a pad just
@@ -869,6 +1135,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let free = {
             let mut t = s.clone();
@@ -918,6 +1186,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let at = |mut s: BoardShapes| {
             s.smd("u1", "7", (9 * MM, 5 * MM), (MM, MM), Some("a"))
@@ -954,6 +1224,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let first = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let x = first["at"][0].as_i64().unwrap();
@@ -1010,6 +1282,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let e = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap_err();
         assert_eq!(e.code, Code::PlacementNoRoom);
@@ -1024,6 +1298,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         assert_eq!(
             legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap_err().code,
@@ -1046,6 +1322,8 @@ mod tests {
             side: PlacementSide::Top,
             constraints: &c,
             now: Some([10 * MM, 5 * MM]),
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let x = v["at"][0].as_i64().unwrap();
@@ -1253,6 +1531,8 @@ mod tests {
             side,
             constraints: &c,
             now: None,
+            fields: &NO_FIELDS,
+            strict: true,
         };
         let e = legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Bottom), 1).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);

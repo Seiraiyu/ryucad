@@ -651,11 +651,11 @@ mod tests {
         let e = read::<crate::board::asks::FieldPlace>(json!({"height": 1}), "/f").unwrap_err();
         assert_eq!(
             e.message,
-            "/f/height: unknown field `height`; it takes at, rotation, size, hidden"
+            "/f/height: unknown field `height`; it takes at, rotation, size, hidden, mirrored"
         );
         assert_eq!(
             e.details["known"],
-            json!(["at", "rotation", "size", "hidden"])
+            json!(["at", "rotation", "size", "hidden", "mirrored"])
         );
         assert_eq!(e.details["pointer"], "/f/height");
     }

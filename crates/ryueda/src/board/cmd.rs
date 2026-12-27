@@ -1315,14 +1315,14 @@ fn constraint_of(v: &Value, unit: Unit) -> Result<Constraint> {
 /// A field's place from a request, merged key by key over `was` (ryueda
 /// 16.B, #1175): `{at?, rotation?, hidden?, size?}`, and nothing else.
 fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlace> {
-    const KNOWN: [&str; 4] = ["at", "rotation", "size", "hidden"];
+    const KNOWN: [&str; 5] = ["at", "rotation", "size", "hidden", "mirrored"];
     if let Some(k) = v
         .as_object()
         .and_then(|o| o.keys().find(|k| !KNOWN.contains(&k.as_str())))
     {
         return Err(Error::new(
             Code::InvalidParam,
-            format!("a field takes at, rotation, size, hidden; not {k}"),
+            format!("a field takes at, rotation, size, hidden, mirrored; not {k}"),
         )
         .with("param", "fields"));
     }
@@ -1338,6 +1338,19 @@ fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlac
     }
     if let Some(x) = given(v, "size") {
         out.size_nm = Some(coord::point(x, unit)?);
+    }
+    // Its own mirror (#1814); null goes back to the footprint's.
+    match v.get("mirrored") {
+        None => {}
+        Some(Value::Null) => out.mirrored = None,
+        Some(Value::Bool(m)) => out.mirrored = Some(*m),
+        Some(_) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a field's mirrored is true, false or null",
+            )
+            .with("param", "fields"));
+        }
     }
     Ok(out)
 }
@@ -1401,8 +1414,10 @@ pub fn place(
         check_revision(&format!("board {}", b.id), &b.revision, expected)?;
         b.id.clone()
     };
-    // The board as it is, for the legaliser.
+    // The board as it is, for the legaliser; strict when the guard will
+    // judge what it places (#1813).
     let check = session.board_check(&id).ok();
+    let strict = !session.allow_errors;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -1521,6 +1536,19 @@ pub fn place(
             if flag(a, "ref_show") {
                 r.hidden = Some(false);
             }
+            // The designator's own mirror (#1814); null, the footprint's.
+            match a.get("ref_mirror") {
+                None => {}
+                Some(Value::Null) => r.mirrored = None,
+                Some(Value::Bool(m)) => r.mirrored = Some(*m),
+                Some(_) => {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "ref_mirror is true, false or null",
+                    )
+                    .with("param", "ref_mirror"));
+                }
+            }
             if *r == FieldPlace::default() {
                 pl.fields.reference = None;
             }
@@ -1567,12 +1595,27 @@ pub fn place(
                     side: pl.side,
                     constraints: &pl.constraints,
                     now: had.as_ref().map(|h| h.at),
+                    fields: &pl.fields,
+                    strict,
                 };
                 let found =
                     super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
                 pl.at = coord::point(&found["at"], unit)?;
-                legalised =
-                    Some(json!({"searched_nm": found["searched_nm"], "tried": found["tried"]}));
+                let mut l = json!({"searched_nm": found["searched_nm"], "tried": found["tried"]});
+                // Its designator moved clear where the part stands (#1813),
+                // written as --ref-at and --ref-rotation write it; a
+                // designator given on the board below stands instead.
+                if found.get("designator").is_some() && given(a, "ref_at_board").is_none() {
+                    let d = &found["designator"];
+                    let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
+                    r.at = Some([
+                        d["ref_at"][0].as_i64().unwrap_or(0),
+                        d["ref_at"][1].as_i64().unwrap_or(0),
+                    ]);
+                    r.rotation_mdeg = d["rotation_mdeg"].as_i64();
+                    l["designator"] = d.clone();
+                }
+                legalised = Some(l);
                 moved_from = had.as_ref().map(|h| h.at).filter(|from| *from != pl.at);
             }
         } else if had.is_none() {

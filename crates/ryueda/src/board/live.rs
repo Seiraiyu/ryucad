@@ -986,6 +986,97 @@ mod tests {
         }
     }
 
+    /// ryueda 25.A over 26.B: on a board whose through pads leave unused
+    /// copper out, a part placed, flipped, its designator mirrored and
+    /// not, and turned is a rebuild's after each edit: every layer's list,
+    /// each pad's copper, where the pads land, and the findings.
+    #[test]
+    fn a_flipped_and_mirrored_part_on_a_flashing_board_checks_as_a_rebuild() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::footprint::{PadKind, Unused};
+        let flashing_pads = |p: &mut Project| {
+            for lib in Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+                for f in lib.footprints.values_mut() {
+                    for pad in f.item.as_mut().unwrap().pads.values_mut() {
+                        pad.kind = PadKind::Through;
+                        pad.drill = Some(crate::footprint::Drill::Round {
+                            diameter_nm: 300_000,
+                            offset: Default::default(),
+                        });
+                        pad.unused = Unused::Remove;
+                    }
+                }
+            }
+        };
+        let (_d0, p0, id) = placed();
+        let occ = p0.boards[&id].placements.keys().next().unwrap().clone();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            crate::board::file::placement_name(&occ)
+        );
+        let part = |side: &str, rot: i64, flag: &str| {
+            Some(format!(
+                r#"{{"at":[25000000,20000000],"fields":{{"reference":{{"at":[1000000,2000000]{flag}}}}},"format":2,"kind":"ryueda.placement","rotation_mdeg":{rot},"side":"{side}"}}"#
+            ))
+        };
+        let board = |file: &Option<String>| {
+            let extra: Vec<_> = file.iter().map(|t| (path.clone(), t.clone())).collect();
+            let (d, mut p, _) = placed_on(4, &flashing_files(&extra));
+            flashing_pads(&mut p);
+            if file.is_none() {
+                p.boards.get_mut(&id).unwrap().placements.remove(&occ);
+            }
+            (d, p)
+        };
+        let (_d, p) = board(&None);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut keep = Vec::new();
+        let mut drawn = Vec::new();
+        for (what, file) in [
+            ("placed", part("top", 0, "")),
+            ("mirrored", part("top", 0, r#","mirrored":true"#)),
+            ("flipped", part("bottom", 0, r#","mirrored":true"#)),
+            ("not mirrored", part("bottom", 0, r#","mirrored":false"#)),
+            ("turned", part("bottom", 90_000, r#","mirrored":false"#)),
+            ("flipped back", part("top", 90_000, r#","mirrored":true"#)),
+            ("taken off", None),
+            ("put back flipped", part("bottom", 0, "")),
+        ] {
+            let (d2, p2) = board(&file);
+            assert_eq!(
+                live.update(&p2, &p2.boards[&id]).unwrap(),
+                Update::Edited,
+                "{what}"
+            );
+            assert!(live.spans.fits(&live.pieces), "{what}: edited in place");
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            let (a, b) = (live.check(), &fresh);
+            assert_eq!(said(a), said(b), "{what}");
+            assert_eq!(a.shapes.layers, b.shapes.layers, "{what}");
+            assert_eq!(
+                format!("{:?}", a.shapes.pads),
+                format!("{:?}", b.shapes.pads),
+                "{what}"
+            );
+            assert_eq!(
+                format!("{:?}", a.shapes.designators),
+                format!("{:?}", b.shapes.designators),
+                "{what}"
+            );
+            assert_eq!(a.conn.built.layout.points, b.conn.built.layout.points);
+            assert_eq!(a.conn.placed, b.conn.placed, "{what}");
+            let now = format!(
+                "{:?}",
+                a.shapes.designators.iter().find(|d| d.occurrence == occ)
+            );
+            assert_ne!(drawn.last(), Some(&now), "{what} draws otherwise");
+            drawn.push(now);
+            let off = a.shapes.flashed_off.len();
+            assert!(off > 6, "{what}: the pads leave copper out ({off})");
+            keep.push((d2, p2));
+        }
+    }
+
     /// #1383 under 21.C: a plated hole's ring is found in its hole's
     /// piece, so a live edit of the hole judges its ring as a rebuild
     /// does. Moved, a 50 µm ring is still `drc_annular_ring`.

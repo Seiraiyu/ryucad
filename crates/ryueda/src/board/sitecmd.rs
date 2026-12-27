@@ -670,8 +670,11 @@ fn parts(
             })
             .sum()
     };
-    let mut cands: Vec<(i64, i64, usize, Point)> = Vec::new();
+    let mut cands: Vec<(i64, i64, usize, Point, Option<super::refsite::Site>)> = Vec::new();
     let mut last_err = None;
+    // The part's own field overrides: its designator is judged where they
+    // put it (#1813).
+    let fields = now.as_ref().map(|n| n.fields.clone()).unwrap_or_default();
     for rot in [0i64, 90_000, 180_000, 270_000] {
         let a = super::place::Ask {
             occ: o,
@@ -679,6 +682,8 @@ fn parts(
             side,
             constraints: &constraints,
             now: None,
+            fields: &fields,
+            strict: true,
         };
         match super::place::legal_sites(
             &board_s,
@@ -689,8 +694,8 @@ fn parts(
             count * 4,
         ) {
             Ok((sites, _)) => {
-                for (at, tried) in sites {
-                    cands.push((score_at(at, rot), rot, tried, at));
+                for (at, tried, moved) in sites {
+                    cands.push((score_at(at, rot), rot, tried, at, moved));
                 }
             }
             Err(e) => last_err = Some(e),
@@ -698,9 +703,9 @@ fn parts(
     }
     let (label, reference) = (o.label().to_owned(), o.reference.clone());
     drop(check);
-    cands.sort();
+    cands.sort_by_key(|c| (c.0, c.1, c.2, c.3));
     let mut out = Vec::new();
-    for (_, rot, _, at) in &cands {
+    for (_, rot, _, at, moved) in &cands {
         if out.len() >= count {
             break;
         }
@@ -708,12 +713,27 @@ fn parts(
         pl.at = [at.x, at.y];
         pl.rotation_mdeg = *rot;
         pl.side = side;
+        if let Some(site) = moved {
+            let r = pl
+                .fields
+                .reference
+                .get_or_insert_with(super::file::FieldPlace::default);
+            r.at = Some(site.ref_at);
+            r.rotation_mdeg = Some(site.rotation_mdeg);
+        }
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
         let j = part_judged(session, id, w, &label, before)?;
         if !j.errors.is_empty() {
             continue;
         }
+        let mut op = json!({"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))});
+        if let Some(site) = moved {
+            op["ref_at"] = json!(site.ref_at);
+            op["ref_rotation"] =
+                json!(format!("{} deg", crate::coord::degrees(site.rotation_mdeg)));
+        }
+        let designator = moved.as_ref().map(super::place::designator_json);
         out.push(json!({
             "at": [at.x, at.y],
             "rotation_mdeg": rot,
@@ -721,8 +741,11 @@ fn parts(
             "ratsnest_nm": j.ratsnest_nm,
             "legal": true,
             "command": "board place",
-            "ops": [{"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))}],
+            "ops": [op],
         }));
+        if let Some(d) = designator {
+            out.last_mut().unwrap()["designator"] = d;
+        }
     }
     // ryueda 23.D (#1684): where the part is now, judged as the others.
     if let Some(pl0) = now.as_ref() {
