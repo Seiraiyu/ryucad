@@ -4320,9 +4320,10 @@ pub(crate) mod tests {
         let with = |add: &[(String, String)]| -> Vec<(String, String)> {
             base.iter().chain(add).cloned().collect()
         };
-        // Each edit from the state before it: its files, and the vias it
-        // should name.
-        let steps: Vec<(&str, Vec<(String, String)>, Vec<&str>)> = vec![
+        // Each edit from the state before it: what it is, its files, and
+        // the vias it should name.
+        type Step<'a> = (&'a str, Vec<(String, String)>, Vec<&'a str>);
+        let steps: Vec<Step> = vec![
             (
                 "a track on in1 meeting v1",
                 with(std::slice::from_ref(&in1)),
