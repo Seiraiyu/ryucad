@@ -105,6 +105,134 @@ fn seeded_boards_are_clean_and_each_fault_is_exactly_its_finding() {
     }
 }
 
+/// `spec`'s board linted, on one thread and on eight alike.
+fn linted(spec: &Spec) -> Vec<drc::Finding> {
+    use ryueda::board::lint;
+    let (_d, p) = load(spec);
+    let b = &p.boards[&ryueda::id::Id::parse("main", "board").unwrap()];
+    let on = |threads: usize| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                let c = drc::check(&p, b).unwrap();
+                lint::lint(&c, &lint::prefs(b), &lint::Regions::of(&c))
+            })
+    };
+    let (one, eight) = (on(1), on(8));
+    assert_eq!(one, eight, "one thread and eight");
+    one.findings
+}
+
+/// The DRC findings lint prices (ryueda 16.H): each its own finding under
+/// lint's code, naming DRC's by its ID, whatever `rules.json` makes DRC's.
+#[test]
+fn drcs_findings_are_priced_by_lint() {
+    use ryueda::board::lint;
+    let base = board_gen::seeded(0);
+    let planes = Spec {
+        layers: 4,
+        planes: true,
+        cols: 6,
+        via_every: 4,
+        parts: base.parts.max(12),
+        ..base.clone()
+    };
+    for (spec, fault, from, to) in [
+        (
+            &base,
+            Fault::UnderPart,
+            Code::DrcUnderPart,
+            Code::PcbUnderPart,
+        ),
+        (
+            &planes,
+            Fault::SplitRef(4),
+            Code::DrcReferenceSplit,
+            Code::PcbSplitCrossing,
+        ),
+    ] {
+        let name = serde_json::to_value(from).unwrap();
+        let name = name.as_str().unwrap();
+        for off in [false, true] {
+            let mut severity = serde_json::Map::new();
+            if off {
+                severity.insert(name.to_owned(), serde_json::json!("off"));
+            }
+            let (_d, p) = load(&Spec {
+                fault: Some(fault),
+                rules: Some(serde_json::json!({"severity": severity})),
+                ..spec.clone()
+            });
+            let b = &p.boards[&ryueda::id::Id::parse("main", "board").unwrap()];
+            let c = drc::check(&p, b).unwrap();
+            let l = lint::lint(&c, &lint::prefs(b), &lint::Regions::of(&c));
+            let mine: Vec<&drc::Finding> = l.findings.iter().filter(|f| f.code == to).collect();
+            assert!(!mine.is_empty(), "{fault:?} off {off}: {:?}", l.findings);
+            let drcs: Vec<&str> = c
+                .findings
+                .iter()
+                .filter(|f| f.code == from)
+                .map(|f| f.id.as_str())
+                .collect();
+            if off {
+                assert!(drcs.is_empty(), "{drcs:?}");
+                continue;
+            }
+            assert_eq!(mine.len(), drcs.len());
+            for f in mine {
+                assert!(drcs.contains(&f.details["drc"].as_str().unwrap()), "{f:?}");
+                assert_eq!(
+                    f.details["points"],
+                    lint::rule(&lint::name(to)).unwrap().rule.weight
+                );
+            }
+        }
+    }
+}
+
+/// Each seeded lint fault adds its code's finding to the board's lint, and
+/// nothing else (ryueda 16.H).
+#[test]
+fn lint_faults_give_exactly_their_findings() {
+    for seed in 0..8u64 {
+        let plain = board_gen::seeded(seed);
+        // A straight connection in the first row, and a part inside a row.
+        let n = (0..plain.cols - 1).find(|&n| plain.straight(n)).unwrap();
+        let m = plain.cols + 1;
+        let mut base = std::collections::BTreeMap::new();
+        for (fault, code) in [
+            (Fault::LintRotated(m), Code::PcbRotationMixed),
+            (Fault::LintOffGrid(m), Code::PcbOffGrid),
+            (Fault::LintRightAngle(n), Code::PcbRightAngle),
+            (Fault::LintDesignatorFar(m), Code::PcbDesignatorFar),
+            (Fault::LintDetour(n), Code::PcbDetour),
+        ] {
+            let shown = matches!(fault, Fault::LintDesignatorFar(_));
+            let spec = Spec {
+                designators: shown,
+                ..plain.clone()
+            };
+            let was = base.entry(shown).or_insert_with(|| linted(&spec));
+            let now = linted(&Spec {
+                fault: Some(fault),
+                ..spec
+            });
+            let new: Vec<&drc::Finding> = now
+                .iter()
+                .filter(|f| !was.iter().any(|w| w.id == f.id))
+                .collect();
+            assert_eq!(
+                new.iter().map(|f| f.code).collect::<Vec<_>>(),
+                [code],
+                "seed {seed} {fault:?}: {new:?}"
+            );
+            assert!(new[0].details["points"].as_i64().unwrap() > 0);
+        }
+    }
+}
+
 /// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
 /// from its own pad is one `drc_same_net_spacing` (and, since 16.B, one
 /// `drc_mask_clearance`), and one on its pad's
@@ -1485,6 +1613,8 @@ fn live_equals_a_rebuild_after_every_edit() {
     let mut vias_cut_under_max = 0;
     // And 16.G's.
     let mut seen_16g = std::collections::BTreeMap::new();
+    // And 16.H's: board lint's, those an edit judges in part.
+    let mut seen_16h = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -1701,6 +1831,9 @@ fn live_equals_a_rebuild_after_every_edit() {
                     *seen_16g.entry(code).or_insert(0) += 1;
                 }
             }
+            for f in &fresh.lint {
+                *seen_16h.entry(format!("{:?}", f.code)).or_insert(0) += 1;
+            }
             let now = said(&fresh);
             assert_eq!(said(live.check()), now, "seed {seed} step {step}");
             // A rename moves no copper, so what the check says moves
@@ -1741,6 +1874,20 @@ fn live_equals_a_rebuild_after_every_edit() {
     println!("16.E codes after edits: {seen_16e:?}");
     println!("16.F codes after edits: {seen_16f:?}, vias cut under vias_max: {vias_cut_under_max}");
     println!("16.G codes after edits: {seen_16g:?}");
+    println!("16.H codes after edits: {seen_16h:?}");
+    for code in [
+        Code::PcbDetour,
+        Code::PcbBends,
+        Code::PcbJog,
+        Code::PcbRightAngle,
+        Code::PcbDesignatorFar,
+        Code::PcbOffaxisEntry,
+    ] {
+        assert!(
+            seen_16h.contains_key(&format!("{code:?}")),
+            "no {code:?} after an edit: {seen_16h:?}"
+        );
+    }
     for code in ["testpoint_style", "testpoint_missing", "testpoint_extra"] {
         assert!(
             seen_16g.contains_key(code),

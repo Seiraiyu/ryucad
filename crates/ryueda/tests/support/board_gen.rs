@@ -181,6 +181,22 @@ pub enum Fault {
     /// holds two, under a most of one a net (ryueda 16.G:
     /// testpoint_extra).
     TpExtra(usize),
+    /// Part `n` turned a further 90° in its row (ryueda 16.H:
+    /// pcb_rotation_mixed).
+    LintRotated(usize),
+    /// Part `n` moved 50 µm along its row, off the placement grid (ryueda
+    /// 16.H: pcb_off_grid).
+    LintOffGrid(usize),
+    /// Connection `n` (straight, in the first row) out, 1 mm off its row,
+    /// along and back by right angles (ryueda 16.H: pcb_right_angle).
+    LintRightAngle(usize),
+    /// Part `n`'s designator shown 3 mm further off than [`ABOVE`] (ryueda
+    /// 16.H: pcb_designator_far).
+    LintDesignatorFar(usize),
+    /// Connection `n` (straight, in the first row) 2 mm off its row and
+    /// back by blunt corners: over 1.6 times as long as straight, where
+    /// `lint.json` allows 1.5 (ryueda 16.H: pcb_detour).
+    LintDetour(usize),
 }
 
 /// Where [`Fault::Neck`]'s slot crosses the board: half a pitch right of
@@ -332,7 +348,14 @@ impl Spec {
     /// Part `n`'s placement file: a bottom part is mirrored, and turned a
     /// further half turn so its pads stay where the top part's were.
     fn placement(&self, n: usize) -> Value {
-        let (at, rot) = self.place(n);
+        let (mut at, mut rot) = self.place(n);
+        // ryueda 16.H: the part alone, its routes left as they were.
+        if self.fault == Some(Fault::LintRotated(n)) {
+            rot = (rot + 90_000) % 360_000;
+        }
+        if self.fault == Some(Fault::LintOffGrid(n)) {
+            at.0 += 50 * UM;
+        }
         let mut v = if self.bottom(n) || self.fault == Some(Fault::Flip(n)) {
             json!({"at": [at.0, at.1], "rotation_mdeg": (rot + 180_000) % 360_000, "side": "bottom"})
         } else {
@@ -360,6 +383,9 @@ impl Spec {
             }
             Some(Fault::RefTurned(f)) if f == n => {
                 Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(180_000)}))
+            }
+            Some(Fault::LintDesignatorFar(f)) if f == n => {
+                Some(json!({"at": [0, ABOVE + 3 * MM], "rotation_mdeg": reading(0)}))
             }
             _ if self.designators => Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(0)})),
             _ => None,
@@ -993,6 +1019,33 @@ pub fn write(dir: &Path, s: &Spec) {
                         [q.0, q.1 - down], [q.0, q.1], [b.0, b.1]]}),
                 );
                 legs.clear();
+            }
+            Some(Fault::LintRightAngle(f) | Fault::LintDetour(f)) if f == n => {
+                let detour = s.fault == Some(Fault::LintDetour(n));
+                // Off the row's outer side, where nothing runs.
+                let (up, lean) = if detour {
+                    (-2 * MM, 400 * UM)
+                } else {
+                    (-MM, 0)
+                };
+                let out = 800 * UM;
+                let points = [
+                    along(0, 0),
+                    along(out, 0),
+                    along(out + lean, up),
+                    along(span - out - lean, up),
+                    along(span - out, 0),
+                    along(span, 0),
+                ];
+                legs = points.windows(2).map(|w| ("top", w[0], w[1])).collect();
+                if detour {
+                    put(
+                        dir,
+                        "boards/main/lint.json",
+                        ryueda::board::lint::KIND,
+                        json!({"params": {"pcb_detour": {"ratio_max": 1500}}}),
+                    );
+                }
             }
             Some(Fault::CornerEntry(f)) if f == n => {
                 // Out through the pad's corner (280 µm by 310 µm from its
