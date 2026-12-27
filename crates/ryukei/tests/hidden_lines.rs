@@ -638,15 +638,17 @@ fn race_views_refuse_quickly() {
 /// ryukei 36.E (#2035): silhouettes ending tangent on their rims are met
 /// once, at the shared point. Race bodies 70, 184 and 204, from iso, had
 /// stretches uncertain about those points on main (2.1e-4, 7.0e-4 and
-/// 4.7e-5 of image length) and have none; bodies 26, 80 and 355, whose
+/// 4.7e-5 of image length) and have none; bodies 26 and 355, whose
 /// pairs main halved to its depth, are drawn without those halvings.
 /// That is counted in work units, not seconds: each pair `Meet` visits
 /// charges one (the subdivision's cells charge none), so the counts are
 /// the same on every machine and load. Each bound sits halfway between
 /// the certificate's count and main's, one thread (on, then off: 26
-/// 31,996 and 59,505; 80 1,209,150 and 1,209,984; 355 10,479 and
-/// 44,214); a change elsewhere that moves a count moves its bound, as a
-/// golden. Seconds are the race's to judge (`race_profile`).
+/// 31,996 and 59,505; 355 10,479 and 44,214); a change elsewhere that
+/// moves a count moves its bound, as a golden. Body 80 has no bound:
+/// its time goes to the subdivision's cells, which charge nothing, so
+/// its count (1,209,150 against main's 1,209,984) doesn't tell the two
+/// paths apart. Seconds are the race's to judge (`race_profile`).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: race bodies")]
 fn race_tangent_ends_leave_nothing_unsure() {
@@ -662,7 +664,7 @@ fn race_tangent_ends_leave_nothing_unsure() {
             let l = ryukei_testkit::projection::lengths(&p);
             assert_eq!(l.uncertain, 0.0, "race {i}");
         }
-        for (i, bound) in [(26, 45_750), (80, 1_209_567), (355, 27_346)] {
+        for (i, bound) in [(26, 45_750), (355, 27_346)] {
             let w = Work::unlimited();
             view_with(&[at(&bodies[i])], &v, &ViewOptions::default(), &w).unwrap();
             assert!(w.spent() <= bound, "race {i}: {} units", w.spent());
