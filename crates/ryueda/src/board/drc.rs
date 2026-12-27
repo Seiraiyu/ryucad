@@ -4665,7 +4665,12 @@ pub struct BoardCheck {
     /// Notes on the rules: an old code's name read as its new one
     /// (ryueda 16.B).
     pub notes: Vec<String>,
+    /// [`BoardCheck::uncapped`], once asked for.
+    pub(crate) uncapped: std::sync::OnceLock<Found>,
 }
+
+/// A check's findings, those past the cap too, shared (ryueda 25.A).
+pub type Found = Arc<[Arc<Finding>]>;
 
 /// The most findings of one code a check lists (#1358): no input makes a
 /// report, or a write's delta, unbounded.
@@ -5370,7 +5375,17 @@ impl BoardCheck {
     /// isn't one the write added (v0.13.0-pre.3: deleting limesdr-usb's
     /// pours listed 420 such errors, and the guard refused it). Without
     /// a truncated code it is `out`.
-    pub(crate) fn uncapped(&self) -> Vec<Arc<Finding>> {
+    /// Made once a check and shared (ryueda 25.A): a write reads it before
+    /// and after, for its guard and its answer. A finding no severity or
+    /// waiver changes is `raw`'s own, so two checks' lists hold the same
+    /// pointer for each finding the edit kept.
+    pub(crate) fn uncapped(&self) -> Found {
+        self.uncapped
+            .get_or_init(|| self.uncapped_now().into())
+            .clone()
+    }
+
+    fn uncapped_now(&self) -> Vec<Arc<Finding>> {
         let mut all = self.out.clone();
         if self.truncated.is_empty() {
             return all;
@@ -5382,7 +5397,12 @@ impl BoardCheck {
             .keys()
             .filter_map(|c| serde_json::from_value(json!(c)).ok())
             .collect();
-        let listed: BTreeSet<&str> = self.out.iter().map(|f| f.id.as_str()).collect();
+        let listed: std::collections::HashSet<&str> = self
+            .out
+            .iter()
+            .filter(|f| cut.contains(&f.code))
+            .map(|f| f.id.as_str())
+            .collect();
         let extra: Vec<Arc<Finding>> = self
             .raw
             .iter()
@@ -5393,15 +5413,68 @@ impl BoardCheck {
         // board's severities and waivers (review of #2059: a waived
         // finding past the cap is waived here too, so no caller counts
         // it an error).
-        let mut extra: Vec<Finding> = unique_arcs(&extra).iter().map(|f| (**f).clone()).collect();
-        super::rules::apply_severity(&mut extra, &self.rules.file.severity);
-        let _unused = super::rules::apply_waivers(
-            &mut extra,
-            &self.rules.file.waivers,
-            self.conn.built.board.as_str(),
-        );
+        let file = &self.rules.file;
+        let extra = unique_arcs(&extra);
+        if file.severity.is_empty() && !extra.iter().any(|f| file.waivers.contains_key(&f.id)) {
+            all.extend(extra);
+            return all;
+        }
+        let mut extra: Vec<Finding> = extra.iter().map(|f| (**f).clone()).collect();
+        super::rules::apply_severity(&mut extra, &file.severity);
+        let _unused =
+            super::rules::apply_waivers(&mut extra, &file.waivers, self.conn.built.board.as_str());
         all.extend(extra.into_iter().map(Arc::new));
         all
+    }
+
+    /// What changed from the findings `before` (an [`uncapped`] list) to
+    /// this check's: the listed ones added, and the IDs removed, in order.
+    /// Both sides go past the cap (#1358): a finding the cap cut before
+    /// and lists now wasn't added, and one it cuts now wasn't removed.
+    /// Each list names an ID once, so a finding both hold by pointer
+    /// settles its ID on both sides, and only the others' IDs are compared
+    /// (ryueda 25.A).
+    ///
+    /// [`uncapped`]: BoardCheck::uncapped
+    pub(crate) fn changed_from(&self, before: &[Arc<Finding>]) -> (Vec<Finding>, Vec<String>) {
+        use std::collections::HashSet;
+        let all = self.uncapped();
+        let had: HashSet<*const Finding> = before.iter().map(Arc::as_ptr).collect();
+        let has: HashSet<*const Finding> = all.iter().map(Arc::as_ptr).collect();
+        let was: HashSet<&str> = before
+            .iter()
+            .filter(|f| !has.contains(&Arc::as_ptr(f)))
+            .map(|f| f.id.as_str())
+            .collect();
+        let is: HashSet<&str> = all
+            .iter()
+            .filter(|f| !had.contains(&Arc::as_ptr(f)))
+            .map(|f| f.id.as_str())
+            .collect();
+        debug_assert_eq!(self.out.len(), self.findings.len());
+        let added: Vec<Finding> = self
+            .out
+            .iter()
+            .zip(&self.findings)
+            .filter(|(o, f)| !had.contains(&Arc::as_ptr(o)) && !was.contains(f.id.as_str()))
+            .map(|(_, f)| f.clone())
+            .collect();
+        let mut removed: Vec<String> = was.difference(&is).map(|i| (*i).to_owned()).collect();
+        removed.sort_unstable();
+        // What the whole lists' IDs say, which the pointers only shorten.
+        debug_assert!({
+            let ids = |l: &[Arc<Finding>]| -> BTreeSet<String> {
+                l.iter().map(|f| f.id.clone()).collect()
+            };
+            let (b, a) = (ids(before), ids(&all));
+            let added: Vec<&str> = added.iter().map(|f: &Finding| f.id.as_str()).collect();
+            let want: Vec<&str> = (self.findings.iter())
+                .map(|f| f.id.as_str())
+                .filter(|i| !b.contains(*i))
+                .collect();
+            added == want && b.difference(&a).eq(removed.iter())
+        });
+        (added, removed)
     }
 
     /// Its errors, those past the cap too (#1358).
@@ -7152,7 +7225,8 @@ pub(crate) fn check_edit(
         scope: dirty_set.map_or(Scope::All, Scope::Dirty),
         stackup,
         impedance: dirty_set.map(|d| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
-        split_tracks: dirty_set.map(|d| super::controlled::split_dirty(&shapes, &rules, &board, d)),
+        split_tracks: dirty_set
+            .and_then(|d| super::controlled::split_dirty(&shapes, &rules, &board, d)),
         pours: PourCache {
             last: std::sync::Mutex::new(last_gaps.unwrap_or_default()),
             measured: dirty_set.and_then(PourCache::measured),
@@ -7316,6 +7390,7 @@ pub(crate) fn check_edit(
         off,
         truncated,
         notes,
+        uncapped: Default::default(),
     })
 }
 
@@ -7488,17 +7563,14 @@ pub fn via_in_pad_in(c: &BoardCheck, file: &super::rules::RulesFile, board: &str
 /// The board's findings now, if it checks (its design flattens): those
 /// past the cap too ([`BoardCheck::uncapped`]), since every caller holds
 /// them as the findings before a write, which its delta is judged from.
-pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
-    session
-        .board_check(id)
-        .ok()
-        .map(|c| c.uncapped().iter().map(|f| (**f).clone()).collect())
+pub fn now(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Found> {
+    session.board_check(id).ok().map(|c| c.uncapped())
 }
 
 /// The findings a write's answer is a delta from: [`now`], or nothing in
 /// a batch's op, whose delta is nothing too (ryueda 15.B: the board's
 /// check brought up to date after every op was most of a batch's time).
-pub fn before(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Vec<Finding>> {
+pub fn before(session: &mut crate::session::Session, id: &crate::id::Id) -> Option<Found> {
     if session.batching {
         return None;
     }
@@ -7510,7 +7582,7 @@ pub fn before(session: &mut crate::session::Session, id: &crate::id::Id) -> Opti
 pub fn delta(
     session: &mut crate::session::Session,
     id: &crate::id::Id,
-    before: Option<Vec<Finding>>,
+    before: Option<Found>,
 ) -> Value {
     // A batch's op: the end state is checked once (ryueda 15.B).
     if session.batching {
@@ -7520,25 +7592,11 @@ pub fn delta(
         Ok(c) => c,
         Err(e) => return json!({"error": e}),
     };
-    let was: BTreeSet<String> = before.iter().flatten().map(|f| f.id.clone()).collect();
-    // Past the cap too, as `before` is: a finding the cap cuts now wasn't
-    // removed.
-    let all = after.uncapped();
-    let is: BTreeSet<&str> = all.iter().map(|f| f.id.as_str()).collect();
-    let mut added: Vec<Finding> = after
-        .findings
-        .iter()
-        .filter(|f| !was.contains(&f.id))
-        .cloned()
-        .collect();
+    let (mut added, removed) = after.changed_from(before.as_deref().unwrap_or(&[]));
     if !session.brief {
         with_fixes(&after, id.as_str(), &mut added);
     }
-    let removed: Vec<&str> = was
-        .iter()
-        .map(String::as_str)
-        .filter(|i| !is.contains(i))
-        .collect();
+    let removed: Vec<&str> = removed.iter().map(String::as_str).collect();
     delta_json(&after, &added, &removed, session.brief)
 }
 
@@ -11850,9 +11908,9 @@ mod tests {
         let c = s.board_check(&b).unwrap();
         assert!(c.truncated.contains_key("drc_drill"), "{:?}", c.truncated);
         let listed: BTreeSet<String> = c.findings.iter().map(|f| f.id.clone()).collect();
-        let cut = c
-            .uncapped()
-            .into_iter()
+        let found = c.uncapped();
+        let cut = found
+            .iter()
             .find(|f| f.code == Code::DrcDrill && !listed.contains(&f.id))
             .expect("a drill finding past the cap");
         assert!(cut.waived.is_none() && cut.is_error());
@@ -11878,9 +11936,9 @@ mod tests {
             !c.findings.iter().any(|f| f.id == cut.id),
             "the waived finding is still past the cap"
         );
-        let again = c
-            .uncapped()
-            .into_iter()
+        let found = c.uncapped();
+        let again = found
+            .iter()
             .find(|f| f.id == cut.id)
             .expect("past the cap, in uncapped");
         assert!(again.waived.is_some(), "{:?}", again.waived);

@@ -74,6 +74,7 @@ impl Live {
             off: c.off.clone(),
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),
+            uncapped: c.uncapped.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -158,9 +159,9 @@ impl Live {
         // the old ones below reads their pours, outline and edges, and
         // the vias and pads they flashed, left in their place. Else
         // assembled whole.
-        let st = crate::profile::stage("live.assemblable");
-        shapes::assemblable(p, b)?;
-        drop(st);
+        // What assembling reads that can fail was read above (the board by
+        // `outline_of`, the rules under `rules_key`), before the old
+        // shapes are given up.
         // The objects whose hash moved, from the chunks the write copied
         // (21.C).
         let moved: Vec<_> = self
@@ -176,6 +177,8 @@ impl Live {
         let st = crate::profile::stage("live.flashed");
         let old_flashed = shapes::FlashedCopper::of(&self.check().shapes);
         drop(st);
+        // The last check's rules, while `rules_key` held as it did above.
+        let held_rules = Some(self.check().rules.resolved());
         let mut next_spans = None;
         let reflashed: Vec<shapes::Reflashed>;
         let taken = self
@@ -186,8 +189,15 @@ impl Live {
             .map(std::mem::take);
         let s = match taken {
             Some(old) => {
-                let (new, pours, spans, re) =
-                    shapes::assemble_edit_with(p, b, &self.pieces, &pieces, old, &self.spans)?;
+                let (new, pours, spans, re) = shapes::assemble_edit_with(
+                    p,
+                    b,
+                    &self.pieces,
+                    &pieces,
+                    old,
+                    &self.spans,
+                    held_rules,
+                )?;
                 next_spans = Some(spans);
                 reflashed = re;
                 let left = super::shapes::BoardShapes {

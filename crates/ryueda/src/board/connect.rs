@@ -977,9 +977,16 @@ mod tests {
             let b2 = &p2.boards[&id];
             let now = shapes::pieces(&p2, b2, Some(&was)).unwrap();
             let old_flashed = FlashedCopper::of(&old);
-            let (s, _, _, reflashed) =
-                shapes::assemble_edit_with(&p2, b2, &was, &now, old.clone(), &Spans::of(&was))
-                    .unwrap();
+            let (s, _, _, reflashed) = shapes::assemble_edit_with(
+                &p2,
+                b2,
+                &was,
+                &now,
+                old.clone(),
+                &Spans::of(&was),
+                None,
+            )
+            .unwrap();
             let delta = Delta {
                 was: &was,
                 now: &now,

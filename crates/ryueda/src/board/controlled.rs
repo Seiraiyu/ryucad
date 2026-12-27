@@ -731,13 +731,33 @@ pub fn split_dirty(
     rules: &Rules,
     board: &str,
     d: &super::drc::Dirty,
-) -> BTreeSet<String> {
-    let scope = super::drc::Scope::Dirty(d);
+) -> Option<BTreeSet<String>> {
+    // No layer's pours are of two nets: nothing can split, so the whole
+    // rule returns before it reads a track, and no last finding stands.
+    let mut net_of: BTreeMap<usize, &str> = BTreeMap::new();
+    let splits = s
+        .pours
+        .iter()
+        .filter(|p| !p.polygons.polygons.is_empty())
+        .any(|p| *net_of.entry(p.layer).or_insert(&p.net) != p.net.as_str());
+    if !splits {
+        #[cfg(test)]
+        SPLIT_JUDGED.with(|c| c.set(Some((s.tracks.len(), s.tracks.len()))));
+        return None;
+    }
+    // The dirty tracks' IDs, read once from the references.
+    let prefix = format!("{board}:track/");
+    let named: std::collections::HashSet<&str> = d
+        .refs
+        .iter()
+        .filter_map(|r| r.strip_prefix(prefix.as_str()))
+        .map(|r| r.split_once('#').map_or(r, |(a, _)| a))
+        .collect();
     let mut reach: BTreeMap<&str, i64> = BTreeMap::new();
     let mut out = BTreeSet::new();
     for t in &s.tracks {
         let id = t.id.as_str();
-        if scope.reference(&format!("{board}:track/{id}")) {
+        if named.contains(id) {
             out.insert(id.to_owned());
             continue;
         }
@@ -758,7 +778,7 @@ pub fn split_dirty(
     }
     #[cfg(test)]
     SPLIT_JUDGED.with(|c| c.set(Some((out.len(), s.tracks.len()))));
-    out
+    Some(out)
 }
 
 #[cfg(test)]

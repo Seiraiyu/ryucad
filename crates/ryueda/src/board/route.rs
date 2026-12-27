@@ -323,7 +323,7 @@ fn point(
 }
 
 /// The findings before a write, if the board checks.
-pub(crate) type Before = Option<Vec<super::drc::Finding>>;
+pub(crate) type Before = Option<super::drc::Found>;
 
 /// The board a write names, checked against `expected`, and its findings
 /// before the write.

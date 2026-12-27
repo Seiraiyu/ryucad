@@ -2533,19 +2533,8 @@ pub fn assemble(
     }
     drop(concat);
     finish(
-        p, b, ps, prev_pours, file, &preset, n, out, notices, None, None,
+        p, b, ps, prev_pours, file, &preset, n, out, notices, None, None, None,
     )
-}
-
-/// Whether [`assemble`] can build `b`'s shapes: what it reads that can
-/// fail, read first, so a caller that gives up its old shapes to
-/// [`assemble_edit`] knows it gets new ones back.
-pub fn assemblable(p: &Project, b: &BoardFiles) -> Result<()> {
-    base_of(p, b)?;
-    if !b.pours.is_empty() {
-        super::rules::of(p, b)?;
-    }
-    Ok(())
 }
 
 /// The outline [`assemble`] would give `ps`: its region and edges.
@@ -2783,7 +2772,8 @@ pub fn assemble_edit(
     old: BoardShapes,
     spans: &Spans,
 ) -> Result<(BoardShapes, Vec<super::pour::PourInfo>, Spans)> {
-    assemble_edit_with(p, b, was, now, old, spans).map(|(s, pours, spans, _)| (s, pours, spans))
+    assemble_edit_with(p, b, was, now, old, spans, None)
+        .map(|(s, pours, spans, _)| (s, pours, spans))
 }
 
 /// A via or pad whose copper [`flash`] gave other layers after an edit
@@ -2810,6 +2800,7 @@ pub fn assemble_edit_with(
     now: &Pieces,
     mut old: BoardShapes,
     spans: &Spans,
+    held: Option<super::rules::Rules>,
 ) -> Result<(
     BoardShapes,
     Vec<super::pour::PourInfo>,
@@ -2998,6 +2989,7 @@ pub fn assemble_edit_with(
             before: &before,
             reached: reached.as_deref(),
         }),
+        held,
     )?;
     let reflashed = reflashed(&out.id, &before, &out.flashed_off);
     Ok((out, pours, next, reflashed))
@@ -3143,6 +3135,7 @@ fn finish(
     mut notices: Vec<Fault>,
     reached: Option<ReachOf<'_>>,
     edit: Option<FlashEdit<'_>>,
+    held: Option<super::rules::Rules>,
 ) -> Result<BoardShapes> {
     let board = out.id.clone();
     // The effective outline (ryueda 9.A), before the pours that fill it.
@@ -3162,7 +3155,10 @@ fn finish(
     let rules = if b.pours.is_empty() {
         None
     } else {
-        Some(super::rules::of(p, b)?)
+        Some(match held {
+            Some(r) => r,
+            None => super::rules::of(p, b)?,
+        })
     };
     drop(st);
     // An edit's flash keeps the verdicts no box of it came near, while
@@ -4348,7 +4344,8 @@ pub(crate) mod tests {
             let now = pieces(&p2, b2, Some(&was)).unwrap();
             let whole = assemble(&p2, b2, &now, &old.pours).unwrap();
             let (mut edited, _, _, reflashed) =
-                assemble_edit_with(&p2, b2, &was, &now, old.clone(), &Spans::of(&was)).unwrap();
+                assemble_edit_with(&p2, b2, &was, &now, old.clone(), &Spans::of(&was), None)
+                    .unwrap();
             let got: Vec<String> = reflashed
                 .iter()
                 .filter_map(|r| r.via.as_ref().map(|v| v.to_string()))

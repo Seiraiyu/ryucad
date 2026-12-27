@@ -844,7 +844,7 @@ pub fn footprint_edit(
     }
     let path = lib.path(ObjKind::Footprint, &id);
     let boards = boards_placing(p, &at);
-    let was: Vec<(Id, Option<Vec<crate::board::drc::Finding>>)> = boards
+    let was: Vec<(Id, Option<crate::board::drc::Found>)> = boards
         .into_iter()
         .map(|b| {
             let f = crate::board::drc::before(session, &b);
