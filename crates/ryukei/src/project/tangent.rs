@@ -314,7 +314,8 @@ fn certified(
     // bounds `f_a(0)` by its hull and `f_a'(0)` by its slopes.
     let eta = 4.0 * (tol + SLACK_2D) / a.eval(u).d1.length();
     let near = [(u - eta).max(na[0]), (u + eta).min(na[1])];
-    if !(near[0] < near[1]) {
+    // Not below (or NaN): no stretch.
+    if near[0].partial_cmp(&near[1]) != Some(core::cmp::Ordering::Less) {
         return false;
     }
     let cn = Chain2::new(a, near[0], near[1]);
@@ -354,7 +355,8 @@ fn certified(
     let Some(dip) = (iv(h1) * iv(h1)).checked_div(iv(2.0) * mu) else {
         return false;
     };
-    if !((iv(h0) + dip).hi() < tol) {
+    // Not below (or NaN): not certified.
+    if (iv(h0) + dip).hi().partial_cmp(&tol) != Some(core::cmp::Ordering::Less) {
         return false;
     }
     // `b`'s far end, the end of its chain.
