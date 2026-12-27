@@ -1320,6 +1320,7 @@ pub fn to_footprint(
                     size_nm,
                     thickness_nm: stroke,
                     hidden: false,
+                    mirrored: None,
                 };
                 match text.to_ascii_lowercase().as_str() {
                     ".designator" => f.fields.reference = Some(field),
@@ -1335,6 +1336,7 @@ pub fn to_footprint(
                             size_nm: field.size_nm,
                             thickness_nm: field.thickness_nm,
                             hidden: false,
+                            mirrored: field.mirrored,
                         },
                     ),
                 }

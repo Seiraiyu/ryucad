@@ -1219,6 +1219,7 @@ fn field_place(
         rotation_mdeg: Some(f.rotation_mdeg),
         hidden: Some(f.hidden || hidden),
         size_nm: Some(f.size_nm),
+        mirrored: f.mirrored,
     })
 }
 
@@ -2263,6 +2264,7 @@ fn shapes(
                                 size_nm: [s, s],
                                 thickness_nm: stroke,
                                 hidden: false,
+                                mirrored: None,
                             },
                         },
                     );
@@ -2965,6 +2967,7 @@ mod tests {
                     size_nm: [1_000_000, 1_000_000],
                     thickness_nm: 150_000,
                     hidden: false,
+                    mirrored: None,
                 },
             };
             let (shape, _) = crate::board::drawing::shape(&g).unwrap();

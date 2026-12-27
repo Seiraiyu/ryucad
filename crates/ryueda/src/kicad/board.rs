@@ -246,6 +246,7 @@ fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
         rotation_mdeg: Some(f.rotation_mdeg),
         hidden: Some(f.hidden),
         size_nm: Some(f.size_nm),
+        mirrored: f.mirrored,
     })
 }
 
@@ -899,6 +900,7 @@ pub fn map(
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
                     hidden: fl.hidden,
+                    mirrored: None,
                 },
             })
         } else {

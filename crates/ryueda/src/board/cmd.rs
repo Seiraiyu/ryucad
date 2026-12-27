@@ -1315,14 +1315,14 @@ fn constraint_of(v: &Value, unit: Unit) -> Result<Constraint> {
 /// A field's place from a request, merged key by key over `was` (ryueda
 /// 16.B, #1175): `{at?, rotation?, hidden?, size?}`, and nothing else.
 fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlace> {
-    const KNOWN: [&str; 4] = ["at", "rotation", "size", "hidden"];
+    const KNOWN: [&str; 5] = ["at", "rotation", "size", "hidden", "mirrored"];
     if let Some(k) = v
         .as_object()
         .and_then(|o| o.keys().find(|k| !KNOWN.contains(&k.as_str())))
     {
         return Err(Error::new(
             Code::InvalidParam,
-            format!("a field takes at, rotation, size, hidden; not {k}"),
+            format!("a field takes at, rotation, size, hidden, mirrored; not {k}"),
         )
         .with("param", "fields"));
     }
@@ -1338,6 +1338,19 @@ fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlac
     }
     if let Some(x) = given(v, "size") {
         out.size_nm = Some(coord::point(x, unit)?);
+    }
+    // Its own mirror (#1814); null goes back to the footprint's.
+    match v.get("mirrored") {
+        None => {}
+        Some(Value::Null) => out.mirrored = None,
+        Some(Value::Bool(m)) => out.mirrored = Some(*m),
+        Some(_) => {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a field's mirrored is true, false or null",
+            )
+            .with("param", "fields"));
+        }
     }
     Ok(out)
 }

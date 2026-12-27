@@ -207,6 +207,7 @@ pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
         size_nm: size,
         thickness_nm: thickness,
         hidden: hidden(node),
+        mirrored: None,
     }))
 }
 
@@ -637,6 +638,7 @@ pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphi
             size_nm: fl.size_nm,
             thickness_nm: fl.thickness_nm,
             hidden: fl.hidden,
+            mirrored: fl.mirrored,
         },
     }))
 }

@@ -720,6 +720,10 @@ pub struct FieldPlace {
     pub size: Option<Point>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// Drawn reflected about its own vertical axis, over the footprint's
+    /// (#1814).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<bool>,
 }
 
 /// The designator's and value's places.

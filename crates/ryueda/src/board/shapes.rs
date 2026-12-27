@@ -842,6 +842,7 @@ fn field_with(f: Option<&Field>, over: Option<&super::file::FieldPlace>) -> Opti
             size_nm: [1_000_000, 1_000_000],
             thickness_nm: 150_000,
             hidden: false,
+            mirrored: None,
         },
         _ => return None,
     };
@@ -857,6 +858,9 @@ fn field_with(f: Option<&Field>, over: Option<&super::file::FieldPlace>) -> Opti
         }
         if let Some(s) = o.size_nm {
             out.size_nm = s;
+        }
+        if o.mirrored.is_some() {
+            out.mirrored = o.mirrored;
         }
     }
     Some(out)
@@ -1166,17 +1170,20 @@ fn one(
                 size_nm,
                 thickness_nm,
                 hidden,
+                mirrored,
             } => {
                 if *hidden {
                     continue;
                 }
+                // Mirrored in the footprint's frame; a bottom part's flip
+                // mirrors it again (#1814).
                 match text::centred(
                     &text::substitute(t, &refdes, &value),
                     *at,
                     *rotation_mdeg,
                     *size_nm,
                     *thickness_nm,
-                    false,
+                    mirrored.unwrap_or(false),
                 ) {
                     Ok(s) => s,
                     Err(_) => continue,
@@ -1233,7 +1240,7 @@ fn one(
             fl.rotation_mdeg,
             fl.size_nm,
             fl.thickness_nm,
-            false,
+            fl.mirrored.unwrap_or(false),
         ) {
             note_missing(&mut out.notices, o, &s);
             let layer = sided(&fl.layer, flipped);
@@ -3898,6 +3905,45 @@ pub(crate) mod tests {
         assert!(hidden.len() < before.len(), "the designator hidden");
         let (_d3, again) = with("{}");
         assert_eq!(again, before, "an empty override changes nothing");
+    }
+
+    /// #1814: a field's `mirrored` is in the footprint's frame and a
+    /// bottom part's flip mirrors it again. With the designator on the
+    /// part's own axis, a bottom part's flagged designator draws as the
+    /// top part's plain one, and a top part's flagged one as the bottom
+    /// part's plain one; the flag left out, or `false`, changes nothing.
+    #[test]
+    fn a_fields_mirror_and_its_parts_flip_compose() {
+        let (_d, p0, id) = placed();
+        let design = crate::netlist::one_design(&p0, None).unwrap();
+        let (_, occs) = occ::occurrences(&p0, &design).unwrap();
+        let o = occs.iter().find(|o| o.footprint.is_some()).unwrap();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            super::super::file::placement_name(&o.reference)
+        );
+        let drawn = |side: &str, flag: &str| {
+            let text = format!(
+                r#"{{"at":[5000000,10000000],"fields":{{"reference":{{"at":[0,2000000]{flag}}}}},"format":2,"kind":"ryueda.placement","rotation_mdeg":0,"side":"{side}"}}"#
+            );
+            let (_d, p, _) = placed_with(&[(path.clone(), text)]);
+            let s = build(&p, &p.boards[&id]).unwrap();
+            let d = s
+                .designators
+                .iter()
+                .find(|d| d.occurrence == o.reference)
+                .expect("the designator is drawn");
+            (d.bottom, d.shape.clone())
+        };
+        let (_, top) = drawn("top", "");
+        let (_, top_m) = drawn("top", r#","mirrored":true"#);
+        let (b, bottom) = drawn("bottom", "");
+        let (_, bottom_m) = drawn("bottom", r#","mirrored":true"#);
+        assert!(b);
+        assert_ne!(top, top_m, "the flag mirrors a top part's designator");
+        assert_eq!(bottom_m, top, "the flip and the flag cancel");
+        assert_eq!(top_m, bottom, "the flag alone reads as the flip");
+        assert_eq!(drawn("top", r#","mirrored":false"#).1, top);
     }
 
     #[test]
