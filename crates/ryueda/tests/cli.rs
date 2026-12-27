@@ -18146,6 +18146,82 @@ fn a_legalised_place_passes_the_guard() {
     );
 }
 
+/// #1814: board text says whether it reads mirrored (`--mirror`), a
+/// drawing's `--ops` too, and a placement its designator's
+/// (`--ref-mirror`); left out, nothing is written and the file keeps its
+/// format; `ref_mirror: null` goes back to the footprint's.
+#[test]
+fn text_and_designators_say_whether_they_read_mirrored() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let t = p.ok(&[
+        "board", "text", "add", "main", "--layer", "silk.top", "--at", "5,5", "--text", "HI",
+        "--mirror", "true",
+    ]);
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["mirrored"], &d["format"]),
+        (&json!(true), &json!(2)),
+        "{t}"
+    );
+    let t = p.ok(&[
+        "board", "text", "add", "main", "--layer", "silk.top", "--at", "8,5", "--text", "LO",
+    ]);
+    let d = &t["drawings"][0]["drawing"];
+    assert!(d.get("mirrored").is_none(), "{t}");
+    assert_eq!(d["format"], 1, "{t}");
+    let t = p.ok(&[
+        "board",
+        "drawing",
+        "add",
+        "main",
+        "--ops",
+        r#"{"layer": "silk.bottom", "type": "text", "text": "B", "at": ["3", "3"], "size_nm": ["1", "1"], "mirrored": false}"#,
+    ]);
+    assert_eq!(t["drawings"][0]["drawing"]["mirrored"], false, "{t}");
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--at",
+        "10,10",
+        "--side",
+        "bottom",
+        "--ref-mirror",
+        "false",
+    ]);
+    let r1 = placement_of(&p, "main", "R1");
+    assert_eq!(r1["fields"]["reference"]["mirrored"], false, "{r1}");
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "--ops",
+        r#"{"ref": "R1", "ref_mirror": null}"#,
+    ]);
+    let r1 = placement_of(&p, "main", "R1");
+    assert!(r1["fields"]["reference"].get("mirrored").is_none(), "{r1}");
+    // A field's own mirrored in --ops, and null taking it off again.
+    for (m, want) in [("true", json!(true)), ("null", Value::Null)] {
+        p.ok(&[
+            "board",
+            "place",
+            "main",
+            "--ops",
+            &format!(r#"{{"ref": "R1", "fields": {{"reference": {{"mirrored": {m}}}}}}}"#),
+        ]);
+        let r1 = placement_of(&p, "main", "R1");
+        let got = r1["fields"]["reference"]
+            .get("mirrored")
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(got, want, "{r1}");
+    }
+}
+
 /// Placement by constraint from the CLI (ryueda 7.C): a part put near a
 /// pin by the legaliser, the constraint kept and judged; a part moved off
 /// it is a finding; re-placing keeps the constraint and the group; the

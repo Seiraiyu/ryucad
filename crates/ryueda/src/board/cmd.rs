@@ -1536,6 +1536,19 @@ pub fn place(
             if flag(a, "ref_show") {
                 r.hidden = Some(false);
             }
+            // The designator's own mirror (#1814); null, the footprint's.
+            match a.get("ref_mirror") {
+                None => {}
+                Some(Value::Null) => r.mirrored = None,
+                Some(Value::Bool(m)) => r.mirrored = Some(*m),
+                Some(_) => {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        "ref_mirror is true, false or null",
+                    )
+                    .with("param", "ref_mirror"));
+                }
+            }
             if *r == FieldPlace::default() {
                 pl.fields.reference = None;
             }
