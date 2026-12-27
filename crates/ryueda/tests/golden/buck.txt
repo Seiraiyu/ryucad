@@ -46,7 +46,7 @@ board.buck.show e6731c2d4771af7054abb68316e44ee0
 board.buck.top.png 3efd459b4b061f19cb66851be5e698fe
 board.describe.buck 05e09cc2d069aee6b5391360b1c9c126
 board.find-site.designator 4183050929bcc4f0bc2f0f5552d1f48a
-board.find-site.part 660903601b1061aaca5232c245b44e10
+board.find-site.part 6a4c3fa41b82b2fdd68793657b5c1a83
 board.find-site.via 6a77ebd841aa20a3de7a984e98116935
 board.near 5ef20f472b07463a18d0200c0f9149fa
 board.overlaps 1b75db80ce3e592b14c5b4f7025b8ce2
