@@ -233,3 +233,89 @@ fn the_forms_bar() {
     );
     assert!(flat_s <= bar(0.5), "flat.get {flat_s:.3} s");
 }
+
+/// A 300 mm bead's bar (ryukei 37, design 1739, #1541): `forms.rs`'
+/// acceptance 2 bead, 6 × 2 mm and round at both ends, along a 200 mm
+/// line, a 30 mm-radius half turn and a line, on a 400 × 100 × 2 mm
+/// plate, rebuilt cold on one thread within 3 s. A bead took about 25 s
+/// in release before its caps were glued (#1541's profile).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only")]
+fn the_300_mm_bead_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), Some(ryucad::units::Unit::Mm)).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    handle(
+        &mut s,
+        Request::from_rpc("part.create", Some(json!({"part": "p"}))).unwrap(),
+    )
+    .unwrap();
+    must(
+        &mut s,
+        "feature.add",
+        json!({"type": "sketch", "id": "s", "plane": "xy"}),
+    );
+    let mut ops = Vec::new();
+    for (i, at) in [[0.0, 0.0], [400.0, 0.0], [400.0, 100.0], [0.0, 100.0]]
+        .iter()
+        .enumerate()
+    {
+        ops.push(json!({"op": "add", "id": format!("q{}", i + 1), "type": "point", "at": at}));
+        ops.push(json!({"op": "add", "type": "fix", "a": format!("q{}", i + 1)}));
+    }
+    for i in 1..=4 {
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line",
+                        "start": format!("q{i}"), "end": format!("q{}", i % 4 + 1)}));
+    }
+    must(&mut s, "sketch.edit", json!({"sketch": "s", "ops": ops}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"type": "base_flange", "id": "plate", "sketch": "s", "thickness": "2 mm",
+               "radius": "1 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"type": "sketch", "id": "t", "placement": {"origin": [0, 0, 2]}}),
+    );
+    let last = 100.0 - 30.0 * core::f64::consts::PI;
+    let mut ops = Vec::new();
+    for (id, at, fixed) in [
+        ("e1", [50.0, 20.0], true),
+        ("e2", [250.0, 20.0], true),
+        ("e3", [250.0, 50.0], true),
+        ("e4", [250.0, 80.0], false),
+        ("e5", [250.0 - last, 80.0], true),
+    ] {
+        ops.push(json!({"op": "add", "id": id, "type": "point", "at": at}));
+        if fixed {
+            ops.push(json!({"op": "add", "type": "fix", "a": id}));
+        }
+    }
+    ops.push(json!({"op": "add", "id": "b1", "type": "line", "start": "e1", "end": "e2"}));
+    ops.push(
+        json!({"op": "add", "id": "b2", "type": "arc", "center": "e3", "start": "e2", "end": "e4"}),
+    );
+    ops.push(json!({"op": "add", "id": "b3", "type": "line", "start": "e4", "end": "e5"}));
+    must(&mut s, "sketch.edit", json!({"sketch": "t", "ops": ops}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"type": "form", "id": "bead", "sketch": "t", "path": "b1,b2,b3",
+               "shape": "bead", "width": "6 mm", "depth": "2 mm"}),
+    );
+    let pid = Id::parse("p", "part").unwrap();
+    drop(s);
+    let mut cold = Session::open(dir.path()).unwrap();
+    let t = Instant::now();
+    let r = one_thread(|| cold.rebuilt(&pid).cloned()).unwrap();
+    let secs = t.elapsed().as_secs_f64();
+    for (id, out) in &r.features {
+        assert!(out.is_ok(), "{id} failed: {:?}", out.as_ref().err());
+    }
+    let list = must(&mut cold, "forms.list", json!({}));
+    assert_eq!(list["forms"].as_array().unwrap().len(), 1, "{list}");
+    eprintln!("the 300 mm bead rebuilt cold on one thread in {secs:.3} s");
+    assert!(secs < bar(3.0), "{secs} s");
+}

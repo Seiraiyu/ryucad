@@ -230,9 +230,10 @@ pub struct Fresh {
 /// Whether a narrowed check may trust events to name every change made
 /// before the request: not on macOS, where FSEvents can hand over another
 /// process's write after the request's marker (#1373). There a check for
-/// a request that writes ([`next_check_writes`]) checks every file too (a
-/// stat each; only files whose stamp moved are read), and what events
-/// missed is counted. Reads stay narrowed: at 100,000 files the sweep
+/// a request that writes ([`next_check_writes`]) checks every file instead
+/// (a stat each; only files whose stamp moved are read), waiting for no
+/// marker (ryucad 52.G, #1750): the stamps alone settle it. Reads stay
+/// narrowed: at 100,000 files the sweep
 /// cost about 0.55 s a request on macOS, past ryuplm's bars, so a read
 /// may still answer once from a write events haven't named yet (the
 /// read-side half, left to a real FSEvents barrier). The watch still
@@ -402,6 +403,19 @@ impl Fresh {
             let _ = timed(watch, stats);
             return self.stamps.scan(&root, T::listed(&root)?);
         }
+        if writes && !*trust {
+            // Where events can come late (macOS), a writing check checks
+            // every file anyway, and that rests on the stamps' rules
+            // (size, time, the racy window), not on events: so it waits
+            // for no marker (ryucad 52.G, #1750; the barrier was about
+            // 23 of its 24 ms). The events it didn't wait for stay queued
+            // and name their paths at the next check, which only stats
+            // them again; `barrier_id` doesn't move, so `late` keeps its
+            // meaning. Not a narrowed check, so it counts no `missed`.
+            stats.writes += 1;
+            let _ = ryu_doc::source::take_written(std::slice::from_ref(&root));
+            return self.stamps.scan(&root, T::listed(&root)?);
+        }
         let named = match timed(watch, stats) {
             Changes::All(why) => {
                 stats.full += 1;
@@ -419,17 +433,12 @@ impl Fresh {
             under.push(path_of(&root, rel));
         }
         let mut changes = self.stamps.scan_under(&root, files, &under)?;
-        let due = last_full.elapsed() >= *every;
-        if due || (writes && !*trust) {
+        if last_full.elapsed() >= *every {
             // The safety net: what events missed, which a platform whose
-            // events lie would show here, not as stale answers. Where
-            // events can come late (macOS, #1373) it is every writing
-            // request's check's, and not counted as a full check.
-            if due {
-                *last_full = Instant::now();
-                stats.full += 1;
-                stats.last_full = Some("the time came to check every file");
-            }
+            // events lie would show here, not as stale answers.
+            *last_full = Instant::now();
+            stats.full += 1;
+            stats.last_full = Some("the time came to check every file");
             let missed = self.stamps.scan(&root, T::listed(&root)?)?;
             if !missed.is_empty() {
                 if stats.missed == 0 {
@@ -754,9 +763,9 @@ mod tests {
     }
 
     /// #1373: where events may come after the request's marker (macOS),
-    /// a check for a request that writes checks every file too, and
-    /// counts what events missed; it isn't counted as a full check. A
-    /// read's check stays narrowed.
+    /// a check for a request that writes checks every file, with no
+    /// barrier (ryucad 52.G): counted as a writing check, neither full nor
+    /// narrowed, and it counts no misses. A read's check stays narrowed.
     #[test]
     fn where_events_come_late_a_writing_check_checks_every_file() {
         let (_d, root, marks) = project();
@@ -767,22 +776,78 @@ mod tests {
         fs::write(root.join("a/x.json"), "xx").unwrap();
         // A read: narrowed, so the write events dropped isn't seen yet.
         assert!(f.check::<Blind>(false).unwrap().is_empty());
-        // A write: every file.
+        let barriers = f.status().unwrap()["barriers"].clone();
+        // A write: every file, and no barrier.
         super::next_check_writes();
         assert_eq!(
             f.check::<Blind>(false).unwrap(),
             [("a/x.json".to_owned(), "modified")]
         );
+        assert_eq!(f.status().unwrap()["barriers"], barriers);
         // Taken: the next check is a read's again.
         fs::write(root.join("a/x.json"), "xxx").unwrap();
         assert!(f.check::<Blind>(false).unwrap().is_empty());
         let s = f.status().unwrap();
         assert_eq!(s["watching"], json!(true), "{s}");
         assert_eq!(s["full_checks"], json!(1), "{s}");
-        assert_eq!(s["narrowed_checks"], json!(3), "{s}");
-        assert_eq!(s["missed"], json!(1), "{s}");
+        assert_eq!(s["narrowed_checks"], json!(2), "{s}");
+        assert_eq!(s["write_checks"], json!(1), "{s}");
+        assert_eq!(s["barriers"], json!(3), "{s}");
+        assert_eq!(s["missed"], json!(0), "{s}");
         assert_eq!(s["last_full"], json!("the watch started"), "{s}");
         assert_eq!(super::EVENTS_IN_ORDER, !cfg!(target_os = "macos"));
+    }
+
+    /// ryucad 52.G (#1750): a writing check where events can come late
+    /// makes no marker. The events it didn't wait for name their path at
+    /// the next check, which finds the file's stamp already holds it and
+    /// reads nothing.
+    #[test]
+    fn a_writing_check_where_events_come_late_waits_for_no_marker() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        f.trust_events(false);
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        let made = |m: &Path| fs::read_dir(m).map(|d| d.count()).unwrap_or(0);
+        let (barriers, markers) = (f.status().unwrap()["barriers"].clone(), made(&marks));
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        super::next_check_writes();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        assert_eq!(f.status().unwrap()["barriers"], barriers);
+        assert_eq!(made(&marks), markers);
+        // The write's events, queued, name it at the next check: stated
+        // again and found unchanged (read once more at most: the writing
+        // check's scan came within the racy window of its time).
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        assert!(f.stamps().last_reads() <= 1);
+        assert_eq!(f.status().unwrap()["write_checks"], json!(1));
+    }
+
+    /// Where events are trusted (Linux, Windows), a writing check is a
+    /// narrowed one behind the barrier, as before ryucad 52.G.
+    #[test]
+    fn a_writing_check_where_events_are_trusted_still_barriers() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        f.watch::<Toy>(&marks, std::time::Duration::from_secs(3600));
+        f.trust_events(true);
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
+        let barriers = f.status().unwrap()["barriers"].as_u64().unwrap();
+        fs::write(root.join("a/x.json"), "xx").unwrap();
+        super::next_check_writes();
+        assert_eq!(
+            f.check::<Toy>(false).unwrap(),
+            [("a/x.json".to_owned(), "modified")]
+        );
+        let s = f.status().unwrap();
+        assert_eq!(s["barriers"], json!(barriers + 1), "{s}");
+        assert_eq!(s["write_checks"], json!(0), "{s}");
+        // The first check after the watch started was a full one.
+        assert_eq!(s["narrowed_checks"], json!(1), "{s}");
     }
 
     #[test]

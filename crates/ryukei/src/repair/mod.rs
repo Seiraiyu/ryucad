@@ -184,7 +184,8 @@ pub(crate) fn resolve_seamed(
 ) -> Result<Option<(Body, Journal)>, Fail> {
     let ops = [body.clone()];
     let seams = (!seams.is_empty()).then_some(seams);
-    let table = crate::boolean::table::build_capped(&ops, Scope::Pairs(pairs), pair, seams, m)?;
+    let table =
+        crate::boolean::table::build_capped(&ops, Scope::Pairs(pairs), pair, seams, None, m)?;
     let pieces = split_all(&ops, &table, m)?;
     let groups = groups(body, &table, &pieces, alone);
     let kept = select(&ops, &table, &pieces, &groups, m)?;

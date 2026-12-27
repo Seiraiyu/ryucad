@@ -136,10 +136,10 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Marks.** A bead draws its footprint and its path (`FormMark.path`, on FORMS in DXF); an offset its footprint; a cut-out its footprint and its pilot as a flat cut. Notes read `BEAD 6×2 R UP`, `OFFSET 3 DOWN`, `FLANGED CUT-OUT 3 UP`.
 - **Acceptance 2.** A 300 mm bead along three entities, on a 400 × 100 mm plate, is one form with one note and its path, beside a flanged cut-out (`tests/forms.rs`).
 - **Git.** Renumbering renames ids under `/path` as under `/loops`. Textconv and merges carry both, and `merge`'s fuzz target has a form mode (`0xe2`).
-- **Performance.** A bead takes about 25 s to rebuild in release, almost all of it the kernel's tangent union of its end caps (#1541). Offsets and cut-outs take tens of milliseconds.
-- **Tests in debug.** In CI's debug build, ryucad's tests that build a bead took 80–160 s against nextest's 300 s timeout. So they are ignored in debug: five in `tests/forms.rs` and `a_beads_callout_reads_its_sizes`. `full.yml` runs them in release (`--test forms --test form_drawings`), with the forms bar. The refusals, the offset round a circle and the `beaded_flat` golden still run in debug.
+- **Performance.** A bead took about 25 s to rebuild in release, almost all of it the kernel's tangent union of its end caps (#1541). Since ryukei 37 the caps are glued: acceptance 2's 300 mm bead on a 400 × 100 mm plate rebuilds cold on one thread in 0.74 s on cox-worker-3. `forms_bar`'s `the_300_mm_bead_bar` holds it within 3 s; on `bars.yml`'s runner it read 0.846-0.851 s. Offsets and cut-outs take tens of milliseconds.
+- **Tests in debug.** In CI's debug build, ryucad's tests that built a bead took 80–160 s against nextest's 300 s timeout, so they were ignored in debug. Since ryukei 37 they run in debug again, in 0.4 to 19.4 s each on cox-worker-3. `full.yml` still runs them in release too (`--test forms --test form_drawings`), with the forms bar.
 - **Goldens.**
-  - The `beaded_flat` section (sharing `flat_of_forms` with `formed_flat` and `louvred_flat`) holds an offset round a circle and a flanged cut-out, flattened. It has no bead because of the bead's time; ryukei's `beads_and_offsets` holds one.
+  - The `beaded_flat` section (sharing `flat_of_forms` with `formed_flat` and `louvred_flat`) holds an offset round a circle, a flanged cut-out and, since ryukei 37, a round bead along a line, round at both ends, flattened.
   - `flat_of_forms` takes its extra sketch ops as `extra`; the name no longer shadows the plate sketch's `ops`.
   - No other golden moved.
 - **Fuzzing.**

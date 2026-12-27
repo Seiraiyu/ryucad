@@ -24,7 +24,7 @@ mod general;
 pub(crate) mod implicit;
 mod inface;
 mod known;
-pub(crate) use known::{Seam, SeamKind, Seams, known_seam, seam_strip};
+pub(crate) use known::{Glue, Glued, Seam, SeamKind, Seams, glued_seams, known_seam, seam_strip};
 mod pipe;
 mod pipe_cs;
 mod seam;
