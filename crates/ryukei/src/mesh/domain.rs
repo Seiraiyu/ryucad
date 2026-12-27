@@ -815,7 +815,31 @@ fn fit(g: &FaceGeom, k: usize, flat: &mut [Flat]) -> Result<(), BadDomain> {
     Ok(())
 }
 
+/// The fewest points a face's domain is built from in a batch, coarse to
+/// fine ([`Cdt::insert_batch`]; ryukei 36.F, #1810). One by one, each
+/// point of a loop lands beside the last, and Lawson's flips can walk a
+/// long way from it, so a face of many thousand points took a time that
+/// grew with their square. A face below this builds exactly as before:
+/// the goldens' faces have at most 2,923 points (ryucad's). At or above
+/// it, the domain's triangles are the same ones (ties broken by id give
+/// the one triangulation whatever the order), numbered otherwise, so
+/// refinement may split them in another order and place other points.
+pub(crate) const BRIO_FROM: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's choice of batch or not, over [`BRIO_FROM`].
+    static FORCE_BATCH: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
 impl Domain {
+    /// Makes this thread's domains build in a batch (`Some(true)`), one
+    /// by one (`Some(false)`) or as their size says (`None`).
+    #[cfg(test)]
+    pub(crate) fn force_batch(batch: Option<bool>) {
+        FORCE_BATCH.with(|f| f.set(batch));
+    }
+
     /// Builds a face's region from its loops.
     #[cfg(test)]
     pub(crate) fn new(g: &FaceGeom, loops: &Loops) -> Result<Self, BadDomain> {
@@ -1013,6 +1037,11 @@ impl Domain {
         for &(v, uv) in &lone {
             d.add(g, uv, Anchor::Vertex(v))?;
         }
+        // Every point at once: a large face's in a batch.
+        let batch = d.cdt.pending() >= BRIO_FROM;
+        #[cfg(test)]
+        let batch = FORCE_BATCH.with(|f| f.get()).unwrap_or(batch);
+        d.cdt.flush(batch);
         // Segments, and the marks each side of them.
         let mut marks: Vec<(u32, u32)> = Vec::new();
         for ((piece, closed), row) in pieces.iter().zip(&ids) {
@@ -1121,9 +1150,10 @@ impl Domain {
         Ok(())
     }
 
-    /// Inserts a point (or finds the vertex there).
+    /// Holds a point for the triangulation (or finds the vertex there):
+    /// the build inserts them all before its segments.
     fn insert(&mut self, g: &FaceGeom, uv: Point2) -> Result<u32, BadDomain> {
-        let v = self.cdt.insert(g.metric.scale(uv)).ok_or(BadDomain)?;
+        let v = self.cdt.reserve(g.metric.scale(uv)).ok_or(BadDomain)?;
         self.grow(v, uv);
         Ok(v)
     }
