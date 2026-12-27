@@ -663,17 +663,32 @@ pub(crate) fn drawn_rotation(rot: i64, mirrored: bool) -> i64 {
 }
 
 pub fn designators(doc: &PcbDoc) -> BTreeMap<usize, String> {
+    placed_texts(doc, true)
+}
+
+/// Each component's comment as the board shows it (#1815).
+fn comments(doc: &PcbDoc) -> BTreeMap<usize, String> {
+    placed_texts(doc, false)
+}
+
+/// Each component's designator (`designator`) or comment string, the
+/// first its primitives hold.
+fn placed_texts(doc: &PcbDoc, designator: bool) -> BTreeMap<usize, String> {
     let mut out = BTreeMap::new();
     for (_, _, pre, p) in &doc.prims {
         let super::pcblib::Prim::Text {
             text,
             wide,
-            designator: true,
+            designator: d,
+            comment: c,
             ..
         } = p
         else {
             continue;
         };
+        if !(if designator { *d } else { *c }) {
+            continue;
+        }
         let Some(ci) = pre.component else { continue };
         let t = u32::try_from(*wide)
             .ok()
@@ -1263,6 +1278,7 @@ pub fn footprints(
         BTreeMap::new();
     let mut keys = BTreeMap::new();
     let mut noted = super::pcblib::Noted::default();
+    let (placed_des, placed_com) = (designators(doc), comments(doc));
     for (ci, c) in doc.components.iter().enumerate() {
         let pattern = c.get("PATTERN").unwrap_or("").trim().to_owned();
         let mut params = Props::default();
@@ -1306,10 +1322,23 @@ pub fn footprints(
             *mends.entry(pattern.clone()).or_default() = mended;
         }
         // The designator's and comment's places are the placement's: one
-        // footprint however a designer moved them.
+        // footprint however a designer moved them, each box measured on
+        // the string this part shows, so its corner is Altium's (#1815).
+        let shown = super::pcblib::placed_fields(
+            &raw,
+            mech,
+            placed_des.get(&ci).map_or("", String::as_str),
+            placed_com.get(&ci).map_or("", String::as_str),
+        );
         let fields = crate::board::file::PartFields {
-            reference: field_place(&fp.fields.reference, !c.yes("NAMEON")),
-            value: field_place(&fp.fields.value, !c.yes("COMMENTON")),
+            reference: field_place(
+                &shown.reference.or_else(|| fp.fields.reference.clone()),
+                !c.yes("NAMEON"),
+            ),
+            value: field_place(
+                &shown.value.or_else(|| fp.fields.value.clone()),
+                !c.yes("COMMENTON"),
+            ),
         };
         let own = std::mem::take(&mut fp.fields);
         let base = format!("{board} {pattern}");
@@ -3145,6 +3174,77 @@ mod tests {
                 (got[0] - want[0]).abs() <= 10 && (got[1] - want[1]).abs() <= 10,
                 "{centres:?}, not {want:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_placed_designators_corner_comes_back_by_its_own_length() {
+        // #1815: a board part's designator is measured on the string it
+        // shows, not on `REF**`, so its box's corner is where Altium put
+        // it whatever its length, top and bottom (within the 10 nm the
+        // check above allows: Altium's unit is 2.54 nm, and the size rounds).
+        use crate::altium::pcblib::{Mechanical, Prim, Raw, placed_fields};
+        let (h, stroke) = (393_700i32, 1_000i32);
+        let size = (f64::from(h - stroke) * 127.0 / 50.0).round() as i64;
+        let (c, th) = ([400_000.0, 200_000.0], 90.0f64);
+        let want = [1_016_000, 508_000];
+        for name in ["R1", "BAT1", "CONN123"] {
+            let l = crate::board::text::drawn_width(name, size) as f64 * 50.0 / 127.0;
+            for f in [
+                Frame {
+                    at: [1_000_000, 2_000_000],
+                    rot: 0.0,
+                    bottom: false,
+                },
+                Frame {
+                    at: [5_000_000, 2_000_000],
+                    rot: 90.0,
+                    bottom: true,
+                },
+            ] {
+                let tb = if f.bottom { f.rot - th } else { th + f.rot };
+                let cb = place(&f, c);
+                let (s, co) = (
+                    ryu_math::sin(tb.to_radians()),
+                    ryu_math::cos(tb.to_radians()),
+                );
+                let v = [
+                    if f.bottom { l / 2.0 } else { -l / 2.0 },
+                    -f64::from(h) / 2.0,
+                ];
+                let corner = [
+                    (f64::from(cb[0]) + v[0] * co - v[1] * s).round() as i32,
+                    (f64::from(cb[1]) + v[0] * s + v[1] * co).round() as i32,
+                ];
+                let p = Prim::Text {
+                    layer: if f.bottom { 34 } else { 33 },
+                    at: corner,
+                    height: h,
+                    rotation: tb.rem_euclid(360.0),
+                    stroke,
+                    wide: -1,
+                    text: ".Designator".into(),
+                    mirrored: f.bottom,
+                    comment: false,
+                    designator: true,
+                    flipped: false,
+                };
+                let raw = Raw {
+                    name: "X".into(),
+                    params: Props::default(),
+                    wide: Vec::new(),
+                    prims: vec![local_prim(&p, &f, &BTreeMap::new(), &BTreeMap::new())],
+                };
+                let got = placed_fields(&raw, &Mechanical::default(), name, "")
+                    .reference
+                    .unwrap_or_else(|| panic!("{name} {f:?}"));
+                assert_eq!(got.rotation_mdeg, 90_000, "{name} {f:?}");
+                assert!(
+                    (got.at[0] - want[0]).abs() <= 10 && (got.at[1] - want[1]).abs() <= 10,
+                    "{name} {f:?}: {:?}, not {want:?}",
+                    got.at
+                );
+            }
         }
     }
 

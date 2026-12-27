@@ -3183,6 +3183,18 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
     }
     println!("Altium's overlay strings (layer, kind, MIRROR): {kinds:?}");
     let mut seen = 0;
+    // The placed designators as ryueda draws them (#1815).
+    let designators = {
+        let p = ryueda::project::Project::load(&root).unwrap();
+        let b = p
+            .boards
+            .iter()
+            .find(|(k, _)| k.as_str() == board)
+            .unwrap()
+            .1;
+        ryueda::board::shapes::build(&p, b).unwrap().designators
+    };
+    let (mut placed, mut unturned) = (0, 0);
     // The strings whose glyph order is held (#1814).
     const ORDERED: [&str; 4] = ["GND", "CHG5V+", "VBAT+", "VBAT-"];
     let mut ordered = 0;
@@ -3309,8 +3321,53 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
             }
             seen += 1;
         }
+        // #1815: every placed designator's box comes back where Altium
+        // drew it, measured on its own string: one end within 0.35 mm
+        // along and every edge within 0.1 mm across, as the texts above.
+        for d in designators.iter().filter(|d| d.layer == layer) {
+            let Some(bx) = d.shape.bounds() else { continue };
+            let mm = |v: i64| v as f64 / 1e6;
+            let at = [mm(bx.min.x + bx.max.x) / 2.0, mm(bx.min.y + bx.max.y) / 2.0];
+            let size = [mm(bx.max.x - bx.min.x) / 2.0, mm(bx.max.y - bx.min.y) / 2.0];
+            let along_x = match d.reading_mdeg.rem_euclid(180_000) {
+                0 => true,
+                90_000 => false,
+                other => {
+                    println!("{layer} {}: reads at {other} mdeg, not checked", d.refdes);
+                    unturned += 1;
+                    continue;
+                }
+            };
+            let (u, v) = if along_x { (0, 1) } else { (1, 0) };
+            let mut half = [0.0; 2];
+            half[u] = size[u] + 0.5;
+            half[v] = size[v] + 0.15;
+            let (Some(ab), Some(rb)) = (
+                strokes::within(&a, at, 0.0, half),
+                strokes::within(&r, at, 0.0, half),
+            ) else {
+                panic!(
+                    "{layer} {}: no strokes about {at:?} in one of the Gerbers",
+                    d.refdes
+                );
+            };
+            let along = (ab[u] - rb[u]).abs().min((ab[u + 2] - rb[u + 2]).abs());
+            let across = (ab[v] - rb[v]).abs().max((ab[v + 2] - rb[v + 2]).abs());
+            println!(
+                "{layer} {:>8} designator ryueda {rb:.2?} Altium {ab:.2?} along {along:.3} across {across:.3} mm",
+                d.refdes
+            );
+            assert!(
+                across < 0.1 && along < 0.35,
+                "{layer} {}: {along:.3} mm along, {across:.3} mm across from Altium's",
+                d.refdes
+            );
+            placed += 1;
+        }
     }
     assert_eq!(seen, 6, "gbpp's six board texts");
+    println!("{placed} placed designators checked, {unturned} at other angles");
+    assert!(placed > 0, "gbpp's placed designators");
     assert_eq!(ordered, ORDERED.len(), "gbpp's bottom strings");
 }
 
