@@ -104,6 +104,10 @@ pub(crate) struct Cdt {
     /// after a segment included. Off, a tie never flips. Points inserted
     /// in id order make the same flips either way (ryukei 36.F, #1810).
     by_id: bool,
+    /// Points [`Cdt::reserve`] holds for [`Cdt::flush`], and every
+    /// vertex's and held point's key while it holds any.
+    pending: Vec<Point2>,
+    seen: HashMap<[u64; 2], u32>,
 }
 
 impl Cdt {
@@ -132,6 +136,8 @@ impl Cdt {
             born: vec![0, 1],
             origin: 0,
             by_id: false,
+            pending: Vec::new(),
+            seen: HashMap::new(),
         }
     }
 
@@ -281,15 +287,44 @@ impl Cdt {
         })
     }
 
-    /// The id [`Cdt::insert_batch`] gives `p` after the points already
-    /// pushed, with `seen` holding every pushed point's key: the existing
-    /// vertex at `p`, or the next id; `None` outside the rectangle. Pushes
-    /// nothing.
-    pub(crate) fn reserve(&self, seen: &HashMap<[u64; 2], u32>, p: Point2) -> Option<u32> {
+    /// Holds `p` for [`Cdt::flush`], which inserts every held point at
+    /// once, and returns its id then: the vertex already at `p` (or held
+    /// for it), or the next id; `None` outside the rectangle, where
+    /// [`Cdt::insert`] gives `None`. These are the ids inserting each
+    /// point as it comes would give.
+    pub(crate) fn reserve(&mut self, p: Point2) -> Option<u32> {
         if !self.holds(p) {
             return None;
         }
-        Some(*seen.get(&key(p)).unwrap_or(&(self.points.len() as u32)))
+        if self.seen.is_empty() {
+            self.seen = self.keys();
+        }
+        let next = (self.points.len() + self.pending.len()) as u32;
+        let id = *self.seen.entry(key(p)).or_insert(next);
+        if id == next {
+            self.pending.push(p);
+        }
+        Some(id)
+    }
+
+    /// The number of points [`Cdt::reserve`] holds.
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Inserts the points [`Cdt::reserve`] holds, in a batch
+    /// ([`Cdt::insert_batch`]) or one by one in id order, exactly as
+    /// inserting each as it came would have.
+    pub(crate) fn flush(&mut self, batch: bool) {
+        let points = std::mem::take(&mut self.pending);
+        self.seen = HashMap::new();
+        if batch {
+            self.insert_batch(&points);
+        } else {
+            for p in points {
+                self.insert(p).expect("a held point is in the rectangle");
+            }
+        }
     }
 
     /// True when `p` is in the closed rectangle (the test a walk makes).
@@ -298,8 +333,8 @@ impl Cdt {
         lo.x <= p.x && p.x <= hi.x && lo.y <= p.y && p.y <= hi.y
     }
 
-    /// Every vertex's key, for [`Cdt::reserve`].
-    pub(crate) fn keys(&self) -> HashMap<[u64; 2], u32> {
+    /// Every vertex's key.
+    fn keys(&self) -> HashMap<[u64; 2], u32> {
         let mut seen = HashMap::with_capacity(self.points.len());
         for (v, &p) in self.points.iter().enumerate() {
             seen.entry(key(p)).or_insert(v as u32);
@@ -323,9 +358,12 @@ impl Cdt {
         let ids: Vec<Option<u32>> = points
             .iter()
             .map(|&p| {
-                let id = self.reserve(&seen, p)?;
-                if id == self.points.len() as u32 {
-                    seen.insert(key(p), id);
+                if !self.holds(p) {
+                    return None;
+                }
+                let next = self.points.len() as u32;
+                let id = *seen.entry(key(p)).or_insert(next);
+                if id == next {
                     self.add_point(p);
                 }
                 Some(id)
@@ -1472,7 +1510,7 @@ mod tests {
                 let step = if run.len() > 1000 { 11 } else { 1 };
                 let run: Vec<u32> = points[run]
                     .iter()
-                    .filter_map(|&p| one.reserve(&seen, p))
+                    .filter_map(|&p| one.holds(p).then(|| seen[&key(p)]))
                     .collect();
                 for w in run.windows(2).step_by(step) {
                     if w[0] != w[1] {
