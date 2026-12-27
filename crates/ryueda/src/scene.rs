@@ -676,6 +676,7 @@ fn drawn_from(p: &Project, b: &BlockFiles) -> BTreeSet<String> {
 /// `block/<id>` and `layout/<id>` of each block [`drawn_from`] gives. A
 /// window draws a sheet again only when one of these moves.
 pub fn revisions(p: &Project, b: &BlockFiles) -> BTreeMap<String, Value> {
+    let _s = crate::profile::stage("scene.revisions");
     let blocks = drawn_from(p, b);
     crate::server::revisions(p)
         .into_iter()
@@ -845,7 +846,7 @@ pub struct Against<'a> {
 /// sheet's frame, `colour`, `canvas`), and the `revisions` it is drawn
 /// from with their `revision`.
 pub fn scene(p: &Project, ask: &Ask) -> Result<String> {
-    scene_with(p, ask, None)
+    scene_with(p, ask, None, None)
 }
 
 /// [`scene`], and with `against` the compare scene (plan 13.A): each
@@ -855,7 +856,12 @@ pub fn scene(p: &Project, ask: &Ask) -> Result<String> {
 /// only the revision has (`removed`), and `against` (`rev`, `commit`,
 /// `invalid` when the revision's block doesn't lay out), all decided by
 /// `compare::marks` and `ryusch::paint::decide` as `render --compare`.
-pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<String> {
+pub fn scene_with(
+    p: &Project,
+    ask: &Ask,
+    against: Option<&Against>,
+    revs: Option<BTreeMap<String, Value>>,
+) -> Result<String> {
     let b = crate::schemcmd::blocks(p, ask.design.as_deref(), ask.block.as_deref())?[0];
     let stage = crate::profile::stage("scene.lay");
     let mut laid = schem::lay(p, b, None, &[], ryusch::input::Relayout::None)?;
@@ -1002,7 +1008,8 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
     );
     drop(stage);
     let stage = crate::profile::stage("scene.lint");
-    let (found, lint_scores) = crate::schem::lint(&laid, &crate::lint::prefs(p));
+    // Only the sheet drawn: its findings and score are the whole lint's.
+    let (found, lint_scores) = crate::schem::lint_sheet(&laid, &crate::lint::prefs(p), &sid);
     // The rules' findings on the sheet, and the scores with them.
     let personal = crate::rulelang::layers::personal();
     drop(stage);
@@ -1011,7 +1018,8 @@ pub fn scene_with(p: &Project, ask: &Ask, against: Option<&Against>) -> Result<S
     let scores = crate::rulelang::scored(lint_scores, &rules);
     drop(stage);
     let _json = crate::profile::stage("scene.json");
-    let revs = revisions(p, b);
+    // The caller's when it keyed its cache by them (#1892: computed once).
+    let revs = revs.unwrap_or_else(|| revisions(p, b));
     let blocks = shown.as_ref().and_then(|l| design_blocks(p, &l.design));
     let head = Head {
         schema: crate::OUTPUT_SCHEMA,
@@ -1153,16 +1161,17 @@ struct Compared<'a> {
 pub fn answer(session: &mut crate::session::Session, ask: &Ask) -> Result<crate::proto::Answer> {
     use ryu_session::rpc::Raw;
     let keying = crate::profile::stage("scene.key");
-    let key = {
+    let (key, revs) = {
         let p = session.project();
         let b = crate::schemcmd::blocks(p, ask.design.as_deref(), ask.block.as_deref())?[0];
-        format!("{ask:?}\u{0}{}", revision(&revisions(p, b)))
+        let revs = revisions(p, b);
+        (format!("{ask:?}\u{0}{}", revision(&revs)), revs)
     };
     drop(keying);
     let text = match session.scene(&key) {
         Some(t) => t,
         None => {
-            let t = std::sync::Arc::new(scene(session.project(), ask)?);
+            let t = std::sync::Arc::new(scene_with(session.project(), ask, None, Some(revs))?);
             session.keep_scene(key, t.clone());
             t
         }
@@ -1214,28 +1223,35 @@ pub fn answer_compare(
         )
         .with("param", "compare"));
     }
+    let keying = crate::profile::stage("scene.compare.key");
     let (commit, key, then) = session.at_keyed(rev)?;
-    let (block, layer, scene_key) = {
+    let (block, layer, scene_key, revs) = {
         let p = session.project();
         let b = crate::schemcmd::blocks(p, ask.design.as_deref(), ask.block.as_deref())?[0];
         let (_, chosen) = crate::schemcmd::pick_layer(p, b, ask.layer.as_deref())?;
-        let k = format!(
-            "{ask:?}\u{0}{}\u{0}vs {rev}\u{0}{key}",
-            revision(&revisions(p, b))
-        );
-        (b.id.clone(), chosen, k)
+        let revs = revisions(p, b);
+        let k = format!("{ask:?}\u{0}{}\u{0}vs {rev}\u{0}{key}", revision(&revs));
+        (b.id.clone(), chosen, k, revs)
     };
+    drop(keying);
     let text = match session.scene(&scene_key) {
         Some(t) => t,
         None => {
+            let then_laying = crate::profile::stage("scene.compare.then");
             let laid = session.laid_at(&key, &then, &block, layer.as_ref());
+            drop(then_laying);
             let against = Against {
                 rev,
                 commit: &commit,
                 then: &then,
                 laid: &laid,
             };
-            let t = std::sync::Arc::new(scene_with(session.project(), ask, Some(&against))?);
+            let t = std::sync::Arc::new(scene_with(
+                session.project(),
+                ask,
+                Some(&against),
+                Some(revs),
+            )?);
             session.keep_scene(scene_key, t.clone());
             t
         }

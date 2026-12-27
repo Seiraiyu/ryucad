@@ -669,10 +669,35 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
     // Nets in the engine's own order, never their IDs' (#1747).
     let ranked = block.ranked();
     let block = ranked.as_ref();
-    let layout = &out.layout;
     let mut findings = Vec::new();
     let mut scores = Vec::new();
-    for sid in layout.sheets.keys() {
+    for sid in out.layout.sheets.keys() {
+        let (found, score) = sheet_lint(block, out, prefs, sid);
+        scores.push(score);
+        findings.extend(found);
+    }
+    (findings, scores)
+}
+
+/// [`lint_with`] of one sheet, `sid`: the findings and the score
+/// `lint_with` gives it, the other sheets left unjudged (each sheet is
+/// judged on its own). `None` when the layout has no such sheet. A view
+/// of one sheet lints only it (ryueda 26.A, #1892).
+pub fn lint_sheet_with(
+    block: &Block,
+    out: &Outcome,
+    prefs: &Prefs,
+    sid: &str,
+) -> Option<(Vec<Finding>, Score)> {
+    let (sid, _) = out.layout.sheets.get_key_value(sid)?;
+    let ranked = block.ranked();
+    Some(sheet_lint(ranked.as_ref(), out, prefs, sid))
+}
+
+/// One sheet's lint: `block` is already ranked.
+fn sheet_lint(block: &Block, out: &Outcome, prefs: &Prefs, sid: &String) -> (Vec<Finding>, Score) {
+    let layout = &out.layout;
+    {
         let size = block.area_in(layout, sid);
         let width = size[0];
         let mut found: Vec<Finding> = Vec::new();
@@ -1956,7 +1981,7 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
         }
         found.sort_by(|a, b| (a.code, &a.refs).cmp(&(b.code, &b.refs)));
         let penalty: i64 = found.iter().map(|x| x.points).sum();
-        scores.push(Score {
+        let score = Score {
             sheet: sid.clone(),
             score: (100 - penalty).clamp(0, 100) as u32,
             penalty,
@@ -1968,10 +1993,9 @@ pub fn lint_with(block: &Block, out: &Outcome, prefs: &Prefs) -> (Vec<Finding>, 
             fill: sheet_fill,
             findings: found.len(),
             notes,
-        });
-        findings.extend(found);
+        };
+        (found, score)
     }
-    (findings, scores)
 }
 
 /// `sch_bus_unbundled` on sheet `sid` (plan 2.C): each bus not drawn here
@@ -2516,6 +2540,41 @@ pub fn try_fix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One sheet's lint is what the whole lint says of that sheet: the
+    /// same findings in the same order and the same score (ryueda 26.A,
+    /// #1892: a scene lints only the sheet it draws). Over seeded blocks
+    /// and the dense block, at least one of them on several sheets.
+    #[test]
+    fn one_sheets_lint_is_the_whole_lints_of_that_sheet() {
+        let mut blocks: Vec<Block> = (0..6u64)
+            .map(|seed| crate::testing::seeded(seed, 2 + seed as usize % 3))
+            .collect();
+        // The same on a third of the paper, so they spread over sheets.
+        for seed in 0..4u64 {
+            let mut b = crate::testing::seeded(seed, 3);
+            b.sheet = [b.sheet[0] / 3, b.sheet[1] / 3];
+            blocks.push(b);
+        }
+        blocks.push(crate::testing::dense_block(true));
+        let prefs = Prefs::default();
+        let mut most = 0;
+        for block in &blocks {
+            let Ok(out) = crate::engine::lay_out(block) else {
+                continue;
+            };
+            let (all, scores) = lint_with(block, &out, &prefs);
+            most = most.max(out.layout.sheets.len());
+            for sid in out.layout.sheets.keys() {
+                let (found, score) = lint_sheet_with(block, &out, &prefs, sid).unwrap();
+                let whole: Vec<&Finding> = all.iter().filter(|f| &f.sheet == sid).collect();
+                assert_eq!(found.iter().collect::<Vec<_>>(), whole, "sheet {sid}");
+                assert_eq!(Some(&score), scores.iter().find(|s| &s.sheet == sid));
+            }
+            assert!(lint_sheet_with(block, &out, &prefs, "no such sheet").is_none());
+        }
+        assert!(most > 1, "some block spans sheets");
+    }
 
     /// #1105: a bent port is named by its name and its turns counted in
     /// words; its reference stays the key.

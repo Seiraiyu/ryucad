@@ -69,7 +69,9 @@ pub fn judge_block(
     let stage = crate::profile::stage("rules.correct");
     let prefs = crate::lint::prefs(p);
     // The built-in correctness rules (ryueda 18.E).
+    let cxing = crate::profile::stage("rules.correct.cx");
     let ccx = crate::correct::Cx::new(p, nl, &cx.m, Some(laid));
+    drop(cxing);
     found.extend(
         crate::correct::judge_block(&s, &ccx, b, &prefs)
             .into_iter()

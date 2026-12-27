@@ -1180,6 +1180,19 @@ pub fn lint(
     ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs)
 }
 
+/// [`lint`] of one sheet, `sid`: its findings and its score (none when
+/// the layout has no such sheet), what the whole lint says of it. A view
+/// of one sheet lints only that sheet (ryueda 26.A, #1892).
+pub fn lint_sheet(
+    laid: &Laid,
+    prefs: &ryusch::lint::Prefs,
+    sid: &str,
+) -> (Vec<ryusch::lint::Finding>, Vec<ryusch::lint::Score>) {
+    LINT_RUNS.with(|n| n.set(n.get() + 1));
+    ryusch::lint::lint_sheet_with(&laid.built.input, &laid.outcome, prefs, sid)
+        .map_or_else(|| (Vec::new(), Vec::new()), |(f, s)| (f, vec![s]))
+}
+
 /// [`ryusch::engine::lay_out`], remembered by its input. The engine runs
 /// outside the lock: two threads asking at once may both run it, and
 /// both get the same outcome.
@@ -1222,7 +1235,9 @@ pub fn lay_restoring(
     relayout: ryusch::input::Relayout,
     restore: BTreeMap<String, ryusch::layout::Placed>,
 ) -> Result<Laid> {
+    let building = crate::profile::stage("schem.build");
     let mut built = build(p, b)?;
+    drop(building);
     built.input.restore = restore;
     let stored = match &b.layout {
         Some(Ok(l)) => Some(l.clone()),
@@ -1237,10 +1252,12 @@ pub fn lay_restoring(
         // A pin the file doesn't draw joined is connectivity the file
         // hasn't caught up with (stale), not a broken file; nor a label
         // saying a net's or pin's old name (`label_text`, plan 18.B).
+        let checking = crate::profile::stage("schem.check_stored");
         let broken: Vec<_> = ryusch::rules::check(&built.input, l)
             .into_iter()
             .filter(|v| !matches!(v.rule, "connected" | "label_text"))
             .collect();
+        drop(checking);
         if let Some(v) = broken.first() {
             invalid = Some(
                 Error::new(
@@ -1269,9 +1286,15 @@ pub fn lay_restoring(
     }
     built.input.moves = moves.to_vec();
     built.input.relayout = relayout;
+    let noting = crate::profile::stage("schem.notes");
     let unknown = fill_notes(p, b, &mut built.input);
+    drop(noting);
+    let keeping = crate::profile::stage("schem.kept");
     let mut outcome = lay_out_kept(&built.input).map_err(|r| refusal(&b.id, r))?;
+    drop(keeping);
+    let giving = crate::profile::stage("schem.give_way");
     give_way(&mut built.input, &mut outcome).map_err(|r| refusal(&b.id, r))?;
+    drop(giving);
     outcome.notes.extend(unknown);
     let stale = invalid.is_none()
         && instructions.is_none()
