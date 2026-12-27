@@ -497,7 +497,16 @@ fn ten_thousand_occurrences_flatten_and_check_within_the_bars() {
             (both - write).as_secs_f64() * 1e3
         ));
     }
-    let spent = ryueda(&["daemon", "status", "--timings"]);
+    // A busy session answers without timings (#981): asked again (#1238).
+    let start = std::time::Instant::now();
+    let spent = loop {
+        let s = ryueda(&["daemon", "status", "--timings"]);
+        if s["result"]["timings"].is_object() {
+            break s;
+        }
+        assert!(start.elapsed().as_secs() < 10, "never any timings: {s}");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let method = |m: &str| {
         let t = &spent["result"]["timings"]["methods"][m];
         format!(
@@ -759,11 +768,14 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     // One channel of 500 resistors: block `ch`.
     generated::write(&board, 1, 500);
     let run = dir.path().join("run");
+    // The read's stages (ryueda 26.A): the daemon inherits this.
+    let profile = dir.path().join("profile.txt");
     let ryueda = |args: &[&str]| {
         let mut cmd = Command::cargo_bin("ryueda").unwrap();
         // No repository above the test's folder is found (#1004).
         cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
         cmd.current_dir(&board)
+            .env("RYUEDA_PROFILE", &profile)
             .env("RYUEDA_RUNTIME_DIR", &run)
             .env("RYUEDA_CONFIG_DIR", dir.path().join("config"))
             .env("RYUEDA_IDLE_TIMEOUT", "120")
@@ -815,9 +827,16 @@ fn an_edited_sheet_is_drawn_again_within_its_bar() {
     let start = Instant::now();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
     let wrote = start.elapsed();
+    std::fs::write(&profile, "").unwrap();
     let start = Instant::now();
     let after = ryueda(&["scene", "--block", "ch", "--sheet", &sheet]);
     let drawn = start.elapsed();
+    print_stages(&profile, drawn);
+    derived_once(&profile);
+    println!(
+        "  {}",
+        refresh_split(&ryueda(&["daemon", "status", "--timings"]))
+    );
     ryueda(&["daemon", "stop"]);
     let hash = |v: &serde_json::Value| {
         v["owners"]
@@ -1343,7 +1362,17 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     let board = dir.path().join("board");
     generated::write(&board, 1, 500);
     let run = dir.path().join("run");
-    let ryueda = warm(&board, &run, dir.path());
+    // The read's stages (ryueda 26.A): the daemon inherits this.
+    let profile = dir.path().join("profile.txt");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![(
+            "RYUEDA_PROFILE".into(),
+            profile.to_string_lossy().into_owned(),
+        )],
+    );
     ryueda(&["layout", "--block", "ch"]);
     git(&board, &["init", "-q"]);
     git(&board, &["add", "."]);
@@ -1361,6 +1390,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
     let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    std::fs::write(&profile, "").unwrap();
     let start = Instant::now();
     let after = ryueda(&[
         "scene",
@@ -1372,6 +1402,12 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         "HEAD",
     ]);
     let drawn = start.elapsed();
+    print_stages(&profile, drawn);
+    derived_once(&profile);
+    println!(
+        "  {}",
+        refresh_split(&ryueda(&["daemon", "status", "--timings"]))
+    );
     // The bar's intent on any machine (#1679): HEAD came from the
     // session's caches, neither read from Git nor laid out again; only
     // the working block was.
@@ -1762,7 +1798,9 @@ fn scoped_rules_cost_little() {
     };
     let cold = |dir: &Path| {
         let board = dir.join("board");
-        (0..3)
+        // Every round of five, kept (#1801): the bar is judged on their
+        // medians, and the rounds are printed.
+        (0..5)
             .map(|_| {
                 let t = Instant::now();
                 let p = ryueda::project::Project::load(&board).unwrap();
@@ -1774,8 +1812,12 @@ fn scoped_rules_cost_little() {
                 );
                 t.elapsed()
             })
-            .min()
-            .unwrap()
+            .collect::<Vec<_>>()
+    };
+    let median = |rounds: &[Duration]| {
+        let mut r = rounds.to_vec();
+        r.sort();
+        r[r.len() / 2]
     };
     let writes = |dir: &Path| {
         let board = dir.join("board");
@@ -1829,26 +1871,91 @@ fn scoped_rules_cost_little() {
         assert_eq!(rules.part_classes.len(), 16);
         assert!(rules.defaults.component_spacing.is_some());
     }
-    let (pc, sc) = (cold(plain.path()), cold(scoped.path()));
+    let (pr, sr) = (cold(plain.path()), cold(scoped.path()));
+    let (pc, sc) = (median(&pr), median(&sr));
     println!(
-        "Spec::bar() checked cold: {pc:?} plain, {sc:?} with 64 scoped rules, 16 part classes, 8 rooms and a spacing matrix"
+        "Spec::bar() checked cold, medians of five: {pc:?} plain, {sc:?} with 64 scoped rules, 16 part classes, 8 rooms and a spacing matrix"
     );
+    println!("cold rounds: plain {pr:?}, scoped {sr:?}");
     let (pw, sw) = (writes(plain.path()), writes(scoped.path()));
     let strict = strict();
     let (pj, sj) = (judged(&pw, strict), judged(&sw, strict));
     println!("a track write with its delta: {pj:?} plain, {sj:?} scoped (rounds {pw:?}, {sw:?})");
     // A ratio: both sides run on the same machine, so it isn't loosened
     // ten times off a quiet one, only given 10 ms of noise.
-    assert!(
-        sc.as_secs_f64() <= pc.as_secs_f64() * 1.2 + 0.010,
-        "{sc:?} against {pc:?}"
-    );
-    let slack = if strict {
-        Duration::from_millis(5)
+    let linux = cfg!(target_os = "linux");
+    let lines = [
+        scoped_judged(
+            "a cold check",
+            pc,
+            sc,
+            1.2,
+            Duration::from_millis(10),
+            linux,
+        ),
+        scoped_judged(
+            "a track write",
+            pj,
+            sj,
+            1.0,
+            if strict {
+                Duration::from_millis(5)
+            } else {
+                Duration::from_millis(50)
+            },
+            linux,
+        ),
+    ];
+    for line in lines.into_iter().flatten() {
+        println!("{line}");
+    }
+}
+
+/// The scoped rules' bar (#1801): `scoped` within `ratio` of `plain` plus
+/// `allowance`. Asserted on Linux, printed elsewhere as indicative (the
+/// standing ruling on per-write session bars: hosted macOS runners are
+/// too noisy to judge them). Returns the line to print, if any.
+fn scoped_judged(
+    what: &str,
+    plain: Duration,
+    scoped: Duration,
+    ratio: f64,
+    allowance: Duration,
+    linux: bool,
+) -> Option<String> {
+    let met = scoped.as_secs_f64() <= plain.as_secs_f64() * ratio + allowance.as_secs_f64();
+    if linux {
+        assert!(
+            met,
+            "{what}: {scoped:?} scoped against {plain:?} plain (x{ratio} + {allowance:?})"
+        );
+        None
     } else {
-        Duration::from_millis(50)
-    };
-    assert!(sj <= pj + slack, "{sj:?} against {pj:?}");
+        Some(format!(
+            "  indicative, not asserted off Linux: {what} {scoped:?} scoped against {plain:?} plain \
+             (x{ratio} + {allowance:?}, {}; judged on Linux, #1801)",
+            if met { "met" } else { "missed" }
+        ))
+    }
+}
+
+#[test]
+fn the_scoped_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let (plain, slow) = (Duration::from_millis(100), Duration::from_millis(200));
+    let ms = Duration::from_millis(10);
+    let line = scoped_judged("a cold check", plain, slow, 1.2, ms, false).unwrap();
+    assert!(
+        line.contains("indicative") && line.contains("missed"),
+        "{line}"
+    );
+    assert_eq!(
+        scoped_judged("a cold check", plain, plain, 1.2, ms, true),
+        None
+    );
+    assert!(
+        std::panic::catch_unwind(|| scoped_judged("a cold check", plain, slow, 1.2, ms, true))
+            .is_err()
+    );
 }
 
 /// Design 1360's creepage bar (ryueda 16.F, plan 1664 Task 28):
@@ -1931,6 +2038,15 @@ fn testpoints_at_scale_under_their_bar() {
             "to_part_min_nm": 100_000, "to_edge_min_nm": 100_000, "grid_nm": 1_000},
         "testpoint_required": "one",
         "testpoint_max": 2}})));
+    // The bar measures what its message says: 2,000 test points, and none
+    // on the bare board.
+    let count = |p: &ryueda::project::Project| {
+        let s = ryueda::board::shapes::build(p, &p.boards[&id]).unwrap();
+        let rules = ryueda::board::rules::of(p, &p.boards[&id]).unwrap();
+        ryueda::board::testpoint::testpoints(&s, "board", &rules).len()
+    };
+    assert_eq!(count(&bare_p), 0);
+    assert_eq!(count(&tp_p), 2_000);
     let once = |p: &ryueda::project::Project| {
         let t = Instant::now();
         let c = ryueda::board::drc::check(p, &p.boards[&id]).unwrap();
@@ -3754,6 +3870,69 @@ fn the_rp2040s_search_is_recorded() {
     ryueda(&["daemon", "stop"]);
 }
 
+/// Design 1731's bar (ryueda 24.A, question 2469): round 3's N_JP6_2,
+/// JP6/2 to SW2/1 across the open round-3 board (the committed
+/// `rp2040-searched-open` CLI fixture), searched over top, bottom and in2
+/// and routed, a dry run through a warm daemon, worst of five, under 3.5 s
+/// (5.3 s to refuse it before 24.A). The design's 1 s was re-baselined by
+/// the owner's choice (A) for 24.A: 2.99 to 3.10 s at 12dcfa95e, 1.97 to
+/// 2.00 s at 6a9109500 on bars.yml; #2119 takes it back to 1 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_board_crossing_search_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/rp2040-searched-open");
+    copy_dir(&fixture, dir.path());
+    let board = dir.path().join("board");
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let args = [
+        "--dry-run",
+        "board",
+        "route",
+        id,
+        "--from",
+        "JP6/2",
+        "--to",
+        "SW2/1@p1",
+        "--search-layers",
+        "top,bottom,in2",
+    ];
+    let mut worst = Duration::ZERO;
+    let mut searched = serde_json::Value::Null;
+    for _ in 0..5 {
+        let t = Instant::now();
+        let v = ryueda(&args);
+        worst = worst.max(t.elapsed());
+        assert!(v["searched"].is_object(), "the route as asked passed: {v}");
+        searched = v["searched"].clone();
+    }
+    println!("JP6/2 to SW2/1 across the board, worst {worst:?}; searched {searched}");
+    ryueda(&["daemon", "stop"]);
+    // The owner's choice A (ryueda 24.A): 3.5 s until #2119 reaches 1 s.
+    assert!(worst < bar(Duration::from_millis(3_500)), "{worst:?}");
+}
+
+/// `from`'s files and folders copied into `to`.
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if src.is_dir() {
+            copy_dir(&src, &dst);
+        } else {
+            std::fs::copy(&src, &dst).unwrap();
+        }
+    }
+}
+
 /// Design 1036's router bar (ryueda 8.A): `ryu_route::route::route` alone
 /// on `Spec::bar()`'s board, routing a deleted track's connection, in
 /// 20 ms, worst of five.
@@ -5274,10 +5453,9 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
         "#1592's migration, {} ops: one batch {batch:?}; one stdio session of single requests {session:?}",
         ops.len()
     );
-    assert!(
-        batch < bar(BATCH_BAR),
-        "one batch {batch:?} against {BATCH_BAR:?}"
-    );
+    if let Some(line) = batch_judged(batch, strict(), cfg!(target_os = "linux")) {
+        println!("{line}");
+    }
     if let Some(line) = session_judged(session, strict(), cfg!(target_os = "linux")) {
         println!("{line}");
     }
@@ -5290,14 +5468,58 @@ fn a_thousand_op_batch_and_a_thousand_request_session_are_within_their_bars() {
     ryueda(&["daemon", "stop"]);
 }
 
-/// A 1,000-op batch (ryueda 15.B), asserted everywhere: the 1 s target,
-/// since twice davids-m4's worst (699 ms) passes it; cox-worker-5, quiet,
-/// measured 238 to 252 ms.
+/// A 1,000-op batch (ryueda 15.B): the 1 s target, since twice
+/// davids-m4's worst (699 ms) passes it; cox-worker-5, quiet, measured 238
+/// to 252 ms. Judged on Linux alone, like the session (`batch_judged`).
 const BATCH_BAR: Duration = Duration::from_millis(1_000);
 /// The same 1,000 as single requests through one stdio session, judged
 /// on Linux alone, at the 10 s target (the coxswain's ruling in plan
 /// 1486's addendum); cox-worker-5, quiet, measured 1.26 to 1.31 s.
 const SESSION_BAR: Duration = Duration::from_millis(10_000);
+
+/// The stages of a timed read (ryueda 26.A), from the `RYUEDA_PROFILE`
+/// file the daemon appended to, and what the request didn't spend: the
+/// client's start, its connection and the transport. Printed, never
+/// asserted, so the next creep names its stage in the log.
+/// The guard on a redraw's work (ryueda 26.A): the read lints only the
+/// sheet it draws, once, never the whole layout, and reads the project's
+/// revisions once. Counted from the daemon's stage lines, so it holds on
+/// any machine and any build.
+fn derived_once(profile: &Path) {
+    let text = std::fs::read_to_string(profile).unwrap_or_default();
+    let count = |stage: &str| {
+        let line = format!("ryueda profile {stage} ");
+        text.lines().filter(|l| l.starts_with(&line)).count()
+    };
+    let counts = [
+        ("lint.sheet", count("lint.sheet")),
+        ("lint.whole", count("lint.whole")),
+        ("scene.revisions", count("scene.revisions")),
+    ];
+    assert_eq!(
+        counts,
+        [("lint.sheet", 1), ("lint.whole", 0), ("scene.revisions", 1)],
+        "the redraw derived something it doesn't draw:\n{text}"
+    );
+}
+
+fn print_stages(profile: &Path, total: Duration) {
+    let text = std::fs::read_to_string(profile).unwrap_or_default();
+    let mut request = None;
+    println!("  stages of the timed read:");
+    for l in text.lines() {
+        println!("    {l}");
+        if let Some(ms) = l.strip_prefix("ryueda profile request ") {
+            request = ms.trim().parse::<f64>().ok();
+        }
+    }
+    if let Some(ms) = request {
+        println!(
+            "    client and transport: {:.3} ms",
+            total.as_secs_f64() * 1e3 - ms
+        );
+    }
+}
 
 /// The freshness checks' split from `daemon status --timings` (#1750):
 /// the watch's barrier (`session.watch`), the checks of each kind, and the
@@ -5335,6 +5557,40 @@ fn the_refresh_split_reads_the_status_and_its_timings() {
         "refresh split: barrier 23.5 ms (longest 1.25 ms, 2 barriers); checks: 1 full, 2 narrowed, 3 writing; \
          refresh.scan 4 x, 8.0 ms (2.000 ms each); refresh.reads 5"
     );
+}
+
+/// The batch bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
+/// ten times over), printed elsewhere as indicative, as the session's is
+/// (#2057). Hosted macOS runners stalled twice in a row on it, 21.1 s and
+/// 23.6 s (nightlies 51557338592 and 51669000237), where the same runner
+/// class measured 443 ms on release/0.13 and `bars.yml` measures about
+/// 220 ms on Linux at the same commits: no code regression. Returns the
+/// line to print, if any.
+fn batch_judged(got: Duration, strict: bool, linux: bool) -> Option<String> {
+    if linux {
+        assert!(
+            got < bar_of(BATCH_BAR, strict),
+            "one batch {got:?} against {BATCH_BAR:?}"
+        );
+        None
+    } else {
+        Some(format!(
+            "  indicative, not asserted off Linux: one batch {got:?} against {BATCH_BAR:?} \
+             (judged on Linux; hosted macOS runners stall on it, #2057)"
+        ))
+    }
+}
+
+#[test]
+fn the_batch_bar_is_asserted_on_linux_and_printed_elsewhere() {
+    let slow = Duration::from_secs(24);
+    assert!(
+        batch_judged(slow, true, false)
+            .unwrap()
+            .contains("indicative")
+    );
+    assert_eq!(batch_judged(Duration::from_millis(300), true, true), None);
+    assert!(std::panic::catch_unwind(|| batch_judged(slow, true, true)).is_err());
 }
 
 /// The session bar: asserted on Linux (strict with `RYUEDA_BARS=1`, else
@@ -5490,7 +5746,7 @@ fn rule_rounds(
 ) -> (Vec<Duration>, usize) {
     let judge = || {
         laid.iter()
-            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0.len())
+            .map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).len())
             .sum::<usize>()
     };
     let found = judge(); // warm
@@ -5499,7 +5755,7 @@ fn rule_rounds(
     // skipping them.
     let builtins = laid
         .iter()
-        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None).0)
+        .flat_map(|(b, l)| ryueda::rulelang::block_findings(p, b, l, None))
         .filter(|f| f.code.starts_with("sch_") && ryueda::correct::rule(&f.code).is_some())
         .count();
     assert!(builtins > 0, "the built-ins judged inside the bar");

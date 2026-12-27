@@ -1,0 +1,88 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        5080000,
+        -10160000
+      ],
+      "fill": "body",
+      "start": [
+        -5080000,
+        10160000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "USB_B_Micro",
+  "pins": {
+    "1": {
+      "at": [
+        7620000,
+        7620000
+      ],
+      "length_nm": 2540000,
+      "name": "VBUS",
+      "shape": "line",
+      "side": "right",
+      "type": "power_out"
+    },
+    "2": {
+      "at": [
+        7620000,
+        5080000
+      ],
+      "length_nm": 2540000,
+      "name": "D-",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional"
+    },
+    "3": {
+      "at": [
+        7620000,
+        2540000
+      ],
+      "length_nm": 2540000,
+      "name": "D+",
+      "shape": "line",
+      "side": "right",
+      "type": "bidirectional"
+    },
+    "4": {
+      "at": [
+        7620000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "ID",
+      "shape": "line",
+      "side": "right",
+      "type": "passive"
+    },
+    "5": {
+      "at": [
+        -2540000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "GND",
+      "shape": "line",
+      "side": "down",
+      "type": "power_out"
+    },
+    "6": {
+      "at": [
+        2540000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "Shield",
+      "shape": "line",
+      "side": "down",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

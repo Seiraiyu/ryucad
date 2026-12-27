@@ -193,6 +193,7 @@ class Code(str, Enum):
     IMPORT_LAYER_UNMAPPED = "import_layer_unmapped"
     IMPORT_MODEL_SKIPPED = "import_model_skipped"
     IMPORT_UNRESOLVED = "import_unresolved"
+    IMPORT_FOOTPRINT_KEPT = "import_footprint_kept"
     IMPORT_VERSION_NEWER = "import_version_newer"
     IMPORT_EXISTS = "import_exists"
     IMPORT_NOT_FOUND = "import_not_found"
@@ -215,6 +216,7 @@ class Code(str, Enum):
     IMPORT_SCOPE_AMBIGUOUS = "import_scope_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     IMPORT_FEATURE_DROPPED = "import_feature_dropped"
+    IMPORT_VIA_NET_INFERRED = "import_via_net_inferred"
     IMPORT_JOIN_MISSING = "import_join_missing"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
@@ -472,6 +474,7 @@ class Code(str, Enum):
     LAYOUT_WHOLE = "layout_whole"
     BOARD_REDUNDANT = "board_redundant"
     COMPONENT_REDUNDANT = "component_redundant"
+    SAME_PART = "same_part"
     BOARD_NOT_RELEASED = "board_not_released"
     BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
@@ -972,6 +975,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_LAYER_UNMAPPED: 1,
     Code.IMPORT_MODEL_SKIPPED: 1,
     Code.IMPORT_UNRESOLVED: 1,
+    Code.IMPORT_FOOTPRINT_KEPT: 1,
     Code.IMPORT_VERSION_NEWER: 1,
     Code.IMPORT_EXISTS: 1,
     Code.IMPORT_NOT_FOUND: 1,
@@ -994,6 +998,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_SCOPE_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.IMPORT_FEATURE_DROPPED: 1,
+    Code.IMPORT_VIA_NET_INFERRED: 1,
     Code.IMPORT_JOIN_MISSING: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
@@ -1251,6 +1256,7 @@ EXIT: dict[Code, int] = {
     Code.LAYOUT_WHOLE: 1,
     Code.BOARD_REDUNDANT: 1,
     Code.COMPONENT_REDUNDANT: 1,
+    Code.SAME_PART: 1,
     Code.BOARD_NOT_RELEASED: 1,
     Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,

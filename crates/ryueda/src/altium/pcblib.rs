@@ -1032,6 +1032,7 @@ pub fn to_footprint(
         standoff_nm: None,
         jumpers: Vec::new(),
         net_ties: Vec::new(),
+        assembly: Default::default(),
     };
     let id = |k: &str, n: usize| Id::parse(&format!("{k}{n}"), "footprint object").expect("an ID");
     let mut bodies = Vec::new();

@@ -506,6 +506,12 @@ pub enum Code {
     /// Import: a footprint a symbol names, or a model a footprint names,
     /// that isn't where the import was told to look (a warning).
     ImportUnresolved,
+    /// Import (a warning): a footprint the import brings under a library
+    /// footprint's ID, with other geometry, while components the import
+    /// doesn't write use the library's: that one is kept, the new one
+    /// imported beside it (`footprint`, `kept_as`, `components`;
+    /// ryueda-release 3p2.D, #1737).
+    ImportFootprintKept,
     /// Import: a KiCad file in a format newer than KiCad 10's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
@@ -578,6 +584,10 @@ pub enum Code {
     /// counted (a warning; details `source`, `item`, `layer`, `reason`,
     /// `count`).
     ImportFeatureDropped,
+    /// Import: IPC-2581 vias the file leaves on no net, each given the one
+    /// net whose copper (a pad, a track or an area) touches its pad (a
+    /// note; details `source`, `item`, `count`; ryueda-release 4, #1520).
+    ImportViaNetInferred,
     /// Import: an EDIF design and its IPC-2581 board disagree: a part with
     /// no component of its designator, or a component with no part (a
     /// warning; details `source`, `item`, `side`: `design` or `board`).
@@ -1374,6 +1384,13 @@ pub enum Code {
     /// 1392); `merge status`'s kind, listed under `warnings` with the
     /// repairs `drop_ours` and `drop_theirs`. It never blocks the commit.
     ComponentRedundant,
+    /// ryueda: two library components both sides of a merge added under
+    /// their own IDs, one part (equal `libcomp::identity`; ryueda 23.F,
+    /// #1616); `merge status`'s kind, listed under `warnings` with the
+    /// repairs `keep_ours` and `keep_theirs`, each deleting the other
+    /// side's file and pointing its users at the kept ID. It never blocks
+    /// the commit.
+    SamePart,
     /// ryueda: a design's board has no official release whose content is
     /// its current content (design 1035); a problem of
     /// `release_not_ready`, never a `check` fault.
@@ -2587,6 +2604,7 @@ impl Code {
         Code::ImportLayerUnmapped,
         Code::ImportModelSkipped,
         Code::ImportUnresolved,
+        Code::ImportFootprintKept,
         Code::ImportVersionNewer,
         Code::ImportExists,
         Code::ImportNotFound,
@@ -2609,6 +2627,7 @@ impl Code {
         Code::ImportScopeAmbiguous,
         Code::ImportShapeAsPour,
         Code::ImportFeatureDropped,
+        Code::ImportViaNetInferred,
         Code::ImportJoinMissing,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
@@ -2866,6 +2885,7 @@ impl Code {
         Code::LayoutWhole,
         Code::BoardRedundant,
         Code::ComponentRedundant,
+        Code::SamePart,
         Code::BoardNotReleased,
         Code::BoardDrcError,
         Code::ComponentNotReleased,
@@ -3563,6 +3583,15 @@ mod tests {
     fn copper_dangling_code() {
         let c = Code::CopperDangling;
         assert_eq!(json!(c), json!("copper_dangling"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
+    fn ryueda_3p2d_codes() {
+        let c = Code::ImportFootprintKept;
+        assert_eq!(json!(c), json!("import_footprint_kept"));
         assert_eq!(c.exit_code(), 1);
         assert!(Code::ALL.contains(&c), "{c:?} in ALL");
         assert!(c.keys().is_some(), "{c:?} declares its details");
@@ -4779,6 +4808,7 @@ mod tests {
             (Code::LayoutWhole, "layout_whole"),
             (Code::BoardRedundant, "board_redundant"),
             (Code::ComponentRedundant, "component_redundant"),
+            (Code::SamePart, "same_part"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -4840,6 +4870,7 @@ mod tests {
             ),
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
             (Code::ImportFeatureDropped, "import_feature_dropped"),
+            (Code::ImportViaNetInferred, "import_via_net_inferred"),
             (Code::ImportJoinMissing, "import_join_missing"),
             (Code::ImportScopeAmbiguous, "import_scope_ambiguous"),
         ] {

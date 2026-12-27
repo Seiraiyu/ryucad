@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "xtal_3225"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "Y",
+  "symbol": {
+    "id": "xtal4"
+  },
+  "value": "YIC-12M20P2/XT324-10/10"
+}

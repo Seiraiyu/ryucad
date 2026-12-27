@@ -920,6 +920,10 @@ pub struct RouteAsk {
     /// The via style its vias take (ryueda 16.F), of its net's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via_style: Option<String>,
+    /// The layers a search may use (ryueda 24.A), plane layers included;
+    /// the start's layer and an end's are always searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_layers: Option<Vec<String>>,
 }
 
 /// A differential pair (`board pair --ops`): one ask. Its `net` is the

@@ -18,7 +18,7 @@
 
 use crate::geom::Point2;
 use crate::predicates::{Sign, incircle, orient2d};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// No neighbour: a side of the rectangle.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -34,6 +34,11 @@ struct Tri {
 }
 
 /// Where a point lies in the triangulation.
+/// A point's exact key for finding duplicates, `-0.0` taken as `0.0`.
+pub(crate) fn key(p: Point2) -> [u64; 2] {
+    [(p.x + 0.0).to_bits(), (p.y + 0.0).to_bits()]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Located {
     /// Strictly inside a triangle.
@@ -94,6 +99,15 @@ pub(crate) struct Cdt {
     born: Vec<u32>,
     /// The origin of the triangles being made.
     origin: u32,
+    /// Whether an exact tie in the empty-circle test is broken by vertex
+    /// id ([`Cdt::incircle_by_id`]) everywhere it is asked, the restore
+    /// after a segment included. Off, a tie never flips. Points inserted
+    /// in id order make the same flips either way (ryukei 36.F, #1810).
+    by_id: bool,
+    /// Points [`Cdt::reserve`] holds for [`Cdt::flush`], and every
+    /// vertex's and held point's key while it holds any.
+    pending: Vec<Point2>,
+    seen: HashMap<[u64; 2], u32>,
 }
 
 impl Cdt {
@@ -121,6 +135,9 @@ impl Cdt {
             turn: 0,
             born: vec![0, 1],
             origin: 0,
+            by_id: false,
+            pending: Vec::new(),
+            seen: HashMap::new(),
         }
     }
 
@@ -268,6 +285,122 @@ impl Cdt {
                 v
             }
         })
+    }
+
+    /// Holds `p` for [`Cdt::flush`], which inserts every held point at
+    /// once, and returns its id then: the vertex already at `p` (or held
+    /// for it), or the next id; `None` outside the rectangle, where
+    /// [`Cdt::insert`] gives `None`. These are the ids inserting each
+    /// point as it comes would give.
+    pub(crate) fn reserve(&mut self, p: Point2) -> Option<u32> {
+        if !self.holds(p) {
+            return None;
+        }
+        if self.seen.is_empty() {
+            self.seen = self.keys();
+        }
+        let next = (self.points.len() + self.pending.len()) as u32;
+        let id = *self.seen.entry(key(p)).or_insert(next);
+        if id == next {
+            self.pending.push(p);
+        }
+        Some(id)
+    }
+
+    /// The number of points [`Cdt::reserve`] holds.
+    pub(crate) fn pending(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Inserts the points [`Cdt::reserve`] holds, in a batch
+    /// ([`Cdt::insert_batch`]) or one by one in id order, exactly as
+    /// inserting each as it came would have.
+    pub(crate) fn flush(&mut self, batch: bool) {
+        let points = std::mem::take(&mut self.pending);
+        self.seen = HashMap::new();
+        if batch {
+            self.insert_batch(&points);
+        } else {
+            for p in points {
+                self.insert(p).expect("a held point is in the rectangle");
+            }
+        }
+    }
+
+    /// True when `p` is in the closed rectangle (the test a walk makes).
+    fn holds(&self, p: Point2) -> bool {
+        let (lo, hi) = (self.points[0], self.points[2]);
+        lo.x <= p.x && p.x <= hi.x && lo.y <= p.y && p.y <= hi.y
+    }
+
+    /// Every vertex's key.
+    fn keys(&self) -> HashMap<[u64; 2], u32> {
+        let mut seen = HashMap::with_capacity(self.points.len());
+        for (v, &p) in self.points.iter().enumerate() {
+            seen.entry(key(p)).or_insert(v as u32);
+        }
+        seen
+    }
+
+    /// Inserts `points` as one batch (ryukei 36.F, #1810). Ids are given
+    /// in input order, the way one-by-one [`Cdt::insert`] would give them:
+    /// a point exactly equal to a vertex, or to an earlier point of the
+    /// batch, gets that one's id, and a point outside the rectangle is
+    /// `None`. The points then go in coarse to fine (the bit reversal of
+    /// their place in the batch), so each lands among neighbours already
+    /// there and the walks stay short, with ties broken by id from here
+    /// on: the triangles are the ones inserting in id order would make
+    /// with [`Cdt::by_id`] set, numbered differently. Any later
+    /// [`Cdt::insert`] gets the next id, as before.
+    pub(crate) fn insert_batch(&mut self, points: &[Point2]) -> Vec<Option<u32>> {
+        let mut seen = self.keys();
+        let first = self.points.len() as u32;
+        let ids: Vec<Option<u32>> = points
+            .iter()
+            .map(|&p| {
+                if !self.holds(p) {
+                    return None;
+                }
+                let next = self.points.len() as u32;
+                let id = *seen.entry(key(p)).or_insert(next);
+                if id == next {
+                    self.add_point(p);
+                }
+                Some(id)
+            })
+            .collect();
+        self.by_id = true;
+        let n = self.points.len() - first as usize;
+        let bits = usize::BITS - n.saturating_sub(1).leading_zeros();
+        for j in 0..(1usize << bits) {
+            let r = if bits == 0 {
+                0
+            } else {
+                j.reverse_bits() >> (usize::BITS - bits)
+            };
+            if r >= n {
+                continue;
+            }
+            // The point `r` cleared of its lowest set bit went in a round
+            // before, and is its nearest such neighbour along the batch.
+            let near = r & r.wrapping_sub(1);
+            let t = match self.touch[first as usize + near] {
+                t if r == 0 || t == NONE => self.hint,
+                t => t,
+            };
+            self.insert_at(t, first + r as u32);
+        }
+        ids
+    }
+
+    /// Inserts the pushed vertex `v`, locating it from triangle `t`. `v`
+    /// is in the rectangle, and no vertex is at its point.
+    fn insert_at(&mut self, t: u32, v: u32) {
+        match self.locate_from(t, self.point(v)) {
+            Some(Located::Inside(t)) => self.split_triangle(t, v),
+            Some(Located::Edge(t, i)) => self.split_edge_with(t, i, v),
+            found => unreachable!("a batch point at {found:?}"),
+        }
     }
 
     /// Inserts `p`, which must lie exactly on the edge opposite corner `i`
@@ -450,10 +583,55 @@ impl Cdt {
             self.point(tri.v[next(i)]),
             self.point(tri.v[prev(i)]),
         );
+        let inside = if self.by_id {
+            self.incircle_by_id([tri.v[i], tri.v[next(i)], tri.v[prev(i)], d])
+        } else {
+            incircle(a, b, c, self.point(d))
+        };
         let d = self.point(d);
-        incircle(a, b, c, d) == Sign::Positive
+        inside == Sign::Positive
             && orient2d(a, b, d) == Sign::Positive
             && orient2d(a, d, c) == Sign::Positive
+    }
+
+    /// `incircle` of four vertices, an exact tie broken by their ids: the
+    /// highest id is lifted highest off the paraboloid (a symbolic
+    /// perturbation), so the sign is that of its cofactor in the lifted
+    /// determinant, `a` → `+orient(b, c, d)`, `b` → `−orient(a, c, d)`,
+    /// `c` → `+orient(a, b, d)`, `d` → `−orient(a, b, c)`; where that is
+    /// zero (the other three collinear), the next id decides.
+    ///
+    /// Why it keeps today's triangles (ryukei 36.F, #1810): Lawson's flips
+    /// after an insert only ask about edges opposite the new vertex, `a`,
+    /// which has the highest id so far. `d` lies across `bc` from it, so
+    /// `orient(b, c, d)` is negative: no flip, as a tie never flipped. It
+    /// can't be zero, since `d` on circle `abc` and on line `bc` is `b` or
+    /// `c`. So inserting in id order decides every flip as before, and with
+    /// every tie broken, the Delaunay triangulation of a point set is one
+    /// set of triangles whatever the order the points go in.
+    pub(crate) fn incircle_by_id(&self, [a, b, c, d]: [u32; 4]) -> Sign {
+        let p = |v: u32| self.point(v);
+        let exact = incircle(p(a), p(b), p(c), p(d));
+        if exact != Sign::Zero {
+            return exact;
+        }
+        let negate = |s: Sign| match s {
+            Sign::Positive => Sign::Negative,
+            Sign::Negative => Sign::Positive,
+            Sign::Zero => Sign::Zero,
+        };
+        let mut lifted = [
+            (a, orient2d(p(b), p(c), p(d))),
+            (b, negate(orient2d(p(a), p(c), p(d)))),
+            (c, orient2d(p(a), p(b), p(d))),
+            (d, negate(orient2d(p(a), p(b), p(c)))),
+        ];
+        lifted.sort_by_key(|x| std::cmp::Reverse(x.0));
+        lifted
+            .iter()
+            .map(|&(_, s)| s)
+            .find(|&s| s != Sign::Zero)
+            .unwrap_or(Sign::Zero)
     }
 
     /// Lawson's flips after inserting a vertex: each entry is an edge
@@ -1163,5 +1341,225 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(build(), build());
+    }
+
+    /// The grid's points and a seeded scatter with segments, built in id
+    /// order (ryukei 36.F, #1810).
+    fn grid_and_scatter(by_id: bool) -> Vec<Cdt> {
+        let mut grid = square();
+        grid.by_id = by_id;
+        for i in 0..9 {
+            for j in 0..9 {
+                grid.insert(Point2::new(f64::from(i) / 8.0, f64::from(j) / 8.0))
+                    .unwrap();
+            }
+        }
+        let mut scatter = square();
+        scatter.by_id = by_id;
+        let mut seed = 2035;
+        let ids: Vec<u32> = (0..2000)
+            .map(|_| {
+                scatter
+                    .insert(Point2::new(lcg(&mut seed), lcg(&mut seed)))
+                    .unwrap()
+            })
+            .collect();
+        for w in ids.windows(2).step_by(11) {
+            let _ = scatter.insert_segment(w[0], w[1]);
+        }
+        vec![grid, scatter]
+    }
+
+    /// ryukei 36.F (#1810): points inserted in id order make the same
+    /// flips whether an exact tie is broken by id or never flips, so the
+    /// triangles, their corners and their slots are all the same.
+    #[test]
+    fn in_order_ties_are_ties_by_id() {
+        for (plain, by_id) in grid_and_scatter(false).iter().zip(&grid_and_scatter(true)) {
+            by_id.validate();
+            assert_eq!(plain.tris, by_id.tris);
+            assert_eq!(plain.points, by_id.points);
+        }
+    }
+
+    /// ryukei 36.F (#1810): the unit square's four corners, cocircular,
+    /// asked in several orders. A tie goes the way the
+    /// highest id's cofactor says: `a` → `+orient(b, c, d)`, `b` →
+    /// `−orient(a, c, d)`, `c` → `+orient(a, b, d)`, `d` →
+    /// `−orient(a, b, c)`.
+    #[test]
+    fn a_tie_by_id_follows_the_highest_id() {
+        let mut c = square();
+        // Ids 0-3 are the square's corners: (0,0) (1,0) (1,1) (0,1).
+        assert_eq!(
+            incircle(c.point(0), c.point(1), c.point(2), c.point(3)),
+            Sign::Zero
+        );
+        c.by_id = true;
+        // d (3) highest: outside, no flip.
+        assert_eq!(c.incircle_by_id([0, 1, 2, 3]), Sign::Negative);
+        // a (3) highest of [3, 0, 1, 2]: orient(0, 1, 2) is +.
+        assert_eq!(c.incircle_by_id([3, 0, 1, 2]), Sign::Positive);
+        // b (3) highest of [0, 3, 1, 2]: −orient(0, 1, 2) is −.
+        assert_eq!(c.incircle_by_id([0, 3, 1, 2]), Sign::Negative);
+        // c (3) highest of [1, 2, 3, 0]: +orient(1, 2, 0) is +.
+        assert_eq!(c.incircle_by_id([1, 2, 3, 0]), Sign::Positive);
+        // Off a tie, the exact sign.
+        let v = c.insert(Point2::new(0.5, 0.5)).unwrap();
+        assert_eq!(c.incircle_by_id([0, 1, 2, v]), Sign::Positive);
+    }
+
+    /// Every triangle as its corners from the least id, with its fixed
+    /// edges, sorted: the triangulation whatever its slots.
+    fn tri_set(c: &Cdt) -> Vec<([u32; 3], [bool; 3])> {
+        let mut set: Vec<_> = c
+            .tris
+            .iter()
+            .map(|t| {
+                let k = (0..3).min_by_key(|&i| t.v[i]).unwrap();
+                let r = [k, next(k), prev(k)];
+                (r.map(|i| t.v[i]), r.map(|i| t.fixed[i]))
+            })
+            .collect();
+        set.sort_unstable();
+        set
+    }
+
+    /// The batch test's inputs: points with 50 exact duplicates and 10
+    /// outside the square mixed in, and the runs to join as segments.
+    fn batch_inputs() -> Vec<(Vec<Point2>, Vec<std::ops::Range<usize>>)> {
+        let mut seed = 1810;
+        let random: Vec<Point2> = (0..2000)
+            .map(|_| Point2::new(lcg(&mut seed), lcg(&mut seed)))
+            .collect();
+        let grid: Vec<Point2> = (0..81)
+            .map(|k| Point2::new(f64::from(k / 9) / 8.0, f64::from(k % 9) / 8.0))
+            .collect();
+        // A long piece's boundary: four lines of 150, cocircular in runs.
+        let (x0, x1, y0, y1) = (0.0625, 0.9375, 0.4375, 0.5625);
+        let mut lines = Vec::new();
+        for k in 0..150 {
+            let s = f64::from(k) / 150.0;
+            lines.push(Point2::new(x0 + s * (x1 - x0), y0));
+        }
+        for k in 0..150 {
+            let s = f64::from(k) / 150.0;
+            lines.push(Point2::new(x1, y0 + s * (y1 - y0)));
+        }
+        for k in 0..150 {
+            let s = f64::from(k) / 150.0;
+            lines.push(Point2::new(x1 - s * (x1 - x0), y1));
+        }
+        for k in 0..150 {
+            let s = f64::from(k) / 150.0;
+            lines.push(Point2::new(x0, y1 - s * (y1 - y0)));
+        }
+        let runs = vec![0..2000, 0..0, 0..600];
+        [random, grid, lines]
+            .into_iter()
+            .zip(runs)
+            .map(|(mut points, run)| {
+                let n = points.len();
+                for k in 0..50 {
+                    let p = points[(k * 37) % n];
+                    let p = if k % 5 == 0 {
+                        Point2::new(p.x, -0.0 * p.y)
+                    } else {
+                        p
+                    };
+                    points.insert((k * 53 + 7) % points.len(), p);
+                }
+                for k in 0..10 {
+                    let off = Point2::new(1.0 + (k + 1) as f64 / 16.0, 0.5);
+                    let off = if k % 2 == 0 {
+                        Point2::new(0.5, -off.x + 1.0)
+                    } else {
+                        off
+                    };
+                    points.insert((k * 97 + 3) % points.len(), off);
+                }
+                (points, vec![run])
+            })
+            .collect()
+    }
+
+    /// ryukei 36.F (#1810): a batch inserted coarse to fine gets the ids
+    /// and the triangles one-by-one insertion with ties by id gets, before
+    /// segments and after.
+    #[test]
+    fn a_batch_is_the_in_order_triangulation() {
+        for (points, runs) in batch_inputs() {
+            let mut one = square();
+            one.by_id = true;
+            let ids: Vec<Option<u32>> = points.iter().map(|&p| one.insert(p)).collect();
+            assert_eq!(ids.iter().filter(|id| id.is_none()).count(), 10);
+            let mut batch = square();
+            assert_eq!(batch.insert_batch(&points), ids);
+            batch.validate();
+            assert_eq!(batch.points, one.points);
+            assert_eq!(tri_set(&batch), tri_set(&one));
+            assert_eq!(
+                batch.insert(Point2::new(0.123, 0.456)),
+                Some(one.points.len() as u32)
+            );
+            one.insert(Point2::new(0.123, 0.456));
+            // The runs' consecutive points as segments, every 11th for the
+            // scatter, every one along the lines.
+            let seen = one.keys();
+            for run in runs {
+                let step = if run.len() > 1000 { 11 } else { 1 };
+                let run: Vec<u32> = points[run]
+                    .iter()
+                    .filter(|&&p| one.holds(p))
+                    .map(|&p| seen[&key(p)])
+                    .collect();
+                for w in run.windows(2).step_by(step) {
+                    if w[0] != w[1] {
+                        assert_eq!(
+                            one.insert_segment(w[0], w[1]).is_ok(),
+                            batch.insert_segment(w[0], w[1]).is_ok()
+                        );
+                    }
+                }
+            }
+            batch.validate();
+            assert_eq!(tri_set(&batch), tri_set(&one));
+        }
+    }
+
+    /// ryukei 36.F (#1810): the grid's points in id order, reversed and
+    /// shuffled give the one triangulation with ties by id; without, the
+    /// reverse order gives another.
+    #[test]
+    fn ties_by_id_make_the_order_not_matter() {
+        let order = |by_id: bool, order: &[u32]| {
+            let mut c = square();
+            for k in 0..81 {
+                c.add_point(Point2::new(f64::from(k / 9) / 8.0, f64::from(k % 9) / 8.0));
+            }
+            // The grid's corners are the square's: inserting them again
+            // finds no new point, so they're left out.
+            c.by_id = by_id;
+            for &v in order {
+                let p = c.point(v);
+                let corner = (p.x == 0.0 || p.x == 1.0) && (p.y == 0.0 || p.y == 1.0);
+                if !corner {
+                    c.insert_at(c.hint, v);
+                }
+            }
+            c.validate();
+            tri_set(&c)
+        };
+        let ids: Vec<u32> = (4..85).collect();
+        let reverse: Vec<u32> = ids.iter().rev().copied().collect();
+        let mut shuffled = ids.clone();
+        let mut seed = 36;
+        for k in (1..shuffled.len()).rev() {
+            shuffled.swap(k, (lcg(&mut seed) * (k + 1) as f64) as usize % (k + 1));
+        }
+        let want = order(true, &ids);
+        assert_eq!(order(true, &reverse), want);
+        assert_eq!(order(true, &shuffled), want);
+        assert_ne!(order(false, &reverse), order(false, &ids));
     }
 }

@@ -194,8 +194,8 @@ pub fn route<K: Clone + Ord>(
     runs_pts.push(cur);
 
     let runs = match ask.mode {
-        Mode::Shove => runs(ask, runs_pts, &FixedOnly(obstacles), clearances)?,
-        _ => runs(ask, runs_pts, obstacles, clearances)?,
+        Mode::Shove => runs(ask, runs_pts, &FixedOnly(obstacles), obstacles, clearances)?,
+        _ => runs(ask, runs_pts, obstacles, obstacles, clearances)?,
     };
     let mut shoved = Vec::new();
     if ask.mode == Mode::Shove {
@@ -235,6 +235,7 @@ fn runs<K: Clone + Ord>(
     ask: &Ask,
     legs: Vec<Leg>,
     obstacles: &impl Obstacles<K>,
+    all: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> Result<Vec<Run>, Refusal<K>> {
     let width = |l: usize| ask.width.get(l).copied().unwrap_or(ask.width[0]);
@@ -267,9 +268,30 @@ fn runs<K: Clone + Ord>(
             .filter(|(_, p)| r.keep.iter().any(|&k| r.pts[k] == **p))
             .map(|(i, _)| i)
             .collect();
+        // A cut never crosses a movable track's or via's centreline: the
+        // shove would refuse it (`Crosses`, ryueda 24.A). Copper that only
+        // overlaps the cut is pushed aside as before, so this turns a
+        // refusal into a route and never changes one that succeeds.
+        let crosses = |a: Point, b: Point| {
+            let body = Body::stroke(a, b, w);
+            all.near(r.layer, &body, 1).into_iter().any(|i| {
+                if i.fixed || i.net == Some(ask.net) || !i.blocks.stops(Placing::Track) {
+                    return false;
+                }
+                match all.movable(&i.key) {
+                    Some(Movable::Track { pts, layer, .. }) => {
+                        layer == r.layer
+                            && pts.windows(2).any(|s| crate::shove::meet(a, b, s[0], s[1]))
+                    }
+                    Some(Movable::Via { at, .. }) => crate::shove::meet(a, b, at, at),
+                    None => false,
+                }
+            })
+        };
         let clear = |window: &[Point]| {
             window.windows(2).all(|s| {
                 collisions(s[0], s[1], r.layer, ask.net, w, obstacles, clearances).is_empty()
+                    && !crosses(s[0], s[1])
             })
         };
         let pts = crate::smooth::smooth(&pts, &kept, clear);
@@ -473,6 +495,72 @@ mod tests {
             unreachable!()
         };
         assert!(pts.iter().all(|p| p.y >= 300_000), "pushed up: {pts:?}");
+    }
+
+    #[test]
+    fn a_cut_is_refused_only_where_it_crosses_a_movable_centreline() {
+        // Shove mode: a right angle (0,0)-(10,0)-(10,10) mm smoothed. Net
+        // 2's movable V overlaps the 45° chord with its apex copper, but
+        // its centreline never meets it: the chord is laid (and the V
+        // shoved after), as before ryueda 24.A.
+        let v = |pts: Vec<P>| Movable::Track {
+            key: 1,
+            net: 2,
+            layer: 0,
+            pts,
+            width: 200_000,
+            radius: 0,
+        };
+        let corner = || {
+            vec![Leg {
+                layer: 0,
+                pts: vec![
+                    P::new(0, 0),
+                    P::new(10_000_000, 0),
+                    P::new(10_000_000, 10_000_000),
+                ],
+                keep: vec![],
+            }]
+        };
+        let mut a = ask(false, vec![], P::new(10_000_000, 10_000_000));
+        a.mode = Mode::Shove;
+        let smoothed = |a: &Ask, w: &Tracks| {
+            runs(a, corner(), &FixedOnly(w), w, &Flat(150_000)).unwrap()[0]
+                .pts
+                .clone()
+        };
+        let overlapping = Tracks(
+            vec![v(vec![
+                P::new(7_000_000, 3_000_000),
+                P::new(5_200_000, 5_000_000),
+                P::new(9_000_000, 7_000_000),
+            ])],
+            vec![],
+        );
+        assert_eq!(
+            smoothed(&a, &overlapping),
+            [P::new(0, 0), P::new(10_000_000, 10_000_000)],
+            "the chord"
+        );
+        // A track whose centreline crosses the chord: the cut would end
+        // in `Crosses`, so the corner is kept.
+        let crossing = Tracks(
+            vec![v(vec![
+                P::new(3_000_000, 7_000_000),
+                P::new(7_000_000, 3_000_000),
+            ])],
+            vec![],
+        );
+        assert_eq!(smoothed(&a, &crossing).len(), 3, "the corner");
+        // Through `route`, as main laid it: corners of 90 make the right
+        // angle, smoothing cuts it, and the V is shoved aside.
+        a.corners = Corners::Deg90;
+        let r = route(&a, &overlapping, &Flat(150_000)).unwrap();
+        assert_eq!(r.runs[0].pts, [a.from, a.to], "the chord");
+        assert_eq!(r.shoved.len(), 1, "the V pushed aside");
+        let r = route(&a, &crossing, &Flat(150_000)).unwrap();
+        assert_eq!(r.runs[0].pts.len(), 3, "the corner: {:?}", r.runs[0].pts);
+        assert!(r.shoved.is_empty());
     }
 
     #[test]

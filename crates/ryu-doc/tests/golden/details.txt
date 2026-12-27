@@ -9,6 +9,12 @@ common
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
   tied arr The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).
+  design str The design the request read: a design's refusal, whatever its code, names it.
+  block str The block the request read: a block's refusal, whatever its code, names it.
+  rail str The rail the request read: a rail's refusal, whatever its code, names it.
+  class str The net class the request read: a class's refusal, whatever its code, names it.
+  alias str The library alias the request read through: a library's refusal, whatever its code, names it.
+  component str The library component the request read: a pinned component's refusal, whatever its code, names it.
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
@@ -81,7 +87,6 @@ invalid_param exit 1 "Invalid param"
   name str The name given.
   layer str The layer at fault.
   board str The board at fault.
-  block str The block at fault.
   choice any The choice at fault.
   conflict any The conflict the choice is for.
   latest str The latest label.
@@ -144,9 +149,7 @@ duplicate_id exit 1 "Duplicate ID"
   parameter str An older spelling of `param`, carried beside it.
   reference str The reference already taken.
   pin str The pin taken.
-  alias str The dependency alias taken.
   drawing str The drawing ID taken.
-  class str The class taken.
   board str The board taken.
   dependency str The dependency taken.
   rule str The user rule's full layered ID taken (ryueda 18.D).
@@ -183,7 +186,6 @@ not_found exit 1 "Not found"
   before str The feature to insert before.
   finding str The finding asked for.
   mpn str The manufacturer part number asked for.
-  design str The design asked for.
   index num The index asked for.
   property str The property asked for.
   folder str The folder asked for.
@@ -194,11 +196,7 @@ not_found exit 1 "Not found"
   occurrence any The occurrence asked for.
   role str The role the reference plays.
   graphic str The graphic asked for.
-  class str The class asked for.
   regions any The regions there are.
-  rail str The rail asked for.
-  alias str The dependency alias asked for.
-  component str The library component asked for.
   footprint str The footprint asked for.
   codes arr The codes there are.
   text str The text asked for.
@@ -314,7 +312,9 @@ property_invalid exit 1 "Property invalid"
   missing any What is missing.
 
 operation_no_effect exit 1 "Operation no effect"
+  part str The part of the feature that would change nothing.
   feature str The feature that would change nothing.
+  skipped arr Each tool's feature_no_effect warning, as the rebuild gives it (#1944).
   tool str The tool that touches nothing.
   target str The target left unchanged.
   side str The side kept.
@@ -355,8 +355,6 @@ label_not_found exit 1 "Label not found"
   part str The part whose label is missing.
   label str The label asked for.
   project str The project ID the label was looked for in.
-  alias str The dependency alias the reference went through.
-  component str The library component whose label is missing (ryueda).
   param str The request parameter that named the label.
 
 net_ambiguous exit 1 "Net ambiguous"
@@ -426,6 +424,11 @@ pin_unconnected exit 1 "Pin unconnected"
   part str On a board: its part, by designator (ryueda 16.F).
   board str On a board: the board's ID (ryueda 16.F).
 
+import_footprint_kept exit 1 "Import footprint kept"
+  footprint str The library's footprint, kept as it was.
+  kept_as str The imported footprint, under its free ID.
+  components arr The library components that use the kept one.
+
 import_exists exit 1 "Import exists"
   name str The import's name, as `imports/<name>.json` records it.
 
@@ -484,7 +487,6 @@ import_sim_model_dropped exit 1 "Import sim model dropped"
 import_part_moved exit 1 "Import part moved"
   source str The source file, as the import names it.
   item str The part's designator (with its unit).
-  block str The block it is in.
   rule str The hard rule its source place breaks.
 
 import_footprint_missing exit 1 "Import footprint missing"
@@ -495,7 +497,6 @@ import_footprint_missing exit 1 "Import footprint missing"
 import_implicit_power exit 1 "Import implicit power"
   source str The source file, as the import names it.
   item str The pin, as `<designator>.<number>`.
-  rail str The rail it joins.
 
 import_renamed exit 1 "Import renamed"
   source str The source file, as the import names it.
@@ -545,6 +546,11 @@ import_feature_dropped exit 1 "Import feature dropped"
   reason str Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`).
   count num How many of the kind were left out.
 
+import_via_net_inferred exit 1 "Import via net inferred"
+  source str The source file, as the import names it.
+  item str The kind counted (`vias`).
+  count num How many vias of no net took the one net their copper touches.
+
 import_join_missing exit 1 "Import join missing"
   source str The source file, as the import names it.
   item str The designator.
@@ -555,7 +561,6 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   got str The project ID found there.
   found str An older spelling of `got`, carried beside it.
   url str The dependency's URL.
-  alias str The dependency's alias.
 
 sch_label_crowded exit 1 "Sch label crowded"
   distance_nm num How far apart the two labels stand.
@@ -1187,6 +1192,10 @@ component_redundant exit 1 "Component redundant"
   sides obj Each side's component file: `ours` and `theirs`.
   components obj Each side's component, by reference: `ours` and `theirs`.
 
+same_part exit 1 "Same part"
+  sides obj Each side's library component file: `ours` and `theirs`.
+  components obj Each side's library component, by ID: `ours` and `theirs`.
+
 board_not_released exit 1 "Board not released"
   board str The board, by ID.
   status str The board's release status now: in_work, modified, obsolete or unknown.
@@ -1432,7 +1441,6 @@ drc_hole_clearance exit 1 "DRC hole clearance"
   rule_nm num The hole clearance asked for, in nanometres.
 
 board_class_not_found exit 1 "Board class not found"
-  class str The net class the rules name, which the design doesn't have.
 
 board_room_not_found exit 1 "Board room not found"
   room str The room asked for.
@@ -1736,7 +1744,7 @@ route_blocked exit 1 "Route blocked"
   chain arr The shoves that led to the blocker, from the first item pushed, by board reference.
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
-  searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`.
+  searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A).
   shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`.
   vias arr The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference.
 
@@ -1967,7 +1975,6 @@ item_not_found exit 1 "Item not found"
 
 item_class_unknown exit 1 "Item class unknown"
   item str The item whose class it is.
-  class str The class `ryuplm.json` doesn't declare.
 
 part_number_unschemed exit 1 "Part number unschemed"
   item str The item whose number matches no scheme.

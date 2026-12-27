@@ -1,4 +1,9 @@
 {
+  "assembly": {
+    "rotation_mdeg": {
+      "jlc": 270000
+    }
+  },
   "fields": {
     "reference": {
       "at": [
@@ -13,7 +18,7 @@
       "thickness_nm": 150000
     }
   },
-  "format": 1,
+  "format": 6,
   "graphics": {
     "g1": {
       "end": [

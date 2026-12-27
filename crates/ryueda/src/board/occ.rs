@@ -34,6 +34,9 @@ pub struct OccData {
     /// How its jumper is made: a solder jumper is copper, not a part to
     /// place or buy (ryueda 16.E).
     pub jumper_kind: Option<crate::libcomp::JumperKind>,
+    /// Its library component's assembly corrections, by form (ryueda
+    /// 23.F): they override its footprint's.
+    pub assembly: BTreeMap<String, i64>,
     /// Each pad of a pin in its symbol that is on no net and not marked
     /// not connected: the pin's number and its ERC reference, by which
     /// `check` keeps one finding (ryueda 16.F).
@@ -204,6 +207,7 @@ impl Held {
                     (*state, groups)
                 }),
                 jumper_kind: o.jumper.as_ref().map(|(_, j)| j.kind),
+                assembly: o.assembly.clone(),
                 unconnected,
             };
             occs.push((Arc::new(data), fp));

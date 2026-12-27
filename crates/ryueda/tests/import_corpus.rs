@@ -1343,29 +1343,40 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
         "pin U19.AB18:",
         "#1386: stacked V_BAT pins, two nets on the board, joined by the direct import",
     ),
-    ("osm-l-bmc-som", "pour on Bottom of {\"C144.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Bottom of {\"C158.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Bottom of {\"C159.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"C142.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"C143.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"C144.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"C158.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"C159.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"C87.2\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"L1.1\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"L2.1\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"L3.1\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"L4.1\"", SMALL_ZONE),
-    ("osm-l-bmc-som", "pour on Top of {\"L5.1\"", SMALL_ZONE),
     (
         "lpddr4-test-board",
-        "pour on Inner(5) of {\"C133.1\"",
-        SMALL_ZONE,
+        "via at [216336328, -82509422] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
     ),
     (
         "lpddr4-test-board",
-        "pour on Top of {\"C100.1\"",
-        SMALL_ZONE,
+        "via at [216340000, -88423772] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -86947168] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -85470564] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -83993960] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -81033396] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -79556792] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
     ),
     (
         "lpddr4-test-board",
@@ -1375,9 +1386,11 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Why a zone with a small fill on a layer is a pour only read directly.
-const SMALL_ZONE: &str = "#1534: the zone's fill on this layer is at most 3 mm a side, which \
-     the small_area rule (made for Zuken's pad copper) counts rather than pours";
+/// Why one of lpddr4-test-board's seven stitching vias on no net (at x
+/// 216.34 mm, each by its full place so its netted neighbours in the
+/// same column stay checked) is a via only through IPC-2581.
+const NETLESS_VIA: &str = "#2052: a stitching via on no net: through IPC-2581 it takes the one \
+     net its copper touches (#1520), the direct import still leaves it out";
 
 /// Why a footprint named by a placeholder is a part only through IPC-2581.
 const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference (G***, REF**, \
@@ -1848,29 +1861,24 @@ fn kinds_are_folders_with_ids_starred() {
 
 /// KiCad nets ryueda splits or joins for a known reason, printed rather
 /// than asserted: (project, KiCad's net, the issue).
-const KNOWN_NET: &[(&str, &str, &str)] = &[(
-    "osm-l-bmc-som",
-    "/Application Processor/JTAG_{IN}.TDO",
-    "#1384",
-)];
+const KNOWN_NET: &[(&str, &str, &str)] = &[];
 
 /// Opens and shorts printed rather than asserted, by project and key (an
 /// open's KiCad net, a short's KiCad nets joined by spaces), each with the
 /// issue that holds it.
 const KNOWN_DRC: &[(&str, &str, &str)] = &[
-    // The pour's refill doesn't reach C186.1 and R13.1.
-    ("osm-l-bmc-som", "GND", "#1385"),
-    // Stacked V_BAT pins joined, two nets in KiCad.
+    // Stacked V_BAT pins: one net in KiCad's own netlist (kicad-cli 9.0.8)
+    // and in ryueda's, two in the saved board, which disagrees with its
+    // schematic; ryueda follows the schematic (#1386, settled).
     ("osm-l-bmc-som", "unconnected-(U19A-V_BAT-PadAA18)", "#1386"),
-    // JTAG.TDO and JTAG_{IN}.TDO, one net in KiCad, joined by copper.
-    (
-        "osm-l-bmc-som",
-        "/Application Processor/JTAG_{IN}.TDO",
-        "#1384",
-    ),
-    // KiCad's saved fill leaves an In4 GND zone untied; ryueda's refill of
-    // it doesn't read as an open (#1399). The TMS_JTAG vias KiCad counts
-    // are ryueda's copper_dangling since #1388.
+    // KiCad 9.0.8 reports the In4 and In6 GND zones unconnected, at the
+    // zones' anchor (217, 136), on the board's saved fill only: refilled
+    // by KiCad itself (pcbnew's ZONE_FILLER on every zone, then the same
+    // DRC) the item is gone. ryueda refills every pour (design 1145), and
+    // its fill covers every polygon of KiCad's saved In4 fill, so the item
+    // is the saved fill's staleness, a documented difference (#1399,
+    // closed so in ryueda-release 4.A). The TMS_JTAG vias KiCad counts are
+    // ryueda's copper_dangling since #1388.
     ("lpddr4-test-board", "GND", "#1399"),
 ];
 

@@ -1519,6 +1519,33 @@ struct CompArgs {
     /// test pads, fiducials): no BOM line, no sourcing finding.
     #[arg(long = "footprint-only", value_name = "true|false")]
     footprint_only: Option<bool>,
+    /// An assembly correction (ryueda 23.F): FORM=ANGLE, the quarter
+    /// turn that form's service adds (jlc=270deg), overriding the
+    /// footprint's; FORM= takes it off. Repeat for more.
+    #[arg(long = "assembly-rotation", value_name = "FORM=ANGLE")]
+    assembly_rotation: Vec<String>,
+}
+
+/// `--assembly-rotation` texts as `CompFields`' `assembly`: `FORM=ANGLE`,
+/// `FORM=` for null (ryueda 23.F).
+fn assembly_arg(given: &[String]) -> Result<Option<serde_json::Map<String, Value>>> {
+    let mut out = serde_json::Map::new();
+    for g in given {
+        let Some((form, angle)) = g.split_once('=') else {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("--assembly-rotation {g:?} isn't FORM=ANGLE (a preset's assembly form, as in FORM=270deg)"),
+            )
+            .with("param", "assembly-rotation"));
+        };
+        let v = if angle.is_empty() {
+            Value::Null
+        } else {
+            Value::String(angle.to_owned())
+        };
+        out.insert(form.to_owned(), v);
+    }
+    Ok((!out.is_empty()).then_some(out))
 }
 
 /// `--pin-data` texts and `--unset-pin-data` pins as `CompFields`'
@@ -1673,6 +1700,7 @@ impl CompArgs {
             jumper,
             pin_data: pin_data_arg(&self.pin_data, &self.unset_pin_data)?,
             footprint_only: self.footprint_only,
+            assembly: assembly_arg(&self.assembly_rotation)?,
         })
     }
 }
@@ -3090,11 +3118,18 @@ enum BoardCmd {
         /// (the first by default).
         #[arg(long = "via-style", value_name = "ID")]
         via_style: Option<String>,
+        /// The layers a search (and --candidates) may lay the route on,
+        /// comma-separated (top,bottom,in2), a plane layer included: the
+        /// one way to search on an inner layer another net's pour holds.
+        /// The start's layer and an end's are always searched; the net's
+        /// `layers_allowed` rule still holds.
+        #[arg(long = "search-layers", value_name = "L,…")]
+        search_layers: Option<String>,
         /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?, search_layers?}; integers are nanometres, strings lengths.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style", "search_layers"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -6108,6 +6143,8 @@ enum ReviewCmd {
     /// intent, ERC, testbench, and with --board DRC, SI and PI findings with
     /// waivers, the checklists' findings and coverage, recorded reviews).
     /// --out DIR writes each block's sheets and the board as SVG and PNG.
+    /// --board alone briefs the board's design; a board of another design
+    /// than --design is refused (invalid_param).
     /// Read-only; the same project gives the same brief, byte for byte.
     Brief {
         #[arg(long)]
@@ -8820,7 +8857,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, ops, expect, order,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, search_layers, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8846,6 +8883,9 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
                         candidates: *candidates,
                         via_style: via_style.clone(),
+                        search_layers: search_layers
+                            .as_deref()
+                            .map(|l| l.split(',').map(|s| s.trim().to_owned()).collect()),
                     })
                 }
             };
@@ -10382,6 +10422,16 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 Duration::from_secs(*timeout),
             )
         }
+        // Answered without a hello, so a long request holding the session
+        // (`import design`) never makes it wait (#1536); in process there
+        // is nothing running to cancel.
+        Command::Cancel { token } => {
+            let root = find_root(&here)?;
+            if no_daemon(cli) {
+                return Err(ryu_session::live::no_live_session("request.cancel"));
+            }
+            client::cancel(&root, participant(cli).as_deref(), token)
+        }
         cmd => {
             let mut req = request(cmd, &here)?.expect("every other command is a request");
             match (cmd, &mut req) {
@@ -10418,9 +10468,6 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             req.set_preview(cli.dry_run || d, cli.brief || b, cli.allow_errors || a)?;
             if cli.print_request {
                 return Ok(json!({"method": req.method(), "params": req.params()}));
-            }
-            if let Request::RequestCancel { name, .. } = &mut req.req {
-                *name = participant(cli);
             }
             // `import design --init DIR`: the project made first, as
             // `ryueda init` makes it, and the import sent there (the CLI's
@@ -11608,6 +11655,20 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     let id = w["id"].as_str().unwrap_or_default();
                     eprintln!(
                         "ryueda: note: {id}: {} (a warning; `ryueda merge resolve {id} --repair drop_ours|drop_theirs` drops one side's)",
+                        w["message"].as_str().unwrap_or_default()
+                    );
+                }
+                // Two new library components of one part (#1616): its
+                // message says how to settle it.
+                for w in a.result["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|w| w["kind"] == "same_part")
+                {
+                    eprintln!(
+                        "ryueda: note: {}: {}",
+                        w["id"].as_str().unwrap_or_default(),
                         w["message"].as_str().unwrap_or_default()
                     );
                 }

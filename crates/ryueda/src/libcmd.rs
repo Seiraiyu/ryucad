@@ -1327,6 +1327,11 @@ pub struct CompFields {
         skip_serializing_if = "Option::is_none"
     )]
     pub jumper: Option<Value>,
+    /// Assembly corrections by form, merged into its own (ryueda 23.F,
+    /// #1608): `{"jlc": "270deg"}`, each a quarter turn; `null` takes
+    /// one off, and the footprint's applies again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assembly: Option<serde_json::Map<String, Value>>,
 }
 
 /// A field given, `null` included: `Some(Value::Null)`, where serde's own
@@ -1401,6 +1406,28 @@ fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
     }
     if let Some(only) = f.footprint_only {
         c.footprint_only = only;
+    }
+    if let Some(by_form) = &f.assembly {
+        for (form, v) in by_form {
+            let param = format!("assembly/{form}");
+            Id::parse(form, "assembly form").map_err(|e| e.with("param", &param))?;
+            if v.is_null() {
+                c.assembly.rotation_mdeg.remove(form);
+                continue;
+            }
+            let mdeg = crate::coord::mdeg(v)
+                .map_err(|e| e.with("param", &param))?
+                .rem_euclid(360_000);
+            if mdeg % 90_000 != 0 {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    format!("the {form} correction is a quarter turn: 0, 90, 180 or 270 degrees"),
+                )
+                .with("param", &param)
+                .with("wanted", json!(["0deg", "90deg", "180deg", "270deg"])));
+            }
+            c.assembly.rotation_mdeg.insert(form.clone(), mdeg);
+        }
     }
     if let Some(pd) = &f.pin_data {
         for (pin, v) in pd {
@@ -1844,6 +1871,7 @@ pub fn libcomp_create(
         jumper: None,
         pin_data: Default::default(),
         footprint_only: false,
+        assembly: Default::default(),
     };
     fill(&mut c, fields)?;
     let errors = added_errors(&[], &comp_faults(p, &c));
@@ -2132,6 +2160,7 @@ pub fn libcomp_create_made(
         jumper: None,
         pin_data: Default::default(),
         footprint_only: false,
+        assembly: Default::default(),
     };
     fill(&mut c, &f)?;
     plan.planned.push(crate::libimport::Planned {

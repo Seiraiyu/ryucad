@@ -1,0 +1,55 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1270000,
+        -6350000
+      ],
+      "fill": "body",
+      "start": [
+        -1270000,
+        1270000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "Conn_01x03",
+  "pins": {
+    "1": {
+      "at": [
+        -3810000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        -3810000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "3": {
+      "at": [
+        -3810000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

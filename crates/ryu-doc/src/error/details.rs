@@ -92,7 +92,9 @@ pub const fn alias(name: &'static str, of: &'static str) -> Key {
     }
 }
 
-/// The keys every code may carry, declared or not.
+/// The keys every code may carry, declared or not. A code may declare one
+/// again, of the same kind, to say what it holds there ([`find`] reads the
+/// code's own first).
 pub const COMMON: &[Key] = &[
     key(
         "hint",
@@ -135,6 +137,36 @@ pub const COMMON: &[Key] = &[
         "tied",
         Arr,
         "The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).",
+    ),
+    key(
+        "design",
+        Kind::Str,
+        "The design the request read: a design's refusal, whatever its code, names it.",
+    ),
+    key(
+        "block",
+        Kind::Str,
+        "The block the request read: a block's refusal, whatever its code, names it.",
+    ),
+    key(
+        "rail",
+        Kind::Str,
+        "The rail the request read: a rail's refusal, whatever its code, names it.",
+    ),
+    key(
+        "class",
+        Kind::Str,
+        "The net class the request read: a class's refusal, whatever its code, names it.",
+    ),
+    key(
+        "alias",
+        Kind::Str,
+        "The library alias the request read through: a library's refusal, whatever its code, names it.",
+    ),
+    key(
+        "component",
+        Kind::Str,
+        "The library component the request read: a pinned component's refusal, whatever its code, names it.",
     ),
 ];
 
@@ -230,7 +262,6 @@ details! {
         key("name", Str, "The name given."),
         key("layer", Str, "The layer at fault."),
         key("board", Str, "The board at fault."),
-        key("block", Str, "The block at fault."),
         key("choice", Any, "The choice at fault."),
         key("conflict", Any, "The conflict the choice is for."),
         key("latest", Str, "The latest label."),
@@ -314,7 +345,6 @@ details! {
         key("before", Str, "The feature to insert before."),
         key("finding", Str, "The finding asked for."),
         key("mpn", Str, "The manufacturer part number asked for."),
-        key("design", Str, "The design asked for."),
         key("index", Num, "The index asked for."),
         key("property", Str, "The property asked for."),
         key("folder", Str, "The folder asked for."),
@@ -325,11 +355,7 @@ details! {
         key("occurrence", Any, "The occurrence asked for."),
         key("role", Str, "The role the reference plays."),
         key("graphic", Str, "The graphic asked for."),
-        key("class", Str, "The class asked for."),
         key("regions", Any, "The regions there are."),
-        key("rail", Str, "The rail asked for."),
-        key("alias", Str, "The dependency alias asked for."),
-        key("component", Str, "The library component asked for."),
         key("footprint", Str, "The footprint asked for."),
         key("codes", Arr, "The codes there are."),
         key("text", Str, "The text asked for."),
@@ -408,9 +434,7 @@ details! {
         alias("parameter", "param"),
         key("reference", Str, "The reference already taken."),
         key("pin", Str, "The pin taken."),
-        key("alias", Str, "The dependency alias taken."),
         key("drawing", Str, "The drawing ID taken."),
-        key("class", Str, "The class taken."),
         key("board", Str, "The board taken."),
         key("dependency", Str, "The dependency taken."),
         key("rule", Str, "The user rule's full layered ID taken (ryueda 18.D)."),
@@ -462,7 +486,6 @@ details! {
         key("got", Str, "The project ID found there."),
         alias("found", "got"),
         key("url", Str, "The dependency's URL."),
-        key("alias", Str, "The dependency's alias."),
     ],
     PropertyInvalid => [
         key("property", Str, "The property at fault."),
@@ -487,7 +510,13 @@ details! {
         key("type", Str, "The feature type that needs another kind."),
     ],
     OperationNoEffect => [
+        key("part", Str, "The part of the feature that would change nothing."),
         key("feature", Str, "The feature that would change nothing."),
+        key(
+            "skipped",
+            Arr,
+            "Each tool's feature_no_effect warning, as the rebuild gives it (#1944).",
+        ),
         key("tool", Str, "The tool that touches nothing."),
         key("target", Str, "The target left unchanged."),
         key("side", Str, "The side kept."),
@@ -516,8 +545,6 @@ details! {
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
         key("project", Str, "The project ID the label was looked for in."),
-        key("alias", Str, "The dependency alias the reference went through."),
-        key("component", Str, "The library component whose label is missing (ryueda)."),
         key("param", Str, "The request parameter that named the label."),
     ],
     DrcFailed => [
@@ -528,7 +555,6 @@ details! {
     ],
     ItemClassUnknown => [
         key("item", Str, "The item whose class it is."),
-        key("class", Str, "The class `ryuplm.json` doesn't declare."),
     ],
     PartNumberUnschemed => [
         key("item", Str, "The item whose number matches no scheme."),
@@ -1310,7 +1336,6 @@ details! {
         key("moved", Any, "The tags moved before it, which are kept."),
     ],
     BoardClassNotFound => [
-        key("class", Str, "The net class the rules name, which the design doesn't have."),
     ],
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
@@ -1853,7 +1878,7 @@ details! {
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
-        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A)."),
         key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
         key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
     ],
@@ -1903,6 +1928,10 @@ details! {
         key("block", Str, "The block, by ID."),
         key("sides", Obj, "Each side's component file: `ours` and `theirs`."),
         key("components", Obj, "Each side's component, by reference: `ours` and `theirs`."),
+    ],
+    SamePart => [
+        key("sides", Obj, "Each side's library component file: `ours` and `theirs`."),
+        key("components", Obj, "Each side's library component, by ID: `ours` and `theirs`."),
     ],
     BoardNotReleased => [
         key("board", Str, "The board, by ID."),
@@ -2542,6 +2571,12 @@ details! {
         key("layers", Arr, "The copper layers it lies on."),
         key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
     ],
+    // ryueda-release 3p2.D.
+    ImportFootprintKept => [
+        key("footprint", Str, "The library's footprint, kept as it was."),
+        key("kept_as", Str, "The imported footprint, under its free ID."),
+        key("components", Arr, "The library components that use the kept one."),
+    ],
     // ryueda-release 3p2.C.
     NoteTooLong => [
         key("limit", Num, "The most characters a note holds."),
@@ -2612,7 +2647,6 @@ details! {
     ImportPartMoved => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The part's designator (with its unit)."),
-        key("block", Str, "The block it is in."),
         key("rule", Str, "The hard rule its source place breaks."),
     ],
     ImportFootprintMissing => [
@@ -2623,7 +2657,6 @@ details! {
     ImportImplicitPower => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The pin, as `<designator>.<number>`."),
-        key("rail", Str, "The rail it joins."),
     ],
     ImportRenamed => [
         key("source", Str, "The source file, as the import names it."),
@@ -2672,6 +2705,11 @@ details! {
         key("layer", Str, "Its layer, as the source names it."),
         key("reason", Str, "Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`)."),
         key("count", Num, "How many of the kind were left out."),
+    ],
+    ImportViaNetInferred => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The kind counted (`vias`)."),
+        key("count", Num, "How many vias of no net took the one net their copper touches."),
     ],
     ImportJoinMissing => [
         key("source", Str, "The source file, as the import names it."),
@@ -3617,8 +3655,22 @@ mod tests {
             assert!(seen.insert(code), "{code:?} declared twice");
             let own = keys(code).expect("declared");
             let mut names = std::collections::HashSet::new();
-            for k in own.iter().chain(COMMON) {
+            for k in own {
                 assert!(names.insert(k.name), "{code:?}: `{}` twice", k.name);
+                // A common key declared again refines it: the same kind.
+                if let Some(c) = COMMON.iter().find(|c| c.name == k.name) {
+                    assert!(
+                        k.alias_of.is_none() && c.alias_of.is_none() && k.kind == c.kind,
+                        "{code:?}: `{}` refines the common key as another kind",
+                        k.name
+                    );
+                }
+            }
+            let mut common = std::collections::HashSet::new();
+            for k in COMMON {
+                assert!(common.insert(k.name), "common: `{}` twice", k.name);
+            }
+            for k in own.iter().chain(COMMON) {
                 match k.alias_of {
                     Some(of) => {
                         let target = find(code, of)
@@ -3803,6 +3855,7 @@ mod tests {
             Code::NoteTooLong,
             Code::TitleBlockPropertyUnset,
             Code::ReleaseBranchMissing,
+            Code::ImportFootprintKept,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

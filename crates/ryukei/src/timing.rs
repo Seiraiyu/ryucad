@@ -90,6 +90,45 @@ pub fn take() -> [(Phase, f64, u64); 7] {
     })
 }
 
+/// Point-in-face ray counts (ryukei 36.B, #2066): rays cast, pcurve
+/// pieces looked at, pieces past the ray's box, and pieces whose roots
+/// were isolated, summed over every thread since the last [`take_rays`].
+/// Only with the `ray-counts` feature, never on in a release; without it
+/// nothing is counted and [`take_rays`] gives zeros. No result depends on
+/// a count.
+#[cfg(feature = "ray-counts")]
+static RAYS: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// Which count [`count_ray`] adds to.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Ray {
+    Cast = 0,
+    Piece = 1,
+    InBox = 2,
+    Roots = 3,
+}
+
+#[inline]
+pub(crate) fn count_ray(_r: Ray) {
+    #[cfg(feature = "ray-counts")]
+    RAYS[_r as usize].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The counts since the last call, `[cast, pieces, in box, roots]`, and
+/// zeros them.
+pub fn take_rays() -> [u64; 4] {
+    #[cfg(feature = "ray-counts")]
+    {
+        RAYS.each_ref()
+            .map(|a| a.swap(0, std::sync::atomic::Ordering::Relaxed))
+    }
+    #[cfg(not(feature = "ray-counts"))]
+    {
+        [0; 4]
+    }
+}
+
 #[cfg(all(test, feature = "view-times"))]
 mod tests {
     use super::*;

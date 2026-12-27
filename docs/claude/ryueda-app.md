@@ -278,3 +278,8 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Kept current.** The window asks for the list on start (`ask_all`), and again on a `project.changed` whose `changed` names the project, the style or a library (`moved_by`).
 - **Findings.** `scene::Finding` and `lists::Finding` carry the rule's full ID, and the Findings tile shows it.
 - **Testing.** `core::lintrules`' unit tests, and `tests/data/lint_rule_list.json`, the answer they read, written by ryueda's `cli::lint_rule_list_golden` (`UPDATE_GOLDEN=1`; layers built-in, org, project and me).
+
+## The Rules tile's rows from the catalogue (decided in ryueda 23.F, #1776)
+
+- **Rows.** `board rules kinds` answers each kind's `values` (an enum's or a flag's choices; `kinds::ENUM_VALUES` for the two whose unit says only `enum`) and `field` (where a rule set's file holds its one value, `/silk_to_silk_nm`, `/paste/ratio_ppm`, found by reading a rule set that holds only it; none for a map, a pair or a list). The tile reads the kinds once per board load and builds a row for every kind with a field: a length field (checked against the floor), a number with its unit (`ppm`), or a choice. The dotted kinds under `rules::FORMS` (`mask`, `paste`, `silk_text`) are forms, their rows under one heading; other dotted kinds aren't shown. Rows keep the catalogue's order, so a later stage's one-value rule shows up with no app change.
+- **Values.** `rules show` resolves only the plain length rules; a form's field shows what the chosen set writes, and on a class's page "inherited" where the class leaves it. Every row edits through the same `board rules set <key>=<value>`, dry run, guard and Apply.

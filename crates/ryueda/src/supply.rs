@@ -107,7 +107,9 @@ pub fn findings_with(p: &Project, cats: &Catalogues, cfg: &Config) -> Result<Vec
     }
     let per_board = cfg.build_quantity();
     for design in p.conn.designs.keys() {
-        let Ok(n) = crate::netlist::flatten(p, design) else {
+        // The project's kept flatten: the correctness rules' read has it
+        // already (#1892).
+        let Ok(n) = crate::netlist::flattened(p, design) else {
             continue;
         };
         for (of, c, placed) in crate::erc::placed_by_libcomp(p, &n) {

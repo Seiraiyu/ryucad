@@ -1630,10 +1630,6 @@ fn offsets_open_along_an_edge_up_and_down() {
 }
 
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "a bead's round end: minutes in debug (#1541)"
-)]
 fn a_bead_open_at_one_end_and_round_at_the_other() {
     use BeadEnd::{Open, Round};
     use ryukei::sheet_metal::BeadProfile::{Flat, Round as R};
@@ -1658,10 +1654,6 @@ fn a_bead_open_at_one_end_and_round_at_the_other() {
 /// cap, and no face along its sweep but its leads (which the union with
 /// a cap merges, and which merge into the plate's side when pressed).
 #[test]
-#[cfg_attr(
-    debug_assertions,
-    ignore = "a bead's round end: minutes in debug (#1541)"
-)]
 fn one_ends_kind_renames_nothing_at_the_other_or_along_the_sweep() {
     use BeadEnd::{Open, Round};
     use ryukei::sheet_metal::BeadProfile::Round as R;

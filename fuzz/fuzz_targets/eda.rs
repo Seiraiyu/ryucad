@@ -355,7 +355,7 @@ fuzz_target!(|data: &[u8]| {
                 laid: &laid,
             };
             let draw = |pool: &rayon::ThreadPool| {
-                pool.install(|| ryueda::scene::scene_with(&p, &ask, Some(&against)))
+                pool.install(|| ryueda::scene::scene_with(&p, &ask, Some(&against), None))
             };
             match (draw(one), draw(eight)) {
                 (Ok(a), Ok(b)) => {

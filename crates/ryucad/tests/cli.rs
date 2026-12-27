@@ -3160,7 +3160,11 @@ fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
         ]
     };
     p.ok(&cut("bore", "radius=6"));
-    let (code, v) = p.both_from("", &cut("redundant", "radius=5"));
+    // Refused alone (#1944); written when said so.
+    p.fails(&cut("redundant", "radius=5"), "operation_no_effect", 1);
+    let mut said = cut("redundant", "radius=5");
+    said.push("--allow-no-effect");
+    let (code, v) = p.both_from("", &said);
     assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{v}");
     assert!(v.to_string().contains("feature_no_effect"), "{v}");
     p.ok(&[
@@ -3191,6 +3195,10 @@ fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
         .collect();
     assert_eq!(found.len(), 1, "{c}");
     assert_eq!(found[0]["feature"], "redundant", "{c}");
+    // The files on disk rebuild ok, the warning in the report (#1944).
+    let (code, rb) = p.both_from("", &["rebuild"]);
+    assert_eq!((code, &rb["ok"]), (0, &Value::Bool(true)), "{rb}");
+    assert!(rb.to_string().contains("feature_no_effect"), "{rb}");
     // The control's volume: the base less the bore, plus the boss's
     // 4 mm above the base's top (its other 2 mm lie in the base).
     let mass = p.ok(&["measure", "demo/base"]);
@@ -12647,6 +12655,53 @@ fn doctor_warns_of_skills_another_version_installed() {
         w.starts_with("skills_stale:") && w.contains("ryucad skills install"),
         "{w}"
     );
+}
+
+/// #1944 (design 1685): `--allow-no-effect` reaches feature add's and
+/// edit's requests, and without it no such key is sent.
+#[test]
+fn allow_no_effect_reaches_the_request() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "plate"]);
+    let add = |extra: &[&str]| {
+        let mut args = vec![
+            "--print-request",
+            "feature",
+            "add",
+            "plate",
+            "box",
+            "--id",
+            "base",
+            "--param",
+            "x=4",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    assert_eq!(
+        add(&["--allow-no-effect"])["params"]["allow_no_effect"],
+        true
+    );
+    assert!(add(&[])["params"].get("allow_no_effect").is_none());
+    let edit = |extra: &[&str]| {
+        let mut args = vec![
+            "--print-request",
+            "feature",
+            "edit",
+            "plate",
+            "base",
+            "--param",
+            "x=2",
+        ];
+        args.extend_from_slice(extra);
+        p.ok(&args)
+    };
+    assert_eq!(
+        edit(&["--allow-no-effect"])["params"]["allow_no_effect"],
+        true
+    );
+    assert!(edit(&[])["params"].get("allow_no_effect").is_none());
 }
 
 #[test]

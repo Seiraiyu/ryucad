@@ -27,9 +27,9 @@ on:
       runner:
         description: The self-hosted runner's label
         type: choice
-        default: cpp-v3-runner-1
+        default: ryucad-bars
         options:
-          - cpp-v3-runner-1
+          - ryucad-bars
           - arc-runner-x86
           - windows-latest
           - macos-latest

@@ -11,6 +11,7 @@ These are the ones you will meet first.
 | `unit_mismatch` | A bare number where a length was wanted, in a parameter. | Give the unit: `param set p w="100 mm"`. |
 | `rebuild_failed` | The feature was written but doesn't build. | Read `details.parts[].features[]`: the failing feature's `error`. Edit it or `ryucad undo`. |
 | `rebuild_failed`, whose feature error is `invalid_extent` | A hole or extrude would cut nothing: it points away from the solid; a hole's place that drills away from its targets is refused when written. | For a hole at a sketch, put the sketch on the face it enters or give it `--reverse`; for a place, turn it with `--reverse`. See `ryucad docs holes`. |
+| `operation_no_effect` | The feature would change nothing: every tool missed its targets or lay inside them (each in `details.skipped`, with its `hint`). Nothing was written. | Move the points or the tool onto the part. To write it anyway, `--allow-no-effect` (`allow_no_effect: true`). |
 | `conflict` | `--expect` was given and the part changed since. | Read the part again, then write with the new `revision`. |
 | `reference_query_empty` | A `query:` reference matches nothing in the part as the features before it leave it. | Run the query through `ryucad inspect <part> --edges` (or `--faces`) and loosen a term. |
 | `reference_query_ambiguous` | A `query:` in a field that takes one reference matches several. | `details.matches` lists them: add a term (`z=max`, `feature=`, `solid=`) until one is left. |

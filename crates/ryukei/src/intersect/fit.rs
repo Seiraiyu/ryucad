@@ -1250,6 +1250,32 @@ pub(crate) fn fit_pcurve(
     fit_pcurve_within(surface, curve, range, LINEAR_RESOLUTION, MAX_SAMPLES, m)
 }
 
+/// [`fit_pcurve`] for an edge whose curve has `points` control points
+/// (#2066, ryukei 36.B), in at most `max(1024, 2 × points)` samples.
+/// Where the fit at resolution ends within that it is [`fit_pcurve`]'s,
+/// bit for bit. Past it, the curve lies off the surface by about
+/// resolution itself (a rail of a pipe about a fold, 2.3e-8 off, whose
+/// fit took 15,022 samples and 45,064 points against its edge's 73), and
+/// the capped fit is kept with its certified bound, at most ten
+/// resolutions, which the caller makes the edge's tolerance. Only where
+/// the capped fit can't get within that is [`fit_pcurve`] run in full.
+pub(crate) fn fit_pcurve_lean(
+    surface: &Surface,
+    curve: &Curve,
+    range: [f64; 2],
+    points: usize,
+    m: &Meter,
+) -> Result<(NurbsCurve2, f64), Failure> {
+    let cap = (2 * points).max(1024);
+    let hit = std::cell::Cell::new(false);
+    let fit =
+        fit_pcurve_within_noting(surface, curve, range, LINEAR_RESOLUTION, cap, Some(&hit), m);
+    if !hit.get() || fit.is_ok() || m.halted() {
+        return fit;
+    }
+    fit_pcurve(surface, curve, range, m)
+}
+
 /// [`fit_pcurve`] with spans split until their bound is within `target`
 /// (at least resolution) and at most `max_samples` samples: for an edge
 /// from a file, which may lie its tolerance off the surface, or nowhere
@@ -1261,6 +1287,18 @@ pub(crate) fn fit_pcurve_within(
     range: [f64; 2],
     target: f64,
     max_samples: usize,
+    m: &Meter,
+) -> Result<(NurbsCurve2, f64), Failure> {
+    fit_pcurve_within_noting(surface, curve, range, target, max_samples, None, m)
+}
+
+fn fit_pcurve_within_noting(
+    surface: &Surface,
+    curve: &Curve,
+    range: [f64; 2],
+    target: f64,
+    max_samples: usize,
+    hit: Option<&std::cell::Cell<bool>>,
     m: &Meter,
 ) -> Result<(NurbsCurve2, f64), Failure> {
     let [t0, t1] = range;
@@ -1308,13 +1346,14 @@ pub(crate) fn fit_pcurve_within(
         }
         Err(Failure::Uncertain)
     };
-    fit_pcurve_with(
+    fit_pcurve_noting(
         surface,
         curve,
         range,
         &at,
         target.max(LINEAR_RESOLUTION),
         max_samples,
+        hit,
         m,
     )
 }
@@ -1384,8 +1423,24 @@ fn fit_pcurve_with(
     max_samples: usize,
     m: &Meter,
 ) -> Result<(NurbsCurve2, f64), Failure> {
+    fit_pcurve_noting(surface, curve, [t0, t1], at, target, max_samples, None, m)
+}
+
+/// [`fit_pcurve_with`], setting `hit` where `max_samples` stopped the
+/// sampling or the splitting short.
+#[allow(clippy::too_many_arguments)]
+fn fit_pcurve_noting(
+    surface: &Surface,
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    at: &dyn Fn(f64, Option<Point2>) -> Result<PcurveSample, Failure>,
+    target: f64,
+    max_samples: usize,
+    hit: Option<&std::cell::Cell<bool>>,
+    m: &Meter,
+) -> Result<(NurbsCurve2, f64), Failure> {
     m.capped(Scope::Fit, || {
-        pcurve_fitted(surface, curve, [t0, t1], at, target, max_samples, m)
+        pcurve_fitted(surface, curve, [t0, t1], at, target, max_samples, hit, m)
     })
 }
 
@@ -1397,8 +1452,14 @@ fn pcurve_fitted(
     at: &dyn Fn(f64, Option<Point2>) -> Result<PcurveSample, Failure>,
     target: f64,
     max_samples: usize,
+    hit: Option<&std::cell::Cell<bool>>,
     m: &Meter,
 ) -> Result<(NurbsCurve2, f64), Failure> {
+    let note = || {
+        if let Some(h) = hit {
+            h.set(true);
+        }
+    };
     // A sample whose foot is found.
     let at = |t: f64, near: Option<Point2>| -> Result<PcurveSample, Failure> {
         m.charge(1)?;
@@ -1429,7 +1490,11 @@ fn pcurve_fitted(
     while let Some(t) = ahead.pop() {
         let last = *samples.last().expect("one sample");
         let s = at(t, Some(last.1))?;
-        if small(&last, &s) || samples.len() + ahead.len() > max_samples {
+        let full = samples.len() + ahead.len() > max_samples;
+        if small(&last, &s) || full {
+            if full && !small(&last, &s) {
+                note();
+            }
             samples.push(s);
         } else {
             ahead.push(t);
@@ -1464,7 +1529,11 @@ fn pcurve_fitted(
                 split.push(i);
             }
         }
-        if split.is_empty() || round == MAX_ROUNDS || samples.len() + split.len() > max_samples {
+        let full = samples.len() + split.len() > max_samples;
+        if full && !split.is_empty() {
+            note();
+        }
+        if split.is_empty() || round == MAX_ROUNDS || full {
             if worst > 10.0 * target || m.halted() {
                 return Err(Failure::Uncertain);
             }

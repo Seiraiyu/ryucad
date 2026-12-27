@@ -28,7 +28,7 @@ grep '^fetch ' "$list" | while read -r _ name hash url; do
         continue
     fi
     echo "fetching $name"
-    curl -fsSL -o "$target.part" "$url"
+    curl -fsSL --retry 3 --retry-all-errors -o "$target.part" "$url"
     got=$(sha "$target.part")
     if [ "$got" != "$hash" ]; then
         echo "$name: SHA-256 $got, pinned $hash" >&2

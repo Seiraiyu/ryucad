@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "led_blue"
+  },
+  "pins": {
+    "1": "n_d2_1",
+    "2": "n_d2_2"
+  },
+  "refdes": "D2"
+}

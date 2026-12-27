@@ -96,14 +96,14 @@ Each of these shares ryucad's files, sessions and CLI conventions, and has its o
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.1/install-ryueda.sh | sh
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-ryuplm.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.2/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.1/install-ryueda.ps1 | iex
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.0/install-ryuplm.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.3.2/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.ps1 | iex
 ```
 
 `RYUEDA_*` and `RYUPLM_*` variables (`VERSION`, `HOME`, `NO_MODIFY_PATH`, `NO_APP`) work as ryucad's do, and each product installs into its own `~/.ryueda` or `~/.ryuplm`.
@@ -149,8 +149,10 @@ The default build has no C++ dependency. OCCT and SMLib are used only behind `ry
 | [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: any layer count, placement by constraint, rules as data, pours, continuous DRC, footprints by command, push-and-shove routing, pairs and impedance |
 | [ryueda-v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.0) | 2026-12-08 | Boards with ryucad (the PCBA, envelopes, edge cuts), IPC-2581, boards in Git and PDM with merges and release packages, KiCad projects and Altium libraries imported |
 | [ryueda-v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.1) | 2026-12-09 | Fixes: DRC on a net with dangling copper and many pad islands answers in a fraction of a second instead of minutes, and Altium footprints' polygon cutouts import as pour keepouts, not copper |
+| [ryueda-v0.3.2](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.2) | 2026-12-27 | A patch: parts tagged `dnp` left out of BOMs and assembly files, vias kept out of surface pads, routes and vias refused when they add a DRC error, plated holes of no part, unused inner via and pad copper, organisation styles pinned from another repository, nets by name in board commands, and fixes to KiCad import |
 | [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, with its own installers: catalogues of items in Git, numbering schemes, AMLs, releases, BOMs across ryucad and ryueda, where-used, imports by mapping |
 | [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
+| [ryuplm-v0.2.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.1) | 2026-12-27 | A patch: BOMs through ryueda boards and PCBA-imported ryucad assemblies, import mappings with constants and incomplete AML groups, `git install` from linked worktrees, the review client's retry, streamed document bytes, writes and text filters at 100,000 items, and ledger imports without quadratic time |
 
 Every release is tested end to end on a Mac, Linux and Windows before it is tagged. The roadmaps live in the Coxswain planning project `ryucad-ryukei`, not in this repo.
 
