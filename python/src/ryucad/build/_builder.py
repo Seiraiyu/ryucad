@@ -179,9 +179,13 @@ class BuildPart:
     # Sending.
 
     def ensure_op(self, expected_revision: str | None = None) -> dict[str, Any]:
-        """The ``part.ensure`` op of a ``batch`` this builder makes."""
+        """The ``part.ensure`` op of a ``batch`` this builder makes. It
+        always says ``allow_no_effect``: a feature that changes nothing is
+        the report's to judge, a warning or, with ``strict``, ``BuildFailed``
+        (ryucad 57)."""
         params: dict[str, Any] = {"part": self.part,
-                                  "features": [dict(f) for f in self.features]}
+                                  "features": [dict(f) for f in self.features],
+                                  "allow_no_effect": True}
         if self.params:
             params["params"] = dict(self.params)
         if expected_revision is not None:

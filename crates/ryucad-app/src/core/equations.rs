@@ -273,6 +273,7 @@ impl Equations {
                 expressions: Map::from_iter([(pointer.clone(), json!(typed))]),
                 expected_revision,
                 dry_run: false,
+                allow_no_effect: false,
             },
             Place::Dimension {
                 part,
