@@ -13,7 +13,7 @@ ryueda board place main R3 --edge top --within 1mm
 - **`--at X,Y`.** Puts the footprint's origin there, in the board's frame (x right, y up; bare numbers in the project's unit).
 - **`--rotation A`.** Degrees counterclockwise, seen from the top.
 - **`--side bottom`.** Mirrors the part about its own y axis, then turns it by `--rotation`.
-- **`--near REF --within D`.** The legaliser finds the nearest free spot on the placement grid. The constraint is kept, and checked on every later write.
+- **`--near REF --within D`.** The legaliser finds the nearest free spot on the placement grid. The constraint is kept, and checked on every later write. The part's designator must be clear there too: if it isn't, the legaliser moves it to the first clear site and says so in `legalised.designator`. A designator you placed with `--ref-at` is never moved; the spot is skipped instead.
 - **`--edge SIDE`.** Against a side of the board.
 - **Several at once.** `--ops` places several parts, all or nothing (`board place --help` gives the shape). Parts placed in one request don't see each other's new places, so place them in turn when they must not overlap.
 

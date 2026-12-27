@@ -2830,7 +2830,10 @@ enum BoardCmd {
         side: Option<String>,
         /// Place near a pad or part (U1/7, U1): the legaliser finds the
         /// nearest free point of the placement grid when --at is absent,
-        /// and the constraint is kept and checked on every write.
+        /// and the constraint is kept and checked on every write. The
+        /// part's designator must stand clear there too: if it doesn't,
+        /// it moves to the first clear site (legalised.designator), unless
+        /// --ref-at placed it, when the spot is skipped.
         #[arg(long, value_name = "REF")]
         near: Option<String>,
         /// Place against a side of the board: left, right, top, bottom, any.
