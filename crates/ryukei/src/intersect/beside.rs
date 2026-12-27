@@ -101,7 +101,7 @@ pub(crate) fn beside_in(
             cell,
             (rails, &[]),
             strip,
-            0.0,
+            Ball::NONE,
             &|_| true,
             true,
             CELLS,
@@ -116,9 +116,35 @@ pub(crate) fn beside_in(
     )
 }
 
+/// What a face search leaves out round the vertices it is given (#1697,
+/// design 1763). A tangent wedge's tip runs out to the strip, but a
+/// crossing inside both faces can lie there too, and the other face's
+/// surface alone can't tell the two apart (the twin of #1697 and the
+/// pedestal of ryucad's blends test look the same to it): so round a
+/// vertex a part is left out only where every point of it is within
+/// `reach` of the vertex (a touch, by the touch rule), or, within the
+/// strip, where `off` certifies that no point of the part's box lies in
+/// the other face itself ([`box_off_face`]), so none is a crossing.
+#[derive(Clone, Copy)]
+pub(crate) struct Ball<'a> {
+    /// Parts wholly within this of a vertex are left out.
+    pub(crate) reach: f64,
+    /// Whether no point of a box lies in the other face
+    /// ([`box_off_face`]); `None` leaves out only the touch reach.
+    pub(crate) off: Option<&'a dyn Fn(&Box3) -> bool>,
+}
+
+impl Ball<'_> {
+    /// Nothing left out round the vertices: for searches given none.
+    pub(crate) const NONE: Ball<'static> = Ball {
+        reach: 0.0,
+        off: None,
+    };
+}
+
 /// [`beside`] for a face of a body, touching `other` along `edges` of
-/// its own and at `vertices` (round a vertex only the ball of radius
-/// `ball_reach`, the touch reach, is left out; #1697): the box is the
+/// its own and at `vertices` (round a vertex only what `ball` allows is
+/// left out, [`Ball`]; #1697): the box is the
 /// face's in its surface's parameter plane, the
 /// rails are the edges' pcurves on it, and parts of the box certified
 /// outside the face are left out too. A part is outside when the face's
@@ -140,7 +166,7 @@ pub(crate) fn face_beside(
     edges: &[EdgeId],
     vertices: &[VertexId],
     strip: f64,
-    ball_reach: f64,
+    ball: Ball<'_>,
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
@@ -152,7 +178,7 @@ pub(crate) fn face_beside(
         vertices,
         &[],
         strip,
-        ball_reach,
+        ball,
         cells,
         m,
     )
@@ -172,7 +198,7 @@ pub(crate) fn face_beside_skipping(
     vertices: &[VertexId],
     skip: &[Box3],
     strip: f64,
-    ball_reach: f64,
+    ball: Ball<'_>,
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
@@ -217,7 +243,7 @@ pub(crate) fn face_beside_skipping(
         parameter_box(body, face),
         (&rails, &points),
         strip,
-        ball_reach,
+        ball,
         &keep,
         false,
         cells.min(CELLS),
@@ -256,7 +282,7 @@ pub(crate) fn face_keeps_off(
         parameter_box(body, face),
         (&[], &[]),
         0.0,
-        0.0,
+        Ball::NONE,
         &keep,
         true,
         cells.min(CELLS),
@@ -344,7 +370,7 @@ fn rails_in(
         parameter_box(body, face),
         (rails, &[]),
         strip,
-        0.0,
+        Ball::NONE,
         &keep,
         false,
         cells.min(CELLS),
@@ -453,7 +479,7 @@ pub(crate) fn face_off_ball(
         parameter_box(body, face),
         (&[], &[]),
         0.0,
-        0.0,
+        Ball::NONE,
         &keep,
         true,
         CELLS,
@@ -764,6 +790,71 @@ fn outside(
     let [[u0, u1], [v0, v1]] = c;
     let middle = Point2::new((u0 + u1) / 2.0, (v0 + v1) / 2.0);
     !crossed && matches!(point_in_face(body, face, middle), Ok(Place::Outside))
+}
+
+/// The most parts [`box_off_face`] examines over one search's calls: a
+/// crossing's parts, which never sign, each ask it again, and each fails
+/// only at [`OFF_DEPTH`] (#1697's twin made 134,000 calls without it).
+pub(crate) const OFF_PARTS: usize = 1 << 14;
+
+/// The deepest [`box_off_face`] quarters a part.
+const OFF_DEPTH: u32 = 24;
+
+/// Whether no point of `face` lies in `bx`: every part of the face's
+/// parameter box either has its surface's certified box missing `bx` or
+/// is certified outside the face ([`outside`]), each part quartered
+/// until one holds, [`OFF_DEPTH`] quarterings at most, each part taken
+/// from `parts`, which the calls of one search share ([`OFF_PARTS`]). Near a vertex two faces share, a tangent wedge's surfaces pass
+/// close together but each beside the other face, not over it; a
+/// crossing has points over both (#1697, design 1763: what a vertex's
+/// [`Ball`] asks of the other face within the strip). `false` where a
+/// fin has no pcurve, an enclosure fails, or the parts run out; each
+/// part is charged its sheet's cost.
+pub(crate) fn box_off_face(
+    body: &Body,
+    face: FaceId,
+    bx: &Box3,
+    parts: &core::cell::Cell<usize>,
+    m: &Meter,
+) -> bool {
+    let surface = &body.surfaces[body.faces[face].surface];
+    let Some(boundary) = boundary_of(body, face) else {
+        return false;
+    };
+    let periods = surface.periods();
+    let sheet = Sheet::of(surface);
+    let mut stack = vec![(parameter_box(body, face), 0u32)];
+    while let Some((c, depth)) = stack.pop() {
+        match parts.get().checked_sub(1) {
+            Some(left) => parts.set(left),
+            None => return false,
+        }
+        if m.charge(sheet.cost()).is_err() {
+            return false;
+        }
+        // A part whose enclosure fails (a pipe's over a long stretch of
+        // its spine) is quartered like one that meets the box.
+        let p = sheet.jet_box_in(c, m.enclosures());
+        if p.is_some_and(|p| !image_box(&p).intersects(bx))
+            || outside(body, face, &boundary, periods, c)
+        {
+            continue;
+        }
+        if depth == OFF_DEPTH {
+            return false;
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        let (um, vm) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+        for q in [
+            [[u0, um], [v0, vm]],
+            [[um, u1], [v0, vm]],
+            [[u0, um], [vm, v1]],
+            [[um, u1], [vm, v1]],
+        ] {
+            stack.push((q, depth + 1));
+        }
+    }
+    true
 }
 
 /// The boundary of a face for [`outside`]: each fin's pcurve over its
@@ -1086,7 +1177,7 @@ fn run(
     cell: Cell,
     (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
     strip: f64,
-    ball_reach: f64,
+    ball: Ball<'_>,
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
@@ -1100,7 +1191,7 @@ fn run(
             cell,
             (rails, points),
             strip,
-            ball_reach,
+            ball,
             keep,
             stop,
             cells,
@@ -1172,7 +1263,7 @@ fn signs(
     cell: Cell,
     (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
     strip: f64,
-    ball_reach: f64,
+    ball: Ball<'_>,
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
@@ -1210,22 +1301,34 @@ fn signs(
             d2 <= r * r
         })
     };
-    // Round a vertex only parts within `ball_reach` of it are excused
-    // (#1697, design 1763): its points touch by the touch rule. A tangent
-    // wedge's longer tip, out to the strip, may hold a crossing inside
-    // both faces, which a surface alone can't tell from a wedge.
+    // Round a vertex, parts within the touch reach, and parts within the
+    // strip whose ball the other face keeps clear of ([`Ball`], #1697).
+    // The second costs a search of the other face, so it is asked only of
+    // parts that can't be signed.
+    let off_ball = |c: Cell| {
+        let Some(off) = ball.off else {
+            return false;
+        };
+        if !near(points, c, strip) {
+            return false;
+        }
+        let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
+            return false;
+        };
+        off(&image_box(&p))
+    };
     let within = |c: Cell| {
         covered(&pieces, c, 0, w[1])
             || covered(&pieces, c, 1, w[0])
             || near(&ends, c, strip)
-            || near(points, c, ball_reach)
+            || near(points, c, ball.reach)
     };
     // A surface with no implicit form has no side to be on: every part is
     // certified apart from it instead, under the same share of its own
     // budget as `cells` is of [`CELLS`] (a search ending within a smaller
     // budget gives what it gives under a larger one).
     if field.is_none() {
-        let skip = |c: Cell| within(c) || !keep(c);
+        let skip = |c: Cell| within(c) || !keep(c) || off_ball(c);
         let budget = APART_CELLS / (CELLS / cells.clamp(1, CELLS));
         return match super::general::apart(surface, cell, other, &skip, budget, m) {
             Some(true) => Ok([false, false]),
@@ -1255,6 +1358,9 @@ fn signs(
             if stop && signs == [true, true] {
                 return Ok(signs);
             }
+            continue;
+        }
+        if off_ball(c) {
             continue;
         }
         if depth == DEPTH {
@@ -1990,10 +2096,31 @@ mod cone_tests {
             })
             .collect();
         let surface = &body.surfaces[body.faces[side].surface];
-        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, 0.0, CELLS, &m).unwrap();
-        let none =
-            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, 0.0, CELLS, &m)
-                .unwrap();
+        let plain = face_beside(
+            &body,
+            cap,
+            surface,
+            &edges,
+            &[],
+            0.01,
+            Ball::NONE,
+            CELLS,
+            &m,
+        )
+        .unwrap();
+        let none = face_beside_skipping(
+            &body,
+            cap,
+            surface,
+            &edges,
+            &[],
+            &[],
+            0.01,
+            Ball::NONE,
+            CELLS,
+            &m,
+        )
+        .unwrap();
         assert_eq!(plain, none);
         let all = Box3::new(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 3.0));
         let skipped = face_beside_skipping(
@@ -2004,7 +2131,7 @@ mod cone_tests {
             &[],
             &[all],
             0.01,
-            0.0,
+            Ball::NONE,
             CELLS,
             &m,
         )

@@ -647,7 +647,18 @@ fn along_rims(
     };
     let (ra, rb) = (rails(0), rails(1));
     let keeps_off = |f: (&Body, FaceId), other: &Surface, rails: &[EdgeId], cells: usize| {
-        super::beside::face_beside(f.0, f.1, other, rails, &[], strip, 0.0, cells, m).is_ok()
+        super::beside::face_beside(
+            f.0,
+            f.1,
+            other,
+            rails,
+            &[],
+            strip,
+            super::beside::Ball::NONE,
+            cells,
+            m,
+        )
+        .is_ok()
     };
     // Each face's search under a growing part limit, the other's between:
     // the face that keeps off the other's surface usually does in a few
@@ -763,7 +774,7 @@ fn either_side(
             rails,
             &[],
             strip,
-            0.0,
+            super::beside::Ball::NONE,
             super::BESIDE_CELLS,
             m,
         )
