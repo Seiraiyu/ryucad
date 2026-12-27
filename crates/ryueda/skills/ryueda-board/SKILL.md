@@ -51,6 +51,15 @@ Open the PNGs. `--layer` draws only the layers you name (`copper.top`, `silk.top
 
 **Every board write refuses one that adds a DRC error**, placements, pours, keepouts and footprint edits included, as `board route` does: `route_blocked` with the `findings`, and nothing written. Unrouted nets and unplaced parts don't count. `--allow-errors` writes anyway and lists them in `allowed`; use it only for an error a later write settles, such as a part placed where a neighbour still is until you move it.
 
+## How well it is laid out
+
+```sh run=divider
+ryueda board lint main --brief
+ryueda board lint main --explain pcb_decap_far
+```
+
+DRC says what is wrong; `board lint` says what is poor, and scores the board out of 100: decoupling far from its pin, mixed rotations, detours, broken planes, unreadable silk. Aim for 80 or more. Every board write also answers its `lint` (`score`, `delta`, and the findings `added` and `removed`), so watch it fall. The rules, the score and the preferences: [board lint](references/board-lint.md).
+
 ## Finding things on the board
 
 `ryueda query "kind=via net=rail:gnd" --board main` lists what matches: by kind, net, layer, class, value, tag, finding, or `within` a distance of other copper. `select --query` selects the same in a person's window. See [queries](references/query.md).
