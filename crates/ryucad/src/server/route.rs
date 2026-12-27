@@ -37,6 +37,7 @@ pub(crate) fn dispatch(
             params,
             features,
             empty,
+            allow_no_effect,
             props,
             expected_revision,
         } => super::ensure::run(
@@ -49,6 +50,7 @@ pub(crate) fn dispatch(
                 params,
                 features,
                 empty,
+                allow_no_effect,
                 props,
                 expected: expected_revision,
             },
@@ -64,6 +66,7 @@ pub(crate) fn dispatch(
             position,
             expected_revision,
             dry_run,
+            allow_no_effect,
         } => feature_add(
             session,
             &part,
@@ -77,6 +80,7 @@ pub(crate) fn dispatch(
             &position,
             expected_revision.as_deref(),
             dry_run,
+            allow_no_effect,
         ),
         Request::FeatureEdit {
             part,
@@ -87,6 +91,7 @@ pub(crate) fn dispatch(
             expressions,
             expected_revision,
             dry_run,
+            allow_no_effect,
         } => feature_edit(
             session,
             &part,
@@ -99,6 +104,7 @@ pub(crate) fn dispatch(
             &expressions,
             expected_revision.as_deref(),
             dry_run,
+            allow_no_effect,
         ),
         Request::FeatureDelete {
             part,

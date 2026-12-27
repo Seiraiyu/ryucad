@@ -51,7 +51,8 @@ class Builder(unittest.TestCase):
             p.add({"type": "box", "id": "b", "params": {"x": "t", "y": "t", "z": "t"}})
         self.assertEqual(p.ensure_op(), {"method": "part.ensure", "params": {
             "part": "p", "params": {"t": "12 mm"},
-            "features": [{"type": "box", "id": "b", "params": {"x": "t", "y": "t", "z": "t"}}]}})
+            "features": [{"type": "box", "id": "b", "params": {"x": "t", "y": "t", "z": "t"}}],
+            "allow_no_effect": True}})
 
     def test_one_param_per_name(self):
         with self.assertRaises(NotSupported):
