@@ -31974,6 +31974,14 @@ fn board_lint_answers_its_score_and_narrows() {
         findings.len().min(5)
     );
     assert!(brief["findings"][0].get("details").is_none(), "{brief}");
+    // Task 5's rows on the buck: L1 lies across C8 and C9's line and off it.
+    for code in ["pcb_rotation_mixed", "pcb_out_of_line"] {
+        let l1 = findings
+            .iter()
+            .find(|f| f["code"] == code && f["refs"] == json!([format!("{id}:L1")]))
+            .unwrap_or_else(|| panic!("{code}: {all}"));
+        assert_eq!(l1["details"]["row"], json!(["L1", "C8", "C9"]));
+    }
     let e = p.ok(&["board", "lint", id, "--explain", "pcb_decap_far"]);
     assert_eq!(
         (&e["rule"]["code"], &e["weight_now"], &e["severity_now"]),

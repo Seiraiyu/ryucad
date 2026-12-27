@@ -10,6 +10,7 @@ pub mod cmd;
 pub(crate) mod placement;
 pub(crate) mod planes;
 pub(crate) mod routing;
+pub(crate) mod rows;
 pub(crate) mod silk;
 
 use crate::error::{Code, Error, Result};

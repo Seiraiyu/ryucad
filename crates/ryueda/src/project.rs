@@ -624,6 +624,8 @@ struct MemoMaps {
     /// Each design's idiom parts and the pins they serve (ryueda 16.H):
     /// finding them builds every block's schematic.
     served: BTreeMap<Id, Arc<crate::board::picmd::HeldServed>>,
+    /// Each design's parts' marks (ryueda 16.H): pin 1, cathode or plus.
+    marks: BTreeMap<Id, Arc<crate::board::document::marks::Held>>,
 }
 
 impl Memo {
@@ -653,6 +655,14 @@ impl Memo {
 
     pub(crate) fn put_served(&self, design: &Id, h: Arc<crate::board::picmd::HeldServed>) {
         self.maps().served.insert(design.clone(), h);
+    }
+
+    pub(crate) fn marks(&self, design: &Id) -> Option<Arc<crate::board::document::marks::Held>> {
+        self.maps().marks.get(design).cloned()
+    }
+
+    pub(crate) fn put_marks(&self, design: &Id, h: Arc<crate::board::document::marks::Held>) {
+        self.maps().marks.insert(design.clone(), h);
     }
 
     /// The same memo, shared: only for a project whose design is this

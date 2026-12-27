@@ -66,6 +66,71 @@ pub fn rule(pads: &[&str], pins: &[(String, Option<String>)]) -> Mark {
     }
 }
 
+/// A design's parts' marks by occurrence, kept in the project's memo while
+/// it holds the design and its netlist, as the occurrences are.
+pub(crate) struct Held {
+    token: crate::project::DesignToken,
+    netlist: std::sync::Arc<crate::netlist::Netlist>,
+    pub(crate) by: std::sync::Arc<OfDesign>,
+}
+
+/// Each occurrence with a mark (`None` left out), by local reference.
+pub(crate) type OfDesign = std::collections::BTreeMap<String, Mark>;
+
+/// [`OfDesign`], each from its footprint's pad numbers and its
+/// symbol's pins (ryueda 16.H's placement lint).
+pub(crate) fn of_design(
+    p: &crate::project::Project,
+    n: &std::sync::Arc<crate::netlist::Netlist>,
+    occs: &[crate::board::occ::Occ],
+) -> std::sync::Arc<OfDesign> {
+    if let Some(h) = p.memo.marks(&n.design)
+        && h.token.holds(p)
+        && std::sync::Arc::ptr_eq(&h.netlist, n)
+    {
+        return h.by.clone();
+    }
+    let mut by = OfDesign::new();
+    for o in &n.occurrences {
+        let local = crate::board::occ::local(&n.design, &o.reference);
+        let Some(fp) = occs
+            .binary_search_by(|x| x.reference.as_str().cmp(&local))
+            .ok()
+            .and_then(|i| occs[i].footprint)
+        else {
+            continue;
+        };
+        let mut numbers: Vec<&str> = Vec::new();
+        for x in fp.pads.values().filter_map(|x| x.number.as_deref()) {
+            if !numbers.contains(&x) {
+                numbers.push(x);
+            }
+        }
+        let pins: Vec<(String, Option<String>)> = o
+            .pins
+            .iter()
+            .flat_map(|pin| {
+                let name = pin.text.clone().or_else(|| pin.name.clone());
+                pin.pads.iter().map(move |pad| (pad.clone(), name.clone()))
+            })
+            .collect();
+        let m = rule(&numbers, &pins);
+        if m != Mark::None {
+            by.insert(local, m);
+        }
+    }
+    let by = std::sync::Arc::new(by);
+    p.memo.put_marks(
+        &n.design,
+        std::sync::Arc::new(Held {
+            token: crate::project::DesignToken::of(p),
+            netlist: n.clone(),
+            by: by.clone(),
+        }),
+    );
+    by
+}
+
 /// Each of `parts`' marks, from the board's pads and the design's pins.
 pub fn fill(
     parts: &mut [super::parts::Part],

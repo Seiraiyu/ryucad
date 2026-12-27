@@ -1,19 +1,225 @@
 //! Board lint's placement rules (ryueda 16.H).
 
 use super::super::drc::{Ctx, Finding};
+use super::super::load::BoardFiles;
+use super::super::occ::Occ;
 use super::super::picmd::{Served, decoupling_loop};
 use super::super::shapes::PadInfo;
+use super::rows;
 use crate::error::Code;
 use ryu_board::geom::{Point, Rect};
 use ryusch::layout::IdiomKind;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Every placement rule's findings on the check's board.
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let pads = Pads::of(c);
     let mut out = decap_far(c, &pads);
     out.extend(idiom_apart(c, &pads));
+    let placed = placed(c);
+    out.extend(alignment(c, &placed));
+    out.extend(off_grid(c, &placed));
+    out.extend(pin1(c, &placed, &pads));
+    out
+}
+
+/// The parts whose placements an import wrote, by occurrence: the files
+/// its record lists, moved since or not.
+pub(crate) fn imported(p: &crate::project::Project, b: &BoardFiles) -> BTreeSet<String> {
+    let dir = format!("{}/placements/", super::super::file::board_dir(&b.id));
+    p.imports
+        .values()
+        .filter_map(|r| r.item.as_ref().ok())
+        .flat_map(|r| {
+            r.written
+                .range(dir.clone()..)
+                .map_while(|(f, _)| f.strip_prefix(dir.as_str()))
+        })
+        .filter_map(|f| super::super::file::occurrence_of(f.strip_suffix(".json")?))
+        .collect()
+}
+
+/// Every part placed on the board, with its occurrence and footprint.
+fn placed<'a>(c: &'a Ctx) -> Vec<(rows::Part, &'a Occ<'a>)> {
+    c.occs
+        .iter()
+        .filter(|o| o.footprint.is_some())
+        .filter_map(|o| {
+            let pl = c.files.placements.get(&o.reference)?.item.as_ref().ok()?;
+            Some((
+                rows::Part {
+                    label: o.label().to_owned(),
+                    at: pl.at,
+                    rotation_mdeg: pl.rotation_mdeg,
+                    bottom: !pl.side.is_top(),
+                    marked: c.marks.contains_key(&o.reference),
+                },
+                o,
+            ))
+        })
+        .collect()
+}
+
+/// `pcb_rotation_mixed` and `pcb_out_of_line` (whole): a passive turned
+/// unlike its row, or off the row's median line by more than the placement
+/// grid. A part in a row and a column is judged in the longer.
+fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
+    let parts: Vec<rows::Part> = placed
+        .iter()
+        .filter(|(p, _)| rows::passive(&p.label))
+        .map(|(p, _)| p.clone())
+        .collect();
+    let grid = c.rules.placement_grid().value;
+    let mut out = Vec::new();
+    for code in [Code::PcbRotationMixed, Code::PcbOutOfLine] {
+        // Both rules' rows are `pcb_rotation_mixed`'s: the row is one thing.
+        let n = super::name(Code::PcbRotationMixed);
+        let (tolerance, _) = c.lint.param(&n, "row_tolerance_nm");
+        let (gap, _) = c.lint.param(&n, "row_gap_nm");
+        let mut judged = BTreeSet::new();
+        for row in rows::rows(&parts, tolerance, gap) {
+            let fresh: BTreeSet<usize> = row
+                .parts
+                .iter()
+                .copied()
+                .filter(|i| judged.insert(*i))
+                .collect();
+            let names: Vec<&str> = row.parts.iter().map(|&i| parts[i].label.as_str()).collect();
+            let listed = if names.len() > 6 {
+                format!("{} and {} more", names[..6].join(", "), names.len() - 6)
+            } else {
+                names.join(", ")
+            };
+            let refs = |i: usize| vec![format!("{}:{}", c.board, parts[i].label)];
+            if code == Code::PcbRotationMixed {
+                for (i, r, most) in rows::turned(&parts, &row) {
+                    if !fresh.contains(&i) {
+                        continue;
+                    }
+                    let label = &parts[i].label;
+                    let off = (r - most).rem_euclid(360_000);
+                    out.push(super::found(
+                        c,
+                        code,
+                        refs(i),
+                        format!(
+                            "{label} is turned {}° where most of its row ({listed}) is at {}°",
+                            r as f64 / 1e3,
+                            most as f64 / 1e3
+                        ),
+                        1,
+                        off.min(360_000 - off),
+                        0,
+                        "mdeg",
+                        json!({"row": names, "rotation_mdeg": r, "most_mdeg": most}),
+                    ));
+                }
+            } else {
+                for (i, off) in rows::off_line(&parts, &row, grid, tolerance) {
+                    if !fresh.contains(&i) {
+                        continue;
+                    }
+                    let label = &parts[i].label;
+                    out.push(super::found(
+                        c,
+                        code,
+                        refs(i),
+                        format!(
+                            "{label} is {:.3} mm off the line of its row ({listed})",
+                            off as f64 / 1e6
+                        ),
+                        1,
+                        off,
+                        grid,
+                        "nm",
+                        json!({"row": names, "off_nm": off, "grid_nm": grid}),
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// `pcb_off_grid` (whole: a remainder a part): a placement off the
+/// placement grid; an import's parts, on their source's grid, only when
+/// `imported` is 1.
+fn off_grid(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
+    let grid = c.rules.placement_grid().value;
+    let every = c.lint.param(&super::name(Code::PcbOffGrid), "imported").0 != 0;
+    let mut out = Vec::new();
+    for (p, o) in placed {
+        let off = rows::off_grid(p.at, grid);
+        if off == 0 || (!every && c.imported.contains(&o.reference)) {
+            continue;
+        }
+        out.push(super::found(
+            c,
+            Code::PcbOffGrid,
+            vec![format!("{}:{}", c.board, p.label)],
+            format!(
+                "{} is {:.6} mm off the {} mm placement grid",
+                p.label,
+                off as f64 / 1e6,
+                grid as f64 / 1e6
+            ),
+            1,
+            off,
+            0,
+            "nm",
+            json!({"at": p.at, "grid_nm": grid, "off_nm": off}),
+        ));
+    }
+    out
+}
+
+/// `pcb_pin1_inconsistent` (whole): among one footprint's parts on one
+/// side, those whose marked pad lies another way from the part than most.
+fn pin1(c: &Ctx, placed: &[(rows::Part, &Occ)], pads: &Pads) -> Vec<Finding> {
+    use super::super::document::marks::Mark;
+    let mut kinds: BTreeMap<(&str, bool), Vec<(&rows::Part, &'static str)>> = BTreeMap::new();
+    for (p, o) in placed {
+        let Some(Mark::Pin1(n) | Mark::Cathode(n) | Mark::Plus(n)) = c.marks.get(&o.reference)
+        else {
+            continue;
+        };
+        let (Some(fp), Some(pad)) = (
+            o.footprint_ref.as_deref(),
+            pads.of_occ(&o.reference)
+                .iter()
+                .find(|x| x.number.as_ref() == Some(n)),
+        ) else {
+            continue;
+        };
+        let q = rows::quadrant(p.at, [pad.at.x, pad.at.y]);
+        kinds.entry((fp, p.bottom)).or_default().push((p, q));
+    }
+    let mut out = Vec::new();
+    for ((fp, _), of) in kinds {
+        let qs: Vec<&'static str> = of.iter().map(|x| x.1).collect();
+        for (i, most) in rows::unlike(&qs) {
+            let (p, q) = of[i];
+            let words = |q: &str| q.replace('_', " ");
+            out.push(super::found(
+                c,
+                Code::PcbPin1Inconsistent,
+                vec![format!("{}:{}", c.board, p.label)],
+                format!(
+                    "{}'s marked pad is at its {}, where most of the {} {fp} on its side have theirs at the {}",
+                    p.label,
+                    words(q),
+                    of.len(),
+                    words(most)
+                ),
+                1,
+                1,
+                0,
+                "count",
+                json!({"footprint": fp, "quadrant": q, "most": most}),
+            ));
+        }
+    }
     out
 }
 
@@ -246,4 +452,60 @@ fn idiom_apart(c: &Ctx, pads: &Pads) -> Vec<Finding> {
         ));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::shapes::tests::{placed, placed_with};
+
+    fn lint_of(p: &crate::project::Project, id: &crate::id::Id, code: Code) -> Vec<Finding> {
+        crate::board::drc::check(p, &p.boards[id])
+            .unwrap()
+            .lint
+            .iter()
+            .filter(|f| f.code == code)
+            .map(|f| (**f).clone())
+            .collect()
+    }
+
+    /// A part 50 um off the 0.1 mm grid is found; one an import placed
+    /// isn't, until the rule's `imported` is 1.
+    #[test]
+    fn off_grid_parts_but_not_an_imports() {
+        let (_d, p, id) = placed();
+        assert!(lint_of(&p, &id, Code::PcbOffGrid).is_empty());
+        let (occ, pl) = p.boards[&id].placements.iter().next().unwrap();
+        let mut pl = pl.item.clone().unwrap();
+        pl.at[0] += 50_000;
+        let file = format!(
+            "boards/b/placements/{}.json",
+            super::super::super::file::placement_name(occ)
+        );
+        let text = crate::doc::to_string(&pl, crate::board::PLACEMENT_KIND, 1);
+        let (_d, mut p, id) = placed_with(&[(file.clone(), text.clone())]);
+        let f = lint_of(&p, &id, Code::PcbOffGrid);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["off_nm"], 50_000);
+        let record: crate::import::record::Record = serde_json::from_value(json!({
+            "source": "kicad", "files": {}, "options": {"layout": "keep"}, "ryueda": "0", "written": {&file: ""},
+        }))
+        .unwrap();
+        let item = crate::library::Loaded {
+            item: Ok(record),
+            faults: vec![],
+        };
+        p.imports
+            .insert(crate::id::Id::parse("x", "import").unwrap(), item.clone());
+        assert!(lint_of(&p, &id, Code::PcbOffGrid).is_empty());
+        let prefs = super::super::Prefs {
+            params: [("pcb_off_grid".into(), [("imported".into(), 1)].into())].into(),
+            ..Default::default()
+        };
+        let lint = crate::doc::to_string(&prefs, super::super::KIND, super::super::FORMAT);
+        let (_d, mut p, id) = placed_with(&[(file, text), ("boards/b/lint.json".into(), lint)]);
+        p.imports
+            .insert(crate::id::Id::parse("x", "import").unwrap(), item);
+        assert_eq!(lint_of(&p, &id, Code::PcbOffGrid).len(), 1);
+    }
 }

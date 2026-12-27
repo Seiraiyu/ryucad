@@ -6659,6 +6659,10 @@ pub(crate) struct Ctx<'a> {
     /// The design's idiom parts and the pins they serve (ryueda 16.H's
     /// placement lint), from the project's memo.
     pub(crate) served: Arc<Vec<super::picmd::Served>>,
+    /// The design's parts' marked pads (likewise).
+    pub(crate) marks: Arc<super::document::marks::OfDesign>,
+    /// The parts whose placements an import wrote, by occurrence.
+    pub(crate) imported: BTreeSet<String>,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -7165,6 +7169,8 @@ pub(crate) fn check_edit(
         erc: crate::erc::config(p),
         lint: super::lint::prefs(b),
         served: super::picmd::served(p, &netlist),
+        marks: super::document::marks::of_design(p, &netlist, &occs),
+        imported: super::lint::placement::imported(p, b),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
