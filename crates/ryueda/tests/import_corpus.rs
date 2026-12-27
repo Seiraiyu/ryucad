@@ -3138,6 +3138,49 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
         strokes::lower_left(&read(&fab.join("main-profile.gm1"))),
     );
     let off = [ryu_o[0] - alt_o[0], ryu_o[1] - alt_o[1]];
+    // Altium's own mirror flag on each silk string (ryueda 26.B, #1814):
+    // the board document's text primitives on the overlays (33 top, 34
+    // bottom), by string; and how many there are of each kind.
+    let pcbdoc = std::fs::read_dir(src.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("PcbDoc"))
+        })
+        .expect("gbpp's board document");
+    let doc = ryueda::altium::pcb::read(&std::fs::read(&pcbdoc).unwrap()).unwrap();
+    let mut flags: BTreeMap<(u8, String), bool> = BTreeMap::new();
+    let mut kinds: BTreeMap<(u8, &str, bool), usize> = BTreeMap::new();
+    for (_, _, _, p) in &doc.prims {
+        if let ryueda::altium::pcblib::Prim::Text {
+            layer,
+            text,
+            wide,
+            mirrored,
+            comment,
+            designator,
+            ..
+        } = p
+            && (*layer == 33 || *layer == 34)
+        {
+            let t = u32::try_from(*wide)
+                .ok()
+                .and_then(|w| doc.wide.get(&w))
+                .cloned()
+                .unwrap_or_else(|| text.clone());
+            let kind = if *designator {
+                "designator"
+            } else if *comment {
+                "comment"
+            } else {
+                "text"
+            };
+            *kinds.entry((*layer, kind, *mirrored)).or_default() += 1;
+            flags.insert((*layer, t), *mirrored);
+        }
+    }
+    println!("Altium's overlay strings (layer, kind, MIRROR): {kinds:?}");
     let mut seen = 0;
     for (layer, alt, ryu) in [
         ("silk.top", "main.GTO", "main-silk-top.gto"),
@@ -3182,6 +3225,27 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
             let across = (ab[v] - rb[v]).abs().max((ab[v + 2] - rb[v + 2]).abs());
             println!(
                 "{layer} {text:>8} ryueda {rb:.2?} Altium {ab:.2?} along {along:.3} across {across:.3} mm"
+            );
+            // Glyph order: Altium's ink along the string against ryueda's,
+            // and against ryueda's reversed (a string drawn the other way).
+            let bins = (n as usize * 4).max(8);
+            let pa = strokes::profile(&a, at, deg, half, bins);
+            let pr = strokes::profile(&r, at, deg, half, bins);
+            let rev: Vec<f64> = pr.iter().rev().copied().collect();
+            let (same, other) = (
+                strokes::correlation(&pa, &pr),
+                strokes::correlation(&pa, &rev),
+            );
+            let alt_layer = if layer == "silk.top" { 33 } else { 34 };
+            println!(
+                "  glyph order: {} (same way {same:.2}, reversed {other:.2}); Altium MIRROR {:?}, ryueda drawn mirrored {}",
+                if same >= other {
+                    "as Altium's"
+                } else {
+                    "REVERSED"
+                },
+                flags.get(&(alt_layer, text.to_owned())),
+                layer == "silk.bottom"
             );
             assert!(
                 across < 0.1,
