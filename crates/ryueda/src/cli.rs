@@ -3304,7 +3304,9 @@ enum BoardCmd {
     /// Board lint (ryueda 16.H): soft findings about the board's quality
     /// (placement, routing, planes, silk), each with its points, and the
     /// board's score, 100 less the points spread over its parts, and each
-    /// region's. Never fails: DRC holds the hard rules.
+    /// region's. Never fails: DRC holds the hard rules. `board lint
+    /// configure` sets weights, severities and thresholds.
+    #[command(args_conflicts_with_subcommands = true)]
     Lint {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -3320,6 +3322,8 @@ enum BoardCmd {
         /// default and this board's value.
         #[arg(long, value_name = "CODE")]
         explain: Option<String>,
+        #[command(subcommand)]
+        action: Option<BoardLintCmd>,
     },
     /// Routed lengths (ryueda 8.C).
     ///
@@ -5601,6 +5605,47 @@ enum StandardsCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(value_name = "JSON")]
         patch: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+}
+
+/// `board lint configure --scope`, which comes with ryueda 16.I.
+fn no_lint_scope(_: &str) -> std::result::Result<String, String> {
+    Err(
+        "board lint preferences are the whole board's; a scope (a region's own \
+         preferences) comes with ryueda 16.I"
+            .to_owned(),
+    )
+}
+
+#[derive(Subcommand)]
+enum BoardLintCmd {
+    /// Set the board's lint preferences (boards/<board>/lint.json): rules'
+    /// weights, severities and thresholds, and the score's normaliser;
+    /// `default` for a value puts it back; repeat each. The answer is the
+    /// score before and after, and the findings that came and went.
+    #[command(group = clap::ArgGroup::new("what").required(true).multiple(true))]
+    Configure {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// A rule's points a unit.
+        #[arg(long = "weight", value_parser = pair, value_name = "CODE=N", group = "what")]
+        weight: Vec<(String, String)>,
+        /// error (it then fails `check`), warning or off.
+        #[arg(long = "severity", value_parser = pair, value_name = "CODE=LEVEL", group = "what")]
+        severity: Vec<(String, String)>,
+        /// A rule's threshold: a length as people write it (5mm), an angle
+        /// (45deg) or a whole number; shares are per mille. `board lint
+        /// --explain CODE` lists a rule's.
+        #[arg(long = "param", value_parser = pair, value_name = "CODE.NAME=VALUE", group = "what")]
+        param: Vec<(String, String)>,
+        /// The parts the score's points are spread over, at the least.
+        #[arg(long, value_name = "N", group = "what")]
+        normalise_per: Option<String>,
+        /// Refused until ryueda 16.I: a board has one set of preferences.
+        #[arg(long, value_parser = no_lint_scope, hide = true, group = "what")]
+        scope: Option<String>,
         #[command(flatten)]
         expect: Expect,
     },
@@ -8958,6 +9003,36 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Lint {
+            action:
+                Some(BoardLintCmd::Configure {
+                    board,
+                    weight,
+                    severity,
+                    param,
+                    normalise_per,
+                    scope: _,
+                    expect,
+                }),
+            ..
+        }) => {
+            let value = |v: &str| match v {
+                "default" => Value::Null,
+                v => v.parse::<i64>().map_or_else(|_| json!(v), |n| json!(n)),
+            };
+            let map = |list: &[(String, String)]| -> serde_json::Map<String, Value> {
+                list.iter().map(|(k, v)| (k.clone(), value(v))).collect()
+            };
+            Request::BoardLintConfigure {
+                board: board.clone().into(),
+                weights: map(weight),
+                severity: map(severity),
+                params: map(param),
+                normalise_per: normalise_per.as_deref().map(value),
+                expected_revision: expect.expect.clone(),
+            }
+        }
+        Command::Board(BoardCmd::Lint {
+            action: None,
             board,
             region,
             codes,

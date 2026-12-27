@@ -440,6 +440,16 @@ pub fn answer(
                         });
                     }
                     if let Some(o) = a.result.as_object_mut() {
+                        // One board's answer says what its lint did beside
+                        // its `drc` (ryueda 16.H).
+                        if o.contains_key("drc")
+                            && !o.contains_key("lint")
+                            && let Some(b) = boards
+                                .iter()
+                                .find(|b| Some(&b.json["board"]) == o.get("board"))
+                        {
+                            o.insert("lint".into(), b.json["lint"].clone());
+                        }
                         o.insert("checks".into(), checks);
                     }
                 }
@@ -1482,14 +1492,16 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 &c.shapes,
                 &mut Default::default(),
             ));
-            Ok(crate::board::scene::assemble(
+            let a = crate::board::scene::assemble(
                 &b.id,
                 &c,
                 &owners,
                 &ask,
                 b.revision.clone(),
                 session.board_scene_tokens(&b.id),
-            ))
+            );
+            let prefs = crate::board::lint::prefs(b);
+            Ok(crate::board::scene::with_lint(a, &c, &prefs))
         }
         Request::BoardDrc {
             board,
@@ -3314,6 +3326,24 @@ fn dispatch(
             &codes,
             explain.as_deref(),
             brief,
+        ),
+        Request::BoardLintConfigure {
+            board,
+            weights,
+            severity,
+            params,
+            normalise_per,
+            expected_revision,
+        } => crate::board::lint::cmd::configure(
+            session,
+            &board,
+            crate::board::lint::cmd::Change {
+                weights: &weights,
+                severity: &severity,
+                params: &params,
+                normalise_per: normalise_per.as_ref(),
+            },
+            expected_revision.as_deref(),
         ),
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board, builtin } => {
@@ -5153,7 +5183,7 @@ pub fn publish_pdm(live: &mut Live<Eda>, session: &mut Session) {
 
 /// `board.checked` for each board whose findings moved since its watchers
 /// were last told (ryueda 7.E): its revision, what the change added and
-/// removed, and its counts. A board first seen while watched is told
+/// removed, its counts, and what it did to its lint. A board first seen while watched is told
 /// whole. Nothing is checked while nobody watches `boards`.
 /// `model3d.meshed` for each footprint model meshed (or failed) since
 /// last told (ryueda 19.F): `{key, ok, error?}`, to the 3D board's
@@ -5176,17 +5206,20 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
         let seen = live.seen.boards.get(id.as_str());
         match session.board_check(&id) {
             Ok(c) => {
+                let prefs = crate::board::lint::prefs(&session.project().boards[&id]);
+                let lint = crate::board::lint::Sums::of(&c, &prefs);
                 let same = |a: &crate::board::drc::Finding, b: &crate::board::drc::Finding| {
                     a.id == b.id && a.waived == b.waived
                 };
-                let moved = seen.is_none_or(|(_, before)| {
-                    before.len() != c.findings.len()
+                let moved = seen.is_none_or(|(_, before, was)| {
+                    was.as_ref().is_none_or(|w| !w.same(&lint))
+                        || before.len() != c.findings.len()
                         || before.iter().zip(&c.findings).any(|(a, b)| !same(a, b))
                 });
                 if !moved {
                     continue;
                 }
-                let before: &[crate::board::drc::Finding] = seen.map_or(&[], |(_, f)| f);
+                let before: &[crate::board::drc::Finding] = seen.map_or(&[], |(_, f, _)| f);
                 let added: Vec<&crate::board::drc::Finding> = c
                     .findings
                     .iter()
@@ -5204,14 +5237,15 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     "errors": c.errors(),
                     "warnings": c.warnings(),
                     "waived": c.waived(),
+                    "lint": lint.since(seen.and_then(|(_, _, l)| l.as_ref()), false),
                 });
                 live.hub.send(Topic::Boards, "board.checked", &params);
                 live.seen
                     .boards
-                    .insert(id.to_string(), (revision, c.findings.clone()));
+                    .insert(id.to_string(), (revision, c.findings.clone(), Some(lint)));
             }
             Err(e) => {
-                if seen.is_some_and(|(r, _)| *r == revision) {
+                if seen.is_some_and(|(r, _, _)| *r == revision) {
                     continue;
                 }
                 live.hub.send(
@@ -5221,7 +5255,7 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                 );
                 live.seen
                     .boards
-                    .insert(id.to_string(), (revision, Vec::new()));
+                    .insert(id.to_string(), (revision, Vec::new(), None));
             }
         }
     }

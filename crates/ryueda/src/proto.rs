@@ -185,6 +185,7 @@ impl Request {
             | Request::BoardHoleDelete { board, .. }
             | Request::BoardDrc { board, .. }
             | Request::BoardLint { board, .. }
+            | Request::BoardLintConfigure { board, .. }
             | Request::BoardRulesShow { board, .. }
             | Request::BoardRulesSet { board, .. }
             | Request::BoardRulesUnset { board, .. }
@@ -1743,6 +1744,26 @@ pub enum Request {
         codes: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         explain: Option<String>,
+    },
+    /// Sets a board's lint preferences (`lint.json`, ryueda 16.H): weights,
+    /// severities and thresholds, each `null` for its default; the answer
+    /// is what that did to its lint.
+    #[serde(rename = "board.lint.configure")]
+    BoardLintConfigure {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        weights: serde_json::Map<String, Value>,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        severity: serde_json::Map<String, Value>,
+        /// Thresholds by `CODE.NAME`: a length (`5mm`) or a whole number.
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        params: serde_json::Map<String, Value>,
+        /// The parts the score's points are spread over, at the least.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalise_per: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
     },
     /// A board's DRC findings; `check_failed` when one is an error.
     #[serde(rename = "board.drc")]
@@ -3910,6 +3931,7 @@ impl Request {
                 | Request::BoardRulesEdit { .. }
                 | Request::BoardRulesRemove { .. }
                 | Request::BoardRulesSeverity { .. }
+                | Request::BoardLintConfigure { .. }
                 | Request::BoardWaive { .. }
                 | Request::BoardWaiveImport { .. }
                 | Request::BoardGroupMove { .. }
@@ -4112,6 +4134,7 @@ pub const WRITES: &[&str] = &[
     "board.rules.edit",
     "board.rules.remove",
     "board.rules.severity",
+    "board.lint.configure",
     "board.waive",
     "board.waive_import",
     "board.group.move",

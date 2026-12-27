@@ -1007,6 +1007,17 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "rules", "severity", "main", "silk_ref_overlap=off"]),
     ),
     (
+        "board.lint.configure",
+        Dry::Run(&[
+            "board",
+            "lint",
+            "configure",
+            "main",
+            "--weight",
+            "pcb_jog=2",
+        ]),
+    ),
+    (
         "board.waive",
         Dry::Run(&["board", "waive", "main", "{board_finding}", "--reason", "r"]),
     ),
@@ -19354,6 +19365,8 @@ fn board_writes_publish_board_checked() {
         assert_eq!(n["params"]["board"], format!("board/{id}"), "{v}");
         assert!(n["params"]["errors"].is_u64(), "{v}");
         assert!(n["params"]["delta"]["added"].is_array(), "{v}");
+        assert!(n["params"]["lint"]["added"].is_array(), "{v}");
+        assert!(n["params"]["lint"]["score"].is_u64(), "{v}");
     }
 }
 
@@ -32026,4 +32039,197 @@ fn board_lint_answers_its_score_and_narrows() {
     assert!(rs.iter().all(|f| f["details"]["part"] != "J5"), "{r}");
     assert_eq!(r["score"]["per_region"][0]["region"], "room:input");
     assert!(r["score"]["parts"].as_i64() < s["parts"].as_i64(), "{r}");
+}
+
+/// `board lint configure` on the buck (ryueda 16.H Task 12): a weight
+/// moves the score by its difference; a wider loop drops C1's finding; a
+/// dry run answers the same and writes nothing; `default` takes the file
+/// away; what isn't a rule, a parameter or in range is refused.
+#[test]
+fn board_lint_configures_its_preferences() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let file = format!("board/boards/{id}/lint.json");
+    let there = || {
+        let on = [p.direct.join(&file).exists(), p.daemon.join(&file).exists()];
+        assert_eq!(on[0], on[1]);
+        on[0]
+    };
+    let lint = p.ok(&["board", "lint", id]);
+    let points = lint["score"]["points"].as_i64().unwrap();
+    // C1's one finding goes from 5 points to 50.
+    let weigh = [
+        "board",
+        "lint",
+        "configure",
+        id,
+        "--weight",
+        "pcb_decap_far=50",
+    ];
+    let dry = p.ok(&[&weigh[..], &["--dry-run"]].concat());
+    assert!(!there(), "a dry run writes nothing");
+    let v = p.ok(&weigh);
+    assert!(there());
+    for k in ["score", "lint", "file"] {
+        assert_eq!(dry[k], v[k], "{k}");
+    }
+    assert_eq!(v["lint"]["added"], json!([]), "{v}");
+    let now = p.ok(&["board", "lint", id]);
+    assert_eq!(now["score"]["points"], json!(points + 45), "{now}");
+    assert_eq!(now["score"]["value"], v["score"]["after"]);
+    assert_eq!(lint["score"]["value"], v["score"]["before"]);
+    // A length as people write it.
+    let v = p.ok(&[
+        "board",
+        "lint",
+        "configure",
+        id,
+        "--weight",
+        "pcb_decap_far=default",
+        "--param",
+        "pcb_decap_far.loop_max=8mm",
+    ]);
+    assert_eq!(
+        v["file"]["params"],
+        json!({"pcb_decap_far": {"loop_max_nm": 8_000_000}}),
+        "{v}"
+    );
+    assert_eq!(v["lint"]["removed"].as_array().unwrap().len(), 1, "{v}");
+    let now = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+    assert_eq!(now["findings"], json!([]), "{now}");
+    p.ok(&[
+        "board",
+        "lint",
+        "configure",
+        id,
+        "--param",
+        "pcb_decap_far.loop_max=default",
+    ]);
+    assert!(!there(), "nothing set, no file");
+    for (flag, value) in [
+        ("--weight", "pcb_nope=3"),
+        ("--param", "pcb_decap_far.nope=3"),
+        ("--param", "pcb_decap_far.loop_max=-1"),
+        ("--severity", "pcb_decap_far=loud"),
+        ("--weight", "pcb_decap_far=1001"),
+    ] {
+        let (code, v) = p.both_in("board", &["board", "lint", "configure", id, flag, value]);
+        assert_eq!(code, 1, "{flag} {value}: {v}");
+        assert!(v["error"]["message"].is_string(), "{v}");
+        assert!(!there(), "{flag} {value}");
+    }
+    let (code, v) = p.both_in(
+        "board",
+        &["board", "lint", "configure", id, "--scope", "region:input"],
+    );
+    assert_ne!(code, 0);
+    assert!(v.to_string().contains("16.I"), "{v}");
+}
+
+/// A write's answer says what it did to the board's lint (ryueda 16.H
+/// Task 13): C1 moved away from U1 by less than PI's reach brings its
+/// finding nearer the limit or past it, moved back takes it away; a
+/// batch's ops say nothing and its end does. `check` lists each board's
+/// lint and counts it (Task 14).
+#[test]
+fn board_lint_is_in_write_answers_and_check() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let shown = p.ok(&["board", "show", id]);
+    let at = shown["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["refdes"] == "C2")
+        .unwrap_or_else(|| panic!("{shown}"))["placement"]["at"]
+        .clone();
+    let mm = |x: f64, y: f64| format!("{x},{y}");
+    let (x, y) = (at[0].as_f64().unwrap() / 1e6, at[1].as_f64().unwrap() / 1e6);
+    let (home, away) = (mm(x, y), mm(x - 2.0, y));
+    let place = |to: &str| p.ok(&["board", "place", id, "C2", "--at", to, "--allow-errors"]);
+    let holds = |v: &Value| -> Vec<String> {
+        v["lint"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "pcb_decap_far")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let out = place(&away);
+    let found = holds(&out);
+    assert_eq!(found.len(), 1, "{out}");
+    assert_eq!(out["lint"], out["checks"]["boards"][0]["lint"]);
+    assert!(out["lint"]["delta"].is_i64() && out["lint"]["score"].is_u64());
+    let back = place(&home);
+    assert!(
+        back["lint"]["removed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(found[0])),
+        "{back}"
+    );
+    assert_eq!(
+        back["lint"]["delta"].as_i64().unwrap(),
+        -out["lint"]["delta"].as_i64().unwrap()
+    );
+    let ops = json!([{"method": "board.place", "params": {
+        "board": id, "ref": "C2", "at": [format!("{}mm", x - 2.0), format!("{y}mm")]}}]);
+    p.write("board/ops.json", &ops.to_string());
+    let v = p.ok(&["batch", "ops.json", "--allow-errors"]);
+    assert_eq!(v["ops"][0]["result"]["lint"], Value::Null, "{v}");
+    assert!(
+        v["checks"]["boards"][0]["lint"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == json!(found[0])),
+        "{v}"
+    );
+    // `check` lists it, at the severities `lint.json` gives.
+    let board = |args: &[&str]| -> (i32, Value) {
+        let (code, v) = p.both_in("board", args);
+        (code, v["result"].clone())
+    };
+    let (_, was) = board(&["check"]);
+    let l = &was["boards"][0]["lint"];
+    assert!(l["score"].is_u64(), "{l}");
+    assert!(
+        l["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "pcb_decap_far")
+    );
+    assert_eq!(l["errors"], 0);
+    let n = l["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "pcb_decap_far")
+        .count() as u64;
+    let severity = |s: &str| {
+        let s = format!("pcb_decap_far={s}");
+        p.ok(&["board", "lint", "configure", id, "--severity", &s]);
+        board(&["check"])
+    };
+    let (code, v) = severity("error");
+    assert_eq!(code, 1);
+    assert_eq!(
+        v["errors"].as_u64().unwrap(),
+        was["errors"].as_u64().unwrap() + n
+    );
+    assert_eq!(v["passed"], false);
+    let (_, v) = severity("off");
+    assert_eq!(
+        v["warnings"].as_u64().unwrap(),
+        was["warnings"].as_u64().unwrap() - n
+    );
+    assert!(
+        v["boards"][0]["lint"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("pcb_decap_far"),
+        "{v}"
+    );
 }
