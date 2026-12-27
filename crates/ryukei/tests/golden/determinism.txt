@@ -39,7 +39,7 @@ global_offsets 0ba0d816d6fae2f9
 heal b6d6883b2a5992e7
 held_seams 41b243658818ede6
 helix faa69ae5dc869245
-hidden_lines 91675c5b5da73323
+hidden_lines be937bf5d0140325
 intersections 0de828fe8eecc846
 interval ceed4e3c202ab503
 inverted_offsets 37903436f975181d
@@ -70,7 +70,7 @@ reference 530e2924fe48cfb1
 released_pin 523a07109b823aa4
 retrim 76871ec6a0321e68
 ruled_pin a416fc1509f559a9
-section_views c9f848d355fee995
+section_views ad7d5cc0f911bc11
 self_union d95791f1229a6ced
 sewing 80759d2d847bc333
 sheet_blends c40adc54dba22949
