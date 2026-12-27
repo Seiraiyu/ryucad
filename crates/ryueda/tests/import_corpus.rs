@@ -1345,9 +1345,38 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
     ),
     (
         "lpddr4-test-board",
-        "via at [2163",
-        "#2052: the seven stitching vias on no net at x 216.34 mm: through IPC-2581 each takes \
-         the one net its copper touches (#1520), the direct import still leaves them out",
+        "via at [216336328, -82509422] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -88423772] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -86947168] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -85470564] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -83993960] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -81033396] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
+    ),
+    (
+        "lpddr4-test-board",
+        "via at [216340000, -79556792] drill 200000: only through IPC-2581",
+        NETLESS_VIA,
     ),
     (
         "lpddr4-test-board",
@@ -1356,6 +1385,12 @@ const KNOWN_KICAD_IPC: &[(&str, &str, &str)] = &[
          (11.A), kicad-cli writes them as components",
     ),
 ];
+
+/// Why one of lpddr4-test-board's seven stitching vias on no net (at x
+/// 216.34 mm, each by its full place so its netted neighbours in the
+/// same column stay checked) is a via only through IPC-2581.
+const NETLESS_VIA: &str = "#2052: a stitching via on no net: through IPC-2581 it takes the one \
+     net its copper touches (#1520), the direct import still leaves it out";
 
 /// Why a footprint named by a placeholder is a part only through IPC-2581.
 const PLACEHOLDER_REF: &str = "a graphic footprint with a placeholder reference (G***, REF**, \
