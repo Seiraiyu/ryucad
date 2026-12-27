@@ -3096,11 +3096,12 @@ fn the_gate_rounds_replay() {
 /// in Altium's (after the outlines' offset) are boxed: across the
 /// reading direction their edges are within 0.1 mm, and along it the
 /// box's nearer end is within 0.35 mm. Only one end is held, because
-/// ryueda's stroke font is longer than Altium's. And ryueda draws
-/// mirrored text unmirrored, so a mirrored string's glyphs run the other
-/// way in its box (CHG5V+'s `+`, inset 0.32 mm, sits where Altium's `C`
-/// does). Before ryueda 23.B every string was centred on its corner:
-/// 0.4 mm off across, and half its length along.
+/// ryueda's stroke font is longer than Altium's. The bottom strings'
+/// glyphs run Altium's way (#1814): Altium mirrors, then turns, so the
+/// import stores a bottom string's turn negated; before ryueda 26.B the
+/// vertical ones ran backwards (CHG5V+'s `+`, 0.32 mm in, sat where
+/// Altium's `C` does). Before ryueda 23.B every string was centred on its
+/// corner: 0.4 mm off across, and half its length along.
 #[test]
 #[ignore = "needs the fetched import corpus: scripts/fetch-import-corpus.sh --no-kicad"]
 fn pinned_gbpp_text_sits_where_altium_draws_it() {
@@ -3182,6 +3183,9 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
     }
     println!("Altium's overlay strings (layer, kind, MIRROR): {kinds:?}");
     let mut seen = 0;
+    // The strings whose glyph order is held (#1814).
+    const ORDERED: [&str; 4] = ["GND", "CHG5V+", "VBAT+", "VBAT-"];
+    let mut ordered = 0;
     for (layer, alt, ryu) in [
         ("silk.top", "main.GTO", "main-silk-top.gto"),
         ("silk.bottom", "main.GBO", "main-silk-bottom.gbo"),
@@ -3289,10 +3293,25 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
                 along < 0.35,
                 "{layer} {text}: {along:.3} mm along from Altium's"
             );
+            // #1814: the glyphs run Altium's way, held only where the
+            // profiles say so clearly: a margin of 0.1 between the two
+            // correlations (the bottom four measured 0.14 to 0.47 at
+            // ad06ebace). The top two are left out: SYS's profile is
+            // as like itself reversed (0.23 and 0.23), and CHG5V's
+            // correlates with neither (-0.18 and -0.10), so a font
+            // change could flip either without anything being wrong.
+            if layer == "silk.bottom" && ORDERED.contains(&text) {
+                assert!(
+                    same - other >= 0.1,
+                    "{layer} {text}: glyphs same way {same:.2}, reversed {other:.2}"
+                );
+                ordered += 1;
+            }
             seen += 1;
         }
     }
     assert_eq!(seen, 6, "gbpp's six board texts");
+    assert_eq!(ordered, ORDERED.len(), "gbpp's bottom strings");
 }
 
 /// LimeSDR-USB's vias as its PcbDoc stores them (ryueda 22.B, #1402's
