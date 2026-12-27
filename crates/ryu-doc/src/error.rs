@@ -584,6 +584,10 @@ pub enum Code {
     /// counted (a warning; details `source`, `item`, `layer`, `reason`,
     /// `count`).
     ImportFeatureDropped,
+    /// Import: IPC-2581 vias the file leaves on no net, each given the one
+    /// net whose copper (a pad, a track or an area) touches its pad (a
+    /// note; details `source`, `item`, `count`; ryueda-release 4, #1520).
+    ImportViaNetInferred,
     /// Import: an EDIF design and its IPC-2581 board disagree: a part with
     /// no component of its designator, or a component with no part (a
     /// warning; details `source`, `item`, `side`: `design` or `board`).
@@ -2569,6 +2573,7 @@ impl Code {
         Code::ImportScopeAmbiguous,
         Code::ImportShapeAsPour,
         Code::ImportFeatureDropped,
+        Code::ImportViaNetInferred,
         Code::ImportJoinMissing,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
@@ -4746,6 +4751,7 @@ mod tests {
             ),
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
             (Code::ImportFeatureDropped, "import_feature_dropped"),
+            (Code::ImportViaNetInferred, "import_via_net_inferred"),
             (Code::ImportJoinMissing, "import_join_missing"),
             (Code::ImportScopeAmbiguous, "import_scope_ambiguous"),
         ] {
