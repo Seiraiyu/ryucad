@@ -12,6 +12,7 @@ pub(crate) mod planes;
 pub(crate) mod routing;
 pub(crate) mod rows;
 pub(crate) mod silk;
+pub(crate) mod space;
 
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;

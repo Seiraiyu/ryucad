@@ -21,6 +21,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     out.extend(alignment(c, &placed));
     out.extend(off_grid(c, &placed));
     out.extend(pin1(c, &placed, &pads));
+    out.extend(super::space::run(c));
     out
 }
 
