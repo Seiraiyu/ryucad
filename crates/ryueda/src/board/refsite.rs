@@ -96,6 +96,8 @@ pub struct World {
     index: [ryu_copper::index::Index<usize>; 2],
     /// The widest silk_to_silk any other owner asks.
     widest_theirs: i64,
+    /// The widest silk_to_mask any owner's silk asks.
+    widest_mask: i64,
     outline: Body,
     /// The outline's box: a site whose box leaves it is skipped unbuilt.
     outline_box: Option<ryu_board::geom::Rect>,
@@ -106,8 +108,8 @@ pub struct World {
 enum What {
     Mask,
     Via,
-    /// Another owner's silk, with its own silk_to_silk.
-    Silk(i64),
+    /// Another owner's silk, with its own silk_to_silk and silk_to_mask.
+    Silk(i64, i64),
     Courtyard,
 }
 
@@ -117,6 +119,7 @@ impl World {
         let n = s.n();
         let labels = rules.labels();
         let mut widest_theirs = 0;
+        let mut widest_mask = 0;
         let mut side_of = |side: usize| {
             let layer = ["silk.top", "silk.bottom"][side];
             let mut v: Vec<(String, What, Body)> = Vec::new();
@@ -134,11 +137,16 @@ impl World {
                 }
             }
             for (owner, sh) in s.layers.get(layer).into_iter().flatten() {
-                let theirs = rules
-                    .silk_to_silk_of(&rules.subject_part(owner, Kind::Silk, layer, &labels))
-                    .value;
+                let subject = rules.subject_part(owner, Kind::Silk, layer, &labels);
+                let theirs = rules.silk_to_silk_of(&subject).value;
+                let to_mask = rules.silk_to_mask_of(&subject).value;
                 widest_theirs = widest_theirs.max(theirs);
-                v.push((owner.clone(), What::Silk(theirs), Body::of_shape(sh, &opts)));
+                widest_mask = widest_mask.max(to_mask);
+                v.push((
+                    owner.clone(),
+                    What::Silk(theirs, to_mask),
+                    Body::of_shape(sh, &opts),
+                ));
             }
             for c in s.courtyards.iter().filter(|c| c.bottom == (side == 1)) {
                 v.push((
@@ -170,6 +178,7 @@ impl World {
             occ,
             index,
             widest_theirs,
+            widest_mask,
             outline: Body::of_shape(&s.outline, &opts),
             outline_box: s.outline.bounds(),
             edges: Body::of_shape(&s.edges, &opts),
@@ -314,7 +323,7 @@ impl Need {
         match what {
             What::Mask => self.to_mask,
             What::Via => self.to_via,
-            What::Silk(theirs) => self.to_silk.max(theirs),
+            What::Silk(theirs, _) => self.to_silk.max(theirs),
             What::Courtyard => 0,
         }
     }
@@ -349,7 +358,7 @@ fn clear_shape(
         let (owner, what, b) = &avoid[k];
         // Its own silk and courtyard are its own; moved, its own
         // openings on the board are where it was.
-        (matches!(what, What::Silk(_) | What::Courtyard) && *owner == d.owner)
+        (matches!(what, What::Silk(..) | What::Courtyard) && *owner == d.owner)
             || (own.moved && occ.get(k).and_then(Option::as_deref) == Some(d.occurrence.as_str()))
             || near_rule(&body, b, need.of_what(*what)) == Verdict::No
     }) && own
@@ -362,6 +371,34 @@ fn clear_shape(
             .iter()
             .all(|x| measure::contains(&w.outline, x.probe()).is_yes())
         && near_rule(&body, &w.edges, need.to_edge) == Verdict::No
+}
+
+/// The first other owner whose silk a part drawn at a candidate place
+/// (its `pads`) would come within that silk's `silk_to_mask` of, by its
+/// mask openings on either side: DRC's `silk_over_pad`, which the guard
+/// refuses (ryueda 26.B, #1813). `owner`'s own silk on the board is
+/// where the part was, and is skipped.
+pub fn pads_in_silk(w: &World, owner: &str, pads: &[super::shapes::PadInfo]) -> Option<String> {
+    let opts = BodyOptions::default();
+    for side in 0..2 {
+        for m in pads.iter().filter_map(|p| p.mask[side].as_ref()) {
+            let body = Body::of_shape(m, &opts);
+            let Some(bb) = body.bounds() else {
+                continue;
+            };
+            let q = grown(&bb, w.widest_mask + 2 * body.bound + 2 * opts.bound());
+            for k in w.index[side].in_box(0, &q) {
+                let (them, what, b) = &w.avoid[side][k];
+                if let What::Silk(_, to_mask) = what
+                    && them != owner
+                    && near_rule(&body, b, *to_mask) != Verdict::No
+                {
+                    return Some(them.clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Whether `d`'s designator, where it is drawn, is clear as a site must

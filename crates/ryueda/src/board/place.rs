@@ -295,6 +295,11 @@ pub struct Ask<'a> {
     /// The placement's field overrides: its designator is judged where
     /// they put it, and one they place is never moved (#1813).
     pub fields: &'a super::file::PartFields,
+    /// Whether the guard judges the place (not `--allow-errors`): then a
+    /// candidate whose openings meet another part's silk is skipped and
+    /// its own designator moved clear (#1813). Otherwise the legaliser
+    /// places as it always has, the caller having taken the errors.
+    pub strict: bool,
 }
 
 fn apart(a: Rect, b: Rect, d: i64) -> bool {
@@ -735,23 +740,32 @@ pub fn legal_sites(
         match blocked(
             s, rules, &owner, ask.side, &pads, &body, &others, &rooms, &opts,
         ) {
+            None if !ask.strict => {
+                found.push((*p, tried + 1, None));
+                if found.len() >= count {
+                    break;
+                }
+            }
             None => {
+                let w = world.get_or_insert_with(|| super::refsite::World::new(s, board, rules));
+                // Its openings clear of other parts' silk (#1813): the
+                // guard refuses a place that puts a pad under a designator.
+                if let Some(them) = super::refsite::pads_in_silk(w, &owner, &pads) {
+                    first_block.get_or_insert_with(|| format!("{them}'s silk"));
+                    continue;
+                }
                 let moved = match &designator {
                     None => Ok(None),
-                    Some(d) => {
-                        let w = world
-                            .get_or_insert_with(|| super::refsite::World::new(s, board, rules));
-                        match super::refsite::Own::drawn(d, &pads, court.as_ref()) {
-                            None => Ok(None),
-                            Some(own) if super::refsite::clear_at(w, rules, d, &own) => Ok(None),
-                            Some(_) if given => Err(()),
-                            Some(own) => super::refsite::sites_with(w, rules, d, &own, 1)
-                                .into_iter()
-                                .next()
-                                .map(Some)
-                                .ok_or(()),
-                        }
-                    }
+                    Some(d) => match super::refsite::Own::drawn(d, &pads, court.as_ref()) {
+                        None => Ok(None),
+                        Some(own) if super::refsite::clear_at(w, rules, d, &own) => Ok(None),
+                        Some(_) if given => Err(()),
+                        Some(own) => super::refsite::sites_with(w, rules, d, &own, 1)
+                            .into_iter()
+                            .next()
+                            .map(Some)
+                            .ok_or(()),
+                    },
                 };
                 match moved {
                     Ok(site) => {
@@ -841,6 +855,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let at = v["at"]
@@ -892,6 +907,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let (sites, _) = legal_sites("b", &s, &rules(), &JLC_2L, &ask, 3).unwrap();
         assert_eq!(sites.len(), 3);
@@ -945,6 +961,7 @@ mod tests {
             constraints: c,
             now: None,
             fields,
+            strict: true,
         }
     }
 
@@ -993,6 +1010,40 @@ mod tests {
         assert!(v["designator"].is_null(), "{v}");
     }
 
+    /// #1813: a spot whose pads would sit under another part's
+    /// designator is skipped (the guard's `silk_over_pad`); without the
+    /// guard (`--allow-errors`, not strict) it is taken as before.
+    #[test]
+    fn a_spot_under_anothers_designator_is_skipped_unless_errors_are_allowed() {
+        let fp = crate::footprint::tests::r0402();
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let o = r(&fp);
+        let c = near_u1();
+        let at = |v: &Value| Point::new(v["at"][0].as_i64().unwrap(), v["at"][1].as_i64().unwrap());
+        let p = at(&legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &NO_FIELDS)).unwrap());
+        s.designator("U9", (p.x, p.y), "silk.top");
+        let strict = legalise("b", &s, &rules(), &JLC_2L, &top_ask(&o, &c, &NO_FIELDS)).unwrap();
+        assert_ne!(at(&strict), p, "{strict}");
+        let loose = Ask {
+            strict: false,
+            ..top_ask(&o, &c, &NO_FIELDS)
+        };
+        let v = legalise("b", &s, &rules(), &JLC_2L, &loose).unwrap();
+        assert_eq!(at(&v), p, "{v}");
+        // Nor is its own designator moved without the guard.
+        let (fp, s, p) = with_u2_over_the_designator();
+        let o = r(&fp);
+        let loose = Ask {
+            strict: false,
+            ..top_ask(&o, &c, &NO_FIELDS)
+        };
+        let v = legalise("b", &s, &rules(), &JLC_2L, &loose).unwrap();
+        assert_eq!(at(&v), p, "{v}");
+        assert!(v["designator"].is_null(), "{v}");
+    }
+
     /// ryueda 16.E: R9 belongs in room power, asked near a pad just
     /// outside it, and lands wholly inside; a stranger to a strict room,
     /// asked near a pad inside it, lands outside.
@@ -1015,6 +1066,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let free = {
             let mut t = s.clone();
@@ -1065,6 +1117,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let at = |mut s: BoardShapes| {
             s.smd("u1", "7", (9 * MM, 5 * MM), (MM, MM), Some("a"))
@@ -1102,6 +1155,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let first = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let x = first["at"][0].as_i64().unwrap();
@@ -1159,6 +1213,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let e = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap_err();
         assert_eq!(e.code, Code::PlacementNoRoom);
@@ -1174,6 +1229,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         assert_eq!(
             legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap_err().code,
@@ -1197,6 +1253,7 @@ mod tests {
             constraints: &c,
             now: Some([10 * MM, 5 * MM]),
             fields: &NO_FIELDS,
+            strict: true,
         };
         let v = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         let x = v["at"][0].as_i64().unwrap();
@@ -1405,6 +1462,7 @@ mod tests {
             constraints: &c,
             now: None,
             fields: &NO_FIELDS,
+            strict: true,
         };
         let e = legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Bottom), 1).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);

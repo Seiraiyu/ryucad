@@ -1185,6 +1185,7 @@ fn legalised_places_keep_their_designators_clear() {
                     constraints: &cs,
                     now: None,
                     fields: &Default::default(),
+                    strict: true,
                 },
             ) {
                 Ok(v) => v,
@@ -1273,6 +1274,7 @@ fn the_legaliser_finds_room_or_says_why() {
                     constraints: &cs,
                     now: None,
                     fields: &Default::default(),
+                    strict: true,
                 },
             )
         };

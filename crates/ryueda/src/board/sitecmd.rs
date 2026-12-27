@@ -679,6 +679,7 @@ fn parts(
             constraints: &constraints,
             now: None,
             fields: &fields,
+            strict: true,
         };
         match super::place::legal_sites(
             &board_s,

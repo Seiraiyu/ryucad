@@ -1401,8 +1401,10 @@ pub fn place(
         check_revision(&format!("board {}", b.id), &b.revision, expected)?;
         b.id.clone()
     };
-    // The board as it is, for the legaliser.
+    // The board as it is, for the legaliser; strict when the guard will
+    // judge what it places (#1813).
     let check = session.board_check(&id).ok();
+    let strict = !session.allow_errors;
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
@@ -1568,6 +1570,7 @@ pub fn place(
                     constraints: &pl.constraints,
                     now: had.as_ref().map(|h| h.at),
                     fields: &pl.fields,
+                    strict,
                 };
                 let found =
                     super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
