@@ -7,8 +7,10 @@
 //! lint never fails `check` unless a preference makes a rule an error.
 
 pub mod cmd;
+pub(crate) mod currents;
 pub(crate) mod placement;
 pub(crate) mod planes;
+pub(crate) mod reference;
 pub(crate) mod routing;
 pub(crate) mod rows;
 pub(crate) mod silk;
@@ -991,27 +993,82 @@ const PRICED: [(Code, Code); 3] = [
     (Code::DrcReferenceVoid, Code::PcbUnreferenced),
 ];
 
-/// The board's lint: the check's lint findings and the DRC findings it
-/// prices (before `rules.json`'s severities drop any), each priced at its
-/// weight times its units with its severity, those a preference turns
-/// off left out and named; the score over the board's parts, and each
-/// region's over its own.
-pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
-    let mut all: Vec<Finding> = c.lint.iter().map(|f| (**f).clone()).collect();
-    let board = c
-        .raw
+/// Adds the fills' necks to `pcb_plane_fragmented`: each a unit of its
+/// pour's finding, which a pour in one piece gets for them.
+fn add_necks(c: &BoardCheck, prefs: &Prefs, board: &str, all: &mut Vec<Finding>) {
+    let code = Code::PcbPlaneFragmented;
+    let n = name(code);
+    if prefs.severity(&n).0 == Severity::Off {
+        return;
+    }
+    let (least, _) = prefs.param(&n, "neck_min_nm");
+    for (pour, (layer, net, at)) in c.necks.get_or_init(|| planes::necks(c, prefs)) {
+        let id = pour.rsplit_once('/').map_or(pour.as_str(), |x| x.1);
+        let k = at.len() as i64;
+        let places: Vec<[i64; 2]> = at.iter().map(|p| [p.x, p.y]).collect();
+        let said = format!(
+            "{k} neck{} under {} mm, the first at ({}, {}) mm",
+            if k == 1 { "" } else { "s" },
+            crate::textconv::mm(least),
+            crate::textconv::mm(at[0].x),
+            crate::textconv::mm(at[0].y)
+        );
+        let held = all
+            .iter_mut()
+            .find(|f| f.code == code && f.refs.first() == Some(pour));
+        if let Some(f) = held {
+            let units = f.details["units"].as_i64().unwrap_or(0) + k;
+            f.message = format!("{}, with {said}", f.message);
+            f.details["units"] = json!(units);
+            f.details["measured"] = json!(units);
+            f.details["necks"] = json!(places);
+            continue;
+        }
+        all.push(super::drc::finding(
+            code,
+            crate::fault::Severity::Warning,
+            board,
+            vec![pour.clone()],
+            format!("pour {id} of {net} on {layer} has {said}"),
+            json!({
+                "lint": true,
+                "units": k,
+                "measured": k,
+                "limit": 0,
+                "unit": "count",
+                "params": prefs.params_json(&n),
+                "pour": id,
+                "layer": layer,
+                "fragments": 0,
+                "necks": places,
+            }),
+        ));
+    }
+}
+
+/// The board `c` is of, as its findings name it.
+fn board_of(c: &BoardCheck) -> String {
+    c.raw
         .first()
         .map(|f| f.board.clone())
-        .unwrap_or_else(|| c.shapes.id.clone());
+        .unwrap_or_else(|| c.shapes.id.clone())
+}
+
+/// The DRC findings lint prices, as its own, each once.
+fn priced(c: &BoardCheck, prefs: &Prefs, board: &str) -> Vec<Finding> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
     for f in c.raw.iter() {
         let Some((_, to)) = PRICED.iter().find(|(from, _)| *from == f.code) else {
             continue;
         };
-        let n = name(*to);
-        all.push(super::drc::finding(
+        if !seen.insert(f.id.as_str()) {
+            continue;
+        }
+        out.push(super::drc::finding(
             *to,
             crate::fault::Severity::Warning,
-            &board,
+            board,
             f.refs.clone(),
             f.message.clone(),
             json!({
@@ -1020,29 +1077,144 @@ pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
                 "measured": 1,
                 "limit": 0,
                 "unit": "count",
-                "params": prefs.params_json(&n),
+                "params": prefs.params_json(&name(*to)),
                 "drc": f.id,
                 "drc_details": f.details,
             }),
         ));
     }
+    out
+}
+
+/// A finding with its points and severity under `prefs`; `None` for a
+/// rule they turn off.
+fn price(mut f: Finding, prefs: &Prefs) -> Option<Finding> {
+    let n = name(f.code);
+    f.severity = match prefs.severity(&n).0 {
+        Severity::Off => return None,
+        Severity::Error => crate::fault::Severity::Error,
+        _ => crate::fault::Severity::Warning,
+    };
+    let units = f.details["units"].as_i64().unwrap_or(1);
+    f.details["points"] = json!(prefs.weight(&n).0 * units);
+    Some(f)
+}
+
+/// What a write's lint delta is judged from: a check's lint, held by
+/// pointer and only summed, without the fills' necks (too slow for every
+/// write, so a delta never counts them). Its score is therefore the
+/// board's as a write sees it; `board lint` answers the whole one.
+#[derive(Clone, Debug)]
+pub struct Sums {
+    pub score: Score,
+    /// The findings no preference turns off, by ID, not yet priced.
+    found: BTreeMap<String, std::sync::Arc<Finding>>,
+    prefs: Prefs,
+}
+
+impl Sums {
+    pub fn of(c: &BoardCheck, prefs: &Prefs) -> Sums {
+        let mut rules = Vec::<(Code, Option<i64>)>::new();
+        let mut found = BTreeMap::new();
+        let mut points = 0;
+        let own = priced(c, prefs, &board_of(c));
+        for f in c
+            .lint
+            .iter()
+            .cloned()
+            .chain(own.into_iter().map(std::sync::Arc::new))
+        {
+            let held = rules.iter().find(|(c, _)| *c == f.code).map(|(_, w)| *w);
+            let weight = held.unwrap_or_else(|| {
+                let n = name(f.code);
+                let w = (prefs.severity(&n).0 != Severity::Off).then(|| prefs.weight(&n).0);
+                rules.push((f.code, w));
+                w
+            });
+            if let Some(w) = weight {
+                points += w * f.details["units"].as_i64().unwrap_or(1);
+                found.insert(f.id.clone(), f);
+            }
+        }
+        // Its parts, as `Regions::of` counts them.
+        let s = &c.shapes;
+        let parts: std::collections::HashSet<&str> = s
+            .courtyards
+            .iter()
+            .map(|c| c.owner.as_str())
+            .chain(
+                s.pads
+                    .iter()
+                    .filter_map(|p| p.reference.rsplit_once('/').map(|x| x.0)),
+            )
+            .collect();
+        Sums {
+            score: Score::of(points, parts.len(), prefs.normalise_per()),
+            found,
+            prefs: prefs.clone(),
+        }
+    }
+
+    /// The findings, priced, by ID.
+    pub fn findings(&self) -> Vec<Finding> {
+        self.found
+            .values()
+            .filter_map(|f| price((**f).clone(), &self.prefs))
+            .collect()
+    }
+
+    /// Whether `other` has the same findings and score.
+    pub fn same(&self, other: &Sums) -> bool {
+        self.score == other.score && self.found.keys().eq(other.found.keys())
+    }
+
+    /// What moved from `before` to this, as [`delta`] answers it. With
+    /// nothing before, everything is added and the score moved by `null`.
+    pub fn since(&self, before: Option<&Sums>, cut: bool) -> Value {
+        let had = |id: &String| before.is_some_and(|b| b.found.contains_key(id));
+        let added: Vec<Finding> = self
+            .found
+            .iter()
+            .filter(|(id, _)| !had(id))
+            .filter_map(|(_, f)| price((**f).clone(), &self.prefs))
+            .collect();
+        let removed: Vec<&str> = before
+            .iter()
+            .flat_map(|b| b.found.keys())
+            .filter(|id| !self.found.contains_key(*id))
+            .map(String::as_str)
+            .collect();
+        moved(
+            &self.score,
+            before.map(|b| &b.score),
+            &added.iter().collect::<Vec<_>>(),
+            &removed,
+            cut,
+        )
+    }
+}
+
+/// The board's lint: the check's lint findings and the DRC findings it
+/// prices (before `rules.json`'s severities drop any), each priced at its
+/// weight times its units with its severity, those a preference turns
+/// off left out and named; the score over the board's parts, and each
+/// region's over its own.
+pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
+    let _s = crate::profile::stage("lint.price");
+    let mut all: Vec<Finding> = c.lint.iter().map(|f| (**f).clone()).collect();
+    let board = board_of(c);
+    add_necks(c, prefs, &board, &mut all);
+    all.extend(priced(c, prefs, &board));
     let mut off = BTreeSet::new();
     let mut findings = Vec::new();
-    for mut f in all {
-        let n = name(f.code);
-        let (sev, _) = prefs.severity(&n);
-        if sev == Severity::Off {
-            off.insert(n);
-            continue;
+    for f in all {
+        let code = f.code;
+        match price(f, prefs) {
+            Some(f) => findings.push(f),
+            None => {
+                off.insert(name(code));
+            }
         }
-        let (w, _) = prefs.weight(&n);
-        let units = f.details["units"].as_i64().unwrap_or(1);
-        f.details["points"] = json!(w * units);
-        f.severity = match sev {
-            Severity::Error => crate::fault::Severity::Error,
-            _ => crate::fault::Severity::Warning,
-        };
-        findings.push(f);
     }
     let points = |f: &Finding| f.details["points"].as_i64().unwrap_or(0);
     findings.sort_by(|a, b| points(b).cmp(&points(a)).then_with(|| a.id.cmp(&b.id)));
@@ -1106,6 +1278,51 @@ impl Linted {
             .count();
         (e, self.findings.len() - e)
     }
+}
+
+/// What a change did to a board's lint: the score after it and how far it
+/// moved, the findings it added and the IDs of those it removed; cut to
+/// counts and the first five (`cut`), as DRC's delta is.
+pub fn delta(before: &Linted, after: &Linted, cut: bool) -> Value {
+    let was: BTreeSet<&str> = before.findings.iter().map(|f| f.id.as_str()).collect();
+    let is: BTreeSet<&str> = after.findings.iter().map(|f| f.id.as_str()).collect();
+    let added: Vec<&Finding> = after
+        .findings
+        .iter()
+        .filter(|f| !was.contains(f.id.as_str()))
+        .collect();
+    let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
+    moved(&after.score, Some(&before.score), &added, &removed, cut)
+}
+
+/// A lint delta's JSON.
+fn moved(
+    score: &Score,
+    before: Option<&Score>,
+    added: &[&Finding],
+    removed: &[&str],
+    cut: bool,
+) -> Value {
+    let mut v = json!({
+        "score": score.value,
+        "delta": before.map(|b| i64::from(score.value) - i64::from(b.value)),
+    });
+    if cut {
+        v["added"] = added.iter().take(5).map(|f| short(f)).collect();
+        v["added_count"] = json!(added.len());
+        v["removed"] = json!(removed.iter().take(5).collect::<Vec<_>>());
+        v["removed_count"] = json!(removed.len());
+    } else {
+        v["added"] = json!(added);
+        v["removed"] = json!(removed);
+    }
+    v
+}
+
+/// A finding as a brief answer lists it.
+pub(crate) fn short(f: &Finding) -> Value {
+    json!({"id": f.id, "code": f.code, "refs": f.refs, "message": f.message,
+           "points": f.details["points"]})
 }
 
 /// The error a request naming an unknown rule in its `param` gets: the

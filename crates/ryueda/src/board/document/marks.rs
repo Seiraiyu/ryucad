@@ -74,8 +74,14 @@ pub(crate) struct Held {
     pub(crate) by: std::sync::Arc<OfDesign>,
 }
 
-/// Each occurrence with a mark (`None` left out), by local reference.
-pub(crate) type OfDesign = std::collections::BTreeMap<String, Mark>;
+/// Each occurrence with a mark (`None` left out), by local reference, and
+/// how near its marked pad its footprint's own art marks it, where it does
+/// (`lint::silk::marked`).
+#[derive(Debug, Default)]
+pub(crate) struct OfDesign {
+    pub(crate) by: std::collections::BTreeMap<String, Mark>,
+    pub(crate) drawn: std::collections::BTreeMap<String, i64>,
+}
 
 /// [`OfDesign`], each from its footprint's pad numbers and its
 /// symbol's pins (ryueda 16.H's placement lint).
@@ -90,7 +96,12 @@ pub(crate) fn of_design(
     {
         return h.by.clone();
     }
-    let mut by = OfDesign::new();
+    let mut made = OfDesign::default();
+    // One footprint marks one pad alike wherever it is used.
+    let mut art: std::collections::HashMap<
+        (*const crate::footprint::Footprint, String),
+        Option<i64>,
+    > = Default::default();
     for o in &n.occurrences {
         let local = crate::board::occ::local(&n.design, &o.reference);
         let Some(fp) = occs
@@ -115,11 +126,17 @@ pub(crate) fn of_design(
             })
             .collect();
         let m = rule(&numbers, &pins);
-        if m != Mark::None {
-            by.insert(local, m);
+        if let Mark::Pin1(pad) | Mark::Cathode(pad) | Mark::Plus(pad) = &m {
+            let near = *art
+                .entry((std::ptr::from_ref(fp), pad.clone()))
+                .or_insert_with(|| crate::board::lint::silk::marked(fp, pad));
+            if let Some(d) = near {
+                made.drawn.insert(local.clone(), d);
+            }
+            made.by.insert(local, m);
         }
     }
-    let by = std::sync::Arc::new(by);
+    let by = std::sync::Arc::new(made);
     p.memo.put_marks(
         &n.design,
         std::sync::Arc::new(Held {

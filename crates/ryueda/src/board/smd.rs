@@ -13,6 +13,35 @@ use std::collections::BTreeSet;
 /// Every SMT pad finding: for each SMD pad with a net, each of its net's
 /// tracks that leaves it, where the scope holds the pad or the track.
 pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
+    let mut out = Vec::new();
+    entries(s, board, scope, |pd, t, e, refs| {
+        scope.judging();
+        let layer = format!("copper.{}", t.layer.short());
+        let subject = super::drc::pad_subject(rules, pd, &layer);
+        out.extend(to_corner(s, board, rules, pd, t, e, &subject, refs));
+        out.extend(neck(board, rules, pd, t, &subject, refs));
+        out.extend(entering(board, rules, pd, t, e, &subject, refs));
+        out.extend(acute_corner(board, rules, pd, t, e, refs));
+    });
+    out
+}
+
+/// Whether `smd_entry` finds this entry against its rule.
+pub(crate) fn entry_ruled(rules: &Rules, pd: &PadInfo, t: &TrackInfo, e: &Entry) -> bool {
+    let layer = format!("copper.{}", t.layer.short());
+    let subject = super::drc::pad_subject(rules, pd, &layer);
+    entering("", rules, pd, t, e, &subject, &[]).is_some()
+}
+
+/// Every entry of a track into an SMD pad of its net, where the scope
+/// holds the pad or the track, given with the two's references (the
+/// track's first).
+pub(crate) fn entries(
+    s: &BoardShapes,
+    board: &str,
+    scope: &Scope,
+    mut each: impl FnMut(&PadInfo, &TrackInfo, &Entry, &[String]),
+) {
     let drilled: BTreeSet<&str> = s.holes.iter().map(|h| h.owner.as_str()).collect();
     // A track enters a pad only from an end inside it (`pad_frame::entry`),
     // so each pad asks only the tracks with an end in its cells: indexed by
@@ -32,7 +61,6 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
         };
         [Rect::of_point(a), Rect::of_point(b)]
     }));
-    let mut out = Vec::new();
     for pd in &s.pads {
         let Some(net) = pd.net.as_deref() else {
             continue;
@@ -74,24 +102,9 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
             let Some(e) = pad_frame::entry(pd, t) else {
                 continue;
             };
-            scope.judging();
-            let layer = format!("copper.{}", t.layer.short());
-            let subject = super::drc::pad_subject(rules, pd, &layer);
-            if let Some(f) = to_corner(s, board, rules, pd, t, &e, &subject, &refs) {
-                out.push(f);
-            }
-            if let Some(f) = neck(board, rules, pd, t, &subject, &refs) {
-                out.push(f);
-            }
-            if let Some(f) = entering(board, rules, pd, t, &e, &subject, &refs) {
-                out.push(f);
-            }
-            if let Some(f) = acute_corner(board, rules, pd, t, &e, &refs) {
-                out.push(f);
-            }
+            each(pd, t, &e, &refs);
         }
     }
-    out
 }
 
 /// A segment's length, rounded to the nanometre.

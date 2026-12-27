@@ -72,6 +72,7 @@ impl Live {
             gaps: c.gaps.clone(),
             out: c.out.clone(),
             lint: c.lint.clone(),
+            necks: c.necks.clone(),
             off: c.off.clone(),
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),
@@ -374,6 +375,11 @@ fn dirty_of(
     // shapes concatenate them; the old shapes may be edited by now).
     for ps in [was, now] {
         for o in &d.objs {
+            if let Some((_, x)) = ps.by.get(o) {
+                d.nets.extend(x.tracks.iter().map(|t| t.net.clone()));
+                d.nets.extend(x.vias.iter().map(|v| v.net.clone()));
+                d.nets.extend(x.pads.iter().filter_map(|p| p.net.clone()));
+            }
             match o {
                 Obj::Placement(r) => {
                     // The part by its occurrence: a finding names it so
@@ -556,8 +562,10 @@ pub fn said(c: &BoardCheck) -> String {
         })
         .collect();
     format!(
-        "{}\n{:?}\n{:?}\n{}",
+        "{}\n{}\n{:?}\n{:?}\n{}",
         serde_json::to_string(&c.findings).unwrap_or_default(),
+        // Board lint's, which an edit keeps as it keeps DRC's (16.H).
+        serde_json::to_string(&c.lint.iter().map(|f| &**f).collect::<Vec<_>>()).unwrap_or_default(),
         // The carried view, which a rebuild builds afresh (ryueda 21.C).
         c.conn.view.iter().map(|i| &**i).collect::<Vec<_>>(),
         c.conn.copper.uncertain(),

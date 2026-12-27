@@ -118,7 +118,7 @@ pub fn tap(p: &PadInfo, n: usize) -> Tap {
 }
 
 /// Each copper layer's thickness, nm, top to bottom.
-fn thicknesses(st: &Stackup) -> Vec<i64> {
+pub(crate) fn thicknesses(st: &Stackup) -> Vec<i64> {
     st.layers
         .iter()
         .filter_map(|l| match l {

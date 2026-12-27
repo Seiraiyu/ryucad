@@ -828,6 +828,7 @@ pcb_bends exit 1 "Track run bends too often"
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
   params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  net str The net.
   turns num Its turns.
   bends_max num The most lint allows without points.
 
@@ -840,6 +841,7 @@ pcb_jog exit 1 "Track jogs"
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
   params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  net str The net.
   at arr The short segment's middle.
   length_nm num The short segment's length.
 
@@ -852,7 +854,8 @@ pcb_right_angle exit 1 "Track turns a right angle"
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
   params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
-  at arr The corner.
+  net str The net.
+  at arr The first corner.
 
 pcb_offaxis_entry exit 1 "Track enters a pad off-axis"
   board str The board.
@@ -863,6 +866,7 @@ pcb_offaxis_entry exit 1 "Track enters a pad off-axis"
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
   params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  net str The net.
   pad str The pad.
   side str The side it enters by.
   off_mdeg num The angle off the pad's outward normal.
@@ -931,7 +935,7 @@ pcb_width_for_current exit 1 "Track narrow for its current"
   net str The rail's net.
   width_nm num The track's width.
   needed_nm num IPC-2221's width, with the margin.
-  current_ma num The rail's current, in milliamperes.
+  current_ma num The current of the loads the track alone feeds, in milliamperes.
 
 pcb_plane_fragmented exit 1 "Plane in pieces"
   board str The board.

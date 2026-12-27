@@ -54,7 +54,7 @@ fn placed<'a>(c: &'a Ctx) -> Vec<(rows::Part, &'a Occ<'a>)> {
                     at: pl.at,
                     rotation_mdeg: pl.rotation_mdeg,
                     bottom: !pl.side.is_top(),
-                    marked: c.marks.contains_key(&o.reference),
+                    marked: c.marks.by.contains_key(&o.reference),
                 },
                 o,
             ))
@@ -181,7 +181,7 @@ fn pin1(c: &Ctx, placed: &[(rows::Part, &Occ)], pads: &Pads) -> Vec<Finding> {
     use super::super::document::marks::Mark;
     let mut kinds: BTreeMap<(&str, bool), Vec<(&rows::Part, &'static str)>> = BTreeMap::new();
     for (p, o) in placed {
-        let Some(Mark::Pin1(n) | Mark::Cathode(n) | Mark::Plus(n)) = c.marks.get(&o.reference)
+        let Some(Mark::Pin1(n) | Mark::Cathode(n) | Mark::Plus(n)) = c.marks.by.get(&o.reference)
         else {
             continue;
         };

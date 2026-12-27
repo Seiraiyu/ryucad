@@ -193,6 +193,32 @@ fn resolve(
     })
 }
 
+/// The rails with everything PI solves one by: a voltage, a source pad,
+/// loads and their currents (ryueda 16.H). A rail with no source named
+/// costs nothing.
+pub(crate) fn resolved(
+    p: &Project,
+    s: &BoardShapes,
+    nl: &Netlist,
+    design: &Id,
+    rules: &super::rules::Rules,
+) -> Vec<Rail> {
+    if p.conn.rails.is_empty() {
+        return Vec::new();
+    }
+    rail_nets(p, design, nl)
+        .iter()
+        .filter(|r| !r.ground)
+        .filter_map(|r| {
+            let rule = rules.pi_of(&r.key);
+            if rule.sources.is_empty() {
+                return None;
+            }
+            resolve(p, s, nl, r, &rule.sources, &rule.loads).ok()
+        })
+        .collect()
+}
+
 /// An idiom's part placed beside the part it serves, in one instance of
 /// its block (ryueda 12.E's decoupling, 16.H's lint): the idiom's kind,
 /// the part's and the served part's occurrences (by their references,

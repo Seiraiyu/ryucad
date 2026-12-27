@@ -3420,6 +3420,9 @@ pub struct Dirty {
     /// moved, and those the copper re-resolved (plan 1478 addendum 7).
     /// `None` where unknown.
     pub(crate) moved: Option<BTreeSet<Key>>,
+    /// The nets whose tracks, vias or pads changed, those of a deleted
+    /// one too (ryueda 16.H): the net rules' ([`NETWISE`]) judge them.
+    pub(crate) nets: BTreeSet<String>,
 }
 
 impl Dirty {
@@ -3449,6 +3452,7 @@ impl Clone for Dirty {
             ),
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
+            nets: self.nets.clone(),
         }
     }
 }
@@ -3706,6 +3710,14 @@ impl Scope<'_> {
 
     pub fn any(&self, refs: &[String]) -> bool {
         refs.iter().any(|r| self.reference(r))
+    }
+
+    /// Whether a net rule judges `net` ([`NETWISE`]).
+    pub(crate) fn net(&self, net: &str) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Dirty(d) => d.nets.contains(net),
+        }
     }
 
     /// Counts one object or pair judged in a dirty scope.
@@ -4661,6 +4673,9 @@ pub struct BoardCheck {
     /// counted, severed or waived as DRC's; `board::lint::lint` prices
     /// them.
     pub lint: Vec<Arc<Finding>>,
+    /// The fills' necks lint finds, once it is asked: too slow for every
+    /// write (`lint::planes::necks`).
+    pub(crate) necks: std::sync::OnceLock<super::lint::planes::Necks>,
     /// Codes the board's severities turned off (ryueda 16.A).
     pub off: Vec<String>,
     /// The findings past [`CAP`] of a code, left out of `findings` and
@@ -4786,6 +4801,8 @@ const SCOPED: &[Code] = &[
     Code::SilkOffBoard,
     Code::DrcConnectOffCentre,
     Code::PcbIdiomApart,
+    Code::PcbOffaxisEntry,
+    Code::PcbDesignatorFar,
 ];
 
 /// The codes the regional rules make (ryueda 16.D): their verdicts turn
@@ -4794,6 +4811,24 @@ const SCOPED: &[Code] = &[
 /// lies beyond every mark grown by its `details.reach_nm`; the rule
 /// judges again exactly those places ([`Scope::near`]).
 pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver, Code::PcbDecapFar];
+
+/// The codes the net rules make (ryueda 16.H): each finding's verdict
+/// turns on its `details.net`'s own tracks, vias and pads alone. An edit
+/// keeps those of every net it left alone ([`Dirty::nets`]) and judges
+/// the others' again ([`Scope::net`]).
+pub(crate) const NETWISE: &[Code] = &[
+    Code::PcbDetour,
+    Code::PcbBends,
+    Code::PcbJog,
+    Code::PcbRightAngle,
+];
+
+/// Whether a net rule's finding stands after an edit: see [`NETWISE`].
+fn kept_net(f: &Finding, d: &Dirty) -> bool {
+    f.details["net"]
+        .as_str()
+        .is_some_and(|n| !d.nets.contains(n))
+}
 
 /// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
 /// finding with no place never does.
@@ -5229,6 +5264,8 @@ pub(crate) struct Kept {
     scoped: bool,
     /// A regional rule's finding (ryueda 16.D): never `scoped`.
     regional: bool,
+    /// A net rule's (ryueda 16.H): never `scoped`.
+    net: bool,
     /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
     n: u8,
     h: [u64; 3],
@@ -5244,6 +5281,7 @@ impl Kept {
         let mut k = Kept {
             scoped: SCOPED.contains(&f.code) && !whole,
             regional: REGIONAL.contains(&f.code),
+            net: NETWISE.contains(&f.code),
             n: 0,
             h: [0; 3],
         };
@@ -5285,6 +5323,9 @@ impl Kept {
     ) -> bool {
         if self.regional {
             return kept_regional(f, dirty, d);
+        }
+        if self.net {
+            return kept_net(f, d);
         }
         if self.scoped
             && self.n != Kept::OVER
@@ -6661,6 +6702,10 @@ pub(crate) struct Ctx<'a> {
     pub(crate) served: Arc<Vec<super::picmd::Served>>,
     /// The design's parts' marked pads (likewise).
     pub(crate) marks: Arc<super::document::marks::OfDesign>,
+    /// The rails PI has a source, a voltage and currents for.
+    pub(crate) rails: Vec<super::pi::Rail>,
+    /// The ground nets (likewise).
+    pub(crate) grounds: BTreeSet<String>,
     /// The parts whose placements an import wrote, by occurrence.
     pub(crate) imported: BTreeSet<String>,
 }
@@ -7169,6 +7214,8 @@ pub(crate) fn check_edit(
         erc: crate::erc::config(p),
         lint: super::lint::prefs(b),
         served: super::picmd::served(p, &netlist),
+        rails: super::picmd::resolved(p, &shapes, &netlist, &file.design, &rules),
+        grounds: super::lint::planes::grounds(p, &file.design, &netlist),
         marks: super::document::marks::of_design(p, &netlist, &occs),
         imported: super::lint::placement::imported(p, b),
     };
@@ -7327,6 +7374,7 @@ pub(crate) fn check_edit(
         gaps,
         out,
         lint,
+        necks: Default::default(),
         off,
         truncated,
         notes,
@@ -7697,6 +7745,13 @@ pub fn section(p: &Project) -> Vec<Value> {
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());
                 }
+                // ryueda 16.H: its lint, counted at the severities
+                // `lint.json` gives.
+                let l =
+                    super::lint::lint(&c, &super::lint::prefs(b), &super::lint::Regions::of(&c));
+                let (errors, warnings) = l.counts();
+                v["lint"] = json!({"score": l.score.value, "errors": errors,
+                    "warnings": warnings, "findings": l.findings, "notes": l.notes});
                 v
             }
             Err(e) => json!({"board": format!("board/{id}"), "error": e}),
