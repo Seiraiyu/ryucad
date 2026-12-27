@@ -626,7 +626,7 @@ impl Cdt {
             (c, orient2d(p(a), p(b), p(d))),
             (d, negate(orient2d(p(a), p(b), p(c)))),
         ];
-        lifted.sort_by(|x, y| y.0.cmp(&x.0));
+        lifted.sort_by_key(|x| std::cmp::Reverse(x.0));
         lifted
             .iter()
             .map(|&(_, s)| s)
@@ -1510,7 +1510,8 @@ mod tests {
                 let step = if run.len() > 1000 { 11 } else { 1 };
                 let run: Vec<u32> = points[run]
                     .iter()
-                    .filter_map(|&p| one.holds(p).then(|| seen[&key(p)]))
+                    .filter(|&&p| one.holds(p))
+                    .map(|&p| seen[&key(p)])
                     .collect();
                 for w in run.windows(2).step_by(step) {
                     if w[0] != w[1] {
