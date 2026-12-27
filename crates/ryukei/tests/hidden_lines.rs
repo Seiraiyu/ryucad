@@ -639,8 +639,14 @@ fn race_views_refuse_quickly() {
 /// once, at the shared point. Race bodies 70, 184 and 204, from iso, had
 /// stretches uncertain about those points on main (2.1e-4, 7.0e-4 and
 /// 4.7e-5 of image length) and have none; bodies 26, 80 and 355, whose
-/// pairs main halved to its depth (2.2, 4.0 and 3.3 s on cox-worker-3,
-/// one thread), each draw in under 2 s: a guard, not a bar.
+/// pairs main halved to its depth, are drawn without those halvings.
+/// That is counted in work units, not seconds: each pair `Meet` visits
+/// charges one (the subdivision's cells charge none), so the counts are
+/// the same on every machine and load. Each bound sits halfway between
+/// the certificate's count and main's, one thread (on, then off: 26
+/// 31,996 and 59,505; 80 1,209,150 and 1,209,984; 355 10,479 and
+/// 44,214); a change elsewhere that moves a count moves its bound, as a
+/// golden. Seconds are the race's to judge (`race_profile`).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: race bodies")]
 fn race_tangent_ends_leave_nothing_unsure() {
@@ -656,11 +662,10 @@ fn race_tangent_ends_leave_nothing_unsure() {
             let l = ryukei_testkit::projection::lengths(&p);
             assert_eq!(l.uncertain, 0.0, "race {i}");
         }
-        for i in [26, 80, 355] {
-            let start = std::time::Instant::now();
-            view(&[at(&bodies[i])], &v, &ViewOptions::default()).unwrap();
-            let secs = start.elapsed().as_secs_f64();
-            assert!(secs < 2.0, "race {i}: {secs:.2} s");
+        for (i, bound) in [(26, 45_750), (80, 1_209_567), (355, 27_346)] {
+            let w = Work::unlimited();
+            view_with(&[at(&bodies[i])], &v, &ViewOptions::default(), &w).unwrap();
+            assert!(w.spent() <= bound, "race {i}: {} units", w.spent());
         }
     });
 }
