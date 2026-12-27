@@ -15,6 +15,7 @@ use crate::error::{Error, Result};
 use crate::fault::Severity;
 use ryu_board::geom::Rect;
 use ryu_board::geom::{Mdeg, Place, Point};
+use ryu_board::model::Polarity;
 use ryu_board::shape::Shape;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use serde_json::{Value, json};
@@ -724,7 +725,35 @@ pub fn legal_sites(
     let mut found: Vec<LegalSite> = Vec::new();
     // What a designator must clear, built once, when one is first judged.
     let mut world: Option<super::refsite::World> = None;
+    // The part's mask openings at the origin, by side, in pads_in_silk's
+    // order: a candidate's are these moved, exactly (a Place adds its
+    // offset after turning; `masks_move_with_the_part_exactly`).
+    let masks0: Vec<(usize, Shape)> = (0..2)
+        .flat_map(|side| {
+            pads0
+                .iter()
+                .filter_map(move |p| p.mask[side].as_deref().map(|m| (side, m.clone())))
+        })
+        .collect();
+    let mut silk_block: Option<String> = None;
     for (tried, p) in cands.iter().enumerate() {
+        // Strict, its openings clear of other parts' silk first (#1813):
+        // the part drawn once at the origin, its openings moved here, so
+        // the spots under another's designator aren't drawn at all.
+        if ask.strict {
+            let w = world.get_or_insert_with(|| super::refsite::World::new(s, board, rules));
+            let here = Place::at(*p);
+            let moved: Vec<(usize, Shape)> = masks0
+                .iter()
+                .map(|(side, m)| (*side, m.placed(&here, Polarity::Positive)))
+                .collect();
+            if let Some(them) =
+                super::refsite::masks_in_silk(w, &owner, moved.iter().map(|(sd, m)| (*sd, m)))
+            {
+                silk_block.get_or_insert_with(|| format!("{them}'s silk"));
+                continue;
+            }
+        }
         let (pads, court, designator) =
             super::shapes::part_drawn(board, o, f, place_at(*p), preset, n, fields);
         let copper = union(pads.iter().map(|x| &*x.copper));
@@ -752,12 +781,6 @@ pub fn legal_sites(
             }
             None => {
                 let w = world.get_or_insert_with(|| super::refsite::World::new(s, board, rules));
-                // Its openings clear of other parts' silk (#1813): the
-                // guard refuses a place that puts a pad under a designator.
-                if let Some(them) = super::refsite::pads_in_silk(w, &owner, &pads) {
-                    first_block.get_or_insert_with(|| format!("{them}'s silk"));
-                    continue;
-                }
                 let moved = match &designator {
                     None => Ok(None),
                     Some(d) => match super::refsite::Own::drawn(d, &pads, court.as_ref()) {
@@ -791,7 +814,9 @@ pub fn legal_sites(
     if !found.is_empty() {
         return Ok((found, k * g));
     }
-    let by = first_block.unwrap_or_else(|| "constraint".into());
+    let by = first_block
+        .or(silk_block)
+        .unwrap_or_else(|| "constraint".into());
     Err(Error::new(
         Code::PlacementNoRoom,
         format!("no point of the {g} nm grid within {} nm of the target holds {}'s constraints and is clear; the nearest that held was blocked by {by}", k * g, o.label()),
@@ -1046,6 +1071,44 @@ mod tests {
         let v = legalise("b", &s, &rules(), &JLC_2L, &loose).unwrap();
         assert_eq!(at(&v), p, "{v}");
         assert!(v["designator"].is_null(), "{v}");
+    }
+
+    /// ryueda 26.B: the legaliser judges a candidate's openings against
+    /// other parts' silk before drawing it, by moving the openings of the
+    /// part drawn at the origin. That is exact: a placement turns, then
+    /// adds its offset, so the moved openings are the drawn ones, bit for
+    /// bit, at quarter and odd turns, on either side.
+    #[test]
+    fn masks_move_with_the_part_exactly() {
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let f = o.footprint.unwrap();
+        let p = Point::new(3_141_593, -2_718_281);
+        for (rot, mirror) in [(0, false), (90_000, false), (45_000, false), (30_000, true)] {
+            let place = |at: Point| Place {
+                at,
+                rot: Mdeg::new(rot),
+                mirror,
+                scale: None,
+            };
+            let masks = |at: Point| -> Vec<Shape> {
+                let (pads, _) =
+                    super::super::shapes::part("b", &o, f, place(at), &JLC_2L, 2, &NO_FIELDS);
+                (0..2)
+                    .flat_map(|side| {
+                        pads.iter()
+                            .filter_map(move |x| x.mask[side].as_deref().cloned())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect()
+            };
+            let moved: Vec<Shape> = masks(Point::ORIGIN)
+                .iter()
+                .map(|m| m.placed(&Place::at(p), Polarity::Positive))
+                .collect();
+            assert!(!moved.is_empty());
+            assert_eq!(moved, masks(p), "rot {rot} mirror {mirror}");
+        }
     }
 
     /// ryueda 16.E: R9 belongs in room power, asked near a pad just

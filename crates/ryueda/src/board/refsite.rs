@@ -379,22 +379,38 @@ fn clear_shape(
 /// refuses (ryueda 26.B, #1813). `owner`'s own silk on the board is
 /// where the part was, and is skipped.
 pub fn pads_in_silk(w: &World, owner: &str, pads: &[super::shapes::PadInfo]) -> Option<String> {
+    masks_in_silk(
+        w,
+        owner,
+        (0..2).flat_map(|side| {
+            pads.iter()
+                .filter_map(move |p| p.mask[side].as_deref().map(|m| (side, m)))
+        }),
+    )
+}
+
+/// [`pads_in_silk`] over mask openings by side (0 top, 1 bottom), in
+/// order: the legaliser asks it of a candidate's openings before it
+/// draws the candidate (ryueda 26.B).
+pub fn masks_in_silk<'a>(
+    w: &World,
+    owner: &str,
+    masks: impl IntoIterator<Item = (usize, &'a ryu_board::shape::Shape)>,
+) -> Option<String> {
     let opts = BodyOptions::default();
-    for side in 0..2 {
-        for m in pads.iter().filter_map(|p| p.mask[side].as_ref()) {
-            let body = Body::of_shape(m, &opts);
-            let Some(bb) = body.bounds() else {
-                continue;
-            };
-            let q = grown(&bb, w.widest_mask + 2 * body.bound + 2 * opts.bound());
-            for k in w.index[side].in_box(0, &q) {
-                let (them, what, b) = &w.avoid[side][k];
-                if let What::Silk(_, to_mask) = what
-                    && them != owner
-                    && near_rule(&body, b, *to_mask) != Verdict::No
-                {
-                    return Some(them.clone());
-                }
+    for (side, m) in masks {
+        let body = Body::of_shape(m, &opts);
+        let Some(bb) = body.bounds() else {
+            continue;
+        };
+        let q = grown(&bb, w.widest_mask + 2 * body.bound + 2 * opts.bound());
+        for k in w.index[side].in_box(0, &q) {
+            let (them, what, b) = &w.avoid[side][k];
+            if let What::Silk(_, to_mask) = what
+                && them != owner
+                && near_rule(&body, b, *to_mask) != Verdict::No
+            {
+                return Some(them.clone());
             }
         }
     }
