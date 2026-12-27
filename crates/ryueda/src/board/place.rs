@@ -648,8 +648,10 @@ pub fn legal_sites(
         scale: None,
     };
     // The part's copper radius about its origin.
-    let (pads0, _) =
-        super::shapes::part(board, o, f, place_at(Point::new(0, 0)), preset, n, fields);
+    // The part drawn once at the origin; each candidate is it moved,
+    // exactly (`a_part_drawn_moved_is_the_part_drawn_there`).
+    let (pads0, court0, designator0) =
+        super::shapes::part_drawn(board, o, f, place_at(Point::new(0, 0)), preset, n, fields);
     let r_part = union(pads0.iter().map(|p| &*p.copper))
         .bounds()
         .map_or(0, |b| {
@@ -754,8 +756,9 @@ pub fn legal_sites(
                 continue;
             }
         }
-        let (pads, court, designator) =
-            super::shapes::part_drawn(board, o, f, place_at(*p), preset, n, fields);
+        let pads: Vec<PadInfo> = pads0.iter().map(|x| x.moved(*p)).collect();
+        let court = court0.as_ref().map(|c| c.moved(*p));
+        let designator = designator0.as_ref().map(|d| d.moved(*p));
         let copper = union(pads.iter().map(|x| &*x.copper));
         let body = court
             .as_ref()
