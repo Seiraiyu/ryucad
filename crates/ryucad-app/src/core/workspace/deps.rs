@@ -142,6 +142,7 @@ impl Workspace {
             position: Default::default(),
             expected_revision: expected,
             dry_run: false,
+            allow_no_effect: false,
         };
         self.send(req, Route::Deps(deps::Asked::DepsPlace));
     }

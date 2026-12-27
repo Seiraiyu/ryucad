@@ -305,6 +305,24 @@ impl Flat {
 }
 
 impl Made {
+    /// Whether the feature changed nothing at all (#1944, design 1685):
+    /// a tool of it changed nothing (a `feature_no_effect`), every solid
+    /// it leaves is its target passed through ([`passed_through`]
+    /// empties the journal, and a boolean that changed a target or left
+    /// any of a tool journals at least a placement), and no place of it
+    /// threaded a bore already there (#1463 a). Read off the result,
+    /// never stored: no hash or cache entry changes.
+    pub fn no_effect(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|w| w["code"] == "feature_no_effect")
+            && self
+                .solids
+                .iter()
+                .all(|(_, b)| b.journal.events().is_empty())
+            && self.applied.as_ref().is_none_or(|a| a.claimed.is_empty())
+    }
+
     pub fn new(solids: Vec<(Id, Arc<Built>)>) -> Made {
         let hash = match solids.as_slice() {
             [(_, b)] => b.hash.clone(),
@@ -358,6 +376,15 @@ impl Output {
         match self {
             Output::Solids(m) => &m.warnings,
             _ => &[],
+        }
+    }
+
+    /// Whether the feature changed nothing at all ([`Made::no_effect`]);
+    /// false for anything that isn't solids.
+    pub fn no_effect(&self) -> bool {
+        match self {
+            Output::Solids(m) => m.no_effect(),
+            _ => false,
         }
     }
 
@@ -3553,6 +3580,28 @@ mod tests {
         // What comes after the cut that missed applies.
         assert_eq!(r.failed(), 2);
         assert_ne!(state(&r, "then", "a").hash, state(&r, "a", "a").hash);
+    }
+
+    /// #1944 (design 1685): a feature none of whose tools changed
+    /// anything has no effect; one whose tool cut, or that founds a
+    /// solid, has.
+    #[test]
+    fn a_feature_whose_every_tool_missed_has_no_effect() {
+        use crate::doc::solid::Operation::*;
+        use crate::solid::tests::{boxed, part};
+        let p = part(vec![
+            ("a", boxed("0", New, &[])),
+            ("b", boxed("0", New, &[])),
+            ("miss", boxed("5", Cut, &["a"])),
+            ("inside", boxed("0", Join, &["b"])),
+            ("then", boxed("0.5", Cut, &["a"])),
+        ]);
+        let r = rebuild_part(&p);
+        let no_effect = |f: &str| r.output(&id(f)).unwrap().no_effect();
+        assert!(no_effect("miss"));
+        assert!(no_effect("inside"));
+        assert!(!no_effect("then"));
+        assert!(!no_effect("a"));
     }
 
     /// A primitive of type `ty` with `params` (mm) at `origin` (mm).

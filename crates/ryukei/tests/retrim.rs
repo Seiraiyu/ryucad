@@ -610,6 +610,53 @@ fn the_pinned_twins_slot_runs_out() {
     assert!((v - want).abs() <= 2e-3 * want, "{v} {want}");
 }
 
+/// #1824 (ryukei 36.D): every recipe a delete leaves names the caller's
+/// key, never the neutral one its re-trim ran under: `pinned_faces`' slot
+/// end (six made pieces), `near_boxes`' channel and `held_seams`' rim
+/// (none yet: a re-trim keeps none of its input's recipes, #2085).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_deletes_recipes_name_the_callers_key() {
+    let recipes = |b: &Body| -> Vec<String> {
+        b.faces()
+            .map(|f| b.face(f).unwrap().name)
+            .chain(b.edges().map(|e| b.edge(e).unwrap().name))
+            .chain(b.vertices().map(|v| b.vertex(v).unwrap().name))
+            .filter_map(|n| b.recipe(n).map(String::from))
+            .collect()
+    };
+    let mut seen = 0;
+    let s = ryukei_testkit::pinned_faces::slotted();
+    let d = ryukei_testkit::near_boxes::drilled();
+    let rod = ryukei_testkit::held_seams::bent_rod();
+    let runs = [
+        (
+            0x21a5,
+            ryukei::tweak::delete_faces(OpKey(0x21a5), &s, &ryukei_testkit::pinned_faces::spec(&s)),
+        ),
+        (
+            0x20b5,
+            ryukei::tweak::delete_faces(OpKey(0x20b5), &d, &ryukei_testkit::near_boxes::spec(&d)),
+        ),
+        (
+            0x19a0,
+            ryukei::tweak::delete_blends(OpKey(0x19a0), &rod, &ryukei_testkit::held_seams::spec()),
+        ),
+    ];
+    for (key, run) in runs {
+        let (o, _) = run.unwrap_or_else(|e| panic!("{key:x}: {e:?}"));
+        let mark = format!("#{key:x}(");
+        for r in recipes(&o) {
+            assert!(r.contains(&mark), "{key:x}: {r}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+}
+
 /// ryukei 22.A's twin (design 724): `pinned_faces`' block with its slot
 /// open through the -x side and ending farther before the round; eleven
 /// faces (the slot's start end is gone, the top is one U).

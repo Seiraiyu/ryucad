@@ -321,6 +321,8 @@ pub fn answer(
     job: &ryu_session::job::Job,
 ) -> Result<Answer> {
     let Call { req, preview } = call;
+    // The whole request, printed last (ryueda 26.A's stage timings).
+    let _request = crate::profile::stage("request");
     // What the request's references were read as (ryueda 15.D).
     crate::refs::begin();
     // A write starts from the disk as it is, events late or not (#1373).
@@ -2535,6 +2537,7 @@ fn dispatch(
             to_termination,
             band,
             limits,
+            drive,
             all_controlled,
             id,
             expected_revision,
@@ -2553,6 +2556,7 @@ fn dispatch(
                 to_termination,
                 band: band.map(|b| serde_json::to_value(b).expect("inputs serialize")),
                 limits: limits.map(|l| serde_json::to_value(l).expect("inputs serialize")),
+                drive: drive.map(|d| serde_json::to_value(d).expect("inputs serialize")),
             },
             all_controlled,
             expected_revision.as_deref(),
@@ -2570,6 +2574,7 @@ fn dispatch(
             to_termination,
             band,
             limits,
+            drive,
             expected_revision,
         } => crate::si::cmd::edit(
             session,
@@ -2586,6 +2591,7 @@ fn dispatch(
                 to_termination,
                 band: band.map(|b| serde_json::to_value(b).expect("inputs serialize")),
                 limits: limits.map(|l| serde_json::to_value(l).expect("inputs serialize")),
+                drive: drive.map(|d| serde_json::to_value(d).expect("inputs serialize")),
             },
             expected_revision.as_deref(),
         ),
@@ -3222,10 +3228,13 @@ fn dispatch(
             id,
             diameter_on,
             unused,
+            via_style,
+            backdrill,
+            backdrill_drill,
             ops,
             expected_revision,
         } => {
-            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused});
+            let one = json!({"net": net, "at": at, "drill": drill, "diameter": diameter, "from": from, "to": to, "id": id, "diameter_on": (!diameter_on.is_empty()).then_some(diameter_on), "unused": unused, "via_style": via_style, "backdrill": backdrill, "backdrill_drill": backdrill_drill});
             crate::board::route::via_add(
                 session,
                 &board,
@@ -3240,6 +3249,9 @@ fn dispatch(
             lock,
             diameter_on,
             unused,
+            backdrill,
+            backdrill_drill,
+            no_backdrill,
             expected_revision,
         } => crate::board::route::via_edit(
             session,
@@ -3249,6 +3261,11 @@ fn dispatch(
             lock,
             &diameter_on,
             unused.as_deref(),
+            crate::board::route::Backdrilling::of(
+                backdrill.as_deref(),
+                backdrill_drill.map(|d| json!(d)).as_ref(),
+                no_backdrill,
+            )?,
             expected_revision.as_deref(),
         ),
         Request::BoardViaDelete {

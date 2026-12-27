@@ -193,6 +193,7 @@ class Code(str, Enum):
     IMPORT_LAYER_UNMAPPED = "import_layer_unmapped"
     IMPORT_MODEL_SKIPPED = "import_model_skipped"
     IMPORT_UNRESOLVED = "import_unresolved"
+    IMPORT_FOOTPRINT_KEPT = "import_footprint_kept"
     IMPORT_VERSION_NEWER = "import_version_newer"
     IMPORT_EXISTS = "import_exists"
     IMPORT_NOT_FOUND = "import_not_found"
@@ -215,6 +216,7 @@ class Code(str, Enum):
     IMPORT_SCOPE_AMBIGUOUS = "import_scope_ambiguous"
     IMPORT_SHAPE_AS_POUR = "import_shape_as_pour"
     IMPORT_FEATURE_DROPPED = "import_feature_dropped"
+    IMPORT_VIA_NET_INFERRED = "import_via_net_inferred"
     IMPORT_JOIN_MISSING = "import_join_missing"
     WATCH_UNAVAILABLE = "watch_unavailable"
     MEMORY_BUDGET_TOO_SMALL = "memory_budget_too_small"
@@ -445,6 +447,7 @@ class Code(str, Enum):
     LAYOUT_WHOLE = "layout_whole"
     BOARD_REDUNDANT = "board_redundant"
     COMPONENT_REDUNDANT = "component_redundant"
+    SAME_PART = "same_part"
     BOARD_NOT_RELEASED = "board_not_released"
     BOARD_DRC_ERROR = "board_drc_error"
     COMPONENT_NOT_RELEASED = "component_not_released"
@@ -523,6 +526,7 @@ class Code(str, Enum):
     BOARD_CLASS_NOT_FOUND = "board_class_not_found"
     BOARD_ROOM_NOT_FOUND = "board_room_not_found"
     PART_CLASS_NOT_FOUND = "part_class_not_found"
+    VIA_STYLE_NOT_FOUND = "via_style_not_found"
     LIBCOMP_JUMPER_NOT_JUMPER = "libcomp_jumper_not_jumper"
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
@@ -545,6 +549,21 @@ class Code(str, Enum):
     COPPER_ACUTE_ANGLE = "copper_acute_angle"
     COPPER_SLIVER = "copper_sliver"
     DRC_LAYER_PAIR = "drc_layer_pair"
+    ROUTE_LAYER = "route_layer"
+    DRC_VIA_STYLE = "drc_via_style"
+    ROUTE_VIA_COUNT = "route_via_count"
+    ROUTE_CORNER = "route_corner"
+    ROUTE_TOPOLOGY = "route_topology"
+    ROUTE_STUB = "route_stub"
+    ROUTE_EXPOSED = "route_exposed"
+    ROUTE_PARALLEL = "route_parallel"
+    VIA_STUB = "via_stub"
+    DRC_DELAY = "drc_delay"
+    DRC_PAIR_PHASE = "drc_pair_phase"
+    DRC_CREEPAGE = "drc_creepage"
+    TESTPOINT_STYLE = "testpoint_style"
+    TESTPOINT_MISSING = "testpoint_missing"
+    TESTPOINT_EXTRA = "testpoint_extra"
     SMD_TO_CORNER = "smd_to_corner"
     SMD_NECK = "smd_neck"
     SMD_ENTRY = "smd_entry"
@@ -687,6 +706,12 @@ class Code(str, Enum):
     SI_INSERTION_LOSS = "si_insertion_loss"
     SI_STUB = "si_stub"
     SI_SKEW = "si_skew"
+    SI_OVERSHOOT = "si_overshoot"
+    SI_UNDERSHOOT = "si_undershoot"
+    SI_SIGNAL_TOP = "si_signal_top"
+    SI_SIGNAL_BASE = "si_signal_base"
+    SI_FLIGHT_TIME = "si_flight_time"
+    SI_SLOPE = "si_slope"
     SI_OPEN = "si_open"
     SI_OUT_OF_RANGE = "si_out_of_range"
     SI_NOT_PASSIVE = "si_not_passive"
@@ -923,6 +948,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_LAYER_UNMAPPED: 1,
     Code.IMPORT_MODEL_SKIPPED: 1,
     Code.IMPORT_UNRESOLVED: 1,
+    Code.IMPORT_FOOTPRINT_KEPT: 1,
     Code.IMPORT_VERSION_NEWER: 1,
     Code.IMPORT_EXISTS: 1,
     Code.IMPORT_NOT_FOUND: 1,
@@ -945,6 +971,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_SCOPE_AMBIGUOUS: 1,
     Code.IMPORT_SHAPE_AS_POUR: 1,
     Code.IMPORT_FEATURE_DROPPED: 1,
+    Code.IMPORT_VIA_NET_INFERRED: 1,
     Code.IMPORT_JOIN_MISSING: 1,
     Code.WATCH_UNAVAILABLE: 1,
     Code.MEMORY_BUDGET_TOO_SMALL: 1,
@@ -1175,6 +1202,7 @@ EXIT: dict[Code, int] = {
     Code.LAYOUT_WHOLE: 1,
     Code.BOARD_REDUNDANT: 1,
     Code.COMPONENT_REDUNDANT: 1,
+    Code.SAME_PART: 1,
     Code.BOARD_NOT_RELEASED: 1,
     Code.BOARD_DRC_ERROR: 1,
     Code.COMPONENT_NOT_RELEASED: 1,
@@ -1253,6 +1281,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_CLASS_NOT_FOUND: 1,
     Code.BOARD_ROOM_NOT_FOUND: 1,
     Code.PART_CLASS_NOT_FOUND: 1,
+    Code.VIA_STYLE_NOT_FOUND: 1,
     Code.LIBCOMP_JUMPER_NOT_JUMPER: 1,
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
@@ -1275,6 +1304,21 @@ EXIT: dict[Code, int] = {
     Code.COPPER_ACUTE_ANGLE: 1,
     Code.COPPER_SLIVER: 1,
     Code.DRC_LAYER_PAIR: 1,
+    Code.ROUTE_LAYER: 1,
+    Code.DRC_VIA_STYLE: 1,
+    Code.ROUTE_VIA_COUNT: 1,
+    Code.ROUTE_CORNER: 1,
+    Code.ROUTE_TOPOLOGY: 1,
+    Code.ROUTE_STUB: 1,
+    Code.ROUTE_EXPOSED: 1,
+    Code.ROUTE_PARALLEL: 1,
+    Code.VIA_STUB: 1,
+    Code.DRC_DELAY: 1,
+    Code.DRC_PAIR_PHASE: 1,
+    Code.DRC_CREEPAGE: 1,
+    Code.TESTPOINT_STYLE: 1,
+    Code.TESTPOINT_MISSING: 1,
+    Code.TESTPOINT_EXTRA: 1,
     Code.SMD_TO_CORNER: 1,
     Code.SMD_NECK: 1,
     Code.SMD_ENTRY: 1,
@@ -1417,6 +1461,12 @@ EXIT: dict[Code, int] = {
     Code.SI_INSERTION_LOSS: 1,
     Code.SI_STUB: 1,
     Code.SI_SKEW: 1,
+    Code.SI_OVERSHOOT: 1,
+    Code.SI_UNDERSHOOT: 1,
+    Code.SI_SIGNAL_TOP: 1,
+    Code.SI_SIGNAL_BASE: 1,
+    Code.SI_FLIGHT_TIME: 1,
+    Code.SI_SLOPE: 1,
     Code.SI_OPEN: 1,
     Code.SI_OUT_OF_RANGE: 1,
     Code.SI_NOT_PASSIVE: 1,

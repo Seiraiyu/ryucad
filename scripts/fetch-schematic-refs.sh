@@ -40,7 +40,7 @@ while read -r first second third; do
             echo "kept $circuit/$name"
             continue
         fi
-        curl -fsSL --retry 3 -o "$out.part" "$url"
+        curl -fsSL --retry 3 --retry-all-errors -o "$out.part" "$url"
         got=$(sha "$out.part")
         if [ "$got" != "$hash" ]; then
             rm -f "$out.part"

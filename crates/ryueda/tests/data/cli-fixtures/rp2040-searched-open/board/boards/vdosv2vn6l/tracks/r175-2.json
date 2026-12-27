@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "kind": "ryueda.track",
+  "layer": "top",
+  "net": "rail:vbus",
+  "points": [
+    [
+      10600000,
+      12950000
+    ],
+    [
+      10600000,
+      13600000
+    ]
+  ],
+  "width_nm": 200000
+}

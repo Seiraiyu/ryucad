@@ -1,0 +1,17 @@
+{
+  "format": 1,
+  "kind": "ryueda.track",
+  "layer": "top",
+  "net": "qspi_ss",
+  "points": [
+    [
+      20900000,
+      6750000
+    ],
+    [
+      20400000,
+      6750000
+    ]
+  ],
+  "width_nm": 90000
+}

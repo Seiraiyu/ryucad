@@ -23,7 +23,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Every kind `merge.status` reports. The strings are stable.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 20] = [
     "value",
     "delete_edit",
     "order",
@@ -43,6 +43,7 @@ pub const KINDS: [&str; 19] = [
     "layout_whole",
     "board_redundant",
     "component_redundant",
+    "same_part",
 ];
 
 /// What the merge broke in PDM (`ryupdm::merge::validate_for`): each
@@ -324,15 +325,53 @@ fn records(working: &Files, sides: Option<&Sides>) -> Vec<Value> {
                 let to = crate::name::free(id, |s| {
                     working.contains_key(&format!("library/{folder}/{s}.json"))
                 });
-                x["repairs"] = json!([{"id": "renumber", "to": to.as_str(), "summary": format!(
-                    "theirs' {id} becomes {to}, and what the merge took from theirs that names {id} names {to}"
-                )}]);
+                let mut repairs = vec![
+                    json!({"id": "renumber", "to": to.as_str(), "summary": format!(
+                        "theirs' {id} becomes {to}, and what the merge took from theirs that names {id} names {to}"
+                    )}),
+                ];
+                // ryueda 23.F (#1616): one part both ways, one side's file
+                // the other's plus additions: keep the fuller, first.
+                if folder == "components"
+                    && let (Some(o), Some(t)) = (&c.ours, &c.theirs)
+                    && let Some(f) = crate::libcomp::fuller(o, t)
+                {
+                    repairs.insert(0, same_part_repair(id, f, &x["differs"]));
+                }
+                x["repairs"] = json!(repairs);
             }
             out.push(x);
         }
     }
     keep_both_offers(&mut out, working, sides);
     out
+}
+
+/// The `same_part` repair of a library component's collision (ryueda
+/// 23.F, #1616): keep `f`'s side, whose file is the other's plus what
+/// `differs` lists (ours on a tie).
+fn same_part_repair(id: &str, f: crate::libcomp::Fuller, differs: &Value) -> Value {
+    use crate::libcomp::Fuller;
+    let keep = match f {
+        Fuller::Theirs => "theirs",
+        Fuller::Ours | Fuller::Same => "ours",
+    };
+    let adds: Vec<&str> = differs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d.get(keep).is_some())
+        .filter_map(|d| d["at"].as_str())
+        .collect();
+    let summary = if adds.is_empty() {
+        format!("the same part both ways: keep {keep}' {id}")
+    } else {
+        format!(
+            "the same part both ways: keep {keep}' {id}, which adds {}",
+            adds.join(", ")
+        )
+    };
+    json!({"id": "same_part", "keep": keep, "summary": summary})
 }
 
 /// The ID theirs' object takes under `keep_both`: the first free one
@@ -1015,6 +1054,7 @@ fn findings(
             crate::duplicate::plan(&mut x, working, &s, boards);
             warnings.push(x);
         }
+        warnings.extend(crate::duplicate::library_find(working, &s));
         for (id, check) in boards {
             if let Ok(c) = check {
                 warnings.extend(crate::board::redundant::judge(root, id, c, &s, full));
@@ -1250,7 +1290,7 @@ fn settle(
             ("refdes_clash" | "name_clash" | "delete_edit" | "id_collision", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
-            ("component_redundant", "repair") => {
+            ("component_redundant" | "same_part", "repair") => {
                 semantic.push((found.clone(), r.repair.clone().unwrap_or_default()));
             }
             ("board_redundant", "repair") => {
@@ -1837,6 +1877,7 @@ pub(crate) mod tests {
             "merge_faults",
             "layout_whole",
             "board_redundant",
+            "same_part",
         ] {
             assert!(KINDS.contains(&k), "{k}");
         }

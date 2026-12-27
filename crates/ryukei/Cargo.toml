@@ -27,3 +27,6 @@ work-stats = []
 # Phase timers for views (`ryukei::timing`), for profiling the race
 # (#608). Never on in a release.
 view-times = []
+# Point-in-face ray counts (`ryukei::timing::take_rays`), for the fold
+# checks' costs (#2066). Never on in a release.
+ray-counts = []

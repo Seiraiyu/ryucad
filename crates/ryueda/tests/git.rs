@@ -1186,6 +1186,11 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
         "board", "track", "add", "main", "--net", &net, "--layer", "top", "--path", "1,1", "2,1",
         "--id", "t0",
     ]);
+    // ryueda 16.F: a via back-drilled on one side and locked on the
+    // other merges with both.
+    ok(&[
+        "board", "via", "add", "main", "--net", &net, "--at", "25,15", "--id", "v0",
+    ]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "board"]);
     git(&top, &["branch", "theirs"]);
@@ -1194,6 +1199,7 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
         "--id", "t1",
     ]);
     ok(&["board", "track", "edit", "main", "t0", "--width", "0.3"]);
+    ok(&["board", "via", "edit", "main", "v0", "--backdrill", "top"]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "ours"]);
     git(&top, &["checkout", "-q", "theirs"]);
@@ -1205,6 +1211,7 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
         "board", "via", "add", "main", "--net", &net, "--at", "5,5", "--id", "v1",
     ]);
     ok(&["board", "track", "edit", "main", "t0", "--width", "0.4"]);
+    ok(&["board", "via", "edit", "main", "v0", "--lock"]);
     git(&top, &["add", "-A"]);
     git(&top, &["commit", "-qm", "theirs"]);
     git(&top, &["checkout", "-q", "main"]);
@@ -1213,6 +1220,13 @@ fn two_branches_adding_tracks_merge_and_one_track_edited_both_ways_conflicts() {
     let tracks = board.join("boards/main/tracks");
     assert!(tracks.join("t1.json").is_file() && tracks.join("t2.json").is_file());
     assert!(board.join("boards/main/vias/v1.json").is_file());
+    let v0: Value = serde_json::from_str(
+        &std::fs::read_to_string(board.join("boards/main/vias/v0.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(v0["backdrill"], serde_json::json!({"from": "top"}), "{v0}");
+    assert_eq!(v0["locked"], true, "{v0}");
+    assert_eq!(v0["format"], 4, "{v0}");
     let t0: Value =
         serde_json::from_str(&std::fs::read_to_string(tracks.join("t0.json")).unwrap()).unwrap();
     assert_eq!(t0["conflicts"]["/width_nm"]["kind"], "value", "{t0}");

@@ -132,7 +132,6 @@ net_name_duplicate
 net_has_pins
 pin_conflict
 power_undriven
-pin_unconnected
 nc_connected
 net_single_pin
 input_undriven

@@ -424,6 +424,13 @@ pub const FLAGS: &[Flag] = &[
          "insertion_loss": [{"to": "1 GHz", "db": "3"}]}
     ),
     flag!(
+        "board si channel add",
+        "drive",
+        "/drive",
+        crate::input::OrNone<crate::si::channel::Drive>,
+        {"impedance": "25 ohm", "rise": "500 ps", "swing": "3.3 V"}
+    ),
+    flag!(
         "board si channel edit",
         "band",
         "/band",
@@ -436,6 +443,13 @@ pub const FLAGS: &[Flag] = &[
         "/limits",
         crate::input::OrNone<crate::si::cmd::LimitsAsk>,
         {"insertion_loss": [{"to": "1 GHz", "db": "0.5"}]}
+    ),
+    flag!(
+        "board si channel edit",
+        "drive",
+        "/drive",
+        crate::input::OrNone<crate::si::channel::Drive>,
+        {"impedance": "50 ohm", "rise": "1 ns", "swing": "1.8 V", "low": "0 V"}
     ),
     flag!(
         "board rules add",

@@ -138,12 +138,7 @@ fn check_references(
 /// builds nothing here, inside a batch, which reports its rebuild at
 /// its end, or when the part fails to rebuild (its report says why).
 fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<Value> {
-    let applies_tools = rebuild::applies(f)
-        || matches!(
-            f,
-            Feature::Boolean(_) | Feature::Pattern(_) | Feature::Mirror(_)
-        );
-    if !applies_tools || session.defers_solves() {
+    if !crate::no_effect::applies_tools(f) || session.defers_solves() {
         return Vec::new();
     }
     match session.rebuilt(pid) {
@@ -152,6 +147,37 @@ fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<V
             .map(|o| o.own_warnings().to_vec())
             .unwrap_or_default(),
         Err(_) => Vec::new(),
+    }
+}
+
+/// Refuses writing feature `fid` (`f`) at `list` of part `pid` when it
+/// would change nothing at all (#1944, design 1685): `operation_no_effect`
+/// with each skipped tool's warning in `skipped`. An `edit` of a feature
+/// that already changed nothing (or failed) is never refused. Judged on
+/// the part as proposed, as `mate::refuse_overconstrained` judges mates;
+/// in a batch, noted and judged at its end (`batch::refuse_no_effect`).
+pub(crate) fn refuse_no_effect(
+    session: &mut Session,
+    pid: &Id,
+    list: &[Id],
+    fid: &Id,
+    f: &Feature,
+    edit: bool,
+) -> Result<()> {
+    if !crate::no_effect::applies_tools(f) || session.note_no_effect(pid, fid) {
+        return Ok(());
+    }
+    if edit && !crate::no_effect::has_effect(session, pid, fid) {
+        return Ok(());
+    }
+    let q = proposed(session.project().part(pid)?, list, &[(fid, f)]);
+    let Ok(r) = session.rebuilt_as(q) else {
+        // The rebuild's own error is the write's to report, as today.
+        return Ok(());
+    };
+    match crate::no_effect::refusal(pid, fid, f, &r) {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
@@ -258,6 +284,7 @@ pub(crate) fn feature_add(
     position: &Position,
     expected: Option<&str>,
     dry_run: bool,
+    allow_no_effect: bool,
 ) -> Result<Value> {
     let pid = part_id(part)?;
     let p = session.project().part(&pid)?;
@@ -313,6 +340,9 @@ pub(crate) fn feature_add(
         let p = session.project().part(&pid)?;
         let q = proposed(p, &list, &[(&fid, &f)]);
         crate::mate::refuse_overconstrained(session, q)?;
+    }
+    if !allow_no_effect {
+        refuse_no_effect(session, &pid, &list, &fid, &f, false)?;
     }
     if dry_run {
         return dry(session, &pid, &fid, &f);
@@ -389,6 +419,7 @@ fn edited_at(
     Feature::from_json(&v, unit, env)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn feature_edit(
     session: &mut Session,
     part: &str,
@@ -397,6 +428,7 @@ pub(crate) fn feature_edit(
     expressions: &Map<String, Value>,
     expected: Option<&str>,
     dry_run: bool,
+    allow_no_effect: bool,
 ) -> Result<Value> {
     let (pid, fid) = (part_id(part)?, feature_id(id)?);
     let unit = session.project().manifest.default_unit;
@@ -491,6 +523,9 @@ pub(crate) fn feature_edit(
         let p = session.project().part(&pid)?;
         let q = proposed(p, &list, &[(&fid, &f)]);
         crate::mate::refuse_overconstrained(session, q)?;
+    }
+    if !allow_no_effect {
+        refuse_no_effect(session, &pid, &list, &fid, &f, true)?;
     }
     if dry_run {
         return dry(session, &pid, &fid, &f);

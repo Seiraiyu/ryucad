@@ -1,0 +1,6 @@
+{
+  "description": "The flash's bus: matched in length",
+  "format": 1,
+  "kind": "ryueda.class",
+  "name": "QSPI"
+}

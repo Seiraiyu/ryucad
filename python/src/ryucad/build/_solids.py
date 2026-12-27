@@ -57,7 +57,7 @@ def _turn(v: list[int], axis: int, quarters: int) -> list[int]:
     return v
 
 
-def _placement(rotation: Sequence[Value]) -> dict[str, Any] | None:
+def _placement(rotation: Sequence[Value], turn: int = 0) -> dict[str, Any] | None:
     """build123d's rotation (``Rotation``'s default order, intrinsic XYZ:
     about X, then the turned Y, then the turned Z, so a vector is turned
     by Z first about the fixed axes) as an exact placement; ``None`` with
@@ -65,28 +65,58 @@ def _placement(rotation: Sequence[Value]) -> dict[str, Any] | None:
     if len(rotation) != 3:
         raise NotSupported("rotation takes three angles in degrees, about X, Y and Z")
     q = [_quarter(r) for r in rotation]
-    if not any(q):
+    if not any(q) and not turn:
         return None
     z, x = [0, 0, 1], [1, 0, 0]
     for axis in (2, 1, 0):
         z, x = _turn(z, axis, q[axis]), _turn(x, axis, q[axis])
+    # A location's turn about z, after the primitive's own.
+    z, x = _turn(z, 2, turn), _turn(x, 2, turn)
     zero = _length(0)
     return {"origin": [zero, zero, zero], "z": z, "x": x}
 
 
+# Primitives whose shape a turn about their own z doesn't change.
+_ROUND = ("cylinder", "cone", "sphere", "torus")
+
+
 def solid(kind: str, params: dict[str, str], *, rotation: Sequence[Value], align: AlignArg,
           mode: Mode, label: str | None) -> dict[str, Any]:
-    """Records one primitive, combined with the part by ``mode``."""
+    """Records one primitive, combined with the part by ``mode``; inside
+    locations, one feature at each (``box1``, ``box1-2``, ...)."""
+    from ._coords import text as _text
+    from ._locations import resolve
+
     p = current(kind.capitalize())
-    feature: dict[str, Any] = {"id": p.next_id(kind, label), "type": kind, "params": params}
+    if p.sketch_open is not None:
+        raise NotSupported(f"{kind.capitalize()} inside BuildSketch: sketches take Rectangle, "
+                           "Circle, ...")
+    locs = resolve(p.location_stack)
+    base = p.next_id(kind, label)
     words = _align(kind, align)
-    if words is not None:
-        feature["align"] = words
-    placement = _placement(rotation)
-    if placement is not None:
-        feature["placement"] = placement
-    combine(p, feature, mode)
-    return p.append(feature)  # type: ignore[no-any-return]
+    first: dict[str, Any] = {}
+    for i, loc in enumerate(locs):
+        if loc.face is not None:
+            raise NotSupported(
+                f"{kind.capitalize()} at a face: ryucad.build places primitives at points in "
+                "part coordinates (Locations((x, y, z))); sketch on the face and extrude")
+        fid = base if i == 0 else f"{base}-{i + 1}"
+        if i > 0 and fid in p._taken():
+            raise NotSupported(f"{fid} is already a feature: label the {kind} another way")
+        feature: dict[str, Any] = {"id": fid, "type": kind, "params": dict(params)}
+        if words is not None:
+            feature["align"] = words
+        turn = 0 if kind in _ROUND and not any(rotation) else _quarter(loc.angle)
+        placement = _placement(rotation, turn)
+        if not loc.at_origin:
+            placement = placement or {"z": [0, 0, 1], "x": [1, 0, 0]}
+            placement["origin"] = [_text(c, p.unit) for c in (loc.x, loc.y, loc.z)]
+        if placement is not None:
+            feature["placement"] = placement
+        combine(p, feature, mode)
+        p.append(feature)
+        first = first or feature
+    return first
 
 
 def combine(p: Any, feature: dict[str, Any], mode: Mode) -> None:

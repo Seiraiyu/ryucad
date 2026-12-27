@@ -1,0 +1,242 @@
+{
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        1270000,
+        -49530000
+      ],
+      "fill": "body",
+      "start": [
+        -1270000,
+        1270000
+      ],
+      "type": "rect"
+    }
+  },
+  "kind": "ryueda.symbol",
+  "name": "Conn_01x20",
+  "pins": {
+    "1": {
+      "at": [
+        -3810000,
+        0
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "10": {
+      "at": [
+        -3810000,
+        -22860000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "11": {
+      "at": [
+        -3810000,
+        -25400000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "12": {
+      "at": [
+        -3810000,
+        -27940000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "13": {
+      "at": [
+        -3810000,
+        -30480000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "14": {
+      "at": [
+        -3810000,
+        -33020000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "15": {
+      "at": [
+        -3810000,
+        -35560000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "16": {
+      "at": [
+        -3810000,
+        -38100000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "17": {
+      "at": [
+        -3810000,
+        -40640000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "18": {
+      "at": [
+        -3810000,
+        -43180000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "19": {
+      "at": [
+        -3810000,
+        -45720000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "2": {
+      "at": [
+        -3810000,
+        -2540000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "20": {
+      "at": [
+        -3810000,
+        -48260000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "3": {
+      "at": [
+        -3810000,
+        -5080000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "4": {
+      "at": [
+        -3810000,
+        -7620000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "5": {
+      "at": [
+        -3810000,
+        -10160000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "6": {
+      "at": [
+        -3810000,
+        -12700000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "7": {
+      "at": [
+        -3810000,
+        -15240000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "8": {
+      "at": [
+        -3810000,
+        -17780000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    },
+    "9": {
+      "at": [
+        -3810000,
+        -20320000
+      ],
+      "length_nm": 2540000,
+      "name": "~",
+      "shape": "line",
+      "side": "left",
+      "type": "passive"
+    }
+  },
+  "units": 1
+}

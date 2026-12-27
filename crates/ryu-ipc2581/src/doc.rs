@@ -780,6 +780,44 @@ mod tests {
     use super::testing::*;
     use super::*;
 
+    /// ryueda 16.F: a back-drill's DRILL layer reads back with its span
+    /// from the drilled surface, its holes non-plated.
+    #[test]
+    fn a_backdrill_span_reads_back() {
+        let mut b = two_layer();
+        b.drills.push(DrillLayer {
+            name: "drill.backdrill-l2-l2".into(),
+            from: "bottom".into(),
+            to: "bottom".into(),
+            holes: vec![crate::Hole {
+                at: ryu_board::geom::Point::new(5_000_000, 5_000_000),
+                to: None,
+                diameter: 500_000,
+                plated: false,
+                via: false,
+                capped: false,
+            }],
+        });
+        let text = write(&b, &sw()).unwrap();
+        let doc = crate::parse::parse(&text).unwrap();
+        let l = doc
+            .layers
+            .iter()
+            .find(|l| l.name == "drill.backdrill-l2-l2")
+            .expect("the back-drill layer");
+        assert_eq!(
+            l.function,
+            crate::parse::step::Function::Drill {
+                from: Some("bottom".into()),
+                to: Some("bottom".into()),
+            }
+        );
+        assert!(
+            text.contains(r#"<Hole name="h1" diameter="0.5" platingStatus="NONPLATED""#),
+            "{text}"
+        );
+    }
+
     #[test]
     fn a_capped_via_is_written_via_capped() {
         let mut b = two_layer();

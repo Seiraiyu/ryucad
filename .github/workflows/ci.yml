@@ -170,12 +170,16 @@ jobs:
       # at, so paths the tests baked in at build time hold. Run with
       # TMPDIR inside a fresh repository, which no test may install
       # drivers or hooks into (#1004).
+      # ryueda's two redraw bars are skipped by name, as full.yml skips
+      # them (ruling A): timing bars, loose here and run in a debug build on
+      # shared runners, they missed 1.5 s on 2 of about 230 runs (#1892).
+      # They stay strict on bars.yml (ryueda 26.A). The Windows run too.
       - run: >-
           sh scripts/no-enclosing-install.sh
           cargo nextest run --profile ci
           --archive-file nextest-linux-x64.tar.zst
           --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
-          -E 'not binary(window) and not binary(burst)'
+          -E 'not binary(window) and not binary(burst) and not (package(ryueda) and binary(bar) and (test(=an_edited_sheet_is_drawn_again_within_its_bar) or test(=a_redraw_while_comparing_is_within_its_bar)))'
           --partition slice:${{ matrix.slice }}/6
         env:
           # Linux has lavapipe, so the apps' drawing tests must run here.
@@ -338,6 +342,7 @@ jobs:
           cargo nextest run --profile ci
           --archive-file nextest-windows.tar.zst
           --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          -E 'not (package(ryueda) and binary(bar) and (test(=an_edited_sheet_is_drawn_again_within_its_bar) or test(=a_redraw_while_comparing_is_within_its_bar)))'
           --partition slice:${{ matrix.slice }}/3
       - if: success() || failure()
         name: no test ran cargo

@@ -96,6 +96,8 @@ pub struct Fields {
     pub band: Option<Value>,
     /// The whole `limits` object, or `none` to take them off.
     pub limits: Option<Value>,
+    /// The whole `drive` object, or `none` to take it off (ryueda 16.G).
+    pub drive: Option<Value>,
 }
 
 impl Fields {
@@ -153,6 +155,18 @@ impl Fields {
                 })?
             };
         }
+        if let Some(d) = &self.drive {
+            c.drive = if d.is_null() || d == "none" {
+                None
+            } else {
+                Some(serde_json::from_value(d.clone()).map_err(|e| {
+                    invalid(
+                        format!("--drive is {{\"impedance\": \"25 ohm\", \"rise\": \"500 ps\", \"swing\": \"3.3 V\", \"low\": \"0 V\"}}: {e}"),
+                        "drive",
+                    )
+                })?)
+            };
+        }
         Ok(())
     }
 }
@@ -171,6 +185,28 @@ pub struct LimitsAsk {
     /// At most this many decibels up to each frequency.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insertion_loss: Option<Vec<channel::LossLimit>>,
+    /// The far end's overshoot at most, millionths of its settled step
+    /// (needs a drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overshoot_max_ppm: Option<i64>,
+    /// Its ring back under the top after the peak at most, millionths of
+    /// its settled step (needs a drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undershoot_max_ppm: Option<i64>,
+    /// Its settled top at least, millionths of the swing (needs a drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub top_min_ppm: Option<i64>,
+    /// Its settled base at most, millionths of the swing (needs a drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_max_ppm: Option<i64>,
+    /// Its 50 % crossing at most this after the driver's (`1.2 ns`; needs
+    /// a drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight_max: Option<String>,
+    /// Its 10 to 90 % slope at least, volts a nanosecond (`1.5`; needs a
+    /// drive).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope_min_v_per_ns: Option<String>,
 }
 
 /// Refuses `c` with its first fault, or a net the design lacks.
@@ -228,6 +264,7 @@ pub fn add(
                 model: false,
                 termination: None,
             },
+            drive: None,
             limits: Default::default(),
             band: None,
         };
@@ -288,6 +325,7 @@ fn controlled(session: &mut Session, bid: &Id) -> Result<Vec<(Id, Channel, Optio
                 pair: None,
                 from: blank(Vec::new()),
                 to: blank(Vec::new()),
+                drive: None,
                 limits: Default::default(),
                 band: None,
             };
@@ -305,6 +343,7 @@ fn controlled(session: &mut Session, bid: &Id) -> Result<Vec<(Id, Channel, Optio
                 pair: None,
                 from: blank(vec![a]),
                 to: blank(vec![z]),
+                drive: None,
                 limits: Default::default(),
                 band: None,
             },
@@ -339,6 +378,7 @@ fn controlled(session: &mut Session, bid: &Id) -> Result<Vec<(Id, Channel, Optio
                         pair: Some(net.clone()),
                         from: blank(vec![a, an]),
                         to: blank(vec![z, zn]),
+                        drive: None,
                         limits: Default::default(),
                         band: None,
                     },
@@ -348,6 +388,7 @@ fn controlled(session: &mut Session, bid: &Id) -> Result<Vec<(Id, Channel, Optio
                             pair: Some(net.clone()),
                             from: blank(Vec::new()),
                             to: blank(Vec::new()),
+                            drive: None,
                             limits: Default::default(),
                             band: None,
                         };
@@ -466,7 +507,9 @@ pub fn run_one(session: &mut Session, bid: &Id, cid: &Id, files: bool) -> Result
     });
     session.channels = memo;
     let (net_s, cached) = got.map_err(|e| e.with("channel", &me))?;
-    let r = super::run::ran(&built, &net_s, to_hz, points).map_err(|e| e.with("channel", &me))?;
+    let drive = c.drive.as_ref().and_then(|d| d.read());
+    let r = super::run::ran(&built, &net_s, to_hz, points, drive.as_ref())
+        .map_err(|e| e.with("channel", &me))?;
     let findings = super::run::judge(
         bid.as_str(),
         cid.as_str(),

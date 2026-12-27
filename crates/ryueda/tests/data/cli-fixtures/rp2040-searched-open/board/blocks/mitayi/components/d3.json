@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "led_red"
+  },
+  "pins": {
+    "1": "n_d3_1",
+    "2": {
+      "rail": "v3v3"
+    }
+  },
+  "refdes": "D3"
+}

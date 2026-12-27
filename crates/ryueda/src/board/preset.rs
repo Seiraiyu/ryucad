@@ -49,6 +49,36 @@ pub struct AssemblyForm {
 /// the preset's document: a date isn't a fact about the process.
 pub const BOTTOM_VERIFIED: &[(&str, &str)] = &[("jlc", "2026-12-15")];
 
+/// Corrections measured in a fabricator's own viewer (ryueda 23.F,
+/// #1608): `(form, KiCad footprint, mdeg, probe, date)`, each probe a
+/// path under `crates/ryueda/tests/data/jlc/`. Nothing applies them: a
+/// footprint carries one only when written (`footprint edit … {"op":
+/// "set", "assembly": "jlc", "rotation": "270deg"}`), as the test
+/// fixtures' do, and the ryueda-board skill lists them (question 2436).
+pub const MEASURED: &[(&str, &str, i64, &str, &str)] = &[
+    (
+        "jlc",
+        "Package_TO_SOT_SMD:SOT-23-5",
+        270_000,
+        "viewer-2026-12-15/RESULT.md",
+        "2026-12-15",
+    ),
+    (
+        "jlc",
+        "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+        270_000,
+        "viewer-2026-12-15/RESULT.md",
+        "2026-12-15",
+    ),
+    (
+        "jlc",
+        "LED_SMD:LED_0603_1608Metric",
+        0,
+        "viewer-2026-12-15/RESULT.md",
+        "2026-12-15",
+    ),
+];
+
 /// The day `form`'s bottom rotation was checked, if it was.
 pub fn bottom_verified(form: &str) -> Option<&'static str> {
     BOTTOM_VERIFIED

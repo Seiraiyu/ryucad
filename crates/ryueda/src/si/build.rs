@@ -69,7 +69,8 @@ pub struct Built {
     pub pair: Option<(String, String)>,
     /// The nets it runs on.
     pub nets: Vec<String>,
-    /// Each end's termination per conductor, ohms.
+    /// Each end's termination per conductor, ohms; `from`'s the drive's
+    /// impedance when the channel has one.
     pub z_from: f64,
     pub z_to: f64,
     /// The effective εr of the path's first line: TDT skew in length.
@@ -172,7 +173,11 @@ pub fn build(cx: &Ctx, ch: &Channel) -> std::result::Result<Built, NotBuilt> {
             Some((p, q)) => vec![p.clone(), q.clone()],
             None => vec![net.clone()],
         },
-        z_from: Channel::termination(&ch.from),
+        // A drive's impedance closes `from` (ryueda 16.G).
+        z_from: match ch.drive.as_ref().and_then(|d| d.read()) {
+            Some(d) => d.impedance,
+            None => Channel::termination(&ch.from),
+        },
         z_to: Channel::termination(&ch.to),
         eeff: 1.0,
         files: Vec::new(),

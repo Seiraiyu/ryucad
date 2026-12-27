@@ -118,6 +118,20 @@ The design is document 1144; these are its phases 7 and 8, plan 12.D.
 - **DRC.** `board drc --si` runs every channel and lists their findings beside DRC's (the design's `si` group, on demand), waived the same way, its errors failing it as DRC's do; with `--rev` it is refused, since channels run in the working files.
 - **Not here.** `release check` runs channels since 12.F. Crosstalk, eye diagrams and IBIS, and a field solver wait for later stages (design 1144).
 
+## Driven channels and SI limits (decided in ryueda 16.G)
+
+- **The drive.** A channel gains `drive {impedance, rise, swing, low?}`, still format 1 (a format 1 reader refuses unknown fields and nothing older writes it). The values are quantities as the channel's others are (`25 ohm`, `500 ps`, `3.3 V`), not design 1360's `impedance_ohm`, `rise_ps` and `swing_v`: the owner's ruling on task 01MAMCQWECFA4AF8S1YJ2FY9SB. Q2443: `low` (0 V without) is where the driver steps from, to `low + swing`. A drive is a linear single-ended driver; a pair's channel takes none (pairs wait for IBIS, question 1894). Its impedance closes `from` (`Built.z_from`), so `from.termination` beside it is refused.
+- **The far end.** `swing · S21 · √(z_to / z_from) / 2` from the TDT of the network renormalized to `(z_from, z_to)`, ramped by the drive's rise (`ryu_si::time::Step::ramped`, a centred moving average `rise / 0.8` wide, so its 50 % point stays at `t = 0`), offset by the settled base. The settled top and base come from the DC point exactly (`Re S21(0) · √(z_to / z_from) / 2` times `low + swing` and `low`), never the last sample. `Edge::of` gives t10, t50, t90, the peak and the least value after it. A rise under the band's own (`rise_time(to_hz, points)`) can't be resolved: the run is judged unramped, at the band's rise, and an `si_out_of_range` warning (`segment: "drive"`, `model: "band"`, `range: "rise ≥ N ps"`) says so.
+- **The answer** gains `far {top_v, base_v, peak_v, ringback_v, flight_ps, slope_v_per_ns, t10_ps, t90_ps}`: volts to the millivolt and slopes to the thousandth (divided, so `1.65` reads `1.65`), times to the picosecond. An undriven channel answers exactly as before.
+- **Limits** (each needing the drive, refused at its pointer without one, and `--drive none` refused while they remain). Q2444: over- and undershoot in millionths of the settled step (`top − base`, 0 to 10,000,000), top and base in millionths of the drive's swing (0 to 1,000,000).
+  - `overshoot_max_ppm`: `(peak − top) / (top − base)`, `si_overshoot`.
+  - `undershoot_max_ppm`: `(top − ringback) / (top − base)`, after the peak, `si_undershoot`.
+  - `top_min_ppm`: `top / swing`, `si_signal_top`; `base_max_ppm`: `base / swing`, `si_signal_base`.
+  - `flight_max` (a time): the far end's t50 after the driver's (t = 0), in whole picoseconds, `si_flight_time`.
+  - `slope_min_v_per_ns` (read as decibels are): `0.8 · (top − base) / (t90 − t10)`, to the thousandth, `si_slope`.
+  - Each is an error with `details.channel`, `measured`, `limit` and `unit`. A linear channel's falling edge mirrors its rising one, so one figure judges both ("either edge"). A far end that never reaches half way gives flight and slope as findings with `reason: "no_edge"`, never a skip. They run under `board si run` and `board drc --si`, never the continuous DRC.
+- **The catalogue.** `channel.overshoot_max`, `channel.undershoot_max`, `channel.top_min`, `channel.base_max`, `channel.flight_max` and `channel.slope_min` are kinds set in a channel file (`NOT_SET`), covering Altium's Overshoot / Undershoot, Signal Top / Base Value, Flight Time and Slope. Supply Nets and Signal Stimulus are not applicable: configuration, not a check (the rails' voltages and the channel's drive).
+
 ## Power integrity (decided in ryueda 12.E)
 
 The design is document 1144; this is its phase 9, plan 12.E.

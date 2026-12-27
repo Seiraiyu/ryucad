@@ -53,14 +53,16 @@ pub struct ThermalPad {
 /// ones first (ryueda 16.C).
 const ORDER: [usize; 4] = [0, 2, 1, 3];
 
-/// Of the candidates `kept` (a bit each), the first `n` in [`ORDER`].
+/// Of the candidates `kept` (a bit each: a side's long spoke at `k`, its
+/// short one at `k + 4`, as [`chosen`] gives them), the first `n` sides
+/// in [`ORDER`].
 fn limit(kept: u8, n: u8) -> u8 {
     let mut out = 0u8;
     for k in ORDER {
         if out.count_ones() as u8 >= n {
             break;
         }
-        out |= kept & (1 << k);
+        out |= kept & ((1 << k) | (1 << (k + 4)));
     }
     out
 }
@@ -111,9 +113,14 @@ pub fn union_all(ps: &[Polygons]) -> Polygons {
     poly::simplify(&all_rings(ps), FillRule::Positive)
 }
 
-/// A thermal pad's four candidate spokes, along its axes (turned by its
-/// angle) from its centre out past its gap by the least width; a
-/// diagonal one from its corner (ryueda 16.C).
+/// A thermal pad's candidate spokes along its axes (turned by its angle)
+/// from its centre, a diagonal one from its corner (ryueda 16.C): four
+/// long ones (past its gap by the spoke's width or the least width,
+/// whichever is more), then the four short ones (past the gap by the
+/// least width alone), each the fallback for its side's long one where
+/// that meets another net's copper. KiCad's spoke ends at the fill:
+/// osm-l-bmc-som's C186.1 has its spoke 0.3 mm past the gap only where
+/// nothing is (#1385).
 fn spokes(t: &ThermalPad, min_width: Nm) -> Vec<Polygons> {
     let w = t.spoke / 2;
     let diagonal = t.angle_mdeg.rem_euclid(90_000) != 0;
@@ -121,13 +128,18 @@ fn spokes(t: &ThermalPad, min_width: Nm) -> Vec<Polygons> {
         i128::from(t.half[0]) * i128::from(t.half[0])
             + i128::from(t.half[1]) * i128::from(t.half[1]),
     ) as Nm;
-    (0..4)
+    (0..8)
         .map(|k| {
+            let past = if k < 4 {
+                min_width.max(t.spoke)
+            } else {
+                min_width.max(1)
+            };
             let reach = if diagonal { corner } else { t.half[k % 2] };
-            let length = reach + t.gap + min_width.max(t.spoke);
+            let length = reach + t.gap + past;
             let place = Place {
                 at: t.at,
-                rot: Mdeg::new(t.rotation_mdeg + t.angle_mdeg + 90_000 * k as i64),
+                rot: Mdeg::new(t.rotation_mdeg + t.angle_mdeg + 90_000 * (k % 4) as i64),
                 mirror: false,
                 scale: None,
             };
@@ -139,6 +151,20 @@ fn spokes(t: &ThermalPad, min_width: Nm) -> Vec<Polygons> {
             poly::simplify(&Rings::new(vec![ring], 1), FillRule::NonZero)
         })
         .collect()
+}
+
+/// Which of a pad's eight [`spokes`] are kept, a bit each: each side's long
+/// one where it is kept, else its short one where that is.
+fn chosen(spokes: &[Polygons], opened: &Rings, blocked: &[(&Polygons, Option<Rect>)]) -> u8 {
+    let mut bits = 0u8;
+    for k in 0..4 {
+        if spoke_kept(&spokes[k], opened, blocked) {
+            bits |= 1 << k;
+        } else if spoke_kept(&spokes[k + 4], opened, blocked) {
+            bits |= 1 << (k + 4);
+        }
+    }
+    bits
 }
 
 /// The area less `obstacles`, opened by half `min_width`. The opening's
@@ -365,13 +391,7 @@ pub fn fill(ask: &Ask) -> Fill {
     let mut counts = Vec::with_capacity(ask.thermals.len());
     for t in &ask.thermals {
         let all = spokes(t, ask.min_width);
-        let mut bits = 0u8;
-        for (k, s) in all.iter().enumerate() {
-            if spoke_kept(s, &opened_rings, &blocked) {
-                bits |= 1 << k;
-            }
-        }
-        let bits = limit(bits, t.spokes);
+        let bits = limit(chosen(&all, &opened_rings, &blocked), t.spokes);
         for (k, s) in all.iter().enumerate() {
             if bits & (1 << k) != 0 {
                 let r = s.rings();
@@ -810,7 +830,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
             .iter()
             .filter(|th| tile_of(th.at) == at)
             .collect();
-        let mut h = Print::new("ryu-copper.tile-a.1");
+        let mut h = Print::new("ryu-copper.tile-a.2");
         h.int(side);
         h.int(ask.min_width);
         h.int(BOUND);
@@ -843,13 +863,10 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
         let choices = mine
             .iter()
             .map(|th| {
-                let mut bits = 0u8;
-                for (k, s) in spokes(th, ask.min_width).iter().enumerate() {
-                    if spoke_kept(s, &rings, &blocked) {
-                        bits |= 1 << k;
-                    }
-                }
-                (thermal_hash(th), bits)
+                (
+                    thermal_hash(th),
+                    chosen(&spokes(th, ask.min_width), &rings, &blocked),
+                )
             })
             .collect();
         Some(A {
@@ -890,7 +907,7 @@ pub fn fill_tiled_counted(ask: &Ask, side: Nm, prev: Option<&Tiled>) -> (Tiled, 
                 .iter()
                 .filter(|(_, b)| tree::meets(b, &t))
                 .collect();
-            let mut h = Print::new("ryu-copper.tile.1");
+            let mut h = Print::new("ryu-copper.tile.2");
             h.print(&x.key_a);
             for (s, _) in &mine {
                 hash_rings(&mut h, s);
@@ -1290,6 +1307,8 @@ pub(crate) mod tests {
         assert_eq!(limit(0b1111, 2), 0b0101);
         assert_eq!(limit(0b1111, 3), 0b0111);
         assert_eq!(limit(0b1110, 2), 0b0110);
+        // A side's short spoke stands for it where its long one is blocked.
+        assert_eq!(limit(0b1110_0001, 2), 0b0100_0001);
         let d = spokes(&pad(4, 45_000), MM / 10);
         let corner = ryu_board::geom::ceil_sqrt(
             i128::from(MM / 2) * i128::from(MM / 2)
@@ -1377,6 +1396,34 @@ pub(crate) mod tests {
         a.spoke_obstacles.push(other.into());
         assert_eq!(fill(&a).spokes, [3]);
     }
+    #[test]
+    fn a_spoke_blocked_past_the_gap_falls_back_to_a_short_one() {
+        // osm-l-bmc-som's C186.1 (#1385): another net's copper 0.21 mm past
+        // the pad's gap, inside the long spoke's reach (0.25 mm past it) but
+        // beyond a short one's (the least width, 0.2 mm): KiCad's spoke ends
+        // at the fill, so the pad keeps that side's spoke.
+        let pad = rect(9 * MM / 2, 9 * MM / 2, 11 * MM / 2, 11 * MM / 2);
+        let mut a = ask(rect(0, 0, 10 * MM, 10 * MM));
+        a.obstacles.push(poly::grow(&pad, MM / 2, &opts()).into());
+        a.thermals.push(thermal(Point::new(5 * MM, 5 * MM)));
+        a.min_width = MM / 5;
+        // The gap ends at x = 6 mm; the other net's copper from 6.21 mm.
+        let other = rect(6 * MM + 21 * MM / 100, 4 * MM, 7 * MM, 6 * MM);
+        a.obstacles.push(other.clone().into());
+        a.spoke_obstacles.push(other.into());
+        let f = fill(&a);
+        assert_eq!(f.spokes, [4], "the right side's short spoke");
+        assert!(
+            f.polygons
+                .contains(Point::new(6 * MM - MM / 10, 5 * MM))
+                .is_yes(),
+            "copper across the gap to the right"
+        );
+        // The tiled fill chooses the same.
+        let t = fill_tiled(&a, 2 * MM, None);
+        assert_eq!(t.spokes, [4]);
+    }
+
     #[test]
     fn spokes_stop_at_the_area() {
         // A pad 1.2 mm from the area's left edge: its left spoke, 1.25 mm

@@ -1,0 +1,16 @@
+{
+  "footprints": [
+    {
+      "footprint": {
+        "id": "sj2"
+      }
+    }
+  ],
+  "format": 1,
+  "kind": "ryueda.libcomp",
+  "prefix": "JP",
+  "symbol": {
+    "id": "jumper2"
+  },
+  "value": "0R"
+}

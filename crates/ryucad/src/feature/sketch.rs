@@ -70,7 +70,17 @@ pub(crate) fn sketch_plane(
             Some(t) => GeomRef::parse(t, part).map(|r| Some(Some(r))),
         }
     };
-    let (origin, x) = (reference(&f.face_origin)?, reference(&f.face_x)?);
+    // `centre` is the face's centre (ryucad 54.B), not a reference.
+    let centre = f
+        .face_origin
+        .as_deref()
+        .map(|o| crate::doc::sketch::is_centre(&serde_json::json!(o)));
+    let named = f.face_origin.clone().filter(|_| centre != Some(true));
+    let (origin, x) = (reference(&named)?, reference(&f.face_x)?);
+    let origin = match centre {
+        Some(true) => Some(None),
+        _ => origin,
+    };
     if f.offset.is_some()
         && f.plane
             .as_deref()
@@ -107,6 +117,7 @@ pub(crate) fn sketch_plane(
                 GeomRef::Entity(r) => Plane::Face(OnFace {
                     face: r,
                     origin: None,
+                    centre: false,
                     x: None,
                 }),
                 _ => {
@@ -131,6 +142,7 @@ pub(crate) fn sketch_plane(
         (_, _, Some(face)) => Plane::Face(OnFace {
             face: Reference::parse(face, part)?,
             origin: None,
+            centre: false,
             x: None,
         }),
         _ => current.cloned().unwrap_or(Plane::Origin(OriginPlane::Xy)),
@@ -142,11 +154,15 @@ pub(crate) fn sketch_plane(
                 Some(Plane::Face(c)) if f.face.is_none() && f.plane.is_none() => Some(c),
                 _ => None,
             };
+            on.centre = match centre {
+                Some(c) => c,
+                None => old.is_some_and(|c| c.centre),
+            };
             on.origin = origin.unwrap_or_else(|| old.and_then(|c| c.origin.clone()));
             on.x = x.unwrap_or_else(|| old.and_then(|c| c.x.clone()));
             Ok(Plane::Face(on))
         }
-        p if origin.is_some() || x.is_some() => {
+        p if origin.is_some() || centre.is_some() || x.is_some() => {
             let _ = p;
             Err(Error::new(
                 Code::Usage,

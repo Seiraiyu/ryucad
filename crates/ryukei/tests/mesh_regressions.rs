@@ -442,3 +442,74 @@ fn every_primitive_meshes_alike_at_powers_of_two() {
         }
     }
 }
+
+/// ryukei 36.F (#1811, Q2490): at scale factors that aren't powers of two
+/// a cone's and a frustum's conical face meshes to another count, within
+/// the rounding `uv::scale` makes on purpose. It rounds each direction's
+/// speed to a power of two, so the stretched plane stays the same plane,
+/// bit for bit, at any power-of-two size; a cone's angle and length
+/// directions scale apart, so between powers of two the plane's aspect
+/// moves by up to √2 each way, and the refinement with it. The conical
+/// face stays within a factor of 2 of its count at 1, with no faults, and
+/// the caps and edges, whose planes and samples don't round, are equal.
+/// Blocks, cylinders, spheres and tori mesh alike at 100 and at 1/100.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "seconds in release, a minute in debug")]
+fn cones_mesh_within_the_planes_rounding_at_any_scale() {
+    use ryukei::geom::{Rigid, Surface};
+    use ryukei::name::OpKey;
+    use ryukei::primitive;
+    let at = Rigid::IDENTITY;
+    let make = |k: usize, s: f64| {
+        match k {
+            0 => primitive::block(OpKey(1), 2.0 * s, s, 0.5 * s, &at),
+            1 => primitive::cylinder(OpKey(1), 0.5 * s, s, &at),
+            2 => primitive::cone(OpKey(1), 0.5 * s, s, &at),
+            3 => primitive::frustum(OpKey(1), 0.5 * s, 0.25 * s, s, &at),
+            4 => primitive::sphere(OpKey(1), 0.5 * s, &at),
+            _ => primitive::torus(OpKey(1), s, 0.25 * s, &at),
+        }
+        .unwrap()
+        .0
+    };
+    // Each face's triangles, whether it is planar, and each edge's points.
+    let counts = |k: usize, s: f64| {
+        let b = make(k, s);
+        let m = tessellate(&b, &MeshParams::new(2e-3 * s, 0.3)).unwrap();
+        assert!(m.faults.is_empty(), "primitive {k} at {s}: {:?}", m.faults);
+        let faces: Vec<(usize, bool)> = m
+            .faces
+            .iter()
+            .map(|f| {
+                let surface = b.surface(b.face(f.face).unwrap().surface).unwrap();
+                (f.triangles.len(), matches!(surface, Surface::Plane(_)))
+            })
+            .collect();
+        let edges: Vec<usize> = m.edges.iter().map(|e| e.positions.len()).collect();
+        (faces, edges)
+    };
+    for k in [0, 1, 4, 5] {
+        let one = counts(k, 1.0);
+        for s in [100.0, 0.01] {
+            assert_eq!(counts(k, s), one, "primitive {k} at {s}");
+        }
+    }
+    for k in [2, 3] {
+        let (faces, edges) = counts(k, 1.0);
+        for s in [100.0, 0.01, 1.5, 3.0] {
+            let (at_s, edges_at_s) = counts(k, s);
+            assert_eq!(edges_at_s, edges, "primitive {k} at {s}: edges");
+            for (&(n, planar), &(n_s, _)) in faces.iter().zip(&at_s) {
+                if planar {
+                    assert_eq!(n_s, n, "primitive {k} at {s}: a cap");
+                } else {
+                    let r = n_s as f64 / n as f64;
+                    assert!(
+                        (0.5..=2.0).contains(&r),
+                        "primitive {k} at {s}: {n_s} against {n}"
+                    );
+                }
+            }
+        }
+    }
+}

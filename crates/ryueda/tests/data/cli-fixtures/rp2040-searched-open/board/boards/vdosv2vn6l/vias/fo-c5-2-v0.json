@@ -1,0 +1,11 @@
+{
+  "at": [
+    23750000,
+    8950000
+  ],
+  "diameter_nm": 600000,
+  "drill_nm": 300000,
+  "format": 1,
+  "kind": "ryueda.via",
+  "net": "rail:gnd"
+}

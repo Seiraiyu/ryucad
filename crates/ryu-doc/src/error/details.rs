@@ -92,7 +92,9 @@ pub const fn alias(name: &'static str, of: &'static str) -> Key {
     }
 }
 
-/// The keys every code may carry, declared or not.
+/// The keys every code may carry, declared or not. A code may declare one
+/// again, of the same kind, to say what it holds there ([`find`] reads the
+/// code's own first).
 pub const COMMON: &[Key] = &[
     key(
         "hint",
@@ -135,6 +137,36 @@ pub const COMMON: &[Key] = &[
         "tied",
         Arr,
         "The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).",
+    ),
+    key(
+        "design",
+        Kind::Str,
+        "The design the request read: a design's refusal, whatever its code, names it.",
+    ),
+    key(
+        "block",
+        Kind::Str,
+        "The block the request read: a block's refusal, whatever its code, names it.",
+    ),
+    key(
+        "rail",
+        Kind::Str,
+        "The rail the request read: a rail's refusal, whatever its code, names it.",
+    ),
+    key(
+        "class",
+        Kind::Str,
+        "The net class the request read: a class's refusal, whatever its code, names it.",
+    ),
+    key(
+        "alias",
+        Kind::Str,
+        "The library alias the request read through: a library's refusal, whatever its code, names it.",
+    ),
+    key(
+        "component",
+        Kind::Str,
+        "The library component the request read: a pinned component's refusal, whatever its code, names it.",
     ),
 ];
 
@@ -230,7 +262,6 @@ details! {
         key("name", Str, "The name given."),
         key("layer", Str, "The layer at fault."),
         key("board", Str, "The board at fault."),
-        key("block", Str, "The block at fault."),
         key("choice", Any, "The choice at fault."),
         key("conflict", Any, "The conflict the choice is for."),
         key("latest", Str, "The latest label."),
@@ -314,7 +345,6 @@ details! {
         key("before", Str, "The feature to insert before."),
         key("finding", Str, "The finding asked for."),
         key("mpn", Str, "The manufacturer part number asked for."),
-        key("design", Str, "The design asked for."),
         key("index", Num, "The index asked for."),
         key("property", Str, "The property asked for."),
         key("folder", Str, "The folder asked for."),
@@ -325,11 +355,7 @@ details! {
         key("occurrence", Any, "The occurrence asked for."),
         key("role", Str, "The role the reference plays."),
         key("graphic", Str, "The graphic asked for."),
-        key("class", Str, "The class asked for."),
         key("regions", Any, "The regions there are."),
-        key("rail", Str, "The rail asked for."),
-        key("alias", Str, "The dependency alias asked for."),
-        key("component", Str, "The library component asked for."),
         key("footprint", Str, "The footprint asked for."),
         key("codes", Arr, "The codes there are."),
         key("text", Str, "The text asked for."),
@@ -408,9 +434,7 @@ details! {
         alias("parameter", "param"),
         key("reference", Str, "The reference already taken."),
         key("pin", Str, "The pin taken."),
-        key("alias", Str, "The dependency alias taken."),
         key("drawing", Str, "The drawing ID taken."),
-        key("class", Str, "The class taken."),
         key("board", Str, "The board taken."),
         key("dependency", Str, "The dependency taken."),
         key("rule", Str, "The user rule's full layered ID taken (ryueda 18.D)."),
@@ -462,7 +486,6 @@ details! {
         key("got", Str, "The project ID found there."),
         alias("found", "got"),
         key("url", Str, "The dependency's URL."),
-        key("alias", Str, "The dependency's alias."),
     ],
     PropertyInvalid => [
         key("property", Str, "The property at fault."),
@@ -487,7 +510,13 @@ details! {
         key("type", Str, "The feature type that needs another kind."),
     ],
     OperationNoEffect => [
+        key("part", Str, "The part of the feature that would change nothing."),
         key("feature", Str, "The feature that would change nothing."),
+        key(
+            "skipped",
+            Arr,
+            "Each tool's feature_no_effect warning, as the rebuild gives it (#1944).",
+        ),
         key("tool", Str, "The tool that touches nothing."),
         key("target", Str, "The target left unchanged."),
         key("side", Str, "The side kept."),
@@ -516,8 +545,6 @@ details! {
         key("part", Str, "The part whose label is missing."),
         key("label", Str, "The label asked for."),
         key("project", Str, "The project ID the label was looked for in."),
-        key("alias", Str, "The dependency alias the reference went through."),
-        key("component", Str, "The library component whose label is missing (ryueda)."),
         key("param", Str, "The request parameter that named the label."),
     ],
     DrcFailed => [
@@ -528,7 +555,6 @@ details! {
     ],
     ItemClassUnknown => [
         key("item", Str, "The item whose class it is."),
-        key("class", Str, "The class `ryuplm.json` doesn't declare."),
     ],
     PartNumberUnschemed => [
         key("item", Str, "The item whose number matches no scheme."),
@@ -946,7 +972,6 @@ details! {
         key("moved", Any, "The tags moved before it, which are kept."),
     ],
     BoardClassNotFound => [
-        key("class", Str, "The net class the rules name, which the design doesn't have."),
     ],
     BoardPresetNotFound => [
         key("preset", Str, "The preset asked for."),
@@ -1041,6 +1066,9 @@ details! {
     ],
     PartClassNotFound => [
         key("part_class", Str, "The part class the scope names."),
+    ],
+    ViaStyleNotFound => [
+        key("via_style", Str, "The via style the scope names (ryueda 16.F)."),
     ],
     LibcompJumperNotJumper => [
         key("category", Str, "The library component's category."),
@@ -1486,7 +1514,7 @@ details! {
         key("chain", Arr, "The shoves that led to the blocker, from the first item pushed, by board reference."),
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
-        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, pitch_nm}`."),
+        key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A)."),
         key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
         key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
     ],
@@ -1499,6 +1527,8 @@ details! {
     RouteNoRoom => [
         key("blocked_by", Str, "What blocked the nearest candidate."),
         key("searched_nm", Num, "How far from the target was searched, in nanometres."),
+        key("rule", Str, "The routing-layers rule that leaves the end out, by its source (ryueda 16.F)."),
+        key("allowed", Arr, "The layers that rule routes the net on (ryueda 16.F)."),
     ],
     RouteCrosses => [
         key("by", Str, "The track the new copper crosses, by its board reference."),
@@ -1534,6 +1564,10 @@ details! {
         key("block", Str, "The block, by ID."),
         key("sides", Obj, "Each side's component file: `ours` and `theirs`."),
         key("components", Obj, "Each side's component, by reference: `ours` and `theirs`."),
+    ],
+    SamePart => [
+        key("sides", Obj, "Each side's library component file: `ours` and `theirs`."),
+        key("components", Obj, "Each side's library component, by ID: `ours` and `theirs`."),
     ],
     BoardNotReleased => [
         key("board", Str, "The board, by ID."),
@@ -1576,6 +1610,7 @@ details! {
         key("rule_nm", Num, "The gap the rules ask."),
         key("wide", Bool, "Whether the gap is wider than the rule (else narrower)."),
         key("rule", Str, "The rule's source."),
+        key("neck_nm", Num, "With a pair neck rule: how far the pair runs at its neck gap in all (ryueda 16.F)."),
     ],
     DrcPairUncoupled => [
         key("nets", Arr, "The pair's two nets."),
@@ -1595,7 +1630,8 @@ details! {
         key("bound", Str, "min, max or match: the bound it breaks."),
         key("target_nm", Num, "The bound's length (for match, the class's longest less match_nm)."),
         key("gap_nm", Num, "How far it is from the bound."),
-        key("rule", Str, "The rule's source."),
+        key("rule", Str, "The rule's source: `class:<id>`, or `group:<id>` for a match group."),
+        key("group", Str, "The match group, when one judged it (ryueda 16.F)."),
     ],
     DrcImpedance => [
         key("net", Str, "The net."),
@@ -1606,6 +1642,7 @@ details! {
         key("tolerance_ppm", Num, "The tolerance, millionths."),
         key("high", Bool, "Whether it is over the target (else under)."),
         key("model", Str, "The line model."),
+        key("necks_excused", Arr, "The track's segments not judged: necks into its own pads within the neck rule (#1997), which judges them instead."),
     ],
     DrcReferenceVoid => [
         key("net", Str, "The net."),
@@ -1742,6 +1779,144 @@ details! {
             Num,
             "How far from `at` the finding looks, in nanometres: an edit nearer judges it again.",
         ),
+    ],
+    RouteTopology => [
+        key("net", Str, "The net."),
+        key("kind", Str, "The topology: `shortest`, `daisy_chain`, `daisy_mid_driven`, `star` or `fly_by`."),
+        key("why", Str, "How it breaks it: `out of order`, `driven from an end`, `two loads on one branch`, `no terminator last` or `longer than the shortest tree`."),
+        key("expected", Arr, "The pads in the order wanted (for `shortest`, the shortest tree's length in nanometres)."),
+        key("found", Arr, "The pads in the order routed (for `shortest`, the routed length)."),
+        key("rule", Str, "Where the rule came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`topology`."),
+    ],
+    RouteCorner => [
+        key("net", Str, "The track's net."),
+        key("layer", Str, "The track's layer."),
+        key("at", Arr, "The corner, or the short chamfer's or small arc's start, [x, y] nm."),
+        key("angle_mdeg", Num, "How far the track turns there, in millidegrees (0 for a short chamfer or a small arc)."),
+        key("style", Str, "The rule's style: `45`, `90` or `arc`."),
+        key("why", Str, "`turn`, `off_axis`, `setback` or `radius`."),
+        key("setback_nm", Num, "A short chamfer's length, in nanometres."),
+        key("setback_min_nm", Num, "The rule's least chamfer, in nanometres."),
+        key("radius_nm", Num, "A small arc's radius, in nanometres."),
+        key("radius_min_nm", Num, "The rule's least radius, in nanometres."),
+        key("rule", Str, "Where the rule came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`corners`."),
+    ],
+    RouteStub => [
+        key("net", Str, "The net."),
+        key("pad", Str, "The load's pad."),
+        key("length_nm", Num, "Its branch off the chain, along the copper, in nanometres."),
+        key("max_nm", Num, "The longest its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`stub_max_nm`."),
+    ],
+    RouteExposed => [
+        key("net", Str, "The net."),
+        key("length_nm", Num, "Its tracks on the top and bottom layers, summed, in nanometres."),
+        key("max_nm", Num, "The most its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`exposed_max_nm`."),
+    ],
+    RouteParallel => [
+        key("nets", Arr, "The two nets."),
+        key("layer", Str, "The longest stretch's layer, or `a+b` across adjacent layers."),
+        key("gap_nm", Num, "The failing entry's gap, in nanometres."),
+        key("length_nm", Num, "Their stretches within it, summed, in nanometres."),
+        key("max_nm", Num, "The most the entry allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`parallel`."),
+    ],
+    TestpointMissing => [
+        key("net", Str, "The net."),
+        key("required", Str, "What its rule asks: `one` or `each_end`."),
+        key("count", Num, "How many test points it holds."),
+        key("end", Str, "For `each_end`: the end pad without a test point nearer it than the other end."),
+        key("routed", Bool, "For `each_end`: whether the net's ends could be found by its routing; when not, it was judged by its count alone."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`testpoint_required`."),
+    ],
+    TestpointExtra => [
+        key("net", Str, "The net."),
+        key("count", Num, "How many test points it holds."),
+        key("max", Num, "The most its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`testpoint_max`."),
+    ],
+    TestpointStyle => [
+        key("fact", Str, "What it breaks: `size`, `side`, `grid`, `to_edge`, `to_part`, `under_part` or `spacing`."),
+        key("testpoint", Str, "Why it is a test point: `footprint`, `pad`, `category`, `rule:<id>`, `class:<id>` or `board`."),
+        key("measured_nm", Num, "Its size, distance or spacing, or how far off the grid, in nanometres (size, grid, to_edge, to_part, spacing)."),
+        key("limit_nm", Num, "What its rule asks, in nanometres (size, grid, to_edge, to_part, spacing)."),
+        key("sides", Arr, "The sides it is probed from (side, to_part, under_part, spacing)."),
+        key("allowed", Arr, "The sides its rule allows (side)."),
+        key("part", Str, "The other part, by designator (to_part, under_part)."),
+        key("uncertain", Bool, "A distance the exact test couldn't settle (to_edge, to_part)."),
+        key("rule", Str, "Where its rule came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`testpoint`."),
+    ],
+    ViaStub => [
+        key("via", Str, "The via."),
+        key("layer", Str, "The stub's far end: the last layer its barrel still plates that way."),
+        key("length_nm", Num, "The stub, centre to centre of the copper, in nanometres."),
+        key("max_nm", Num, "The longest its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`via_stub_max_nm`."),
+    ],
+    DrcDelay => [
+        key("net", Str, "The net."),
+        key("delay_ps", Num, "Its longest pad-to-pad delay, picoseconds (to the femtosecond)."),
+        key("bound", Str, "min, max or match: the bound it breaks."),
+        key("min_ps", Num, "The rule's delay_min_ps, for min."),
+        key("max_ps", Num, "The rule's delay_max_ps, for max."),
+        key("match_ps", Num, "The rule's delay_match_ps, for match."),
+        key("uncertain", Bool, "True when its copper crosses a layer or dielectric with no εr: no delay is guessed."),
+        key("at", Str, "Where, when uncertain: the copper layer or the pair of layers a barrel joins."),
+        key("rule", Str, "The rule's source: `class:<id>`, or `group:<id>` for a match group."),
+        key("group", Str, "The match group, when one judged it."),
+    ],
+    DrcPairPhase => [
+        key("pair", Str, "The pair, P/N."),
+        key("nets", Arr, "The pair's two nets."),
+        key("phase_ps", Num, "The worst difference of the halves' delays from the start, picoseconds (to the femtosecond)."),
+        key("max_ps", Num, "The most its rule allows."),
+        key("at", Arr, "Where, on the P half, [x, y] nm."),
+        key("rule", Str, "The rule's source."),
+    ],
+    DrcCreepage => [
+        key("nets", Arr, "The two nets."),
+        key("layer", Str, "The outer layer."),
+        key("distance_nm", Num, "The shortest path over the surface, nanometres."),
+        key("min_nm", Num, "The least its rule allows."),
+        key("points", Arr, "The path's points, [[x, y], …] nm."),
+        key("rule", Str, "Where that came from."),
+    ],
+    PinUnconnected => [
+        key("pin", Str, "The schematic pin's number."),
+        key("pad", Str, "On a board: the footprint pad that pin lands on (ryueda 16.F)."),
+        key("part", Str, "On a board: its part, by designator (ryueda 16.F)."),
+        key("board", Str, "On a board: the board's ID (ryueda 16.F)."),
+    ],
+    RouteViaCount => [
+        key("net", Str, "The net."),
+        key("count", Num, "How many vias it holds."),
+        key("max", Num, "The most its rule allows."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`vias_max`."),
+    ],
+    DrcViaStyle => [
+        key("drill_nm", Num, "The via's drill, in nanometres."),
+        key("diameter_nm", Num, "The via's diameter, in nanometres."),
+        key("span", Arr, "The via's first and last copper layers."),
+        key("styles", Arr, "The style IDs its net may use."),
+        key("rule", Str, "Where they came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`via_styles`."),
+    ],
+    RouteLayer => [
+        key("layer", Str, "The track's layer."),
+        key("allowed", Arr, "The layers its net may be routed on."),
+        key("rule", Str, "Where that came from: `rule:<id>`, `class:<id>` or `board`."),
+        key("rule_kind", Str, "`layers_allowed`."),
     ],
     DrcLayerPair => [
         key("from", Str, "The via's first layer."),
@@ -2032,6 +2207,12 @@ details! {
         key("layers", Arr, "The copper layers it lies on."),
         key("connections", Arr, "The connections that would join it to its net's pads: `a`, `b`, their layers and points, and `distance_nm`."),
     ],
+    // ryueda-release 3p2.D.
+    ImportFootprintKept => [
+        key("footprint", Str, "The library's footprint, kept as it was."),
+        key("kept_as", Str, "The imported footprint, under its free ID."),
+        key("components", Arr, "The library components that use the kept one."),
+    ],
     // ryueda-release 3p2.C.
     NoteTooLong => [
         key("limit", Num, "The most characters a note holds."),
@@ -2102,7 +2283,6 @@ details! {
     ImportPartMoved => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The part's designator (with its unit)."),
-        key("block", Str, "The block it is in."),
         key("rule", Str, "The hard rule its source place breaks."),
     ],
     ImportFootprintMissing => [
@@ -2113,7 +2293,6 @@ details! {
     ImportImplicitPower => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The pin, as `<designator>.<number>`."),
-        key("rail", Str, "The rail it joins."),
     ],
     ImportRenamed => [
         key("source", Str, "The source file, as the import names it."),
@@ -2162,6 +2341,11 @@ details! {
         key("layer", Str, "Its layer, as the source names it."),
         key("reason", Str, "Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`)."),
         key("count", Num, "How many of the kind were left out."),
+    ],
+    ImportViaNetInferred => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "The kind counted (`vias`)."),
+        key("count", Num, "How many vias of no net took the one net their copper touches."),
     ],
     ImportJoinMissing => [
         key("source", Str, "The source file, as the import names it."),
@@ -2376,6 +2560,44 @@ details! {
         key("max_ps", Num, "The rule's skew, converted at the line's velocity."),
         key("max_nm", Num, "The rule's skew as written."),
         key("reason", Str, "Why the skew has no value, when it has none (`no_delay`: a half's TDT never reaches half its final value)."),
+    ],
+    SiOvershoot => [
+        key("channel", Str, "The channel."),
+        key("measured", Num, "The far end's peak over its settled top, millionths of the settled step."),
+        key("limit", Num, "The channel's `overshoot_max_ppm`."),
+        key("unit", Str, "`ppm`."),
+    ],
+    SiUndershoot => [
+        key("channel", Str, "The channel."),
+        key("measured", Num, "How far it rings back under its top after the peak, millionths of the settled step."),
+        key("limit", Num, "The channel's `undershoot_max_ppm`."),
+        key("unit", Str, "`ppm`."),
+    ],
+    SiSignalTop => [
+        key("channel", Str, "The channel."),
+        key("measured", Num, "The far end's settled top, millionths of the drive's swing."),
+        key("limit", Num, "The channel's `top_min_ppm`."),
+        key("unit", Str, "`ppm`."),
+    ],
+    SiSignalBase => [
+        key("channel", Str, "The channel."),
+        key("measured", Num, "The far end's settled base, millionths of the drive's swing."),
+        key("limit", Num, "The channel's `base_max_ppm`."),
+        key("unit", Str, "`ppm`."),
+    ],
+    SiFlightTime => [
+        key("channel", Str, "The channel."),
+        key("measured", Num, "The far end's 50 % crossing after the driver's, picoseconds; absent without one."),
+        key("limit", Num, "The channel's `flight_max`, picoseconds."),
+        key("unit", Str, "`ps`."),
+        key("reason", Str, "Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step)."),
+    ],
+    SiSlope => [
+        key("channel", Str, "The channel."),
+        key("measured", Num, "The far end's 10 to 90 % slope, volts a nanosecond to the thousandth; absent without one."),
+        key("limit", Num, "The channel's `slope_min_v_per_ns`."),
+        key("unit", Str, "`V/ns`."),
+        key("reason", Str, "Why there is no measure, when there is none (`no_edge`: the far end never reaches half its settled step)."),
     ],
     SiOpen => [
         key("channel", Str, "The channel."),
@@ -2656,6 +2878,27 @@ const TITLES: &[(Code, &str)] = &[
     (Code::CopperAcuteAngle, "Acute copper angle"),
     (Code::CopperSliver, "Copper sliver"),
     (Code::DrcLayerPair, "Via span outside the layer pairs"),
+    (Code::RouteLayer, "Track off its routing layers"),
+    (Code::DrcViaStyle, "Via of no allowed style"),
+    (Code::RouteViaCount, "Net over its via count"),
+    (Code::RouteCorner, "Track corner off its style"),
+    (Code::RouteTopology, "Net off its topology"),
+    (Code::RouteStub, "Stub off its chain too long"),
+    (Code::RouteExposed, "Net too long on the outer layers"),
+    (Code::RouteParallel, "Nets side by side too long"),
+    (Code::ViaStub, "Via stub too long"),
+    (Code::DrcDelay, "Net delay out of its bounds"),
+    (Code::DrcPairPhase, "Pair out of phase"),
+    (Code::DrcCreepage, "Creepage too short"),
+    (Code::TestpointStyle, "Test point off its style"),
+    (Code::TestpointMissing, "Net without its test point"),
+    (Code::TestpointExtra, "Net over its test points"),
+    (Code::SiOvershoot, "Far end overshoots"),
+    (Code::SiUndershoot, "Far end rings back"),
+    (Code::SiSignalTop, "Far end's top too low"),
+    (Code::SiSignalBase, "Far end's base too high"),
+    (Code::SiFlightTime, "Flight time too long"),
+    (Code::SiSlope, "Far end's edge too slow"),
     (Code::SmdToCorner, "Pad exit shorter than its straight run"),
     (Code::SmdNeck, "Track wider than its pad allows"),
     (Code::SmdEntry, "Track entering a pad where it shouldn't"),
@@ -3018,8 +3261,22 @@ mod tests {
             assert!(seen.insert(code), "{code:?} declared twice");
             let own = keys(code).expect("declared");
             let mut names = std::collections::HashSet::new();
-            for k in own.iter().chain(COMMON) {
+            for k in own {
                 assert!(names.insert(k.name), "{code:?}: `{}` twice", k.name);
+                // A common key declared again refines it: the same kind.
+                if let Some(c) = COMMON.iter().find(|c| c.name == k.name) {
+                    assert!(
+                        k.alias_of.is_none() && c.alias_of.is_none() && k.kind == c.kind,
+                        "{code:?}: `{}` refines the common key as another kind",
+                        k.name
+                    );
+                }
+            }
+            let mut common = std::collections::HashSet::new();
+            for k in COMMON {
+                assert!(common.insert(k.name), "common: `{}` twice", k.name);
+            }
+            for k in own.iter().chain(COMMON) {
                 match k.alias_of {
                     Some(of) => {
                         let target = find(code, of)
@@ -3204,6 +3461,7 @@ mod tests {
             Code::NoteTooLong,
             Code::TitleBlockPropertyUnset,
             Code::ReleaseBranchMissing,
+            Code::ImportFootprintKept,
         ] {
             assert!(keys(c).is_some(), "{c:?}");
         }

@@ -307,7 +307,8 @@ pub struct FeatureFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face: Option<String>,
     /// A sketch on a face: a vertex for its origin (`""` for the default,
-    /// the part origin projected onto the face).
+    /// the part origin projected onto the face; `"centre"` for the centre
+    /// of the face's box).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub face_origin: Option<String>,
     /// A sketch on a face: a straight edge for its `x` (`""` for the
@@ -1070,6 +1071,11 @@ pub enum Request {
         /// `ensure_empties_part`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         empty: bool,
+        /// Write every declared feature even if it would change nothing
+        /// (#1944, design 1685); one feature's own `allow_no_effect` says
+        /// it for that feature alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_no_effect: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         props: Option<Map<String, Value>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1098,6 +1104,11 @@ pub enum Request {
         /// be, sizes and all.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// Write it even if it would change nothing (#1944, design 1685):
+        /// without it, a feature every tool of which missed its targets
+        /// or lay inside them is refused `operation_no_effect`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_no_effect: bool,
     },
     #[serde(rename = "feature.edit")]
     FeatureEdit {
@@ -1121,6 +1132,11 @@ pub enum Request {
         /// be, sizes and all.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// Write it even if it would change nothing (#1944, design 1685):
+        /// without it, a feature every tool of which missed its targets
+        /// or lay inside them is refused `operation_no_effect`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        allow_no_effect: bool,
     },
     #[serde(rename = "feature.delete")]
     FeatureDelete {
@@ -3829,6 +3845,7 @@ mod tests {
                 },
                 expected_revision: None,
                 dry_run: false,
+                allow_no_effect: false,
             },
             Request::FeatureAdd {
                 part: "p".into(),
@@ -3843,6 +3860,7 @@ mod tests {
                 position: Position::default(),
                 expected_revision: None,
                 dry_run: false,
+                allow_no_effect: false,
             },
             Request::FeatureAdd {
                 part: "p".into(),
@@ -3857,6 +3875,7 @@ mod tests {
                 position: Position::default(),
                 expected_revision: None,
                 dry_run: true,
+                allow_no_effect: false,
             },
             Request::FeatureMove {
                 part: "p".into(),

@@ -40,8 +40,8 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     // A board only documents were written under kept its state: what it
     // finds now it found before (ryueda 20.E), so its delta is empty.
     for id in session.dry_same() {
-        if let Some(now) = drc::now(session, &id) {
-            befores.push((id, now.into_iter().map(Arc::new).collect()));
+        if let Ok(c) = session.board_check(&id) {
+            befores.push((id, c.uncapped()));
         }
     }
     drop(gathering);
@@ -60,7 +60,11 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             Ok(c) => {
                 let sets = crate::profile::stage("checks.sets");
                 let was: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
-                let is: BTreeSet<&str> = c.findings.iter().map(|f| f.id.as_str()).collect();
+                // Both sides past the cap too (#1358): a finding the cap
+                // cut before and lists now wasn't added, and one it cuts
+                // now wasn't removed.
+                let all = c.uncapped();
+                let is: BTreeSet<&str> = all.iter().map(|f| f.id.as_str()).collect();
                 let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
                 let mut added: Vec<Finding> = c
                     .findings

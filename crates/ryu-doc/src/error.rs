@@ -506,6 +506,12 @@ pub enum Code {
     /// Import: a footprint a symbol names, or a model a footprint names,
     /// that isn't where the import was told to look (a warning).
     ImportUnresolved,
+    /// Import (a warning): a footprint the import brings under a library
+    /// footprint's ID, with other geometry, while components the import
+    /// doesn't write use the library's: that one is kept, the new one
+    /// imported beside it (`footprint`, `kept_as`, `components`;
+    /// ryueda-release 3p2.D, #1737).
+    ImportFootprintKept,
     /// Import: a KiCad file in a format newer than KiCad 10's, read as far
     /// as ryueda knows it (a warning).
     ImportVersionNewer,
@@ -578,6 +584,10 @@ pub enum Code {
     /// counted (a warning; details `source`, `item`, `layer`, `reason`,
     /// `count`).
     ImportFeatureDropped,
+    /// Import: IPC-2581 vias the file leaves on no net, each given the one
+    /// net whose copper (a pad, a track or an area) touches its pad (a
+    /// note; details `source`, `item`, `count`; ryueda-release 4, #1520).
+    ImportViaNetInferred,
     /// Import: an EDIF design and its IPC-2581 board disagree: a part with
     /// no component of its designator, or a component with no part (a
     /// warning; details `source`, `item`, `side`: `design` or `board`).
@@ -1320,6 +1330,13 @@ pub enum Code {
     /// 1392); `merge status`'s kind, listed under `warnings` with the
     /// repairs `drop_ours` and `drop_theirs`. It never blocks the commit.
     ComponentRedundant,
+    /// ryueda: two library components both sides of a merge added under
+    /// their own IDs, one part (equal `libcomp::identity`; ryueda 23.F,
+    /// #1616); `merge status`'s kind, listed under `warnings` with the
+    /// repairs `keep_ours` and `keep_theirs`, each deleting the other
+    /// side's file and pointing its users at the kept ID. It never blocks
+    /// the commit.
+    SamePart,
     /// ryueda: a design's board has no official release whose content is
     /// its current content (design 1035); a problem of
     /// `release_not_ready`, never a `check` fault.
@@ -1532,6 +1549,9 @@ pub enum Code {
     BoardRoomNotFound,
     /// A rule scope's `part_class` that the rules don't define (ryueda 16.E).
     PartClassNotFound,
+    /// A rule scope's `via_style` that no rule of the file defines
+    /// (ryueda 16.F).
+    ViaStyleNotFound,
     /// ryueda library finding (a warning): a library component with a
     /// `jumper` whose category isn't `jumper` (ryueda 16.E).
     LibcompJumperNotJumper,
@@ -1596,6 +1616,53 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via spanning two layers that the
     /// board's layer pairs don't list (ryueda 16.D).
     DrcLayerPair,
+    /// ryueda DRC finding (an error): a track on a copper layer its net's
+    /// routing layers don't allow (ryueda 16.F).
+    RouteLayer,
+    /// ryueda DRC finding (an error): a via matching none of its net's
+    /// via styles (ryueda 16.F).
+    DrcViaStyle,
+    /// ryueda DRC finding (a warning): a net holding more vias than its
+    /// rule's `vias_max` (ryueda 16.F).
+    RouteViaCount,
+    /// ryueda DRC finding (a warning): a track turning in a way its
+    /// corners rule doesn't allow (ryueda 16.F).
+    RouteCorner,
+    /// ryueda DRC finding (a warning): a net whose routing breaks its
+    /// topology rule's kind or order (ryueda 16.F).
+    RouteTopology,
+    /// ryueda DRC finding (a warning): a load hanging off its daisy-chain or
+    /// fly-by net's chain by more than its `stub_max_nm` (ryueda 16.F).
+    RouteStub,
+    /// ryueda DRC finding (a warning): a net running longer on the outer copper
+    /// layers than its `exposed_max_nm` (ryueda 16.F).
+    RouteExposed,
+    /// ryueda DRC finding (a warning): two nets' tracks running side by side,
+    /// within a parallel rule's gap, longer than it allows (ryueda 16.F).
+    RouteParallel,
+    /// ryueda DRC finding (a warning): a via's plated barrel left past the last
+    /// layer its net meets it on, longer than its `via_stub_max_nm` (ryueda 16.F).
+    ViaStub,
+    /// ryueda DRC finding (an error): a net of a class whose length rule bounds
+    /// its delay slower, quicker or further from the class's slowest than the
+    /// rule allows, or whose delay is uncertain (a dielectric with no εr; ryueda 16.F).
+    DrcDelay,
+    /// ryueda DRC finding (a warning): a pair whose halves' delays from the start
+    /// differ, where both turn, by more than its phase_max_ps (ryueda 16.F).
+    DrcPairPhase,
+    /// ryueda DRC finding (an error): two nets' copper nearer over an outer layer's
+    /// surface, round the board's cut-outs, than their creepage_nm (ryueda 16.F).
+    DrcCreepage,
+    /// ryueda DRC finding (an error): a test point breaking its testpoint
+    /// style: its size, side, grid, distance to the edge or another part,
+    /// sitting under a part, or two too close (ryueda 16.G).
+    TestpointStyle,
+    /// ryueda DRC finding (a warning): a net its testpoint_required rule
+    /// asks a test point of (or one near each end) without one (ryueda 16.G).
+    TestpointMissing,
+    /// ryueda DRC finding (a warning): a net holding more test points than
+    /// its testpoint_max (ryueda 16.G).
+    TestpointExtra,
     /// ryueda DRC finding (a warning): a track leaving an SMD pad that
     /// bends before its straight run is long enough (ryueda 16.D).
     SmdToCorner,
@@ -2072,6 +2139,36 @@ pub enum Code {
     /// ryueda finding (an error, waivable): a pair's TDT skew past its
     /// rule (`details.channel`, `details.skew_ps`, `details.max_ps`).
     SiSkew,
+    /// ryueda finding (an error, waivable; ryueda 16.G): a driven
+    /// channel's far end peaks over its settled top by more than its
+    /// limit, millionths of the settled step (`details.channel`,
+    /// `details.measured`, `details.limit`, `details.unit`).
+    SiOvershoot,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// rings back under its top after the peak by more than its limit,
+    /// millionths of the settled step (`details.channel`,
+    /// `details.measured`, `details.limit`, `details.unit`).
+    SiUndershoot,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// settles under its top limit, millionths of the drive's swing
+    /// (`details.channel`, `details.measured`, `details.limit`,
+    /// `details.unit`).
+    SiSignalTop,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// settles over its base limit, millionths of the drive's swing
+    /// (`details.channel`, `details.measured`, `details.limit`,
+    /// `details.unit`).
+    SiSignalBase,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// crosses half its step later than its flight limit after the
+    /// driver's, or never (`details.channel`, `details.measured`,
+    /// `details.limit`, `details.unit`, `details.reason`).
+    SiFlightTime,
+    /// ryueda finding (an error, waivable): a driven channel's far end
+    /// rises 10 to 90 % slower than its slope limit, or never
+    /// (`details.channel`, `details.measured`, `details.limit`,
+    /// `details.unit`, `details.reason`).
+    SiSlope,
     /// ryueda finding (an error): a channel's net not routed from end to
     /// end, so it isn't simulated (`details.channel`, `details.net`).
     SiOpen,
@@ -2453,6 +2550,7 @@ impl Code {
         Code::ImportLayerUnmapped,
         Code::ImportModelSkipped,
         Code::ImportUnresolved,
+        Code::ImportFootprintKept,
         Code::ImportVersionNewer,
         Code::ImportExists,
         Code::ImportNotFound,
@@ -2475,6 +2573,7 @@ impl Code {
         Code::ImportScopeAmbiguous,
         Code::ImportShapeAsPour,
         Code::ImportFeatureDropped,
+        Code::ImportViaNetInferred,
         Code::ImportJoinMissing,
         Code::WatchUnavailable,
         Code::MemoryBudgetTooSmall,
@@ -2705,6 +2804,7 @@ impl Code {
         Code::LayoutWhole,
         Code::BoardRedundant,
         Code::ComponentRedundant,
+        Code::SamePart,
         Code::BoardNotReleased,
         Code::BoardDrcError,
         Code::ComponentNotReleased,
@@ -2783,6 +2883,7 @@ impl Code {
         Code::BoardClassNotFound,
         Code::BoardRoomNotFound,
         Code::PartClassNotFound,
+        Code::ViaStyleNotFound,
         Code::LibcompJumperNotJumper,
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
@@ -2805,6 +2906,21 @@ impl Code {
         Code::CopperAcuteAngle,
         Code::CopperSliver,
         Code::DrcLayerPair,
+        Code::RouteLayer,
+        Code::DrcViaStyle,
+        Code::RouteViaCount,
+        Code::RouteCorner,
+        Code::RouteTopology,
+        Code::RouteStub,
+        Code::RouteExposed,
+        Code::RouteParallel,
+        Code::ViaStub,
+        Code::DrcDelay,
+        Code::DrcPairPhase,
+        Code::DrcCreepage,
+        Code::TestpointStyle,
+        Code::TestpointMissing,
+        Code::TestpointExtra,
         Code::SmdToCorner,
         Code::SmdNeck,
         Code::SmdEntry,
@@ -2947,6 +3063,12 @@ impl Code {
         Code::SiInsertionLoss,
         Code::SiStub,
         Code::SiSkew,
+        Code::SiOvershoot,
+        Code::SiUndershoot,
+        Code::SiSignalTop,
+        Code::SiSignalBase,
+        Code::SiFlightTime,
+        Code::SiSlope,
         Code::SiOpen,
         Code::SiOutOfRange,
         Code::SiNotPassive,
@@ -3386,6 +3508,15 @@ mod tests {
     }
 
     #[test]
+    fn ryueda_3p2d_codes() {
+        let c = Code::ImportFootprintKept;
+        assert_eq!(json!(c), json!("import_footprint_kept"));
+        assert_eq!(c.exit_code(), 1);
+        assert!(Code::ALL.contains(&c), "{c:?} in ALL");
+        assert!(c.keys().is_some(), "{c:?} declares its details");
+    }
+
+    #[test]
     fn ryueda_3p2c_codes() {
         for (c, s) in [
             (Code::NetAmbiguous, "net_ambiguous"),
@@ -3607,6 +3738,21 @@ mod tests {
             (Code::CopperAcuteAngle, "copper_acute_angle"),
             (Code::CopperSliver, "copper_sliver"),
             (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::RouteLayer, "route_layer"),
+            (Code::DrcViaStyle, "drc_via_style"),
+            (Code::RouteViaCount, "route_via_count"),
+            (Code::RouteCorner, "route_corner"),
+            (Code::RouteTopology, "route_topology"),
+            (Code::RouteStub, "route_stub"),
+            (Code::RouteExposed, "route_exposed"),
+            (Code::RouteParallel, "route_parallel"),
+            (Code::ViaStub, "via_stub"),
+            (Code::DrcDelay, "drc_delay"),
+            (Code::DrcPairPhase, "drc_pair_phase"),
+            (Code::DrcCreepage, "drc_creepage"),
+            (Code::TestpointStyle, "testpoint_style"),
+            (Code::TestpointMissing, "testpoint_missing"),
+            (Code::TestpointExtra, "testpoint_extra"),
             (Code::SmdToCorner, "smd_to_corner"),
             (Code::SmdNeck, "smd_neck"),
             (Code::SmdEntry, "smd_entry"),
@@ -3769,6 +3915,12 @@ mod tests {
             (Code::SiInsertionLoss, "si_insertion_loss"),
             (Code::SiStub, "si_stub"),
             (Code::SiSkew, "si_skew"),
+            (Code::SiOvershoot, "si_overshoot"),
+            (Code::SiUndershoot, "si_undershoot"),
+            (Code::SiSignalTop, "si_signal_top"),
+            (Code::SiSignalBase, "si_signal_base"),
+            (Code::SiFlightTime, "si_flight_time"),
+            (Code::SiSlope, "si_slope"),
             (Code::SiOpen, "si_open"),
             (Code::SiOutOfRange, "si_out_of_range"),
             (Code::SiNotPassive, "si_not_passive"),
@@ -3788,8 +3940,26 @@ mod tests {
             Code::SiSkew,
             Code::SiOpen,
             Code::SiOutOfRange,
+            Code::SiOvershoot,
+            Code::SiUndershoot,
+            Code::SiSignalTop,
+            Code::SiSignalBase,
+            Code::SiFlightTime,
+            Code::SiSlope,
         ] {
             assert!(has(c, "channel"), "{c:?} names its channel");
+        }
+        for c in [
+            Code::SiOvershoot,
+            Code::SiUndershoot,
+            Code::SiSignalTop,
+            Code::SiSignalBase,
+            Code::SiFlightTime,
+            Code::SiSlope,
+        ] {
+            for k in ["measured", "limit", "unit"] {
+                assert!(has(c, k), "{c:?} names its {k}");
+            }
         }
         for c in [
             Code::SiTouchstoneParse,
@@ -3906,6 +4076,7 @@ mod tests {
             (Code::JumperStateMismatch, "jumper_state_mismatch"),
             (Code::BoardRoomNotFound, "board_room_not_found"),
             (Code::PartClassNotFound, "part_class_not_found"),
+            (Code::ViaStyleNotFound, "via_style_not_found"),
             (Code::LibcompJumperNotJumper, "libcomp_jumper_not_jumper"),
         ] {
             assert_eq!(json!(c), json!(s));
@@ -4518,6 +4689,7 @@ mod tests {
             (Code::LayoutWhole, "layout_whole"),
             (Code::BoardRedundant, "board_redundant"),
             (Code::ComponentRedundant, "component_redundant"),
+            (Code::SamePart, "same_part"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);
@@ -4579,6 +4751,7 @@ mod tests {
             ),
             (Code::ImportShapeAsPour, "import_shape_as_pour"),
             (Code::ImportFeatureDropped, "import_feature_dropped"),
+            (Code::ImportViaNetInferred, "import_via_net_inferred"),
             (Code::ImportJoinMissing, "import_join_missing"),
             (Code::ImportScopeAmbiguous, "import_scope_ambiguous"),
         ] {

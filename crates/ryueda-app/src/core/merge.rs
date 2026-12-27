@@ -289,6 +289,7 @@ fn label(repair: &str) -> String {
         "keep_both" => "Keep both".to_owned(),
         "drop_ours" => "Drop ours".to_owned(),
         "drop_theirs" => "Drop theirs".to_owned(),
+        "same_part" => "Same part".to_owned(),
         other => {
             let mut c = other.chars();
             c.next()
@@ -335,10 +336,11 @@ fn plan(c: &Value, r: &Value) -> Vec<String> {
         // Board repairs (plan 14.C): each file written, as the status planned.
         "keep_ours" | "keep_theirs" | "unplace" | "drop_ours" | "drop_theirs" => {
             for w in r["writes"].as_array().into_iter().flatten() {
-                let verb = if w["change"] == "restored" {
-                    "restores"
-                } else {
-                    "removes"
+                // A same_part repair's users name the kept ID (#1616).
+                let verb = match w["change"].as_str() {
+                    Some("restored") => "restores",
+                    Some("changed") => "rewrites",
+                    _ => "removes",
                 };
                 out.push(format!("{verb} {}", text(&w["path"])));
             }
@@ -432,6 +434,10 @@ fn row(c: &Value) -> Row {
             "A warning: it never blocks the commit. Drop one side's copy of the part (its placements and tracks go with it), or keep both."
                 .to_owned(),
         ),
+        "same_part" => Some(
+            "A warning: it never blocks the commit. Both sides made this library component under their own IDs: keep one, and the other's users name it."
+                .to_owned(),
+        ),
         "board_redundant" => Some(
             "A warning: it never blocks the commit. Drop one side's copper, or leave both."
                 .to_owned(),
@@ -477,7 +483,12 @@ pub fn rows(status: &Value) -> Vec<Row> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|w| w["kind"] == "board_redundant" || w["kind"] == "component_redundant");
+        .filter(|w| {
+            matches!(
+                w["kind"].as_str(),
+                Some("board_redundant" | "component_redundant" | "same_part")
+            )
+        });
     status["conflicts"]
         .as_array()
         .into_iter()
@@ -1146,6 +1157,32 @@ pub(crate) mod tests {
             "{:?}",
             r.actions[0].plan
         );
+    }
+
+    #[test]
+    fn a_same_part_warning_is_a_row_with_its_keeps() {
+        let mut s = status();
+        s["warnings"] = json!([{"id": "same_part:tp/tp_ss", "kind": "same_part",
+            "files": ["library/components/tp.json", "library/components/tp_ss.json"],
+            "concerns": {"components": {"ours": "tp", "theirs": "tp_ss"}},
+            "cause": "both", "message": "both sides added the same part …", "choices": [],
+            "repairs": [{"id": "keep_ours", "keep": "tp", "drop": "tp_ss", "summary": "s", "writes": [
+                {"path": "library/components/tp_ss.json", "change": "removed"},
+                {"path": "blocks/top/components/r8.json", "change": "changed"}]}]}]);
+        let rows = rows(&s);
+        let r = rows.iter().find(|r| r.kind == "same_part").unwrap();
+        assert_eq!(r.actions[0].label, "Keep ours");
+        for want in [
+            "removes library/components/tp_ss.json",
+            "rewrites blocks/top/components/r8.json",
+        ] {
+            assert!(
+                r.actions[0].plan.iter().any(|l| l == want),
+                "{want}: {:?}",
+                r.actions[0].plan
+            );
+        }
+        assert!(r.hint.is_some());
     }
 
     #[test]

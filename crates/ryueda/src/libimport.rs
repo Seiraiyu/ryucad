@@ -193,6 +193,10 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
     let lib = p.library(&alias)?;
     // The files that differ from what the library holds.
     let files = session.snapshot();
+    // A footprint whose file would change while components this import
+    // doesn't write use it is kept, and the import's own goes beside it
+    // under a free ID, its components taking that one (#1737).
+    let planned = keep_used_footprints(lib, &files, &alias, planned, &mut notices);
     let mut writes: Vec<(String, Arc<[u8]>)> = Vec::new();
     let mut tallies: BTreeMap<ObjKind, Tally> = BTreeMap::new();
     for pl in &planned {
@@ -315,4 +319,98 @@ pub fn finish(session: &mut Session, plan: Plan, dry_run: bool, gate: &Gate) -> 
         out["models"]["found"] = json!(models_found);
     }
     Ok(out)
+}
+
+/// [`finish`]'s guard for used footprints: each planned footprint whose
+/// file differs from the library's, while a library component this import
+/// doesn't write uses the library's, gets a free ID instead (`<id>-2`), and
+/// the import's components that name it take the new ID; an
+/// `import_footprint_kept` warning says which (#1737). Identical bytes, or
+/// a footprint only this import's components use, update in place as
+/// before.
+fn keep_used_footprints(
+    lib: &Library,
+    files: &ryu_session::fresh::Files,
+    alias: &str,
+    mut planned: Vec<Planned>,
+    notices: &mut Vec<Fault>,
+) -> Vec<Planned> {
+    let ours: BTreeSet<Id> = planned
+        .iter()
+        .filter(|p| p.kind == ObjKind::Libcomp)
+        .map(|p| p.id.clone())
+        .collect();
+    let mut taken: BTreeSet<String> = planned
+        .iter()
+        .filter(|p| p.kind == ObjKind::Footprint)
+        .map(|p| p.id.to_string())
+        .collect();
+    let mut renamed: BTreeMap<Id, Id> = BTreeMap::new();
+    for pl in planned.iter_mut().filter(|p| p.kind == ObjKind::Footprint) {
+        let path = lib.path(pl.kind, &pl.id);
+        match files.get(&path) {
+            Some(b) if **b != *pl.text.as_bytes() => {}
+            _ => continue,
+        }
+        let users: Vec<String> = lib
+            .components
+            .iter()
+            .filter(|(id, _)| !ours.contains(*id))
+            .filter(|(_, c)| {
+                c.item.as_ref().is_ok_and(|c| {
+                    c.footprints
+                        .iter()
+                        .any(|u| u.footprint.library.is_none() && u.footprint.id == pl.id)
+                })
+            })
+            .map(|(id, _)| ref_text(alias, ObjKind::Libcomp, id))
+            .collect();
+        if users.is_empty() {
+            continue;
+        }
+        let new = name::free(pl.id.as_str(), |s| {
+            taken.contains(s) || lib.footprints.contains_key(s)
+        });
+        taken.insert(new.to_string());
+        let (old_ref, new_ref) = (
+            ref_text(alias, ObjKind::Footprint, &pl.id),
+            ref_text(alias, ObjKind::Footprint, &new),
+        );
+        notices.push(
+            Fault::warning(
+                Code::ImportFootprintKept,
+                format!(
+                    "{old_ref} differs from the footprint the import brings, and {} use it: kept, and the import's is {new_ref}",
+                    users.join(", ")
+                ),
+            )
+            .with("footprint", &old_ref)
+            .with("kept_as", &new_ref)
+            .with("components", &users),
+        );
+        renamed.insert(pl.id.clone(), new.clone());
+        pl.id = new;
+    }
+    if renamed.is_empty() {
+        return planned;
+    }
+    for pl in planned.iter_mut().filter(|p| p.kind == ObjKind::Libcomp) {
+        let mut v: Value = serde_json::from_str(&pl.text).expect("planned as JSON");
+        let mut changed = false;
+        if let Some(uses) = v.get_mut("footprints").and_then(Value::as_array_mut) {
+            for u in uses {
+                let f = &mut u["footprint"];
+                if f.get("library").is_none()
+                    && let Some(new) = f["id"].as_str().and_then(|id| renamed.get(id))
+                {
+                    f["id"] = json!(new.as_str());
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            pl.text = crate::canonical::to_string(&v);
+        }
+    }
+    planned
 }

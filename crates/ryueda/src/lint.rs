@@ -416,8 +416,8 @@ fn tried(p: &Project, prefs: &Prefs) -> Value {
             b,
             built: &laid.built,
         };
-        let (f0, s0) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &now);
-        let (f1, s1) = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs);
+        let (f0, s0) = crate::schem::lint(&laid, &now);
+        let (f1, s1) = crate::schem::lint(&laid, prefs);
         let same = |a: &ryusch::lint::Finding, b: &ryusch::lint::Finding| {
             a.code == b.code && a.sheet == b.sheet && a.refs == b.refs
         };

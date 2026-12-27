@@ -1,0 +1,43 @@
+{
+  "design": "pico",
+  "format": 1,
+  "kind": "ryueda.board",
+  "name": "pico",
+  "outline": {
+    "edges": [
+      {
+        "to": [
+          52000000,
+          0
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          52000000,
+          22000000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          0,
+          22000000
+        ],
+        "type": "line"
+      },
+      {
+        "to": [
+          0,
+          0
+        ],
+        "type": "line"
+      }
+    ],
+    "start": [
+      0,
+      0
+    ]
+  },
+  "preset": "jlc-4l"
+}

@@ -4,6 +4,7 @@
 
 use crate::geom::{GRID, Nm, Point, Side};
 use crate::input::{Block, Fill, Graphic, Net, NetKind, Part, PartKind, Pin, PinKind};
+use std::collections::BTreeMap;
 
 const MIL: Nm = 25_400;
 
@@ -1378,4 +1379,196 @@ pub fn seeded_harness_block(seed: u64) -> Block {
     let bytes = [0; 4].map(|_: usize| (r.draw() % 256) as usize);
     add_harness_case(&mut block, bytes);
     block
+}
+
+/// `block` with its nets' keys permuted (ryueda 23.F, #1747): the rails
+/// among themselves and the signal nets among themselves, each net moved
+/// in `nets` to the place of the net whose key it takes, and every index
+/// that names a net (pins, layers, buses, harnesses) following it.
+/// Ports keep theirs (a port's net key is its port part's key too). Each
+/// permuted key is given a fresh form (`~<key>`, `rail:~<id>`) no part
+/// or sheet is named, so mapping a layout back can't touch anything else;
+/// the fresh forms keep the keys' order within each group. Answers the
+/// block and the map from each new key to its net's old one.
+pub fn net_keys_permuted(block: &Block, seed: u64) -> (Block, BTreeMap<String, String>) {
+    let mut rng = Rng::new(seed ^ 0x06d3_1747);
+    let group = |k: &str| {
+        if k.starts_with("port:") {
+            None
+        } else if k.starts_with("rail:") {
+            Some(0)
+        } else {
+            Some(1)
+        }
+    };
+    let n = block.nets.len();
+    let mut sigma: Vec<usize> = (0..n).collect();
+    for g in [0, 1] {
+        let at: Vec<usize> = (0..n)
+            .filter(|i| group(&block.nets[*i].key) == Some(g))
+            .collect();
+        let mut to = at.clone();
+        for i in (1..to.len()).rev() {
+            let j = rng.below(i as u64 + 1) as usize;
+            to.swap(i, j);
+        }
+        for (a, b) in at.iter().zip(&to) {
+            sigma[*a] = *b;
+        }
+    }
+    let fresh = |k: &str| match k.strip_prefix("rail:") {
+        Some(id) => format!("rail:~{id}"),
+        None if k.starts_with("port:") => k.to_owned(),
+        None => format!("~{k}"),
+    };
+    let mut nets = block.nets.clone();
+    let mut back = BTreeMap::new();
+    for (i, net) in block.nets.iter().enumerate() {
+        let mut x = net.clone();
+        x.key = fresh(&block.nets[sigma[i]].key);
+        if x.key != net.key {
+            back.insert(x.key.clone(), net.key.clone());
+        }
+        nets[sigma[i]] = x;
+    }
+    let forward: BTreeMap<String, String> =
+        back.iter().map(|(n, o)| (o.clone(), n.clone())).collect();
+    let mut b = block.clone();
+    b.nets = nets;
+    for p in &mut b.parts {
+        for pin in &mut p.pins {
+            pin.net = pin.net.map(|k| sigma[k]);
+            for l in &mut pin.layers {
+                *l = l.map(|k| sigma[k]);
+            }
+        }
+    }
+    for bus in &mut b.buses {
+        for m in &mut bus.members {
+            *m = sigma[*m];
+        }
+    }
+    for h in &mut b.harnesses {
+        for (_, m) in &mut h.leaves {
+            *m = sigma[*m];
+        }
+    }
+    let ins = |i: &crate::layout::Instruction| -> crate::layout::Instruction {
+        let mut v = serde_json::to_value(i).unwrap();
+        keys_mapped(&mut v, &forward);
+        serde_json::from_value(v).unwrap()
+    };
+    for i in b.instructions.values_mut() {
+        *i = ins(i);
+    }
+    for i in &mut b.moves {
+        *i = ins(i);
+    }
+    for d in &mut b.derived {
+        d.instruction = ins(&d.instruction);
+    }
+    if let Some(l) = &mut b.previous {
+        let mut v = serde_json::to_value(&*l).unwrap();
+        keys_mapped(&mut v, &forward);
+        *l = serde_json::from_value(v).unwrap();
+    }
+    (b, back)
+}
+
+/// Every string in `v`, and every object member's name, that `map` names,
+/// replaced by what it maps to.
+pub fn keys_mapped(v: &mut serde_json::Value, map: &BTreeMap<String, String>) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            if let Some(t) = map.get(s.as_str()) {
+                *s = t.clone();
+            }
+        }
+        Value::Array(a) => {
+            for x in a {
+                keys_mapped(x, map);
+            }
+        }
+        Value::Object(o) => {
+            let old = std::mem::take(o);
+            for (k, mut x) in old {
+                keys_mapped(&mut x, map);
+                o.insert(map.get(&k).cloned().unwrap_or(k), x);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether `b` with its net keys permuted by `seed` draws and lints as
+/// `b` does, keys mapped back; else the first thing that differs.
+pub fn permuted_draws_the_same(b: &Block, seed: u64) -> Result<(), String> {
+    let (p, back) = net_keys_permuted(b, seed);
+    let one = crate::engine::lay_out(b).map_err(|e| format!("{e:?}"));
+    let two = crate::engine::lay_out(&p).map_err(|e| format!("{e:?}"));
+    let (one, two) = match (one, two) {
+        (Ok(a), Ok(b)) => (a, b),
+        (a, b) => {
+            return if a.is_err() == b.is_err() {
+                Ok(())
+            } else {
+                Err(format!("one refused: {:?} / {:?}", a.err(), b.err()))
+            };
+        }
+    };
+    let json = |v: serde_json::Value| -> serde_json::Value {
+        let mut v = v;
+        keys_mapped(&mut v, &back);
+        v
+    };
+    let a = serde_json::to_value(&one.layout).unwrap();
+    let c = json(serde_json::to_value(&two.layout).unwrap());
+    if a != c {
+        let a = a.as_object().cloned().unwrap_or_default();
+        let c = c.as_object().cloned().unwrap_or_default();
+        let moved: Vec<&String> = a
+            .keys()
+            .chain(c.keys())
+            .filter(|k| a.get(*k) != c.get(*k))
+            .collect();
+        return Err(format!("the layouts differ in {moved:?}"));
+    }
+    let (f1, s1) = crate::lint::lint(b, &one);
+    let (f2, s2) = crate::lint::lint(&p, &two);
+    if s1 != s2 {
+        return Err(format!(
+            "the scores differ: {:?} / {:?}",
+            s1.iter().map(|s| s.score).collect::<Vec<_>>(),
+            s2.iter().map(|s| s.score).collect::<Vec<_>>()
+        ));
+    }
+    // The same findings: each one's refs, and the list, in an order of
+    // their own (lint lists them by key, and the keys differ).
+    let set = |v: serde_json::Value| -> Vec<String> {
+        let mut out: Vec<String> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| {
+                let mut f = f.clone();
+                if let Some(r) = f["refs"].as_array_mut() {
+                    r.sort_by_key(|x| x.to_string());
+                }
+                f.to_string()
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let (g1, g2) = (
+        set(serde_json::to_value(&f1).unwrap()),
+        set(json(serde_json::to_value(&f2).unwrap())),
+    );
+    if g1 != g2 {
+        let only: Vec<&String> = g1.iter().filter(|f| !g2.contains(f)).collect();
+        let other: Vec<&String> = g2.iter().filter(|f| !g1.contains(f)).collect();
+        return Err(format!("the findings differ: {only:?} / {other:?}"));
+    }
+    Ok(())
 }

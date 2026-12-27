@@ -5,7 +5,7 @@
 //! field to edit it in any unit, what the edit would add to and take off
 //! the board's DRC, and Apply.
 
-use crate::core::rules::{Node, member_edit, mm};
+use crate::core::rules::{Control, Node, member_edit, mm};
 use crate::core::window::Window;
 use eframe::egui;
 use std::time::Instant;
@@ -24,9 +24,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
                 .max_height(ui.available_height() * 0.4)
                 .show(ui, |ui| tree(ui, w));
             ui.separator();
-            egui::ScrollArea::both()
-                .id_salt("rules-page")
-                .show(ui, |ui| page(ui, w));
+            page_area(ui, w);
             return;
         }
         ui.horizontal_top(|ui| {
@@ -38,9 +36,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
             });
             ui.separator();
             ui.vertical(|ui| {
-                egui::ScrollArea::both()
-                    .id_salt("rules-page")
-                    .show(ui, |ui| page(ui, w));
+                page_area(ui, w);
             });
         });
     });
@@ -52,6 +48,9 @@ const TREE_WIDTH: f32 = 180.0;
 /// About what a rule set's rows take: a label, the field, what it
 /// resolves to and its floor.
 const PAGE_WIDTH: f32 = 420.0;
+/// A rule row's value field or choice: one width for both, so the grid
+/// keeps its Resolved and Floor columns inside the tile.
+const VALUE_WIDTH: f32 = 64.0;
 
 fn tree(ui: &mut egui::Ui, w: &mut Window) {
     new_rule(ui, w);
@@ -62,6 +61,18 @@ fn tree(ui: &mut egui::Ui, w: &mut Window) {
         if ui.selectable_label(chosen, title).clicked() {
             w.rules.choose(node);
         }
+    }
+}
+
+/// The chosen page: a rule set's scrolls its rows itself, under its
+/// pinned Apply; every other page scrolls whole.
+fn page_area(ui: &mut egui::Ui, w: &mut Window) {
+    if matches!(w.rules.chosen, Some(Node::Board | Node::Class(_))) {
+        page(ui, w);
+    } else {
+        egui::ScrollArea::both()
+            .id_salt("rules-page")
+            .show(ui, |ui| page(ui, w));
     }
 }
 
@@ -84,59 +95,17 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
 fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     let unit = w.unit;
     let rows = w.rules.page(n);
-    let mut edited = false;
-    egui::Grid::new("rules-rows")
-        .striped(true)
-        .num_columns(5)
-        .show(ui, |ui| {
-            ui.strong("Rule");
-            ui.strong("Value");
-            ui.strong("Resolved");
-            ui.strong("Floor");
-            ui.end_row();
-            for row in &rows {
-                ui.label(&row.label);
-                let mut text = w
-                    .rules
-                    .edits
-                    .get(&row.key)
-                    .cloned()
-                    .unwrap_or_else(|| row.written.map(mm).unwrap_or_default());
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut text)
-                        .desired_width(90.0)
-                        .hint_text("unset"),
-                );
-                r.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, row.label.clone())
-                });
-                edited |= r.changed();
-                ui.label(match row.resolved {
-                    Some(v) => format!("{} ({})", mm(v), row.source),
-                    None => "—".to_owned(),
-                });
-                w.rules.edits.insert(row.key.clone(), text.clone());
-                ui.weak(row.floor.map(mm).unwrap_or_default());
-                if let Some(why) = w.rules.local_fault(row, &text, unit) {
-                    ui.colored_label(ui.visuals().error_fg_color, why);
-                }
-                ui.end_row();
-            }
-        });
-    // Rows the person didn't touch aren't edits.
+    // The preview, Apply and Revert, and a class's members stay above the
+    // rows, which scroll on their own: the catalogue's rows run past the
+    // tile (23.F review), and nothing that writes may need a scroll.
+    // Untouched rows aren't edits before the pinned part is drawn either,
+    // or it would show "Checking…" for a frame and move the rows.
     w.rules.edits.retain(|k, t| {
         rows.iter()
             .find(|r| r.key == *k)
-            .is_none_or(|r| r.written.map(mm).unwrap_or_default() != *t)
+            .is_none_or(|r| r.shown != *t)
     });
-    if edited {
-        w.rules_edited(Instant::now());
-    }
-    ui.separator();
     preview(ui, w);
-    if let Node::Class(id) = n {
-        class_extras(ui, w, id);
-    }
     let faults = rows.iter().any(|r| {
         w.rules
             .edits
@@ -161,6 +130,121 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
             w.rules.preview = None;
         }
     });
+    if let Node::Class(id) = n {
+        class_extras(ui, w, id);
+    }
+    ui.separator();
+    let mut edited = false;
+    egui::ScrollArea::both()
+        .id_salt("rules-rows-scroll")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new("rules-rows")
+                .striped(true)
+                .num_columns(5)
+                // The catalogue's longest labels wrap rather than push Resolved
+                // and Floor off the tile (23.F review).
+                .max_col_width(150.0)
+                .show(ui, |ui| {
+                    ui.strong("Rule");
+                    ui.strong("Value");
+                    ui.strong("Resolved");
+                    ui.strong("Floor");
+                    ui.end_row();
+                    let mut form: Option<&str> = None;
+                    for row in &rows {
+                        // A structured rule's fields under its heading (ryueda 23.F).
+                        if row.form.as_deref() != form {
+                            form = row.form.as_deref();
+                            if let Some(f) = form {
+                                ui.strong(f.replace('_', " "));
+                                ui.end_row();
+                            }
+                        }
+                        ui.label(&row.label);
+                        let mut text = w
+                            .rules
+                            .edits
+                            .get(&row.key)
+                            .cloned()
+                            .unwrap_or_else(|| row.shown.clone());
+                        match &row.control {
+                            Control::Choice(values) => {
+                                let before = text.clone();
+                                let shown = if text.is_empty() {
+                                    "unset"
+                                } else {
+                                    text.as_str()
+                                }
+                                .to_owned();
+                                // As narrow as a text field, so the Resolved and
+                                // Floor columns stay on the tile (23.F review).
+                                let r = egui::ComboBox::from_id_salt(("rule", row.key.as_str()))
+                                    .width(VALUE_WIDTH)
+                                    .truncate()
+                                    .selected_text(shown)
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut text, String::new(), "unset");
+                                        for v in values {
+                                            ui.selectable_value(&mut text, v.clone(), v);
+                                        }
+                                    });
+                                let label = row.label.clone();
+                                r.response.widget_info(move || {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::ComboBox,
+                                        true,
+                                        label.clone(),
+                                    )
+                                });
+                                edited |= text != before;
+                            }
+                            Control::Length | Control::Number(_) => {
+                                let r = ui.add(
+                                    egui::TextEdit::singleline(&mut text)
+                                        .desired_width(VALUE_WIDTH)
+                                        .hint_text("unset"),
+                                );
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::TextInput,
+                                        true,
+                                        row.label.clone(),
+                                    )
+                                });
+                                edited |= r.changed();
+                            }
+                        }
+                        ui.label(match row.resolved {
+                            Some(v) => format!("{} ({})", mm(v), row.source),
+                            None if !row.shown.is_empty() => {
+                                format!("{} ({})", row.shown, row.source)
+                            }
+                            None if row.form.is_some()
+                                && matches!(w.rules.chosen, Some(Node::Class(_))) =>
+                            {
+                                "inherited".to_owned()
+                            }
+                            None => "—".to_owned(),
+                        });
+                        w.rules.edits.insert(row.key.clone(), text.clone());
+                        ui.weak(row.floor.map(mm).unwrap_or_default());
+                        if let Some(why) = w.rules.local_fault(row, &text, unit) {
+                            ui.colored_label(ui.visuals().error_fg_color, why);
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+    // Rows the person didn't touch aren't edits.
+    w.rules.edits.retain(|k, t| {
+        rows.iter()
+            .find(|r| r.key == *k)
+            .is_none_or(|r| r.shown != *t)
+    });
+    if edited {
+        w.rules_edited(Instant::now());
+    }
 }
 
 /// What the edits would add to and take off the board's DRC.

@@ -339,7 +339,7 @@ fn text_rules_read_the_drawn_text() {
 
 #[test]
 fn findings_carry_their_rule_and_cost_their_sheet() {
-    use ryueda::rulelang::{Effective, judge_block};
+    use ryueda::rulelang::{Effective, judge_block, scored};
     let (p, b, laid, nl) = fixture::rp2040_laid("mitayi");
     let mut l = Layers::default();
     l.rules.push(Effective::with_weight(
@@ -352,14 +352,17 @@ fn findings_carry_their_rule_and_cost_their_sheet() {
     // Since ryueda 18.E judge_block also judges the built-in correctness
     // rules, so the baseline is the block judged with no user rule: the
     // lint's and the built-ins' penalties, and the built-ins' findings.
-    let (builtin, base) = judge_block(&p, &b, &laid, &nl, &Layers::default());
+    // Since ryueda 26.A it returns findings only, and the scores are the
+    // lint's with their points added (`scored`).
+    let lint = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &Default::default()).1;
+    let builtin = judge_block(&p, &b, &laid, &nl, &Layers::default());
+    let base = scored(lint.clone(), &builtin);
     assert!(
         builtin
             .iter()
             .all(|f| ryueda::correct::rule(&f.code).is_some()),
         "{builtin:?}"
     );
-    let lint = ryusch::lint::lint_with(&laid.built.input, &laid.outcome, &Default::default()).1;
     for (a, b) in base.iter().zip(&lint) {
         let points: i64 = builtin
             .iter()
@@ -368,7 +371,8 @@ fn findings_carry_their_rule_and_cost_their_sheet() {
             .sum();
         assert_eq!(a.penalty, b.penalty + points, "{}", a.sheet);
     }
-    let (found, scores) = judge_block(&p, &b, &laid, &nl, &l);
+    let found = judge_block(&p, &b, &laid, &nl, &l);
+    let scores = scored(lint.clone(), &found);
     let user: Vec<_> = found
         .iter()
         .filter(|f| f.code.starts_with("user_"))
@@ -391,11 +395,12 @@ fn findings_carry_their_rule_and_cost_their_sheet() {
     // A personal rule's findings cost nothing; an off rule judges nothing.
     let mut me = l.clone();
     me.rules[0].severity = ryueda::rulelang::rule::Severity::Preference;
-    let (found, scores) = judge_block(&p, &b, &laid, &nl, &me);
+    let found = judge_block(&p, &b, &laid, &nl, &me);
+    let scores = scored(lint.clone(), &found);
     assert!(found.len() > builtin.len());
     assert_eq!(scores[0].penalty, base[0].penalty);
     me.rules[0].severity = ryueda::rulelang::rule::Severity::Off;
-    assert_eq!(judge_block(&p, &b, &laid, &nl, &me).0, builtin);
+    assert_eq!(judge_block(&p, &b, &laid, &nl, &me), builtin);
 }
 
 /// A checklist as review rules finds what the checklist did: the same

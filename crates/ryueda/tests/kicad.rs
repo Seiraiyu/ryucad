@@ -530,6 +530,38 @@ fn a_kicad_10_symbol_folder_imports_as_one_library() {
     assert!(!codes.contains(&"import_version_newer"), "{r}");
 }
 
+/// KiCad's `TestPoint` library's footprints import as test points; the
+/// same footprint from another library doesn't (ryueda 16.G).
+#[test]
+fn testpoint_library_footprints_carry_the_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fp = r#"(footprint "TestPoint_Pad_D1.0mm" (version 20240108) (generator "pcbnew")
+  (layer "F.Cu")
+  (pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask")))"#;
+    for lib in ["TestPoint", "Other"] {
+        let pretty = tmp.path().join(format!("{lib}.pretty"));
+        std::fs::create_dir_all(&pretty).unwrap();
+        std::fs::write(pretty.join("TestPoint_Pad_D1.0mm.kicad_mod"), fp).unwrap();
+    }
+    let (dir, mut s) = project();
+    let opts = Options {
+        paths: vec![
+            tmp.path().join("TestPoint.pretty"),
+            tmp.path().join("Other.pretty"),
+        ],
+        ..Options::default()
+    };
+    ryueda::kicad::import::import(&mut s, &opts, None).unwrap();
+    let root = dir.path();
+    let tp: Footprint = read(
+        root,
+        "library/footprints/testpoint_testpoint_pad_d1_0mm.json",
+    );
+    let other: Footprint = read(root, "library/footprints/other_testpoint_pad_d1_0mm.json");
+    assert_eq!(tp.flags, [ryueda::footprint::Flag::Testpoint]);
+    assert!(other.flags.is_empty());
+}
+
 /// A KiCad 10 footprint's `${KICAD10_3DMODEL_DIR}` model is found where
 /// the variable points, and the answer says where; one found nowhere
 /// names the variable and every place tried (ryueda 22.C, #1575).

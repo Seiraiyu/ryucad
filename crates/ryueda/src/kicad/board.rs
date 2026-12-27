@@ -810,6 +810,7 @@ pub fn map(
             ));
         }
         let mut via = Via {
+            backdrill: None,
             layers: Default::default(),
             unused: v.unused,
             net: String::new(),

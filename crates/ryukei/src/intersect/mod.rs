@@ -24,7 +24,7 @@ mod general;
 pub(crate) mod implicit;
 mod inface;
 mod known;
-pub(crate) use known::{Seam, SeamKind, Seams, known_seam, seam_strip};
+pub(crate) use known::{Glue, Glued, Seam, SeamKind, Seams, glued_seams, known_seam, seam_strip};
 mod pipe;
 mod pipe_cs;
 mod seam;
@@ -59,7 +59,7 @@ pub(crate) use face::{
 };
 pub(crate) use fit::{
     Lifted, first_bound, fit_along, fit_on, fit_on_feet, fit_pcurve, fit_pcurve_by,
-    fit_pcurve_tolerant, fit_pcurve_within, pcurve_certified,
+    fit_pcurve_lean, fit_pcurve_tolerant, fit_pcurve_within, pcurve_certified,
 };
 pub(crate) use implicit::curve_distance;
 pub(crate) use inface::FaceIndex;

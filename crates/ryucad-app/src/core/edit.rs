@@ -922,6 +922,7 @@ impl Form {
             expressions: Default::default(),
             expected_revision: Some(self.revision.clone()),
             dry_run: false,
+            allow_no_effect: false,
         })
     }
 

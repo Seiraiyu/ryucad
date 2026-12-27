@@ -79,6 +79,11 @@ class BuildPart:
         self._counts: dict[str, int] = {}
         self._token: Any = None
         self.lines: dict[str, str] = {}
+        # Sketches and locations (ryucad 54.B).
+        self.sketch_open: Any = None
+        self.pending: dict[str, Any] | None = None
+        self.pending_plane: Any = None
+        self.location_stack: list[Any] = []
 
     # The block.
 
@@ -174,9 +179,13 @@ class BuildPart:
     # Sending.
 
     def ensure_op(self, expected_revision: str | None = None) -> dict[str, Any]:
-        """The ``part.ensure`` op of a ``batch`` this builder makes."""
+        """The ``part.ensure`` op of a ``batch`` this builder makes. It
+        always says ``allow_no_effect``: a feature that changes nothing is
+        the report's to judge, a warning or, with ``strict``, ``BuildFailed``
+        (ryucad 57)."""
         params: dict[str, Any] = {"part": self.part,
-                                  "features": [dict(f) for f in self.features]}
+                                  "features": [dict(f) for f in self.features],
+                                  "allow_no_effect": True}
         if self.params:
             params["params"] = dict(self.params)
         if expected_revision is not None:
@@ -209,9 +218,16 @@ def build_all(builders: list[BuildPart]) -> list[Any]:
     if not builders:
         return []
     for b in builders:
+        if b.sketch_open is not None:
+            raise NotSupported(f"a BuildSketch of {b.part} was never closed: open it with "
+                               "`with BuildSketch(...):`")
         if not b.features:
             raise NotSupported(
                 f"{b.part} has no features: add a primitive, or p.add({{...}}) a raw feature"
+            )
+        if b.pending is not None:
+            raise NotSupported(
+                f"sketch {b.pending['id']} of {b.part} isn't used: extrude or revolve it"
             )
     session = builders[0].session
     if any(b.session is not session for b in builders):

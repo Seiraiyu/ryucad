@@ -500,9 +500,13 @@ impl Session {
         )>,
     ) -> Result<()> {
         let changes = self.fresh.adopt::<crate::Plm>(written, false)?;
+        // A set (#2070): `written.contains` per change was quadratic in a
+        // first import's 100,000 files.
+        let wrote_here: std::collections::HashSet<&str> =
+            written.iter().map(String::as_str).collect();
         self.outside = changes
             .iter()
-            .filter(|(p, _)| !written.contains(p))
+            .filter(|(p, _)| !wrote_here.contains(p.as_str()))
             .cloned()
             .collect();
         let ours = self.outside.is_empty();
@@ -901,6 +905,29 @@ mod tests {
             s.catalogue().items[&id].name.as_deref(),
             Some("Someone else's")
         );
+    }
+
+    /// #2070: a write of several files tells only the file it didn't
+    /// write as from outside.
+    #[test]
+    fn a_write_of_several_files_tells_only_the_rest_as_outside() {
+        let (_d, root) = crate::server::tests::catalogue();
+        let path = |v: &serde_json::Value| {
+            crate::ids::item_path(
+                &crate::id::Id::parse(v["item"]["id"].as_str().unwrap(), "item").unwrap(),
+            )
+        };
+        let paths: Vec<String> = (1..=3)
+            .map(|k| path(&crate::server::tests::create(&root, &format!("100-000{k}"))))
+            .collect();
+        let mut s = Session::open(&root).unwrap();
+        for (k, p) in paths.iter().enumerate() {
+            let mut i = crate::item::Item::new(&format!("100-000{}", k + 1));
+            i.name = Some(format!("Edit {k}"));
+            crate::source::write_atomic(&root.join(p), i.to_text()).unwrap();
+        }
+        s.wrote(&paths[..2], None).unwrap();
+        assert_eq!(s.take_outside(), [(paths[2].clone(), "modified")]);
     }
 
     /// #1310: each write the session takes in leaves the catalogue and

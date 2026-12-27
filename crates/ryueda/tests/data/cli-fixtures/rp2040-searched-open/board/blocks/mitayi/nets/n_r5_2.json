@@ -1,0 +1,10 @@
+{
+  "format": 1,
+  "impedance": "90 Ohm",
+  "kind": "ryueda.net",
+  "name": "N_R5_2",
+  "pair": {
+    "polarity": "p",
+    "with": "n_r6_2"
+  }
+}

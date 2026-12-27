@@ -19,14 +19,18 @@ ryucad rebuild housing
   at z = 0.01 m (`ryucad docs edges-and-faces`).
 - `--face-origin ""` puts the sketch's origin at the part's origin, projected
   onto the face, so the point's `at` is in part coordinates.
+- `--face-origin centre` puts it at the centre of the face's box instead,
+  the same centre the query terms `x`, `y` and `z` read: for a rectangle or
+  a disc, its middle. A vertex's reference puts it at that corner.
 - A tapped hole: `--spec "M6x1.0-6H THRU"` instead of the sizes;
   `ryucad hole derive --spec "M6x1.0-6H THRU"` shows what it derives.
 - On a side face, the sketch's x and y run the face's way (on a face
   facing `-x`, x may run `+y` and y `-z`): `feature add`'s answer for the
   sketch gives its `frame`, as `ryucad sketch get` (or `sketch show`) does.
-  A point that misses the part only warns `feature_no_effect`, with a
-  `hint` naming the frame and the point's `at`, and the hole cuts nothing
-  (#1944).
+  A hole whose every point misses the part is refused
+  `operation_no_effect`, each point in `skipped` with a `hint` naming the
+  frame and its `at_m`; one that misses only some of its points warns
+  `feature_no_effect` for those (#1944).
 
 ## Coaxial with a boss: a bore
 

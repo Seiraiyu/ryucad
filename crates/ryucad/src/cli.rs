@@ -1830,6 +1830,10 @@ enum FeatureCmd {
         /// Check and derive the feature, and write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Write it even if it changes nothing: every tool missed its
+        /// targets or lay inside them (refused otherwise, #1944).
+        #[arg(long)]
+        allow_no_effect: bool,
     },
     /// Change some of a feature's parameters or placement, a sketch's
     /// plane, what an extrude or revolve sweeps and how far, a fillet's or
@@ -1858,6 +1862,10 @@ enum FeatureCmd {
         /// Check and derive the feature, and write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Write it even if it changes nothing: every tool missed its
+        /// targets or lay inside them (refused otherwise, #1944).
+        #[arg(long)]
+        allow_no_effect: bool,
     },
     Delete {
         part: String,
@@ -3770,7 +3778,8 @@ struct FieldArgs {
     /// replace_face's, after the --with they take; or a draft's (repeat for each).
     #[arg(long = "face", value_name = "REFERENCE")]
     face: Vec<String>,
-    /// A sketch on a face: a vertex for its origin ("" for the part origin, projected).
+    /// A sketch on a face: a vertex for its origin ("" for the part origin, projected;
+    /// "centre" for the centre of the face's box).
     #[arg(long, value_name = "REFERENCE")]
     face_origin: Option<String>,
     /// A sketch on a face: a straight edge for its x ("" for the part's x, projected).
@@ -5980,6 +5989,7 @@ fn request(cmd: &Command) -> Option<Request> {
             fields,
             expect,
             dry_run,
+            allow_no_effect,
         }) => Request::FeatureAdd {
             part: part.clone(),
             ty: ty.clone(),
@@ -5990,6 +6000,7 @@ fn request(cmd: &Command) -> Option<Request> {
             position: position.to_position(),
             expected_revision: expect.revision.clone(),
             dry_run: *dry_run,
+            allow_no_effect: *allow_no_effect,
         },
         Command::Feature(FeatureCmd::Edit {
             part,
@@ -6001,6 +6012,7 @@ fn request(cmd: &Command) -> Option<Request> {
             expressions,
             expect,
             dry_run,
+            allow_no_effect,
         }) => {
             let mut params = params.to_map();
             params.extend(unset.iter().map(|k| (k.clone(), Value::Null)));
@@ -6016,6 +6028,7 @@ fn request(cmd: &Command) -> Option<Request> {
                     .collect(),
                 expected_revision: expect.revision.clone(),
                 dry_run: *dry_run,
+                allow_no_effect: *allow_no_effect,
             }
         }
         Command::Feature(FeatureCmd::Delete { part, id, expect }) => Request::FeatureDelete {

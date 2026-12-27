@@ -265,6 +265,7 @@ pub(crate) mod tests {
             mcad: None,
         };
         let hole = |x: i64, y: i64, d: i64, plated: bool, of: HoleOf| HoleInfo {
+            backdrilled: None,
             owner: String::new(),
             shape: HoleShape::Round {
                 at: Point::new(x, y),
@@ -311,6 +312,7 @@ pub(crate) mod tests {
             ));
         }
         s.holes.push(HoleInfo {
+            backdrilled: None,
             owner: String::new(),
             shape: HoleShape::Slot {
                 a: Point::new(30 * mm, 25 * mm),

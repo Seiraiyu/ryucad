@@ -20,7 +20,7 @@ pub const KIND: &str = "ryueda.libcomp";
 /// 4 `si`, 5 `pin_data` and `footprint_only` (ryueda 18.E), 7 `jumper`
 /// (ryueda 16.E; 6 is ryueda 19.E's `maker_datasheet`); each written only
 /// by files that have them ([`format_of`]).
-pub const FORMAT: u64 = 7;
+pub const FORMAT: u64 = 8;
 
 /// A jumper's fabricated state (ryueda 16.E).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -241,6 +241,10 @@ pub struct LibComp {
     /// copper does (a test point).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub footprint_only: bool,
+    /// Assembly corrections overriding its footprint's, form by form
+    /// (format 8, ryueda 23.F, #1608).
+    #[serde(default, skip_serializing_if = "crate::footprint::Assembly::is_empty")]
+    pub assembly: crate::footprint::Assembly,
 }
 
 /// What a pin does with voltages (ryueda 18.E): the supply pin whose
@@ -353,12 +357,15 @@ pub struct Alternate {
     pub offers: Vec<Offer>,
 }
 
-/// The format a component's file is written at: 7 with a jumper, 6 with
+/// The format a component's file is written at: 8 with an assembly
+/// correction, 7 with a jumper, 6 with
 /// a maker's datasheet, 5 with pin data or footprint-only, 4 with
 /// S-parameters, 3 with a simulation binding, else 2 with a category or
 /// alternates, else 1, so every other file reads in older ryuedas.
 pub fn format_of(c: &LibComp) -> u64 {
-    if c.jumper.is_some() {
+    if !c.assembly.is_empty() {
+        8
+    } else if c.jumper.is_some() {
         7
     } else if !c.maker_datasheet.is_empty() {
         6
@@ -425,6 +432,7 @@ impl LibComp {
     /// (errors).
     pub fn check_data(&self) -> Vec<Fault> {
         let mut out = Vec::new();
+        out.extend(self.assembly.faults("/assembly"));
         for (name, text) in &self.parameters {
             if let Some(Err(e)) = ryueda_parts::param::read(name, text) {
                 out.push(Fault {
@@ -652,6 +660,93 @@ impl LibComp {
     }
 }
 
+/// The members of a library component's file that don't change the part
+/// (ryueda 23.F, #1616): what a format step, a catalogue or a later edit
+/// adds. Every other member is the part's identity ([`identity`]).
+pub const NOT_IDENTITY: [&str; 9] = [
+    "format",
+    "category",
+    "description",
+    "datasheet",
+    "maker_datasheet",
+    "offers",
+    "alternates",
+    // How a fabricator's service turns it, not what it is (#1608).
+    "assembly",
+    // Not a member of [`LibComp`]: the file's own.
+    "kind",
+];
+
+/// The members of a library component that make the part (ryueda 23.F):
+/// a test checks every field of [`LibComp`] is here or in
+/// [`NOT_IDENTITY`].
+pub const IDENTITY: [&str; 12] = [
+    "symbol",
+    "prefix",
+    "value",
+    "parameters",
+    "manufacturer",
+    "mpn",
+    "footprints",
+    "sim",
+    "si",
+    "jumper",
+    "pin_data",
+    "footprint_only",
+];
+
+/// A library component file's JSON with every [`NOT_IDENTITY`] member
+/// taken out: two files of one part have equal identities.
+pub fn identity(v: &serde_json::Value) -> serde_json::Value {
+    let mut out = v.clone();
+    if let Some(o) = out.as_object_mut() {
+        for k in NOT_IDENTITY {
+            o.remove(k);
+        }
+    }
+    out
+}
+
+/// Which of two files of one part holds more ([`fuller`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fuller {
+    /// Neither adds anything to the other.
+    Same,
+    Ours,
+    Theirs,
+}
+
+/// Which side's file is the other's plus additions, where both are one
+/// part (equal [`identity`]): every member the other has, it has with the
+/// same value (`format` aside, a step neither side made the part with).
+/// `None` for two parts, and for two sides that each add a member or
+/// hold one member with different values: both changed it, a real
+/// conflict (design 1509, 23.F).
+pub fn fuller(ours: &serde_json::Value, theirs: &serde_json::Value) -> Option<Fuller> {
+    if identity(ours) != identity(theirs) {
+        return None;
+    }
+    let (o, t) = (ours.as_object()?, theirs.as_object()?);
+    let (mut more_ours, mut more_theirs) = (false, false);
+    for k in NOT_IDENTITY
+        .iter()
+        .filter(|k| **k != "format" && **k != "kind")
+    {
+        match (o.get(*k), t.get(*k)) {
+            (Some(a), Some(b)) if a != b => return None,
+            (Some(_), None) => more_ours = true,
+            (None, Some(_)) => more_theirs = true,
+            _ => {}
+        }
+    }
+    match (more_ours, more_theirs) {
+        (false, false) => Some(Fuller::Same),
+        (true, false) => Some(Fuller::Ours),
+        (false, true) => Some(Fuller::Theirs),
+        (true, true) => None,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -682,6 +777,101 @@ pub(crate) mod tests {
             groups: vec![vec!["1".into(), "2".into()]],
         });
         c
+    }
+
+    /// ryueda 23.F: every field of a library component is either the
+    /// part's identity or listed as not, and the list names only fields
+    /// (or the file's own `kind` and `format`).
+    #[test]
+    fn identity_drops_only_the_members_that_dont_change_the_part() {
+        let full = r_100k();
+        let mut c = full.clone();
+        c.description = "d".into();
+        c.datasheet = "https://x".into();
+        c.maker_datasheet = "https://y".into();
+        c.category = Some(Category::Resistor);
+        c.alternates = vec![Alternate {
+            manufacturer: "m".into(),
+            mpn: "p".into(),
+            offers: Vec::new(),
+        }];
+        c.assembly.rotation_mdeg.insert("jlc".into(), 270_000);
+        let v = doc::to_value(&c, KIND, format_of(&c));
+        let fields: Vec<String> = v.as_object().unwrap().keys().cloned().collect();
+        for k in NOT_IDENTITY {
+            assert!(
+                fields.iter().any(|f| f == k),
+                "{k} isn't a member of a library component's file: {fields:?}"
+            );
+        }
+        let id = identity(&v);
+        for k in NOT_IDENTITY {
+            assert!(id.get(k).is_none(), "{k} kept");
+        }
+        for k in [
+            "symbol",
+            "prefix",
+            "value",
+            "parameters",
+            "manufacturer",
+            "mpn",
+            "footprints",
+        ] {
+            assert_eq!(id[k], v[k], "{k}");
+        }
+        assert_eq!(identity(&doc::to_value(&full, KIND, 1)), id);
+        // Every field chooses a side: serde names them all when one is
+        // unknown.
+        let e = serde_json::from_value::<LibComp>(json!({"zz_unknown": 1}))
+            .unwrap_err()
+            .to_string();
+        let listed = e
+            .split("expected one of ")
+            .nth(1)
+            .expect("serde lists the fields");
+        let names: Vec<&str> = listed
+            .split(", ")
+            .map(|f| {
+                f.trim_matches(|c: char| c == '`' || c.is_whitespace() || c == ',')
+                    .split('`')
+                    .next()
+                    .unwrap_or_default()
+            })
+            .filter(|f| !f.is_empty())
+            .collect();
+        assert!(names.len() >= 18, "{e}");
+        for f in names {
+            assert!(
+                IDENTITY.contains(&f) || NOT_IDENTITY.contains(&f),
+                "{f}: a new field of LibComp must be in IDENTITY or NOT_IDENTITY"
+            );
+        }
+    }
+
+    /// #1616's `r_100k`: theirs adds `category` and steps `format`, so it
+    /// is the fuller; two sides each adding, or holding one member with
+    /// different values, aren't.
+    #[test]
+    fn fuller_names_the_side_with_additions_and_refuses_two_changes() {
+        let ours = doc::to_value(&r_100k(), KIND, 1);
+        let mut theirs = ours.clone();
+        theirs["category"] = json!("resistor");
+        theirs["format"] = json!(5);
+        assert_eq!(fuller(&ours, &theirs), Some(Fuller::Theirs));
+        assert_eq!(fuller(&theirs, &ours), Some(Fuller::Ours));
+        assert_eq!(fuller(&ours, &ours), Some(Fuller::Same));
+        let mut described = ours.clone();
+        described["description"] = json!("a resistor");
+        let mut offered = ours.clone();
+        offered["offers"] = json!([{"supplier": "LCSC", "sku": "C1"}]);
+        offered.as_object_mut().unwrap().remove("description");
+        let mut no_offers = described.clone();
+        no_offers.as_object_mut().unwrap().remove("offers");
+        assert_eq!(fuller(&no_offers, &offered), None, "each side adds one");
+        assert_eq!(fuller(&ours, &offered), None, "one member, two values");
+        let mut valued = ours.clone();
+        valued["value"] = json!("10k");
+        assert_eq!(fuller(&ours, &valued), None, "two parts");
     }
 
     #[test]

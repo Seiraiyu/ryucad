@@ -136,8 +136,12 @@ impl<'a> Cx<'a> {
         let supply = if severity(&crate::lint::prefs(p), "sch_part_sourcing") == Severity::Off {
             Vec::new()
         } else {
-            crate::parts::Catalogues::here()
-                .and_then(|cats| crate::supply::findings(p, &cats))
+            let _s = crate::profile::stage("correct.supply");
+            let cats = {
+                let _c = crate::profile::stage("correct.supply.catalogues");
+                crate::parts::Catalogues::here()
+            };
+            cats.and_then(|cats| crate::supply::findings(p, &cats))
                 .unwrap_or_default()
         };
         Cx {

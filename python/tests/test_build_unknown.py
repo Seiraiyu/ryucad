@@ -15,10 +15,18 @@ class Unknown(unittest.TestCase):
         with self.assertRaises(NotSupported):
             exec(f"from ryucad.build import {name}", {})
 
-    def test_coming_in_54b(self):
-        self.check("BuildSketch", "54.B", "'sketch'")
-        self.check("CounterBoreHole", "54.B", "'hole'")
-        self.check("extrude", "'extrude'")
+    def test_sketch_shapes_it_lacks(self):
+        self.check("Ellipse", "Rectangle", "'sketch'", "ops")
+        self.check("SlotOverall", "Polygon")
+        self.check("HexLocations", "Locations(*points)")
+        self.check("Rot", "rotation=")
+
+    def test_54bs_names_are_here(self):
+        for name in ("BuildSketch", "Rectangle", "RectangleRounded", "Circle", "Polygon",
+                     "Polyline", "extrude", "revolve", "Hole", "CounterBoreHole",
+                     "CounterSinkHole", "Locations", "GridLocations", "PolarLocations", "Pos"):
+            self.assertIn(name, build.__all__, name)
+            getattr(build, name)
 
     def test_raw_features(self):
         self.check("offset", "p.add", "'shell'")

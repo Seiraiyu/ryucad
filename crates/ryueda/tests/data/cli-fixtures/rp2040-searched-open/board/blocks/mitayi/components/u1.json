@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "kind": "ryueda.component",
+  "of": {
+    "id": "w25q_w25q32jvssiq"
+  },
+  "pins": {
+    "1": "qspi_ss",
+    "2": "qspi_sd1",
+    "3": "qspi_sd2",
+    "4": {
+      "rail": "gnd"
+    },
+    "5": "qspi_sd0",
+    "6": "qspi_sclk",
+    "7": "qspi_sd3",
+    "8": {
+      "rail": "v3v3"
+    }
+  },
+  "refdes": "U1"
+}

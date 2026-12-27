@@ -1,0 +1,19 @@
+{
+  "classes": {
+    "qspi": {
+      "length": {
+        "match_nm": 1000000
+      }
+    }
+  },
+  "defaults": {
+    "fanout": {
+      "direction": "out"
+    },
+    "pair": {
+      "width_nm": 300000
+    }
+  },
+  "format": 3,
+  "kind": "ryueda.board-rules"
+}

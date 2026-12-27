@@ -32,5 +32,28 @@ ryucad rebuild housing
 ryucad check housing
 ```
 
+## A chamfer in a file or a `part.ensure`
+
+The CLI's `--d 1` means the `equal` form. In a feature file or a
+`part.ensure` a chamfer is a list of groups, and each group names its
+`form`: `equal` takes `d`, `distances` takes `d1`, `d2` and the `face` that
+`d1` is measured on, and `distance_angle` takes `d`, `angle` and that
+`face`. A group without `form` is refused `invalid_document`.
+
+```python run=empty
+import ryucad
+
+features = [
+    {"id": "base", "type": "box", "params": {"x": "40 mm", "y": "40 mm", "z": "10 mm"}},
+    {"id": "top-edges", "type": "chamfer", "groups": [
+        {"form": "equal", "d": "1 mm", "edges": ["query:type=line z=10mm"]}]},
+]
+with ryucad.connect(".") as cad:
+    answer = cad.batch([ryucad.op("part.ensure", part="plate", features=features)])
+    assert answer["rebuild"]["failed"] == 0, answer["rebuild"]
+    print(cad.call("mass", of="plate")["parts"][0]["volume"]["value"])  # 15921.33333 mm^3
+    assert cad.call("check")["passed"]
+```
+
 `ryucad blends housing` lists the blends a part has. `delete_blend` and
 `resize_blend` change them later and keep their names.

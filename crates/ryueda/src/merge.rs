@@ -81,6 +81,8 @@ fn rules_atom(at: &str) -> bool {
         segs(at).as_slice(),
         ["waivers", _]
             | [_, "via"]
+            | [_, "via_styles"]
+            | ["classes", _, "via_styles"]
             | ["defaults", "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "via" | "pair" | "length" | "tune" | "fanout"]
             | ["classes", _, "layers", _]

@@ -934,3 +934,121 @@ fn a_domain_is_charged_by_its_points_once_halving_starts() {
     assert!(!charge_domain(&m, &loops, HALVE_AFTER));
     assert!(m.halted());
 }
+
+/// A cylinder's side (r 0.5, h 1) at `chord`: its domain built in order
+/// (`Some(false)`), in a batch (`Some(true)`) or as the size decides
+/// (`None`), and refined; the domain, the number of points it was built
+/// from, and whether refinement finished clean.
+fn side_domain(chord: f64, batch: Option<bool>) -> (domain::Domain, usize, bool) {
+    use crate::mesh::domain::{Anchor, Domain, gather};
+    use crate::mesh::edge::discretize;
+    use crate::mesh::edge::tests::{geoms, targets};
+    use crate::mesh::refine::refine;
+    let (b, _) = primitive::cylinder(OpKey(1), 0.5, 1.0, &Rigid::IDENTITY).unwrap();
+    let g = geoms(&b);
+    let t = targets(chord, 0.3);
+    let mut samples = vec![None; b.edges.slot_count()];
+    for e in b.edges() {
+        samples[e.index()] = Some(discretize(&b, e, &g, &t, &[]));
+    }
+    let fixed = |a: Anchor| match a {
+        Anchor::Vertex(v) => b.vertices[v].point,
+        Anchor::Sample(e, k) => samples[e.index()].as_ref().unwrap().points[k as usize],
+        Anchor::Free => unreachable!(),
+    };
+    let f = b
+        .faces()
+        .find(|&f| matches!(g[f.index()].as_ref().unwrap().surface, Surface::Cylinder(_)))
+        .unwrap();
+    let geom = g[f.index()].as_ref().unwrap();
+    Domain::force_batch(batch);
+    let built = Domain::new(geom, &gather(&b, geom, &samples));
+    Domain::force_batch(None);
+    let mut d = built.unwrap();
+    let n = d.cdt.point_count();
+    let r = refine(&mut d, geom, &t, &fixed, 10_000_000, &[]);
+    d.cdt.validate();
+    (d, n, r.stop.is_none() && r.requests.is_empty())
+}
+
+/// Each triangle's corners from its least id, sorted, with whether it is
+/// inside the face.
+fn domain_triangles(d: &domain::Domain) -> Vec<([u32; 3], bool)> {
+    let mut set: Vec<_> = (0..d.cdt.triangle_count() as u32)
+        .map(|t| {
+            let c = d.cdt.corners(t);
+            let k = (0..3).min_by_key(|&i| c[i]).unwrap();
+            ([c[k], c[(k + 1) % 3], c[(k + 2) % 3]], d.inside[t as usize])
+        })
+        .collect();
+    set.sort_unstable();
+    set
+}
+
+/// ryukei 36.F (#1810): a face with more than `BRIO_FROM` points builds
+/// its domain in a batch, coarse to fine. Its vertices, its triangles
+/// after the segments and its inside marks are the ones the in-order
+/// build makes; refinement may number its Steiner points otherwise, but
+/// both are clean and within 1 % of each other.
+#[test]
+fn a_large_faces_domain_is_its_in_order_domain() {
+    let chord = 2e-7;
+    let (one, n, clean_one) = side_domain(chord, Some(false));
+    assert!(n > domain::BRIO_FROM, "{n} points");
+    let (batch, _, clean_batch) = side_domain(chord, Some(true));
+    assert!(clean_one && clean_batch);
+    // Before refinement: rebuild without refining to compare the domains.
+    let built = |batch| {
+        use crate::mesh::domain::{Domain, gather};
+        use crate::mesh::edge::discretize;
+        use crate::mesh::edge::tests::{geoms, targets};
+        let (b, _) = primitive::cylinder(OpKey(1), 0.5, 1.0, &Rigid::IDENTITY).unwrap();
+        let g = geoms(&b);
+        let t = targets(chord, 0.3);
+        let mut samples = vec![None; b.edges.slot_count()];
+        for e in b.edges() {
+            samples[e.index()] = Some(discretize(&b, e, &g, &t, &[]));
+        }
+        let f = b
+            .faces()
+            .find(|&f| matches!(g[f.index()].as_ref().unwrap().surface, Surface::Cylinder(_)))
+            .unwrap();
+        let geom = g[f.index()].as_ref().unwrap();
+        Domain::force_batch(Some(batch));
+        let d = Domain::new(geom, &gather(&b, geom, &samples));
+        Domain::force_batch(None);
+        let d = d.unwrap();
+        d.cdt.validate();
+        (
+            d.uv.iter()
+                .map(|p| [p.x.to_bits(), p.y.to_bits()])
+                .collect::<Vec<_>>(),
+            domain_triangles(&d),
+        )
+    };
+    assert_eq!(built(true), built(false));
+    let count = |d: &domain::Domain| d.inside.iter().filter(|&&i| i).count() as f64;
+    let (a, b) = (count(&one), count(&batch));
+    assert!((a - b).abs() <= 0.01 * a, "{a} vs {b} triangles");
+}
+
+/// ryukei 36.F (#1810): a face below `BRIO_FROM` builds exactly as it
+/// did before batches: its domain's triangles, slot by slot, hash to the
+/// figure taken before the change.
+#[test]
+fn a_small_face_is_built_as_before() {
+    let (d, n, clean) = side_domain(2e-3, None);
+    assert!(clean && n < domain::BRIO_FROM, "{n} points");
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for t in 0..d.cdt.triangle_count() as u32 {
+        for v in d.cdt.corners(t) {
+            h = (h ^ u64::from(v)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    for p in &d.uv {
+        for x in [p.x, p.y] {
+            h = (h ^ x.to_bits()).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    assert_eq!(h, 0xa0a1_a0e3_7b4d_97db, "{h:#x}");
+}

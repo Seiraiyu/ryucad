@@ -118,6 +118,136 @@ pub(crate) fn find(merged: &Files, sides: &Sides) -> Vec<Value> {
     out
 }
 
+/// Each side's library components in `merged` that it added (in that
+/// side, not in the base, not in the other side, unchanged in the
+/// merge), `(id, JSON)` in ID order.
+fn library_added(
+    merged: &Files,
+    mine: &Files,
+    other: &Files,
+    base: &Files,
+) -> Vec<(String, Value)> {
+    let mut out = Vec::new();
+    for (p, b) in mine {
+        let Some(id) = p
+            .strip_prefix("library/components/")
+            .and_then(|f| f.strip_suffix(".json"))
+            .filter(|f| !f.contains('/'))
+        else {
+            continue;
+        };
+        if base.contains_key(p) || other.contains_key(p) || merged.get(p) != Some(b) {
+            continue;
+        }
+        if let Some(v) = json_of(b).filter(|v| v["kind"] == crate::libcomp::KIND) {
+            out.push((id.to_owned(), v));
+        }
+    }
+    out
+}
+
+/// The users of library component `old` in `files`: each file whose
+/// local reference names it, in path order.
+pub(crate) fn library_users(files: &Files, old: &str) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(_, b)| {
+            json_of(b)
+                .is_some_and(|mut v| crate::clash::rename_refs(&mut v, "components", old, "\u{0}"))
+        })
+        .map(|(p, _)| p.clone())
+        .collect()
+}
+
+/// Two new library components of one part (ryueda 23.F, #1616): a
+/// library component each side added under its own ID, with equal
+/// [`crate::libcomp::identity`]. One `same_part` warning per pair, each
+/// component in one pair at most, whose repairs `keep_ours` and
+/// `keep_theirs` delete the other side's file and point its users at the
+/// kept ID. The fuller side's repair comes first where
+/// [`crate::libcomp::fuller`] answers.
+pub(crate) fn library_find(merged: &Files, sides: &Sides) -> Vec<Value> {
+    let ours = library_added(merged, &sides.ours, &sides.theirs, &sides.base);
+    let theirs = library_added(merged, &sides.theirs, &sides.ours, &sides.base);
+    let mut taken: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Vec::new();
+    for (o, ov) in &ours {
+        let me = crate::libcomp::identity(ov);
+        let Some((t, tv)) = theirs
+            .iter()
+            .find(|(t, tv)| !taken.contains(t.as_str()) && crate::libcomp::identity(tv) == me)
+        else {
+            continue;
+        };
+        taken.insert(t);
+        let path = |id: &str| format!("library/components/{id}.json");
+        let mut files = vec![path(o), path(t)];
+        files.sort();
+        let mut x = item(
+            format!("same_part:{o}/{t}"),
+            "same_part",
+            files,
+            json!({"components": {"ours": o, "theirs": t}}),
+            "both",
+            format!(
+                "both sides added the same part, ours {o} and theirs {t} ({}{}): keep one?",
+                ov["symbol"]["id"].as_str().unwrap_or_default(),
+                ov["value"]
+                    .as_str()
+                    .map(|v| format!(", {v}"))
+                    .unwrap_or_default()
+            ),
+        );
+        let id = x["id"].as_str().unwrap_or_default().to_owned();
+        x["message"] = json!(format!(
+            "{} (`ryueda merge resolve {id} --repair keep_ours` or `keep_theirs`; a warning, it never blocks the commit)",
+            x["message"].as_str().unwrap_or_default()
+        ));
+        x["sides"] = json!({"ours": [path(o)], "theirs": [path(t)]});
+        x["components"] = json!({"ours": o, "theirs": t});
+        let keep = |name: &str, kept: &str, kv: &Value, dropped: &str, dv: &Value| -> Value {
+            // What the dropped side has that the kept one doesn't.
+            let lost: Vec<String> = crate::libcomp::NOT_IDENTITY
+                .iter()
+                .filter(|k| !matches!(**k, "format" | "kind"))
+                .filter(|k| dv.get(**k).is_some() && dv.get(**k) != kv.get(**k))
+                .map(|k| format!("/{k}"))
+                .collect();
+            let other = if name == "ours" { "theirs" } else { "ours" };
+            let users = library_users(merged, dropped);
+            let mut writes = vec![json!({"path": path(dropped), "change": "removed"})];
+            writes.extend(
+                users
+                    .iter()
+                    .map(|p| json!({"path": p, "change": "changed"})),
+            );
+            json!({
+                "id": format!("keep_{name}"),
+                "keep": kept,
+                "drop": dropped,
+                "summary": format!(
+                    "keep {name}' {kept}: {other}' {dropped} goes and its {} user(s) name {kept}{}",
+                    users.len(),
+                    if lost.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", losing {other}' {}", lost.join(", "))
+                    }
+                ),
+                "writes": writes,
+            })
+        };
+        let ko = keep("ours", o, ov, t, tv);
+        let kt = keep("theirs", t, tv, o, ov);
+        x["repairs"] = match crate::libcomp::fuller(ov, tv) {
+            Some(crate::libcomp::Fuller::Theirs) => json!([kt, ko]),
+            _ => json!([ko, kt]),
+        };
+        out.push(x);
+    }
+    out
+}
+
 /// `drop_ours` and `drop_theirs` for duplicate `x`: that side's
 /// component file, its placements that side added on every board, and
 /// the tracks that side added that land on the placed part's pads, all

@@ -1,0 +1,117 @@
+{
+  "fields": {
+    "reference": {
+      "at": [
+        0,
+        3350000
+      ],
+      "layer": "silk.top",
+      "size_nm": [
+        1000000,
+        1000000
+      ],
+      "thickness_nm": 150000
+    }
+  },
+  "format": 1,
+  "graphics": {
+    "g1": {
+      "end": [
+        4250000,
+        -2650000
+      ],
+      "layer": "courtyard.top",
+      "start": [
+        -4250000,
+        2650000
+      ],
+      "type": "rect",
+      "width_nm": 50000
+    }
+  },
+  "kind": "ryueda.footprint",
+  "mount": "smd",
+  "name": "SW_SPST_TL3342",
+  "pads": {
+    "p1": {
+      "at": [
+        -3150000,
+        1900000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1700000,
+        1000000
+      ]
+    },
+    "p2": {
+      "at": [
+        3150000,
+        1900000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "1",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1700000,
+        1000000
+      ]
+    },
+    "p3": {
+      "at": [
+        -3150000,
+        -1900000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1700000,
+        1000000
+      ]
+    },
+    "p4": {
+      "at": [
+        3150000,
+        -1900000
+      ],
+      "kind": "smd",
+      "layers": [
+        "copper.top",
+        "mask.top",
+        "paste.top"
+      ],
+      "number": "2",
+      "shape": {
+        "type": "rect"
+      },
+      "size": [
+        1700000,
+        1000000
+      ]
+    }
+  }
+}

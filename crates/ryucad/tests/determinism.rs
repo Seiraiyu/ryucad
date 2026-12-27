@@ -4328,27 +4328,37 @@ fn louvred_flat_section(golden: &mut Golden) {
     );
 }
 
-/// Offsets and flanged cut-outs (ryucad 42.D): an offset down round a
-/// circle and a flanged cut-out round another; built and answered on one
-/// thread and four alike. Beads are left to ryukei's `beads_and_offsets`:
-/// a bead's end caps take seconds to unite even in release, and this
-/// section builds its part once an answer.
+/// Beads, offsets and flanged cut-outs (ryucad 42.D): an offset down
+/// round a circle, a flanged cut-out round another and a round bead
+/// along a line, round at both ends; built and answered on one thread
+/// and four alike. The bead came in when its caps were glued (ryukei 37,
+/// #1541): until then they took seconds to unite.
 fn beaded_flat_section(golden: &mut Golden) {
     use serde_json::json;
     flat_of_forms(
         golden,
         "beaded_flat",
         "bf",
-        &[("e3", [30, 30]), ("e4", [75, 30])],
+        &[
+            ("e3", [30, 30]),
+            ("e4", [75, 30]),
+            ("e5", [55, 50]),
+            ("e6", [88, 50]),
+        ],
         &[
             json!({"op": "add", "id": "o1", "type": "circle", "center": "e3", "r": "9 mm"}),
             json!({"op": "add", "id": "o2", "type": "circle", "center": "e4", "r": "5 mm"}),
+            json!({"op": "add", "id": "b1", "type": "line", "start": "e5", "end": "e6"}),
         ],
         &[
             json!({"type": "form", "id": "o", "sketch": "t", "loops": ["o1"], "shape": "offset",
                    "height": "3 mm", "ramp": {"angle": "45 deg"}, "direction": "down"}),
             json!({"type": "form", "id": "c", "sketch": "t", "loops": ["o2"],
                    "shape": "flanged_cutout", "height": "3 mm"}),
+            // A round bead, round at both ends: left out for its time
+            // until its caps were glued (ryukei 37, #1541).
+            json!({"type": "form", "id": "b", "sketch": "t", "path": "b1", "shape": "bead",
+                   "width": "6 mm", "depth": "2 mm"}),
         ],
     );
 }

@@ -709,6 +709,7 @@ pub(crate) mod tests {
                     file: String::new(),
                     jumper: None,
                     jumper_from: None,
+                    assembly: Default::default(),
                 })
                 .collect(),
             nets: names

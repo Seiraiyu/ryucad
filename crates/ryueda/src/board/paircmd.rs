@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 
 use ryu_board::geom::Point;
-use ryu_route::pair::{PairAsk, route_pair};
+use ryu_route::pair::PairAsk;
 use ryu_route::shove::Caps;
 use serde_json::{Value, json};
 
@@ -15,8 +15,7 @@ use super::cmd::board_of;
 use super::file::{CopperLayer, TRACK_KIND, TRACKS, VIA_KIND, VIAS, Via, route_path};
 use super::route::{answer, field, named_layer, net_of, nets, positive, start};
 use super::routecmd::{
-    DETOUR_FACTOR, certify, corners_of, invalid, mode, posture_of, refusal, shoved_writes,
-    steps_of, track_file,
+    DETOUR_FACTOR, certify, invalid, mode, posture_of, refusal, shoved_writes, steps_of, track_file,
 };
 use super::routeworld::RouteWorld;
 use crate::error::{Code, Error, Result};
@@ -204,7 +203,16 @@ fn pair_by_id(
             "layer",
         ));
     }
-    let (steps, _spans, last) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    let (steps, spans, last) = steps_of(ask, unit, &board_s, &check, n, layer)?;
+    // Each half's routing layers (ryueda 16.F).
+    for h in names {
+        super::routecmd::off_rule(&check.rules, h, n, layer, "layer")?;
+        for s in &steps {
+            if let ryu_route::route::Step::Via { layer: l, .. } = s {
+                super::routecmd::off_rule(&check.rules, h, n, *l, "to_layer")?;
+            }
+        }
+    }
     if !to_a.contains(&last) || !to_b.contains(&last) {
         return Err(invalid(
             format!(
@@ -216,7 +224,7 @@ fn pair_by_id(
         ));
     }
     let mode = mode(ask)?;
-    let corners = corners_of(ask)?;
+    let corners = super::routecmd::corners_for(ask, &check.rules, &net)?;
     if corners == ryu_route::leg::Corners::Any {
         return Err(invalid(
             "a pair's corners are 45, 90 or arc: any-angle legs can't hold a gap",
@@ -227,7 +235,29 @@ fn pair_by_id(
     let per: Vec<super::rules::PairResolved> = (0..n).map(|l| rules.pair_on(&net, l)).collect();
     let width: Vec<i64> = per.iter().map(|r| r.width.value).collect();
     let gap: Vec<i64> = per.iter().map(|r| r.gap.value).collect();
-    let (via, _) = rules.via_default(Some(net.as_str()));
+    // ryueda 16.F: the pair's neck, which the router may neck by where its
+    // full gap is refused.
+    let neck = per
+        .first()
+        .and_then(|r| r.neck.as_ref())
+        .map(|(nk, _)| ryu_route::neck::PairNeck {
+            gap: nk.gap_nm,
+            length_max: nk.length_max_nm,
+        });
+    // ryueda 16.F: the style asked for, which each half must have.
+    let asked = field(ask, "via_style").and_then(Value::as_str);
+    let mut via = rules.via_default(Some(net.as_str())).0;
+    for h in names {
+        if let Some(s) = super::routecmd::via_style_of(rules, h, asked)?
+            && h == net.as_str()
+        {
+            via = super::rules::ViaRule {
+                drill_nm: s.drill_nm,
+                diameter_nm: s.diameter_nm,
+            };
+        }
+        super::routecmd::spans_in_styles(rules, h, &spans, n)?;
+    }
     let pitch = width[layer] + gap[layer];
     let radius = match field(ask, "radius") {
         Some(v) => positive(v, unit, "radius")?,
@@ -257,7 +287,7 @@ fn pair_by_id(
         drop(world_stage);
         let rnets = [world.net_or_new(&halves[0]), world.net_or_new(&halves[1])];
         let route_stage = crate::profile::stage("pair.route");
-        let routed = route_pair(
+        let routed = ryu_route::neck::route_pair_necked(
             &PairAsk {
                 nets: rnets,
                 from,
@@ -275,6 +305,7 @@ fn pair_by_id(
                 mode,
                 caps: Caps::DEFAULT,
             },
+            neck,
             &world,
             &world,
         )
@@ -323,6 +354,7 @@ fn pair_by_id(
                 made_v.insert(vid.to_string());
                 let through = (*lo, *hi) == (0, n - 1);
                 let v = Via {
+                    backdrill: None,
                     layers: Default::default(),
                     unused: Default::default(),
                     net: halves[h].clone(),

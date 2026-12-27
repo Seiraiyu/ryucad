@@ -846,6 +846,97 @@ fn a_library_component_both_sides_made_is_renumbered_with_its_users() {
     );
 }
 
+/// Each side makes the same part under its own ID (ryueda 23.F, #1616):
+/// ours `tp`, theirs `tp_ss`, equal but for theirs' datasheet, each used
+/// by a component. `merge status` lists one `same_part` warning (the
+/// merge isn't blocked by it), and `keep_ours` leaves `tp` alone, both
+/// components naming it.
+#[test]
+fn two_new_library_components_of_one_part_are_a_same_part_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let make = |id: &'static str| {
+        vec![
+            "libcomp",
+            "create",
+            "TP",
+            "--id",
+            id,
+            "--symbol",
+            "r",
+            "--prefix",
+            "R",
+            "--value",
+            "22k",
+            "--footprint",
+            "r_0402",
+            "--mpn",
+            "TP22K",
+        ]
+    };
+    let using = |of: &'static str, id: &'static str, refdes: &'static str| {
+        vec![
+            "component",
+            "add",
+            "breakout",
+            "--of",
+            of,
+            "--id",
+            id,
+            "--refdes",
+            refdes,
+        ]
+    };
+    let board = branches(
+        &top,
+        &run,
+        &[make("tp"), using("tp", "r7", "R7")],
+        &[make("tp_ss"), using("tp_ss", "r8", "R8")],
+    );
+    let v = ok(&board, &run, false, &["merge", "status"]);
+    let same: Vec<&Value> = v["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == "same_part")
+        .collect();
+    assert_eq!(same.len(), 1, "{v}");
+    assert_eq!(v["clean"], true, "a warning never blocks: {v}");
+    let id = same[0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(same[0]["repairs"][0]["id"], "keep_ours", "{v}");
+    ok(
+        &board,
+        &run,
+        false,
+        &["merge", "resolve", &id, "--repair", "keep_ours"],
+    );
+    let read = |p: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(board.join(p)).unwrap()).unwrap()
+    };
+    assert!(board.join("library/components/tp.json").exists());
+    assert!(!board.join("library/components/tp_ss.json").exists());
+    for c in ["r7", "r8"] {
+        assert_eq!(
+            read(&format!("blocks/breakout/components/{c}.json"))["of"],
+            json!({"id": "tp"}),
+            "{c}"
+        );
+    }
+    let after = ok(&board, &run, false, &["merge", "status"]);
+    assert_eq!(after["clean"], true, "{after}");
+    assert!(
+        after["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["kind"] != "same_part"),
+        "{after}"
+    );
+    ok(&board, &run, false, &["check"]);
+}
+
 /// Both branches draw a symbol `vreg` and make a library component `vreg`
 /// of it, so the symbol and the component collide together: once both
 /// are renumbered, theirs' component names theirs' symbol, whether one
