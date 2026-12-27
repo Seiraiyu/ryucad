@@ -578,6 +578,10 @@ pub fn designator_json(site: &super::refsite::Site) -> Value {
     json!({"ref_at": site.ref_at, "rotation_mdeg": site.rotation_mdeg, "moved": true})
 }
 
+/// A place the legaliser takes: where, how many candidates it tried to
+/// reach it, and the site its designator moved to, if it moved.
+pub type LegalSite = (Point, usize, Option<super::refsite::Site>);
+
 /// Up to `count` places the legaliser takes (ryueda 17.B's site finder),
 /// in its order, each with how many candidates were tried to reach it
 /// and the site its designator moved to, if it moved; and how far it
@@ -591,7 +595,7 @@ pub fn legal_sites(
     preset: &Preset,
     ask: &Ask,
     count: usize,
-) -> Result<(Vec<(Point, usize, Option<super::refsite::Site>)>, i64)> {
+) -> Result<(Vec<LegalSite>, i64)> {
     let o = ask.occ;
     let f = o.footprint.ok_or_else(|| {
         Error::new(
@@ -717,7 +721,7 @@ pub fn legal_sites(
     });
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
-    let mut found: Vec<(Point, usize, Option<super::refsite::Site>)> = Vec::new();
+    let mut found: Vec<LegalSite> = Vec::new();
     // What a designator must clear, built once, when one is first judged.
     let mut world: Option<super::refsite::World> = None;
     for (tried, p) in cands.iter().enumerate() {

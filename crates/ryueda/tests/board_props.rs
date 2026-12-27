@@ -1218,7 +1218,7 @@ fn legalised_places_keep_their_designators_clear() {
                 after
                     .findings
                     .iter()
-                    .filter(|f| f.refs.iter().any(|r| *r == owner))
+                    .filter(|f| f.refs.contains(&owner))
                     .collect::<Vec<_>>()
             );
             std::fs::write(&path, was).unwrap();

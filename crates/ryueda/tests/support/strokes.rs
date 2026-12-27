@@ -102,7 +102,8 @@ pub fn profile(segs: &[Seg], at: [f64; 2], deg: f64, half: [f64; 2], bins: usize
         if !ok(a) || !ok(b) {
             continue;
         }
-        let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt().max(1e-6);
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-6);
         for k in 0..16 {
             let f = (f64::from(k) + 0.5) / 16.0;
             let u = a.0 + (b.0 - a.0) * f;
