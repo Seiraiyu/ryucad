@@ -3457,3 +3457,186 @@ fn pinned_altium_pad_stacks() {
     assert_eq!(modes.get(&1), Some(&5), "{modes:?}");
     assert_eq!(modes.get(&2), Some(&3), "{modes:?}");
 }
+
+/// PROBE (ryueda 26.B Task 12, #2118; scratch, never for main): T4's
+/// net_open connections classified. Run with RYUEDA_PROBE_T4=<file>.
+#[test]
+#[ignore = "probe"]
+fn probe_t4_net_opens() {
+    let out = std::env::var("RYUEDA_PROBE_T4").expect("RYUEDA_PROBE_T4");
+    let _ = std::fs::remove_file(&out);
+    let file = ipc2581_sets()
+        .into_iter()
+        .find(|s| s.0 == "zuken-t4")
+        .expect("zuken-t4 set")
+        .1;
+    assert!(file.is_file(), "{} not fetched", file.display());
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    ok(&root, &["init"]);
+    let a = ok(&root, &["import", "design", file.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let probe: Vec<Value> = std::fs::read_to_string(&out)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let (_, v) = ryueda(&root, &["board", "drc", &board]);
+    let r = if v["ok"] == json!(true) {
+        v["result"].clone()
+    } else {
+        v["error"]["details"]["report"].clone()
+    };
+    let opens: Vec<&Value> = r["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "net_open")
+        .collect();
+    println!(
+        "T4: {} net_open findings; probe {} lines",
+        opens.len(),
+        probe.len()
+    );
+    let mut kinds_seen: BTreeMap<String, usize> = BTreeMap::new();
+    for p in &probe {
+        *kinds_seen
+            .entry(p["kind"].as_str().unwrap().to_owned())
+            .or_default() += 1;
+    }
+    println!("probe kinds: {kinds_seen:?}");
+    let layers_seen: BTreeSet<(String, String)> = probe
+        .iter()
+        .filter(|p| p["kind"] == "small")
+        .map(|p| (p["ipc_layer"].to_string(), p["layer"].to_string()))
+        .collect();
+    println!("small-area layers (ipc, ryueda): {layers_seen:?}");
+    let pt = |v: &Value| [v[0].as_i64().unwrap(), v[1].as_i64().unwrap()];
+    // A reference's kind: the word after its last `#`, up to `/` or `:`.
+    let kind = |s: &str| -> String {
+        let t = s.rsplit('#').next().unwrap_or(s);
+        t.split(['/', ':']).next().unwrap_or(t).to_owned()
+    };
+    let near =
+        |q: [i64; 2], at: [i64; 2], d: i64| (q[0] - at[0]).abs() <= d && (q[1] - at[1]).abs() <= d;
+    let mut small_by_net: BTreeMap<String, Vec<(String, [i64; 2], [i64; 2])>> = BTreeMap::new();
+    for p in probe.iter().filter(|p| p["kind"] == "small") {
+        small_by_net
+            .entry(p["net"].as_str().unwrap().to_owned())
+            .or_default()
+            .push((
+                p["layer"].as_str().unwrap().to_owned(),
+                pt(&p["min"]),
+                pt(&p["max"]),
+            ));
+    }
+    let holes: Vec<(String, [i64; 2])> = probe
+        .iter()
+        .filter(|p| p["kind"] != "small")
+        .map(|p| (p["kind"].as_str().unwrap().to_owned(), pt(&p["at"])))
+        .collect();
+    let mut classes: BTreeMap<String, (usize, Vec<String>)> = BTreeMap::new();
+    let mut by_finding: BTreeMap<String, usize> = BTreeMap::new();
+    let mut shown = 0;
+    let mut conns = 0;
+    for f in &opens {
+        let net = f["details"]["net_name"].as_str().unwrap_or("?");
+        let cs = f["details"]["connections"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if shown < 3 {
+            println!(
+                "example finding: {}",
+                serde_json::to_string(f)
+                    .unwrap()
+                    .chars()
+                    .take(1500)
+                    .collect::<String>()
+            );
+            shown += 1;
+        }
+        let mut fclass = BTreeSet::new();
+        for c in &cs {
+            conns += 1;
+            let (ka, kb) = (
+                kind(c["a"].as_str().unwrap()),
+                kind(c["b"].as_str().unwrap()),
+            );
+            let mut k = [ka, kb];
+            k.sort();
+            let same = if c["a_layer"] == c["b_layer"] {
+                "same"
+            } else {
+                "cross"
+            };
+            let d = c["distance_nm"].as_i64().unwrap_or(-1);
+            let dist = match d {
+                0 => "d=0",
+                1..=100_000 => "d<0.1mm",
+                _ => "d>0.1mm",
+            };
+            let (aa, ba) = (pt(&c["a_at"]), pt(&c["b_at"]));
+            let inside = |q: [i64; 2], lo: [i64; 2], hi: [i64; 2]| {
+                q[0] >= lo[0] - 50_000
+                    && q[0] <= hi[0] + 50_000
+                    && q[1] >= lo[1] - 50_000
+                    && q[1] <= hi[1] + 50_000
+            };
+            let smalls = small_by_net.get(net).map(Vec::as_slice).unwrap_or(&[]);
+            let both = smalls
+                .iter()
+                .any(|(_, lo, hi)| inside(aa, *lo, *hi) && inside(ba, *lo, *hi));
+            let one = smalls
+                .iter()
+                .any(|(_, lo, hi)| inside(aa, *lo, *hi) || inside(ba, *lo, *hi));
+            let small = if both {
+                "small:both"
+            } else if one {
+                "small:one"
+            } else {
+                "small:none"
+            };
+            let hole = holes
+                .iter()
+                .find(|(_, at)| near(aa, *at, 200_000) || near(ba, *at, 200_000))
+                .map_or("hole:none".to_owned(), |(k, _)| format!("hole:{k}"));
+            let key = format!("{}-{} {same} {dist} {small} {hole}", k[0], k[1]);
+            fclass.insert(key.clone());
+            let e = classes.entry(key).or_default();
+            e.0 += 1;
+            if e.1.len() < 3 {
+                e.1.push(format!(
+                    "{net}: {} ({}) {aa:?} -> {} ({}) {ba:?} {d} nm",
+                    c["a"], c["a_layer"], c["b"], c["b_layer"]
+                ));
+            }
+        }
+        if fclass.len() == 1 {
+            *by_finding
+                .entry(fclass.into_iter().next().unwrap())
+                .or_default() += 1;
+        } else {
+            *by_finding
+                .entry(format!("mixed ({} classes)", fclass.len().min(9)))
+                .or_default() += 1;
+        }
+    }
+    println!("T4: {conns} connections over {} opens", opens.len());
+    let mut sorted: Vec<_> = classes.into_iter().collect();
+    sorted.sort_by(|x, y| y.1.0.cmp(&x.1.0));
+    println!("| class | connections |");
+    for (k, (n, ex)) in &sorted {
+        println!("| {k} | {n} |");
+        for e in ex {
+            println!("    {e}");
+        }
+    }
+    println!("findings whose connections are all one class:");
+    let mut fs: Vec<_> = by_finding.into_iter().collect();
+    fs.sort_by(|x, y| y.1.cmp(&x.1));
+    for (k, n) in fs {
+        println!("  {n:>5}  {k}");
+    }
+}

@@ -377,10 +377,12 @@ pub fn vias(
         };
         used.insert(i);
         if net.is_empty() {
+            probe(serde_json::json!({"kind": "via_out", "why": "no_net", "at": at}));
             left.add("no_net");
             continue;
         }
         let Some(nr) = refs.get(&net) else {
+            probe(serde_json::json!({"kind": "via_out", "why": "no_pad", "net": net, "at": at}));
             left.add("no_pad");
             continue;
         };
@@ -423,6 +425,7 @@ pub fn vias(
             continue;
         }
         if *plated {
+            probe(serde_json::json!({"kind": "stray_hole", "at": at, "drill": d}));
             stray.add("no_net");
             continue;
         }
@@ -472,6 +475,20 @@ pub fn pin_holes(doc: &Doc, placed: &[(Point, String)]) -> BTreeSet<usize> {
         .iter()
         .filter_map(|(at, comp)| holes.index_at(*at, comp))
         .collect()
+}
+
+/// PROBE (ryueda 26.B Task 12, not for main): one JSON line to the file
+/// RYUEDA_PROBE_T4 names.
+fn probe(v: serde_json::Value) {
+    use std::io::Write as _;
+    if let Some(p) = std::env::var_os("RYUEDA_PROBE_T4")
+        && let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(p)
+    {
+        let _ = writeln!(f, "{v}");
+    }
 }
 
 /// The largest side of a copper area left out rather than poured: 3 mm.
@@ -546,6 +563,15 @@ pub fn shapes(
                             - pts.iter().map(|p| p[k]).min().unwrap_or(0)
                     };
                     if span(0) <= SMALL_AREA_NM && span(1) <= SMALL_AREA_NM {
+                        let lo = |k: usize| pts.iter().map(|p| p[k]).min().unwrap_or(0);
+                        probe(serde_json::json!({
+                            "kind": "small",
+                            "ipc_layer": f.layer,
+                            "layer": format!("{layer:?}"),
+                            "net": net,
+                            "min": [lo(0), lo(1)],
+                            "max": [lo(0) + span(0), lo(1) + span(1)],
+                        }));
                         *dropped.entry("small_area".into()).or_default() += 1;
                         continue;
                     }
