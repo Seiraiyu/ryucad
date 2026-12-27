@@ -1987,6 +1987,99 @@ fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
     out
 }
 
+/// Board lint's bars (ryueda 16.H, design 1360 phase 13) on
+/// `Spec::bar()`'s 1,000 parts and 2,000 tracks: linted cold, its rules
+/// and its pricing (the fills' necks among them) take under 250 ms; and
+/// of a track write through a warm daemon, its lint (the rules judged
+/// again, the lint before and the delta) under 10 ms, as [`judged`] judges five.
+/// Both are the sum of the `lint.*` stages, whose rules run beside each
+/// other, so they are never under what lint adds to the request.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn lint_at_scale_under_its_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    // A quarter of the connections by vias, designators shown: more for
+    // lint to judge.
+    let spec = board_gen::Spec {
+        via_every: 4,
+        designators: true,
+        ..board_gen::Spec::bar()
+    };
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let profile = dir.path().join("profile.txt");
+    let ryueda = warm_with(
+        &board,
+        &dir.path().join("run"),
+        dir.path(),
+        vec![(
+            "RYUEDA_PROFILE".to_owned(),
+            profile.to_string_lossy().into_owned(),
+        )],
+    );
+    // What lint's stages took since the last ask, and each stage's share.
+    let spent = || {
+        let st = stages(&profile);
+        std::fs::write(&profile, "").unwrap();
+        let lint: BTreeMap<String, Duration> = st
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("lint."))
+            .map(|(k, v)| (k, v.iter().sum()))
+            .collect();
+        assert!(!lint.is_empty(), "no lint stage ran");
+        (lint.values().sum::<Duration>(), lint)
+    };
+    let l = ryueda(&["board", "lint", "main"]);
+    let (cold, by) = spent();
+    let found = l["findings"].as_array().unwrap().len();
+    println!("Spec::bar() linted cold: {cold:?} of lint, {found} findings ({by:?})");
+    assert!(found > 0, "lint found nothing to time: {l}");
+    assert!(cold < bar(Duration::from_millis(250)), "{cold:?}: {by:?}");
+    let net = ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut rounds = Vec::new();
+    let mut last = BTreeMap::new();
+    for i in 0..5 {
+        std::fs::write(&profile, "").unwrap();
+        let y = format!("{}", 1 + i);
+        let v = ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--layer",
+            "bottom",
+            "--path",
+            &format!("1,{y}"),
+            &format!("2,{y}"),
+            "--id",
+            &format!("x{i}"),
+            "--allow-errors",
+        ]);
+        let (took, by) = spent();
+        assert!(v["lint"]["score"].is_u64(), "{v}");
+        rounds.push(took);
+        last = by;
+    }
+    ryueda(&["daemon", "stop"]);
+    let write = judged(&rounds, strict());
+    println!("a track write's lint: {write:?} (rounds {rounds:?}; the last {last:?})");
+    assert!(
+        write < bar(Duration::from_millis(10)),
+        "{rounds:?}: {last:?}"
+    );
+}
+
 #[test]
 fn stages_are_read_from_a_profile() {
     let d = tempfile::tempdir().unwrap();
