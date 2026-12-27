@@ -55,6 +55,37 @@ pub struct Finding {
     pub rule: Option<Value>,
 }
 
+/// A board's lint: its score of 100 and its findings.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Lint {
+    pub score: i64,
+    pub findings: Vec<Finding>,
+}
+
+impl Lint {
+    /// The score a board should keep (ryueda 16.H's gate): the status bar
+    /// warns below it.
+    pub const GOOD: i64 = 80;
+
+    /// `board.checked`'s `lint` applied: the score after it, its removed
+    /// IDs dropped and its added findings appended.
+    fn checked(&mut self, v: &Value) {
+        if let Some(n) = v["score"].as_i64() {
+            self.score = n;
+        }
+        moved(&mut self.findings, v);
+    }
+}
+
+/// `findings` with `delta`'s `removed` IDs dropped and its `added`
+/// appended (an ID held already replaced).
+fn moved(findings: &mut Vec<Finding>, delta: &Value) {
+    let removed = strings(&delta["removed"]);
+    let added = each(&delta["added"], parse_finding);
+    findings.retain(|f| !removed.contains(&f.id) && !added.iter().any(|a| a.id == f.id));
+    findings.extend(added);
+}
+
 /// One ratsnest line: the nearest points of two islands of a net.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Link {
@@ -633,6 +664,9 @@ pub struct Board {
     pub owners: BTreeMap<String, Owner>,
     pub ratsnest: Vec<Link>,
     pub findings: Vec<Finding>,
+    /// The board's lint (ryueda 16.H); none from a daemon that answers
+    /// none.
+    pub lint: Option<Lint>,
     pub unplaced: Vec<String>,
     /// Each net's name by its ID (#1587): what the window shows of a net.
     pub nets: BTreeMap<String, String>,
@@ -746,6 +780,10 @@ impl Board {
             owners,
             ratsnest: each(&v["ratsnest"], parse_link),
             findings: each(&v["findings"], parse_finding),
+            lint: v["lint"].is_object().then(|| Lint {
+                score: v["lint"]["score"].as_i64().unwrap_or(0),
+                findings: each(&v["lint"]["findings"], parse_finding),
+            }),
             unplaced: strings(&v["unplaced"]),
             nets: names(&v["nets"]),
             compare: v
@@ -783,11 +821,15 @@ impl Board {
     /// `added` findings appended (an ID held already replaced). Their
     /// places come with the next scene.
     pub fn checked(&mut self, delta: &Value) {
-        let removed = strings(&delta["removed"]);
-        let added = each(&delta["added"], parse_finding);
-        self.findings
-            .retain(|f| !removed.contains(&f.id) && !added.iter().any(|a| a.id == f.id));
-        self.findings.extend(added);
+        moved(&mut self.findings, delta);
+    }
+
+    /// `board.checked`'s `lint` applied, when the scene had one: another
+    /// comes whole with the next scene.
+    pub fn linted(&mut self, delta: &Value) {
+        if let Some(l) = self.lint.as_mut() {
+            l.checked(delta);
+        }
     }
 
     /// The box (nm) a finding's Show frames: a [`FRAME_MARGIN`] round its
@@ -1869,6 +1911,40 @@ pub(crate) mod tests {
         assert_eq!(with.rule, Some(json!("board")));
         let without = parse_finding(&json!({"id": "f", "code": "drc_clearance"}));
         assert_eq!(without.rule, None);
+    }
+
+    /// Ryueda 16.H: the scene's lint read, and a check's delta applied to
+    /// its score and findings, DRC's left alone.
+    #[test]
+    fn a_boards_lint_is_read_and_moves_with_a_check() {
+        let mut v = fixture("full");
+        assert_eq!(
+            Board::from_json(&v).unwrap().lint,
+            None,
+            "an older daemon's"
+        );
+        let f = |id: &str, code: &str| {
+            json!({"id": id, "code": code, "severity": "warning", "refs": ["b:R1"],
+                   "message": "m", "points": 3, "at": [500, 500]})
+        };
+        v["lint"] = json!({"score": 91, "findings": [f("l1", "pcb_jog"), f("l2", "pcb_bends")]});
+        let mut b = Board::from_json(&v).unwrap();
+        let l = b.lint.as_ref().unwrap();
+        assert_eq!((l.score, l.findings[0].code.as_str()), (91, "pcb_jog"));
+        assert_eq!(
+            b.finding_box(&l.findings[0]).unwrap()[0],
+            500 - FRAME_MARGIN
+        );
+        b.linted(
+            &json!({"score": 78, "delta": -13, "added": [f("l3", "pcb_detour")],
+                         "removed": ["l1"]}),
+        );
+        let l = b.lint.as_ref().unwrap();
+        let ids: Vec<&str> = l.findings.iter().map(|f| f.id.as_str()).collect();
+        assert_eq!((l.score, ids), (78, vec!["l2", "l3"]));
+        assert_eq!(b.findings.len(), 1);
+        b.linted(&Value::Null);
+        assert_eq!(b.lint.as_ref().unwrap().score, 78);
     }
 
     #[test]
