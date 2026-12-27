@@ -1177,6 +1177,7 @@ pub fn lint(
     prefs: &ryusch::lint::Prefs,
 ) -> (Vec<ryusch::lint::Finding>, Vec<ryusch::lint::Score>) {
     LINT_RUNS.with(|n| n.set(n.get() + 1));
+    let _lint = crate::profile::stage("lint.whole");
     ryusch::lint::lint_with(&laid.built.input, &laid.outcome, prefs)
 }
 
@@ -1189,6 +1190,7 @@ pub fn lint_sheet(
     sid: &str,
 ) -> (Vec<ryusch::lint::Finding>, Vec<ryusch::lint::Score>) {
     LINT_RUNS.with(|n| n.set(n.get() + 1));
+    let _lint = crate::profile::stage("lint.sheet");
     ryusch::lint::lint_sheet_with(&laid.built.input, &laid.outcome, prefs, sid)
         .map_or_else(|| (Vec::new(), Vec::new()), |(f, s)| (f, vec![s]))
 }
