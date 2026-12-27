@@ -17,13 +17,16 @@ const LINE_PITCH: (i64, i64) = (5, 3);
 /// A centred text in the footprint's frame. A text of several lines
 /// (`\n`) stacks them down the text's own frame, the first on top, each
 /// centred, the block centred on the place (ryueda 11.F: KiCad's
-/// multi-line board text came in as one line).
+/// multi-line board text came in as one line). `mirrored` draws it
+/// reflected about its own vertical axis before it is turned, so it
+/// reads backwards in place (#1814).
 pub fn centred(
     string: &str,
     at: [i64; 2],
     rotation_mdeg: i64,
     size_nm: [i64; 2],
     thickness_nm: i64,
+    mirrored: bool,
 ) -> Result<Shape, ShapeError> {
     if string.contains('\n') {
         let lines: Vec<&str> = string.split('\n').collect();
@@ -40,7 +43,14 @@ pub fn centred(
             // Twice the offset, halved once, so an even count stays exact.
             let dy2 = (last - 2 * i as i64) * pitch;
             let c = turn.point(Point::new(0, dy2 / 2));
-            let s = centred(line, [c.x, c.y], rotation_mdeg, size_nm, thickness_nm)?;
+            let s = centred(
+                line,
+                [c.x, c.y],
+                rotation_mdeg,
+                size_nm,
+                thickness_nm,
+                mirrored,
+            )?;
             out.parts.extend(s.parts);
             out.missing.extend(s.missing);
         }
@@ -63,7 +73,7 @@ pub fn centred(
     let turn = Place {
         at: Point::new(at[0], at[1]),
         rot: Mdeg::new(rotation_mdeg),
-        mirror: false,
+        mirror: mirrored,
         scale: None,
     };
     let origin = turn.point(Point::new(-(drawn / 2) as i64, -h / 2));
@@ -198,6 +208,61 @@ pub fn substitute(text: &str, refdes: &str, value: &str) -> String {
 mod tests {
     use super::*;
 
+    /// #1814: a mirrored string is the plain one reflected about its own
+    /// vertical axis through its centre, at any turn and over several
+    /// lines. At 0°, 90°, 270° and 45° that axis is axis-aligned or
+    /// diagonal, so each part's box reflects to a box.
+    #[test]
+    fn a_mirrored_string_is_its_mirror_image_about_its_centre_line() {
+        let at = [3_000_000, -2_000_000];
+        let boxes = |s: &Shape| {
+            s.parts
+                .iter()
+                .map(|p| {
+                    let one = Shape {
+                        parts: vec![p.clone()],
+                        ..Default::default()
+                    };
+                    let b = one.bounds().unwrap();
+                    [b.min.x, b.min.y, b.max.x, b.max.y]
+                })
+                .collect::<Vec<_>>()
+        };
+        for text in ["R12", "R12\nVBAT+"] {
+            // The reflection about the string's own vertical axis, R·M·R⁻¹,
+            // as [[-cos 2θ, -sin 2θ], [-sin 2θ, cos 2θ]].
+            for (deg, c2, s2) in [(0i64, 1, 0), (90, -1, 0), (270, -1, 0), (45, 0, 1)] {
+                let plain =
+                    centred(text, at, deg * 1000, [1_000_000, 1_000_000], 150_000, false).unwrap();
+                let mirrored =
+                    centred(text, at, deg * 1000, [1_000_000, 1_000_000], 150_000, true).unwrap();
+                let reflect = |x: i64, y: i64| {
+                    let (dx, dy) = (x - at[0], y - at[1]);
+                    [at[0] - c2 * dx - s2 * dy, at[1] - s2 * dx + c2 * dy]
+                };
+                let mut want: Vec<[i64; 4]> = boxes(&plain)
+                    .into_iter()
+                    .map(|[x0, y0, x1, y1]| {
+                        let [a, b] = reflect(x0, y0);
+                        let [c, d] = reflect(x1, y1);
+                        [a.min(c), b.min(d), a.max(c), b.max(d)]
+                    })
+                    .collect();
+                let got = boxes(&mirrored);
+                assert_eq!(got.len(), want.len(), "{text:?} at {deg}°");
+                // Each box matched to one within 2 nm (the 45° turn rounds).
+                for g in &got {
+                    let i = want
+                        .iter()
+                        .position(|w| g.iter().zip(w).all(|(a, b)| (a - b).abs() <= 2))
+                        .unwrap_or_else(|| panic!("{text:?} at {deg}°: {g:?} reflects nothing"));
+                    want.swap_remove(i);
+                }
+                assert_ne!(boxes(&plain), boxes(&mirrored), "{text:?} at {deg}°");
+            }
+        }
+    }
+
     /// `from_corner` turns Altium's corner into ryueda's centre (#1685):
     /// the gbpp strings of the table in plan 23.B, Task 5.
     #[test]
@@ -230,6 +295,7 @@ mod tests {
             0,
             [1_000_000, 1_000_000],
             150_000,
+            false,
         )
         .unwrap();
         let b = s.bounds().unwrap();
@@ -237,7 +303,7 @@ mod tests {
         let cy = (b.min.y + b.max.y) / 2;
         assert!((cx - 1_000_000).abs() <= 1, "{b:?}");
         assert!((cy - 2_000_000).abs() <= 1, "{b:?}");
-        let turned = centred("R1", [0, 0], 90_000, [1_000_000, 1_000_000], 150_000).unwrap();
+        let turned = centred("R1", [0, 0], 90_000, [1_000_000, 1_000_000], 150_000, false).unwrap();
         let t = turned.bounds().unwrap();
         assert!(
             t.max.y - t.min.y > t.max.x - t.min.x,
@@ -251,11 +317,11 @@ mod tests {
         // lines centred on its place, not one running off the board
         // (ryueda 11.F, round gate-kicad-1).
         let size = [1_000_000, 1_000_000];
-        let one = centred("HHHH", [0, 0], 0, size, 150_000)
+        let one = centred("HHHH", [0, 0], 0, size, 150_000, false)
             .unwrap()
             .bounds()
             .unwrap();
-        let two = centred("HHHH\nHH", [0, 0], 0, size, 150_000)
+        let two = centred("HHHH\nHH", [0, 0], 0, size, 150_000, false)
             .unwrap()
             .bounds()
             .unwrap();
@@ -266,7 +332,7 @@ mod tests {
         assert!((two.min.x + two.max.x).abs() <= 2, "{two:?}");
         assert!((two.min.y + two.max.y).abs() <= 2, "{two:?}");
         // The first line on top: the second's ink is the lower, narrower one.
-        let second = centred("\nHH", [0, 0], 0, size, 150_000)
+        let second = centred("\nHH", [0, 0], 0, size, 150_000, false)
             .unwrap()
             .bounds()
             .unwrap();
@@ -278,8 +344,8 @@ mod tests {
         // KiCad's `~{RES}` is RES with a bar over it, not the braces
         // (ryueda 11.F, round gate-kicad-1: "1/~{RES}" was drawn literally).
         let size = [1_000_000, 1_000_000];
-        let plain = centred("1/RES", [0, 0], 0, size, 150_000).unwrap();
-        let barred = centred("1/~{RES}", [0, 0], 0, size, 150_000).unwrap();
+        let plain = centred("1/RES", [0, 0], 0, size, 150_000, false).unwrap();
+        let barred = centred("1/~{RES}", [0, 0], 0, size, 150_000, false).unwrap();
         let (p, b) = (plain.bounds().unwrap(), barred.bounds().unwrap());
         // As wide as the plain text, taller by the bar, centred alike.
         assert_eq!((b.min.x, b.max.x), (p.min.x, p.max.x), "{b:?} {p:?}");
@@ -288,12 +354,12 @@ mod tests {
         assert!(barred.missing.is_empty(), "{:?}", barred.missing);
         assert_eq!(barred.parts.len(), plain.parts.len() + 1);
         // A tilde without its braces is a tilde: no bar.
-        let ab = centred("AB", [0, 0], 0, size, 150_000)
+        let ab = centred("AB", [0, 0], 0, size, 150_000, false)
             .unwrap()
             .bounds()
             .unwrap();
         for literal in ["A~B", "A~{B"] {
-            let t = centred(literal, [0, 0], 0, size, 150_000).unwrap();
+            let t = centred(literal, [0, 0], 0, size, 150_000, false).unwrap();
             assert!(t.bounds().unwrap().max.y <= ab.max.y, "{literal}");
         }
     }

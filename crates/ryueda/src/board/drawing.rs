@@ -73,7 +73,7 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
                 return None;
             }
             let bottom = g.layer.ends_with(".bottom");
-            let at0 = super::text::centred(text, [0, 0], 0, *size_nm, *thickness_nm).ok()?;
+            let at0 = super::text::centred(text, [0, 0], 0, *size_nm, *thickness_nm, false).ok()?;
             let place = Place {
                 at: Point::new(at[0], at[1]),
                 // Reduced before it is negated: a file's may be i64::MIN.

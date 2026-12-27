@@ -1176,6 +1176,7 @@ fn one(
                     *rotation_mdeg,
                     *size_nm,
                     *thickness_nm,
+                    false,
                 ) {
                     Ok(s) => s,
                     Err(_) => continue,
@@ -1226,7 +1227,14 @@ fn one(
         if fl.hidden || string.is_empty() {
             continue;
         }
-        if let Ok(s) = text::centred(string, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm) {
+        if let Ok(s) = text::centred(
+            string,
+            fl.at,
+            fl.rotation_mdeg,
+            fl.size_nm,
+            fl.thickness_nm,
+            false,
+        ) {
             note_missing(&mut out.notices, o, &s);
             let layer = sided(&fl.layer, flipped);
             if designator && layer.starts_with("silk.") && !s.parts.is_empty() {

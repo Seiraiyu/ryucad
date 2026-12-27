@@ -72,6 +72,7 @@ pub fn redraw(d: &DesignatorInfo, ref_at: [i64; 2], rot: i64) -> DesignatorInfo 
         rot,
         [d.width_nm, d.height_nm],
         d.stroke_nm,
+        false,
     )
     .expect("a drawn designator draws again");
     DesignatorInfo {
@@ -392,6 +393,7 @@ pub fn sites_with(
                 rot,
                 [d.width_nm, d.height_nm],
                 d.stroke_nm,
+                false,
             )
             .ok()?;
             let tb = text.bounds()?;
