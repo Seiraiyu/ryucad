@@ -31934,3 +31934,88 @@ fn board_lint_finds_decoupling_and_idioms_apart() {
     let lint = p.ok(&["board", "lint", id]);
     assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
 }
+
+/// `board lint` on the buck (ryueda 16.H Task 11): its score is its
+/// formula over its findings' points; `--code` narrows the findings and
+/// not the score, `--brief` cuts them to counts and the first five,
+/// `--explain` gives a rule's parameters with their sources; an unknown
+/// code or region is refused with the known ones.
+#[test]
+fn board_lint_answers_its_score_and_narrows() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let all = p.ok(&["board", "lint", id]);
+    let findings = all["findings"].as_array().unwrap();
+    assert!(!findings.is_empty());
+    let points: Vec<i64> = findings
+        .iter()
+        .map(|f| f["details"]["points"].as_i64().unwrap())
+        .collect();
+    assert!(points.windows(2).all(|w| w[0] >= w[1]), "{points:?}");
+    let s = &all["score"];
+    let total: i64 = points.iter().sum();
+    let over = s["parts"]
+        .as_i64()
+        .unwrap()
+        .max(s["normalise_per"].as_i64().unwrap());
+    let penalty = (total * 20 + over) / (2 * over);
+    assert_eq!(
+        (s["points"].as_i64(), s["value"].as_i64()),
+        (Some(total), Some((100 - penalty).max(0)))
+    );
+    let one = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+    assert_eq!(one["by_code"], json!({"pcb_decap_far": 1}));
+    assert_eq!(&one["score"], s);
+    let brief = p.ok(&["board", "lint", id, "--brief"]);
+    assert_eq!(brief["by_code"], all["by_code"]);
+    assert_eq!(brief["findings_count"], json!(findings.len()));
+    assert_eq!(
+        brief["findings"].as_array().unwrap().len(),
+        findings.len().min(5)
+    );
+    assert!(brief["findings"][0].get("details").is_none(), "{brief}");
+    let e = p.ok(&["board", "lint", id, "--explain", "pcb_decap_far"]);
+    assert_eq!(
+        (&e["rule"]["code"], &e["weight_now"], &e["severity_now"]),
+        (&json!("pcb_decap_far"), &json!(5), &json!("warning"))
+    );
+    let q = &e["params"][0];
+    assert_eq!(
+        (&q["name"], &q["default"], &q["value"], &q["source"]),
+        (
+            &json!("loop_max_nm"),
+            &json!(5_000_000),
+            &json!(5_000_000),
+            &json!("default")
+        )
+    );
+    for flag in ["--code", "--explain"] {
+        let e = p.fails(&["board", "lint", id, flag, "pcb_nope"], "not_found", 1);
+        assert_eq!(e["details"]["codes"].as_array().unwrap().len(), 27, "{e}");
+    }
+    let e = p.fails(
+        &["board", "lint", id, "--region", "nowhere"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["regions"], json!([]), "{e}");
+    // A room is a region: only its parts' findings, over its parts.
+    p.ok(&[
+        "board",
+        "room",
+        "add",
+        id,
+        "--id",
+        "input",
+        "--rect",
+        "3,9,9,14",
+        "--parts",
+        r#"{"part": "C1"}"#,
+    ]);
+    let r = p.ok(&["board", "lint", id, "--region", "input"]);
+    let rs = r["findings"].as_array().unwrap();
+    assert!(rs.iter().any(|f| f["code"] == "pcb_decap_far"), "{r}");
+    assert!(rs.iter().all(|f| f["details"]["part"] != "J5"), "{r}");
+    assert_eq!(r["score"]["per_region"][0]["region"], "room:input");
+    assert!(r["score"]["parts"].as_i64() < s["parts"].as_i64(), "{r}");
+}

@@ -41,10 +41,7 @@ pub fn answer(
 ) -> Result<Value> {
     for code in codes {
         if rule(code).is_none() {
-            return Err(unknown_rule(code).with("param", "code").with(
-                "codes",
-                super::RULES.iter().map(|r| r.code()).collect::<Vec<_>>(),
-            ));
+            return Err(unknown_rule(code, "code"));
         }
     }
     let regions = Regions::of(c);
@@ -131,10 +128,7 @@ pub fn to_json(b: &BoardFiles, l: &Linted, brief: bool) -> Value {
 /// parameter's default and the board's value with its source.
 pub fn explain(b: &BoardFiles, prefs: &Prefs, code: &str) -> Result<Value> {
     let Some(r) = rule(code) else {
-        return Err(unknown_rule(code).with("param", "explain").with(
-            "codes",
-            super::RULES.iter().map(|r| r.code()).collect::<Vec<_>>(),
-        ));
+        return Err(unknown_rule(code, "explain"));
     };
     let (weight, wsrc) = prefs.weight(code);
     let (severity, ssrc) = prefs.severity(code);

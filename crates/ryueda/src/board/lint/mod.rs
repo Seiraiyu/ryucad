@@ -831,8 +831,8 @@ pub struct Region {
     pub id: String,
     /// Its parts, by owner (`<board>:<label>`).
     pub parts: BTreeSet<String>,
-    /// For a room, its reference (`<board>:room/<id>`): items the check's
-    /// membership puts inside are in it.
+    /// For a room, its ID, as the check's membership names it: items it
+    /// puts inside are in it.
     pub room: Option<String>,
 }
 
@@ -876,14 +876,14 @@ impl Regions {
                         .rooms
                         .by
                         .get(*o)
-                        .is_some_and(|m| m.inside.contains(&r.reference))
+                        .is_some_and(|m| m.inside.contains(&r.id))
                 })
                 .cloned()
                 .collect();
             regions.push(Region {
                 id: format!("room:{}", r.id),
                 parts: inside,
-                room: Some(r.reference.clone()),
+                room: Some(r.id.clone()),
             });
         }
         if blocks.len() > 1 {
@@ -1106,13 +1106,15 @@ impl Linted {
     }
 }
 
-/// The error a request naming an unknown rule gets.
-pub fn unknown_rule(code: &str) -> Error {
+/// The error a request naming an unknown rule in its `param` gets: the
+/// rules there are.
+pub fn unknown_rule(code: &str, param: &str) -> Error {
     Error::new(
         Code::NotFound,
-        format!("{code} isn't a board lint rule; `ryueda board lint --explain` lists them"),
+        format!("{code} isn't a board lint rule; the error's codes lists them"),
     )
-    .with("code", code)
+    .with("param", param)
+    .with("codes", RULES.iter().map(|r| r.code()).collect::<Vec<_>>())
 }
 
 #[cfg(test)]
