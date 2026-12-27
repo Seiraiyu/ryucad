@@ -2135,10 +2135,15 @@ fn lint_at_scale_under_its_bars() {
         &board,
         &run,
         dir.path(),
-        vec![(
-            "RYUEDA_PROFILE".to_owned(),
-            profile.to_string_lossy().into_owned(),
-        )],
+        vec![
+            (
+                "RYUEDA_PROFILE".to_owned(),
+                profile.to_string_lossy().into_owned(),
+            ),
+            // One thread, so a stage is its rule's own work: on more, a
+            // rule waiting in the pool runs other rules' work on its clock.
+            ("RAYON_NUM_THREADS".to_owned(), "1".to_owned()),
+        ],
     );
     // What lint's stages took since the last ask, and each stage's share.
     let spent = || {

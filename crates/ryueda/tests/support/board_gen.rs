@@ -1281,7 +1281,9 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// asked for by name): a part flipped to the other side where it is; a
 /// room added round a part (for `R*`, strict or not), moved, or deleted;
 /// or, where the parts are jumpers, a component's jumper state set or
-/// cleared (a design edit). Nothing to edit leaves the files as they are.
+/// cleared (a design edit). Or what board lint judges (ryueda 16.H; 16,
+/// drawn only when asked for by name): a track's middle drawn as square
+/// teeth 3 mm deep, or a designator shown 5 mm off its part. Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -1511,6 +1513,62 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 json!({"net": v["net"], "layer": v["layer"], "width_nm": v["width_nm"],
                        "points": [[at.0, at.1], [end.0, end.1]]}),
             );
+        }
+        16 => {
+            let shown: Vec<String> = under(files, "placements")
+                .into_iter()
+                .filter(|p| json_of(files, p)["fields"]["reference"].is_object())
+                .collect();
+            if next(r).is_multiple_of(2)
+                && let Some(pl) = pick(&shown, r)
+            {
+                let mut v = json_of(files, &pl);
+                v["fields"]["reference"]["at"] = json!([0, ABOVE + 5 * MM]);
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                put_in(files, &pl, "ryueda.placement", v);
+                return;
+            }
+            let Some(t) = pick(&tracks, r) else { return };
+            let mut v = json_of(files, &t);
+            let Some(pts) = v["points"].as_array().cloned() else {
+                return;
+            };
+            if pts.len() < 2 {
+                return;
+            }
+            let at = |p: &Value| (p[0].as_i64().unwrap(), p[1].as_i64().unwrap());
+            let (a, b) = (at(&pts[0]), at(&pts[pts.len() - 1]));
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            // Along the axis it runs most on, so its corners are square.
+            let flat = dx.abs() >= dy.abs();
+            let len = if flat { dx } else { dy };
+            if len.abs() < 500 * UM {
+                return;
+            }
+            let deep = if next(r).is_multiple_of(2) {
+                3 * MM
+            } else {
+                -3 * MM
+            };
+            let q = |along: i64, off: i64| {
+                if flat {
+                    json!([a.0 + along, a.1 + off])
+                } else {
+                    json!([a.0 + off, a.1 + along])
+                }
+            };
+            let mut out = vec![pts[0].clone()];
+            for k in [0, 2] {
+                let (x, y) = (len * (k + 1) / 5, len * (k + 2) / 5);
+                out.extend([q(x, 0), q(x, deep), q(y, deep), q(y, 0)]);
+            }
+            out.push(pts[pts.len() - 1].clone());
+            v["points"] = json!(out);
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &t, "ryueda.track", v);
         }
         15 => match next(r) % 3 {
             0 => {

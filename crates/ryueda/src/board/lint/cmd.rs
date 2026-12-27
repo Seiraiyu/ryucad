@@ -270,10 +270,7 @@ fn changed(mut prefs: Prefs, change: &Change) -> Result<Prefs> {
                 format!("{code} has no parameter {name}; it has {}", super::names(r)),
                 format!("params/{key}"),
             )
-            .with(
-                "params",
-                r.params.iter().map(|p| p.name).collect::<Vec<_>>(),
-            ));
+            .with("known", r.params.iter().map(|p| p.name).collect::<Vec<_>>()));
         };
         let of = prefs.params.entry(code.to_owned()).or_default();
         if v.is_null() {

@@ -6,7 +6,7 @@ use crate::error::Code;
 use crate::footprint::{Footprint, Shape as Drawn};
 use ryu_board::geom::{Contour, Edge, Point, Rect, Region};
 use ryu_board::model::Polarity;
-use ryu_board::shape::Shape;
+use ryu_board::shape::{Piece, Shape};
 use ryu_copper::measure::{self, Body, BodyOptions};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -26,6 +26,32 @@ fn region(p: [Point; 4]) -> Shape {
         Ok(c) => Shape::regions(Polarity::Positive, [Region::solid(c)]),
         Err(_) => Shape::default(),
     }
+}
+
+/// What a measured gap may round over [`corner`]'s, with room to spare.
+const CORNER_SLACK_NM: i64 = 1_000;
+
+/// How far `b` is from the nearest corner of a shape's outlines: no less
+/// than from the shape, whose corners are its own. `None` where something
+/// is cut out of it, a corner perhaps.
+fn corner(s: &Shape, b: &Rect) -> Option<i64> {
+    if s.parts.iter().any(|p| p.polarity != Polarity::Positive) {
+        return None;
+    }
+    s.parts
+        .iter()
+        .filter_map(|p| match &p.piece {
+            Piece::Region(r) => Some(r.outer.edges()),
+            _ => None,
+        })
+        .flatten()
+        .map(|e| {
+            let q = e.start();
+            let dx = (b.min.x - q.x).max(q.x - b.max.x).max(0) as f64;
+            let dy = (b.min.y - q.y).max(q.y - b.max.y).max(0) as f64;
+            ryu_math::sqrt(dx * dx + dy * dy).ceil() as i64
+        })
+        .min()
 }
 
 /// `pcb_designator_far` (scoped): a designator whose text's box stands
@@ -56,6 +82,10 @@ fn far(c: &Ctx) -> Vec<Finding> {
         };
         // On its part, where most stand.
         if b.min.x <= y.max.x && y.min.x <= b.max.x && b.min.y <= y.max.y && y.min.y <= b.max.y {
+            continue;
+        }
+        // A corner of the courtyard's near enough settles it unmeasured.
+        if corner(yard, &b).is_some_and(|near| near + CORNER_SLACK_NM <= reach) {
             continue;
         }
         let Rect { min, max } = b;

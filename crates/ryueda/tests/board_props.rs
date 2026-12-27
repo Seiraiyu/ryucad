@@ -197,7 +197,9 @@ fn drcs_findings_are_priced_by_lint() {
 #[test]
 fn lint_faults_give_exactly_their_findings() {
     for seed in 0..8u64 {
-        let plain = board_gen::seeded(seed);
+        // Parts 5 mm apart: `pcb_rotation_mixed`'s rows reach no further.
+        let mut plain = board_gen::seeded(seed);
+        plain.pitch.0 = 5 * board_gen::MM;
         // A straight connection in the first row, and a part inside a row.
         let n = (0..plain.cols - 1).find(|&n| plain.straight(n)).unwrap();
         let m = plain.cols + 1;
@@ -1689,6 +1691,19 @@ fn live_equals_a_rebuild_after_every_edit() {
         } else {
             spec
         };
+        // And every fourth seed lets tracks into SMD pads at any angle
+        // (ryueda 16.H), so the entries lint finds aren't DRC's.
+        let spec = if seed % 4 == 0 {
+            let mut r = spec.rules.clone().unwrap_or_else(|| serde_json::json!({}));
+            r["defaults"]["smd_entry"] =
+                serde_json::json!({"sides": "any", "corners": "allow", "angle": "any"});
+            board_gen::Spec {
+                rules: Some(r),
+                ..spec
+            }
+        } else {
+            spec
+        };
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
         let mut files = board_gen::files(d.path());
@@ -1842,6 +1857,24 @@ fn live_equals_a_rebuild_after_every_edit() {
                 renames_named += 1;
             }
             last = now;
+            // ryueda 16.H: every fourth step, what lint judges by net or
+            // by reference, on a stream of its own.
+            if step % 4 == 1 {
+                let before = files.clone();
+                let mut rl = r ^ 0x6c69_6e74;
+                board_gen::edit(&mut files, &spec, 16, &mut rl);
+                history.push(files.clone());
+                let p = carry(&carried, &before, &files, &Default::default());
+                carried = p.clone();
+                let b = &p.boards[&id];
+                live.update(&p, b).unwrap();
+                let fresh = ryueda::board::drc::check(&p, b).unwrap();
+                for f in &fresh.lint {
+                    *seen_16h.entry(format!("{:?}", f.code)).or_insert(0) += 1;
+                }
+                last = said(&fresh);
+                assert_eq!(said(live.check()), last, "seed {seed} step {step}: lint's");
+            }
             // ryueda 15.B: every fourth step, a via's or track's net
             // changed alone (the claim-only path), on a stream of its own
             // so the sequences above are as they were.

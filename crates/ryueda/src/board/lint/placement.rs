@@ -73,13 +73,14 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
         .collect();
     let grid = c.rules.placement_grid().value;
     let mut out = Vec::new();
+    // Both rules' rows are `pcb_rotation_mixed`'s: the row is one thing.
+    let n = super::name(Code::PcbRotationMixed);
+    let (tolerance, _) = c.lint.param(&n, "row_tolerance_nm");
+    let (gap, _) = c.lint.param(&n, "row_gap_nm");
+    let all = rows::rows(&parts, tolerance, gap);
     for code in [Code::PcbRotationMixed, Code::PcbOutOfLine] {
-        // Both rules' rows are `pcb_rotation_mixed`'s: the row is one thing.
-        let n = super::name(Code::PcbRotationMixed);
-        let (tolerance, _) = c.lint.param(&n, "row_tolerance_nm");
-        let (gap, _) = c.lint.param(&n, "row_gap_nm");
         let mut judged = BTreeSet::new();
-        for row in rows::rows(&parts, tolerance, gap) {
+        for row in &all {
             let fresh: BTreeSet<usize> = row
                 .parts
                 .iter()
@@ -94,7 +95,7 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
             };
             let refs = |i: usize| vec![format!("{}:{}", c.board, parts[i].label)];
             if code == Code::PcbRotationMixed {
-                for (i, r, most) in rows::turned(&parts, &row) {
+                for (i, r, most) in rows::turned(&parts, row) {
                     if !fresh.contains(&i) {
                         continue;
                     }
@@ -117,7 +118,7 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
                     ));
                 }
             } else {
-                for (i, off) in rows::off_line(&parts, &row, grid, tolerance) {
+                for (i, off) in rows::off_line(&parts, row, grid, tolerance) {
                     if !fresh.contains(&i) {
                         continue;
                     }

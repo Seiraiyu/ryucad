@@ -391,7 +391,7 @@ mod tests {
         let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
         let mut s = (*check.shapes).clone();
         let mut full = |of: Vec<CourtyardInfo>| {
-            s.courtyards = of.into();
+            s.courtyards = of;
             full_cells(&s, 5 * MM, 600)
                 .iter()
                 .map(|c| (c.0.min, c.2))

@@ -935,7 +935,7 @@ impl Session {
                 .get(id)
                 .map(crate::board::lint::prefs)
                 .unwrap_or_default();
-            crate::board::lint::Sums::of(&l.check(), &prefs)
+            crate::board::lint::Sums::of(l.check(), &prefs)
         };
         // Its lint before, summed (ryueda 16.H).
         let mut lints: Vec<(crate::id::Id, crate::board::lint::Sums)> = self
