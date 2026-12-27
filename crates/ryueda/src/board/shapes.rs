@@ -842,6 +842,7 @@ fn field_with(f: Option<&Field>, over: Option<&super::file::FieldPlace>) -> Opti
             size_nm: [1_000_000, 1_000_000],
             thickness_nm: 150_000,
             hidden: false,
+            mirrored: None,
         },
         _ => return None,
     };
@@ -857,6 +858,9 @@ fn field_with(f: Option<&Field>, over: Option<&super::file::FieldPlace>) -> Opti
         }
         if let Some(s) = o.size_nm {
             out.size_nm = s;
+        }
+        if o.mirrored.is_some() {
+            out.mirrored = o.mirrored;
         }
     }
     Some(out)
@@ -1166,16 +1170,20 @@ fn one(
                 size_nm,
                 thickness_nm,
                 hidden,
+                mirrored,
             } => {
                 if *hidden {
                     continue;
                 }
+                // Mirrored in the footprint's frame; a bottom part's flip
+                // mirrors it again (#1814).
                 match text::centred(
                     &text::substitute(t, &refdes, &value),
                     *at,
                     *rotation_mdeg,
                     *size_nm,
                     *thickness_nm,
+                    mirrored.unwrap_or(false),
                 ) {
                     Ok(s) => s,
                     Err(_) => continue,
@@ -1226,7 +1234,14 @@ fn one(
         if fl.hidden || string.is_empty() {
             continue;
         }
-        if let Ok(s) = text::centred(string, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm) {
+        if let Ok(s) = text::centred(
+            string,
+            fl.at,
+            fl.rotation_mdeg,
+            fl.size_nm,
+            fl.thickness_nm,
+            fl.mirrored.unwrap_or(false),
+        ) {
             note_missing(&mut out.notices, o, &s);
             let layer = sided(&fl.layer, flipped);
             if designator && layer.starts_with("silk.") && !s.parts.is_empty() {
@@ -1351,6 +1366,73 @@ pub(crate) fn part(
 ) -> (Vec<PadInfo>, Option<CourtyardInfo>) {
     let one = one(board, o, f, place, preset, n, fields, None);
     (one.pads, one.courtyards.into_iter().next())
+}
+
+/// A shape moved by `d`: exact, as a placement adds its offset last.
+fn moved_shape(s: &Shape, d: Point) -> Shape {
+    s.placed(&Place::at(d), Polarity::Positive)
+}
+
+impl PadInfo {
+    /// This pad as its part would draw it moved by `d` (the legaliser's
+    /// candidates, ryueda 26.B): the same, bit for bit, as drawing the
+    /// part there (`a_part_drawn_moved_is_the_part_drawn_there`).
+    pub(crate) fn moved(&self, d: Point) -> PadInfo {
+        let sh = |x: &Arc<Shape>| Arc::new(moved_shape(x, d));
+        PadInfo {
+            at: Point::new(self.at.x + d.x, self.at.y + d.y),
+            copper: sh(&self.copper),
+            mask: [self.mask[0].as_ref().map(sh), self.mask[1].as_ref().map(sh)],
+            layers: self.layers.iter().map(|l| l.as_ref().map(sh)).collect(),
+            ..self.clone()
+        }
+    }
+}
+
+impl CourtyardInfo {
+    /// [`PadInfo::moved`] for a courtyard.
+    pub(crate) fn moved(&self, d: Point) -> CourtyardInfo {
+        CourtyardInfo {
+            shape: moved_shape(&self.shape, d),
+            frame: self
+                .frame
+                .iter()
+                .map(|q| Point::new(q.x + d.x, q.y + d.y))
+                .collect(),
+            ..self.clone()
+        }
+    }
+}
+
+impl DesignatorInfo {
+    /// [`PadInfo::moved`] for a designator: its field stays where it is
+    /// in the part's frame.
+    pub(crate) fn moved(&self, d: Point) -> DesignatorInfo {
+        DesignatorInfo {
+            shape: moved_shape(&self.shape, d),
+            part_at: [self.part_at[0] + d.x, self.part_at[1] + d.y],
+            ..self.clone()
+        }
+    }
+}
+
+/// [`part`] and its designator as drawn, if it shows one on silk (ryueda
+/// 26.B, #1813: the legaliser judges a candidate's own designator).
+pub(crate) fn part_drawn(
+    board: &str,
+    o: &Occ,
+    f: &Footprint,
+    place: Place,
+    preset: &preset::Preset,
+    n: usize,
+    fields: &super::file::PartFields,
+) -> (Vec<PadInfo>, Option<CourtyardInfo>, Option<DesignatorInfo>) {
+    let one = one(board, o, f, place, preset, n, fields, None);
+    (
+        one.pads,
+        one.courtyards.into_iter().next(),
+        one.designators.into_iter().next(),
+    )
 }
 
 /// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
@@ -3871,6 +3953,82 @@ pub(crate) mod tests {
         assert!(hidden.len() < before.len(), "the designator hidden");
         let (_d3, again) = with("{}");
         assert_eq!(again, before, "an empty override changes nothing");
+    }
+
+    /// #1814: a field's `mirrored` is in the footprint's frame and a
+    /// bottom part's flip mirrors it again. With the designator on the
+    /// part's own axis, a bottom part's flagged designator draws as the
+    /// top part's plain one, and a top part's flagged one as the bottom
+    /// part's plain one; the flag left out, or `false`, changes nothing.
+    #[test]
+    fn a_fields_mirror_and_its_parts_flip_compose() {
+        let (_d, p0, id) = placed();
+        let design = crate::netlist::one_design(&p0, None).unwrap();
+        let (_, occs) = occ::occurrences(&p0, &design).unwrap();
+        let o = occs.iter().find(|o| o.footprint.is_some()).unwrap();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            super::super::file::placement_name(&o.reference)
+        );
+        let drawn = |side: &str, flag: &str| {
+            let text = format!(
+                r#"{{"at":[5000000,10000000],"fields":{{"reference":{{"at":[0,2000000]{flag}}}}},"format":2,"kind":"ryueda.placement","rotation_mdeg":0,"side":"{side}"}}"#
+            );
+            let (_d, p, _) = placed_with(&[(path.clone(), text)]);
+            let s = build(&p, &p.boards[&id]).unwrap();
+            let d = s
+                .designators
+                .iter()
+                .find(|d| d.occurrence == o.reference)
+                .expect("the designator is drawn");
+            (d.bottom, d.shape.clone())
+        };
+        let (_, top) = drawn("top", "");
+        let (_, top_m) = drawn("top", r#","mirrored":true"#);
+        let (b, bottom) = drawn("bottom", "");
+        let (_, bottom_m) = drawn("bottom", r#","mirrored":true"#);
+        assert!(b);
+        assert_ne!(top, top_m, "the flag mirrors a top part's designator");
+        assert_eq!(bottom_m, top, "the flip and the flag cancel");
+        assert_eq!(top_m, bottom, "the flag alone reads as the flip");
+        assert_eq!(drawn("top", r#","mirrored":false"#).1, top);
+    }
+
+    /// ryueda 26.B: the legaliser draws a part once at the origin and
+    /// moves it to each candidate. Moved, its pads, openings, courtyard
+    /// and designator are the part drawn there, bit for bit, at quarter
+    /// and odd turns, on either side.
+    #[test]
+    fn a_part_drawn_moved_is_the_part_drawn_there() {
+        let (_d, p0, _) = placed();
+        let design = crate::netlist::one_design(&p0, None).unwrap();
+        let (_, occs) = occ::occurrences(&p0, &design).unwrap();
+        let o = occs.iter().find(|o| o.footprint.is_some()).unwrap();
+        let f = o.footprint.unwrap();
+        let fields = super::super::file::PartFields {
+            reference: Some(super::super::file::FieldPlace {
+                at: Some([0, 2_000_000]),
+                ..Default::default()
+            }),
+            value: None,
+        };
+        let d = Point::new(3_141_593, -2_718_281);
+        for (rot, mirror) in [(0, false), (90_000, false), (45_000, false), (30_000, true)] {
+            let place = |at: Point| Place {
+                at,
+                rot: Mdeg::new(rot),
+                mirror,
+                scale: None,
+            };
+            let (pads0, court0, des0) =
+                part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
+            let (pads, court, des) = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
+            assert!(!pads.is_empty() && des.is_some(), "rot {rot}");
+            let moved: Vec<PadInfo> = pads0.iter().map(|x| x.moved(d)).collect();
+            assert_eq!(moved, pads, "pads, rot {rot} mirror {mirror}");
+            assert_eq!(court0.map(|c| c.moved(d)), court, "courtyard, rot {rot}");
+            assert_eq!(des0.map(|x| x.moved(d)), des, "designator, rot {rot}");
+        }
     }
 
     #[test]

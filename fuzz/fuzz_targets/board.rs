@@ -942,6 +942,8 @@ fuzz_target!(|data: &[u8]| {
                             side: pl.side,
                             constraints: &pl.constraints,
                             now: Some(pl.at),
+                            fields: &pl.fields,
+                            strict: true,
                         };
                         Some(match ryueda::board::place::legalise(board.id.as_str(), &c.shapes, &c.rules, &c.preset, &ask) {
                             Ok(v) => v.to_string(),

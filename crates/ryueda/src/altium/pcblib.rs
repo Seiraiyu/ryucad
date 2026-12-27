@@ -1003,6 +1003,103 @@ impl Pad6 {
     }
 }
 
+/// A text primitive as the footprint holds it: its string, its layer and
+/// its place as a field (in the footprint's frame), its box measured on
+/// the string drawn. A field's string is the placed designator or
+/// comment, which a library footprint doesn't know: there its box is the
+/// length a KiCad field has before it's placed (`REF**`, `VALUE`; plan
+/// 23.B, Task 6); a board's part gives its own (`placed`, #1815). `Err`
+/// is a layer ryueda doesn't map.
+fn text_field(
+    p: &Prim,
+    raw: &Raw,
+    mech: &Mechanical,
+    r: &mut Rounding,
+    placed: Option<(&str, &str)>,
+) -> Result<(String, String, Field), u8> {
+    let Prim::Text {
+        layer,
+        at,
+        height,
+        rotation,
+        stroke,
+        wide,
+        text,
+        mirrored,
+        flipped,
+        ..
+    } = p
+    else {
+        unreachable!("a text primitive")
+    };
+    let nm = |v: i32, r: &mut Rounding| units::nm(i64::from(v), r);
+    let text = usize::try_from(*wide)
+        .ok()
+        .and_then(|i| raw.wide.get(i).cloned())
+        .unwrap_or_else(|| text.clone());
+    let Some(l) = layer_of(*layer, true, mech).0 else {
+        return Err(*layer);
+    };
+    let h = nm(*height, r);
+    let stroke = nm(*stroke, r);
+    // Altium's height is the box's outer height; ryueda's size the
+    // stroke's centreline (#1685).
+    let s = (h - stroke).max(stroke);
+    let rot = units::mdeg(*rotation, r);
+    let drawn = match (text.to_ascii_lowercase().as_str(), placed) {
+        (".designator", Some((d, _))) if !d.is_empty() => d,
+        (".comment", Some((_, c))) if !c.is_empty() => c,
+        (".designator", _) => "REF**",
+        (".comment", _) => "VALUE",
+        _ => text.as_str(),
+    };
+    let corner = [nm(at[0], r), nm(at[1], r)];
+    // A bottom part's text, in its mirror-image frame, hangs from its
+    // upper corner.
+    let up = if *flipped { -h } else { h };
+    let centre = crate::board::text::from_corner(drawn, corner, rot, [s, up], *mirrored);
+    let field = Field {
+        layer: l.clone(),
+        at: centre,
+        rotation_mdeg: rot,
+        size_nm: [s, s],
+        thickness_nm: stroke,
+        hidden: false,
+        // Its own mirror in the footprint's front form (#1814): a bottom
+        // part's mirrored text (Altium's way for back silk) is the front's
+        // plain text.
+        mirrored: (*mirrored != *flipped).then_some(true),
+    };
+    Ok((text, l, field))
+}
+
+/// A board part's designator and comment fields measured on its own
+/// strings (#1815): `to_footprint`'s fields, but each box the length of
+/// the string the board places, so its corner is where Altium put it.
+pub fn placed_fields(
+    raw: &Raw,
+    mech: &Mechanical,
+    designator: &str,
+    comment: &str,
+) -> crate::footprint::Fields {
+    let mut out = crate::footprint::Fields::default();
+    // Rounding already noted by `to_footprint` over the same primitives.
+    let r = &mut Rounding::default();
+    for p in &raw.prims {
+        if !matches!(p, Prim::Text { .. }) {
+            continue;
+        }
+        if let Ok((text, _, field)) = text_field(p, raw, mech, r, Some((designator, comment))) {
+            match text.to_ascii_lowercase().as_str() {
+                ".designator" => out.reference = Some(field),
+                ".comment" => out.value = Some(field),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// A footprint and its bodies' model placements.
 pub fn to_footprint(
     raw: &Raw,
@@ -1273,53 +1370,13 @@ pub fn to_footprint(
                     (None, false) => *noted.unmapped.entry(*layer).or_default() += 1,
                 }
             }
-            Prim::Text {
-                layer,
-                at,
-                height,
-                rotation,
-                stroke,
-                wide,
-                text,
-                mirrored,
-                flipped,
-                ..
-            } => {
-                let text = usize::try_from(*wide)
-                    .ok()
-                    .and_then(|i| raw.wide.get(i).cloned())
-                    .unwrap_or_else(|| text.clone());
-                let Some(l) = layer_of(*layer, true, mech).0 else {
-                    *noted.unmapped.entry(*layer).or_default() += 1;
-                    continue;
-                };
-                let h = nm(*height, r);
-                let stroke = nm(*stroke, r);
-                // Altium's height is the box's outer height; ryueda's size
-                // the stroke's centreline (#1685).
-                let s = (h - stroke).max(stroke);
-                let size_nm = [s, s];
-                let rot = units::mdeg(*rotation, r);
-                // A field's string is the placed reference or value, which
-                // the footprint doesn't know: its box is the length a KiCad
-                // field has before it's placed (plan 23.B, Task 6).
-                let drawn = match text.to_ascii_lowercase().as_str() {
-                    ".designator" => "REF**",
-                    ".comment" => "VALUE",
-                    _ => text.as_str(),
-                };
-                let corner = pt(*at, r);
-                // A bottom part's text, in its mirror-image frame, hangs
-                // from its upper corner.
-                let up = if *flipped { -h } else { h };
-                let at = crate::board::text::from_corner(drawn, corner, rot, [s, up], *mirrored);
-                let field = Field {
-                    layer: l.clone(),
-                    at,
-                    rotation_mdeg: rot,
-                    size_nm,
-                    thickness_nm: stroke,
-                    hidden: false,
+            Prim::Text { .. } => {
+                let (text, l, field) = match text_field(p, raw, mech, r, None) {
+                    Ok(x) => x,
+                    Err(layer) => {
+                        *noted.unmapped.entry(layer).or_default() += 1;
+                        continue;
+                    }
                 };
                 match text.to_ascii_lowercase().as_str() {
                     ".designator" => f.fields.reference = Some(field),
@@ -1335,6 +1392,7 @@ pub fn to_footprint(
                             size_nm: field.size_nm,
                             thickness_nm: field.thickness_nm,
                             hidden: false,
+                            mirrored: field.mirrored,
                         },
                     ),
                 }

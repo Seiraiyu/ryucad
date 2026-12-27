@@ -18112,6 +18112,116 @@ fn a_designator_on_a_pad_is_refused_with_fixes_that_land_clean() {
     );
 }
 
+/// #1813: the legaliser's place passes the write guard. R2 near R1/2
+/// with no designator given lands where its default designator would
+/// cover R1's pads; the legaliser moves the designator to a clear site
+/// and says so, and the write needs no --allow-errors.
+#[test]
+fn a_legalised_place_passes_the_guard() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let v = p.ok(&[
+        "board", "place", "main", "R2", "--near", "R1/2", "--within", "1mm",
+    ]);
+    let l = &v["placed"][0]["legalised"];
+    assert_eq!(l["designator"]["moved"], true, "{v}");
+    let r2 = placement_of(&p, "main", "R2");
+    assert_eq!(
+        r2["fields"]["reference"]["at"], l["designator"]["ref_at"],
+        "the moved designator is written: {r2}"
+    );
+    // The board's other parts aren't placed, so DRC fails on those; R2's
+    // silk is clean.
+    let (_, v) = p.both_in("board", &["board", "drc", "main"]);
+    let d = &v["error"]["details"]["report"];
+    assert!(
+        !d["findings"].as_array().unwrap().iter().any(|x| {
+            x["refs"].as_array().unwrap().iter().any(|r| r == "main:R2")
+                && x["code"].as_str().unwrap().starts_with("silk")
+        }),
+        "{d}"
+    );
+}
+
+/// #1814: board text says whether it reads mirrored (`--mirror`), a
+/// drawing's `--ops` too, and a placement its designator's
+/// (`--ref-mirror`); left out, nothing is written and the file keeps its
+/// format; `ref_mirror: null` goes back to the footprint's.
+#[test]
+fn text_and_designators_say_whether_they_read_mirrored() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let t = p.ok(&[
+        "board", "text", "add", "main", "--layer", "silk.top", "--at", "5,5", "--text", "HI",
+        "--mirror", "true",
+    ]);
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["mirrored"], &d["format"]),
+        (&json!(true), &json!(2)),
+        "{t}"
+    );
+    let t = p.ok(&[
+        "board", "text", "add", "main", "--layer", "silk.top", "--at", "8,5", "--text", "LO",
+    ]);
+    let d = &t["drawings"][0]["drawing"];
+    assert!(d.get("mirrored").is_none(), "{t}");
+    assert_eq!(d["format"], 1, "{t}");
+    let t = p.ok(&[
+        "board",
+        "drawing",
+        "add",
+        "main",
+        "--ops",
+        r#"{"layer": "silk.bottom", "type": "text", "text": "B", "at": ["3", "3"], "size_nm": ["1", "1"], "mirrored": false}"#,
+    ]);
+    assert_eq!(t["drawings"][0]["drawing"]["mirrored"], false, "{t}");
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "R1",
+        "--at",
+        "10,10",
+        "--side",
+        "bottom",
+        "--ref-mirror",
+        "false",
+    ]);
+    let r1 = placement_of(&p, "main", "R1");
+    assert_eq!(r1["fields"]["reference"]["mirrored"], false, "{r1}");
+    p.ok(&[
+        "board",
+        "place",
+        "main",
+        "--ops",
+        r#"{"ref": "R1", "ref_mirror": null}"#,
+    ]);
+    let r1 = placement_of(&p, "main", "R1");
+    assert!(r1["fields"]["reference"].get("mirrored").is_none(), "{r1}");
+    // A field's own mirrored in --ops, and null taking it off again.
+    for (m, want) in [("true", json!(true)), ("null", Value::Null)] {
+        p.ok(&[
+            "board",
+            "place",
+            "main",
+            "--ops",
+            &format!(r#"{{"ref": "R1", "fields": {{"reference": {{"mirrored": {m}}}}}}}"#),
+        ]);
+        let r1 = placement_of(&p, "main", "R1");
+        let got = r1["fields"]["reference"]
+            .get("mirrored")
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(got, want, "{r1}");
+    }
+}
+
 /// Placement by constraint from the CLI (ryueda 7.C): a part put near a
 /// pin by the legaliser, the constraint kept and judged; a part moved off
 /// it is a finding; re-placing keeps the constraint and the group; the

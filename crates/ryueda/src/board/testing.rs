@@ -559,7 +559,8 @@ impl BoardShapes {
         layer: &str,
         rot: i64,
     ) -> &mut Self {
-        let shape = super::text::centred(refdes, [at.0, at.1], rot, [MM, MM], 150 * UM).unwrap();
+        let shape =
+            super::text::centred(refdes, [at.0, at.1], rot, [MM, MM], 150 * UM, false).unwrap();
         let bottom = layer == "silk.bottom";
         self.layers
             .entry(layer.to_owned())

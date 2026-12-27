@@ -68,12 +68,15 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             size_nm,
             thickness_nm,
             hidden,
+            mirrored,
         } => {
             if *hidden {
                 return None;
             }
-            let bottom = g.layer.ends_with(".bottom");
-            let at0 = super::text::centred(text, [0, 0], 0, *size_nm, *thickness_nm).ok()?;
+            // Read mirrored, in the board's frame: a bottom layer's text
+            // unless it says otherwise (#1814). Turned, then mirrored.
+            let bottom = mirrored.unwrap_or(g.layer.ends_with(".bottom"));
+            let at0 = super::text::centred(text, [0, 0], 0, *size_nm, *thickness_nm, false).ok()?;
             let place = Place {
                 at: Point::new(at[0], at[1]),
                 // Reduced before it is negated: a file's may be i64::MIN.
@@ -108,7 +111,54 @@ mod tests {
                 size_nm: [1_000_000, 1_000_000],
                 thickness_nm: 150_000,
                 hidden: false,
+                mirrored: None,
             },
+        }
+    }
+
+    fn flagged(layer: &str, rotation_mdeg: i64, flag: Option<bool>) -> Graphic {
+        let mut g = text(layer);
+        if let Drawn::Text {
+            rotation_mdeg: r,
+            mirrored,
+            text,
+            ..
+        } = &mut g.shape
+        {
+            *r = rotation_mdeg;
+            *mirrored = flag;
+            *text = "R12".into();
+        }
+        g
+    }
+
+    /// #1814: `mirrored` says how a drawing reads in the board's frame,
+    /// over its layer's default: a bottom string told `false` draws as
+    /// the top's, a top string told `true` as the bottom's, at any turn.
+    #[test]
+    fn a_drawings_flag_overrides_its_layers_mirror() {
+        for rot in [0, 90_000, 135_000, 270_000] {
+            let draw = |g: &Graphic| shape(g).unwrap().0;
+            assert_eq!(
+                draw(&flagged("silk.bottom", rot, Some(false))),
+                draw(&flagged("silk.top", rot, None)),
+                "{rot}"
+            );
+            assert_eq!(
+                draw(&flagged("silk.top", rot, Some(true))),
+                draw(&flagged("silk.bottom", rot, None)),
+                "{rot}"
+            );
+            assert_eq!(
+                draw(&flagged("silk.bottom", rot, Some(true))),
+                draw(&flagged("silk.bottom", rot, None)),
+                "{rot}"
+            );
+            assert_ne!(
+                draw(&flagged("silk.top", rot, None)),
+                draw(&flagged("silk.bottom", rot, None)),
+                "{rot}"
+            );
         }
     }
 
