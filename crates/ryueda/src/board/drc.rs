@@ -4243,6 +4243,40 @@ type CourtsNear<'c> = dyn Fn(usize, &ryu_board::geom::Rect) -> Vec<(&'c super::s
     + Sync
     + 'c;
 
+/// What clears a `silk_text_small`, as commands that run as printed
+/// (#2142): a low height by the placement's own size, a thin stroke by the
+/// footprint, which alone holds it.
+fn small_text_fix(
+    board: &str,
+    refdes: &str,
+    footprint: Option<&str>,
+    height_nm: Option<i64>,
+    stroke_nm: Option<i64>,
+) -> String {
+    let mm = crate::textconv::mm;
+    let height = height_nm.map(|h| {
+        let ops = json!([{"ref": refdes, "fields": {"reference": {"size": [mm(h), mm(h)]}}}]);
+        format!("set its size with `ryueda board place {board} --ops '{ops}'`")
+    });
+    let stroke = stroke_nm.map(|w| {
+        let ops = json!([{"op": "set", "field": "reference", "thickness": mm(w)}]);
+        let edit = |id: &str| format!("`ryueda footprint edit {id} --ops '{ops}'`");
+        match footprint.map(|f| f.split_once(':').unwrap_or(("self", f))) {
+            Some(("self", id)) => format!("set its footprint's stroke with {}", edit(id)),
+            Some((alias, id)) => format!(
+                "set its footprint's stroke in the library `{alias}`'s own project with {}",
+                edit(id)
+            ),
+            None => format!("set its footprint's reference thickness to {}", mm(w)),
+        }
+    });
+    [height, stroke]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", and ")
+}
+
 /// One designator judged as [`designator_faults`] judges it, against the
 /// courtyards `near` finds on its side about its box.
 fn designator_judged<'c>(
@@ -4269,17 +4303,25 @@ fn designator_judged<'c>(
             board,
             vec![d.owner.clone()],
             format!(
-                "{}'s designator is {} nm high with a {} nm stroke, under {}; set its size with `ryueda board place {board} {} --ops '[{{\"ref\":\"{}\",\"fields\":{{\"reference\":{{\"size\":[1,1]}}}}}}]'`",
+                "{}'s designator is {} nm high with a {} nm stroke, under {}; {}",
                 d.refdes,
                 d.height_nm,
                 d.stroke_nm,
-                [low.map(|h| format!("{} nm high ({})", h.value, h.source)), thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source))]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" and "),
-                d.refdes,
-                d.refdes,
+                [
+                    low.map(|h| format!("{} nm high ({})", h.value, h.source)),
+                    thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" and "),
+                small_text_fix(
+                    board,
+                    &d.refdes,
+                    me.footprint,
+                    low.map(|h| h.value),
+                    thin.map(|w| w.value),
+                ),
             ),
             json!({
                 "layer": d.layer,
@@ -9406,6 +9448,13 @@ mod tests {
         assert_eq!(small.severity, Severity::Error);
         assert_eq!(small.details["height_nm"], 800_000);
         assert_eq!(small.details["height_min_nm"], 1_000_000);
+        assert!(
+            small.message.ends_with(
+                r#"set its size with `ryueda board place b --ops '[{"fields":{"reference":{"size":["1 mm","1 mm"]}},"ref":"R1"}]'`"#
+            ),
+            "{}",
+            small.message
+        );
         let r2 = f
             .iter()
             .find(|x| x.code == Code::DesignatorUnreadable)
@@ -9419,6 +9468,24 @@ mod tests {
         assert!(
             !f.iter().any(|x| x.code == Code::DesignatorUnreadable),
             "{f:#?}"
+        );
+    }
+
+    #[test]
+    fn a_thin_strokes_fix_names_the_footprints_own_project() {
+        let fix = |f| small_text_fix("b", "R1", f, None, Some(150 * UM));
+        let edit = r#"`ryueda footprint edit r_0402 --ops '[{"field":"reference","op":"set","thickness":"0.15 mm"}]'`"#;
+        assert_eq!(
+            fix(Some("self:r_0402")),
+            format!("set its footprint's stroke with {edit}")
+        );
+        assert_eq!(
+            fix(Some("parts:r_0402")),
+            format!("set its footprint's stroke in the library `parts`'s own project with {edit}")
+        );
+        assert_eq!(
+            fix(None),
+            "set its footprint's reference thickness to 0.15 mm"
         );
     }
 

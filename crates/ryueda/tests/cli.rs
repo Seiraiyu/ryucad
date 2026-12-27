@@ -18355,6 +18355,103 @@ fn designators_overlapping_are_a_warning() {
     );
 }
 
+/// The commands a finding's message quotes in backticks, each as its
+/// arguments after `ryueda`: words, and single-quoted JSON.
+fn quoted_commands(message: &str) -> Vec<Vec<String>> {
+    message
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|c| c.strip_prefix("ryueda "))
+        .map(|c| {
+            c.split('\'')
+                .enumerate()
+                .flat_map(|(i, part)| {
+                    if i % 2 == 1 {
+                        vec![part.to_owned()]
+                    } else {
+                        part.split_whitespace().map(str::to_owned).collect()
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// #2142: `silk_text_small`'s message quotes commands that run as printed
+/// and clear it: the height by the placement, the stroke by the footprint.
+#[test]
+fn a_small_designators_suggested_commands_clear_it() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let small = |v: &Value| -> Option<String> {
+        v["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "silk_text_small")
+            .map(|f| f["message"].as_str().unwrap().to_owned())
+    };
+    // The other parts aren't placed, so `board drc` exits 1 with its report.
+    let drc = || p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let run = |message: &str, wanted: usize| {
+        let commands = quoted_commands(message);
+        assert_eq!(commands.len(), wanted, "{message}");
+        for c in &commands {
+            p.ok(&c.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    };
+    assert_eq!(small(&drc()), None);
+    let thin =
+        r#"[{"op":"set","field":"reference","size":["0.8 mm","0.8 mm"],"thickness":"0.12 mm"}]"#;
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        thin,
+        "--allow-errors",
+    ]);
+    let m = small(&drc()).expect("0.8 mm text with a 0.12 mm stroke is small");
+    run(&m, 2);
+    assert_eq!(small(&drc()), None);
+    // Only what is wrong is suggested.
+    let low = r#"[{"ref":"R1","fields":{"reference":{"size":["0.8 mm","0.8 mm"]}}}]"#;
+    p.ok(&["board", "place", "main", "--ops", low, "--allow-errors"]);
+    let m = small(&drc()).expect("0.8 mm text is low");
+    run(&m, 1);
+    assert_eq!(small(&drc()), None);
+}
+
+/// #2142: bare integers are nanometres, so `[1,1]` would draw a designator
+/// 1 nm high; a character that small is refused and nothing is written.
+#[test]
+fn a_designator_of_a_few_nanometres_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    for field in ["reference", "value"] {
+        let ops = json!([{"ref": "R1", "fields": {field: {"size": [1, 1]}}}]).to_string();
+        let e = p.fails(
+            &["board", "place", "main", "--ops", &ops, "--allow-errors"],
+            "invalid_param",
+            1,
+        );
+        assert!(e["message"].as_str().unwrap().contains("1 nm"), "{e}");
+        assert!(
+            e["details"]["hint"].as_str().unwrap().contains("\"1 mm\""),
+            "{e}"
+        );
+    }
+    let v = p.ok(&["board", "show", "main"]);
+    assert!(!v.to_string().contains("size_nm\":[1,1]"), "{v}");
+}
+
 /// A designator given on the board (#1488): a part at 180° stores the
 /// offset in its own frame, so the designator is drawn where it was asked;
 /// the overlap's advice names both flags and the part's turn.
