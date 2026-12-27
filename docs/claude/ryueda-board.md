@@ -819,7 +819,7 @@ Design 1380 phases 4 and 5, #1402.
   - push-and-shove (`Movable::Via::diameters`, 0 where left out);
   - Gerber and IPC-2581;
   - renders and the board scene.
-- **The daemon's live update** builds its layout from the assembled shapes, not from the changed pieces, on a board with any non-`keep` rule. A track's edit can flash another object's copper, and the pieces hold copper from before `flash`.
+- **The daemon's live update** treats `flash` as an overlay on the shapes (ryueda 25.A): what it leaves out is kept in `BoardShapes.flashed_off`, `unflash` puts it back before an edit's pieces are spliced, and a via or pad whose layers changed joins the edit's moved copper. See "Judged writes at scale" below.
 - **Commands.** `board via add` and `board via edit` take `--diameter-on LAYER=SIZE` (repeat it; `LAYER=` takes one out) and `--unused`. `via edit` refuses an edit that changes nothing (`invalid_param`, `lock`). Footprint ops set a pad's `stack` and `unused`, and `null` takes them off.
 - **IPC-2581** (question 1961, the owner): per-layer copper reaches it as each layer's own features. No `PadStackDef` is written, and a package's pin keeps its top's land.
 - **Interchange.** Allegro connects a track only at a pad's or via's origin, unlike Altium and ryueda (plan 1402's Decisions: the pinned Allegro boards put a track vertex at every via centre a track meets, while the Altium ones don't at 324 of 3,188 vias). `drc::connect_off_centre` (`drc_connect_off_centre`, a warning) names each track that touches a via or pad of its net with no vertex within 1 µm of its centre. It is among the default rules (the coxswain's call, since the owner doubted Allegro would agree). It is judged against the connectivity's own contacts. 22.B judged it in full on every check, since a finding turns on the via or pad a track touches as much as on the track (a via moved, a part placed, a pad's copper flashed off on a layer), and scoping it by the track alone kept a finding a full check had dropped (`the_buck_fits_its_enclosure`). Since 21.C it is in `SCOPED`, scoped by both ends (see "The check kept" below). It names each track, so a via or pad several tracks touch off centre has a finding per track, even when another track of its net does end at its centre: on mirocard 388 findings name 253 vias and pads, and 77 of its 92 vias have another track's vertex at their centre, which plan 1402's Decisions table counted as at centre. ryueda's own boards carry it: the breakout's `v33_main` through C1/1, the buck's track on a via 1 mm off its centre, and four RP2040 tracks. The determinism tests assert each board's list.
@@ -1244,3 +1244,24 @@ Design 1731 and plan 1732. What was built differs from the plan where tracing ro
   - JP6/2 across the board through a warm daemon, worst of five: 2.99 to 3.10 s at 12dcfa95e, against the design's 1 s (question 2469). The profile then: the shove pass 1.27 s (its 3 guides refused for a shove chain), the repair 1.42 s. At 6a9109500, 1.97 to 2.00 s (run 51795403775). The owner chose A and re-baselined the bar to 3.5 s for 24.A. #2119 takes it back to 1 s.
   - The buck's search, candidates, via and part sites held (67, 132, 77, 644 ms against main's 69, 149, 89, 655).
   - The recorded RP2040 search went from 92 to 132 ms (bar 250): it routes at 100 µm, where 650 µm no longer leaves its start.
+
+## Judged writes at scale (decided in ryueda 25.A)
+
+Design 1699, #2055. A hole written off the board through a warm daemon took 11 s on limesdr-usb and 3.5 s on zuken-t4.
+
+- **The causes.** All were work over the whole board for an edit that reached none of it:
+  - a board with any non-`keep` via or pad was assembled whole on every write (8.8 s on limesdr-usb, 1,395 such vias), since the edit path's spans counted copper `flash` had taken off the lists;
+  - every pour's obstacles were gathered on every write, even when each of its tiles was then reused (3.2 s on zuken-t4);
+  - `drc_reference_split` sampled every track on every check (2.1 s on limesdr-usb).
+- **Flash is an overlay.** `flash` records each entry it takes off a layer's list in `flashed_off`, with its place there. An edit calls `unflash`, splices its pieces into lists as the pieces hold them, and flashes again. Each via or pad whose copper changed by it (`reflashed`) is moved copper to connectivity, the checks and the pours. A via or pad that no edited box comes near keeps its verdicts while the pours' files and rules held (`FlashReuse`). So a flashing board takes the edit path. `live.assemble_whole` is left for shapes someone else still holds, and the bars assert it doesn't run.
+- **A pour no edit reached is kept whole**, with nothing gathered for it. `fill_all_reached` takes the edit's `Reached` boxes (before and after; a layer, or every layer), and keeps a pour when all of these hold:
+  - its file and resolved rules hash as they did (`PourInfo.source`);
+  - no reached box on its layer comes within `keep_reach` of its area's box (`PourInfo.area`);
+  - no higher pour it waits for was refilled.
+  - The test reads the area's box, not the drawn fill's: a keepout moved off a pour's edge gives back copper outside what was drawn.
+  - `keep_reach` is a bound, wider than any need the fill asks: the widest clearance, the hole clearance, and two thermals. A new rule that lets copper farther away change a fill must widen it.
+- **Splits are judged where an edit reached.** A live check keeps a split finding whose track isn't dirty and whose neighbouring layers' pours didn't move within its box (`split_dirty`, `kept_split`), and samples only the others.
+- **What holds it exact** is equality with a rebuild: the seeded live property (`board_props`) covers boards that flash, and `splits_and_necks_after_an_edit_check_as_a_rebuild` covers splits.
+- **After** (release, cox-worker-5, warm daemon, the hole off the board): limesdr-usb 178 to 194 ms, zuken-t4 277 to 305 ms. Most of zuken-t4's is `copper.padless` (about 150 ms), a whole-board connectivity rule left as it is.
+- **The bars.** `tests/bar.rs`'s `the_flashing_scale_boards_writes_are_within_their_bars` is the scale board with vias that remove unused copper: the hole write in 150 ms, and a top track write recorded against the same. `tests/import_corpus.rs`'s ignored `pinned_judged_writes` holds the two pinned boards' hole writes to 1 s (question 2437, the owner: room for 20,000 findings' JSON). Both are ten times looser without `RYUEDA_BARS`.
+- **#2050 is closed, not done.** `checks.boards` as a merge walk over sorted IDs would save at most its 8 ms, 5 of them in `checks.sets`: under 3% of the write.
