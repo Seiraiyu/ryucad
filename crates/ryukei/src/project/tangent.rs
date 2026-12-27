@@ -26,6 +26,9 @@ pub(super) struct TangentEnd {
     /// The image parameters of the touch, on `a` and on `b`.
     pub(super) ta: f64,
     pub(super) tb: f64,
+    /// The shared point `Q`: only the tests read it, `meet` needs the
+    /// parameters alone.
+    #[cfg(test)]
     pub(super) at: Vector2,
     /// The image parameter stretches about it the certificate covers,
     /// each within its curve's range, increasing.
@@ -68,6 +71,7 @@ pub(super) fn tangent_end(
             return Some(TangentEnd {
                 ta: t.tb,
                 tb: t.ta,
+                #[cfg(test)]
                 at: t.at,
                 na: t.nb,
                 nb: t.na,
@@ -142,6 +146,7 @@ fn end_on(
                 return Some(TangentEnd {
                     ta: u,
                     tb: q,
+                    #[cfg(test)]
                     at: q_pt.to_vector(),
                     na,
                     nb,
