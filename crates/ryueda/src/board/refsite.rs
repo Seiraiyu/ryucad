@@ -398,7 +398,24 @@ pub fn masks_in_silk<'a>(
     masks: impl IntoIterator<Item = (usize, &'a ryu_board::shape::Shape)>,
 ) -> Option<String> {
     let opts = BodyOptions::default();
+    // A body lies within `opts.bound()` of its shape, so the shape's box
+    // grown by the widest rule and that bound, twice over, holds every
+    // box the exact query below can reach: where it holds no other
+    // owner's silk, the body needn't be built (most candidates).
+    let reach = w.widest_mask + 4 * opts.bound() + 2;
+    let theirs = |side: usize, q: &ryu_board::geom::Rect| {
+        w.index[side].in_box(0, q).into_iter().any(|k| {
+            let (them, what, _) = &w.avoid[side][k];
+            matches!(what, What::Silk(..)) && them != owner
+        })
+    };
     for (side, m) in masks {
+        let Some(sb) = m.bounds() else {
+            continue;
+        };
+        if !theirs(side, &grown(&sb, reach)) {
+            continue;
+        }
         let body = Body::of_shape(m, &opts);
         let Some(bb) = body.bounds() else {
             continue;
