@@ -537,22 +537,47 @@ impl Connectivity {
         // A point lands again only when it moved or an edit marked a box
         // holding it; every landing is read as islands anew.
         let stage = crate::profile::stage("apply.places");
-        let old_at: HashMap<&NetPoint<Key>, usize> =
-            old_points.iter().enumerate().map(|(i, p)| (p, i)).collect();
+        // Most edits leave every point where it was in the list, so each
+        // is asked of its own place first, and only a list that shifted
+        // is looked up by the points themselves (ryueda 25.A).
+        let shifted =
+            old_points.len() != new.points.len() || old_points.iter().ne(new.points.iter());
+        let old_at: HashMap<&NetPoint<Key>, usize> = if shifted {
+            old_points.iter().enumerate().map(|(i, p)| (p, i)).collect()
+        } else {
+            HashMap::new()
+        };
         let copper = &self.copper;
-        let landed: Vec<Landing<Key>> = new
-            .points
-            .par_iter()
-            .map(|p| {
-                let kept = old_at
-                    .get(p)
-                    .filter(|_| !marks.iter().any(|r| r.contains(p.at)))
-                    .map(|&i| self.landed[i].clone());
-                kept.unwrap_or_else(|| copper.land(p.at, p.side))
-            })
-            .collect();
-        self.placed = landed.iter().map(|l| copper.placement_of(l)).collect();
-        self.landed = landed;
+        let kept = std::mem::take(&mut self.landed);
+        let again = |p: &NetPoint<Key>| marks.iter().any(|r| r.contains(p.at));
+        let placed_of = |l: Landing<Key>| {
+            let at = copper.placement_of(&l);
+            (l, at)
+        };
+        (self.landed, self.placed) = if shifted {
+            new.points
+                .par_iter()
+                .map(|p| {
+                    let was = old_at
+                        .get(p)
+                        .filter(|_| !again(p))
+                        .map(|&i| kept[i].clone());
+                    placed_of(was.unwrap_or_else(|| copper.land(p.at, p.side)))
+                })
+                .unzip()
+        } else {
+            new.points
+                .par_iter()
+                .zip(kept)
+                .map(|(p, was)| {
+                    placed_of(if again(p) {
+                        copper.land(p.at, p.side)
+                    } else {
+                        was
+                    })
+                })
+                .unzip()
+        };
         drop(stage);
         // The items whose net alone changed, marked for what judges places
         // (ryueda 16.D's regional rules: a re-netted via may leave a track

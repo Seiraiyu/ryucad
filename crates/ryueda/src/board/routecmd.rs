@@ -500,7 +500,7 @@ fn route_by_id(
     let n = super::stackup::copper_count(&p.presets, file);
     let board_s = id.to_string();
     let given = match field(ask, "net").and_then(Value::as_str) {
-        Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
+        Some(t) => Some(net_of(&*nets(p, &file.design)?, &file.design, t)?),
         None => None,
     };
     let mode = mode(ask)?;
@@ -511,7 +511,7 @@ fn route_by_id(
             let rest = c.strip_prefix("ratsnest:").ok_or_else(bad)?;
             let (cnet, k) = rest.rsplit_once(':').ok_or_else(bad)?;
             let k: usize = k.parse().map_err(|_| bad())?;
-            let cnet = net_of(&nets(p, &file.design)?, &file.design, cnet)?;
+            let cnet = net_of(&*nets(p, &file.design)?, &file.design, cnet)?;
             let open = check
                 .conn
                 .report

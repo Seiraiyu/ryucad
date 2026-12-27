@@ -145,9 +145,11 @@ impl Live {
         // A moved outline (a part's edge cut, ryueda 9.A) changes every
         // edge finding, which are scoped: rebuild, the old state whole.
         let st = crate::profile::stage("live.outline");
-        let (outline, edges) = shapes::outline_of(p, b, &pieces)?;
+        let outline = shapes::outline_of(p, b, &pieces)?;
         drop(st);
-        if outline != self.check().shapes.outline || edges != self.check().shapes.edges {
+        if outline.region != self.check().shapes.outline
+            || outline.edges != self.check().shapes.edges
+        {
             drop(stage);
             let pours = self.check().shapes.pours.clone();
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
@@ -178,7 +180,18 @@ impl Live {
         let old_flashed = shapes::FlashedCopper::of(&self.check().shapes);
         drop(st);
         // The last check's rules, while `rules_key` held as it did above.
-        let held_rules = Some(self.check().rules.resolved());
+        let known = Some(shapes::Held {
+            rules: self.check().rules.resolved(),
+            outline,
+        });
+        // A term `Rules` gains that `rules_key` doesn't hash fails here, in
+        // every debug test that edits a board.
+        debug_assert!(
+            known.as_ref().is_some_and(|k| {
+                super::rules::of(p, b).is_ok_and(|r| format!("{:?}", k.rules) == format!("{r:?}"))
+            }),
+            "the last check's rules aren't the board's, though rules_key held"
+        );
         let mut next_spans = None;
         let reflashed: Vec<shapes::Reflashed>;
         let taken = self
@@ -196,7 +209,7 @@ impl Live {
                     &pieces,
                     old,
                     &self.spans,
-                    held_rules,
+                    known,
                 )?;
                 next_spans = Some(spans);
                 reflashed = re;
@@ -650,6 +663,103 @@ mod tests {
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Rebuilt);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
+    }
+
+    /// ryueda 25.A: an edit's pours are filled under the last check's
+    /// rules, kept while [`rules_key`] holds. Each input the rules are
+    /// made of moves with a track in one write: the rules' file, a net's
+    /// class and the board's own file. The pour under the track says what
+    /// a rebuild says, and so does the edit after it, under held rules.
+    #[test]
+    fn an_edit_never_fills_a_pour_under_stale_rules() {
+        use crate::board::shapes::tests::{a_net, placed_in};
+        let with = |design: &[(String, String)], extra: &[(String, String)], layers: usize| {
+            let refs: Vec<(&str, serde_json::Value)> = design
+                .iter()
+                .map(|(p, t)| (p.as_str(), serde_json::from_str(t).unwrap()))
+                .collect();
+            let (dir, p) = crate::netlist::tests::project(&refs);
+            placed_in(dir, p, layers, &flashing_files(extra))
+        };
+        let (_d, p, id) = with(&[], &[], 4);
+        let net = a_net(&p);
+        let other =
+            crate::board::occ::occurrences(&p, &p.boards[&id].board.item.as_ref().unwrap().design)
+                .unwrap()
+                .1
+                .iter()
+                .flat_map(|o| o.nets.values().cloned())
+                .find(|n| *n != net && n.starts_with("rail:"))
+                .expect("a rail beside the pour's net");
+        let rail = other.strip_prefix("rail:").unwrap();
+        let track = |y: i64| {
+            (
+                "boards/b/tracks/t1.json".to_owned(),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"in2","net":"{other}","points":[[20000000,{y}],[24000000,{y}]],"width_nm":200000}}"#
+                ),
+            )
+        };
+        let rules = |json: &str| ("boards/b/rules.json".to_owned(), json.to_owned());
+        let plain =
+            r#"{"defaults":{"clearance_nm":300000},"format":1,"kind":"ryueda.board-rules"}"#;
+        let classed = r#"{"classes":{"wide":{"clearance_nm":900000}},"defaults":{"clearance_nm":300000},"format":1,"kind":"ryueda.board-rules"}"#;
+        let class = [
+            (
+                "classes/wide.json".to_owned(),
+                r#"{"format":1,"kind":"ryueda.class","name":"Wide"}"#.to_owned(),
+            ),
+            (
+                format!("rails/{rail}.json"),
+                format!(
+                    r#"{{"class":"wide","format":1,"kind":"ryueda.rail","name":"{}"}}"#,
+                    rail.to_uppercase()
+                ),
+            ),
+        ];
+        type Step<'a> = (
+            &'a str,
+            &'a [(String, String)],
+            Option<&'a str>,
+            usize,
+            Update,
+        );
+        let steps: Vec<Step> = vec![
+            ("a track", &[], None, 4, Update::Edited),
+            ("rules.json", &[], Some(plain), 4, Update::Rebuilt),
+            ("held", &[], Some(plain), 4, Update::Edited),
+            ("a class's rule", &[], Some(classed), 4, Update::Rebuilt),
+            ("the net's class", &class, Some(classed), 4, Update::Rebuilt),
+            ("held again", &class, Some(classed), 4, Update::Edited),
+            (
+                "the board's file",
+                &class,
+                Some(classed),
+                6,
+                Update::Rebuilt,
+            ),
+        ];
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut keep = Vec::new();
+        let mut fills = Vec::new();
+        for (i, (what, design, file, layers, how)) in steps.into_iter().enumerate() {
+            let mut extra = vec![track(20_000_000 + 100_000 * i as i64)];
+            extra.extend(file.map(rules));
+            let (d2, p2, _) = with(design, &extra, layers);
+            assert!(
+                p2.boards[&id].rules.as_ref().is_none_or(|r| r.item.is_ok()),
+                "{what}"
+            );
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), how, "{what}");
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+            let gap = live.check().shapes.pours[0].polygons.clone();
+            assert_eq!(gap, fresh.shapes.pours[0].polygons, "{what}");
+            fills.push(live.check().rules.clearance(Some(&other)).value);
+            keep.push((d2, p2));
+        }
+        // The class did widen what the pour keeps, so a stale one shows.
+        assert_eq!(fills[1..6], [300_000, 300_000, 300_000, 900_000, 900_000]);
     }
 
     #[test]

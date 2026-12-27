@@ -34,13 +34,19 @@ pub(crate) fn field<'a>(a: &'a Value, k: &str) -> Option<&'a Value> {
 /// and nets have derived IDs).
 pub type Nets = crate::netref::Index;
 
-/// The design's nets as the board names them.
-pub fn nets(p: &Project, design: &Id) -> Result<Nets> {
+/// The design's nets as the board names them, made once a netlist
+/// (ryueda 25.A): kept in the project's memo beside it.
+pub fn nets(p: &Project, design: &Id) -> Result<Arc<Nets>> {
+    if let Some(x) = p.memo.index(design) {
+        return Ok(x);
+    }
     let _s = crate::profile::stage("board.nets");
     // The project value's memo (ryueda 21.B): a write's flatten, once
     // (ryueda 21.D).
     let flat = crate::netlist::flattened(p, design)?;
-    Ok(crate::netref::Index::of(&flat))
+    let x = Arc::new(crate::netref::Index::of(&flat));
+    p.memo.put_index(design, Arc::clone(&x));
+    Ok(x)
 }
 
 /// The net `text` names, as boards store it: `None` when it names none,
@@ -69,7 +75,7 @@ pub fn net_ref(p: &Project, design: &Id, board: &str, r: &str) -> Result<String>
 /// [`net_ref`] of each of `refs`, the design's nets read once, and only
 /// when one of them names a net (#1757).
 pub fn net_refs(p: &Project, design: &Id, board: &str, refs: &[&str]) -> Result<Vec<String>> {
-    let mut nets_read: Option<Nets> = None;
+    let mut nets_read: Option<Arc<Nets>> = None;
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
         let (head, text) = if let Some(t) = r.strip_prefix("net:") {
@@ -389,11 +395,21 @@ pub fn track_add(
     } else {
         None
     };
+    // The rules the last check of this board resolved, which `begin` read;
+    // resolved here only in a batch or for a board that doesn't check.
+    let checked = if session.batching {
+        None
+    } else {
+        session.board_check(&id).ok().map(|c| c.rules.resolved())
+    };
     let p = session.project();
     let unit = p.manifest.default_unit;
     let b = &p.boards[&id];
     let file = board_of(b)?;
-    let rules = super::rules::of(p, b)?;
+    let rules = match checked {
+        Some(r) => r,
+        None => super::rules::of(p, b)?,
+    };
     let nets = nets(p, &file.design)?;
     let mut taken: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
     let mut w = Writes::default();
@@ -481,7 +497,7 @@ pub fn track_edit(
         .item
         .clone()?;
     if let Some(n) = net {
-        t.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
+        t.net = net_of(&*nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = layer {
         t.layer = layer_of(
@@ -644,7 +660,7 @@ pub fn via_edit(
     }
     if let Some(n) = net {
         let file = board_of(b)?;
-        v.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
+        v.net = net_of(&*nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = lock {
         v.locked = l;

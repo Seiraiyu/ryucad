@@ -178,7 +178,7 @@ fn vias(
     let net_text = field(ask, "net")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("a via site needs --net", "net"))?;
-    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let net = net_of(&*nets(p, &file.design)?, &file.design, net_text)?;
     // The pad it serves, or a point.
     let pad = match field(ask, "for").and_then(Value::as_str) {
         Some(r) => {

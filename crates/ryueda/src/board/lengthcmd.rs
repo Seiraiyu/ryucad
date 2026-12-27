@@ -25,7 +25,7 @@ pub fn length(
     let rules = &check.rules;
     let nets: Vec<String> = match (net, class) {
         (Some(n), _) => vec![super::route::net_of(
-            &super::route::nets(p, &file.design)?,
+            &*super::route::nets(p, &file.design)?,
             &file.design,
             n,
         )?],

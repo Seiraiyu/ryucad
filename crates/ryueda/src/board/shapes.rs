@@ -612,7 +612,7 @@ pub(crate) struct FlashedOff {
 
 /// Whose copper a [`FlashedOff`] is, by reference: kept across edits,
 /// where the slots' indices are not.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum FlashKey {
     Via(crate::id::Id),
     /// A pad by occurrence and name, the board hole it rings, if any,
@@ -2230,18 +2230,14 @@ fn flash(out: &mut BoardShapes, b: &BoardFiles, n: usize, reuse: Option<&FlashRe
 /// verdicts: what [`flashed`] reads of it (its copper, its net, its net's
 /// tracks touching it, its net's pours' outlines) is as it was.
 struct FlashReuse<'a> {
-    before: BTreeMap<&'a FlashKey, std::collections::BTreeSet<&'a str>>,
+    before: std::collections::HashMap<&'a FlashKey, Vec<&'a str>>,
     reached: &'a [super::pour::Reached],
 }
 
 impl FlashReuse<'_> {
     /// The layers `key`'s copper was left out of, if its verdicts stand:
     /// no box of the edit meets `bounds` grown by [`REACH_MARGIN_NM`].
-    fn standing(
-        &self,
-        key: &FlashKey,
-        bounds: Option<ryu_board::geom::Rect>,
-    ) -> Option<std::collections::BTreeSet<&str>> {
+    fn standing(&self, key: &FlashKey, bounds: Option<ryu_board::geom::Rect>) -> Option<&[&str]> {
         let b = bounds?;
         let g = REACH_MARGIN_NM;
         let near = self.reached.iter().any(|x| {
@@ -2253,7 +2249,7 @@ impl FlashReuse<'_> {
         if near {
             return None;
         }
-        Some(self.before.get(key).cloned().unwrap_or_default())
+        Some(self.before.get(key).map_or(&[][..], Vec::as_slice))
     }
 }
 
@@ -2295,6 +2291,24 @@ fn flash_with<'p>(
                 .collect()
         })
     };
+    // Whether each via's and pad's verdicts stand, asked apart from the
+    // rest since none turns on another: most do after an edit.
+    let via_stands: Vec<Option<&[&str]>> = match reuse {
+        None => vec![None; out.vias.len()],
+        Some(r) => out
+            .vias
+            .par_iter()
+            .map(|v| {
+                if v.unused == Unused::Keep {
+                    return None;
+                }
+                r.standing(
+                    &FlashKey::Via(v.id.clone()),
+                    copper_box(&v.shape, v.layers.iter()),
+                )
+            })
+            .collect(),
+    };
     let mut gone: Vec<(String, String, Arc<Shape>, Slot, FlashKey)> = Vec::new();
     for (vi, v) in out
         .vias
@@ -2303,19 +2317,14 @@ fn flash_with<'p>(
         .filter(|(_, v)| v.unused != Unused::Keep)
     {
         let (from, to) = (v.from, v.to);
-        let standing = reuse.and_then(|r| {
-            r.standing(
-                &FlashKey::Via(v.id.clone()),
-                copper_box(&v.shape, v.layers.iter()),
-            )
-        });
+        let standing = via_stands[vi];
         for (k, name) in names[from..=to].iter().enumerate() {
             let l = from + k;
             let Some(s) = v.layers[k].clone() else {
                 continue;
             };
             let off = match &standing {
-                Some(off) => off.contains(name.as_str()),
+                Some(off) => off.contains(&name.as_str()),
                 None => !flashed(
                     v.unused,
                     l,
@@ -2366,7 +2375,7 @@ fn flash_with<'p>(
                 continue;
             };
             let off = match &standing {
-                Some(off) => off.contains(name.as_str()),
+                Some(off) => off.contains(&name.as_str()),
                 None => !flashed(
                     p.unused,
                     l,
@@ -2394,48 +2403,25 @@ fn flash_with<'p>(
     // not already taken, then all taken off from the back, so
     // [`unflash`] can put each back where it was.
     let _place = crate::profile::stage("flash.place");
-    // Each layer's entries by owner, made once for the layers something
-    // left: an owner's few entries are searched, not the whole list.
-    let mut owners: BTreeMap<&str, std::collections::HashMap<&str, Vec<usize>>> = BTreeMap::new();
-    for (layer, _, _, _, _) in &gone {
-        if owners.contains_key(layer.as_str()) {
-            continue;
-        }
-        let Some(list) = out.layers.get(layer) else {
-            continue;
-        };
-        let mut by: std::collections::HashMap<&str, Vec<usize>> = Default::default();
-        for (i, (o, _)) in list.iter().enumerate() {
-            by.entry(o.as_str()).or_default().push(i);
-        }
-        owners.insert(layer.as_str(), by);
+    // The layers don't turn on one another, so each is searched and cut
+    // apart.
+    let mut on: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (g, (layer, ..)) in gone.iter().enumerate() {
+        on.entry(layer.as_str()).or_default().push(g);
     }
-    let mut taken: BTreeMap<String, std::collections::BTreeSet<usize>> = BTreeMap::new();
-    let mut found: Vec<(usize, String, String, Arc<Shape>, Slot, FlashKey)> = Vec::new();
-    for (layer, owner, shape, slot, key) in &gone {
-        let (Some(list), Some(by)) = (out.layers.get(layer), owners.get(layer.as_str())) else {
-            continue;
-        };
-        let mine = taken.entry(layer.clone()).or_default();
-        let Some(index) = by.get(owner.as_str()).and_then(|at| {
-            at.iter().copied().find(|i| {
-                !mine.contains(i) && (Arc::ptr_eq(&list[*i].1, shape) || list[*i].1 == *shape)
-            })
-        }) else {
-            continue;
-        };
-        mine.insert(index);
-        found.push((
-            index,
-            layer.clone(),
-            owner.clone(),
-            shape.clone(),
-            *slot,
-            key.clone(),
-        ));
+    let at: Vec<(usize, usize)> = out
+        .layers
+        .par_iter_mut()
+        .filter_map(|(layer, list)| Some((on.get(layer.as_str())?, list)))
+        .flat_map_iter(|(mine, list)| take_off(list, mine, &gone))
+        .collect();
+    drop(on);
+    let mut index: Vec<Option<usize>> = vec![None; gone.len()];
+    for (g, i) in at {
+        index[g] = Some(i);
     }
-    drop(owners);
-    for (index, layer, owner, shape, slot, key) in found {
+    for ((layer, owner, shape, slot, key), index) in gone.into_iter().zip(index) {
+        let Some(index) = index else { continue };
         out.flashed_off.push(FlashedOff {
             layer,
             index,
@@ -2445,13 +2431,42 @@ fn flash_with<'p>(
             key,
         });
     }
-    for (layer, at) in taken {
-        if let Some(list) = out.layers.get_mut(&layer) {
-            for i in at.into_iter().rev() {
-                list.remove(i);
-            }
+}
+
+/// Takes the entries `mine` of `gone` off their layer's list: each the
+/// first equal one not already taken. Each one's place in `gone`, and
+/// where it stood in the list before any was taken.
+fn take_off(
+    list: &mut Vec<(String, Arc<Shape>)>,
+    mine: &[usize],
+    gone: &[(String, String, Arc<Shape>, Slot, FlashKey)],
+) -> Vec<(usize, usize)> {
+    // The entries by owner: an owner's few are searched, not the list.
+    let mut by: std::collections::HashMap<&str, Vec<usize>> = mine
+        .iter()
+        .map(|&g| (gone[g].1.as_str(), Vec::new()))
+        .collect();
+    for (i, (o, _)) in list.iter().enumerate() {
+        if let Some(at) = by.get_mut(o.as_str()) {
+            at.push(i);
         }
     }
+    let mut taken = vec![false; list.len()];
+    let mut found = Vec::with_capacity(mine.len());
+    for &g in mine {
+        let (_, owner, shape, ..) = &gone[g];
+        let at = by[owner.as_str()]
+            .iter()
+            .copied()
+            .find(|&i| !taken[i] && (Arc::ptr_eq(&list[i].1, shape) || list[i].1 == *shape));
+        if let Some(i) = at {
+            taken[i] = true;
+            found.push((g, i));
+        }
+    }
+    let mut taken = taken.into_iter();
+    list.retain(|_| !taken.next().unwrap_or(false));
+    found
 }
 
 /// [`flash`] undone (ryueda 25.A): every entry it left out put back where
@@ -2466,26 +2481,46 @@ pub(crate) fn unflash(out: &mut BoardShapes) {
             *heads.entry(name.as_str()).or_default() += f.regions.len();
         }
     }
-    let mut off = std::mem::take(&mut out.flashed_off);
-    off.sort_by(|a, b| (&a.layer, a.index).cmp(&(&b.layer, b.index)));
-    for f in off {
-        let head = heads.get(f.layer.as_str()).copied().unwrap_or(0);
-        let list = out.layers.entry(f.layer).or_default();
-        let at = (head + f.index).min(list.len());
-        list.insert(at, (f.owner, f.shape.clone()));
+    let mut off: BTreeMap<String, Vec<FlashedOff>> = BTreeMap::new();
+    for f in std::mem::take(&mut out.flashed_off) {
         match f.slot {
             Slot::Via(i, k) => {
                 if let Some(slot) = out.vias.get_mut(i).and_then(|v| v.layers.get_mut(k)) {
-                    *slot = Some(f.shape);
+                    *slot = Some(f.shape.clone());
                 }
             }
             Slot::Pad(i, l) => {
                 if let Some(slot) = out.pads.get_mut(i).and_then(|p| p.layers.get_mut(l)) {
-                    *slot = Some(f.shape);
+                    *slot = Some(f.shape.clone());
                 }
             }
         }
+        if !out.layers.contains_key(&f.layer) {
+            out.layers.insert(f.layer.clone(), Vec::new());
+        }
+        off.entry(f.layer.clone()).or_default().push(f);
     }
+    // Each layer's list in one walk, the layers apart.
+    let lists: Vec<_> = out
+        .layers
+        .iter_mut()
+        .filter_map(|(name, list)| {
+            let head = heads.get(name.as_str()).copied().unwrap_or(0);
+            Some((off.remove(name)?, head, list))
+        })
+        .collect();
+    lists.into_par_iter().for_each(|(mut off, head, list)| {
+        off.sort_by_key(|f| f.index);
+        let mut old = std::mem::take(list).into_iter();
+        let mut all = Vec::with_capacity(old.len() + off.len());
+        for f in off {
+            let short = (head + f.index).saturating_sub(all.len());
+            all.extend(old.by_ref().take(short));
+            all.push((f.owner, f.shape));
+        }
+        all.extend(old);
+        *list = all;
+    });
 }
 
 /// The board's shapes from its pieces, in their order, its pours filled
@@ -2537,11 +2572,17 @@ pub fn assemble(
     )
 }
 
-/// The outline [`assemble`] would give `ps`: its region and edges.
-pub fn outline_of(p: &Project, b: &BoardFiles, ps: &Pieces) -> Result<(Shape, Shape)> {
+/// What an edit already has of the board it assembles (ryueda 25.A): its
+/// rules, while `live::rules_key` holds, and its outline.
+pub struct Held {
+    pub rules: super::rules::Rules,
+    pub outline: Effective,
+}
+
+/// The outline [`assemble`] would give `ps`.
+pub fn outline_of(p: &Project, b: &BoardFiles, ps: &Pieces) -> Result<Effective> {
     let (file, _, _) = base_of(p, b)?;
-    let eff = effective(file, &cuts_of(ps));
-    Ok((eff.region, eff.edges))
+    Ok(effective(file, &cuts_of(ps)))
 }
 
 fn cuts_of(ps: &Pieces) -> Vec<(String, Region)> {
@@ -2800,7 +2841,7 @@ pub fn assemble_edit_with(
     now: &Pieces,
     mut old: BoardShapes,
     spans: &Spans,
-    held: Option<super::rules::Rules>,
+    held: Option<Held>,
 ) -> Result<(
     BoardShapes,
     Vec<super::pour::PourInfo>,
@@ -3135,12 +3176,16 @@ fn finish(
     mut notices: Vec<Fault>,
     reached: Option<ReachOf<'_>>,
     edit: Option<FlashEdit<'_>>,
-    held: Option<super::rules::Rules>,
+    held: Option<Held>,
 ) -> Result<BoardShapes> {
     let board = out.id.clone();
     // The effective outline (ryueda 9.A), before the pours that fill it.
     let st = crate::profile::stage("assemble.outline");
-    let eff = effective(file, &cuts_of(ps));
+    let (outline, rules) = match held {
+        Some(h) => (Some(h.outline), Some(h.rules)),
+        None => (None, None),
+    };
+    let eff = outline.unwrap_or_else(|| effective(file, &cuts_of(ps)));
     drop(st);
     out.outline = eff.region;
     out.edges = eff.edges;
@@ -3155,7 +3200,7 @@ fn finish(
     let rules = if b.pours.is_empty() {
         None
     } else {
-        Some(match held {
+        Some(match rules {
             Some(r) => r,
             None => super::rules::of(p, b)?,
         })
@@ -3184,9 +3229,9 @@ fn finish(
         .and_then(|e| Some((e.before, e.reached?)))
         .filter(|_| pours_held())
         .map(|(before, reached)| {
-            let mut m: BTreeMap<&FlashKey, std::collections::BTreeSet<&str>> = BTreeMap::new();
+            let mut m: std::collections::HashMap<&FlashKey, Vec<&str>> = Default::default();
             for (k, l, _) in before {
-                m.entry(k).or_default().insert(l.as_str());
+                m.entry(k).or_default().push(l.as_str());
             }
             FlashReuse { before: m, reached }
         });
