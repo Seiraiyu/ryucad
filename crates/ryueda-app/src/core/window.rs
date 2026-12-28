@@ -2203,6 +2203,13 @@ impl Window {
         self.view.due();
     }
 
+    /// A sheet chosen in the Navigator: shown, its tile in front of the
+    /// Board's.
+    pub fn choose_sheet(&mut self, block: String, sheet: Option<String>, layer: Option<String>) {
+        self.show(Some(block), sheet, layer);
+        self.open_sheet = true;
+    }
+
     /// The next (or previous) sheet in canvas order.
     pub fn step_sheet(&mut self, by: isize) {
         let Some(sc) = &self.scene else { return };
@@ -2231,7 +2238,7 @@ impl Window {
             return;
         }
         if let Some(b) = reference.strip_prefix("block:") {
-            self.show(Some(b.to_owned()), None, None);
+            self.choose_sheet(b.to_owned(), None, None);
             return;
         }
         let me = self.me().to_owned();
