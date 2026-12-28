@@ -200,8 +200,8 @@ pub enum Flag {
     AllowMissingCourtyard,
     AllowSoldermaskBridges,
     Dnp,
-    /// Its pads are test points (ryueda 16.G): KiCad's `TestPoint`
-    /// library's footprints, and any with a `pad_prop_testpoint` pad.
+    /// All its pads are test points (ryueda 16.G): KiCad's `TestPoint`
+    /// library's footprints. One pad alone is by its own property.
     Testpoint,
 }
 
