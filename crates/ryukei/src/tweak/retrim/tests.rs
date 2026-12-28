@@ -3047,8 +3047,8 @@ fn the_caps_retry_builds_with_its_seams_capped() {
 /// #1824 (ryukei 36.D): a re-trim through its neutral wrap writes the
 /// caller's run's recipes, bit for bit: raised tops, a fillet deleted and
 /// a slot's far end deleted, through `retrim_with` and straight through
-/// `retrim_within` under the caller's key. Only the slot's pieces carry
-/// recipes: a re-trim keeps none of its input's (#2085).
+/// `retrim_within` under the caller's key. Kept names keep their input's
+/// recipes (#2085).
 #[test]
 fn a_wrapped_retrim_writes_the_callers_recipes() {
     use crate::codec::{encode_body, encode_journal};
@@ -3117,10 +3117,24 @@ fn a_wrapped_retrim_writes_the_callers_recipes() {
         ..Changes::default()
     };
     cases.push((s, ch));
-    let mut derived = 0;
+    let (mut derived, mut kept) = (0, 0);
     for (k, (b, changes)) in cases.iter().enumerate() {
         let ((wb, wj), (db, dj)) = both(b, changes);
         assert_eq!(encode_journal(&wj), encode_journal(&dj), "case {k}");
+        for n in db
+            .faces()
+            .map(|f| db.faces[f].name)
+            .chain(db.edges().map(|e| db.edges[e].name))
+            .chain(db.vertices().map(|v| db.vertices[v].name))
+        {
+            if b.by_name(n).is_none() {
+                continue;
+            }
+            if let Some(want) = b.recipe(n) {
+                assert_eq!(db.recipe(n), Some(want), "case {k}: {n} lost its recipe");
+                kept += 1;
+            }
+        }
         derived += db
             .faces()
             .map(|f| db.faces[f].name)
@@ -3142,6 +3156,8 @@ fn a_wrapped_retrim_writes_the_callers_recipes() {
         assert_eq!(recipes(&wb), recipes(&db), "case {k}");
         assert_eq!(encode_body(&wb), encode_body(&db), "case {k}");
     }
-    // Some made name carries a recipe, or the test proves nothing.
+    // Some made name carries a recipe, and some kept name keeps one, or
+    // the test proves nothing.
     assert!(derived > 0, "{derived}");
+    assert!(kept > 0, "{kept}");
 }

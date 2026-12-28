@@ -9,7 +9,7 @@
 use super::region::Region;
 use crate::boolean::Tool;
 use crate::geom::{Box3, Curve2, Frame, Plane, Surface};
-use crate::intersect::{BESIDE_CELLS, SeamKind, face_beside, opposite_sides, section_plane};
+use crate::intersect::{BESIDE_CELLS, Ball, SeamKind, face_beside, opposite_sides, section_plane};
 use crate::name::{OpKey, ToolKey};
 use crate::topo::{Body, EdgeId, FaceId, FinId};
 use crate::work::Meter;
@@ -262,8 +262,20 @@ pub(crate) fn stop_plane(body: &Body, f: FaceId, h: &Held, m: &Meter) -> Option<
     };
     let d = margin(body, h);
     let plane = Surface::Plane(p);
-    let side =
-        |k: FaceId| face_beside(body, k, &plane, &[h.edge], &[], 2.0 * d, BESIDE_CELLS, m).ok();
+    let side = |k: FaceId| {
+        face_beside(
+            body,
+            k,
+            &plane,
+            &[h.edge],
+            &[],
+            2.0 * d,
+            Ball::NONE,
+            BESIDE_CELLS,
+            m,
+        )
+        .ok()
+    };
     let (sf, sg) = (side(f)?, side(g)?);
     if !opposite_sides(sf, sg) {
         return None;
