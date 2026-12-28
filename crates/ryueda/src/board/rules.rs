@@ -1789,8 +1789,11 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
 }
 
 /// Codes whose severity a board can't change (ryueda 16.A): a short, an
-/// open and a missing footprint are the circuit, not a preference.
-pub const NOT_SEVERABLE: [Code; 4] = [
+/// open and a missing footprint are the circuit, not a preference; nor
+/// can it silence that a rule may not apply.
+pub const NOT_SEVERABLE: [Code; 5] = [
+    // A limit of ryueda's own (#2214): never an error, never hidden.
+    Code::RuleScopeUnreliable,
     Code::NetShort,
     Code::NetOpen,
     Code::BoardFootprintUnsupported,
@@ -1805,6 +1808,191 @@ pub fn severable() -> Vec<String> {
         .filter(|c| !NOT_SEVERABLE.contains(c))
         .map(|c| serde_json::json!(c).as_str().unwrap_or_default().to_owned())
         .collect()
+}
+
+/// How far a setting honours a scope (#2214).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Honours {
+    /// Shown, on a board, to do under the scope what it does everywhere,
+    /// and nothing under the scope's `not`.
+    Yes,
+    /// The rule has no effect.
+    Never,
+    /// The rule is applied to some of what it names, or to other things
+    /// too (a pour is in no room, so clearances against one go astray).
+    InPart,
+    /// Nobody has shown it either way.
+    Unshown,
+}
+
+/// How far each setting a scoped rule can hold honours a scope by a room
+/// (`region`, `touching`), then one by a pour (`in_pour`) (#2214). All
+/// but `Yes` warn (`rule_scope_unreliable`): a setting that is fixed, or
+/// shown right, turns `Yes` here. None is `Yes` for a pour: which copper
+/// lies in one is itself wrong at the fill's tile seams (#2209).
+pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
+    use Honours::*;
+    &[
+        ("clearance_nm", InPart, Unshown),
+        ("track_width_nm", Never, Unshown),
+        ("via", Unshown, Unshown),
+        ("hole_clearance_nm", Never, Unshown),
+        ("edge_clearance_nm", InPart, Unshown),
+        ("pair", Unshown, Unshown),
+        ("tune", Unshown, Unshown),
+        ("impedance_tolerance_ppm", Unshown, Unshown),
+        ("clearance_by", InPart, Unshown),
+        ("same_net", Unshown, Unshown),
+        ("via_in_pad", Never, Unshown),
+        ("mask", Never, Unshown),
+        ("via_mask", Never, Unshown),
+        ("paste", Unshown, Unshown),
+        ("mask_sliver_min_nm", Never, Unshown),
+        ("silk_to_mask_nm", Yes, Unshown),
+        ("silk_to_via_nm", Yes, Unshown),
+        ("silk_to_silk_nm", Yes, Unshown),
+        ("silk_to_edge_nm", Yes, Unshown),
+        ("silk_text", Yes, Unshown),
+        ("designator_orientation", Unshown, Unshown),
+        ("connect", Unshown, Unshown),
+        ("plane_clearance_nm", InPart, Unshown),
+        ("plane_neck_min_nm", Unshown, Unshown),
+        ("return_path", Unshown, Unshown),
+        ("return_stitch_max_nm", Unshown, Unshown),
+        ("acute_angle_min_mdeg", Never, Unshown),
+        ("copper_sliver_min_nm", Never, Unshown),
+        ("layer_pairs", Unshown, Unshown),
+        ("edge_clearance_by", InPart, Unshown),
+        ("smd_to_corner_nm", Never, Unshown),
+        ("smd_neck", Never, Unshown),
+        ("smd_entry", Never, Unshown),
+        ("smd_to_plane_max_nm", Never, Unshown),
+        ("neck", Unshown, Unshown),
+        ("component_spacing", Yes, Unshown),
+        ("orientations", Yes, Unshown),
+        ("polarised_same", Yes, Unshown),
+        ("sides", Yes, Unshown),
+        ("under_parts", Unshown, Unshown),
+        ("via_styles", Yes, Unshown),
+        ("layers_allowed", Yes, Unshown),
+        ("vias_max", Never, Unshown),
+        ("corners", Yes, Unshown),
+        ("topology", Unshown, Unshown),
+        ("stub_max_nm", Unshown, Unshown),
+        ("exposed_max_nm", Never, Unshown),
+        ("parallel", Unshown, Unshown),
+        ("via_stub_max_nm", Never, Unshown),
+        ("creepage_nm", Never, Unshown),
+        ("routing_priority", Unshown, Unshown),
+        ("testpoint_pads", Unshown, Unshown),
+        ("testpoint", Unshown, Unshown),
+        ("testpoint_required", Unshown, Unshown),
+        ("testpoint_max", Unshown, Unshown),
+    ]
+};
+
+/// What the warning says to do instead. On the buck, `net` and `class`
+/// found what a rule over everything did for the copper, mask and via
+/// settings, but nothing for silk and placement ones; `part` and
+/// `footprint` the other way round, and `layer` neither (#2211).
+const INSTEAD: &str = "scope a copper, mask or via setting by net or class instead, and a silk or placement one by part or footprint, then check that the rule finds what it should";
+
+/// A scoped rule whose scope some of its settings don't honour yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreliable {
+    pub rule: String,
+    /// The settings, as `board rules add` names them, and how far each
+    /// honours the scope.
+    pub settings: Vec<(String, Honours)>,
+    /// The scope's keys they don't honour.
+    pub scopes: Vec<&'static str>,
+}
+
+impl Unreliable {
+    pub fn names(&self) -> Vec<&str> {
+        self.settings.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    pub fn message(&self) -> String {
+        let said: Vec<String> = [
+            (Honours::Never, "no effect"),
+            (
+                Honours::InPart,
+                "applied only in part, or outside that scope too",
+            ),
+            (Honours::Unshown, "not reliably applied"),
+        ]
+        .into_iter()
+        .filter_map(|(h, what)| {
+            let of: Vec<&str> = self
+                .settings
+                .iter()
+                .filter(|(_, x)| *x == h)
+                .map(|(n, _)| n.as_str())
+                .collect();
+            (!of.is_empty()).then(|| format!("{} ({what})", of.join(", ")))
+        })
+        .collect();
+        format!(
+            "rule {} is scoped by {}, which ryueda doesn't fully support yet for {}: neither `board drc` nor the fabrication files can be relied on to follow it; {INSTEAD}",
+            self.rule,
+            self.scopes.join(" and "),
+            said.join("; "),
+        )
+    }
+}
+
+/// The scoped rules [`ROOM_POUR`] says may not apply where their scopes
+/// say, by ID. A setting the table lacks counts as shown neither way.
+pub fn unreliable(r: &RulesFile) -> Vec<Unreliable> {
+    use crate::query::Query;
+    let mut out = Vec::new();
+    for (id, s) in &r.scoped {
+        let (mut rooms, mut pour) = (BTreeSet::new(), false);
+        for q in std::iter::once(&s.scope).chain(&s.scope2) {
+            q.walk("", &mut |_, t| match t {
+                Query::Region(_) => _ = rooms.insert("region"),
+                Query::Touching(_) => _ = rooms.insert("touching"),
+                Query::InPour(_) => pour = true,
+                _ => {}
+            });
+        }
+        if rooms.is_empty() && !pour {
+            continue;
+        }
+        let set = serde_json::to_value(&s.set).expect("serialises");
+        let (mut settings, mut scopes) = (Vec::new(), BTreeSet::new());
+        for name in set.as_object().into_iter().flat_map(|o| o.keys()) {
+            let (by_room, by_pour) = ROOM_POUR
+                .iter()
+                .find(|(k, ..)| k == name)
+                .map_or((Honours::Unshown, Honours::Unshown), |(_, a, b)| (*a, *b));
+            let mut how = None;
+            if pour && by_pour != Honours::Yes {
+                scopes.insert("in_pour");
+                how = Some(by_pour);
+            }
+            if !rooms.is_empty() && by_room != Honours::Yes {
+                scopes.extend(&rooms);
+                how = Some(by_room);
+            }
+            if let Some(how) = how {
+                let key = name
+                    .strip_suffix("_nm")
+                    .or_else(|| name.strip_suffix("_mdeg"))
+                    .unwrap_or(name);
+                settings.push((key.to_owned(), how));
+            }
+        }
+        if !settings.is_empty() {
+            out.push(Unreliable {
+                rule: id.to_string(),
+                settings,
+                scopes: scopes.into_iter().collect(),
+            });
+        }
+    }
+    out
 }
 
 /// The fields a scoped set can't hold yet (16.A), and the set without them.
@@ -4799,6 +4987,145 @@ mod tests {
 
     /// ryueda 16.G: a testpoint_pads query naming what the board lacks is
     /// a fault at its pointer, at every level.
+    /// #2214: every setting a scoped rule can hold has a row, and warns
+    /// under a room or a pour unless its row says it honours one.
+    #[test]
+    fn each_setting_warns_under_a_scope_it_may_not_honour() {
+        use serde_json::json;
+        // A value of each setting, by its place in the file.
+        let every: serde_json::Value = serde_json::from_str(
+            r#"{
+            "clearance_nm": 1, "track_width_nm": 1, "via": {"drill_nm": 1, "diameter_nm": 2},
+            "hole_clearance_nm": 1, "edge_clearance_nm": 1, "pair": {"gap_nm": 1},
+            "tune": {"amplitude_nm": 1}, "impedance_tolerance_ppm": 1,
+            "clearance_by": {"smd_pad/via": 1}, "same_net": {"smd_pad/via": 1},
+            "via_in_pad": "allowed", "mask": {"none": true}, "via_mask": "tented",
+            "paste": {"none": true}, "mask_sliver_min_nm": 1, "silk_to_mask_nm": 1,
+            "silk_to_via_nm": 1, "silk_to_silk_nm": 1, "silk_to_edge_nm": 1,
+            "silk_text": {"height_min_nm": 1}, "designator_orientation": "two",
+            "connect": {"spokes": 4}, "plane_clearance_nm": 1, "plane_neck_min_nm": 1,
+            "return_path": "off", "return_stitch_max_nm": 1, "acute_angle_min_mdeg": 1,
+            "copper_sliver_min_nm": 1, "layer_pairs": [["top", "bottom"]],
+            "edge_clearance_by": {"via": 1}, "smd_to_corner_nm": 1, "smd_neck": {"width_max_ppm": 1},
+            "smd_entry": {"sides": "any", "corners": "forbid", "angle": "any"}, "smd_to_plane_max_nm": 1,
+            "neck": {"width_min_nm": 1, "length_max_nm": 1},
+            "component_spacing": {"side_nm": 1, "end_nm": 1, "side_end_nm": 1},
+            "orientations": [0], "polarised_same": true, "sides": ["top"],
+            "under_parts": "warn",
+            "via_styles": [{"id": "a", "drill_nm": 1, "diameter_nm": 2}],
+            "layers_allowed": ["top"], "vias_max": 1, "corners": {"style": "any"},
+            "topology": {"kind": "star"}, "stub_max_nm": 1, "exposed_max_nm": 1,
+            "parallel": [{"gap_nm": 1, "length_max_nm": 1}], "via_stub_max_nm": 1,
+            "creepage_nm": 1, "routing_priority": 1, "testpoint_pads": {"kind": "via"},
+            "testpoint": {"size_min_nm": 1}, "testpoint_required": "one", "testpoint_max": 1}"#,
+        )
+        .unwrap();
+        // Every field serde knows, from what it says of one it doesn't.
+        let e = serde_json::from_value::<RuleSet>(json!({"zzz": 1}))
+            .unwrap_err()
+            .to_string();
+        let known: BTreeSet<&str> = e
+            .split('`')
+            .skip(3)
+            .step_by(2)
+            .filter(|k| k.starts_with(char::is_alphabetic))
+            .collect();
+        assert!(known.len() > 50, "{e}");
+        let refused = [
+            "length",
+            "layers",
+            "pi",
+            "fanout",
+            "pour",
+            "courtyard_clearance_nm",
+            "placement_grid_nm",
+        ];
+        let want: BTreeSet<&str> = known.into_iter().filter(|k| !refused.contains(k)).collect();
+        let rows: BTreeSet<&str> = ROOM_POUR.iter().map(|(k, ..)| *k).collect();
+        assert_eq!(
+            rows, want,
+            "a setting without a row in ROOM_POUR, or a row without one"
+        );
+        let honoured: BTreeSet<&str> = ROOM_POUR
+            .iter()
+            .filter(|(_, r, _)| *r == Honours::Yes)
+            .map(|(k, ..)| *k)
+            .collect();
+        assert_eq!(
+            honoured,
+            BTreeSet::from([
+                "silk_to_mask_nm",
+                "silk_to_via_nm",
+                "silk_to_silk_nm",
+                "silk_to_edge_nm",
+                "silk_text",
+                "component_spacing",
+                "orientations",
+                "polarised_same",
+                "sides",
+                "via_styles",
+                "layers_allowed",
+                "corners",
+            ])
+        );
+        let warns = |scope: serde_json::Value, scope2: Option<serde_json::Value>, k: &str| {
+            let mut r = json!({"priority": 1, "scope": scope, "set": {k: every[k]}});
+            if let Some(q) = scope2 {
+                r["scope2"] = q;
+            }
+            let f: RulesFile = serde_json::from_value(json!({"scoped": {"r": r}}))
+                .unwrap_or_else(|e| panic!("{k}: {e}"));
+            unreliable(&f)
+        };
+        for &(k, ..) in ROOM_POUR {
+            let bad = !honoured.contains(k);
+            for scope in [
+                json!({"region": "a"}),
+                json!({"touching": "a"}),
+                json!({"not": {"region": "a"}}),
+                json!({"any": [{"net": "x"}, {"all": [{"not": {"touching": "a"}}, {"kind": "via"}]}]}),
+            ] {
+                let w = warns(scope.clone(), None, k);
+                assert_eq!(!w.is_empty(), bad, "{k} under {scope}: {w:?}");
+            }
+            for scope in [json!({"in_pour": true}), json!({"not": {"in_pour": true}})] {
+                let w = warns(scope, None, k);
+                assert_eq!(w.len(), 1, "{k}");
+                assert_eq!(w[0].scopes, ["in_pour"]);
+            }
+            assert!(
+                warns(
+                    json!({"all": [{"net": "x"}, {"part": "U1"}, {"not": {"kind": "via"}}]}),
+                    None,
+                    k
+                )
+                .is_empty(),
+                "{k}"
+            );
+            let two = warns(json!({"net": "x"}), Some(json!({"region": "a"})), k);
+            assert_eq!(!two.is_empty(), bad, "{k} as a pair rule");
+        }
+        // What it says: each setting by how it goes wrong, and only the
+        // scopes and settings that do.
+        let f: RulesFile = serde_json::from_value(json!({"scoped": {"r": {"priority": 1,
+            "scope": {"region": "a"},
+            "set": {"track_width_nm": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
+        .unwrap();
+        let w = unreliable(&f);
+        assert_eq!(w[0].names(), ["clearance", "neck", "track_width"]);
+        let m = w[0].message();
+        for part in [
+            "rule r is scoped by region",
+            "track_width (no effect)",
+            "clearance (applied only in part, or outside that scope too)",
+            "neck (not reliably applied)",
+            "by net or class instead, and a silk or placement one by part or footprint",
+        ] {
+            assert!(m.contains(part), "{part:?} isn't in {m:?}");
+        }
+        assert!(!m.contains("sides"), "{m}");
+    }
+
     #[test]
     fn testpoint_pads_naming_a_missing_class_is_a_fault_at_its_pointer() {
         let file: RulesFile = serde_json::from_value(serde_json::json!({

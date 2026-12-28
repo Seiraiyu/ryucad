@@ -2985,6 +2985,14 @@ fn queries_on_the_buck_answer_alike_both_ways() {
     // A net's copper on one inner layer: GND's vias reach in1.
     let gnd_in1 = q("kind=via net=rail:gnd layer=in1");
     assert!(gnd_in1["count"].as_u64().unwrap() > 0, "{gnd_in1}");
+    assert!(gnd_in1.get("warnings").is_none(), "{gnd_in1}");
+    // A rail named as its label reads says how its net is written (#2204).
+    let by_name = q("kind=via net=GND");
+    assert_eq!(by_name["count"], 0, "{by_name}");
+    assert_eq!(
+        by_name["warnings"],
+        json!(["GND is a rail, and a rail's net goes by its ID: write net=rail:gnd"])
+    );
     // Parts by designator pattern and value; pads inherit their part's.
     let caps = q("kind=part part=C#");
     assert!(
@@ -32724,4 +32732,169 @@ fn board_export_names_the_corrected_footprints() {
     let own = read("-pos.csv");
     let line = own.lines().find(|l| l.starts_with("R1,")).unwrap();
     assert!(line.ends_with(",0,top"), "{line}");
+}
+
+/// #2214: a rule scoped by a room or a pour, for a setting that doesn't
+/// honour one yet, is said to be unreliable wherever its board is judged:
+/// as it is added, by `board drc`, by `check` and by `board export`. It
+/// blocks none of them, even where it is waived.
+#[test]
+fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_unreliable";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    // One it honours says nothing.
+    let quiet = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "fine",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"region":"all"}"#,
+        "layers_allowed=top,bottom",
+    ]);
+    assert!(of(&quiet["drc"]["added"]).is_empty(), "{quiet}");
+    let r = ok(&["board", "export", board, "--out", "fab0"]);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let added = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "2",
+        "--scope",
+        r#"{"all":[{"kind":"track"},{"not":{"region":"all"}}]}"#,
+        "track_width=0.2mm",
+        "layers_allowed=top,bottom",
+    ]);
+    let w = of(&added["drc"]["added"]);
+    assert_eq!(w.len(), 1, "{added}");
+    assert_eq!(w[0]["severity"], "warning");
+    assert_eq!(w[0]["details"]["rule"], "wide");
+    assert_eq!(w[0]["details"]["settings"], json!(["track_width"]));
+    assert_eq!(w[0]["details"]["scopes"], json!(["region"]));
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    let exported = ok(&["board", "export", board, "--out", "fab"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+    // Its severity isn't the board's to change, and a waiver doesn't
+    // keep it from the export's answer.
+    let (exit, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "rules",
+            "severity",
+            board,
+            "rule_scope_unreliable=off",
+        ],
+    );
+    assert_ne!(exit, 0, "{v}");
+    let id = w[0]["id"].as_str().unwrap();
+    ok(&["board", "waive", board, id, "--reason", "read by hand"]);
+    let exported = ok(&["board", "export", board, "--out", "fab2"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+}
+
+/// #1913: a part whose footprint draws no courtyard is judged again when
+/// its designator, then the part, moves: a daemon that holds the board
+/// finds what a fresh check finds, and exports only what one exports. It
+/// kept the moved silk's last findings, so a `silk_over_pad` error was
+/// missed and the board exported.
+#[test]
+fn a_part_with_no_courtyard_moved_is_judged_as_a_fresh_check() {
+    let p = Pair::buck_board();
+    for top in [&p.direct, &p.daemon] {
+        for project in ["board", "passives"] {
+            let dir = top.join(project).join("library/footprints");
+            for f in fs::read_dir(&dir).into_iter().flatten() {
+                let path = f.unwrap().path();
+                let mut v: Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                if let Some(g) = v["graphics"].as_object_mut() {
+                    g.retain(|_, g| !g["layer"].as_str().unwrap().starts_with("courtyard."));
+                }
+                fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+            }
+        }
+    }
+    let board = "mi637mewmf";
+    // Alike both ways, or `both_in` fails. The errors the check found.
+    let errors = || -> usize {
+        let (_, v) = p.both_in("board", &["board", "drc", board]);
+        let r = &v["result"];
+        let r = if r.is_null() {
+            &v["error"]["details"]["report"]
+        } else {
+            r
+        };
+        r["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no findings: {v}"))
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] == "silk_over_pad")
+            .count()
+    };
+    let exports = || {
+        p.both_in("board", &["board", "export", board, "--out", "fab"])
+            .0
+            == 0
+    };
+    assert_eq!(errors(), 0, "clean to begin with");
+    assert!(exports(), "and exports");
+    let mut found = 0;
+    for ask in [
+        ["--ref-at", "0,2.5"],
+        ["--ref-at", "2.5,0"],
+        ["--ref-at", "1.5,0"],
+        ["--at", "9.4,12.1"],
+        ["--at", "9.4,11.6"],
+        ["--ref-at", "0,-2"],
+    ] {
+        p.ok(&[
+            "board",
+            "place",
+            board,
+            "C3",
+            ask[0],
+            ask[1],
+            "--allow-errors",
+        ]);
+        let e = errors();
+        assert!(e == 0 || !exports(), "{ask:?}: {e} errors, and exported");
+        found += usize::from(e > 0);
+    }
+    assert!(found >= 4, "the moves put silk over pads: {found}");
 }

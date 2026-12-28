@@ -5945,6 +5945,29 @@ pub fn unoffered(board: &str, preset: &Preset, stackup: &super::stackup::Stackup
     )]
 }
 
+/// The scoped rules that name a room or a pour for a setting that may not
+/// honour one yet (#2214, [`super::rules::ROOM_POUR`]): one warning per
+/// rule, whole-board. No rule's behaviour depends on it.
+pub fn unreliable_scopes(board: &str, file: &super::rules::RulesFile) -> Vec<Finding> {
+    super::rules::unreliable(file)
+        .into_iter()
+        .map(|u| {
+            finding(
+                Code::RuleScopeUnreliable,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:rule/{}", u.rule)],
+                u.message(),
+                json!({
+                    "rule": u.rule,
+                    "settings": u.names(),
+                    "scopes": u.scopes,
+                }),
+            )
+        })
+        .collect()
+}
+
 /// Plane layers against their roles (ryueda 19.D): a `plane` layer's
 /// tracks of a net not among its nets (`stackup_role`, one finding per
 /// net), and a plane or mixed layer's net with no pour of it on that
@@ -6748,7 +6771,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 52] = [
+const RULES: [Rule; 53] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6779,6 +6802,7 @@ const RULES: [Rule; 52] = [
     },
     |c| planes(c.shapes, c.board, &c.stackup),
     |c| unoffered(c.board, c.preset, &c.stackup),
+    |c| unreliable_scopes(c.board, &c.rules.file),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
@@ -6897,6 +6921,7 @@ const RULES: [Rule; 52] = [
 /// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
+    Code::RuleScopeUnreliable,
     Code::TestpointStyle,
     Code::TestpointMissing,
     Code::TestpointExtra,
@@ -7251,6 +7276,7 @@ pub(crate) fn check_edit(
         "rule.via_spans",
         "rule.planes",
         "rule.unoffered",
+        "rule.unreliable_scopes",
         "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",

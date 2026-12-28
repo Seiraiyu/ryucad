@@ -13,6 +13,8 @@ pub struct Answer {
     pub count: usize,
     pub kinds: Vec<(String, usize)>,
     pub refs: Vec<String>,
+    /// What the query names wrongly, though it reads.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Default)]
@@ -89,6 +91,12 @@ impl Find {
                             .collect()
                     })
                     .unwrap_or_default(),
+                warnings: v["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|w| w.as_str().map(str::to_owned))
+                    .collect(),
             }
         }));
     }
@@ -101,7 +109,7 @@ impl Find {
     pub fn summary(&self) -> String {
         match &self.got {
             None if self.text.trim().is_empty() => {
-                "Type a query: kind=via net=GND layer=in1".to_owned()
+                "Type a query: kind=via net=rail:gnd layer=in1".to_owned()
             }
             None => "…".to_owned(),
             Some(Err(e)) => e.message.clone(),
@@ -151,6 +159,13 @@ mod tests {
         let a = f.shown().unwrap();
         assert_eq!((a.count, a.refs.len()), (3, 3));
         assert_eq!(f.summary(), "3 matches: 3 via");
+        assert!(a.warnings.is_empty());
+        f.typed("net=GND");
+        f.answered(
+            "net=GND",
+            Ok(json!({"count": 0, "warnings": ["GND is a rail"]})),
+        );
+        assert_eq!(f.shown().unwrap().warnings, ["GND is a rail"]);
     }
 
     #[test]

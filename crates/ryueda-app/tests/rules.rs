@@ -10,7 +10,7 @@ use common::buck_board::BOARD;
 use common::{agent, breakout, buck_board, daemon, gpu, one_at_a_time};
 use eframe::egui;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use ryueda_app::core::rules::Node;
 use ryueda_app::ui::app::App;
 use serde_json::{Value, json};
@@ -358,6 +358,136 @@ fn a_class_member_is_added() {
                 .is_some_and(|c| c.id == "power")
         })
     });
+}
+
+/// A thickness typed a key at a time, as a person types: `0`, the first
+/// key of `0.9mm`, is a proposal the daemon refuses. The tile says so and
+/// stays editable, the field keeps the keyboard, and nothing moves.
+#[test]
+fn a_thickness_is_typed_key_by_key() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("stackup-keys");
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_stackup();
+    frames_to(&mut h, "the stackup", |a| {
+        a.opened()
+            .is_some_and(|w| w.idle() && w.stackup.answer.is_some())
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    // The rows go copper, dielectric, copper, …: the second is the core.
+    fn field<'a>(h: &'a Harness<'static, App>) -> egui_kittest::Node<'a> {
+        h.get_all_by_role_and_label(egui::accesskit::Role::TextInput, "Thickness")
+            .nth(1)
+            .unwrap()
+    }
+    // Emptied first, through the model.
+    h.state_mut().opened_mut().unwrap().stackup.edit()[1]
+        .thickness
+        .clear();
+    for _ in 0..3 {
+        h.step();
+    }
+    let was = field(&h).rect();
+    field(&h).click();
+    h.step();
+    let mut typed = String::new();
+    for key in "0.9mm".chars() {
+        h.event(egui::Event::Text(key.to_string()));
+        typed.push(key);
+        h.step();
+        if typed == "0" {
+            frames_to(&mut h, "the refusal", |a| {
+                a.opened().is_some_and(|w| w.stackup.fault.is_some())
+            });
+            for _ in 0..3 {
+                h.step();
+            }
+            assert!(
+                h.query_by_label_contains("positive thicknesses").is_some(),
+                "what is wrong isn't said"
+            );
+            assert!(
+                !h.get_by_label("Revert").accesskit_node().is_disabled(),
+                "Revert is locked"
+            );
+            assert!(h.get_by_label("Apply").accesskit_node().is_disabled());
+        }
+        assert_eq!(
+            h.state().opened().unwrap().stackup.layers()[1].thickness,
+            typed
+        );
+        assert!(
+            field(&h).is_focused(),
+            "the field lost the keyboard after {key:?}"
+        );
+        assert_eq!(field(&h).rect(), was, "the rows moved after {key:?}");
+    }
+    frames_to(&mut h, "the proposal's answer", |a| {
+        a.opened().is_some_and(|w| {
+            w.idle()
+                && w.stackup.fault.is_none()
+                && w.stackup.answer.as_ref().unwrap()["layers"][1]["thickness_nm"] == 900_000
+        })
+    });
+    h.step();
+    assert!(!h.get_by_label("Apply").accesskit_node().is_disabled());
+    // Refused again, Revert gives the board's own back.
+    h.event(egui::Event::Text("x".into()));
+    h.step();
+    frames_to(&mut h, "the second refusal", |a| {
+        a.opened().is_some_and(|w| w.stackup.fault.is_some())
+    });
+    h.step();
+    h.get_by_label("Revert").click();
+    frames_to(&mut h, "the board's own stackup", |a| {
+        a.opened().is_some_and(|w| {
+            w.idle() && !w.stackup.dirty() && w.stackup.answer.as_ref().unwrap()["proposed"] != true
+        })
+    });
+    assert!(h.state().opened().unwrap().stackup.fault.is_none());
+}
+
+/// Tiles the saved layout opens show what they are for in the next
+/// window, with nothing chosen from its View menu.
+#[test]
+fn a_restored_tile_is_read_in_the_next_window() {
+    use ryueda_app::core::prefs;
+    use ryueda_app::core::window::Window;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("tiles-restored");
+    type Open = fn(&mut Window);
+    type Read = fn(&Window) -> bool;
+    let tiles: [(&str, Open, Read); 3] = [
+        ("the rules", Window::open_rules, |w| {
+            w.rules.show.is_some() && !w.rules.kinds.is_empty()
+        }),
+        ("the stackup", Window::open_stackup, |w| {
+            w.stackup.answer.is_some()
+        }),
+        ("the library", Window::open_library, |w| {
+            !w.library.libs.is_empty()
+        }),
+    ];
+    for (what, open, read) in tiles {
+        let before = prefs::get("ui.layout");
+        let mut h = opened(&root);
+        open(h.state_mut().opened_mut().unwrap());
+        frames_to(&mut h, what, |a| a.opened().is_some_and(read));
+        h.step();
+        h.state().save_prefs();
+        drop(h);
+        let mut h = window(&root);
+        let _ = prefs::set("ui.layout", before);
+        frames_to(&mut h, what, |a| a.opened().is_some_and(read));
+    }
 }
 
 #[test]

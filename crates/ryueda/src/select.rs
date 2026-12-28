@@ -368,13 +368,41 @@ pub fn run(
             let hits = crate::board::select::select(&f, &owners, &q)?;
             drop(stage);
             let _stage = crate::profile::stage("query.answer");
-            Ok(answer(&q, json!({"board": b.id}), &hits, limit))
+            let mut v = answer(&q, json!({"board": b.id}), &hits, limit);
+            let named = rails_by_name(p, &q);
+            if !named.is_empty() {
+                v["warnings"] = json!(named);
+            }
+            Ok(v)
         }
         Scope::Block(k) => {
             let hits = sheet(p, k, &q)?;
             Ok(answer(&q, json!({"block": k}), &hits, limit))
         }
     }
+}
+
+/// A line for each `net=` that is a rail's name: a rail's net goes by its
+/// ID on a board (`rail:gnd`), so `net=GND` finds none of its copper, and
+/// a bare 0 would read as there being none (#2204).
+fn rails_by_name(p: &Project, q: &Query) -> Vec<String> {
+    let mut out = Vec::new();
+    q.walk("", &mut |_, t| {
+        let Query::Net(n) = t else { return };
+        for (id, r) in &p.conn.rails {
+            if r.item
+                .as_ref()
+                .is_ok_and(|r| r.name.eq_ignore_ascii_case(n))
+            {
+                let line =
+                    format!("{n} is a rail, and a rail's net goes by its ID: write net=rail:{id}");
+                if !out.contains(&line) {
+                    out.push(line);
+                }
+            }
+        }
+    });
+    out
 }
 
 /// `query`'s answer: the parsed query in both forms, the scope, the
