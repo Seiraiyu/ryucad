@@ -458,3 +458,76 @@ fn help_about_names_the_build() {
             >= 2
     );
 }
+
+/// ryueda 25.D: a part dragged in the whole app (its tiles, focus and
+/// shortcuts about it) is written where it was dropped, level with its
+/// neighbour's pin, and Mod+Z puts it back.
+#[test]
+fn a_part_dragged_in_the_window_is_moved_and_undone() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = breakout("dragged");
+    let file = root.join("blocks/breakout/layout.json");
+    let before = std::fs::read(&file).unwrap();
+    let mut h = window(&root);
+    frames(&mut h, |a| {
+        shown(a).is_some() && a.opened().is_some_and(|w| w.idle())
+    });
+    h.state_mut().opened_mut().unwrap().camera = Some(ryu_app::canvas::Camera {
+        centre: [120.0, 95.0],
+        zoom: 8.0,
+    });
+    h.run_steps(3);
+    let y = |a: &App, pin: &str| {
+        let sc = a.opened().unwrap().scene.as_ref().unwrap();
+        sc.pins.iter().find(|p| p.reference == pin).unwrap().at[1]
+    };
+    assert_ne!(y(h.state(), "breakout/c2/1"), y(h.state(), "breakout/u2/1"));
+    // Two steps up, less a pixel or two: the pin draws it in.
+    // Pressed on its symbol, between its pins: its box's middle is empty
+    // sheet, the box holding its text too.
+    let from = {
+        let w = h.state().opened().unwrap();
+        let sc = w.scene.as_ref().unwrap();
+        let o = sc.owner("breakout/c2").unwrap();
+        let b = sc.owners[o].boxed.unwrap();
+        let middle = f64::midpoint(b[0][0], b[1][0]);
+        let pin = sc.pins.iter().find(|p| p.reference == "breakout/c2/1");
+        let left = (middle - pin.unwrap().at[0]) * w.camera.unwrap().zoom;
+        on_sheet(&h, "breakout/c2") - egui::vec2(left as f32, 0.0)
+    };
+    let to = from - egui::vec2(0.0, 2.0 * 1.27 * 8.0 - 2.0);
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    let button = |h: &mut Harness<'static, App>, pos, pressed| {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    };
+    button(&mut h, from, true);
+    for k in 1..=10 {
+        h.event(egui::Event::PointerMoved(
+            from + (to - from) * (k as f32 / 10.0),
+        ));
+        h.step();
+    }
+    assert!(h.state().opened().unwrap().dragging());
+    button(&mut h, to, false);
+    frames(&mut h, |a| {
+        a.opened().is_some_and(|w| w.drag.is_none() && w.idle())
+    });
+    assert_eq!(y(h.state(), "breakout/c2/1"), y(h.state(), "breakout/u2/1"));
+    assert_ne!(std::fs::read(&file).unwrap(), before);
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.activity.first().is_some_and(|e| e.undo))
+    });
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    frames(&mut h, |_| std::fs::read(&file).unwrap() == before);
+}

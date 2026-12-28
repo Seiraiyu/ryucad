@@ -69,6 +69,71 @@ fn the_canvas_looks_as_it_did_in_both_themes() {
     }
 }
 
+/// ryueda 25.D: R2 dragged two steps up and two left, the button still
+/// down: faded where it was, drawn where it would land, a guide from its
+/// pin along the row to J1's and up the column to U2's.
+#[test]
+fn a_dragged_part_and_its_guides_look_as_they_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = breakout("snapshot-drag");
+    for (dark, name) in [(false, "drag-guide-light"), (true, "drag-guide-dark")] {
+        let mut h = loaded(&root, dark);
+        let cam = ryu_app::canvas::Camera {
+            centre: [125.0, 85.0],
+            zoom: 8.0,
+        };
+        h.state_mut().opened_mut().unwrap().camera = Some(cam);
+        h.run_steps(3);
+        let rect = h.get_by_label("Schematic sheet").rect();
+        let px = [f64::from(rect.width()), f64::from(rect.height())];
+        let on = |p: [f64; 2]| {
+            let q = cam.to_screen(p, px);
+            rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32)
+        };
+        let at = {
+            let sc = h.state().opened().unwrap().scene.as_ref().unwrap();
+            let b = sc.owners[sc.owner("breakout/r2").unwrap()].boxed.unwrap();
+            [b[0][0] + 1.1, (b[0][1] + b[1][1]) / 2.0]
+        };
+        let (from, to) = (on(at), on([at[0] - 2.4, at[1] + 2.4]));
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        for k in 1..=10 {
+            h.event(egui::Event::PointerMoved(
+                from + (to - from) * (k as f32 / 10.0),
+            ));
+            h.step();
+        }
+        // The part's properties are asked for as the press selects it: the
+        // picture waits for them.
+        let end = Instant::now() + Duration::from_secs(30);
+        while !h.state().opened().is_some_and(|w| w.idle()) {
+            assert!(Instant::now() < end, "the properties never came");
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        h.run_steps(2);
+        let held = h.state().opened().unwrap().drag.clone().expect("a drag");
+        assert_eq!(held.drag.parts, ["breakout/r2"]);
+        let o = held
+            .drag
+            .offset([at[0] - 2.4, at[1] + 2.4], cam.zoom, false);
+        assert_eq!((o.steps, o.guides.len()), ([-2, 2], 2));
+        let img = h.render().unwrap();
+        looks_as_it_did(&img, name);
+    }
+}
+
 /// The buck's board in the Board tile: seen from the top, every layer,
 /// flashes off, fitted.
 fn board_loaded(root: &Path, dark: bool) -> Harness<'static, App> {

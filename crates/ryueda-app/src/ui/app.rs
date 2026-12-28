@@ -152,6 +152,8 @@ impl App {
                     ctx.copy_text(r.clone());
                 }
             }
+            // Esc under a drag puts the parts back, and only that.
+            "edit.clear_selection" if w.dragging() => w.cancel_drag(),
             "edit.clear_selection" => w.pick(None, false),
             "edit.undo" => w.undo(),
             "edit.redo" => w.redo(),
