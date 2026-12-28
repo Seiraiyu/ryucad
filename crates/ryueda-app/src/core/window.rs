@@ -1392,6 +1392,13 @@ impl Window {
     /// Shows the board `id` in the Board tile, which opens: its scene
     /// is asked, the last one dropped when it was another board's.
     pub fn show_board(&mut self, id: &str) {
+        self.hold_board(id);
+        self.open_board = true;
+    }
+
+    /// The Board tile's board is `id`, its scene asked, whether or not the
+    /// tile is shown.
+    fn hold_board(&mut self, id: &str) {
         if self.board.as_ref().is_none_or(|b| b.id != id) {
             self.board = Some(BoardShown {
                 id: id.to_owned(),
@@ -1674,6 +1681,10 @@ impl Window {
             .as_ref()
             .map(|b| b.id.clone())
             .or_else(|| self.nav.boards.first().map(|b| b.0.clone()));
+        // Its faces are drawn from the Board tile's scene (#2157).
+        if let Some(id) = id.as_deref().filter(|_| self.board.is_none()) {
+            self.hold_board(id);
+        }
         let v = &mut self.view3d;
         let first = !v.open;
         v.open = true;

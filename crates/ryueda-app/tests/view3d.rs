@@ -157,6 +157,36 @@ fn without_ryucad_the_banner_shows_and_every_model_is_a_placeholder() {
     assert!(h.query_by_label("Open in ryucad").is_none());
 }
 
+/// #2157: the 3D tile opened first, with no board in the Board tile yet:
+/// it asks for the board's scene its faces are drawn from.
+#[test]
+fn the_3d_tile_alone_draws_the_boards_faces() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = project("view3d-alone", Path::new("/no/such/ryucad"));
+    let mut h = window_in(&root, false);
+    frames_to(&mut h, "the navigator", |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.state_mut().opened_mut().unwrap().open_3d();
+    let end = Instant::now() + Duration::from_secs(60);
+    while h
+        .state()
+        .opened()
+        .and_then(|w| w.board.as_ref())
+        .is_none_or(|b| b.scene.is_none())
+    {
+        assert!(Instant::now() < end, "no scene asked for the 3D board");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(4);
+    assert!(h.query_by_label("Board in 3D").is_some(), "3D in front");
+}
+
 /// #2153: a ryucad from before `mesh --step` (v0.13.2 and older) is said
 /// once above the board, with its version and the one needed; updated in
 /// its place, Try again draws every model.
