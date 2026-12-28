@@ -452,6 +452,44 @@ fn a_thickness_is_typed_key_by_key() {
     assert!(h.state().opened().unwrap().stackup.fault.is_none());
 }
 
+/// Tiles the saved layout opens show what they are for in the next
+/// window, with nothing chosen from its View menu.
+#[test]
+fn a_restored_tile_is_read_in_the_next_window() {
+    use ryueda_app::core::prefs;
+    use ryueda_app::core::window::Window;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("tiles-restored");
+    type Open = fn(&mut Window);
+    type Read = fn(&Window) -> bool;
+    let tiles: [(&str, Open, Read); 3] = [
+        ("the rules", Window::open_rules, |w| {
+            w.rules.show.is_some() && !w.rules.kinds.is_empty()
+        }),
+        ("the stackup", Window::open_stackup, |w| {
+            w.stackup.answer.is_some()
+        }),
+        ("the library", Window::open_library, |w| {
+            !w.library.libs.is_empty()
+        }),
+    ];
+    for (what, open, read) in tiles {
+        let before = prefs::get("ui.layout");
+        let mut h = opened(&root);
+        open(h.state_mut().opened_mut().unwrap());
+        frames_to(&mut h, what, |a| a.opened().is_some_and(read));
+        h.step();
+        h.state().save_prefs();
+        drop(h);
+        let mut h = window(&root);
+        let _ = prefs::set("ui.layout", before);
+        frames_to(&mut h, what, |a| a.opened().is_some_and(read));
+    }
+}
+
 #[test]
 fn a_stackup_template_is_taken() {
     let _one = one_at_a_time();

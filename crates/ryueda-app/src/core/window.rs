@@ -852,8 +852,47 @@ impl Window {
     /// the classes with their members.
     pub fn open_rules(&mut self) {
         self.open_rules = true;
+        self.read_rules();
+    }
+
+    fn read_rules(&mut self) {
         self.send(req("board.rules.kinds", json!({})), Why::RuleKinds);
         self.ask_rules();
+    }
+
+    /// The tile `id` is on screen: one a saved layout opened, which nobody
+    /// chose from the View menu, reads what it shows as choosing it does.
+    /// Nothing is asked twice: not while an answer is awaited, nor after
+    /// a refusal, which the tile shows.
+    pub fn tile_shown(&mut self, id: &str) {
+        let waits = |w: &Window, f: fn(&Why) -> bool| w.pending.values().any(f);
+        let board = self.board.is_some() || !self.nav.boards.is_empty();
+        match id {
+            "rules"
+                if board
+                    && self.rules.show.is_none()
+                    && self.rules.error.is_none()
+                    && !waits(self, |w| matches!(w, Why::BoardRules)) =>
+            {
+                self.read_rules();
+            }
+            "stackup"
+                if board
+                    && self.stackup.answer.is_none()
+                    && self.stackup.error.is_none()
+                    && !waits(self, |w| matches!(w, Why::Stackup { .. })) =>
+            {
+                self.read_stackup();
+            }
+            "library"
+                if !self.library.read
+                    && self.library.error.is_none()
+                    && !waits(self, |w| matches!(w, Why::LibList)) =>
+            {
+                self.send(req("lib.list", json!({})), Why::LibList);
+            }
+            _ => {}
+        }
     }
 
     /// Opens the Rules tile at the rule that judged `f` (ryueda 19.D):
@@ -910,6 +949,10 @@ impl Window {
     /// presets (ryueda 19.D).
     pub fn open_stackup(&mut self) {
         self.open_stackup = true;
+        self.read_stackup();
+    }
+
+    fn read_stackup(&mut self) {
         self.ask_stackup();
         self.send(req("preset.list", json!({})), Why::Presets);
     }
@@ -4559,6 +4602,56 @@ pub(crate) mod tests {
         w.note_for_test("project.changed", json!({"changed": ["board/b1"]}));
         w.answer_for_test("board.stackup", own);
         assert!(w.stackup.error.is_none());
+    }
+
+    /// Tiles a saved layout opens are read without the View menu, once,
+    /// and again after a dropped link lost the answer.
+    #[test]
+    fn a_restored_tile_reads_what_it_shows() {
+        let mut w = Window::for_test();
+        w.sent_for_test();
+        let asked = |w: &mut Window| -> Vec<String> {
+            for t in ["rules", "stackup", "library", "findings"] {
+                w.tile_shown(t);
+            }
+            w.sent_for_test().into_iter().map(|a| a.method).collect()
+        };
+        // No board is listed yet: the library alone can be read.
+        assert_eq!(asked(&mut w), ["lib.list"]);
+        w.answer_for_test("lib.list", json!({"libraries": []}));
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.sent_for_test();
+        assert_eq!(
+            asked(&mut w),
+            [
+                "board.rules.kinds",
+                "board.rules.show",
+                "class.list",
+                "board.stackup",
+                "preset.list"
+            ]
+        );
+        assert!(asked(&mut w).is_empty(), "an answer is awaited");
+        assert!(!w.take_open_rules() && !w.take_open_stackup() && !w.take_open_library());
+        // The link dropped before they came.
+        w.reconnected_for_test();
+        let again = asked(&mut w);
+        for m in ["board.rules.show", "board.stackup"] {
+            assert_eq!(again.iter().filter(|a| *a == m).count(), 1, "{again:?}");
+        }
+        w.answer_for_test(
+            "board.rules.show",
+            json!({"board": "board/b1", "rules": {}}),
+        );
+        w.refuse_for_test(
+            "board.stackup",
+            ryueda::error::Error::new(Code::InvalidDocument, "bad"),
+        );
+        w.sent_for_test();
+        assert!(asked(&mut w).is_empty(), "read, or refused and shown so");
     }
 
     #[test]
