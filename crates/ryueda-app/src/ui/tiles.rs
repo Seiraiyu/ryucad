@@ -191,7 +191,7 @@ fn tree_node(ui: &mut egui::Ui, w: &mut Window, n: &crate::core::nav::Node) {
                 None => egui::WidgetText::from(n.label.as_str()),
             };
             if ui.selectable_label(here, label).clicked() {
-                w.show(Some(n.block.clone()), None, n.layer.clone());
+                w.choose_sheet(n.block.clone(), None, n.layer.clone());
             }
             if let Some(k) = w
                 .merge
@@ -267,7 +267,7 @@ fn tree_node(ui: &mut egui::Ui, w: &mut Window, n: &crate::core::nav::Node) {
                     ));
                 }
                 if r.clicked() {
-                    w.show(Some(n.block.clone()), Some(sid.clone()), n.layer.clone());
+                    w.choose_sheet(n.block.clone(), Some(sid.clone()), n.layer.clone());
                 }
                 for r in w.nav.regions(&n.block, &sid).to_vec() {
                     let label = r
@@ -761,6 +761,14 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                                 ui.strong(head);
                                 ui.label(&f.message);
                             });
+                            if let Some([what, why, fix]) = crate::core::lists::board_words(&f.code)
+                            {
+                                ui.collapsing("What, why, fix", |ui| {
+                                    ui.label(what);
+                                    ui.label(why);
+                                    ui.monospace(fix);
+                                });
+                            }
                         });
                     }
                 });

@@ -207,22 +207,11 @@ fn pinned_projects_import_check_and_update_clean() {
 
 /// Altium projects whose schematic netlist differs from their own
 /// board's pads, each with how many pins may differ and why.
-const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[
-    (
-        "mems-instrumentation",
-        16,
-        "the board's H1 and H2 swapped in channels C2 to C5 against C1, one sheet's channels",
-    ),
-    (
-        "titan",
-        57,
-        "Automatic, resolved hierarchical (22.B: the top sheet's symbols carry 34 sheet \
-         entries; read as Flat, 284 pins differ). 18.C read its .Harness files and the first \
-         connector's entries (no OwnerIndex): 64 to 57. Left: the DDR3 data groups' DB[0..7] \
-         entries meet buses whose members no label names (32 pins), the FPGA side of DDR3_CLK, \
-         and a few GPIO_EXPANSION and decoupling pins",
-    ),
-];
+const KNOWN_ALTIUM: &[(&str, usize, &str)] = &[(
+    "mems-instrumentation",
+    16,
+    "the board's H1 and H2 swapped in channels C2 to C5 against C1, one sheet's channels",
+)];
 
 /// A netlist's pins related: each pin (`designator.pin`) to the set it
 /// shares a net with.

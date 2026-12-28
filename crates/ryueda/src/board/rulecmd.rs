@@ -1444,6 +1444,14 @@ pub fn severity(
                 // #1746: DRC's codes only; another's would do nothing.
                 let code: crate::error::Code = serde_json::from_value(json!(c))
                     .map_err(|_| invalid(format!("{c} isn't a code"), "severity"))?;
+                if super::lint::is_lint(code) {
+                    return Err(invalid(
+                        format!(
+                            "{c} is board lint's: `ryueda board lint configure --severity {c}=LEVEL` sets it"
+                        ),
+                        "severity",
+                    ));
+                }
                 if !super::drc::RAISES.contains(&code) {
                     return Err(invalid(
                         format!("{c} isn't a code DRC raises: a board's severity sets DRC's codes only (`ryueda errors` lists every code)"),

@@ -519,6 +519,38 @@ pub fn kink_at(body: &Body, vertex: crate::topo::VertexId) -> Option<f64> {
     least.map(crate::math::asin)
 }
 
+/// The length of `edge`'s shortest piece (between knots of its spline)
+/// where that is too short for a fillet or an offset of `radius` to be
+/// certified along it (ryukei 38.B, #1952): what to tell of a refusal
+/// there that the radius didn't cause. `None` where no piece is that
+/// short, where the rest of the edge bends as tightly as `radius` itself
+/// (read at each piece's ends and middle), for a curve that isn't a
+/// spline, or for a dead edge.
+pub fn short_span(body: &Body, edge: EdgeId, radius: f64) -> Option<f64> {
+    let e = body.edge(edge)?;
+    let crate::geom::Curve::Nurbs(n) = body.curve(e.curve)? else {
+        return None;
+    };
+    let [t0, t1] = e.interval;
+    let mut at = vec![t0];
+    at.extend(n.knots().knots().iter().filter(|&&k| t0 < k && k < t1));
+    at.push(t1);
+    let least = crate::geom::pipe::least_span(radius);
+    let (mut short, mut tight) = (None::<f64>, 0.0f64);
+    for w in at.windows(2) {
+        let m = 0.5 * (w[0] + w[1]);
+        let length = (w[1] - w[0]) * n.eval(m).d1.length();
+        if length < least {
+            short = Some(short.map_or(length, |s| s.min(length)));
+        } else {
+            for t in [w[0], m, w[1]] {
+                tight = tight.max(n.curvature(t).unwrap_or(0.0));
+            }
+        }
+    }
+    short.filter(|_| radius * tight < 1.0)
+}
+
 #[cfg(test)]
 mod sheet_tests;
 #[cfg(test)]

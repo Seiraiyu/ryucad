@@ -253,14 +253,14 @@ impl BoardShapes {
             width,
             pts.iter().map(|p| [p.0, p.1]).collect(),
         );
-        self.tracks.push(TrackInfo {
-            id: id(tid, "track"),
-            net: net.into(),
+        self.tracks.push(TrackInfo::new(
+            id(tid, "track"),
+            net.into(),
             layer,
-            width_nm: width,
-            shape: std::sync::Arc::new(shapes::track_shape(&t).expect("a test track has edges")),
-            locked: false,
-        });
+            width,
+            std::sync::Arc::new(shapes::track_shape(&t).expect("a test track has edges")),
+            false,
+        ));
         self
     }
 
@@ -335,14 +335,14 @@ impl BoardShapes {
             }),
             locked: false,
         };
-        self.tracks.push(TrackInfo {
-            id: id(tid, "track"),
-            net: net.into(),
+        self.tracks.push(TrackInfo::new(
+            id(tid, "track"),
+            net.into(),
             layer,
-            width_nm: width,
-            shape: std::sync::Arc::new(shapes::track_shape(&t).expect("a test arc has an edge")),
-            locked: false,
-        });
+            width,
+            std::sync::Arc::new(shapes::track_shape(&t).expect("a test arc has an edge")),
+            false,
+        ));
         self
     }
 

@@ -218,10 +218,26 @@ pub fn sort(f: &mut [Finding]) {
 
 /// The findings' order: by code's name, then references. A code's name is
 /// printed only when two codes differ (ryueda 21.C: printing it every
-/// comparison was most of the merge).
+/// comparison was most of the merge). Regional findings of the same
+/// references go by place, then layer (ryueda 16.H): an edit keeps one of
+/// a track's slivers and judges the next again, so the order they were
+/// made in isn't a rebuild's.
 fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     if a.code == b.code {
-        return a.refs.cmp(&b.refs);
+        return a.refs.cmp(&b.refs).then_with(|| {
+            if !REGIONAL.contains(&a.code) {
+                return std::cmp::Ordering::Equal;
+            }
+            let place = |f: &Finding| {
+                let at = |k: usize| f.details["at"][k].as_i64();
+                (at(0), at(1))
+            };
+            place(a).cmp(&place(b)).then_with(|| {
+                a.details["layer"]
+                    .as_str()
+                    .cmp(&b.details["layer"].as_str())
+            })
+        });
     }
     (json!(a.code).as_str().unwrap_or_default(), &a.refs)
         .cmp(&(json!(b.code).as_str().unwrap_or_default(), &b.refs))
@@ -3527,6 +3543,9 @@ pub struct Dirty {
     /// moved, and those the copper re-resolved (plan 1478 addendum 7).
     /// `None` where unknown.
     pub(crate) moved: Option<BTreeSet<Key>>,
+    /// The nets whose tracks, vias or pads changed, those of a deleted
+    /// one too (ryueda 16.H): the net rules' ([`NETWISE`]) judge them.
+    pub(crate) nets: BTreeSet<String>,
 }
 
 impl Dirty {
@@ -3557,6 +3576,7 @@ impl Clone for Dirty {
             pads: self.pads.clone(),
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
+            nets: self.nets.clone(),
         }
     }
 }
@@ -3814,6 +3834,14 @@ impl Scope<'_> {
 
     pub fn any(&self, refs: &[String]) -> bool {
         refs.iter().any(|r| self.reference(r))
+    }
+
+    /// Whether a net rule judges `net` ([`NETWISE`]).
+    pub(crate) fn net(&self, net: &str) -> bool {
+        match self {
+            Scope::All => true,
+            Scope::Dirty(d) => d.nets.contains(net),
+        }
     }
 
     /// Counts one object or pair judged in a dirty scope.
@@ -4811,10 +4839,20 @@ pub struct BoardCheck {
     pub(crate) index: Vec<Kept>,
     /// Its pour gaps, for the next edit's check (plan 1478 addendum 7).
     pub(crate) gaps: PourGaps,
+    /// What its kept lint rules read beyond an edit's scope, for the next
+    /// edit's check to compare (ryueda 16.H).
+    pub(crate) read: Arc<super::lint::read::Read>,
     /// `findings` by pointer, in their order: an edit's check gives the
     /// last check's finding back, moved, where it holds the same one
     /// (ryueda 21.C).
     pub(crate) out: Vec<Arc<Finding>>,
+    /// Board lint's findings (ryueda 16.H), sorted, unpriced: never
+    /// counted, severed or waived as DRC's; `board::lint::lint` prices
+    /// them.
+    pub lint: Vec<Arc<Finding>>,
+    /// The fills' necks lint finds, once it is asked: too slow for every
+    /// write (`lint::planes::necks`).
+    pub(crate) necks: std::sync::OnceLock<super::lint::planes::Necks>,
     /// Codes the board's severities turned off (ryueda 16.A).
     pub off: Vec<String>,
     /// The findings past [`CAP`] of a code, left out of `findings` and
@@ -4944,6 +4982,9 @@ const SCOPED: &[Code] = &[
     Code::DesignatorUnderPart,
     Code::SilkOffBoard,
     Code::DrcConnectOffCentre,
+    Code::PcbIdiomApart,
+    Code::PcbOffaxisEntry,
+    Code::PcbDesignatorFar,
 ];
 
 /// The codes the regional rules make (ryueda 16.D): their verdicts turn
@@ -4951,7 +4992,25 @@ const SCOPED: &[Code] = &[
 /// such a finding while nothing it names is dirty and its `details.at`
 /// lies beyond every mark grown by its `details.reach_nm`; the rule
 /// judges again exactly those places ([`Scope::near`]).
-pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver];
+pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver, Code::PcbDecapFar];
+
+/// The codes the net rules make (ryueda 16.H): each finding's verdict
+/// turns on its `details.net`'s own tracks, vias and pads alone. An edit
+/// keeps those of every net it left alone ([`Dirty::nets`]) and judges
+/// the others' again ([`Scope::net`]).
+pub(crate) const NETWISE: &[Code] = &[
+    Code::PcbDetour,
+    Code::PcbBends,
+    Code::PcbJog,
+    Code::PcbRightAngle,
+];
+
+/// Whether a net rule's finding stands after an edit: see [`NETWISE`].
+fn kept_net(f: &Finding, d: &Dirty) -> bool {
+    f.details["net"]
+        .as_str()
+        .is_some_and(|n| !d.nets.contains(n))
+}
 
 /// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
 /// finding with no place never does.
@@ -5396,6 +5455,8 @@ pub(crate) struct Kept {
     scoped: bool,
     /// A regional rule's finding (ryueda 16.D): never `scoped`.
     regional: bool,
+    /// A net rule's (ryueda 16.H): never `scoped`.
+    net: bool,
     /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
     n: u8,
     h: [u64; 3],
@@ -5411,6 +5472,7 @@ impl Kept {
         let mut k = Kept {
             scoped: SCOPED.contains(&f.code) && !whole,
             regional: REGIONAL.contains(&f.code),
+            net: NETWISE.contains(&f.code),
             n: 0,
             h: [0; 3],
         };
@@ -5452,6 +5514,9 @@ impl Kept {
     ) -> bool {
         if self.regional {
             return kept_regional(f, dirty, d);
+        }
+        if self.net {
+            return kept_net(f, d);
         }
         if self.scoped
             && self.n != Kept::OVER
@@ -6126,6 +6191,29 @@ pub fn unoffered(board: &str, preset: &Preset, stackup: &super::stackup::Stackup
         ),
         json!({"preset": preset.name, "offered": offered}),
     )]
+}
+
+/// The scoped rules that name a room or a pour for a setting that may not
+/// honour one yet (#2214, [`super::rules::ROOM_POUR`]): one warning per
+/// rule, whole-board. No rule's behaviour depends on it.
+pub fn unreliable_scopes(board: &str, file: &super::rules::RulesFile) -> Vec<Finding> {
+    super::rules::unreliable(file)
+        .into_iter()
+        .map(|u| {
+            finding(
+                Code::RuleScopeUnreliable,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:rule/{}", u.rule)],
+                u.message(),
+                json!({
+                    "rule": u.rule,
+                    "settings": u.names(),
+                    "scopes": u.scopes,
+                }),
+            )
+        })
+        .collect()
 }
 
 /// Plane layers against their roles (ryueda 19.D): a `plane` layer's
@@ -6916,21 +7004,21 @@ fn route_layers_in(
 }
 
 /// What every rule reads.
-struct Ctx<'a> {
-    board: &'a str,
-    files: &'a BoardFiles,
-    occs: &'a [Occ<'a>],
-    shapes: &'a BoardShapes,
-    conn: &'a Connectivity,
-    preset: &'a Preset,
-    rules: &'a Rules,
-    incomplete: bool,
+pub(crate) struct Ctx<'a> {
+    pub(crate) board: &'a str,
+    pub(crate) files: &'a BoardFiles,
+    pub(crate) occs: &'a [Occ<'a>],
+    pub(crate) shapes: &'a BoardShapes,
+    pub(crate) conn: &'a Connectivity,
+    pub(crate) preset: &'a Preset,
+    pub(crate) rules: &'a Rules,
+    pub(crate) incomplete: bool,
     /// Which objects the scoped rules judge (ryueda 7.E).
-    scope: Scope<'a>,
+    pub(crate) scope: Scope<'a>,
     /// The board's stackup (ryueda 8.C's lengths read its barrels).
-    stackup: super::stackup::Stackup,
+    pub(crate) stackup: super::stackup::Stackup,
     /// In a dirty scope, the controlled nets judged again (ryueda 21.C).
-    impedance: Option<BTreeSet<String>>,
+    pub(crate) impedance: Option<BTreeSet<String>>,
     /// In a dirty scope, the tracks judged for splits again (ryueda 25.A).
     split_tracks: Option<BTreeSet<String>>,
     /// The pour gaps clearance and hole clearance read and make (plan
@@ -6938,8 +7026,24 @@ struct Ctx<'a> {
     pours: PourCache,
     /// The board's design, and `erc.json`: `pin_unconnected` on the board
     /// keeps ERC's severity and waivers (ryueda 16.F).
-    design: &'a crate::id::Id,
-    erc: crate::erc::Config,
+    pub(crate) design: &'a crate::id::Id,
+    pub(crate) erc: crate::erc::Config,
+    /// The board's lint preferences (ryueda 16.H): its rules' thresholds.
+    pub(crate) lint: super::lint::Prefs,
+    /// What the kept lint rules read beyond the scope, compared with the
+    /// last check's (ryueda 16.H).
+    pub(crate) read: super::lint::read::Compared,
+    /// The design's idiom parts and the pins they serve (ryueda 16.H's
+    /// placement lint), from the project's memo.
+    pub(crate) served: Arc<Vec<super::picmd::Served>>,
+    /// The design's parts' marked pads (likewise).
+    pub(crate) marks: Arc<super::document::marks::OfDesign>,
+    /// The rails PI has a source, a voltage and currents for.
+    pub(crate) rails: Vec<super::pi::Rail>,
+    /// The ground nets (likewise).
+    pub(crate) grounds: BTreeSet<String>,
+    /// The parts whose placements an import wrote, by occurrence.
+    pub(crate) imported: BTreeSet<String>,
 }
 
 type Rule = fn(&Ctx) -> Vec<Finding>;
@@ -6956,7 +7060,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 52] = [
+const RULES: [Rule; 57] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6987,6 +7091,7 @@ const RULES: [Rule; 52] = [
     },
     |c| planes(c.shapes, c.board, &c.stackup),
     |c| unoffered(c.board, c.preset, &c.stackup),
+    |c| unreliable_scopes(c.board, &c.rules.file),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
@@ -7097,6 +7202,11 @@ const RULES: [Rule; 52] = [
     |c| super::testpoint::style_findings(c.shapes, c.board, c.rules),
     // Whole-board: per net, counted over the board.
     |c| super::testpoint::usage_findings(c.shapes, &c.stackup, c.board, c.rules),
+    // Board lint's rules (ryueda 16.H): set apart from DRC's in `merged`.
+    super::lint::placement::run,
+    super::lint::routing::run,
+    super::lint::planes::run,
+    super::lint::silk::run,
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -7105,6 +7215,7 @@ const RULES: [Rule; 52] = [
 /// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
+    Code::RuleScopeUnreliable,
     Code::TestpointStyle,
     Code::TestpointMissing,
     Code::TestpointExtra,
@@ -7361,16 +7472,20 @@ pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Re
     check_with(p, b, shapes, conn, None, None, None)
 }
 
+/// What a check hands the next while [`super::live`]'s `rules_key` holds:
+/// its preset, its rules, and what its kept lint rules read.
+pub(crate) type LastRules = (Arc<Preset>, Rules, Arc<super::lint::read::Read>);
+
 /// A board checked from its shapes and its connectivity, both built
 /// already (ryueda 7.E: [`super::live::Live`] edits the connectivity in
 /// place).
-pub fn check_with(
+pub(crate) fn check_with(
     p: &Project,
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
     prev: Option<(&[Arc<Finding>], &Dirty)>,
-    held: Option<(Arc<Preset>, Rules)>,
+    held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let prev = prev.map(|(r, d)| {
@@ -7388,7 +7503,7 @@ pub(crate) fn check_edit(
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
     prev: Option<(Raw, &Dirty)>,
-    held: Option<(Arc<Preset>, Rules)>,
+    held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
@@ -7401,9 +7516,12 @@ pub(crate) fn check_edit(
     let stackup = super::stackup::of(&p.presets, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
-    let (preset, mut rules) = match held {
-        Some(h) => h,
-        None => rules_of(p, b, &netlist, &occs, &stackup)?,
+    let (preset, mut rules, read) = match held {
+        Some((p, r, read)) => (p, r, Some(read)),
+        None => {
+            let (p, r) = rules_of(p, b, &netlist, &occs, &stackup)?;
+            (p, r, None)
+        }
     };
     // The rooms each item lies in, from this check's shapes (ryueda
     // 16.E): never the held rules' last.
@@ -7448,6 +7566,14 @@ pub(crate) fn check_edit(
         },
         design: &file.design,
         erc: crate::erc::config(p),
+        lint: super::lint::prefs(b),
+        // An edit given no last reading is judged against an empty one.
+        read: super::lint::read::Compared::with(dirty_set.map(|_| read.unwrap_or_default())),
+        served: super::picmd::served(p, &netlist),
+        rails: super::picmd::resolved(p, &shapes, &netlist, &file.design, &rules),
+        grounds: super::lint::planes::grounds(p, &file.design, &netlist),
+        marks: super::document::marks::of_design(p, &netlist, &occs),
+        imported: super::lint::placement::imported(p, b),
     };
     drop(ctxs);
     // Each rule's profile stage, in `RULES`' order.
@@ -7468,6 +7594,7 @@ pub(crate) fn check_edit(
         "rule.via_spans",
         "rule.planes",
         "rule.unoffered",
+        "rule.unreliable_scopes",
         "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",
@@ -7506,6 +7633,10 @@ pub(crate) fn check_edit(
         "rule.pins_unconnected",
         "rule.testpoint_style",
         "rule.testpoint_usage",
+        "lint.placement",
+        "lint.routing",
+        "lint.planes",
+        "lint.silk",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
@@ -7555,6 +7686,7 @@ pub(crate) fn check_edit(
                 .zip(old_index)
                 .filter(|(f, k)| {
                     (k.keeps(f, &dirty, impedance, d) || kept_split(f, &dirty, split_judged))
+                        && !ctx.read.drops(f)
                         && (touched.is_empty()
                             || f.code != Code::DrcConnectOffCentre
                             || !f.refs.first().is_some_and(|r| touched.contains(r)))
@@ -7571,12 +7703,17 @@ pub(crate) fn check_edit(
     };
     let Merged {
         out,
+        lint,
         off,
         truncated,
         findings,
     } = merged(&raw, &rules.file, &board, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
+    let read = Arc::new(super::lint::read::Read {
+        served: ctx.served,
+        origins: ctx.read.origins.into_inner().unwrap_or_default(),
+    });
     let mut notes = super::topology::notes(&shapes, &rules);
     let old = rules.file.severity.contains_key("silk_ref_overlap")
         || rules
@@ -7600,7 +7737,10 @@ pub(crate) fn check_edit(
         raw,
         index,
         gaps,
+        read,
         out,
+        lint,
+        necks: Default::default(),
         off,
         truncated,
         notes,
@@ -7611,6 +7751,9 @@ pub(crate) fn check_edit(
 /// A check's findings from its raw ones, as one rules file judges them.
 struct Merged {
     out: Vec<Arc<Finding>>,
+    /// Board lint's findings (ryueda 16.H), set apart before severities
+    /// and waivers: never DRC's.
+    lint: Vec<Arc<Finding>>,
     off: Vec<String>,
     truncated: BTreeMap<String, Truncated>,
     findings: Vec<Finding>,
@@ -7626,7 +7769,9 @@ fn merged(
     given: Option<Given>,
 ) -> Merged {
     let uniq = crate::profile::stage("check.unique");
-    let mut out = unique_arcs(raw);
+    let (lint, mut out): (Vec<Arc<Finding>>, Vec<Arc<Finding>>) = unique_arcs(raw)
+        .into_iter()
+        .partition(|f| super::lint::is_lint(f.code));
     drop(uniq);
     let severing = crate::profile::stage("check.severity");
     // The board's severities (ryueda 16.A), before the waivers. A code's
@@ -7662,6 +7807,7 @@ fn merged(
     drop(publishing);
     Merged {
         out,
+        lint,
         off,
         truncated,
         findings,
@@ -7949,6 +8095,13 @@ pub fn section(p: &Project) -> Vec<Value> {
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());
                 }
+                // ryueda 16.H: its lint, counted at the severities
+                // `lint.json` gives.
+                let l =
+                    super::lint::lint(&c, &super::lint::prefs(b), &super::lint::Regions::of(&c));
+                let (errors, warnings) = l.counts();
+                v["lint"] = json!({"score": l.score.value, "errors": errors,
+                    "warnings": warnings, "findings": l.findings, "notes": l.notes});
                 v
             }
             Err(e) => json!({"board": format!("board/{id}"), "error": e}),
@@ -10462,6 +10615,64 @@ mod tests {
         );
     }
 
+    /// A scoped rule's hole clearance is looked for as far as it asks, as
+    /// the board's own is: past the preset's, the board's and the classes'
+    /// it was silently not found.
+    #[test]
+    fn a_scoped_hole_clearance_is_looked_for_past_the_boards() {
+        // A via of gnd and a track of b 700 µm from its wall on in1.
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4);
+        s.via("v1", "gnd", (10 * MM, 5 * MM), 300 * UM, 320 * UM);
+        let y = 5 * MM + 150 * UM + 700 * UM + 125 * UM;
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Inner(1),
+            250 * UM,
+            &[(2 * MM, y), (18 * MM, y)],
+        );
+        let conn = connect::connect("b", &s);
+        let found = |f: super::super::rules::RulesFile| {
+            let got = hole_clearance(
+                &conn,
+                &s,
+                &rules_with(f, &[]),
+                crate::board::drc::Scope::All,
+            );
+            got.iter()
+                .map(|x| {
+                    (
+                        x.details["rule_nm"].clone(),
+                        x.details["rule"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let scoped = |scope: Value, nm: i64| -> super::super::rules::RulesFile {
+            serde_json::from_value(json!({
+                "defaults": {"hole_clearance_nm": 300 * UM},
+                "scoped": {"wide": {
+                    "priority": 1,
+                    "scope": scope,
+                    "set": {"hole_clearance_nm": nm},
+                }},
+            }))
+            .unwrap()
+        };
+        let want = vec![(json!(800 * UM), "rule:wide".to_owned())];
+        // Everything, the hole's net and the copper's.
+        for scope in [
+            json!({"everything": true}),
+            json!({"net": "*gnd*"}),
+            json!({"net": "b"}),
+        ] {
+            assert_eq!(found(scoped(scope.clone(), 800 * UM)), want, "{scope}");
+            assert!(found(scoped(scope, 700 * UM)).is_empty());
+        }
+        assert!(found(scoped(json!({"net": "other"}), 800 * UM)).is_empty());
+    }
+
     #[test]
     fn ids_ignore_reference_order_but_not_code_or_board() {
         let a = finding_id(Code::DrcClearance, "b", &["x".into(), "y".into()]);
@@ -10790,6 +11001,7 @@ mod tests {
             thermals: vec![],
             tiled: Default::default(),
             grown: Default::default(),
+            summed: Default::default(),
             source: [0; 32],
             area: None,
             after: Vec::new(),
@@ -12220,6 +12432,57 @@ mod tests {
             f[0].details["diameter_nm"],
             json!(P.via_diameter_min_nm - 1)
         );
+    }
+
+    /// Board lint's findings are set apart before severities and waivers
+    /// (ryueda 16.H): never DRC's findings, counts or delta.
+    #[test]
+    fn lint_findings_are_set_apart_from_drcs() {
+        let jog = finding(
+            Code::PcbJog,
+            Severity::Warning,
+            "b",
+            vec!["b:track/t1".into()],
+            "a jog".into(),
+            json!({"lint": true, "units": 1}),
+        );
+        let drill = finding(
+            Code::DrcDrill,
+            Severity::Error,
+            "b",
+            vec!["x".into()],
+            "a drill".into(),
+            Value::Null,
+        );
+        let mut raw = vec![jog, drill];
+        sort(&mut raw);
+        let raw: Vec<Arc<Finding>> = raw.into_iter().map(Arc::new).collect();
+        let m = merged(&raw, &super::super::rules::RulesFile::default(), "b", None);
+        assert_eq!(m.findings.len(), 1);
+        assert_eq!(m.findings[0].code, Code::DrcDrill);
+        assert_eq!(m.lint.len(), 1);
+        assert_eq!(m.lint[0].code, Code::PcbJog);
+    }
+
+    /// A track's slivers fold in the order of their places, whichever of
+    /// them an edit kept (ryueda 16.H).
+    #[test]
+    fn a_kept_sliver_folds_where_a_rebuild_puts_it() {
+        let at = |x: i64| {
+            Arc::new(finding(
+                Code::CopperSliver,
+                Severity::Warning,
+                "b",
+                vec!["b:track/t".into()],
+                format!("at {x}"),
+                json!({"at": [x, 0], "layer": "top"}),
+            ))
+        };
+        let fresh = unique_arcs(&[at(1), at(2), at(3)]);
+        // The far two kept, the near one judged again.
+        let live = unique_arcs(&merge_sorted(vec![at(2), at(3)], vec![at(1)]));
+        assert_eq!(json!(*live[0]), json!(*fresh[0]));
+        assert_eq!(live[0].message, "at 1");
     }
 
     #[test]

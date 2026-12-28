@@ -33,6 +33,9 @@ pub struct Live {
     rules_key: [u8; 32],
     /// What the last update changed; `None` after a build.
     pub dirty: Option<drc::Dirty>,
+    /// Whether it was built from nothing and never edited since, so it is
+    /// a fresh check itself (#2170).
+    whole: bool,
 }
 
 impl Live {
@@ -53,6 +56,7 @@ impl Live {
             check: Some(check),
             rules_key: rules_key(p, b),
             dirty: None,
+            whole: prev.is_empty(),
         })
     }
 
@@ -70,7 +74,10 @@ impl Live {
             raw: c.raw.clone(),
             index: c.index.clone(),
             gaps: c.gaps.clone(),
+            read: c.read.clone(),
             out: c.out.clone(),
+            lint: c.lint.clone(),
+            necks: c.necks.clone(),
             off: c.off.clone(),
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),
@@ -82,12 +89,19 @@ impl Live {
             check: Some(Arc::new(check)),
             rules_key: self.rules_key,
             dirty: self.dirty.clone(),
+            whole: self.whole,
         }
     }
 
     /// The board's check as it stands.
     pub fn check(&self) -> &Arc<BoardCheck> {
         self.check.as_ref().expect("a live board has its check")
+    }
+
+    /// Whether the state was built from nothing and never edited since:
+    /// what a check with nothing kept says, by construction (#2170).
+    pub(crate) fn whole(&self) -> bool {
+        self.whole
     }
 
     /// Carries the state to `b` as `p` has it now.
@@ -120,6 +134,8 @@ impl Live {
         p: &Project,
         b: &BoardFiles,
     ) -> Result<(Update, Option<Live>)> {
+        // Whatever this update does, but a build from nothing.
+        self.whole = false;
         let stage = crate::profile::stage("live.rules_key");
         let key = rules_key(p, b);
         drop(stage);
@@ -258,7 +274,7 @@ impl Live {
                     (old.raw.clone(), old.index.clone(), old.gaps.clone()),
                     &dirty,
                 )),
-                Some((old.preset.clone(), old.rules.clone())),
+                Some((old.preset.clone(), old.rules.clone(), old.read.clone())),
                 None,
             )?;
             let moved = c.findings != old.findings;
@@ -286,7 +302,7 @@ impl Live {
                 (
                     conn,
                     (c.raw, c.index, c.gaps),
-                    (c.preset, c.rules),
+                    (c.preset, c.rules, c.read),
                     Some((c.out, c.findings)),
                 )
             }
@@ -299,7 +315,11 @@ impl Live {
                         shared.index.clone(),
                         shared.gaps.clone(),
                     ),
-                    (shared.preset.clone(), shared.rules.clone()),
+                    (
+                        shared.preset.clone(),
+                        shared.rules.clone(),
+                        shared.read.clone(),
+                    ),
                     None,
                 )
             }
@@ -403,12 +423,22 @@ fn dirty_of(
     // shapes concatenate them; the old shapes may be edited by now).
     for ps in [was, now] {
         for o in &d.objs {
+            if let Some((_, x)) = ps.by.get(o) {
+                d.nets.extend(x.tracks.iter().map(|t| t.net.clone()));
+                d.nets.extend(x.vias.iter().map(|v| v.net.clone()));
+                d.nets.extend(x.pads.iter().filter_map(|p| p.net.clone()));
+            }
             match o {
                 Obj::Placement(r) => {
                     // The part by its occurrence: a finding names it so
                     // where a merge gave two parts one label (#1615).
                     d.refs.insert(format!("{board}:{r}"));
                     let Some((_, x)) = ps.by.get(o) else { continue };
+                    // Its label (`<board>:<label>`), which silk findings
+                    // name it by, from all it draws: a footprint may have
+                    // no courtyard to take it from (#1913).
+                    d.refs
+                        .extend(x.layers.iter().map(|(_, owner, _)| owner.clone()));
                     d.refs.extend(
                         x.pads
                             .iter()
@@ -457,6 +487,21 @@ fn dirty_of(
     for r in reflashed {
         d.refs.insert(r.reference.clone());
         d.pads.extend(r.pad.clone());
+        // Its net's rules read the layers its copper is on (ryueda 16.H).
+        if let Some((_, x)) = now.by.get(&r.obj) {
+            d.nets.extend(
+                x.vias
+                    .iter()
+                    .filter(|v| Some(&v.id) == r.via.as_ref())
+                    .map(|v| v.net.clone()),
+            );
+            d.nets.extend(
+                x.pads
+                    .iter()
+                    .filter(|p| p.reference == r.reference)
+                    .filter_map(|p| p.net.clone()),
+            );
+        }
         if let Some(m) = r.bounds {
             d.marks.push(m);
         }
@@ -501,6 +546,14 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
     h.update(b"ryueda.board-rules-key.1");
     if let Some(r) = &b.rules {
         h.update(format!("{:?}", r.item.as_ref().ok()).as_bytes());
+    }
+    // Board lint's thresholds (ryueda 16.H): they change what its rules
+    // find; its weights and severities only price the findings.
+    if let Some(Ok(l)) = b.lint.as_ref().map(|l| l.item.as_ref())
+        && !l.params.is_empty()
+    {
+        h.update(b"lint");
+        h.update(l.params_key().as_bytes());
     }
     if let Ok(f) = &b.board.item {
         h.update(serde_json::to_string(f).unwrap_or_default().as_bytes());
@@ -564,8 +617,10 @@ pub fn said(c: &BoardCheck) -> String {
         })
         .collect();
     format!(
-        "{}\n{:?}\n{:?}\n{}",
+        "{}\n{}\n{:?}\n{:?}\n{}",
         serde_json::to_string(&c.findings).unwrap_or_default(),
+        // Board lint's, which an edit keeps as it keeps DRC's (16.H).
+        serde_json::to_string(&c.lint.iter().map(|f| &**f).collect::<Vec<_>>()).unwrap_or_default(),
         // The carried view, which a rebuild builds afresh (ryueda 21.C).
         c.conn.view.iter().map(|i| &**i).collect::<Vec<_>>(),
         c.conn.copper.uncertain(),
@@ -574,8 +629,21 @@ pub fn said(c: &BoardCheck) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    impl Live {
+        /// The state as an edit that lost every finding would leave it:
+        /// for what must not trust a kept check (#2170).
+        pub(crate) fn lose_findings(&mut self) {
+            let c = Arc::get_mut(self.check.as_mut().unwrap()).expect("held by none");
+            c.findings.clear();
+            c.out.clear();
+            c.raw.clear();
+            c.index.clear();
+            self.whole = false;
+        }
+    }
     use crate::board::shapes::tests::{placed, placed_with};
 
     /// Review of #1587: when nothing drawn moves, the kept state still
@@ -664,6 +732,32 @@ mod tests {
         assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Rebuilt);
         let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(said(live.check()), said(&fresh));
+    }
+
+    /// Board lint's thresholds change what its rules find, so they move
+    /// the rules key; its weights only price findings, so they don't
+    /// (ryueda 16.H).
+    #[test]
+    fn lint_thresholds_move_the_rules_key_and_weights_dont() {
+        let (_d, p, id) = placed();
+        let with = |l: crate::board::lint::Prefs| {
+            let mut b = p.boards[&id].clone();
+            b.lint = Some(crate::library::Loaded {
+                item: Ok(l),
+                faults: Vec::new(),
+            });
+            rules_key(&p, &b)
+        };
+        let none = rules_key(&p, &p.boards[&id]);
+        let mut weighted = crate::board::lint::Prefs::default();
+        weighted.weights.insert("pcb_jog".into(), 9);
+        assert_eq!(with(weighted.clone()), none);
+        weighted
+            .params
+            .entry("pcb_jog".into())
+            .or_default()
+            .insert("jog_max_nm".into(), 100_000);
+        assert_ne!(with(weighted), none);
     }
 
     /// ryueda 25.A: an edit's pours are filled under the last check's
@@ -985,6 +1079,34 @@ mod tests {
             assert!(live.spans.fits(&live.pieces), "{what}: edited in place");
             keep.push((d2, p2));
         }
+    }
+
+    /// A via flash gave other layers, with no edit of its own, is its net's
+    /// changed copper: board lint's net rules judge the net again
+    /// (ryueda 16.H).
+    #[test]
+    fn a_reflashed_vias_net_is_dirty() {
+        use crate::board::shapes::tests::placed_on;
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let live = Live::build(&p, &p.boards[&id]).unwrap();
+        let via = &live.check().shapes.vias[0];
+        let nets = |again: &[crate::board::shapes::Reflashed]| {
+            let ps = &live.pieces;
+            let built = &live.check().conn.built;
+            dirty_of("b", built, ps, ps, again, Default::default()).nets
+        };
+        assert!(nets(&[]).is_empty());
+        let again = crate::board::shapes::Reflashed {
+            obj: crate::board::shapes::Obj::Via(via.id.clone()),
+            reference: format!("b:via/{}", via.id),
+            via: Some(via.id.clone()),
+            pad: None,
+            bounds: None,
+        };
+        assert_eq!(
+            nets(&[again]),
+            std::collections::BTreeSet::from([via.net.clone()])
+        );
     }
 
     /// ryueda 25.A over 26.B: on a board whose through pads leave unused

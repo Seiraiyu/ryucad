@@ -13,7 +13,37 @@ use std::collections::BTreeSet;
 /// Every SMT pad finding: for each SMD pad with a net, each of its net's
 /// tracks that leaves it, where the scope holds the pad or the track.
 pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
-    let drilled: BTreeSet<&str> = s.holes.iter().map(|h| h.owner.as_str()).collect();
+    let mut out = Vec::new();
+    entries(s, board, scope, |pd, t, e, refs| {
+        scope.judging();
+        let layer = format!("copper.{}", t.layer.short());
+        let subject = super::drc::pad_subject(rules, pd, &layer);
+        out.extend(to_corner(s, board, rules, pd, t, e, &subject, refs));
+        out.extend(neck(board, rules, pd, t, &subject, refs));
+        out.extend(entering(board, rules, pd, t, e, &subject, refs));
+        out.extend(acute_corner(board, rules, pd, t, e, refs));
+    });
+    out
+}
+
+/// Whether `smd_entry` finds this entry against its rule.
+pub(crate) fn entry_ruled(rules: &Rules, pd: &PadInfo, t: &TrackInfo, e: &Entry) -> bool {
+    let layer = format!("copper.{}", t.layer.short());
+    let subject = super::drc::pad_subject(rules, pd, &layer);
+    entering("", rules, pd, t, e, &subject, &[]).is_some()
+}
+
+/// Every entry of a track into an SMD pad of its net, where the scope
+/// holds the pad or the track, given with the two's references (the
+/// track's first).
+pub(crate) fn entries(
+    s: &BoardShapes,
+    board: &str,
+    scope: &Scope,
+    mut each: impl FnMut(&PadInfo, &TrackInfo, &Entry, &[String]),
+) {
+    // Asked of the few pads a track is near.
+    let drilled = std::cell::OnceCell::<BTreeSet<&str>>::new();
     // A track enters a pad only from an end inside it (`pad_frame::entry`),
     // so each pad asks only the tracks with an end in its cells: indexed by
     // their two ends, not scanned whole for every pad (ryueda 16.D's bars).
@@ -21,38 +51,62 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
     // edit's check the index holds only the dirty tracks, and a dirty pad
     // asks every track instead.
     let all = matches!(scope, Scope::All);
+    // The dirty tracks' IDs, not every track's reference made to ask.
+    let dirty: BTreeSet<&str> = match scope {
+        Scope::All => BTreeSet::new(),
+        Scope::Dirty(d) => d
+            .refs
+            .iter()
+            .filter_map(|r| r.strip_prefix(board)?.strip_prefix(":track/"))
+            .collect(),
+    };
     let indexed: Vec<usize> = (0..s.tracks.len())
-        .filter(|&k| all || scope.reference(&format!("{board}:track/{}", s.tracks[k].id)))
+        .filter(|&k| all || dirty.contains(s.tracks[k].id.as_str()))
         .collect();
-    let index = super::grid::Grid::of(indexed.iter().flat_map(|&k| {
+    let boxes = indexed.iter().flat_map(|&k| {
         let path = super::pairs::edges(&s.tracks[k]);
         let (a, b) = match (path.first(), path.last()) {
             (Some(f), Some(l)) => (f.start(), l.end()),
             _ => (Point::new(0, 0), Point::new(0, 0)),
         };
         [Rect::of_point(a), Rect::of_point(b)]
-    }));
-    let mut out = Vec::new();
+    });
+    let ends = boxes.clone().reduce(Rect::union);
+    let index = super::grid::Grid::of(boxes);
     for pd in &s.pads {
         let Some(net) = pd.net.as_deref() else {
             continue;
         };
-        if drilled.contains(pd.reference.as_str()) || pd.inner || (pd.top && pd.bottom) {
+        if pd.inner || (pd.top && pd.bottom) {
             continue;
         }
-        // The frame's every point lies within its half sides' sum of its
-        // centre (one more for `to_own`'s rounding).
-        let r = pd.size[0] / 2 + pd.size[1] / 2 + 2;
-        let near = index.near(&Rect::new(
-            Point::new(pd.at.x - r, pd.at.y - r),
-            Point::new(pd.at.x + r, pd.at.y + r),
-        ));
         let mut ks: Vec<usize> = if !all && scope.reference(&pd.reference) {
             (0..s.tracks.len()).collect()
         } else {
+            // The frame's every point lies within its half sides' sum of its
+            // centre (one more for `to_own`'s rounding).
+            let r = pd.size[0] / 2 + pd.size[1] / 2 + 2;
+            let b = Rect::new(
+                Point::new(pd.at.x - r, pd.at.y - r),
+                Point::new(pd.at.x + r, pd.at.y + r),
+            );
+            // An edit's few ends lie together: most pads are clear of all.
+            if ends.is_none_or(|e: Rect| {
+                b.max.x < e.min.x || e.max.x < b.min.x || b.max.y < e.min.y || e.max.y < b.min.y
+            }) {
+                continue;
+            }
+            let near = index.near(&b);
             near.into_iter().map(|i| indexed[i / 2]).collect()
         };
         ks.dedup();
+        if ks.is_empty()
+            || drilled
+                .get_or_init(|| s.holes.iter().map(|h| h.owner.as_str()).collect())
+                .contains(pd.reference.as_str())
+        {
+            continue;
+        }
         for t in ks
             .into_iter()
             .map(|k| &s.tracks[k])
@@ -74,24 +128,9 @@ pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<
             let Some(e) = pad_frame::entry(pd, t) else {
                 continue;
             };
-            scope.judging();
-            let layer = format!("copper.{}", t.layer.short());
-            let subject = super::drc::pad_subject(rules, pd, &layer);
-            if let Some(f) = to_corner(s, board, rules, pd, t, &e, &subject, &refs) {
-                out.push(f);
-            }
-            if let Some(f) = neck(board, rules, pd, t, &subject, &refs) {
-                out.push(f);
-            }
-            if let Some(f) = entering(board, rules, pd, t, &e, &subject, &refs) {
-                out.push(f);
-            }
-            if let Some(f) = acute_corner(board, rules, pd, t, &e, &refs) {
-                out.push(f);
-            }
+            each(pd, t, &e, &refs);
         }
     }
-    out
 }
 
 /// A segment's length, rounded to the nanometre.
@@ -762,6 +801,7 @@ mod tests {
                 thermals: vec![],
                 tiled: Default::default(),
                 grown: Default::default(),
+                summed: Default::default(),
                 source: [0; 32],
                 area: None,
                 after: Vec::new(),

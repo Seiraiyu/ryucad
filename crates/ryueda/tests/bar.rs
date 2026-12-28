@@ -2103,6 +2103,105 @@ fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
     out
 }
 
+/// Board lint's bars (ryueda 16.H, design 1360 phase 13) on
+/// `Spec::bar()`'s 1,000 parts and 2,000 tracks: linted cold, its rules
+/// and its pricing (the fills' necks among them) take under 250 ms; and
+/// of a track write through a warm daemon, its lint (the rules judged
+/// again, the lint before and the delta) under 10 ms, as [`judged`] judges five.
+/// Both are the sum of the `lint.*` stages, whose rules run beside each
+/// other, so they are never under what lint adds to the request.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn lint_at_scale_under_its_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    // A quarter of the connections by vias, designators shown: more for
+    // lint to judge.
+    let spec = board_gen::Spec {
+        via_every: 4,
+        designators: true,
+        ..board_gen::Spec::bar()
+    };
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let profile = dir.path().join("profile.txt");
+    let run = dir.path().join("run");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![
+            (
+                "RYUEDA_PROFILE".to_owned(),
+                profile.to_string_lossy().into_owned(),
+            ),
+            // One thread, so a stage is its rule's own work: on more, a
+            // rule waiting in the pool runs other rules' work on its clock.
+            ("RAYON_NUM_THREADS".to_owned(), "1".to_owned()),
+        ],
+    );
+    // What lint's stages took since the last ask, and each stage's share.
+    let spent = || {
+        let st = stages(&profile);
+        std::fs::write(&profile, "").unwrap();
+        let lint: BTreeMap<String, Duration> = st
+            .into_iter()
+            .filter(|(k, _)| k.starts_with("lint."))
+            .map(|(k, v)| (k, v.iter().sum()))
+            .collect();
+        assert!(!lint.is_empty(), "no lint stage ran");
+        (lint.values().sum::<Duration>(), lint)
+    };
+    let l = ryueda(&["board", "lint", "main"]);
+    let (cold, by) = spent();
+    let found = l["findings"].as_array().unwrap().len();
+    println!("Spec::bar() linted cold: {cold:?} of lint, {found} findings ({by:?})");
+    assert!(found > 0, "lint found nothing to time: {l}");
+    assert!(cold < bar(Duration::from_millis(250)), "{cold:?}: {by:?}");
+    let net = ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut rounds = Vec::new();
+    let mut last = BTreeMap::new();
+    for i in 0..5 {
+        std::fs::write(&profile, "").unwrap();
+        let y = format!("{}", 1 + i);
+        let v = ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--layer",
+            "bottom",
+            "--path",
+            &format!("1,{y}"),
+            &format!("2,{y}"),
+            "--id",
+            &format!("x{i}"),
+            "--allow-errors",
+        ]);
+        let (took, by) = spent();
+        assert!(v["lint"]["score"].is_u64(), "{v}");
+        rounds.push(took);
+        last = by;
+    }
+    ryueda(&["daemon", "stop"]);
+    let write = judged(&rounds, strict());
+    println!("a track write's lint: {write:?} (rounds {rounds:?}; the last {last:?})");
+    assert!(
+        write < bar(Duration::from_millis(10)),
+        "{rounds:?}: {last:?}"
+    );
+}
+
 #[test]
 fn stages_are_read_from_a_profile() {
     let d = tempfile::tempdir().unwrap();
@@ -2119,6 +2218,96 @@ fn stages_are_read_from_a_profile() {
     );
     assert_eq!(st["live.pieces"], [Duration::from_millis(2)]);
     assert!(stages(&d.path().join("none")).is_empty());
+}
+
+/// Where a write's check goes on `Spec::scale()`, rule by rule: a track's
+/// writes through a daemon of one thread, whose stages are their rules'
+/// own work whatever else the pool holds. Printed, never judged: it says
+/// which rule a missed `live.check` bar is made of, with the DRC rules
+/// beside lint's as the yardstick of the machine.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_scale_boards_write_rule_by_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let profile = dir.path().join("profile.txt");
+    let run = dir.path().join("run");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![
+            (
+                "RYUEDA_PROFILE".to_owned(),
+                profile.to_string_lossy().into_owned(),
+            ),
+            ("RAYON_NUM_THREADS".to_owned(), "1".to_owned()),
+        ],
+    );
+    ryueda(&["board", "drc", "main"]);
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1) && x["number"] == "2")
+        .unwrap();
+    let net = p["net"].as_str().unwrap();
+    let (x, y) = (p["at"][0].as_i64().unwrap(), p["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    std::fs::write(&profile, "").unwrap();
+    for i in 0..5 {
+        let y = mm(y + (i + 1) * 60_000);
+        ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            net,
+            "--layer",
+            "top",
+            "--path",
+            &format!("{},{y}", mm(x)),
+            &format!("{},{y}", mm(x + 300_000)),
+            "--id",
+            &format!("x{i}"),
+        ]);
+    }
+    let mut by: Vec<(Duration, String)> = stages(&profile)
+        .into_iter()
+        .filter(|(n, _)| {
+            ["rule.", "lint.", "pcb.", "copper.", "check.", "live."]
+                .iter()
+                .any(|p| n.starts_with(p))
+        })
+        .map(|(n, v)| (judged(&v, false), n))
+        .collect();
+    ryueda(&["daemon", "stop"]);
+    by.sort_by(|a, b| b.cmp(a));
+    let sum = |p: &str| -> Duration {
+        by.iter()
+            .filter(|(_, n)| n.starts_with(p))
+            .map(|(t, _)| *t)
+            .sum()
+    };
+    println!(
+        "scale board, one thread, a track write's rules, median of five: DRC's {:?}, lint's {:?}",
+        sum("rule."),
+        sum("lint.")
+    );
+    for (t, n) in by.iter().filter(|(t, _)| *t >= Duration::from_micros(20)) {
+        println!("  {n} {:.3} ms", t.as_secs_f64() * 1e3);
+    }
+    assert!(by.iter().any(|(_, n)| n == "lint.placement"), "{by:?}");
 }
 
 /// ryueda 25.A's bar (#2055): the scale board with every via leaving
@@ -2379,6 +2568,21 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         assert!(v.len() >= 5, "{name}: {v:?}");
         v.into_iter().max().unwrap()
     };
+    // Where a write's check goes: every rule's stage, lint's among them.
+    let mut by: Vec<(Duration, &str)> = st
+        .iter()
+        .filter(|(n, _)| {
+            ["drc.", "lint.", "check.", "copper."]
+                .iter()
+                .any(|p| n.starts_with(p))
+        })
+        .map(|(n, v)| (*v.iter().max().unwrap(), n.as_str()))
+        .collect();
+    by.sort_by(|a, b| b.cmp(a));
+    println!(
+        "scale board: a track write's check, its worst stages: {:?}",
+        &by[..by.len().min(16)]
+    );
     let (proposed, pieces) = (worst_of("proposed"), worst_of("live.pieces"));
     println!(
         "scale board: a track write's stages: proposed worst {proposed:?}, live.pieces worst {pieces:?}"
@@ -2396,16 +2600,20 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         pieces < bar(Duration::from_millis(10)),
         "live.pieces {pieces:?}"
     );
-    // Design 1374's budgets for 21.C on the same writes: the check within
-    // 30 ms, the compare within 5 ms, and the shapes concatenated and the
+    // Design 1374's budgets for 21.C on the same writes: the check
+    // (below), the compare within 5 ms, and the shapes concatenated and the
     // layout's items built under 5 ms each (#1127, #1129, #1130).
     let (check, compare) = (worst_of("live.check"), worst_of("apply.compare"));
     let (concat, build) = (worst_of("assemble.concat"), worst_of("apply.build"));
     println!(
         "scale board: a track write's stages: live.check worst {check:?}, apply.compare worst {compare:?}, assemble.concat worst {concat:?}, apply.build worst {build:?}"
     );
+    // Design 1374's 30 ms, raised to 35 by the owner when board lint joined
+    // the check (ryueda 16.H): in bars run 52270648657, on a calm runner, the
+    // worst write of three rounds took 27.6, 29.1 and 27.9 ms on main and
+    // 32.0, 29.2 and 30.3 ms with lint. #2192 brings it back to 30.
     assert!(
-        check <= bar(Duration::from_millis(30)),
+        check <= bar(Duration::from_millis(35)),
         "live.check {check:?}"
     );
     assert!(

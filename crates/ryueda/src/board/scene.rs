@@ -683,7 +683,32 @@ pub fn reply(
     let revision = session.project().boards[board].revision.clone();
     let _s = crate::profile::stage("scene.assemble");
     let tokens = session.board_scene_tokens(board);
-    Ok(assemble(board, &check, &owners, ask, revision, tokens))
+    let a = assemble(board, &check, &owners, ask, revision, tokens);
+    let prefs = super::lint::prefs(&session.project().boards[board]);
+    Ok(with_lint(a, &check, &prefs))
+}
+
+/// A scene's answer with the board's lint (ryueda 16.H): its score and
+/// findings as a write's answer sees them, each with its place.
+pub(crate) fn with_lint(
+    mut a: ryu_session::rpc::Answer,
+    c: &super::drc::BoardCheck,
+    prefs: &super::lint::Prefs,
+) -> ryu_session::rpc::Answer {
+    let _s = crate::profile::stage("scene.lint");
+    let sums = super::lint::Sums::of(c, prefs);
+    let findings: Vec<Value> = sums
+        .findings()
+        .iter()
+        .map(|f| {
+            let mut v = super::lint::short(f);
+            v["severity"] = json!(f.severity);
+            v["at"] = json!(super::cmd::place_of(&c.shapes, &f.refs).map(|p| [p.x, p.y]));
+            v
+        })
+        .collect();
+    a.result["lint"] = json!({"score": sums.score.value, "findings": findings});
+    a
 }
 
 /// [`reply`] from a check and its owners; `tokens` are the board's.
@@ -988,15 +1013,9 @@ pub fn reply_compare(
     let against = compared(session, board, rev, &owners, !ask.layers.is_empty())?;
     let revision = session.project().boards[board].revision.clone();
     let tokens = session.board_scene_tokens(board);
-    Ok(assemble_compared(
-        board,
-        &c,
-        &owners,
-        ask,
-        revision,
-        tokens,
-        Some(&against),
-    ))
+    let a = assemble_compared(board, &c, &owners, ask, revision, tokens, Some(&against));
+    let prefs = super::lint::prefs(&session.project().boards[board]);
+    Ok(with_lint(a, &c, &prefs))
 }
 
 /// The owners of `now` (sorted by reference) whose hash isn't `was`'s,

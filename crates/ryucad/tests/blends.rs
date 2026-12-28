@@ -786,3 +786,138 @@ fn the_pedestals_sharp_opening_corners_take_a_uniform_pass() {
     let b = solid_body(&mut s, "f", "sleeve");
     assert_eq!(ryukei::check::check_intersections(&b), []);
 }
+
+/// ryukei 38.B (#1952): an imported part 100 m from the origin whose
+/// rim's spline has two points almost together. Its fillet and its offset
+/// are refused `unsupported`, not as a size too large, with a hint that
+/// says how short the piece is and what to do; and doing it works: the
+/// same part with that curve simplified takes the fillet, and so does the
+/// rest of this one with the rim left out. A radius that really is too
+/// large still says so.
+#[test]
+fn a_rim_with_a_sliver_says_what_to_do_instead() {
+    use ryukei::geom::{Rigid, Vector3};
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    let moved = Rigid::translation(Vector3::new(12.5, -3.25, 100.0));
+    let place = moved.then_after(&Rigid::rotation(z, 2.5));
+    let files = tempfile::tempdir().unwrap();
+    let imported = |gap: Option<f64>, place: &Rigid| {
+        let (b, _) =
+            ryukei_testkit::prisms::sliver_prism(ryukei::name::OpKey(7), 0.02, gap, place).unwrap();
+        let model = ryustep::WriteModel {
+            products: vec![ryustep::Product {
+                id: "rim".into(),
+                name: "rim".into(),
+                bodies: vec![b],
+                ..Default::default()
+            }],
+        };
+        let opts = ryustep::WriteOptions {
+            time_stamp: "2026-12-28T00:00:00".into(),
+            ..Default::default()
+        };
+        let step = files.path().join("rim.step");
+        std::fs::write(&step, ryustep::write(&model, &opts).unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        ryucad::server::init(dir.path(), None).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        must(
+            &mut s,
+            "import",
+            json!({"path": step, "part": "p", "solid": true}),
+        );
+        // The solid, its curved top rim and an upright edge.
+        let part = Id::parse("p", "part").unwrap();
+        let r = s.rebuilt(&part).unwrap();
+        let solid = r.features[0].0.to_string();
+        let out = r.features[0].1.as_ref().unwrap();
+        let b = &out.solids()[0].1.body;
+        let edge = |f: &dyn Fn(&ryukei::geom::Curve, [ryukei::geom::Point3; 2]) -> bool| {
+            let x = b
+                .edges()
+                .map(|e| b.edge(e).unwrap())
+                .find(|x| {
+                    let c = b.curve(x.curve).unwrap();
+                    f(c, x.interval.map(|t| c.point(t)))
+                })
+                .unwrap();
+            format!("p/{solid}/{}", x.name)
+        };
+        let rim = edge(&|c, [p, _]| matches!(c, ryukei::geom::Curve::Nurbs(_)) && p.z > 100.005);
+        let upright = edge(&|_, [p, q]| (p.z - q.z).abs() > 0.009);
+        (dir, s, solid, rim, upright)
+    };
+    let refusal = |s: &mut Session| {
+        let e = call(s, "rebuild", json!({"part": "p"})).unwrap_err();
+        e.details["parts"][0]["features"][1]["error"].clone()
+    };
+
+    let (_dir, mut s, solid, rim, upright) = imported(Some(1e-6), &place);
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "f", "radius": 2, "edges": [rim], "propagate": false}),
+    );
+    let f = refusal(&mut s);
+    assert_eq!(f["code"], "blend_failed", "{f}");
+    assert_eq!(f["details"]["reason"], "unsupported", "{f}");
+    let hint = f["details"]["hint"].as_str().expect("a hint");
+    for want in [
+        rim.as_str(),
+        "a piece only 0.0000",
+        "too short to round along at 2 mm",
+        "export it again",
+        "leave this edge out",
+    ] {
+        assert!(hint.contains(want), "{want}: {hint}");
+    }
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "radius": 6}),
+    );
+    let f = refusal(&mut s);
+    assert_eq!(f["details"]["reason"], "radius_too_large", "{f}");
+    let hint = f["details"]["hint"].as_str().expect("a hint");
+    assert!(hint.contains("least curvature radius"), "{hint}");
+    // Left out.
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "radius": 2, "edges": [upright]}),
+    );
+    must(&mut s, "rebuild", json!({"part": "p"}));
+    // An offset outward rolls a ball along the rim.
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "f"}));
+    add(
+        &mut s,
+        json!({"type": "offset", "id": "o", "target": solid, "distance": 2}),
+    );
+    let f = refusal(&mut s);
+    assert_eq!(f["code"], "offset_failed", "{f}");
+    assert_eq!(f["details"]["case"], "fill", "{f}");
+    let hint = f["details"]["hint"].as_str().expect("a hint");
+    for want in [
+        "a piece only 0.0000",
+        "at 2 mm",
+        "changing the distance",
+        "export it again",
+    ] {
+        assert!(hint.contains(want), "{want}: {hint}");
+    }
+
+    // The curve simplified.
+    let (_dir, mut s, _, rim, _) = imported(None, &place);
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "f", "radius": 2, "edges": [rim], "propagate": false}),
+    );
+    must(&mut s, "rebuild", json!({"part": "p"}));
+    // And the offset, on the part moved but not turned: turned as well,
+    // it is `Uncertain` with or without the sliver (#2193).
+    let (_dir, mut s, solid, _, _) = imported(None, &moved);
+    add(
+        &mut s,
+        json!({"type": "offset", "id": "o", "target": solid, "distance": 2}),
+    );
+    must(&mut s, "rebuild", json!({"part": "p"}));
+}

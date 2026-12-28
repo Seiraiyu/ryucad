@@ -534,6 +534,15 @@ impl Findings {
     /// `check`: its files' faults and supply findings. ERC's are the ERC
     /// list's.
     pub fn check(&mut self, v: &Value) {
+        let mut v = v.clone();
+        // A board's lint is listed with the board (ryueda 16.H), current
+        // with its scene.
+        for b in v["boards"].as_array_mut().into_iter().flatten() {
+            if let Some(b) = b.as_object_mut() {
+                b.remove("lint");
+            }
+        }
+        let v = &v;
         let mut found = Vec::new();
         if let Some(m) = v.as_object() {
             for (k, x) in m {
@@ -573,9 +582,14 @@ impl Findings {
     }
 }
 
+/// A board lint rule's what, why and fix; none for another code.
+pub fn board_words(code: &str) -> Option<[&'static str; 3]> {
+    ryueda::board::lint::rule(code).map(|r| [r.rule.what, r.rule.why, r.rule.fix])
+}
+
 /// The Findings tab's group of the shown board: its title, and each
 /// finding with the words its row leads with (severity, code, and
-/// "waived").
+/// "waived"), its DRC's and then its lint's, which lead with `lint`.
 pub fn board_group(
     b: &crate::core::board::Board,
 ) -> (String, Vec<(String, crate::core::board::Finding)>) {
@@ -590,6 +604,12 @@ pub fn board_group(
             }
             (head, f.clone())
         })
+        .chain(
+            b.lint
+                .iter()
+                .flat_map(|l| &l.findings)
+                .map(|f| (format!("lint {} {}", f.severity, f.code), f.clone())),
+        )
         .collect();
     (format!("Board {name}"), rows)
 }
@@ -967,6 +987,17 @@ mod tests {
             ],
             ..Default::default()
         };
+        // Its lint after them, as `lint` with its rule's words (16.H).
+        let mut linted = b.clone();
+        linted.lint = Some(crate::core::board::Lint {
+            score: 90,
+            findings: vec![finding("l1", "pcb_jog", &["b:track/t1"], false)],
+        });
+        let (_, rows) = board_group(&linted);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[3].0, "lint error pcb_jog");
+        assert!(board_words("pcb_jog").is_some_and(|w| w.iter().all(|x| !x.is_empty())));
+        assert_eq!(board_words("drc_clearance"), None);
         let (title, rows) = board_group(&b);
         assert_eq!(title, "Board buck");
         assert_eq!(rows[0].0, "error drc_clearance");

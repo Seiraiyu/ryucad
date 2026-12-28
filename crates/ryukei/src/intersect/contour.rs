@@ -592,6 +592,10 @@ fn newton(field: &Field, mut q: Point2) -> Point2 {
             break;
         }
         let step = Vector2::new(j.d[0], j.d[1]) * (-j.v / g2);
+        // An overflowing step leads nowhere (#2197).
+        if !step.length().is_finite() {
+            break;
+        }
         q = q + step;
         if step.length() <= 1e-16 * (1.0 + q.x.abs() + q.y.abs()) {
             break;
@@ -632,6 +636,38 @@ mod tests {
                 assert!(torus.normal(q.x, q.y).unwrap().get().dot(t).abs() <= 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn a_step_that_overflows_is_not_taken() {
+        // #2197: over z = u + u³/3, towards x, F = -(1 + u²) has no zero
+        // and a gradient of 2e-160 at u = 1e-160. Its square is above
+        // zero, and F over it overflows.
+        let knots =
+            |p: usize| crate::geom::KnotVector::clamped(p, &[0.0, 1.0], &[p + 1, p + 1]).unwrap();
+        let mut points = Vec::new();
+        for (x, z) in [
+            (0.0, 0.0),
+            (1.0 / 3.0, 1.0 / 3.0),
+            (2.0 / 3.0, 2.0 / 3.0),
+            (1.0, 4.0 / 3.0),
+        ] {
+            points.extend([Point3::new(x, 0.0, z), Point3::new(x, 1.0, z)]);
+        }
+        let n = crate::geom::NurbsSurface::new([knots(3), knots(1)], points, None).unwrap();
+        let s = Surface::Nurbs(std::sync::Arc::new(n));
+        // unmetered: a unit test
+        let m = Meter::free();
+        let field = Field {
+            sheet: Sheet::of(&s),
+            form: Form::Contour(Vector3::new(1.0, 0.0, 0.0)),
+            table: m.enclosures(),
+            memo: None,
+        };
+        let start = Point2::new(1e-160, 0.5);
+        let j = field.at(start.x, start.y);
+        assert!(j.v != 0.0 && j.d[0] * j.d[0] > 0.0, "{} {}", j.v, j.d[0]);
+        assert_eq!(newton(&field, start), start);
     }
 
     #[test]

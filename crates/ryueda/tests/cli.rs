@@ -1009,6 +1009,17 @@ const WRITES: &[(&str, Dry)] = &[
         Dry::Run(&["board", "rules", "severity", "main", "silk_ref_overlap=off"]),
     ),
     (
+        "board.lint.configure",
+        Dry::Run(&[
+            "board",
+            "lint",
+            "configure",
+            "main",
+            "--weight",
+            "pcb_jog=2",
+        ]),
+    ),
+    (
         "board.waive",
         Dry::Run(&["board", "waive", "main", "{board_finding}", "--reason", "r"]),
     ),
@@ -2989,6 +3000,14 @@ fn queries_on_the_buck_answer_alike_both_ways() {
     // A net's copper on one inner layer: GND's vias reach in1.
     let gnd_in1 = q("kind=via net=rail:gnd layer=in1");
     assert!(gnd_in1["count"].as_u64().unwrap() > 0, "{gnd_in1}");
+    assert!(gnd_in1.get("warnings").is_none(), "{gnd_in1}");
+    // A rail named as its label reads says how its net is written (#2204).
+    let by_name = q("kind=via net=GND");
+    assert_eq!(by_name["count"], 0, "{by_name}");
+    assert_eq!(
+        by_name["warnings"],
+        json!(["GND is a rail, and a rail's net goes by its ID: write net=rail:gnd"])
+    );
     // Parts by designator pattern and value; pads inherit their part's.
     let caps = q("kind=part part=C#");
     assert!(
@@ -16186,6 +16205,10 @@ fn board_lanes_lays_a_band_as_one_change() {
             "{f}"
         );
     }
+    // As every board write, what it did to the board's lint (ryueda 16.H).
+    assert!(v["lint"]["score"].is_u64(), "{v}");
+    assert!(v["lint"]["added"].is_array(), "{v}");
+    assert_eq!(v["lint"], v["checks"]["boards"][0]["lint"], "{v}");
     let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
     let (_, h) = run(&["history", "--limit", "1"]);
     assert_eq!(
@@ -19980,6 +20003,20 @@ fn severities_are_for_codes_drc_raises() {
         "{e}"
     );
     assert!(!p.direct.join("board/boards/main/rules.json").exists());
+    // Board lint's codes are its own file's (ryueda 16.H).
+    let e = p.fails(
+        &["board", "rules", "severity", "main", "pcb_jog=off"],
+        "invalid_param",
+        1,
+    );
+    assert!(
+        e["message"]
+            .as_str()
+            .unwrap()
+            .contains("board lint configure"),
+        "{e}"
+    );
+    assert!(!p.direct.join("board/boards/main/rules.json").exists());
     p.ok(&["board", "rules", "severity", "main", "drc_keepout=warning"]);
 }
 
@@ -20771,6 +20808,8 @@ fn board_writes_publish_board_checked() {
         assert_eq!(n["params"]["board"], format!("board/{id}"), "{v}");
         assert!(n["params"]["errors"].is_u64(), "{v}");
         assert!(n["params"]["delta"]["added"].is_array(), "{v}");
+        assert!(n["params"]["lint"]["added"].is_array(), "{v}");
+        assert!(n["params"]["lint"]["score"].is_u64(), "{v}");
     }
 }
 
@@ -33682,4 +33721,601 @@ fn board_export_names_the_corrected_footprints() {
     let own = read("-pos.csv");
     let line = own.lines().find(|l| l.starts_with("R1,")).unwrap();
     assert!(line.ends_with(",0,top"), "{line}");
+}
+
+/// Board lint's placement rules on the buck (ryueda 16.H Task 4): every
+/// decoupling loop PI measures between lint's 5 mm and PI's 10 mm is
+/// `pcb_decap_far`, with PI's very halves (C1's 6.56 mm), and none other
+/// (C2's 4.46 mm, C3's 2.50 mm); C5, the schematic's series termination
+/// of U1/6, stands 5.09 mm from it (`pcb_idiom_apart`) until moved 0.4 mm
+/// nearer.
+#[test]
+fn board_lint_finds_decoupling_and_idioms_apart() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let pi = p.ok(&["board", "pi", "run", id]);
+    let lint = p.ok(&["board", "lint", id]);
+    let of = |v: &Value, code: &str| -> Vec<Value> {
+        v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let mut want: Vec<(String, i64, i64, i64)> = pi["decoupling"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| (5_000_001..=10_000_000).contains(&c["loop_nm"].as_i64().unwrap()))
+        .map(|c| {
+            (
+                c["capacitor"].as_str().unwrap().to_owned(),
+                c["loop_nm"].as_i64().unwrap(),
+                c["supply_nm"].as_i64().unwrap(),
+                c["return_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    want.sort();
+    let mut got: Vec<(String, i64, i64, i64)> = of(&lint, "pcb_decap_far")
+        .iter()
+        .map(|f| {
+            let d = &f["details"];
+            (
+                d["capacitor"].as_str().unwrap().to_owned(),
+                d["loop_nm"].as_i64().unwrap(),
+                d["supply_nm"].as_i64().unwrap(),
+                d["return_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(got, want, "{lint}");
+    assert_eq!(got.iter().map(|g| g.0.as_str()).collect::<Vec<_>>(), ["C1"]);
+    let f = &of(&lint, "pcb_decap_far")[0];
+    assert_eq!(
+        (
+            &f["details"]["pin"],
+            &f["details"]["points"],
+            &f["details"]["limit"]
+        ),
+        (&json!("U1/2"), &json!(5), &json!(5_000_000))
+    );
+    let c5 = |v: &Value| -> Vec<Value> {
+        of(v, "pcb_idiom_apart")
+            .into_iter()
+            .filter(|f| f["details"]["part"] == "C5")
+            .collect()
+    };
+    let f = &c5(&lint)[0];
+    assert_eq!(
+        (
+            &f["details"]["kind"],
+            &f["details"]["serves"],
+            &f["details"]["points"]
+        ),
+        (&json!("series_termination"), &json!("U1/6"), &json!(3))
+    );
+    let d = f["details"]["distance_nm"].as_i64().unwrap();
+    assert!((5_000_001..5_200_000).contains(&d), "{f}");
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C5",
+        "--at",
+        "22.0,7.3",
+        "--allow-errors",
+    ]);
+    let lint = p.ok(&["board", "lint", id]);
+    assert_eq!(c5(&lint), Vec::<Value>::new(), "{lint}");
+}
+
+/// `board lint` on the buck (ryueda 16.H Task 11): its score is its
+/// formula over its findings' points; `--code` narrows the findings and
+/// not the score, `--brief` cuts them to counts and the first five,
+/// `--explain` gives a rule's parameters with their sources; an unknown
+/// code or region is refused with the known ones.
+#[test]
+fn board_lint_answers_its_score_and_narrows() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let all = p.ok(&["board", "lint", id]);
+    let findings = all["findings"].as_array().unwrap();
+    assert!(!findings.is_empty());
+    let points: Vec<i64> = findings
+        .iter()
+        .map(|f| f["details"]["points"].as_i64().unwrap())
+        .collect();
+    assert!(points.windows(2).all(|w| w[0] >= w[1]), "{points:?}");
+    let s = &all["score"];
+    let total: i64 = points.iter().sum();
+    let over = s["parts"]
+        .as_i64()
+        .unwrap()
+        .max(s["normalise_per"].as_i64().unwrap());
+    let penalty = (total * 20 + over) / (2 * over);
+    assert_eq!(
+        (s["points"].as_i64(), s["value"].as_i64()),
+        (Some(total), Some((100 - penalty).max(0)))
+    );
+    let one = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+    assert_eq!(one["by_code"], json!({"pcb_decap_far": 1}));
+    assert_eq!(&one["score"], s);
+    let brief = p.ok(&["board", "lint", id, "--brief"]);
+    assert_eq!(brief["by_code"], all["by_code"]);
+    assert_eq!(brief["findings_count"], json!(findings.len()));
+    assert_eq!(
+        brief["findings"].as_array().unwrap().len(),
+        findings.len().min(5)
+    );
+    assert!(brief["findings"][0].get("details").is_none(), "{brief}");
+    // Task 5's rows on the buck: L1 lies across C8 and C9's line and off it.
+    for code in ["pcb_rotation_mixed", "pcb_out_of_line"] {
+        let l1 = findings
+            .iter()
+            .find(|f| f["code"] == code && f["refs"] == json!([format!("{id}:L1")]))
+            .unwrap_or_else(|| panic!("{code}: {all}"));
+        assert_eq!(l1["details"]["row"], json!(["L1", "C8", "C9"]));
+    }
+    let e = p.ok(&["board", "lint", id, "--explain", "pcb_decap_far"]);
+    assert_eq!(
+        (&e["rule"]["code"], &e["weight_now"], &e["severity_now"]),
+        (&json!("pcb_decap_far"), &json!(5), &json!("warning"))
+    );
+    let q = &e["params"][0];
+    assert_eq!(
+        (&q["name"], &q["default"], &q["value"], &q["source"]),
+        (
+            &json!("loop_max_nm"),
+            &json!(5_000_000),
+            &json!(5_000_000),
+            &json!("default")
+        )
+    );
+    for flag in ["--code", "--explain"] {
+        let e = p.fails(&["board", "lint", id, flag, "pcb_nope"], "not_found", 1);
+        assert_eq!(e["details"]["codes"].as_array().unwrap().len(), 27, "{e}");
+    }
+    let e = p.fails(
+        &["board", "lint", id, "--region", "nowhere"],
+        "not_found",
+        1,
+    );
+    assert_eq!(e["details"]["regions"], json!([]), "{e}");
+    // A room is a region: only its parts' findings, over its parts.
+    p.ok(&[
+        "board",
+        "room",
+        "add",
+        id,
+        "--id",
+        "input",
+        "--rect",
+        "3,9,9,14",
+        "--parts",
+        r#"{"part": "C1"}"#,
+    ]);
+    let r = p.ok(&["board", "lint", id, "--region", "input"]);
+    let rs = r["findings"].as_array().unwrap();
+    assert!(rs.iter().any(|f| f["code"] == "pcb_decap_far"), "{r}");
+    assert!(rs.iter().all(|f| f["details"]["part"] != "J5"), "{r}");
+    assert_eq!(r["score"]["per_region"][0]["region"], "room:input");
+    assert!(r["score"]["parts"].as_i64() < s["parts"].as_i64(), "{r}");
+}
+
+/// `board lint configure` on the buck (ryueda 16.H Task 12): a weight
+/// moves the score by its difference; a wider loop drops C1's finding; a
+/// dry run answers the same and writes nothing; `default` takes the file
+/// away; what isn't a rule, a parameter or in range is refused.
+#[test]
+fn board_lint_configures_its_preferences() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let file = format!("board/boards/{id}/lint.json");
+    let there = || {
+        let on = [p.direct.join(&file).exists(), p.daemon.join(&file).exists()];
+        assert_eq!(on[0], on[1]);
+        on[0]
+    };
+    let lint = p.ok(&["board", "lint", id]);
+    let points = lint["score"]["points"].as_i64().unwrap();
+    // C1's one finding goes from 5 points to 50.
+    let weigh = [
+        "board",
+        "lint",
+        "configure",
+        id,
+        "--weight",
+        "pcb_decap_far=50",
+    ];
+    let dry = p.ok(&[&weigh[..], &["--dry-run"]].concat());
+    assert!(!there(), "a dry run writes nothing");
+    let v = p.ok(&weigh);
+    assert!(there());
+    for k in ["score", "lint", "file"] {
+        assert_eq!(dry[k], v[k], "{k}");
+    }
+    assert_eq!(v["lint"]["added"], json!([]), "{v}");
+    let now = p.ok(&["board", "lint", id]);
+    assert_eq!(now["score"]["points"], json!(points + 45), "{now}");
+    assert_eq!(now["score"]["value"], v["score"]["after"]);
+    assert_eq!(lint["score"]["value"], v["score"]["before"]);
+    // A length as people write it.
+    let v = p.ok(&[
+        "board",
+        "lint",
+        "configure",
+        id,
+        "--weight",
+        "pcb_decap_far=default",
+        "--param",
+        "pcb_decap_far.loop_max=8mm",
+    ]);
+    assert_eq!(
+        v["file"]["params"],
+        json!({"pcb_decap_far": {"loop_max_nm": 8_000_000}}),
+        "{v}"
+    );
+    assert_eq!(v["lint"]["removed"].as_array().unwrap().len(), 1, "{v}");
+    let now = p.ok(&["board", "lint", id, "--code", "pcb_decap_far"]);
+    assert_eq!(now["findings"], json!([]), "{now}");
+    p.ok(&[
+        "board",
+        "lint",
+        "configure",
+        id,
+        "--param",
+        "pcb_decap_far.loop_max=default",
+    ]);
+    assert!(!there(), "nothing set, no file");
+    for (flag, value) in [
+        ("--weight", "pcb_nope=3"),
+        ("--param", "pcb_decap_far.nope=3"),
+        ("--param", "pcb_decap_far.loop_max=-1"),
+        ("--severity", "pcb_decap_far=loud"),
+        ("--weight", "pcb_decap_far=1001"),
+    ] {
+        let (code, v) = p.both_in("board", &["board", "lint", "configure", id, flag, value]);
+        assert_eq!(code, 1, "{flag} {value}: {v}");
+        assert!(v["error"]["message"].is_string(), "{v}");
+        assert!(!there(), "{flag} {value}");
+    }
+    let (code, v) = p.both_in(
+        "board",
+        &["board", "lint", "configure", id, "--scope", "region:input"],
+    );
+    assert_ne!(code, 0);
+    assert!(v.to_string().contains("16.I"), "{v}");
+}
+
+/// A write's answer says what it did to the board's lint (ryueda 16.H
+/// Task 13): C1 moved away from U1 by less than PI's reach brings its
+/// finding nearer the limit or past it, moved back takes it away; a
+/// batch's ops say nothing and its end does. `check` lists each board's
+/// lint and counts it (Task 14).
+#[test]
+fn board_lint_is_in_write_answers_and_check() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let shown = p.ok(&["board", "show", id]);
+    let at = shown["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["refdes"] == "C2")
+        .unwrap_or_else(|| panic!("{shown}"))["placement"]["at"]
+        .clone();
+    let mm = |x: f64, y: f64| format!("{x},{y}");
+    let (x, y) = (at[0].as_f64().unwrap() / 1e6, at[1].as_f64().unwrap() / 1e6);
+    let (home, away) = (mm(x, y), mm(x - 2.0, y));
+    let place = |to: &str| p.ok(&["board", "place", id, "C2", "--at", to, "--allow-errors"]);
+    let holds = |v: &Value| -> Vec<String> {
+        v["lint"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "pcb_decap_far")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let out = place(&away);
+    let found = holds(&out);
+    assert_eq!(found.len(), 1, "{out}");
+    assert_eq!(out["lint"], out["checks"]["boards"][0]["lint"]);
+    assert!(out["lint"]["delta"].is_i64() && out["lint"]["score"].is_u64());
+    let back = place(&home);
+    assert!(
+        back["lint"]["removed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(found[0])),
+        "{back}"
+    );
+    assert_eq!(
+        back["lint"]["delta"].as_i64().unwrap(),
+        -out["lint"]["delta"].as_i64().unwrap()
+    );
+    let ops = json!([{"method": "board.place", "params": {
+        "board": id, "ref": "C2", "at": [format!("{}mm", x - 2.0), format!("{y}mm")]}}]);
+    p.write("board/ops.json", &ops.to_string());
+    let v = p.ok(&["batch", "ops.json", "--allow-errors"]);
+    assert_eq!(v["ops"][0]["result"]["lint"], Value::Null, "{v}");
+    assert!(
+        v["checks"]["boards"][0]["lint"]["added"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["id"] == json!(found[0])),
+        "{v}"
+    );
+    // `check` lists it, at the severities `lint.json` gives.
+    let board = |args: &[&str]| -> (i32, Value) {
+        let (code, v) = p.both_in("board", args);
+        (code, v["result"].clone())
+    };
+    let (_, was) = board(&["check"]);
+    let l = &was["boards"][0]["lint"];
+    assert!(l["score"].is_u64(), "{l}");
+    assert!(
+        l["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "pcb_decap_far")
+    );
+    assert_eq!(l["errors"], 0);
+    let n = l["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["code"] == "pcb_decap_far")
+        .count() as u64;
+    let severity = |s: &str| {
+        let s = format!("pcb_decap_far={s}");
+        p.ok(&["board", "lint", "configure", id, "--severity", &s]);
+        board(&["check"])
+    };
+    let (code, v) = severity("error");
+    assert_eq!(code, 1);
+    assert_eq!(
+        v["errors"].as_u64().unwrap(),
+        was["errors"].as_u64().unwrap() + n
+    );
+    assert_eq!(v["passed"], false);
+    let (_, v) = severity("off");
+    assert_eq!(
+        v["warnings"].as_u64().unwrap(),
+        was["warnings"].as_u64().unwrap() - n
+    );
+    assert!(
+        v["boards"][0]["lint"]["notes"][0]
+            .as_str()
+            .unwrap()
+            .contains("pcb_decap_far"),
+        "{v}"
+    );
+}
+
+/// #2214: a rule scoped by a room or a pour, for a setting that doesn't
+/// honour one yet, is said to be unreliable wherever its board is judged:
+/// as it is added, by `board drc`, by `check` and by `board export`. It
+/// blocks none of them, even where it is waived.
+#[test]
+fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_unreliable";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    // One it honours says nothing.
+    let quiet = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "fine",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"region":"all"}"#,
+        "layers_allowed=top,bottom",
+    ]);
+    assert!(of(&quiet["drc"]["added"]).is_empty(), "{quiet}");
+    let r = ok(&["board", "export", board, "--out", "fab0"]);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let added = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "2",
+        "--scope",
+        r#"{"all":[{"kind":"track"},{"not":{"region":"all"}}]}"#,
+        "track_width=0.2mm",
+        "layers_allowed=top,bottom",
+    ]);
+    let w = of(&added["drc"]["added"]);
+    assert_eq!(w.len(), 1, "{added}");
+    assert_eq!(w[0]["severity"], "warning");
+    assert_eq!(w[0]["details"]["rule"], "wide");
+    assert_eq!(w[0]["details"]["settings"], json!(["track_width"]));
+    assert_eq!(w[0]["details"]["scopes"], json!(["region"]));
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    let exported = ok(&["board", "export", board, "--out", "fab"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+    // Its severity isn't the board's to change, and a waiver doesn't
+    // keep it from the export's answer.
+    let (exit, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "rules",
+            "severity",
+            board,
+            "rule_scope_unreliable=off",
+        ],
+    );
+    assert_ne!(exit, 0, "{v}");
+    let id = w[0]["id"].as_str().unwrap();
+    ok(&["board", "waive", board, id, "--reason", "read by hand"]);
+    let exported = ok(&["board", "export", board, "--out", "fab2"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+}
+
+/// A scoped rule's hole clearance finds what the same value found as the
+/// board's default, whole and after an edit, fresh and through a daemon.
+/// It was looked for only as far as the preset, the board and the classes
+/// asked, so a wider scoped one found nothing and said nothing.
+#[test]
+fn a_scoped_hole_clearance_finds_what_the_boards_does() {
+    let board = "mi637mewmf";
+    let found = |rule: &[&str]| -> Vec<Vec<Value>> {
+        let p = Pair::buck_board();
+        let run = |args: &[&str]| {
+            let (exit, v) = p.both_in("board", args);
+            assert_eq!(exit, 0, "{args:?}: {v}");
+        };
+        let refs = || -> Vec<Value> {
+            let (_, v) = p.both_in("board", &["board", "drc", board]);
+            let report = if v["ok"] == true {
+                &v["result"]
+            } else {
+                &v["error"]["details"]["report"]
+            };
+            let mut of: Vec<Value> = report["findings"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{v}"))
+                .iter()
+                .filter(|f| f["code"] == "drc_hole_clearance")
+                .map(|f| json!([f["refs"], f["details"]["distance_nm"]]))
+                .collect();
+            of.sort_by_key(Value::to_string);
+            of
+        };
+        run(&[rule, &["hole_clearance=0.5mm", "--allow-errors"]].concat());
+        let whole = refs();
+        // The via's hole made wider in its file, so its wall is nearer
+        // the track: the daemon judges what changed.
+        for top in [&p.direct, &p.daemon] {
+            let file = top
+                .join("board/boards")
+                .join(board)
+                .join("vias/2cakkkl6es.json");
+            let mut v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            v["drill_nm"] = json!(350_000);
+            fs::write(&file, ryueda::canonical::to_string(&v)).unwrap();
+        }
+        vec![whole, refs()]
+    };
+    let default = found(&["board", "rules", "set", board]);
+    let counts: Vec<usize> = default.iter().map(Vec::len).collect();
+    assert_eq!(counts, [3, 3], "{default:?}");
+    assert_ne!(default[0], default[1]);
+    for scope in [r#"{"everything":true}"#, r#"{"net":"*"}"#] {
+        let add = ["board", "rules", "add", board, "holes", "--priority", "1"];
+        let scoped = found(&[&add[..], &["--scope", scope]].concat());
+        assert_eq!(scoped, default, "{scope}");
+    }
+}
+
+/// #1913: a part whose footprint draws no courtyard is judged again when
+/// its designator, then the part, moves: a daemon that holds the board
+/// finds what a fresh check finds, and exports only what one exports. It
+/// kept the moved silk's last findings, so a `silk_over_pad` error was
+/// missed and the board exported.
+#[test]
+fn a_part_with_no_courtyard_moved_is_judged_as_a_fresh_check() {
+    let p = Pair::buck_board();
+    for top in [&p.direct, &p.daemon] {
+        for project in ["board", "passives"] {
+            let dir = top.join(project).join("library/footprints");
+            for f in fs::read_dir(&dir).into_iter().flatten() {
+                let path = f.unwrap().path();
+                let mut v: Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                if let Some(g) = v["graphics"].as_object_mut() {
+                    g.retain(|_, g| !g["layer"].as_str().unwrap().starts_with("courtyard."));
+                }
+                fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+            }
+        }
+    }
+    let board = "mi637mewmf";
+    // Alike both ways, or `both_in` fails. The errors the check found.
+    let errors = || -> usize {
+        let (_, v) = p.both_in("board", &["board", "drc", board]);
+        let r = &v["result"];
+        let r = if r.is_null() {
+            &v["error"]["details"]["report"]
+        } else {
+            r
+        };
+        r["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no findings: {v}"))
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] == "silk_over_pad")
+            .count()
+    };
+    let exports = || {
+        p.both_in("board", &["board", "export", board, "--out", "fab"])
+            .0
+            == 0
+    };
+    assert_eq!(errors(), 0, "clean to begin with");
+    assert!(exports(), "and exports");
+    let mut found = 0;
+    for ask in [
+        ["--ref-at", "0,2.5"],
+        ["--ref-at", "2.5,0"],
+        ["--ref-at", "1.5,0"],
+        ["--at", "9.4,12.1"],
+        ["--at", "9.4,11.6"],
+        ["--ref-at", "0,-2"],
+    ] {
+        p.ok(&[
+            "board",
+            "place",
+            board,
+            "C3",
+            ask[0],
+            ask[1],
+            "--allow-errors",
+        ]);
+        let e = errors();
+        assert!(e == 0 || !exports(), "{ask:?}: {e} errors, and exported");
+        found += usize::from(e > 0);
+    }
+    assert!(found >= 4, "the moves put silk over pads: {found}");
 }
