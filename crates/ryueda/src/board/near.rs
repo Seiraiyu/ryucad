@@ -260,7 +260,7 @@ fn copper_kind(k: &Key) -> &'static str {
         Key::Track(_) => "track",
         Key::Via(..) | Key::ViaDrill(_) => "via",
         Key::Pour { .. } => "pour",
-        Key::Graphic { .. } => "graphic",
+        Key::Graphic { .. } | Key::Drawing { .. } => "graphic",
         Key::Hole(_) => "hole",
     }
 }

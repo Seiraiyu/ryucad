@@ -388,6 +388,7 @@ fn copper_in(c: &Connectivity, incomplete: bool, measured: &connect::Measured) -
             .nets
             .iter()
             .flat_map(|(_, ks)| point_refs(c, ks))
+            .chain(drawings_on(c, &s.island))
             .collect();
         let contacts: Vec<[String; 2]> = s
             .contacts
@@ -547,6 +548,19 @@ fn carriers(c: &Connectivity, id: &IslandId<Key>) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// The board drawings on an island (ryueda 25.B): a short names them,
+/// since they claim no net and may be what joins it.
+fn drawings_on(c: &Connectivity, id: &IslandId<Key>) -> BTreeSet<String> {
+    let island = c.copper.island(&Node::Piece(id.0.clone(), id.1));
+    island.map_or_else(BTreeSet::new, |i| {
+        i.items
+            .iter()
+            .filter(|k| matches!(k, Key::Drawing { .. }))
+            .map(|k| c.built.reference(k))
+            .collect()
+    })
+}
+
 /// Copper of a pad with no net joined to a net. Such a pad has no netlist
 /// point, so the compare never sees it: every island holding one and
 /// carrying a net (from points or claims) is a short, once per island.
@@ -573,6 +587,7 @@ fn netless(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
             let on: Vec<&String> = on_nets.iter().collect();
             let mut refs: Vec<String> = pads.iter().cloned().collect();
             refs.extend(carriers(c, &id));
+            refs.extend(drawings_on(c, &id));
             let pads: Vec<String> = pads.into_iter().collect();
             finding(
                 Code::NetShort,
@@ -741,7 +756,8 @@ fn pad_free_shorts(c: &Connectivity, incomplete: bool) -> Vec<Finding> {
                 }
             }
         }
-        let refs = carriers(c, &island.id);
+        let mut refs = carriers(c, &island.id);
+        refs.extend(drawings_on(c, &island.id));
         let nets: Vec<&String> = claims.into_iter().collect();
         out.push(finding(
             Code::NetShort,
@@ -1037,7 +1053,7 @@ pub(crate) fn subject_of<'a>(
         }
         Key::Pour { id, .. } if c.built.planes.contains(id) => Kind::Plane,
         Key::Pour { .. } => Kind::Pour,
-        Key::Graphic { .. } => Kind::Graphic,
+        Key::Graphic { .. } | Key::Drawing { .. } => Kind::Graphic,
         Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
     });
     if let Key::Pad { occ, .. } | Key::Graphic { occ, .. } = k
@@ -1057,6 +1073,7 @@ pub(crate) fn subject_of<'a>(
             Key::Track(id) => Some(format!("{board}:track/{id}")),
             Key::Via(id, _) => Some(format!("{board}:via/{id}")),
             Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
+            Key::Drawing { id, .. } => Some(format!("{board}:drawing/{id}")),
             _ => None,
         };
         rules.in_rooms(&mut s, reference.as_deref().unwrap_or(""));
@@ -1106,6 +1123,17 @@ fn clearance_by(
             // the footprint's own drawing, not a board's gap (#1381).
             if let (Key::Graphic { occ: a, .. }, Key::Graphic { occ: b, .. }) = (&g.a.0, &g.b.0)
                 && a == b
+            {
+                continue;
+            }
+            // Two board drawings, or two pieces of one: a logo is often
+            // several (ryueda 25.B), and a gap to copper of no net is no
+            // hazard between them. Islands that each carry a net are held
+            // apart.
+            if let (Key::Drawing { .. }, Key::Drawing { .. }) = (&g.a.0, &g.b.0)
+                && [&g.islands.0, &g.islands.1]
+                    .iter()
+                    .any(|i| nets.get(i).is_none_or(|n| n.is_empty()))
             {
                 continue;
             }
@@ -1254,8 +1282,14 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
         };
         for (a, b) in pairs {
             if a == b
-                || matches!(a, Key::Pour { .. } | Key::Graphic { .. })
-                || matches!(b, Key::Pour { .. } | Key::Graphic { .. })
+                || matches!(
+                    a,
+                    Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
+                )
+                || matches!(
+                    b,
+                    Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
+                )
             {
                 continue;
             }
@@ -1948,7 +1982,12 @@ fn mask_judges(
     it.layer == layer
         && matches!(
             k,
-            Key::Track(_) | Key::Via(..) | Key::Pour { .. } | Key::Graphic { .. } | Key::Pad { .. }
+            Key::Track(_)
+                | Key::Via(..)
+                | Key::Pour { .. }
+                | Key::Graphic { .. }
+                | Key::Drawing { .. }
+                | Key::Pad { .. }
         )
         && !opened(k)
 }
@@ -8194,6 +8233,35 @@ mod tests {
         );
     }
 
+    /// ryueda 25.B: a track 50 µm off a plated hole's opening is judged,
+    /// and off a tented one's ring isn't: it has no opening.
+    #[test]
+    fn a_tented_holes_ring_has_no_opening_to_clear() {
+        let found = |tented: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            let at = (12 * MM, 5 * MM);
+            if tented {
+                s.tented_hole("h", at, 300 * UM, 600 * UM);
+            } else {
+                s.plated_hole("h", at, 300 * UM, 600 * UM, None);
+            }
+            let x = 12 * MM + 300 * UM + 150 * UM;
+            s.track(
+                "by",
+                "other",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x, 3 * MM), (x, 7 * MM)],
+            );
+            let c = connect::connect("b", &s);
+            mask_clearance(&c, &s, &preset::JLC_2L, Scope::All)
+        };
+        let f = found(false);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:hole/h", "b:track/by"]);
+        assert!(found(true).is_empty());
+    }
+
     /// ryueda 16.D: a regional finding (an antenna, a sliver) stands
     /// while nothing it names is dirty and its place lies beyond every
     /// mark of the edit, grown by its reach.
@@ -11027,6 +11095,109 @@ mod tests {
         assert_eq!(codes(&pair("u2")), [Code::DrcClearance]);
     }
 
+    /// A board drawing's copper (ryueda 25.B, #2053): held clear of every
+    /// other net's copper and of the edge; two side by side are not held
+    /// apart, a drawing and a part's graphic are.
+    #[test]
+    fn a_copper_drawing_is_held_clear_of_nets_edges_and_parts() {
+        let gap = |build: &dyn Fn(&mut BoardShapes)| {
+            let mut s = board(20 * MM, 10 * MM);
+            // Its right edge at 5.1 mm.
+            s.copper_drawing("d1", 0, (5 * MM, 5 * MM), (200 * UM, 200 * UM));
+            build(&mut s);
+            clearance(&connect::connect("b", &s), &Rules::plain(P), Scope::All)
+        };
+        let f = gap(&|s| {
+            // Its left edge at 5.15 mm: 50 um off.
+            let x = 5 * MM + 250 * UM;
+            s.track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x, 2 * MM), (x, 8 * MM)],
+            );
+        });
+        assert_eq!(codes(&f), [Code::DrcClearance]);
+        assert_eq!(f[0].refs, ["b:drawing/d1", "b:track/t1"]);
+        assert_eq!(f[0].details["distance_nm"], 50 * UM);
+        let beside = (5 * MM + 250 * UM, 5 * MM);
+        let size = (200 * UM, 200 * UM);
+        assert!(
+            gap(&|s| {
+                s.copper_drawing("d2", 0, beside, size);
+            })
+            .is_empty()
+        );
+        let f = gap(&|s| {
+            s.copper_graphic("u1", "g1", 0, beside, size);
+        });
+        assert_eq!(codes(&f), [Code::DrcClearance]);
+        // Two drawings each on a net of its own are held apart.
+        let f = gap(&|s| {
+            s.copper_drawing("d2", 0, beside, size)
+                .smd("r1", "1", (4 * MM, 5 * MM), (2 * MM, 100 * UM), Some("a"))
+                .smd(
+                    "r2",
+                    "1",
+                    (7 * MM, 5 * MM),
+                    (3 * MM + 400 * UM, 100 * UM),
+                    Some("b"),
+                );
+        });
+        assert!(
+            f.iter().any(|x| x.refs == ["b:drawing/d1", "b:drawing/d2"]),
+            "{f:?}"
+        );
+        let mut s = board(20 * MM, 10 * MM);
+        s.copper_drawing("d1", 0, (150 * UM, 5 * MM), size);
+        let f = edges(&connect::connect("b", &s), &s, &Rules::plain(P), Scope::All);
+        assert_eq!(codes(&f), [Code::DrcEdgeClearance], "{f:?}");
+        assert_eq!(f[0].refs, ["b:drawing/d1"]);
+    }
+
+    /// Q2527: a drawing touching one net joins it with nothing said; one
+    /// bridging two is a short that names it.
+    #[test]
+    fn a_copper_drawing_joins_one_net_and_shorts_two() {
+        let run = |second: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+                .copper_drawing("d1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
+            if second {
+                s.smd("r2", "1", (4 * MM, 5 * MM), (600 * UM, 600 * UM), Some("b"));
+            }
+            let c = connect::connect("b", &s);
+            let mut f = copper(&c, false);
+            f.extend(clearance(&c, &Rules::plain(P), Scope::All));
+            f
+        };
+        assert!(run(false).is_empty(), "{:?}", run(false));
+        let f = run(true);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+        assert_eq!(f[0].refs, ["b:drawing/d1", "b:r1/1", "b:r2/1"]);
+        // Two nets' tracks on no pad, joined by a drawing.
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            200 * UM,
+            &[(2 * MM, 2 * MM), (2 * MM, 4 * MM)],
+        )
+        .track(
+            "t2",
+            "b",
+            CopperLayer::Top,
+            200 * UM,
+            &[(4 * MM, 2 * MM), (4 * MM, 4 * MM)],
+        )
+        .copper_drawing("d1", 0, (3 * MM, 3 * MM), (2 * MM, 200 * UM));
+        let f = pad_free_shorts(&connect::connect("b", &s), false);
+        assert_eq!(codes(&f), [Code::NetShort], "{f:?}");
+        assert!(f[0].refs.contains(&"b:drawing/d1".to_owned()), "{f:?}");
+    }
+
     #[test]
     fn mask_clearance_fires_a_nanometre_under_its_rule() {
         let g = P.clearance_nm + MM;
@@ -12009,6 +12180,7 @@ mod tests {
                 pad_nm: None,
                 net: None,
                 unused: Default::default(),
+                tented: false,
                 mcad: None,
             };
             std::fs::write(

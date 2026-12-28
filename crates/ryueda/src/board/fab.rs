@@ -122,13 +122,17 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
             });
         }
     }
-    // Footprints' copper graphics (#1381): logos, antennas, net-tie copper,
-    // copper that claims no net, as KiCad writes them, with their part.
+    // Copper graphics (#1381): logos, antennas, net-tie copper, copper that
+    // claims no net, as KiCad writes them, with their part; a board
+    // drawing (ryueda 25.B) has none.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
         out.push(Item {
             shape: g.shape.clone(),
             function: Some("NonConductor".into()),
-            component: Some(g.refdes.clone()),
+            component: match &g.of {
+                super::shapes::GraphicOf::Part { refdes, .. } => Some(refdes.clone()),
+                super::shapes::GraphicOf::Drawing(_) => None,
+            },
             ..Item::default()
         });
     }
@@ -786,6 +790,19 @@ mod tests {
         };
         let g = ryu_gerber::gerber::write(top, &sw).unwrap();
         assert!(g.contains("%TA.AperFunction,NonConductor*%"), "{g}");
+    }
+
+    /// ryueda 25.B: a board drawing's copper is of no net and no part.
+    #[test]
+    fn a_copper_drawing_is_non_conductor_copper_of_no_part() {
+        let mut s = routed();
+        let before = copper("b", &s, 0).len();
+        s.copper_drawing("d1", 0, (5_000_000, 5_000_000), (200_000, 200_000));
+        let items = copper("b", &s, 0);
+        assert_eq!(items.len(), before + 1);
+        let i = items.last().unwrap();
+        assert_eq!(i.function.as_deref(), Some("NonConductor"));
+        assert!(i.net.is_none() && i.pad.is_none() && i.component.is_none());
     }
 
     #[test]

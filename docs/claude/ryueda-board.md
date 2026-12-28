@@ -147,7 +147,7 @@ The design is document 924 in the Coxswain planning project `ryucad-ryukei`; the
   - `placements` meet by courtyards of parts on the side whose outer layer the keepout covers.
   - refs: the keepout and the item. No measurement.
 - **Drawings.** `boards/<b>/drawings/<id>.json`, kind `ryueda.board-drawing`, format 1, the footprint format's `Graphic`.
-  - Layers: `silk`, `fab` and `mask` (either side), `drawings`, `comments`, `eco.1`, `eco.2`, `user.N`. Copper, paste, courtyard, adhesive, edge and margin are `invalid_document` at `/layer`, as is a shape that can't be drawn (`footprint::undrawable`).
+  - Layers: `silk`, `fab` and `mask` (either side), `drawings`, `comments`, `eco.1`, `eco.2`, `user.N`, and since ryueda 25.B one copper layer ("Copper drawings and tented holes" below). `copper.inner`, `copper.all`, paste, courtyard, adhesive, edge and margin are `invalid_document` at `/layer`, as is a shape that can't be drawn (`footprint::undrawable`).
   - Text is centred on its place, and on a bottom layer mirrored about it (`Place { rot: -r, mirror: true }`).
   - Drawings join `BoardShapes.layers` as `<board>:drawing/<id>`, so the silk and mask Gerbers and renders take them. A glyph the font lacks is `board_text_missing_glyph`, a warning.
   - Commands: `board text add B --layer L --at X,Y --text T [--size] [--thickness] [--rotation] [--id]` (1 mm, a seventh of the size thick, at least 0.1 mm), `board drawing add B --ops JSON`, `edit B ID --ops OBJECT`, `delete B ID…`.
@@ -1259,6 +1259,7 @@ Design 1699, #2055. A hole written off the board through a warm daemon took 11 s
   - it is filled after the same pours, each as it was (`PourInfo.after`: ids and sources, in fill order), and each of those was kept. A pour deleted, or moved to another layer, is no piece of the board, so nothing marks where it lay: only this list says it went;
   - no box the edit reached (`Reached`, before and after) on its layer comes within `keep_reach` of its area's box (`PourInfo.area`), plus the box's own `by`: a pad's own thermal gap and spoke, which the board's bound no longer knows once the pad has gone, and a tile for any pad or via, since a pour's own net's pads and vias are obstacles to every tile it lies in and move its error bound;
   - no pad or via beside such a box has spokes that reach the area (`KeepBound::spokes`): a spoke starts at its pad's centre and is judged whole, so copper at a 10 mm pad's far end blocks a spoke of a pour 10 mm away.
+    - `fill_one` keeps copper outside the area by the same test, each thermal pad's own box (#2176, 25.A's review). One box around them all made a track between two pads an obstacle of a fresh fill, and moved its error bound, while the keep rule rightly saw nothing.
   - A keepout edited refills every pour on its layers (`Reached` with no box): a fresh fill subtracts every keepout of the layer, however far, and its error bound counts them.
   - The test reads the area's box, not the drawn fill's: a keepout moved off a pour's edge gives back copper outside what was drawn.
   - `keep_reach` is a bound, wider than any need the fill asks: the widest clearance, the hole clearance, and two thermals. A new rule that lets copper farther away change a fill must widen it.
@@ -1276,6 +1277,22 @@ Design 1699, #2055. A hole written off the board through a warm daemon took 11 s
 - **After** (release, cox-worker-5, warm daemon, the hole off the board): limesdr-usb 147 to 165 ms, zuken-t4 283 to 331 ms. Most of zuken-t4's is `copper.padless` (about 150 ms), a whole-board connectivity rule left as it is.
 - **The bars.** `tests/bar.rs`'s `the_flashing_scale_boards_writes_are_within_their_bars` is the scale board with vias that remove unused copper: the hole write in 150 ms, and a top track write recorded against the same. `tests/import_corpus.rs`'s ignored `pinned_judged_writes` holds the two pinned boards' hole writes to 1 s (question 2437, the owner: room for 20,000 findings' JSON). Both are ten times looser without `RYUEDA_BARS`.
 - **#2050** (`checks.boards` as a merge walk over sorted IDs) is closed for the pointer comparison above: `checks.boards` is 2 to 3 ms, so a walk has nothing left to save.
+
+## Copper drawings and tented holes (decided in ryueda 25.B)
+
+Design 1699's phases 4 and 5, plan 1786 (#2052, #2053).
+
+- **A board drawing may be on copper** (`copper.top`, `copper.inN`, `copper.bottom`). It is on one layer, so `copper.inner` and `copper.all` stay refused. A layer the stackup lacks is `board_layer_not_found` at `/layer`, whether the file is read whole or alone. The file's format didn't move.
+- **It is copper of no net**, as a footprint's copper graphics are (#1381): `BoardShapes::copper_graphics` holds both, told apart by `GraphicOf`, and the layout keys it `Key::Drawing`, reference `<board>:drawing/<id>`.
+  - Pours, clearance, edges, holes and mask openings hold it clear, as `Kind::Graphic`. Rooms take it by its own reference.
+  - Touching one net joins it with nothing said (Q2527). Bridging two is a `net_short` whose refs name the drawing; a net tie never excuses it.
+  - Two drawings, or two pieces of one, aren't held apart unless each lies on a net: a logo is often several drawings. A drawing and a part's graphic are held apart.
+  - `copper_sliver` doesn't judge it.
+  - Gerber writes it as `NonConductor` with no `.C` and no `.N`; IPC-2581 as a netless set.
+- **A plated hole may be `tented`** (Q2526, hole format 4, only where set): its ring is copper on every layer and opens no mask. `board hole add --tented`, or `tented` in `--ops`; on an unplated hole it is `invalid_param`.
+- **A plated hole may have no ring** (hole format 4): a file with `plated` and no `pad_nm`, which only an import writes (`board hole add --plated` still asks for `--pad`). It has no copper, net, mask opening or `tented`; it is drilled plated and held clear as any hole.
+- **`smd_entry` allows 1 µm** (Q2438, `pad_frame::ON_NORMAL_NM`). A round pad's entry is on its normal where the track's line passes within 1 µm of the centre, since a circle's normals all meet there; a rectangle's where the track strays no more than that between the face and the centre's level, or over its whole segment. Boards drawn on an inch grid miss their pads' centres by hundreds of nanometres. Side and corner are judged as before.
+- **Checked** by `copper_drawings_live_equal_a_rebuild`, the seeded pour property with copper drawings edited on a stream of their own (`pour_run`'s `draws`), and `tests/cli.rs`'s `copper_drawings_check_and_export_alike_warm_and_whole`.
 
 ## The legaliser's designator, mirrored text (decided in ryueda 26.B)
 

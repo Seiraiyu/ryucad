@@ -1,7 +1,8 @@
 //! A board's drawings (design 924): `drawings/<id>.json`, the footprint
 //! format's `Graphic` (a layer and one shape, text included) on the
-//! board's non-copper layers. Text is centred on its place, and mirrored
-//! about it on a bottom layer.
+//! board's silk, fab, mask, documentation and copper layers. Text is
+//! centred on its place, and mirrored about it on a bottom layer. On a
+//! copper layer it is copper of no net (ryueda 25.B, #2053).
 
 use crate::error::Code;
 use crate::fault::Fault;
@@ -11,11 +12,23 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Polarity;
 use ryu_board::shape::Shape;
 
+use super::file::CopperLayer;
 pub use super::file::{DRAWING_KIND, DRAWINGS};
 
+/// The copper layer a drawing's `layer` names (`copper.top`,
+/// `copper.in1`, `copper.bottom`): one layer, never `copper.inner` or
+/// `copper.all`.
+pub fn copper(layer: &str) -> Option<CopperLayer> {
+    CopperLayer::parse(layer).filter(|_| layer.starts_with("copper."))
+}
+
 /// Whether a drawing may go on `layer`: silk, fab and mask, either side,
-/// and the documentation and user layers.
+/// the documentation and user layers, and any one copper layer. Whether
+/// the board has that copper layer is judged against its stackup.
 pub fn layer_ok(layer: &str) -> bool {
+    if copper(layer).is_some() {
+        return true;
+    }
     if !crate::footprint::layer_known(layer) {
         return false;
     }
@@ -33,7 +46,7 @@ pub fn judge(g: &Graphic) -> Vec<Fault> {
         out.push(
             Fault::error(
                 Code::InvalidDocument,
-                format!("a board drawing can't go on {}: silk, fab and mask (top or bottom), drawings, comments, eco.1, eco.2 or user.1 to user.45; copper is tracks and pours", g.layer),
+                format!("a board drawing can't go on {}: silk, fab and mask (top or bottom), one copper layer (copper.top, copper.in1 …, copper.bottom), drawings, comments, eco.1, eco.2 or user.1 to user.45", g.layer),
             )
             .with("pointer", "/layer"),
         );
@@ -163,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn drawings_go_on_non_copper_layers_only() {
+    fn drawings_go_on_one_layer_each_copper_included() {
         for ok in [
             "silk.top",
             "silk.bottom",
@@ -173,12 +186,18 @@ mod tests {
             "comments",
             "eco.1",
             "user.7",
+            "copper.top",
+            "copper.in1",
+            "copper.bottom",
         ] {
             assert!(judge(&text(ok)).is_empty(), "{ok}");
         }
         for bad in [
-            "copper.top",
+            "copper.inner",
             "copper.all",
+            "copper.in0",
+            "copper",
+            "top",
             "paste.top",
             "courtyard.top",
             "edge",

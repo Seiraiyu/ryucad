@@ -40,9 +40,11 @@ pub const NEWEST_ITEM: u64 = 2;
 /// 3 when it holds a stack (`layers`) or an `unused` rule (ryueda 22.B);
 /// else as `NEWEST` says.
 pub const VIA_NEWEST: u64 = 4;
-/// The newest hole format read: 3 when the hole is plated (#1383), else
+/// The newest hole format read: 4 when its ring is tented or it is plated
+/// with no ring (ryueda 25.B);
+/// 3 when the hole is plated (#1383), else
 /// as `NEWEST_ITEM` says.
-pub const HOLE_NEWEST: u64 = 3;
+pub const HOLE_NEWEST: u64 = 4;
 pub const TRACKS: &str = "tracks";
 pub const VIAS: &str = "vias";
 pub const HOLES: &str = "holes";
@@ -358,7 +360,9 @@ pub struct Hole {
     /// Plated through, with a ring of `pad_nm` (#1383).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plated: bool,
-    /// A plated hole's ring diameter: its copper on every layer.
+    /// A plated hole's ring diameter: its copper on every layer. None for
+    /// a bare plated barrel, as an imported via no wider than its drill
+    /// (ryueda 25.B, format 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_nm: Option<i64>,
     /// A plated hole's net, by ID; none for copper of no net.
@@ -368,6 +372,11 @@ pub struct Hole {
     /// (#1382).
     #[serde(default, skip_serializing_if = "crate::footprint::Unused::is_keep")]
     pub unused: crate::footprint::Unused,
+    /// A plated hole's ring under the mask on both sides (ryueda 25.B): an
+    /// imported via of no net keeps its own tenting. Otherwise the mask
+    /// opens over the ring.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tented: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcad: Option<McadItem>,
 }
@@ -684,6 +693,7 @@ mod tests {
             pad_nm: None,
             net: None,
             unused: Unused::Keep,
+            tented: false,
             mcad: None,
         };
         let v = serde_json::to_value(&plain).unwrap();
@@ -704,6 +714,72 @@ mod tests {
         assert_eq!(back, p);
         let e = doc::read::<Hole>(text.as_bytes(), "h.json", HOLE_KIND, NEWEST_ITEM).unwrap_err();
         assert_eq!(e.code, Code::FormatTooNew);
+    }
+
+    /// ryueda 25.B: a tented hole is format 4; every other hole keeps its
+    /// format and its bytes, and a hole given the flag and then not is the
+    /// file it was.
+    #[test]
+    fn a_tented_hole_is_format_4_and_others_keep_their_bytes() {
+        let files = [
+            (1, json!({"at": [0, 0], "drill_nm": 3_200_000})),
+            (
+                2,
+                json!({"at": [0, 0], "drill_nm": 3_200_000, "mcad": {"item": "h1"}}),
+            ),
+            (
+                3,
+                json!({"at": [0, 0], "drill_nm": 3_200_000, "pad_nm": 6_000_000, "plated": true}),
+            ),
+            (
+                3,
+                json!({"at": [0, 0], "drill_nm": 3_200_000, "net": "rail:gnd", "pad_nm": 6_000_000, "plated": true, "unused": "remove"}),
+            ),
+        ];
+        let text = |h: &Hole| {
+            let v = serde_json::to_value(h).unwrap();
+            doc::to_string(&v, HOLE_KIND, crate::conn::format_of(HOLE_KIND, &v))
+        };
+        for (format, v) in files {
+            let was = doc::to_string(&v, HOLE_KIND, format);
+            let read = |t: &str| -> Hole {
+                doc::read(t.as_bytes(), "h.json", HOLE_KIND, HOLE_NEWEST).unwrap()
+            };
+            let h = read(&was);
+            assert_eq!(text(&h), was, "kept");
+            if !h.plated {
+                continue;
+            }
+            let now = text(&Hole { tented: true, ..h });
+            assert!(
+                now.contains("\"format\": 4") && now.contains("\"tented\": true"),
+                "{now}"
+            );
+            let e = doc::read::<Hole>(now.as_bytes(), "h.json", HOLE_KIND, 3).unwrap_err();
+            assert_eq!(e.code, Code::FormatTooNew);
+            let back = read(&now);
+            assert!(back.tented);
+            assert_eq!(
+                text(&Hole {
+                    tented: false,
+                    ..back
+                }),
+                was,
+                "off again"
+            );
+            // A plated hole with no ring is format 4 too.
+            let bare = text(&Hole {
+                pad_nm: None,
+                net: None,
+                unused: Default::default(),
+                ..read(&was)
+            });
+            assert!(
+                bare.contains("\"format\": 4") && !bare.contains("pad_nm"),
+                "{bare}"
+            );
+            assert_eq!(text(&read(&bare)), bare);
+        }
     }
 
     #[test]

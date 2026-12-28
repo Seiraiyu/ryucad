@@ -355,6 +355,49 @@ impl Import {
     }
 }
 
+/// What a netless via's hole loses of its via: the field and why.
+pub type Lost = (&'static str, &'static str);
+pub const RINGLESS: Lost = (
+    "via.mask",
+    "a via of no net with no copper past its drill: a plated hole with no ring, its mask opening not kept",
+);
+pub const ONE_SIDE: Lost = (
+    "via.tenting",
+    "a via of no net tented on one side: ryueda's hole is tented on both",
+);
+
+/// A uniform through via of no net as a plated hole (#2052, ryueda 25.B),
+/// its ring under the mask where the via's was on either side (`tented`:
+/// front, back), and what it loses. One no wider than its drill leaves no
+/// copper, so its hole has no ring; it is plated all the same, as Altium's
+/// own drill layer lists minimal-clean's two. `None` for a via with no
+/// drill.
+pub fn netless_via(
+    at: [i64; 2],
+    drill_nm: i64,
+    diameter_nm: i64,
+    unused: crate::footprint::Unused,
+    tented: [bool; 2],
+) -> Option<(crate::board::file::Hole, Option<Lost>)> {
+    let ring = diameter_nm > drill_nm;
+    let lost = match (ring, tented) {
+        (false, [true, true]) => None,
+        (false, _) => Some(RINGLESS),
+        (true, [a, b]) => (a != b).then_some(ONE_SIDE),
+    };
+    let hole = crate::board::file::Hole {
+        at,
+        drill_nm,
+        plated: true,
+        pad_nm: ring.then_some(diameter_nm),
+        net: None,
+        unused: if ring { unused } else { Default::default() },
+        tented: ring && (tented[0] || tented[1]),
+        mcad: None,
+    };
+    (drill_nm > 0).then_some((hole, lost))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

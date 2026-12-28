@@ -154,9 +154,9 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
         }
     }
     // A graphic has no width of its own (`across: None`): any layer with
-    // one is judged.
+    // one is judged. A board drawing is on no net, so never a part here.
     for g in s.copper_graphics.iter().filter(|g| g.layer < n) {
-        judged[g.layer] = true;
+        judged[g.layer] |= g.occurrence().is_some();
     }
     // Every judged layer's parts.
     let mut parts: Vec<Vec<Part>> = (0..n).map(|_| Vec::new()).collect();
@@ -220,11 +220,13 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
     // A graphic is its part's: the net of the first of that part's pads
     // on its layer it touches.
     for g in s.copper_graphics.iter().filter(|g| g.layer < n) {
-        let Some(b) = g.shape.bounds() else { continue };
+        let (Some(b), Some(occ)) = (g.shape.bounds(), g.occurrence()) else {
+            continue;
+        };
         let body = Body::of_shape(&g.shape, &BodyOptions::default());
         let net = s.pads.iter().find_map(|p| {
             let c = p.copper_on(g.layer, n)?;
-            (p.occurrence == g.occurrence
+            (p.occurrence == occ
                 && measure::touches(&Body::of_shape(c, &BodyOptions::default()), &body)
                     != Verdict::No)
                 .then_some(p.net.as_deref())

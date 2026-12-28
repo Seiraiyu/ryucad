@@ -4034,11 +4034,14 @@ enum HoleCmd {
         /// Its ring where nothing of its net connects (with --plated): keep (default), remove, remove_keep_ends.
         #[arg(long, requires = "plated")]
         unused: Option<String>,
+        /// Its ring under the solder mask on both sides (with --plated); left out, the mask opens over it.
+        #[arg(long, requires = "plated")]
+        tented: bool,
         #[arg(long)]
         id: Option<String>,
-        /// JSON: [{at, drill, plated?, pad?, net?, unused?, id?}]; integers are nanometres, strings lengths.
+        /// JSON: [{at, drill, plated?, pad?, net?, unused?, tented?, id?}]; integers are nanometres, strings lengths.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "id"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["at", "drill", "plated", "pad", "net", "unused", "tented", "id"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -4058,8 +4061,9 @@ enum HoleCmd {
 #[derive(Subcommand)]
 enum TextCmd {
     /// Text centred on --at on --layer (silk.top, silk.bottom, fab.*, mask.*,
-    /// drawings, comments, eco.1, eco.2, user.N); on a bottom layer it reads
-    /// from below. Copper layers are refused: copper is tracks and pours.
+    /// drawings, comments, eco.1, eco.2, user.N, copper.top, copper.inN,
+    /// copper.bottom); on a bottom layer it reads from below. On a copper
+    /// layer it is copper of no net.
     Add {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -4098,7 +4102,8 @@ enum DrawingCmd {
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
         /// lengths; a text's rotation in degrees as "rotation". One object
-        /// alone is a list of one.
+        /// alone is a list of one. On copper.top, copper.inN or
+        /// copper.bottom it is copper of no net.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         ops: String,
@@ -9101,7 +9106,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             vias: vias.clone(),
             expected_revision: expect.expect.clone(),
         },
-        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, id, ops, expect })) => Request::BoardHoleAdd {
+        Command::Board(BoardCmd::Hole(HoleCmd::Add { board, at, drill, plated, pad, net, unused, tented, id, ops, expect })) => Request::BoardHoleAdd {
             board: board.clone().into(),
             at: at.as_deref().map(|a| point_arg("--at", a)).transpose()?,
             drill: drill.clone(),
@@ -9109,6 +9114,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             pad: pad.clone(),
             net: net.clone(),
             unused: unused.clone(),
+            tented: *tented,
             id: id.clone(),
             ops: ops.as_deref().map(|o| json_typed("--ops", "/ops", o)).transpose()?,
             expected_revision: expect.expect.clone(),

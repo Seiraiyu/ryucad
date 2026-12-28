@@ -217,6 +217,7 @@ pub(crate) fn plan(
             pad_nm: None,
             net: None,
             unused: Default::default(),
+            tented: false,
             mcad: Some(McadItem { item: c.id.clone() }),
         };
         match holes.remove(&c.id) {
