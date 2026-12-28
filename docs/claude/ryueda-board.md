@@ -1261,7 +1261,9 @@ Design 1360's phase 13, plan 1715.
 - **Current.** A rail track's current is what its removal would cut off, from PI's rails and loads, so a capacitor's stub and parallel paths aren't judged at the rail's whole current.
 - **References.** `pcb_unreferenced` judges outer signal runs on boards of four layers or more; controlled nets are DRC's (`drc_reference_void`, priced).
 - **Preferences are the board's.** `board lint configure` takes no `--scope`: a region's own preferences are ryueda 16.I's.
-- **Tests.** `lint_faults_give_exactly_their_findings` seeds a fault a rule, and `live_equals_a_rebuild_after_every_edit` holds lint equal after edits. Goldens `board.lint.*`; the bar `lint_at_scale_under_its_bars`; the board fuzz target draws `lint.json`.
+- **What is kept between writes.** No finding beyond what DRC keeps: `SCOPED`, `REGIONAL` and `NETWISE` codes as DRC keeps its own, every other lint code judged whole on each write. What makes that cheap is sums kept with the shape they measure and never apart from it: a track's length (`TrackInfo::length`, set when its shape is made) and a fill's area and pieces (`PourInfo::sums`, worked out on first asking, never compared). Debug builds measure again and assert. A rule that keeps findings of its own must say what it reads, and the edit kinds of `board_gen::edit` must reach all of it.
+- **Timing.** Each rule is a profile stage (`lint.*`, its passes `pcb.*` inside it). `a_scale_boards_write_rule_by_rule` prints them on a one-thread daemon and judges nothing: read it in a `bars.yml` log, since a write's wall time hides a rule among parallel ones.
+- **Tests.** `lint_faults_give_exactly_their_findings` seeds a fault a rule, and `live_equals_a_rebuild_after_every_edit` holds lint equal after edits. Goldens `board.lint.*`; the bar `lint_at_scale_under_its_bars`; the board fuzz target draws `lint.json`. Its edit kind 17 is what a rule may read besides copper and parts: holes, the stackup, the rules, `lint.json`, and files deleted by hand.
 
 ## Judged writes at scale (decided in ryueda 25.A)
 
