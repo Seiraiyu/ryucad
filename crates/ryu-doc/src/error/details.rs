@@ -1548,7 +1548,9 @@ details! {
     MesherFailed => [
         key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
         key("error", Obj, "ryucad's own error, when it gave one."),
-        key("reason", Str, "`timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error."),
+        key("reason", Str, "`timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error; `too_old` when the ryucad found doesn't know the command (then no `model`)."),
+        key("version", Str, "The ryucad found, when it is `too_old` and says its version."),
+        key("needed", Str, "The first ryucad release that will do, when it is `too_old`."),
     ],
     PcbaUnreadable => [
         key("reason", Str, "Why."),
@@ -2660,6 +2662,7 @@ details! {
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The part's designator (with its unit)."),
         key("rule", Str, "The hard rule its source place breaks."),
+        key("parts", Arr, "The designators of the parts the rule names, its own among them."),
     ],
     ImportFootprintMissing => [
         key("source", Str, "The source file, as the import names it."),

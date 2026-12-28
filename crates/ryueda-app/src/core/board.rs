@@ -544,6 +544,67 @@ pub fn lighter(c: [u8; 3]) -> [u8; 3] {
     c.map(|v| v + (255 - v) / 2)
 }
 
+/// The edges of the copper `polys` cover together. A pour comes in pieces
+/// cut along straight lines (every 8 mm), so where two meet each has an
+/// edge of its own, run the other way: those cancel (#2156), stretch by
+/// stretch, as the two sides needn't be split at the same points.
+pub fn boundary(polys: &[Vec<Vec<[i64; 2]>>]) -> Vec<[[i64; 2]; 2]> {
+    let mut out = Vec::new();
+    // The upright and level edges by their line: where each starts and
+    // stops, +1 run forwards, -1 backwards.
+    let mut lines: BTreeMap<(usize, i64), Vec<(i64, i32)>> = BTreeMap::new();
+    for ring in polys.iter().flatten() {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let Some(k) = (0..2).find(|k| a[*k] == b[*k]) else {
+                out.push([a, b]);
+                continue;
+            };
+            let (from, to) = (a[1 - k], b[1 - k]);
+            if from == to {
+                continue;
+            }
+            let way = if from < to { 1 } else { -1 };
+            let line = lines.entry((k, a[k])).or_default();
+            line.push((from.min(to), way));
+            line.push((from.max(to), -way));
+        }
+    }
+    for ((k, at), mut stops) in lines {
+        stops.sort_unstable();
+        let mut way = 0;
+        let mut since = 0;
+        for (i, (v, d)) in stops.iter().enumerate() {
+            if way == 0 {
+                since = *v;
+            }
+            let was = way;
+            way += d;
+            // All the stops at one point count together.
+            if stops.get(i + 1).is_some_and(|n| n.0 == *v) {
+                // Undecided until the last of them: keep the stretch open.
+                if was != 0 && since < *v {
+                    out.push(edge(k, at, since, *v, was));
+                    since = *v;
+                }
+                continue;
+            }
+            if was != 0 && since < *v {
+                out.push(edge(k, at, since, *v, was));
+            }
+            since = *v;
+        }
+    }
+    out
+}
+
+/// The stretch from `a` to `b` of the line whose coordinate `k` is `at`,
+/// run backwards when `way` is negative.
+fn edge(k: usize, at: i64, a: i64, b: i64, way: i32) -> [[i64; 2]; 2] {
+    let p = |v: i64| if k == 0 { [at, v] } else { [v, at] };
+    if way > 0 { [p(a), p(b)] } else { [p(b), p(a)] }
+}
+
 /// Each ring of `b`'s owners of `kinds` on `layer`, stroked `width` mm
 /// wide: a quad along each edge, half a width longer at both ends so
 /// corners close, in mm from the board's centre, by owner.
@@ -564,26 +625,23 @@ pub fn strokes(b: &Board, layer: &str, kinds: &[&str], width: f64) -> Fans {
             continue;
         };
         let start = f.vertices.len();
-        for ring in polys.iter().flatten() {
-            let n = ring.len();
-            for i in 0..n {
-                let (a, c) = (at(ring[i]), at(ring[(i + 1) % n]));
-                let d = [c[0] - a[0], c[1] - a[1]];
-                let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
-                if len == 0.0 {
-                    continue;
-                }
-                let u = [d[0] / len * h, d[1] / len * h];
-                let (a, c) = ([a[0] - u[0], a[1] - u[1]], [c[0] + u[0], c[1] + u[1]]);
-                let q = [
-                    [a[0] - u[1], a[1] + u[0]],
-                    [c[0] - u[1], c[1] + u[0]],
-                    [c[0] + u[1], c[1] - u[0]],
-                    [a[0] + u[1], a[1] - u[0]],
-                ]
-                .map(|p| [p[0] as f32, p[1] as f32]);
-                f.vertices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+        for [a, c] in boundary(polys) {
+            let (a, c) = (at(a), at(c));
+            let d = [c[0] - a[0], c[1] - a[1]];
+            let len = ryu_math::sqrt(d[0] * d[0] + d[1] * d[1]);
+            if len == 0.0 {
+                continue;
             }
+            let u = [d[0] / len * h, d[1] / len * h];
+            let (a, c) = ([a[0] - u[0], a[1] - u[1]], [c[0] + u[0], c[1] + u[1]]);
+            let q = [
+                [a[0] - u[1], a[1] + u[0]],
+                [c[0] - u[1], c[1] + u[0]],
+                [c[0] + u[1], c[1] - u[0]],
+                [a[0] + u[1], a[1] - u[0]],
+            ]
+            .map(|p| [p[0] as f32, p[1] as f32]);
+            f.vertices.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
         }
         if f.vertices.len() > start {
             f.owners

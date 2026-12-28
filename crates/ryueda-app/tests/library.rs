@@ -180,3 +180,57 @@ fn properties_link_a_parts_datasheets() {
     );
     assert!(h.query_by_label("Maker's datasheet").is_some());
 }
+
+/// #2158: a write to the library runs the tile's search again. #2160: a
+/// use's Show brings the Sheet tile in front of the Board's.
+#[test]
+fn a_search_follows_the_library_and_a_uses_show_brings_the_sheet() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = library_project("library-follows");
+    let mut h = library_open(&root);
+    {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.library.filter.query = "resistance=47kohm".into();
+        w.library_search();
+    }
+    frames_to(&mut h, "the search's answer", |a| {
+        a.opened().is_some_and(|w| w.library.found.is_some())
+    });
+    let found = |a: &App| {
+        a.opened()
+            .unwrap()
+            .library
+            .found
+            .clone()
+            .unwrap_or_default()
+    };
+    assert!(found(h.state()).is_empty(), "{:?}", found(h.state()));
+    agent(
+        &root,
+        "libcomp.edit",
+        json!({"libcomp": "r_47k", "parameters": {"resistance": "47kohm"}}),
+    );
+    frames_to(&mut h, "the resistor found", |a| {
+        found(a).contains("lib/self/libcomp/r_47k")
+    });
+    h.state_mut().opened_mut().unwrap().show_board("buck");
+    frames_to(&mut h, "the board", |a| {
+        a.opened()
+            .and_then(|w| w.board.as_ref())
+            .is_some_and(|b| b.scene.is_some())
+    });
+    assert!(h.query_by_label("Schematic sheet").is_none(), "behind it");
+    h.get_by_label("47k").click();
+    frames_to(&mut h, "the resistor's page", |a| {
+        a.opened().is_some_and(|w| w.library.page.show.is_some())
+    });
+    h.get_by_label("Show R1").click();
+    frames_to(&mut h, "R1 selected", |a| {
+        a.opened()
+            .is_some_and(|w| w.selection.iter().any(|r| r.ends_with("r1")))
+    });
+    assert!(h.query_by_label("Schematic sheet").is_some(), "the Sheet");
+}

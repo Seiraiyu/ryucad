@@ -1078,7 +1078,29 @@ fn attempt_capped(
             journal.push(crate::name::Event::Merged { parents, child: a });
         }
     }
+    kept_recipes(&mut out, body);
     done(Ok((out, journal)))
+}
+
+/// Gives every name `out` keeps from `input` its recipe there, as
+/// booleans and blends do (#2085): the result is rebuilt through a
+/// working body, so a kept name comes back with none. Names the re-trim
+/// made keep the recipes they were derived with.
+fn kept_recipes(out: &mut Body, input: &Body) {
+    let kept: Vec<(Name, String)> = out
+        .faces()
+        .map(|f| out.faces[f].name)
+        .chain(out.edges().map(|e| out.edges[e].name))
+        .chain(out.vertices().map(|v| out.vertices[v].name))
+        .filter_map(|n| input.recipe(n).map(|r| (n, r.to_owned())))
+        .collect();
+    if kept.is_empty() {
+        return;
+    }
+    out.set_recipes(true);
+    if let Some(recipes) = &mut out.recipes {
+        recipes.extend(kept);
+    }
 }
 
 /// Region faces left as they are that share an edge with another such

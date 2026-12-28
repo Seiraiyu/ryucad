@@ -164,7 +164,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                         "dielectric".into()
                     }
                 }));
-                edited |= named_field(ui, &mut l.thickness, "Thickness", 70.0);
+                edited |= named_field(ui, &mut l.thickness, "Thickness", i, 70.0);
                 ui.weak(if l.copper {
                     weight(&l.thickness)
                 } else {
@@ -182,6 +182,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                     // A hint, so the field shows while empty (#1752's e2e).
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut l.nets)
+                            .id(egui::Id::unique(("stackup", "Plane nets", i)))
                             .hint_text("rail:gnd, …")
                             .desired_width(120.0),
                     );
@@ -205,9 +206,9 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                                     .changed();
                             }
                         });
-                    edited |= named_field(ui, &mut l.material, "Material", 120.0);
-                    edited |= named_field(ui, &mut l.er, "εr", 50.0);
-                    edited |= named_field(ui, &mut l.loss, "Loss tangent", 50.0);
+                    edited |= named_field(ui, &mut l.material, "Material", i, 120.0);
+                    edited |= named_field(ui, &mut l.er, "εr", i, 50.0);
+                    edited |= named_field(ui, &mut l.loss, "Loss tangent", i, 50.0);
                 }
                 ui.label("");
                 ui.end_row();
@@ -245,7 +246,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
         edited |= choice(ui, "Mask", &mut w.stackup.mask_colour, &COLOURS);
         edited |= choice(ui, "Silk", &mut w.stackup.silk_colour, &COLOURS);
         ui.label("Tolerance %");
-        edited |= named_field(ui, &mut w.stackup.tolerance, "Thickness tolerance", 40.0);
+        edited |= named_field(ui, &mut w.stackup.tolerance, "Thickness tolerance", 0, 40.0);
     });
     spans(ui, w, &mut edited);
     impedance(ui, &a);
@@ -283,8 +284,15 @@ fn length(v: &serde_json::Value) -> Option<i64> {
     v.as_i64().or_else(|| v["value"].as_i64())
 }
 
-fn named_field(ui: &mut egui::Ui, text: &mut String, name: &str, width: f32) -> bool {
-    let r = ui.add(egui::TextEdit::singleline(text).desired_width(width));
+/// A text field named `name` in the table's row `row`. Its ID is its own,
+/// not its place's among the widgets: one that comes or goes above it
+/// while it is typed in would take its keyboard (#2152).
+fn named_field(ui: &mut egui::Ui, text: &mut String, name: &str, row: usize, width: f32) -> bool {
+    let r = ui.add(
+        egui::TextEdit::singleline(text)
+            .id(egui::Id::unique(("stackup", name, row)))
+            .desired_width(width),
+    );
     let name = name.to_owned();
     r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, name.clone()));
     r.changed()

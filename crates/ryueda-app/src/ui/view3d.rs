@@ -1497,7 +1497,7 @@ fn placeholders(ui: &mut egui::Ui, v: &crate::core::view3d::View3d) {
         });
 }
 
-/// The tile: the strip, the banner without a mesher, the placeholders,
+/// The tile: the strip, the banner without a mesher that will do, the placeholders,
 /// and the board in 3D, which a drag turns (left) or moves (right or
 /// middle), the wheel zooms at the pointer, a double click fits, and a
 /// click selects the part under it, as the Board tile does.
@@ -1509,11 +1509,19 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         strip(ui, &mut w.view3d, aspect);
         open_in_ryucad(ui, w, kept);
     });
-    if w.view3d.no_mesher() {
-        ui.colored_label(
-            egui::Color32::from_rgb(230, 160, 40),
-            "Install ryucad to see the parts' models",
-        );
+    let mut again = false;
+    if let Some(why) = w.view3d.no_models() {
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(egui::Color32::from_rgb(230, 160, 40), why);
+            again = ui
+                .small_button("Try again")
+                .on_hover_text("Look for ryucad again")
+                .clicked();
+        });
+    }
+    if again {
+        kept.ryucad = None;
+        w.retry_3d();
     }
     placeholders(ui, &w.view3d);
     let size = ui.available_size();

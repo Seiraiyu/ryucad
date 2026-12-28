@@ -552,6 +552,8 @@ bench = false
 # 11.6 GB with nothing swapped (probe run 50686769955, ryucad 51.E). A
 # crash report's ryueda frames keep their function names but lose their
 # line numbers. The compiler didn't regress: nightly-2026-12-03 peaked at
-# the same 14.7 GB.
+# the same 14.7 GB. fuzz.yml also builds ryueda and ryucad in four codegen
+# units, through rustc-units.sh: cargo-fuzz's RUSTFLAGS override a
+# `codegen-units` set here (#2145).
 [profile.release.package.ryueda]
 debug = false

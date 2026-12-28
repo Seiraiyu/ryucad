@@ -27,6 +27,19 @@ pub struct Distance {
     pub b_solid: usize,
 }
 
+impl Distance {
+    /// The same distance measured the other way round: `b` to `a`.
+    pub fn turned(self) -> Distance {
+        Distance {
+            a: self.b,
+            b: self.a,
+            a_solid: self.b_solid,
+            b_solid: self.a_solid,
+            ..self
+        }
+    }
+}
+
 /// The distance between two bodies, or `None` when either is empty. The
 /// nanometres are exact: found from floating-point estimates, then
 /// settled by the exact comparisons either side of them.

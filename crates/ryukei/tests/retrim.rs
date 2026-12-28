@@ -610,21 +610,21 @@ fn the_pinned_twins_slot_runs_out() {
     assert!((v - want).abs() <= 2e-3 * want, "{v} {want}");
 }
 
-/// #1824 (ryukei 36.D): every recipe a delete leaves names the caller's
+/// #1824 (ryukei 36.D): every recipe a delete makes names the caller's
 /// key, never the neutral one its re-trim ran under: `pinned_faces`' slot
-/// end (six made pieces), `near_boxes`' channel and `held_seams`' rim
-/// (none yet: a re-trim keeps none of its input's recipes, #2085).
+/// end (six made pieces), `near_boxes`' channel and `held_seams`' rim.
+/// Kept names carry their input's recipes (#2085), which name the input's
+/// own keys, so only names the input lacks are read.
 #[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "slow in a debug build: CI runs it in release"
 )]
 fn a_deletes_recipes_name_the_callers_key() {
-    let recipes = |b: &Body| -> Vec<String> {
-        b.faces()
-            .map(|f| b.face(f).unwrap().name)
-            .chain(b.edges().map(|e| b.edge(e).unwrap().name))
-            .chain(b.vertices().map(|v| b.vertex(v).unwrap().name))
+    let recipes = |b: &Body, input: &Body| -> Vec<String> {
+        live_names(b)
+            .into_iter()
+            .filter(|&n| input.by_name(n).is_none())
             .filter_map(|n| b.recipe(n).map(String::from))
             .collect()
     };
@@ -632,29 +632,85 @@ fn a_deletes_recipes_name_the_callers_key() {
     let s = ryukei_testkit::pinned_faces::slotted();
     let d = ryukei_testkit::near_boxes::drilled();
     let rod = ryukei_testkit::held_seams::bent_rod();
-    let runs = [
-        (
-            0x21a5,
-            ryukei::tweak::delete_faces(OpKey(0x21a5), &s, &ryukei_testkit::pinned_faces::spec(&s)),
-        ),
-        (
-            0x20b5,
-            ryukei::tweak::delete_faces(OpKey(0x20b5), &d, &ryukei_testkit::near_boxes::spec(&d)),
-        ),
-        (
-            0x19a0,
-            ryukei::tweak::delete_blends(OpKey(0x19a0), &rod, &ryukei_testkit::held_seams::spec()),
-        ),
-    ];
-    for (key, run) in runs {
+    for (key, input, run) in delete_runs(&s, &d, &rod) {
         let (o, _) = run.unwrap_or_else(|e| panic!("{key:x}: {e:?}"));
         let mark = format!("#{key:x}(");
-        for r in recipes(&o) {
+        for r in recipes(&o, input) {
             assert!(r.contains(&mark), "{key:x}: {r}");
             seen += 1;
         }
     }
     assert!(seen > 0);
+}
+
+/// Every live face, edge and vertex name of `b`.
+fn live_names(b: &Body) -> Vec<ryukei::name::Name> {
+    b.faces()
+        .map(|f| b.face(f).unwrap().name)
+        .chain(b.edges().map(|e| b.edge(e).unwrap().name))
+        .chain(b.vertices().map(|v| b.vertex(v).unwrap().name))
+        .collect()
+}
+
+/// The public deletes on `pinned_faces`' slot, `near_boxes`' drilled
+/// block and `held_seams`' bent rod: each run's key, its input and its
+/// result.
+#[allow(clippy::type_complexity)]
+fn delete_runs<'a>(
+    s: &'a Body,
+    d: &'a Body,
+    rod: &'a Body,
+) -> [(
+    u128,
+    &'a Body,
+    Result<(Body, ryukei::name::Journal), ryukei::Error>,
+); 3] {
+    [
+        (
+            0x21a5,
+            s,
+            ryukei::tweak::delete_faces(OpKey(0x21a5), s, &ryukei_testkit::pinned_faces::spec(s)),
+        ),
+        (
+            0x20b5,
+            d,
+            ryukei::tweak::delete_faces(OpKey(0x20b5), d, &ryukei_testkit::near_boxes::spec(d)),
+        ),
+        (
+            0x19a0,
+            rod,
+            ryukei::tweak::delete_blends(OpKey(0x19a0), rod, &ryukei_testkit::held_seams::spec()),
+        ),
+    ]
+}
+
+/// #2085 (ryukei 38.A): a delete keeps its input's recipe for every name
+/// it keeps, as booleans and blends do, on `pinned_faces`' slot end,
+/// `near_boxes`' channel and `held_seams`' rim. `near_boxes`' recipes are
+/// all its channel's, which the delete removes, so it has none to keep.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn deletes_keep_their_inputs_recipes() {
+    let s = ryukei_testkit::pinned_faces::slotted();
+    let d = ryukei_testkit::near_boxes::drilled();
+    let rod = ryukei_testkit::held_seams::bent_rod();
+    let mut kept = 0;
+    for (key, input, run) in delete_runs(&s, &d, &rod) {
+        let (o, _) = run.unwrap_or_else(|e| panic!("{key:x}: {e:?}"));
+        for n in live_names(&o) {
+            if input.by_name(n).is_none() {
+                continue;
+            }
+            if let Some(want) = input.recipe(n) {
+                assert_eq!(o.recipe(n), Some(want), "{key:x}: {n} lost its recipe");
+                kept += 1;
+            }
+        }
+    }
+    assert!(kept > 0, "no kept name with a recipe");
 }
 
 /// ryukei 22.A's twin (design 724): `pinned_faces`' block with its slot

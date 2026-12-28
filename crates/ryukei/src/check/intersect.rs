@@ -47,9 +47,9 @@ use crate::intersect::Cone;
 use crate::intersect::broad::BoxTree;
 use crate::intersect::coincide::coincident;
 use crate::intersect::{
-    BESIDE_CELLS, CONE_PARTS, FaceMeet, Place, face_beside, face_beside_skipping, face_box,
-    face_face_in, face_face_within, face_off_ball, faces_apart, normal_cones, point_in_face,
-    sine_apart, sine_most,
+    BESIDE_CELLS, Ball, CONE_PARTS, FaceMeet, OFF_PARTS, Place, box_off_face, face_beside,
+    face_beside_skipping, face_box, face_face_in, face_face_within, face_off_ball, faces_apart,
+    normal_cones, point_in_face, sine_apart, sine_most,
 };
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
@@ -497,11 +497,16 @@ fn face_off_edges(
 /// near the vertices: a can's rim tangent to its wall along the rim's
 /// edge with a third face, the wall's own edge running on from the vertex
 /// the other way (#302's CP_Radial, design 444). That face keeps off the
-/// other's surface outside strips round those edges and balls round the
-/// vertices ([`face_beside`], under `cells` parts), and the other face
-/// keeps off the strips outside balls of two strips ([`face_off_edges`]).
-/// The faces' common points then lie within three strips of a vertex,
-/// where tangent wedges touch.
+/// other's surface outside strips round those edges and the vertices'
+/// balls ([`face_beside`], under `cells` parts; [`Ball`]: the touch
+/// reach, and within the strip the parts the other face itself keeps
+/// out of), and the other face keeps off the strips outside balls of two
+/// strips ([`face_off_edges`]). A point of both within a strip of an
+/// edge inside those balls is within three strips of the vertex, and
+/// there a part along an edge is left out only past the touch reach
+/// where the other face itself keeps out of it ([`Ball::rails`], #1697,
+/// design 1763). The faces' common points then lie within the touch
+/// reach of a vertex, where tangent wedges touch.
 fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter) -> bool {
     let vertices = shared_vertices(body, a, b);
     if vertices.is_empty() {
@@ -515,10 +520,29 @@ fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter
     let strip = (2.0 * size * reach).sqrt();
     let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
     let points: Vec<_> = vertices.iter().map(|&v| body.vertices[v].point).collect();
+    let off = |y: FaceId| off_face(body, y, m);
+    let (off_a, off_b) = (off(a), off(b));
+    let ball = |y: FaceId| Ball {
+        reach,
+        off: Some(if y == a { &off_a } else { &off_b }),
+        // The edges' pcurves lie within the reach of their curves.
+        rails: 3.0 * strip + reach,
+    };
     [(a, b), (b, a)].into_iter().any(|(x, y)| {
         let ex = edges_on(body, x, surface(y), reach);
         !ex.is_empty()
-            && face_beside(body, x, surface(y), &ex, &vertices, strip, cells, m).is_ok()
+            && face_beside(
+                body,
+                x,
+                surface(y),
+                &ex,
+                &vertices,
+                strip,
+                ball(y),
+                cells,
+                m,
+            )
+            .is_ok()
             && face_off_edges(body, y, &ex, &points, strip, 2.0 * strip, m)
     })
 }
@@ -728,7 +752,20 @@ fn crossing_beside(
     let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
     for cells in LADDER {
         for (x, y) in [(a, b), (b, a)] {
-            if face_beside_skipping(body, x, surface(y), shared, &[], &pieces, w, cells, m).is_ok()
+            if face_beside_skipping(
+                body,
+                x,
+                surface(y),
+                shared,
+                &[],
+                &pieces,
+                w,
+                Ball::NONE,
+                false,
+                cells,
+                m,
+            )
+            .is_ok()
             {
                 return Some(None);
             }
@@ -1017,7 +1054,7 @@ fn apart_beside_by(
     let strip = (2.0 * size * reach).sqrt();
     let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
     let side = |x: FaceId, of: &Surface, cells: usize| {
-        face_beside(body, x, of, shared, &[], strip, cells, m).ok()
+        face_beside(body, x, of, shared, &[], strip, Ball::NONE, cells, m).ok()
     };
     // The more curved face first: a fillet keeps off the surface of the
     // face it rolls on, while that face may well run on past the fillet's
@@ -1072,7 +1109,27 @@ fn apart_beside_by(
     } else {
         BESIDE_CELLS
     };
-    let on_plane = |x: FaceId| face_beside(body, x, &plane, &rails, &[], strip, cells, m).ok();
+    // A face on both sides of the plane fails the test below as one that
+    // can't be signed does, so its search ends there: a torus sector of
+    // most of a turn crosses its section's plane again on the far side,
+    // and spent every part on that crossing (KiCad's CP_Radial_D12.5mm).
+    let on_plane = |x: FaceId| {
+        let ball = Ball::NONE;
+        face_beside_skipping(
+            body,
+            x,
+            &plane,
+            &rails,
+            &[],
+            &[],
+            strip,
+            ball,
+            true,
+            cells,
+            m,
+        )
+        .ok()
+    };
     match (on_plane(a), on_plane(b)) {
         (Some(sa), Some(sb)) => crate::intersect::opposite_sides(sa, sb),
         _ => false,
@@ -1098,9 +1155,15 @@ fn shared_vertices(body: &Body, a: FaceId, b: FaceId) -> Vec<VertexId> {
 }
 
 /// Whether two faces sharing vertices but no edge, which may touch at
-/// those vertices as tangent wedges do, are certified apart outside the
-/// balls round them as wide as the reach allows a tangent wedge
-/// ([`face_beside`]), one face keeping off the other's surface there.
+/// those vertices as tangent wedges do, are certified apart outside
+/// balls round them ([`face_beside`]), one face keeping off the other's
+/// surface there. Each ball is a tangent wedge's tip,
+/// `sqrt(2 × size × reach)` wide, but of it only the touch reach and the
+/// parts the other face itself keeps out of are left out ([`Ball`]):
+/// the whole ball was, until a crossing inside both faces past the reach
+/// was found excused in it (#1697, design 1763), and the touch reach
+/// alone left a sound pedestal's wedges uncertified. The other face's
+/// surface alone can't tell the two apart.
 fn apart_at_vertices(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter) -> bool {
     let shared = shared_vertices(body, a, b);
     if shared.is_empty() {
@@ -1113,8 +1176,34 @@ fn apart_at_vertices(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter)
     };
     let strip = (2.0 * size * reach).sqrt();
     let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
-    face_beside(body, a, surface(b), &[], &shared, strip, cells, m).is_ok()
-        || face_beside(body, b, surface(a), &[], &shared, strip, cells, m).is_ok()
+    let (off_a, off_b) = (off_face(body, a, m), off_face(body, b, m));
+    let (ball_a, ball_b) = (
+        Ball {
+            reach,
+            off: Some(&off_a),
+            rails: 0.0,
+        },
+        Ball {
+            reach,
+            off: Some(&off_b),
+            rails: 0.0,
+        },
+    );
+    face_beside(body, a, surface(b), &[], &shared, strip, ball_b, cells, m).is_ok()
+        || face_beside(body, b, surface(a), &[], &shared, strip, ball_a, cells, m).is_ok()
+}
+
+/// Whether no point of face `y` lies in a box grown by its widest
+/// tolerance ([`box_off_face`]): what a vertex's [`Ball`] asks of the
+/// other face within the strip (#1697).
+fn off_face<'a>(
+    body: &'a Body,
+    y: FaceId,
+    m: &'a Meter,
+) -> impl Fn(&crate::geom::Box3) -> bool + 'a {
+    let grow = slack(body, y);
+    let parts = core::cell::Cell::new(OFF_PARTS);
+    move |bx| box_off_face(body, y, &bx.grow(grow), &parts, m)
 }
 
 /// How curved a surface is, by kind: a plane least, a pipe most.
@@ -1841,6 +1930,7 @@ mod tests {
         let m = Meter::free();
         assert!(apart_by_own_edges(&body, a, b, EARLY_VERTICES, &m));
         assert!(apart_by_own_edges(&body, b, a, EARLY_VERTICES, &m));
+        assert_eq!(pair(&body, a, b, &m), None);
     }
 
     /// The bottom's edges kept off the top face: certified under no limit,
@@ -2207,6 +2297,148 @@ mod tests {
                 [(a, b), (b, a)].map(|(x, y)| tangency(surface(x), surface(y), p, radius, &m));
             assert_eq!(found, [Tangency::Saddle; 2], "radius {radius:e}");
         }
+    }
+
+    /// #1697's twin: CTC 02's tangent-vertex body with the cylinder face
+    /// (its surface, its edges' curves and their vertices) turned by `deg`
+    /// about the line through the shared vertex along the cone's normal
+    /// there. The vertex stays put and the surfaces stay tangent at it;
+    /// the cone and the turned cylinder then cross inside both faces from
+    /// the reach (0.508 mm) out to 6.8 mm of the vertex. The body, the
+    /// cone face and the cylinder face.
+    fn turned_twin(deg: f64) -> (Body, FaceId, FaceId) {
+        use crate::geom::Rigid;
+        let bytes = include_bytes!("../../tests/data/nist_ctc_02_tangent_vertex.body");
+        let mut body = crate::codec::decode_body(bytes).unwrap();
+        let named = |b: &Body, x: u128| {
+            b.faces()
+                .find(|&f| b.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(&body, 0x03fb1a8c5bb71be1bd31f756f6eb7ec3);
+        let b = named(&body, 0xa6571fb65f4e1ff5d03edcaaa985a9bd);
+        let p = body.vertices[shared_vertices(&body, a, b)[0]].point;
+        let sa = &body.surfaces[body.faces[a].surface];
+        let (u, w) = sa.project(p).param;
+        let n = sa.normal(u, w).unwrap();
+        let angle = deg * core::f64::consts::PI / 180.0;
+        let turn = Rigid::translation(p.to_vector())
+            .then_after(&Rigid::rotation(n, angle))
+            .then_after(&Rigid::translation(-p.to_vector()));
+        let s = body.faces[b].surface;
+        body.surfaces[s] = body.surfaces[s].transformed(&turn);
+        let edges: Vec<_> = body
+            .face_loops(b)
+            .flat_map(|l| {
+                body.loop_fins(l)
+                    .map(|fin| body.fins[fin].edge)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut curves = std::collections::BTreeSet::new();
+        let mut vertices = std::collections::BTreeSet::new();
+        for &e in &edges {
+            curves.insert(body.edges[e].curve);
+            vertices.insert(body.edges[e].start);
+            vertices.insert(body.edges[e].end);
+        }
+        for c in curves {
+            body.curves[c] = body.curves[c].transformed(&turn);
+        }
+        for v in vertices {
+            body.vertices[v].point = turn.apply_point(body.vertices[v].point);
+        }
+        (body, a, b)
+    }
+
+    /// #1697 (ryukei 38.A): a crossing inside both faces past the reach,
+    /// within the tangent-wedge ball round their shared vertex, is no
+    /// longer excused by the ball. At 120° to 165° the turned twin isn't
+    /// clean (`FacesCross` or `CannotCheck`), and `apart_at_vertices`
+    /// no longer certifies it; CTC 02 itself still checks clean.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn a_crossing_inside_the_wedge_ball_is_not_excused() {
+        let (body, a, b) = turned_twin(0.0);
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        assert_eq!(pair(&body, a, b, &m), None, "CTC 02 itself");
+        for deg in [120.0, 135.0, 150.0, 165.0] {
+            let (body, a, b) = turned_twin(deg);
+            assert!(
+                !apart_at_vertices(&body, a, b, EARLY_VERTICES, &m),
+                "{deg}°: apart by the wedge ball"
+            );
+            assert!(pair(&body, a, b, &m).is_some(), "{deg}°: clean");
+        }
+    }
+
+    /// #1697's other side (ryukei 38.A, PR #2134): the pedestal of
+    /// ryucad's `the_pedestals_sharp_opening_corners_take_a_uniform_pass`,
+    /// the four faces round one vertex. Its bore's cylinder and a 1 mm
+    /// fillet's pipe meet only there, opposite wedges with a face on each
+    /// side between them, all four tangent to one plane at the vertex.
+    /// The touch reach's ball alone leaves them uncertified either way;
+    /// the strip's ball, where the other face itself keeps out of each
+    /// part's box ([`Ball`]), certifies them apart, while the turned twin
+    /// above stays caught.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn the_pedestals_vertex_wedges_are_apart_by_the_other_face() {
+        let bytes = include_bytes!("../../tests/data/ryucad_pedestal_vertex.body");
+        let body = crate::codec::decode_body(bytes).unwrap();
+        let named = |x: u128| {
+            body.faces()
+                .find(|&f| body.faces[f].name == crate::name::Name::from_u128(x))
+                .unwrap()
+        };
+        let a = named(0x87d64783557732e246e9ee5d77f934df);
+        let b = named(0xe17280d64646eb95809a82720f8f9428);
+        let surface = |f: FaceId| &body.surfaces[body.faces[f].surface];
+        let kinds = [surface(a), surface(b)].map(|s| match s {
+            crate::geom::Surface::Cylinder(_) => "cylinder",
+            crate::geom::Surface::Pipe(_) => "pipe",
+            _ => "other",
+        });
+        assert!(
+            kinds.contains(&"cylinder") && kinds.contains(&"pipe"),
+            "{kinds:?}"
+        );
+        assert!(shared_edges(&body, a, b).is_empty());
+        let shared = shared_vertices(&body, a, b);
+        assert_eq!(shared.len(), 1);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let reach = TOUCH * slack(&body, a).max(slack(&body, b));
+        let size = {
+            let bx = face_box(&body, a).union(&face_box(&body, b));
+            (bx.max() - bx.min()).length()
+        };
+        let strip = (2.0 * size * reach).sqrt();
+        let touch = Ball {
+            reach,
+            off: None,
+            rails: 0.0,
+        };
+        for (x, y) in [(a, b), (b, a)] {
+            assert!(
+                face_beside(
+                    &body,
+                    x,
+                    surface(y),
+                    &[],
+                    &shared,
+                    strip,
+                    touch,
+                    BESIDE_CELLS,
+                    &m
+                )
+                .is_err(),
+                "apart by the touch reach alone"
+            );
+        }
+        assert!(apart_at_vertices(&body, a, b, EARLY_VERTICES, &m));
+        assert_eq!(pair(&body, a, b, &m), None);
     }
 
     /// CTC 02's cylinder and cone (#264) with their parameters both ways,

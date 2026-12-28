@@ -83,17 +83,8 @@ pub fn short(name: &str) -> &str {
     name.strip_prefix("copper.").unwrap_or(name)
 }
 
-/// A layer's swatch, in `colour` (sRGB) at `alpha`: a click opens its
-/// menu, which sets the person's look for it (colour, transparency and,
-/// for copper, pours as outlines) or puts back the daemon's. What was set
-/// comes back, to keep in `ui.board_layers`.
-fn swatch(
-    ui: &mut egui::Ui,
-    name: &str,
-    colour: [u8; 3],
-    alpha: u8,
-    look: Look,
-) -> Option<(String, Look)> {
+/// A layer's swatch: a button in its colour.
+fn swatch(ui: &mut egui::Ui, name: &str, colour: [u8; 3], alpha: u8) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::click());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} colour")));
     let [red, green, blue] = colour;
@@ -102,40 +93,83 @@ fn swatch(
         2.0,
         egui::Color32::from_rgba_unmultiplied(red, green, blue, alpha.max(40)),
     );
-    let r = r.on_hover_text(format!("{name}: colour and transparency"));
+    r.on_hover_text(format!("{name}: colour and transparency"))
+}
+
+/// What a swatch opens: the layer's colour, its opacity, and a copper
+/// layer's pours as outlines. A change comes back, and whether it was the
+/// board render's colour taken again, which ends the choosing.
+///
+/// Red, green and blue are sliders here: egui's picker button opens a
+/// popup of its own, which closed this one (#2155), and its picker draws
+/// a glyph the window's fonts don't have.
+fn look_controls(
+    ui: &mut egui::Ui,
+    name: &str,
+    colour: [u8; 3],
+    alpha: u8,
+    look: Look,
+) -> Option<(Look, bool)> {
     let mut out = None;
-    egui::Popup::menu(&r).show(|ui| {
-        let mut c = colour;
-        if egui::color_picker::color_edit_button_srgb(ui, &mut c).changed() {
+    let mut c = colour;
+    let mut moved = false;
+    for (v, channel) in c.iter_mut().zip(["Red", "Green", "Blue"]) {
+        moved |= ui
+            .add(egui::Slider::new(v, 0..=255).text(channel))
+            .changed();
+    }
+    if moved {
+        out = Some(Look {
+            colour: Some(c),
+            ..look
+        });
+    }
+    let mut a = alpha;
+    if ui
+        .add(egui::Slider::new(&mut a, 0..=255).text("Opacity"))
+        .changed()
+    {
+        out = Some(Look {
+            alpha: Some(a),
+            ..look
+        });
+    }
+    if name.starts_with("copper.") {
+        let mut o = look.outlined;
+        if ui.checkbox(&mut o, "Pours as outlines").changed() {
             out = Some(Look {
-                colour: Some(c),
+                outlined: o,
                 ..look
             });
         }
-        let mut a = alpha;
-        if ui
-            .add(egui::Slider::new(&mut a, 0..=255).text("Opacity"))
-            .changed()
-        {
-            out = Some(Look {
-                alpha: Some(a),
-                ..look
-            });
-        }
-        if name.starts_with("copper.") {
-            let mut o = look.outlined;
-            if ui.checkbox(&mut o, "Pours as outlines").changed() {
-                out = Some(Look {
-                    outlined: o,
-                    ..look
-                });
+    }
+    if ui.button("Board render's colour").clicked() {
+        return Some((Look::default(), true));
+    }
+    out.map(|l| (l, false))
+}
+
+/// A swatch with its controls in a menu.
+fn swatch_menu(
+    ui: &mut egui::Ui,
+    name: &str,
+    colour: [u8; 3],
+    alpha: u8,
+    look: Look,
+) -> Option<(String, Look)> {
+    let r = swatch(ui, name, colour, alpha);
+    let mut out = None;
+    egui::Popup::menu(&r)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            if let Some((l, done)) = look_controls(ui, name, colour, alpha, look) {
+                out = Some((name.to_owned(), l));
+                if done {
+                    ui.close();
+                }
             }
-        }
-        if ui.button("Board render's colour").clicked() {
-            out = Some(Look::default());
-        }
-    });
-    out.map(|l| (name.to_owned(), l))
+        });
+    out
 }
 
 /// The layer bar (ryueda 19.B, #1582): each copper layer in stack order
@@ -156,7 +190,7 @@ fn layer_bar(ui: &mut egui::Ui, b: &mut BoardShown, looks: &Looks) -> Option<(St
             };
             let look = looks.of(name);
             let colour = look.colour.unwrap_or(l.colour);
-            if let Some(c) = swatch(ui, name, colour, look.alpha.unwrap_or(l.alpha), look) {
+            if let Some(c) = swatch_menu(ui, name, colour, look.alpha.unwrap_or(l.alpha), look) {
                 changed = Some(c);
             }
             if ui
@@ -177,27 +211,49 @@ fn layer_bar(ui: &mut egui::Ui, b: &mut BoardShown, looks: &Looks) -> Option<(St
         {
             single = single.next();
         }
-        ui.menu_button("More", |ui| {
+        // egui holds one popup open at a time, so a swatch here unfolds its
+        // controls under its row, in this menu, which clicks don't close.
+        let stays = egui::containers::menu::MenuConfig::new()
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+        let more = egui::containers::menu::MenuButton::new("More").config(stays);
+        more.ui(ui, |ui| {
+            let id = ui.scope_id().with("unfolded");
+            let mut unfolded: Option<String> = ui.data(|d| d.get_temp(id));
             for l in scene
                 .layers
                 .iter()
                 .filter(|l| !scene.copper.contains(&l.name))
             {
+                let look = looks.of(&l.name);
+                let colour = look.colour.unwrap_or(l.colour);
+                let alpha = look.alpha.unwrap_or(l.alpha);
                 ui.horizontal(|ui| {
-                    let look = looks.of(&l.name);
-                    let colour = look.colour.unwrap_or(l.colour);
-                    if !l.cut
-                        && let Some(c) =
-                            swatch(ui, &l.name, colour, look.alpha.unwrap_or(l.alpha), look)
-                    {
-                        changed = Some(c);
+                    if !l.cut && swatch(ui, &l.name, colour, alpha).clicked() {
+                        let open = unfolded.as_ref() == Some(&l.name);
+                        unfolded = (!open).then(|| l.name.clone());
                     }
                     let mut on = b.layers.shows(l, b.side);
                     if ui.checkbox(&mut on, &l.name).changed() {
                         shows.push((l.name.clone(), on));
                     }
                 });
+                if unfolded.as_ref() == Some(&l.name)
+                    && let Some((k, done)) = look_controls(ui, &l.name, colour, alpha, look)
+                {
+                    changed = Some((l.name.clone(), k));
+                    if done {
+                        unfolded = None;
+                    }
+                }
             }
+            ui.data_mut(|d| match unfolded {
+                Some(u) => {
+                    d.insert_temp(id, u);
+                }
+                None => {
+                    d.remove::<String>(id);
+                }
+            });
         });
     });
     if let Some(c) = chosen {
