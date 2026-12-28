@@ -1184,6 +1184,113 @@ mod tests {
         }
     }
 
+    /// #2209, #2210: who lies in a pour is carried over an edit, and is
+    /// what a rebuild says: a pour shrunk, grown, gone, of another net or
+    /// on another layer, and a track or via that moves, goes or comes.
+    /// The carried answers are held to a rebuild's in every debug check
+    /// (`check_edit`); here in release too.
+    #[test]
+    fn who_is_in_a_pour_is_carried_as_a_rebuild_says() {
+        use crate::board::file::CopperLayer::{Bottom, Top};
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        assert!(nets.len() > 1);
+        let rules = (
+            "boards/b/rules.json".to_owned(),
+            r#"{"format":3,"kind":"ryueda.board-rules","scoped":{"p":{"priority":1,"scope":{"in_pour":true},"set":{"corners":{"style":"45"}}}}}"#.to_owned(),
+        );
+        // Over a tile seam (at 32 mm), and well inside one tile.
+        let track = |id: &str, x: i64, y: i64| {
+            (
+                format!("boards/b/tracks/{id}.json"),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"bottom","net":"{}","points":[[{},{}],[{},{}]],"width_nm":200000}}"#,
+                    nets[0],
+                    x * MM,
+                    y * MM,
+                    (x + 2) * MM,
+                    y * MM
+                ),
+            )
+        };
+        let via = |x: i64| {
+            (
+                "boards/b/vias/v1.json".to_owned(),
+                format!(
+                    r#"{{"at":[{},{}],"diameter_nm":600000,"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{}"}}"#,
+                    x * MM,
+                    37 * MM,
+                    nets[0]
+                ),
+            )
+        };
+        let pour = |net: &str, layer, w: i64| {
+            let mut p = rect_pour(net, layer, [28 * MM, 28 * MM], [(28 + w) * MM, 40 * MM], 0);
+            p.islands = crate::board::pour::Islands::Keep;
+            pour_file("p1", &p)
+        };
+        let (seam, one, v) = (track("t1", 31, 30), track("t2", 34, 33), via(36));
+        let base = [seam.clone(), one.clone(), v.clone()];
+        let all: &[&str] = &["b:track/t1", "b:track/t2", "b:via/v1"];
+        let whole = pour(&nets[0], Bottom, 12);
+        let with = |files: &[(String, String)]| {
+            let mut f = vec![rules.clone()];
+            f.extend_from_slice(files);
+            placed_with(&f)
+        };
+        let of = |p: (String, String)| [&base[..], &[p]].concat();
+        let (_d, first, _) = with(&of(whole.clone()));
+        for (what, files, want) in [
+            ("shrunk", of(pour(&nets[0], Bottom, 5)), &all[..0]),
+            ("less", of(pour(&nets[0], Bottom, 7)), &["b:track/t1"][..]),
+            ("grown", of(pour(&nets[0], Bottom, 14)), all),
+            ("gone", base.to_vec(), &[][..]),
+            ("of another net", of(pour(&nets[1], Bottom, 12)), &[][..]),
+            (
+                "on another layer",
+                of(pour(&nets[0], Top, 12)),
+                &["b:via/v1"][..],
+            ),
+            (
+                "a track moved out, one gone, the via moved out",
+                vec![track("t1", 39, 30), via(44), whole.clone()],
+                &[][..],
+            ),
+            (
+                "a track more",
+                [&of(whole.clone())[..], &[track("t3", 31, 31)]].concat(),
+                &["b:track/t1", "b:track/t2", "b:track/t3", "b:via/v1"][..],
+            ),
+        ] {
+            let (_d2, then, _) = with(&files);
+            let mut live = Live::build(&first, &first.boards[&id]).unwrap();
+            let mine = |l: &Live| -> Vec<String> {
+                let f = &l.check().rules.facts;
+                assert!(f.asks_in_pour);
+                f.in_pour
+                    .iter()
+                    .filter(|r| r.contains(":track/") || r.contains(":via/"))
+                    .cloned()
+                    .collect()
+            };
+            assert_eq!(mine(&live), all, "at first");
+            for (p, want, what) in [
+                (&then, want, what.to_owned()),
+                (&first, all, format!("{what}, and back")),
+            ] {
+                assert_eq!(
+                    live.update(p, &p.boards[&id]).unwrap(),
+                    Update::Edited,
+                    "{what}"
+                );
+                assert_eq!(mine(&live), want, "{what}");
+                let fresh = crate::board::drc::check(p, &p.boards[&id]).unwrap();
+                assert_eq!(live.check().rules.facts, fresh.rules.facts, "{what}");
+            }
+        }
+    }
+
     /// `b` with only the parts `keep` keeps placed.
     fn only(b: &mut BoardFiles, keep: impl Fn(&str) -> bool) {
         let off: Vec<String> = b.placements.keys().filter(|k| !keep(k)).cloned().collect();

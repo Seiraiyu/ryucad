@@ -3,9 +3,10 @@
 //! via styles a via is (`via_style`). Built by each check from its shapes,
 //! and only for the terms some scope asks.
 
+use super::drc::Dirty;
 use super::pour::PourInfo;
 use super::rules::{ItemFacts, Rules, RulesFile, ViaStyle};
-use super::shapes::BoardShapes;
+use super::shapes::{BoardShapes, Obj};
 use crate::query::Query;
 use ryu_board::geom::{Edge, Pen, Point, Rect, Stroke};
 use ryu_board::model::Polarity;
@@ -13,6 +14,7 @@ use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Whether some scope of the file asks `in_pour`, and `via_style`.
 pub fn asks(r: &RulesFile) -> (bool, bool) {
@@ -49,7 +51,7 @@ pub fn styles(r: &RulesFile) -> BTreeMap<&str, &ViaStyle> {
 /// tile it was filled in, with their boxes; each region's copper and what
 /// of its outline is the pour's own edge, worked out once asked.
 struct FillOf<'a> {
-    regions: &'a [std::sync::Arc<Shape>],
+    regions: &'a [Arc<Shape>],
     bounds: Vec<Option<Rect>>,
     parts: Vec<OnceCell<(Body, Body)>>,
 }
@@ -233,6 +235,18 @@ fn meet(a: &Rect, b: &Rect) -> bool {
 
 /// The facts the rules' scopes ask of the board's items.
 pub fn of(rules: &Rules, s: &BoardShapes, board: &str) -> ItemFacts {
+    after(rules, s, board, None)
+}
+
+/// [`of`], given the last check's facts and what the edit since changed:
+/// `in_pour` is asked again only of what changed and of what lies near
+/// copper that did, a pour's regions among it.
+pub(crate) fn after(
+    rules: &Rules,
+    s: &BoardShapes,
+    board: &str,
+    last: Option<(Arc<ItemFacts>, &Dirty)>,
+) -> ItemFacts {
     let (asks_in_pour, asks_via_style) = asks(&rules.file);
     let mut out = ItemFacts {
         asks_in_pour,
@@ -253,29 +267,79 @@ pub fn of(rules: &Rules, s: &BoardShapes, board: &str) -> ItemFacts {
             }
         }
     }
-    if asks_in_pour && !s.pours.is_empty() {
-        let fills = Fills::of(s);
-        for t in &s.tracks {
-            if let Some(l) = t.layer.index(n)
-                && fills.hold(l, &t.net, &t.shape)
-            {
-                out.in_pour.insert(format!("{board}:track/{}", t.id));
+    if !asks_in_pour {
+        return out;
+    }
+    // Facts nobody asked before say nothing of who is in a pour.
+    let edit = match last {
+        Some((l, d)) if l.asks_in_pour => {
+            out.in_pour = Arc::unwrap_or_clone(l).in_pour;
+            Some(d)
+        }
+        _ => None,
+    };
+    let n = s.n();
+    let fills = Fills::of(s);
+    let near = |x: Option<&Shape>| {
+        let d = edit.expect("asked of an edit only");
+        x.and_then(Shape::bounds)
+            .is_some_and(|b| d.marks.iter().any(|m| meet(m, &b)))
+    };
+    let mut say = |reference: String, inside: bool| {
+        if inside {
+            out.in_pour.insert(reference);
+        } else {
+            out.in_pour.remove(&reference);
+        }
+    };
+    // What the edit took away, and what it changed, asked again below.
+    let (track, via) = (format!("{board}:track/"), format!("{board}:via/"));
+    if let Some(d) = edit {
+        for o in &d.objs {
+            match o {
+                Obj::Track(id) => say(format!("{track}{id}"), false),
+                Obj::Via(id) => say(format!("{via}{id}"), false),
+                _ => {}
             }
         }
-        for v in &s.vias {
-            if (v.from..=v.to).any(|l| v.copper_on(l, n).is_some_and(|c| fills.hold(l, &v.net, c)))
-            {
-                out.in_pour.insert(format!("{board}:via/{}", v.id));
+        for r in &d.refs {
+            if !r.starts_with(&track) && !r.starts_with(&via) {
+                say(r.clone(), false);
             }
         }
-        for p in &s.pads {
-            let Some(net) = p.net.as_deref() else {
-                continue;
-            };
-            if (0..n).any(|l| p.copper_on(l, n).is_some_and(|c| fills.hold(l, net, c))) {
-                out.in_pour.insert(p.reference.clone());
-            }
+    }
+    for t in &s.tracks {
+        if edit.is_some_and(|d| !d.objs.contains(&Obj::Track(t.id.clone())))
+            && !near(Some(&t.shape))
+        {
+            continue;
         }
+        let inside = t
+            .layer
+            .index(n)
+            .is_some_and(|l| fills.hold(l, &t.net, &t.shape));
+        say(format!("{track}{}", t.id), inside);
+    }
+    for v in &s.vias {
+        if edit.is_some_and(|d| !d.objs.contains(&Obj::Via(v.id.clone())))
+            && !(v.from..=v.to).any(|l| near(v.copper_on(l, n)))
+        {
+            continue;
+        }
+        let inside =
+            (v.from..=v.to).any(|l| v.copper_on(l, n).is_some_and(|c| fills.hold(l, &v.net, c)));
+        say(format!("{via}{}", v.id), inside);
+    }
+    for p in &s.pads {
+        if edit.is_some_and(|d| !d.refs.contains(&p.reference))
+            && !(0..n).any(|l| near(p.copper_on(l, n)))
+        {
+            continue;
+        }
+        let inside = p.net.as_deref().is_some_and(|net| {
+            (0..n).any(|l| p.copper_on(l, n).is_some_and(|c| fills.hold(l, net, c)))
+        });
+        say(p.reference.clone(), inside);
     }
     out
 }

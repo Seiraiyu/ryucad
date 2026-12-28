@@ -7334,7 +7334,14 @@ pub(crate) fn check_edit(
     let board = b.id.to_string();
     // What 16.F's `in_pour` and `via_style` ask, likewise from this
     // check's shapes, and only when some scope asks.
-    rules.facts = Arc::new(super::facts::of(&rules, &shapes, &board));
+    // Held rules hold the last check's, which an edit carries.
+    let last = dirty_set.map(|d| (std::mem::take(&mut rules.facts), d));
+    rules.facts = Arc::new(super::facts::after(&rules, &shapes, &board, last));
+    debug_assert_eq!(
+        *rules.facts,
+        super::facts::of(&rules, &shapes, &board),
+        "what an edit carried of who is in a pour isn't what the board says"
+    );
     // Topology's drivers and terminators (ryueda 16.F), from the netlist.
     if rules.sets(|s| s.topology.is_some()) {
         rules.roles = Arc::new(super::topology::roles(p, &netlist, &board));
