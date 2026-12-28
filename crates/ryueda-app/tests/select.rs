@@ -188,6 +188,16 @@ fn find_selects_every_match_and_delete_is_undone() {
         a.opened().unwrap().selection.len() == n
     });
     assert_eq!(wait_agent(&mut h, &root, |s| s.len() == n).len(), n);
+    // Escape closes the box, typed in, and keeps the selection (#2205).
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(2);
+    h.get_by_label("Find").type_text(" net=rail:gnd");
+    h.run_steps(2);
+    assert!(h.state().opened().unwrap().find.is_open());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().opened().unwrap().find.is_open());
+    assert_eq!(h.state().opened().unwrap().selection.len(), n);
     // Delete: one write (all vias of one board), undone by the agent.
     h.key_press(egui::Key::Delete);
     let end = Instant::now() + Duration::from_secs(20);

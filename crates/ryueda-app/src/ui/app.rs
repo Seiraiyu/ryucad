@@ -211,7 +211,26 @@ impl App {
             }
         }
         for id in fired {
+            // Escape closes an open box first, the selection kept.
+            if id == "edit.clear_selection" && self.close_box() {
+                continue;
+            }
             self.run(ctx, id);
+        }
+    }
+
+    /// Closes the box in front: the palette, Compare with or Find.
+    /// Whether one was open.
+    fn close_box(&mut self) -> bool {
+        if self.palette.take().is_some() || self.compare_with.take().is_some() {
+            return true;
+        }
+        match self.opened_mut() {
+            Some(w) if w.find.is_open() => {
+                w.find.close();
+                true
+            }
+            _ => false,
         }
     }
 
