@@ -394,7 +394,7 @@ pub fn create(
     };
     commit(session, &format!("board {name}"), w)?;
     let mut v = answer(session.project(), &id);
-    v["drc"] = super::drc::delta(session, &id, Some(Vec::new()));
+    v["drc"] = super::drc::delta(session, &id, Some(super::drc::Found::default()));
     if let Some(t) = thick
         && let Ok(file) = board_of(&session.project().boards[&id])
         && let Some(w) =

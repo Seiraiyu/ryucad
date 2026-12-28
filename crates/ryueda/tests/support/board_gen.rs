@@ -259,6 +259,9 @@ pub struct Spec {
     /// Every part shows its designator [`ABOVE`] itself, reading at
     /// 0° (ryueda 16.B); otherwise the generated footprint shows none.
     pub designators: bool,
+    /// Every via's `unused` (`remove`, `remove_keep_ends`), when set
+    /// (ryueda 25.A): a board that leaves unused copper out.
+    pub unused: Option<&'static str>,
 }
 
 impl Spec {
@@ -285,6 +288,7 @@ impl Spec {
             scoped: false,
             scoped_many: false,
             designators: false,
+            unused: None,
         }
     }
 
@@ -301,6 +305,15 @@ impl Spec {
             via_every: 4,
             planes: true,
             ..Spec::bar()
+        }
+    }
+
+    /// [`Spec::scale`] with every via keeping only its span's ends and
+    /// the layers its net meets it on (ryueda 25.A, #2055).
+    pub fn scale_flashing() -> Spec {
+        Spec {
+            unused: Some("remove_keep_ends"),
+            ..Spec::scale()
         }
     }
 
@@ -1140,6 +1153,28 @@ pub fn write(dir: &Path, s: &Spec) {
             );
         }
     }
+    // ryueda 25.A: every via leaving its unused copper out, as asked.
+    if let Some(unused) = s.unused {
+        let vias = dir.join("boards/main/vias");
+        if let Ok(rd) = std::fs::read_dir(&vias) {
+            let mut paths: Vec<_> = rd.map(|e| e.unwrap().path()).collect();
+            paths.sort();
+            for path in paths {
+                let mut v: Value =
+                    serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                v["unused"] = json!(unused);
+                let obj = v.as_object_mut().unwrap();
+                obj.remove("format");
+                obj.remove("kind");
+                let rel = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                put(dir, &rel, "ryueda.via", v);
+            }
+        }
+    }
 }
 
 /// splitmix64.
@@ -1184,6 +1219,7 @@ pub fn seeded(seed: u64) -> Spec {
         scoped: false,
         scoped_many: false,
         designators: false,
+        unused: None,
     }
 }
 

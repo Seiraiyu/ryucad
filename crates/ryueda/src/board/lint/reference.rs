@@ -330,6 +330,9 @@ mod tests {
                 tiled: Default::default(),
                 grown: Default::default(),
                 summed: Default::default(),
+                source: [0; 32],
+                area: None,
+                after: Vec::new(),
             });
         }
         let b = &base.boards[&id];

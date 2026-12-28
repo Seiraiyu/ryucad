@@ -802,6 +802,9 @@ mod tests {
                 tiled: Default::default(),
                 grown: Default::default(),
                 summed: Default::default(),
+                source: [0; 32],
+                area: None,
+                after: Vec::new(),
             });
             s.id = "b".into();
             r.parts.insert(

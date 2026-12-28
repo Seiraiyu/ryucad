@@ -76,6 +76,7 @@ impl Live {
             off: c.off.clone(),
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),
+            uncapped: c.uncapped.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -145,21 +146,28 @@ impl Live {
         let stage = crate::profile::stage("live.assemble");
         // A moved outline (a part's edge cut, ryueda 9.A) changes every
         // edge finding, which are scoped: rebuild, the old state whole.
-        let (outline, edges) = shapes::outline_of(p, b, &pieces)?;
-        if outline != self.check().shapes.outline || edges != self.check().shapes.edges {
+        let st = crate::profile::stage("live.outline");
+        let outline = shapes::outline_of(p, b, &pieces)?;
+        drop(st);
+        if outline.region != self.check().shapes.outline
+            || outline.edges != self.check().shapes.edges
+        {
             drop(stage);
             let pours = self.check().shapes.pours.clone();
             let old = std::mem::replace(self, Live::build_over(p, b, &pours)?);
             return Ok((Update::Rebuilt, Some(old)));
         }
         // The old shapes are edited into the new when nothing else holds
-        // them and neither leaves unused copper out (21.C, #1130); what
-        // reads the old ones below reads their pours, outline and edges,
-        // left in their place. Else assembled whole.
-        shapes::assemblable(p, b)?;
+        // them (21.C, #1130), boards that leave unused copper out too
+        // (ryueda 25.A: flash is undone first and done again); what reads
+        // the old ones below reads their pours, outline and edges, and
+        // the vias and pads they flashed, left in their place. Else
+        // assembled whole.
+        // What assembling reads that can fail was read above (the board by
+        // `outline_of`, the rules under `rules_key`), before the old
+        // shapes are given up.
         // The objects whose hash moved, from the chunks the write copied
-        // (21.C); the old shapes say whether the board flashed, the moved
-        // objects whether it does now.
+        // (21.C).
         let moved: Vec<_> = self
             .pieces
             .by
@@ -168,23 +176,45 @@ impl Live {
             .filter(|(_, a, b)| a.map(|x| &x.0) != b.map(|x| &x.0))
             .collect();
         let held = moved.is_empty();
-        let edit = !flashing(&self.check().shapes)
-            && !moved
-                .iter()
-                .any(|(_, _, b)| b.is_some_and(|x| flashing_piece(&x.1)));
+        // The vias and pads the old shapes left copper out of, as flashed
+        // (ryueda 25.A): the delta puts a changed one so.
+        let st = crate::profile::stage("live.flashed");
+        let old_flashed = shapes::FlashedCopper::of(&self.check().shapes);
+        drop(st);
+        // The last check's rules, while `rules_key` held as it did above.
+        let known = Some(shapes::Held {
+            rules: self.check().rules.resolved(),
+            outline,
+        });
+        // A term `Rules` gains that `rules_key` doesn't hash fails here, in
+        // every debug test that edits a board.
+        debug_assert!(
+            known.as_ref().is_some_and(|k| {
+                super::rules::of(p, b).is_ok_and(|r| format!("{:?}", k.rules) == format!("{r:?}"))
+            }),
+            "the last check's rules aren't the board's, though rules_key held"
+        );
         let mut next_spans = None;
+        let reflashed: Vec<shapes::Reflashed>;
         let taken = self
             .check
             .as_mut()
-            .filter(|_| edit)
             .and_then(Arc::get_mut)
             .and_then(|c| Arc::get_mut(&mut c.shapes))
             .map(std::mem::take);
         let s = match taken {
             Some(old) => {
-                let (new, pours, spans) =
-                    shapes::assemble_edit(p, b, &self.pieces, &pieces, old, &self.spans)?;
+                let (new, pours, spans, re) = shapes::assemble_edit_with(
+                    p,
+                    b,
+                    &self.pieces,
+                    &pieces,
+                    old,
+                    &self.spans,
+                    known,
+                )?;
                 next_spans = Some(spans);
+                reflashed = re;
                 let left = super::shapes::BoardShapes {
                     pours,
                     outline: new.outline.clone(),
@@ -201,7 +231,9 @@ impl Live {
             }
             None => {
                 let _whole = crate::profile::stage("live.assemble_whole");
-                Arc::new(shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?)
+                let new = shapes::assemble(p, b, &pieces, &self.check().shapes.pours)?;
+                reflashed = shapes::reflashed_between(&self.check().shapes, &new);
+                Arc::new(new)
             }
         };
         drop(stage);
@@ -275,18 +307,18 @@ impl Live {
             }
         });
         let stage = crate::profile::stage("live.apply");
+        // A board leaving unused via or pad copper out (ryueda 22.B) puts a
+        // changed object's vias and pads as flashed, and every via and pad
+        // whose flashed copper the edit moved (ryueda 25.A).
         let delta = super::connect::Delta {
             was: &self.pieces,
             now: &pieces,
             old_pours: &old_shapes.pours,
+            old_flashed: old_flashed.as_ref(),
+            reflashed: &reflashed,
         };
-        // A board leaving unused via or pad copper out (ryueda 22.B)
-        // carries its layout from the assembled shapes, not the pieces':
-        // a track's edit can flash another object's copper, and the
-        // pieces hold it before `flash`.
-        let delta = (!flashing(&s) && !flashing(&old_shapes)).then_some(&delta);
         let applied = taken.and_then(|(mut conn, raw, held, given)| {
-            conn.apply_delta(&board, &s, delta)
+            conn.apply_delta(&board, &s, Some(&delta))
                 .map(|ch| (conn, raw, held, given, ch))
         });
         match applied {
@@ -298,8 +330,7 @@ impl Live {
                     &conn.built,
                     &self.pieces,
                     &pieces,
-                    &old_shapes,
-                    &s,
+                    &reflashed,
                     changed,
                 );
                 // The scoped rules find the dirty objects in the pieces
@@ -348,8 +379,7 @@ fn dirty_of(
     built: &super::layout::Built,
     was: &Pieces,
     now: &Pieces,
-    old: &super::shapes::BoardShapes,
-    new: &super::shapes::BoardShapes,
+    reflashed: &[super::shapes::Reflashed],
     changed: super::connect::Changed,
 ) -> drc::Dirty {
     use super::shapes::Obj;
@@ -428,22 +458,29 @@ fn dirty_of(
         }
     }
     // Vias and pads whose flashed copper moved with no edit of their own
-    // (ryueda 22.B): their rings and minimums are judged again. Only a
-    // board leaving unused copper out has any.
-    if flashing(old) || flashing(new) {
-        let was_v: std::collections::HashMap<_, _> =
-            old.vias.iter().map(|v| (&v.id, &v.layers)).collect();
-        for v in &new.vias {
-            if was_v.get(&v.id).is_none_or(|l| **l != v.layers) {
-                d.refs.insert(format!("{board}:via/{}", v.id));
-            }
+    // (ryueda 22.B): their rings and minimums are judged again, and the
+    // regional rules see their copper change (ryueda 25.A). Only a board
+    // leaving unused copper out has any.
+    for r in reflashed {
+        d.refs.insert(r.reference.clone());
+        d.pads.extend(r.pad.clone());
+        // Its net's rules read the layers its copper is on (ryueda 16.H).
+        if let Some((_, x)) = now.by.get(&r.obj) {
+            d.nets.extend(
+                x.vias
+                    .iter()
+                    .filter(|v| Some(&v.id) == r.via.as_ref())
+                    .map(|v| v.net.clone()),
+            );
+            d.nets.extend(
+                x.pads
+                    .iter()
+                    .filter(|p| p.reference == r.reference)
+                    .filter_map(|p| p.net.clone()),
+            );
         }
-        let was_p: std::collections::HashMap<_, _> =
-            old.pads.iter().map(|p| (&p.reference, &p.layers)).collect();
-        for p in &new.pads {
-            if was_p.get(&p.reference).is_none_or(|l| **l != p.layers) {
-                d.refs.insert(p.reference.clone());
-            }
+        if let Some(m) = r.bounds {
+            d.marks.push(m);
         }
     }
     for o in &d.objs {
@@ -473,13 +510,8 @@ fn dirty_of(
     d
 }
 
-/// Whether a board leaves some via's or pad's unused copper out.
-/// Whether a piece leaves unused copper out: [`flashing`] of the shapes
-/// holding it.
-fn flashing_piece(x: &super::shapes::ObjShapes) -> bool {
-    x.vias.iter().any(|v| !v.unused.is_keep()) || x.pads.iter().any(|p| !p.unused.is_keep())
-}
-
+/// Whether a board leaves some via's or pad's unused copper out: its
+/// shapes then aren't their pieces concatenated.
 fn flashing(s: &super::shapes::BoardShapes) -> bool {
     s.vias.iter().any(|v| !v.unused.is_keep()) || s.pads.iter().any(|p| !p.unused.is_keep())
 }
@@ -692,6 +724,145 @@ mod tests {
         assert_ne!(with(weighted), none);
     }
 
+    /// ryueda 25.A: an edit's pours are filled under the last check's
+    /// rules, kept while [`rules_key`] holds. Each input the rules are
+    /// made of moves with a track in one write: the rules' file, a net's
+    /// class and the board's own file. The pour under the track says what
+    /// a rebuild says, and so does the edit after it, under held rules.
+    #[test]
+    fn an_edit_never_fills_a_pour_under_stale_rules() {
+        use crate::board::shapes::tests::{a_net, placed_in};
+        let with = |design: &[(String, String)], extra: &[(String, String)], layers: usize| {
+            let refs: Vec<(&str, serde_json::Value)> = design
+                .iter()
+                .map(|(p, t)| (p.as_str(), serde_json::from_str(t).unwrap()))
+                .collect();
+            let (dir, p) = crate::netlist::tests::project(&refs);
+            placed_in(dir, p, layers, &flashing_files(extra))
+        };
+        let (_d, p, id) = with(&[], &[], 4);
+        let net = a_net(&p);
+        let other =
+            crate::board::occ::occurrences(&p, &p.boards[&id].board.item.as_ref().unwrap().design)
+                .unwrap()
+                .1
+                .iter()
+                .flat_map(|o| o.nets.values().cloned())
+                .find(|n| *n != net && n.starts_with("rail:"))
+                .expect("a rail beside the pour's net");
+        let rail = other.strip_prefix("rail:").unwrap();
+        let track = |y: i64| {
+            (
+                "boards/b/tracks/t1.json".to_owned(),
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"in2","net":"{other}","points":[[20000000,{y}],[24000000,{y}]],"width_nm":200000}}"#
+                ),
+            )
+        };
+        let rules = |json: &str| ("boards/b/rules.json".to_owned(), json.to_owned());
+        let plain =
+            r#"{"defaults":{"clearance_nm":300000},"format":1,"kind":"ryueda.board-rules"}"#;
+        let classed = r#"{"classes":{"wide":{"clearance_nm":900000}},"defaults":{"clearance_nm":300000},"format":1,"kind":"ryueda.board-rules"}"#;
+        let class = [
+            (
+                "classes/wide.json".to_owned(),
+                r#"{"format":1,"kind":"ryueda.class","name":"Wide"}"#.to_owned(),
+            ),
+            (
+                format!("rails/{rail}.json"),
+                format!(
+                    r#"{{"class":"wide","format":1,"kind":"ryueda.rail","name":"{}"}}"#,
+                    rail.to_uppercase()
+                ),
+            ),
+        ];
+        type Step<'a> = (
+            &'a str,
+            &'a [(String, String)],
+            Option<&'a str>,
+            usize,
+            Update,
+        );
+        let steps: Vec<Step> = vec![
+            ("a track", &[], None, 4, Update::Edited),
+            ("rules.json", &[], Some(plain), 4, Update::Rebuilt),
+            ("held", &[], Some(plain), 4, Update::Edited),
+            ("a class's rule", &[], Some(classed), 4, Update::Rebuilt),
+            ("the net's class", &class, Some(classed), 4, Update::Rebuilt),
+            ("held again", &class, Some(classed), 4, Update::Edited),
+            (
+                "the board's file",
+                &class,
+                Some(classed),
+                6,
+                Update::Rebuilt,
+            ),
+        ];
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut keep = Vec::new();
+        let mut fills = Vec::new();
+        for (i, (what, design, file, layers, how)) in steps.into_iter().enumerate() {
+            let mut extra = vec![track(20_000_000 + 100_000 * i as i64)];
+            extra.extend(file.map(rules));
+            let (d2, p2, _) = with(design, &extra, layers);
+            assert!(
+                p2.boards[&id].rules.as_ref().is_none_or(|r| r.item.is_ok()),
+                "{what}"
+            );
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), how, "{what}");
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+            let gap = live.check().shapes.pours[0].polygons.clone();
+            assert_eq!(gap, fresh.shapes.pours[0].polygons, "{what}");
+            fills.push(live.check().rules.clearance(Some(&other)).value);
+            keep.push((d2, p2));
+        }
+        // The class did widen what the pour keeps, so a stale one shows.
+        assert_eq!(fills[1..6], [300_000, 300_000, 300_000, 900_000, 900_000]);
+    }
+
+    /// ryueda 25.A: pads' places are kept by their position in the list,
+    /// so a part taken off or put back, which shifts every pad after it,
+    /// must look them up again: each place is a rebuild's.
+    #[test]
+    fn pads_places_follow_a_list_that_shifts() {
+        let (_d, p, id) = placed();
+        let net = crate::board::shapes::tests::a_net(&p);
+        let track = (
+            "boards/b/tracks/t1.json".to_owned(),
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[1000000,1000000],[4000000,1000000]],"width_nm":250000}}"#
+            ),
+        );
+        let occs: Vec<String> = p.boards[&id]
+            .placements
+            .iter()
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert!(occs.len() > 1);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let same = |live: &Live, p: &Project, what: &str| {
+            let fresh = crate::board::drc::check(p, &p.boards[&id]).unwrap();
+            let (a, b) = (&live.check().conn, &fresh.conn);
+            assert_eq!(a.built.layout.points, b.built.layout.points, "{what}");
+            assert_eq!(a.placed, b.placed, "{what}");
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+            a.placed.len()
+        };
+        let all = same(&live, &p, "as built");
+        for occ in &occs {
+            let (_d2, mut less, _) = placed_with(std::slice::from_ref(&track));
+            less.boards.get_mut(&id).unwrap().placements.remove(occ);
+            assert_eq!(
+                live.update(&less, &less.boards[&id]).unwrap(),
+                Update::Edited
+            );
+            assert!(same(&live, &less, occ) < all, "{occ}'s pads went");
+            assert_eq!(live.update(&p, &p.boards[&id]).unwrap(), Update::Edited);
+            assert_eq!(same(&live, &p, occ), all, "{occ}'s pads are back");
+        }
+    }
+
     #[test]
     fn an_edge_cut_that_changes_rebuilds_and_equals_a_rebuild() {
         use crate::board::shapes::tests::with_edge;
@@ -726,6 +897,926 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    /// The files of a four-layer board whose vias leave unused copper out
+    /// (ryueda 25.A), a pour on in2, and `extra`.
+    fn flashing_files(extra: &[(String, String)]) -> Vec<(String, String)> {
+        let (_d, p0, _) = placed();
+        let net = crate::board::shapes::tests::a_net(&p0);
+        let via = |vid: &str, x: i64| {
+            (
+                format!("boards/b/vias/{vid}.json"),
+                format!(
+                    r#"{{"at":[{x},1000000],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{net}","unused":"remove_keep_ends"}}"#
+                ),
+            )
+        };
+        let mut pour =
+            crate::board::pour::Pour::whole(&net, crate::board::file::CopperLayer::Inner(2));
+        pour.clearance_nm = Some(200_000);
+        let mut v = vec![
+            via("v1", 4_000_000),
+            via("v2", 12_000_000),
+            (
+                "boards/b/pours/p1.json".into(),
+                crate::doc::to_string(&pour, crate::board::file::POUR_KIND, 1),
+            ),
+        ];
+        v.extend(extra.iter().cloned());
+        v
+    }
+
+    /// ryueda 25.A, #2055: a hole off a board that leaves unused copper
+    /// out is edited in place, not assembled whole, and checks as a
+    /// rebuild does.
+    #[test]
+    fn a_flashing_boards_write_off_copper_edits_in_place() {
+        use crate::board::shapes::tests::placed_on;
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        assert!(flashing(&live.check().shapes));
+        let hole = (
+            "boards/b/holes/h1.json".to_owned(),
+            r#"{"at":[-90000000,-90000000],"drill_nm":1000000,"format":1,"kind":"ryueda.hole"}"#
+                .to_owned(),
+        );
+        let (_d2, p2, _) = placed_on(4, &flashing_files(&[hole]));
+        let before = live.check().shapes.pours.clone();
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        // The edit path counts the pieces' spans; the whole path leaves none.
+        assert!(live.spans.fits(&live.pieces), "edited in place");
+        let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+        assert_eq!(said(live.check()), said(&fresh));
+        // No pour reached: each kept whole, its regions the very same.
+        let after = &live.check().shapes.pours;
+        assert_eq!(after.len(), before.len());
+        assert!(!before.is_empty());
+        for (a, b) in after.iter().zip(&before) {
+            assert!(Arc::ptr_eq(&a.grown, &b.grown), "{} kept", a.id);
+            assert_eq!(a.regions.len(), b.regions.len());
+            assert!(
+                a.regions
+                    .iter()
+                    .zip(&b.regions)
+                    .all(|(x, y)| Arc::ptr_eq(x, y))
+            );
+        }
+    }
+
+    /// ryueda 25.A: a keepout put on and moved over a pour refills it,
+    /// as a rebuild fills it, though the edit keeps what it doesn't reach.
+    #[test]
+    fn a_moved_keepout_refills_the_pour_under_it() {
+        use crate::board::shapes::tests::placed_on;
+        let keepout = |x: i64| {
+            (
+                "boards/b/keepouts/k1.json".to_owned(),
+                format!(
+                    r#"{{"contour":{{"edges":[{{"to":[{},20000000],"type":"line"}},{{"to":[{},25000000],"type":"line"}},{{"to":[{x},25000000],"type":"line"}},{{"to":[{x},20000000],"type":"line"}}],"start":[{x},20000000]}},"format":1,"keeps":["pours"],"kind":"ryueda.keepout","layers":["in2"]}}"#,
+                    x + 5_000_000,
+                    x + 5_000_000,
+                ),
+            )
+        };
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut last = live.check().shapes.pours.clone();
+        for x in [20_000_000, 30_000_000] {
+            let (_d2, p2, _) = placed_on(4, &flashing_files(&[keepout(x)]));
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh));
+            let now = &live.check().shapes.pours;
+            assert_eq!(now.len(), 1);
+            assert_eq!(now[0].polygons, fresh.shapes.pours[0].polygons);
+            assert_eq!(now[0].regions, fresh.shapes.pours[0].regions);
+            assert_ne!(
+                now[0].polygons, last[0].polygons,
+                "the pour refilled at {x}"
+            );
+            last = now.clone();
+        }
+    }
+
+    /// ryueda 25.A: a track of a via's net on an inner layer flashes the
+    /// via's copper there; added, moved off and removed, the live check
+    /// and the via's layers are a rebuild's after each step.
+    #[test]
+    fn a_track_that_flashes_a_via_checks_as_a_rebuild() {
+        use crate::board::shapes::tests::{a_net, placed_on};
+        let (_d0, p0, _) = placed();
+        let net = a_net(&p0);
+        let track = |x0: i64| {
+            (
+                "boards/b/tracks/t1.json".to_owned(),
+                format!(
+                    r#"{{"format":2,"kind":"ryueda.track","layer":"in1","net":"{net}","points":[[{x0},1000000],[{},1000000]],"width_nm":200000}}"#,
+                    x0 + 2_000_000
+                ),
+            )
+        };
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut keep = Vec::new();
+        for (what, extra) in [
+            ("on v1", vec![track(4_000_000)]),
+            ("moved off", vec![track(6_000_000)]),
+            ("back on", vec![track(4_000_000)]),
+            ("removed", vec![]),
+        ] {
+            let (d2, p2, _) = placed_on(4, &flashing_files(&extra));
+            live.update(&p2, &p2.boards[&id]).unwrap();
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+            let layers = |s: &crate::board::shapes::BoardShapes| -> Vec<Vec<bool>> {
+                s.vias
+                    .iter()
+                    .map(|v| v.layers.iter().map(Option::is_some).collect())
+                    .collect()
+            };
+            assert_eq!(
+                layers(&live.check().shapes),
+                layers(&fresh.shapes),
+                "{what}"
+            );
+            assert!(live.spans.fits(&live.pieces), "{what}: edited in place");
+            keep.push((d2, p2));
+        }
+    }
+
+    /// A via flash gave other layers, with no edit of its own, is its net's
+    /// changed copper: board lint's net rules judge the net again
+    /// (ryueda 16.H).
+    #[test]
+    fn a_reflashed_vias_net_is_dirty() {
+        use crate::board::shapes::tests::placed_on;
+        let (_d, p, id) = placed_on(4, &flashing_files(&[]));
+        let live = Live::build(&p, &p.boards[&id]).unwrap();
+        let via = &live.check().shapes.vias[0];
+        let nets = |again: &[crate::board::shapes::Reflashed]| {
+            let ps = &live.pieces;
+            let built = &live.check().conn.built;
+            dirty_of("b", built, ps, ps, again, Default::default()).nets
+        };
+        assert!(nets(&[]).is_empty());
+        let again = crate::board::shapes::Reflashed {
+            obj: crate::board::shapes::Obj::Via(via.id.clone()),
+            reference: format!("b:via/{}", via.id),
+            via: Some(via.id.clone()),
+            pad: None,
+            bounds: None,
+        };
+        assert_eq!(
+            nets(&[again]),
+            std::collections::BTreeSet::from([via.net.clone()])
+        );
+    }
+
+    /// ryueda 25.A over 26.B: on a board whose through pads leave unused
+    /// copper out, a part placed, flipped, its designator mirrored and
+    /// not, and turned is a rebuild's after each edit: every layer's list,
+    /// each pad's copper, where the pads land, and the findings.
+    #[test]
+    fn a_flipped_and_mirrored_part_on_a_flashing_board_checks_as_a_rebuild() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::footprint::{PadKind, Unused};
+        let flashing_pads = |p: &mut Project| {
+            for lib in Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+                for f in lib.footprints.values_mut() {
+                    for pad in f.item.as_mut().unwrap().pads.values_mut() {
+                        pad.kind = PadKind::Through;
+                        pad.drill = Some(crate::footprint::Drill::Round {
+                            diameter_nm: 300_000,
+                            offset: Default::default(),
+                        });
+                        pad.unused = Unused::Remove;
+                    }
+                }
+            }
+        };
+        let (_d0, p0, id) = placed();
+        let occ = p0.boards[&id].placements.keys().next().unwrap().clone();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            crate::board::file::placement_name(&occ)
+        );
+        let part = |side: &str, rot: i64, flag: &str| {
+            Some(format!(
+                r#"{{"at":[25000000,20000000],"fields":{{"reference":{{"at":[1000000,2000000]{flag}}}}},"format":2,"kind":"ryueda.placement","rotation_mdeg":{rot},"side":"{side}"}}"#
+            ))
+        };
+        let board = |file: &Option<String>| {
+            let extra: Vec<_> = file.iter().map(|t| (path.clone(), t.clone())).collect();
+            let (d, mut p, _) = placed_on(4, &flashing_files(&extra));
+            flashing_pads(&mut p);
+            if file.is_none() {
+                p.boards.get_mut(&id).unwrap().placements.remove(&occ);
+            }
+            (d, p)
+        };
+        let (_d, p) = board(&None);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let mut keep = Vec::new();
+        let mut drawn = Vec::new();
+        for (what, file) in [
+            ("placed", part("top", 0, "")),
+            ("mirrored", part("top", 0, r#","mirrored":true"#)),
+            ("flipped", part("bottom", 0, r#","mirrored":true"#)),
+            ("not mirrored", part("bottom", 0, r#","mirrored":false"#)),
+            ("turned", part("bottom", 90_000, r#","mirrored":false"#)),
+            ("flipped back", part("top", 90_000, r#","mirrored":true"#)),
+            ("taken off", None),
+            ("put back flipped", part("bottom", 0, "")),
+        ] {
+            let (d2, p2) = board(&file);
+            assert_eq!(
+                live.update(&p2, &p2.boards[&id]).unwrap(),
+                Update::Edited,
+                "{what}"
+            );
+            assert!(live.spans.fits(&live.pieces), "{what}: edited in place");
+            let fresh = crate::board::drc::check(&p2, &p2.boards[&id]).unwrap();
+            let (a, b) = (live.check(), &fresh);
+            assert_eq!(said(a), said(b), "{what}");
+            assert_eq!(a.shapes.layers, b.shapes.layers, "{what}");
+            assert_eq!(
+                format!("{:?}", a.shapes.pads),
+                format!("{:?}", b.shapes.pads),
+                "{what}"
+            );
+            assert_eq!(
+                format!("{:?}", a.shapes.designators),
+                format!("{:?}", b.shapes.designators),
+                "{what}"
+            );
+            assert_eq!(a.conn.built.layout.points, b.conn.built.layout.points);
+            assert_eq!(a.conn.placed, b.conn.placed, "{what}");
+            let now = format!(
+                "{:?}",
+                a.shapes.designators.iter().find(|d| d.occurrence == occ)
+            );
+            assert_ne!(drawn.last(), Some(&now), "{what} draws otherwise");
+            drawn.push(now);
+            let off = a.shapes.flashed_off.len();
+            assert!(off > 6, "{what}: the pads leave copper out ({off})");
+            keep.push((d2, p2));
+        }
+    }
+
+    /// The nets of the fixture's design, each once.
+    fn nets_of(p: &Project) -> Vec<String> {
+        let design = crate::netlist::one_design(p, None).unwrap();
+        let nets: std::collections::BTreeSet<String> = crate::board::occ::occurrences(p, &design)
+            .unwrap()
+            .1
+            .iter()
+            .flat_map(|o| o.nets.values().cloned())
+            .collect();
+        nets.into_iter().collect()
+    }
+
+    /// A pour of `net` over the rect from `a` to `b` on `layer`.
+    fn rect_pour(
+        net: &str,
+        layer: crate::board::file::CopperLayer,
+        a: [i64; 2],
+        b: [i64; 2],
+        priority: i64,
+    ) -> crate::board::pour::Pour {
+        use crate::board::file::{Contour, Op};
+        let mut p = crate::board::pour::Pour::whole(net, layer);
+        p.whole = false;
+        p.priority = priority;
+        p.contour = Some(Contour {
+            start: a,
+            edges: vec![
+                Op::Line { to: [b[0], a[1]] },
+                Op::Line { to: b },
+                Op::Line { to: [a[0], b[1]] },
+                Op::Line { to: a },
+            ],
+        });
+        p
+    }
+
+    fn pour_file(id: &str, p: &crate::board::pour::Pour) -> (String, String) {
+        (
+            format!("boards/b/pours/{id}.json"),
+            crate::doc::to_string(p, crate::board::file::POUR_KIND, 1),
+        )
+    }
+
+    /// Every fill, finding and layer list of `live` is a rebuild's.
+    fn as_rebuilt(live: &Live, p: &Project, id: &crate::id::Id, what: &str) {
+        let fresh = crate::board::drc::check(p, &p.boards[id]).unwrap();
+        let (a, b) = (live.check(), &fresh);
+        for (x, y) in a.shapes.pours.iter().zip(&b.shapes.pours) {
+            assert_eq!(x.id, y.id, "{what}");
+            assert!(x.polygons == y.polygons, "{what}: {}'s fill", x.id);
+            assert_eq!(x.thermals, y.thermals, "{what}: {}'s spokes", x.id);
+            assert_eq!(x, y, "{what}");
+        }
+        assert_eq!(a.shapes.pours.len(), b.shapes.pours.len(), "{what}");
+        assert!(said(a) == said(b), "{what}: what the check says");
+        assert_eq!(a.shapes.layers, b.shapes.layers, "{what}");
+    }
+
+    /// #2144's review: a pour that goes, moves to another layer, or
+    /// changes its order, net or outline gives back what it cut from a
+    /// lower pour, though no copper piece of the board changed.
+    #[test]
+    fn a_pour_changed_refills_the_pours_it_shaped() {
+        use crate::board::file::CopperLayer::{Inner, Top};
+        use crate::board::shapes::tests::placed_on;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        assert!(nets.len() > 1);
+        const MM: i64 = 1_000_000;
+        let plane = pour_file("p1", &{
+            let mut p = crate::board::pour::Pour::whole(&nets[0], Inner(1));
+            p.islands = crate::board::pour::Islands::Keep;
+            p.priority = 1;
+            p
+        });
+        let over = |net: &str, layer, w: i64, priority| {
+            let mut p = rect_pour(
+                net,
+                layer,
+                [30 * MM, 30 * MM],
+                [(30 + w) * MM, 35 * MM],
+                priority,
+            );
+            p.islands = crate::board::pour::Islands::Keep;
+            pour_file("p2", &p)
+        };
+        let first = over(&nets[1], Inner(1), 5, 5);
+        for (what, second) in [
+            ("deleted", None),
+            ("on another layer", Some(over(&nets[1], Top, 5, 5))),
+            ("under the plane", Some(over(&nets[1], Inner(1), 5, 0))),
+            ("of the plane's net", Some(over(&nets[0], Inner(1), 5, 5))),
+            ("narrower", Some(over(&nets[1], Inner(1), 2, 5))),
+        ] {
+            let with: Vec<_> = std::iter::once(plane.clone()).chain(second).collect();
+            let (_d, p, _) = placed_on(4, &[plane.clone(), first.clone()]);
+            let (_d2, p2, _) = placed_on(4, &with);
+            let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+            assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+            as_rebuilt(&live, &p2, &id, what);
+            // And back again: a pour that comes cuts what it covers.
+            assert_eq!(live.update(&p, &p.boards[&id]).unwrap(), Update::Edited);
+            as_rebuilt(&live, &p, &id, &format!("{what}, and back"));
+        }
+    }
+
+    /// `b` with only the parts `keep` keeps placed.
+    fn only(b: &mut BoardFiles, keep: impl Fn(&str) -> bool) {
+        let off: Vec<String> = b.placements.keys().filter(|k| !keep(k)).cloned().collect();
+        for k in off {
+            b.placements.remove(&k);
+        }
+    }
+
+    /// Every pad of every footprint in `p` given `f`.
+    fn each_pad(p: &mut Project, f: impl Fn(&mut crate::footprint::Pad)) {
+        for lib in Arc::make_mut(&mut p.libraries).values_mut().flatten() {
+            for fp in lib.footprints.values_mut() {
+                for pad in fp.item.as_mut().unwrap().pads.values_mut() {
+                    f(pad);
+                }
+            }
+        }
+    }
+
+    /// #2144's review: a part whose pads' own thermal gap is wide gives
+    /// back what it cut from a pour well past the board's own gaps when
+    /// it goes, wherever it stood by the pour's edge.
+    #[test]
+    fn a_part_of_a_wide_thermal_gap_taken_off_gives_its_cut_back() {
+        use crate::board::file::CopperLayer::Top;
+        use crate::board::shapes::tests::placed_on;
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let occ = p0.boards[&id].placements.keys().next().unwrap().clone();
+        for net in nets_of(&p0) {
+            for x in [21_400_000, 21_700_000, 23_000_000] {
+                let pour = pour_file(
+                    "p1",
+                    &rect_pour(&net, Top, [25 * MM, 25 * MM], [40 * MM, 40 * MM], 0),
+                );
+                let part = (
+                    format!(
+                        "boards/b/placements/{}.json",
+                        crate::board::file::placement_name(&occ)
+                    ),
+                    format!(
+                        r#"{{"at":[{x},32000000],"format":1,"kind":"ryueda.placement","rotation_mdeg":0,"side":"top"}}"#
+                    ),
+                );
+                let board = |on: bool| {
+                    let (d, mut p, _) = placed_on(4, &[pour.clone(), part.clone()]);
+                    each_pad(&mut p, |pad| {
+                        pad.thermal = Some(crate::footprint::Thermal {
+                            gap_nm: 3 * MM,
+                            spoke_nm: 300_000,
+                            angle_mdeg: None,
+                        });
+                    });
+                    // The other parts' gaps would widen the bound: off.
+                    let b = p.boards.get_mut(&id).unwrap();
+                    only(b, |k| on && k == occ);
+                    (d, p)
+                };
+                let (_d, p) = board(true);
+                let (_d2, p2) = board(false);
+                let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+                live.update(&p2, &p2.boards[&id]).unwrap();
+                as_rebuilt(&live, &p2, &id, &format!("{net} at {x}: off"));
+                live.update(&p, &p.boards[&id]).unwrap();
+                as_rebuilt(&live, &p, &id, &format!("{net} at {x}: back"));
+            }
+        }
+    }
+
+    /// A pad's spoke starts at its centre and is judged whole, so copper
+    /// at a large pad's far end blocks a spoke of a pour a long way off.
+    #[test]
+    fn copper_far_along_a_large_pads_spoke_refills_its_pour() {
+        use crate::board::file::CopperLayer::Top;
+        use crate::board::shapes::tests::placed_on;
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let occ = p0.boards[&id].placements.keys().next().unwrap().clone();
+        let nets = nets_of(&p0);
+        for net in &nets {
+            let other = nets.iter().find(|x| *x != net).unwrap();
+            let pour = pour_file(
+                "p1",
+                &rect_pour(net, Top, [25 * MM, 5 * MM], [45 * MM, 45 * MM], 0),
+            );
+            let part = (
+                format!(
+                    "boards/b/placements/{}.json",
+                    crate::board::file::placement_name(&occ)
+                ),
+                r#"{"at":[19800000,32000000],"format":1,"kind":"ryueda.placement","rotation_mdeg":0,"side":"top"}"#
+                    .to_owned(),
+            );
+            let track = |x: i64| {
+                (
+                    "boards/b/tracks/t1.json".to_owned(),
+                    format!(
+                        r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{other}","points":[[{x},30000000],[{x},34000000]],"width_nm":200000}}"#
+                    ),
+                )
+            };
+            let board = |extra: Vec<(String, String)>| {
+                let files: Vec<_> = [pour.clone(), part.clone()]
+                    .into_iter()
+                    .chain(extra)
+                    .collect();
+                let (d, mut p, _) = placed_on(4, &files);
+                each_pad(&mut p, |pad| {
+                    pad.size = [10 * MM, 2 * MM];
+                    pad.at = [0, 0];
+                });
+                only(p.boards.get_mut(&id).unwrap(), |k| k == occ);
+                (d, p)
+            };
+            for x in [20_000_000, 21_000_000, 22_000_000] {
+                let (_d, p) = board(vec![]);
+                let (_d2, p2) = board(vec![track(x)]);
+                let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+                live.update(&p2, &p2.boards[&id]).unwrap();
+                as_rebuilt(&live, &p2, &id, &format!("{net}: a track at {x}"));
+                live.update(&p, &p.boards[&id]).unwrap();
+                as_rebuilt(&live, &p, &id, &format!("{net}: no track at {x}"));
+            }
+        }
+    }
+
+    /// Seeded edits of all that shapes a pour: pours added, deleted, moved
+    /// between layers, re-ordered, re-netted, re-drawn and re-connected;
+    /// parts placed, flipped, mirrored, turned and taken off; every pad's
+    /// own thermal, size and connection; tracks, vias (some leaving unused
+    /// copper out), holes, keepouts and rules. After each, every fill,
+    /// finding and layer list is a rebuild's (#2144's review).
+    #[test]
+    fn seeded_edits_of_what_shapes_a_pour_fill_as_a_rebuild() {
+        // The seeds that found a fault of their own first, whatever the
+        // count: pads and vias with no copper left (16, 66, 68, 383, 391,
+        // 450), a pad's gap by its tile (14), items a hole recut (29, 92,
+        // 618, 652).
+        let pinned = [66, 68, 383, 391, 450, 618, 652];
+        let first = if cfg!(debug_assertions) { 17 } else { 120 };
+        let seeds: Vec<u64> = (0..first)
+            .chain(pinned.into_iter().filter(|s| *s >= first))
+            .collect();
+        // Each seed apart, so the failures of all are told at once.
+        use rayon::prelude::*;
+        let runs: Vec<std::result::Result<PourRun, String>> = seeds
+            .par_iter()
+            .map(|&seed| {
+                std::panic::catch_unwind(|| pour_run(seed)).map_err(|e| {
+                    e.downcast_ref::<String>()
+                        .map_or_else(|| "?".to_owned(), |s| s.lines().next().unwrap_or("").into())
+                })
+            })
+            .collect();
+        let failed: Vec<&String> = runs.iter().filter_map(|r| r.as_ref().err()).collect();
+        assert!(
+            failed.is_empty(),
+            "{} of {} seeds: {failed:#?}",
+            failed.len(),
+            seeds.len()
+        );
+        let mut all = PourRun::default();
+        for r in runs.into_iter().flatten() {
+            all.kept += r.kept;
+            all.holes += r.holes;
+            all.edited += r.edited;
+            for (k, n) in r.kinds {
+                *all.kinds.entry(k).or_insert(0) += n;
+            }
+        }
+        println!("{all:?}");
+        // The property is of kept fills under every kind of edit.
+        assert!(all.kept > seeds.len(), "{all:?}");
+        assert!(all.holes > seeds.len(), "{all:?}");
+        assert_eq!(all.kinds.len(), POUR_EDITS as usize, "{all:?}");
+        assert!(all.kinds.values().all(|n| *n > 0), "{all:?}");
+    }
+
+    /// How [`pour_run`] went: the pours kept whole, the edits made in
+    /// place, and those by kind.
+    #[derive(Debug, Default)]
+    struct PourRun {
+        kept: usize,
+        /// The holes standing, summed over the steps.
+        holes: usize,
+        edited: usize,
+        kinds: std::collections::BTreeMap<u64, usize>,
+    }
+
+    const POUR_EDITS: u64 = 16;
+
+    fn pour_run(seed: u64) -> PourRun {
+        use crate::board::file::CopperLayer;
+        use crate::board::pour::{Connect, Islands, Pour};
+        use crate::board::shapes::tests::placed_on;
+        use crate::footprint::{PadKind, Unused, ZoneConnect};
+        use std::collections::BTreeMap;
+        const MM: i64 = 1_000_000;
+        /// What the footprints' pads are given.
+        #[derive(Clone, Default)]
+        struct Pads {
+            thermal: Option<(i64, i64)>,
+            size: Option<[i64; 2]>,
+            connect: Option<ZoneConnect>,
+            through: bool,
+        }
+        #[derive(Clone)]
+        struct State {
+            pours: BTreeMap<String, Pour>,
+            files: BTreeMap<String, String>,
+            off: std::collections::BTreeSet<String>,
+            pads: Pads,
+        }
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        let occs: Vec<String> = p0.boards[&id].placements.keys().cloned().collect();
+        let mut g = ryu_board::testing::Lcg::new(seed);
+        let mut holes = ryu_board::testing::Lcg::new(seed ^ 0x686f_6c65);
+        let layer = |g: &mut ryu_board::testing::Lcg| match g.range(0, 5) {
+            0 => CopperLayer::Top,
+            1 => CopperLayer::Bottom,
+            2 => CopperLayer::Inner(2),
+            _ => CopperLayer::Inner(1),
+        };
+        let net = |g: &mut ryu_board::testing::Lcg| {
+            nets[g.range(0, nets.len() as i64 - 1) as usize].clone()
+        };
+        let redraw = |g: &mut ryu_board::testing::Lcg, p: &mut Pour| {
+            if g.range(0, 5) == 0 {
+                p.whole = true;
+                p.contour = None;
+                return;
+            }
+            let a = [g.range(0, 40) * MM, g.range(0, 40) * MM];
+            let b = [a[0] + g.range(2, 20) * MM, a[1] + g.range(2, 20) * MM];
+            let r = rect_pour(&p.net, p.layer, a, b, p.priority);
+            p.whole = false;
+            p.contour = r.contour;
+        };
+        let new_pour = |g: &mut ryu_board::testing::Lcg| {
+            let mut p = Pour::whole(&net(g), layer(g));
+            p.priority = g.range(0, 3);
+            if g.coin() {
+                p.islands = Islands::Keep;
+            }
+            redraw(g, &mut p);
+            p
+        };
+        let place = |g: &mut ryu_board::testing::Lcg| {
+            format!(
+                r#"{{"at":[{},{}],"fields":{{"reference":{{"at":[0,1000000],"mirrored":{}}}}},"format":3,"kind":"ryueda.placement","rotation_mdeg":{},"side":"{}"}}"#,
+                g.range(4, 90) * MM / 2,
+                g.range(4, 90) * MM / 2,
+                g.coin(),
+                [0, 45_000, 90_000, 180_000][g.range(0, 3) as usize],
+                ["top", "bottom"][g.range(0, 1) as usize],
+            )
+        };
+        let track = |g: &mut ryu_board::testing::Lcg| {
+            let (x, y) = (g.range(1, 90) * MM / 2, g.range(1, 90) * MM / 2);
+            let l = serde_json::to_string(&layer(g)).unwrap();
+            format!(
+                r#"{{"format":2,"kind":"ryueda.track","layer":{l},"net":"{}","points":[[{x},{y}],[{},{}]],"width_nm":200000}}"#,
+                net(g),
+                x + g.range(-6, 6) * MM + 1,
+                y + g.range(-6, 6) * MM,
+            )
+        };
+        let via = |g: &mut ryu_board::testing::Lcg| {
+            format!(
+                r#"{{"at":[{},{}],"diameter_nm":600000,"drill_nm":300000,"format":3,"kind":"ryueda.via","net":"{}","unused":"{}"}}"#,
+                g.range(1, 90) * MM / 2,
+                g.range(1, 90) * MM / 2,
+                net(g),
+                ["keep", "remove", "remove_keep_ends"][g.range(0, 2) as usize],
+            )
+        };
+        let mut st = State {
+            pours: (0..5)
+                .map(|k| (format!("p{k}"), new_pour(&mut g)))
+                .collect(),
+            files: BTreeMap::new(),
+            off: Default::default(),
+            pads: Pads::default(),
+        };
+        for k in 0..8 {
+            st.files
+                .insert(format!("boards/b/tracks/t{k}.json"), track(&mut g));
+            st.files
+                .insert(format!("boards/b/vias/v{k}.json"), via(&mut g));
+        }
+        for o in &occs {
+            let path = format!(
+                "boards/b/placements/{}.json",
+                crate::board::file::placement_name(o)
+            );
+            st.files.insert(path, place(&mut g));
+        }
+        let board = |st: &State| {
+            let mut files: Vec<(String, String)> = st
+                .files
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            files.extend(st.pours.iter().map(|(k, p)| pour_file(k, p)));
+            let (d, mut p, _) = placed_on(4, &files);
+            each_pad(&mut p, |pad| {
+                if let Some((gap_nm, spoke_nm)) = st.pads.thermal {
+                    pad.thermal = Some(crate::footprint::Thermal {
+                        spoke_nm,
+                        gap_nm,
+                        angle_mdeg: None,
+                    });
+                }
+                if let Some(size) = st.pads.size {
+                    pad.size = size;
+                }
+                if st.pads.through {
+                    pad.kind = PadKind::Through;
+                    pad.drill = Some(crate::footprint::Drill::Round {
+                        diameter_nm: 300_000,
+                        offset: Default::default(),
+                    });
+                    pad.unused = Unused::Remove;
+                }
+                pad.margins.zone_connect = st.pads.connect;
+            });
+            let b = p.boards.get_mut(&id).unwrap();
+            only(b, |k| !st.off.contains(k));
+            (d, p)
+        };
+        let mut run = PourRun::default();
+        let mut drilled = 0;
+        let (mut _d, p) = board(&st);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for step in 0..14 {
+            let mut done = Vec::new();
+            for _ in 0..g.range(1, 2) {
+                let kind = g.range(0, POUR_EDITS as i64 - 1) as u64;
+                done.push(kind);
+                let some = (!st.pours.is_empty()).then(|| {
+                    let k = g.range(0, st.pours.len() as i64 - 1) as usize;
+                    st.pours.keys().nth(k).unwrap().clone()
+                });
+                match (kind, some) {
+                    (0, _) | (1..=7, None) => {
+                        st.pours.insert(format!("n{step}"), new_pour(&mut g));
+                    }
+                    (1 | 2, Some(k)) => {
+                        st.pours.remove(&k);
+                    }
+                    (3, Some(k)) => st.pours.get_mut(&k).unwrap().layer = layer(&mut g),
+                    (4, Some(k)) => st.pours.get_mut(&k).unwrap().priority = g.range(0, 6),
+                    (5, Some(k)) => st.pours.get_mut(&k).unwrap().net = net(&mut g),
+                    (6, Some(k)) => redraw(&mut g, st.pours.get_mut(&k).unwrap()),
+                    (7, Some(k)) => {
+                        let p = st.pours.get_mut(&k).unwrap();
+                        p.connect = [Connect::Thermal, Connect::Solid, Connect::None]
+                            [g.range(0, 2) as usize];
+                        p.clearance_nm =
+                            [None, Some(200_000), Some(800_000)][g.range(0, 2) as usize];
+                        p.spoke_angle = [None, Some(45)][g.range(0, 1) as usize];
+                    }
+                    (8, _) => {
+                        let o = &occs[g.range(0, occs.len() as i64 - 1) as usize];
+                        if !st.off.remove(o) {
+                            st.off.insert(o.clone());
+                        }
+                    }
+                    (9, _) => {
+                        let o = &occs[g.range(0, occs.len() as i64 - 1) as usize];
+                        let path = format!(
+                            "boards/b/placements/{}.json",
+                            crate::board::file::placement_name(o)
+                        );
+                        st.files.insert(path, place(&mut g));
+                    }
+                    (10, _) => {
+                        st.pads.thermal = [None, Some((3 * MM, 300_000)), Some((MM, 500_000))]
+                            [g.range(0, 2) as usize];
+                    }
+                    (11, _) => {
+                        st.pads.size =
+                            [None, Some([8 * MM, MM]), Some([MM, 5 * MM])][g.range(0, 2) as usize];
+                        st.pads.connect = [
+                            None,
+                            Some(ZoneConnect::None),
+                            Some(ZoneConnect::Solid),
+                            Some(ZoneConnect::Thermal),
+                        ][g.range(0, 3) as usize];
+                        st.pads.through = g.coin();
+                    }
+                    (12, _) => {
+                        let path = format!("boards/b/tracks/t{}.json", g.range(0, 7));
+                        if st.files.remove(&path).is_none() || g.coin() {
+                            st.files.insert(path, track(&mut g));
+                        }
+                    }
+                    (13, _) => {
+                        let path = format!("boards/b/vias/v{}.json", g.range(0, 7));
+                        if st.files.remove(&path).is_none() || g.coin() {
+                            st.files.insert(path, via(&mut g));
+                        }
+                    }
+                    (14, _) => {
+                        let path = format!("boards/b/keepouts/k{}.json", g.range(0, 1));
+                        if st.files.remove(&path).is_none() {
+                            let (x, y) = (g.range(1, 40) * MM, g.range(1, 40) * MM);
+                            let to =
+                                |x: i64, y: i64| format!(r#"{{"to":[{x},{y}],"type":"line"}}"#);
+                            let (u, v) = (x + g.range(1, 8) * MM, y + g.range(1, 8) * MM);
+                            st.files.insert(
+                                path,
+                                format!(
+                                    r#"{{"contour":{{"edges":[{},{},{},{}],"start":[{x},{y}]}},"format":1,"keeps":["pours"],"kind":"ryueda.keepout","layers":["in1","top"]}}"#,
+                                    to(u, y), to(u, v), to(x, v), to(x, y),
+                                ),
+                            );
+                        }
+                    }
+                    _ => {
+                        let path = "boards/b/rules.json".to_owned();
+                        if g.coin() {
+                            st.files.remove(&path);
+                        } else {
+                            let c = [150_000, 400_000, 1_200_000][g.range(0, 2) as usize];
+                            st.files.insert(
+                                path,
+                                format!(
+                                    r#"{{"defaults":{{"clearance_nm":{c}}},"format":1,"kind":"ryueda.board-rules"}}"#
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            // A hole drilled, moved or filled in, on a stream of its own so
+            // the edits above are the same with it.
+            if holes.range(0, 2) == 0 {
+                let path = format!("boards/b/holes/h{}.json", holes.range(0, 2));
+                if st.files.remove(&path).is_none() || holes.coin() {
+                    let (x, y) = (holes.range(1, 90) * MM / 2, holes.range(1, 90) * MM / 2);
+                    let plated = if holes.coin() {
+                        r#","pad_nm":3300000,"plated":true"#
+                    } else {
+                        ""
+                    };
+                    st.files.insert(
+                        path,
+                        format!(
+                            r#"{{"at":[{x},{y}],"drill_nm":2000000,"format":3,"kind":"ryueda.hole"{plated}}}"#
+                        ),
+                    );
+                }
+            }
+            drilled += st
+                .files
+                .keys()
+                .filter(|k| k.starts_with("boards/b/holes/"))
+                .count();
+            let (d2, p2) = board(&st);
+            let was: BTreeMap<_, _> = live
+                .check()
+                .shapes
+                .pours
+                .iter()
+                .map(|x| (x.id.clone(), x.grown.clone()))
+                .collect();
+            let how = live.update(&p2, &p2.boards[&id]).unwrap();
+            as_rebuilt(
+                &live,
+                &p2,
+                &id,
+                &format!("seed {seed} step {step} edits {done:?} {how:?}"),
+            );
+            if how == Update::Edited {
+                run.edited += 1;
+                for k in done {
+                    *run.kinds.entry(k).or_insert(0) += 1;
+                }
+                run.kept += live
+                    .check()
+                    .shapes
+                    .pours
+                    .iter()
+                    .filter(|x| was.get(&x.id).is_some_and(|w| Arc::ptr_eq(w, &x.grown)))
+                    .count();
+            }
+            _d = d2;
+        }
+        run.holes = drilled;
+        run
+    }
+
+    /// #2166: a hole through a track's end hides that the whole track is
+    /// too close to its neighbour. The hole filled in, a live check has
+    /// the clearance error a rebuild has, though no edit named the track;
+    /// drilled again, it has it no more.
+    #[test]
+    fn a_hole_filled_in_gives_back_the_clearance_error_it_hid() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        let track = |net: &str, from: i64, to: i64, w: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{from},45000000],[{to},45000000]],"width_nm":{w}}}"#
+            )
+        };
+        // The wide track's end is 50 um from the stub's, under 100 um; the
+        // hole takes the whole end off.
+        let tracks = [
+            (
+                "boards/b/tracks/wide.json".to_owned(),
+                track(&nets[0], 40_000_000, 44_500_000, 1_000_000),
+            ),
+            (
+                "boards/b/tracks/stub.json".to_owned(),
+                track(&nets[1], 45_150_000, 47_000_000, 200_000),
+            ),
+        ];
+        let mut drilled = tracks.to_vec();
+        drilled.push((
+            "boards/b/holes/h1.json".to_owned(),
+            r#"{"at":[44450000,45000000],"drill_nm":1160000,"format":1,"kind":"ryueda.hole"}"#
+                .to_owned(),
+        ));
+        let close = |c: &BoardCheck| {
+            c.findings.iter().any(|f| {
+                f.code == Code::DrcClearance
+                    && f.refs == ["b:track/stub".to_owned(), "b:track/wide".to_owned()]
+            })
+        };
+        let (_d1, with, _) = placed_on(4, &drilled);
+        let (_d2, without, _) = placed_on(4, &tracks);
+        let mut live = Live::build(&with, &with.boards[&id]).unwrap();
+        assert!(!close(live.check()), "the hole hides the error");
+        for (p, there, what) in [
+            (&without, true, "filled in"),
+            (&with, false, "drilled again"),
+        ] {
+            let how = live.update(p, &p.boards[&id]).unwrap();
+            assert_eq!(how, Update::Edited, "{what}");
+            assert_eq!(close(live.check()), there, "{what}");
+            let fresh = crate::board::drc::check(p, &p.boards[&id]).unwrap();
+            assert!(said(live.check()) == said(&fresh), "{what}");
+        }
     }
 
     /// #1383 under 21.C: a plated hole's ring is found in its hole's
@@ -942,6 +2033,24 @@ mod tests {
     /// (ryueda 21.C, #1127).
     #[test]
     fn seeded_edits_check_as_a_rebuild_from_the_pieces() {
+        let (edited, found) = seeded_edits(false);
+        assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+    }
+
+    /// ryueda 25.A: the same edits with half the vias leaving unused
+    /// copper out. The live check equals a fresh one after each, and most
+    /// steps take the edit path (the scoped rules then read the shapes,
+    /// not the pieces).
+    #[test]
+    fn seeded_edits_on_a_flashing_board_check_as_a_rebuild() {
+        let (edited, _) = seeded_edits(true);
+        assert!(edited > 24, "edited {edited}");
+    }
+
+    /// [`seeded_edits_check_as_a_rebuild_from_the_pieces`]' steps: how
+    /// many updates edited in place, and how many found their dirty
+    /// objects in the pieces.
+    fn seeded_edits(flash: bool) -> (usize, usize) {
         use crate::board::shapes::tests::placed_on;
         let (_d0, p0, id) = placed_on(4, &[]);
         let base = drc::check(&p0, &p0.boards[&id]).unwrap();
@@ -988,13 +2097,19 @@ mod tests {
                     );
                 }
                 2 | 3 => {
-                    files.insert(
-                        format!("boards/b/vias/v{}.json", next(4)),
+                    let k = next(4);
+                    let drill = [150_000, 300_000][next(2)];
+                    let text = if flash && k % 2 == 0 {
+                        let unused = ["remove", "remove_keep_ends"][k / 2];
                         format!(
-                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{},"diameter_nm":600000}}"#,
-                            [150_000, 300_000][next(2)]
-                        ),
-                    );
+                            r#"{{"format":3,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{drill},"diameter_nm":600000,"unused":"{unused}"}}"#
+                        )
+                    } else {
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.via","net":"{n}","at":[{x},{y}],"drill_nm":{drill},"diameter_nm":600000}}"#
+                        )
+                    };
+                    files.insert(format!("boards/b/vias/v{k}.json"), text);
                 }
                 _ => {
                     if !files.is_empty() {
@@ -1021,7 +2136,7 @@ mod tests {
                 );
             }
         }
-        assert!(edited > 24 && found > 24, "edited {edited}, found {found}");
+        (edited, found)
     }
 
     /// ryueda 16.D under 21.C: `copper_sliver` is regional too; an 80 µm
@@ -1282,6 +2397,67 @@ mod tests {
                     .collect::<Vec<_>>()
             );
         }
+        // ryueda 25.A: an edit judges splits again only on the tracks it
+        // reached. The split put back; a track far from it (its finding
+        // kept, not judged again); pour b's contour moved under it; a via
+        // beside it. Each says what a rebuild says.
+        let judged = || {
+            crate::board::controlled::SPLIT_JUDGED
+                .with(|c| c.take())
+                .expect("an edit's check judged splits")
+        };
+        let far = "boards/b/tracks/far.json".to_owned();
+        type Near = (Vec<(String, String)>, usize, bool);
+        let near: Vec<Near> = vec![
+            (
+                vec![(
+                    split.clone(),
+                    track(&a, "top", (15 * MM, 35 * MM), (27 * MM, 35 * MM), 200_000),
+                )],
+                1,
+                true,
+            ),
+            (
+                vec![(
+                    far.clone(),
+                    track(&a, "top", (40 * MM, 5 * MM), (45 * MM, 5 * MM), 200_000),
+                )],
+                1,
+                false,
+            ),
+            (
+                vec![("boards/b/pours/pb.json".to_owned(), pour(&b, 23 * MM))],
+                1,
+                true,
+            ),
+            (
+                vec![(
+                    "boards/b/vias/b2.json".to_owned(),
+                    via(&b, 25 * MM, 34 * MM),
+                )],
+                1,
+                true,
+            ),
+        ];
+        for (i, (edits, splits, split_judged)) in near.into_iter().enumerate() {
+            files.extend(edits);
+            let list: Vec<(String, String)> = files.clone().into_iter().collect();
+            let (_d, p, _) = placed_on(4, &list);
+            let bf = &p.boards[&id];
+            assert_eq!(live.update(&p, bf).unwrap(), Update::Edited, "near {i}");
+            let (n, of) = judged();
+            let fresh = drc::check(&p, bf).unwrap();
+            assert_eq!(said(live.check()), said(&fresh), "near {i}");
+            assert_eq!(codes(&fresh, Code::DrcReferenceSplit), splits, "near {i}");
+            if split_judged {
+                assert!(n >= 1, "near {i}: the split track judged again");
+            } else {
+                assert_eq!((n, of), (1, 2), "near {i}: only the far track judged");
+            }
+        }
+        files.remove(&far);
+        files.remove("boards/b/vias/b2.json");
+        files.insert("boards/b/pours/pb.json".to_owned(), pour(&b, 22 * MM));
         // Then seeded edits on the same board: the split and the pinch put
         // back and taken away, tracks of either net on top or in1, vias,
         // and deletes. Each says what a rebuild says, and some find splits

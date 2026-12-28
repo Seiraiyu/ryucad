@@ -626,6 +626,9 @@ struct MemoMaps {
     served: BTreeMap<Id, Arc<crate::board::picmd::HeldServed>>,
     /// Each design's parts' marks (ryueda 16.H): pin 1, cathode or plus.
     marks: BTreeMap<Id, Arc<crate::board::document::marks::Held>>,
+    /// Each design's nets by every form that names them, from its
+    /// netlist in `nets` (ryueda 25.A).
+    index: BTreeMap<Id, Arc<crate::netref::Index>>,
 }
 
 impl Memo {
@@ -663,6 +666,14 @@ impl Memo {
 
     pub(crate) fn put_marks(&self, design: &Id, h: Arc<crate::board::document::marks::Held>) {
         self.maps().marks.insert(design.clone(), h);
+    }
+
+    pub(crate) fn index(&self, design: &Id) -> Option<Arc<crate::netref::Index>> {
+        self.maps().index.get(design).cloned()
+    }
+
+    pub(crate) fn put_index(&self, design: &Id, x: Arc<crate::netref::Index>) {
+        self.maps().index.insert(design.clone(), x);
     }
 
     /// The same memo, shared: only for a project whose design is this

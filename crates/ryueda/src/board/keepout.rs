@@ -458,6 +458,9 @@ mod tests {
             places: vec![(0, 0, 0)],
             grown: Default::default(),
             summed: Default::default(),
+            source: [0; 32],
+            area: None,
+            after: Vec::new(),
         });
         s.keepouts.push(ko(vec![Keep::Pours], vec![0], None));
         let f = check(&s, "b", crate::board::drc::Scope::All);

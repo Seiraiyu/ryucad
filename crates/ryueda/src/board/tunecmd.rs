@@ -106,7 +106,7 @@ fn tune_by_id(
     let net_text = field(ask, "net")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("a tune needs its net", "net"))?;
-    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let net = net_of(&*nets(p, &file.design)?, &file.design, net_text)?;
     let rules = &check.rules;
     let len = |n: &str| super::length::of_net(&check.shapes, &stackup, n).length_nm;
     // A pair's half: the path among the pads its tracks reach.

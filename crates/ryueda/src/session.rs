@@ -816,10 +816,7 @@ impl Session {
     /// findings before it (ryueda 15.A's `checks`).
     pub(crate) fn dry_before(&self) -> Option<(&Project, DryBoards<'_>)> {
         let d = self.dry.as_ref()?.as_ref()?;
-        Some((
-            &d.project,
-            d.checks.iter().map(|(i, c)| (i, &c[..])).collect(),
-        ))
+        Some((&d.project, d.checks.iter().map(|(i, c)| (i, c)).collect()))
     }
 
     /// In a dry run, `board`'s lint before it (ryueda 16.H), if the dry
@@ -948,10 +945,7 @@ impl Session {
         // which held would make the board's update copy its connectivity.
         // Those past the cap too, so the write's delta doesn't count a
         // finding the cap cut before and lists after as added.
-        let mut checks: Vec<(
-            crate::id::Id,
-            Vec<std::sync::Arc<crate::board::drc::Finding>>,
-        )> = self
+        let mut checks: Vec<(crate::id::Id, crate::board::drc::Found)> = self
             .lives
             .iter()
             .filter(|(i, _, _)| touched.contains(i.as_str()) && !already.contains(i.as_str()))
@@ -1272,10 +1266,7 @@ fn board_key_of(p: &Project, board: &crate::id::Id) -> Option<String> {
 pub(crate) type DryWrites = Vec<(String, Option<std::sync::Arc<[u8]>>)>;
 
 /// Each board a dry run put aside, with its findings before it.
-pub(crate) type DryBoards<'a> = Vec<(
-    &'a crate::id::Id,
-    &'a [std::sync::Arc<crate::board::drc::Finding>],
-)>;
+pub(crate) type DryBoards<'a> = Vec<(&'a crate::id::Id, &'a crate::board::drc::Found)>;
 
 /// What a dry run put aside: the project before it, each touched board's
 /// check before it, and each board state an update in it replaced (a
@@ -1285,10 +1276,7 @@ pub(crate) struct Dry {
     lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
     /// Each touched board's check before the dry run (ryueda 15.A's
     /// `checks`), the kept state's findings, by pointer.
-    checks: Vec<(
-        crate::id::Id,
-        Vec<std::sync::Arc<crate::board::drc::Finding>>,
-    )>,
+    checks: Vec<(crate::id::Id, crate::board::drc::Found)>,
     /// Every touched board the session held no state for before the dry
     /// run: [`Session::end_dry`] leaves none for it.
     unheld: std::collections::BTreeSet<String>,

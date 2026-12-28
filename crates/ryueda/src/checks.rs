@@ -9,14 +9,13 @@ use crate::fault::Severity;
 use crate::session::Session;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 
 /// One board's delta: the board, its findings before the write (the dry
 /// run's own, shared), the findings the write added, and the answer's
 /// entry (`{board, revision, drc, lint}`).
 pub struct BoardDelta {
     pub board: crate::id::Id,
-    pub before: Vec<Arc<Finding>>,
+    pub before: drc::Found,
     pub added: Vec<Finding>,
     pub json: Value,
 }
@@ -30,10 +29,10 @@ pub struct BoardDelta {
 pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     let _s = crate::profile::stage("checks.boards");
     let gathering = crate::profile::stage("checks.befores");
-    let mut befores: Vec<(crate::id::Id, Vec<Arc<Finding>>)> = match session.dry_before() {
+    let mut befores: Vec<(crate::id::Id, drc::Found)> = match session.dry_before() {
         Some((_, lives)) => lives
             .into_iter()
-            .map(|(i, f)| (i.clone(), f.to_vec()))
+            .map(|(i, f)| (i.clone(), f.clone()))
             .collect(),
         None => return Vec::new(),
     };
@@ -59,19 +58,8 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
         let (added, drc) = match session.board_check(&id) {
             Ok(c) => {
                 let sets = crate::profile::stage("checks.sets");
-                let was: BTreeSet<&str> = before.iter().map(|f| f.id.as_str()).collect();
-                // Both sides past the cap too (#1358): a finding the cap
-                // cut before and lists now wasn't added, and one it cuts
-                // now wasn't removed.
-                let all = c.uncapped();
-                let is: BTreeSet<&str> = all.iter().map(|f| f.id.as_str()).collect();
-                let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
-                let mut added: Vec<Finding> = c
-                    .findings
-                    .iter()
-                    .filter(|f| !was.contains(f.id.as_str()))
-                    .cloned()
-                    .collect();
+                let (mut added, removed) = c.changed_from(&before);
+                let removed: Vec<&str> = removed.iter().map(String::as_str).collect();
                 drop(sets);
                 let answering = crate::profile::stage("checks.json");
                 // A brief answer shows the added without their fixes.
