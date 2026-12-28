@@ -498,6 +498,9 @@ impl App {
     /// The Board tile opens when a board was opened (the navigator, a
     /// show), as `follow_merge` opens Conflicts.
     fn follow_board(&mut self) {
+        if self.opened_mut().is_some_and(|w| w.take_open_sheet()) {
+            shell::open(&SPEC, &mut self.tree, "canvas");
+        }
         if self.opened_mut().is_some_and(|w| w.take_open_board()) {
             shell::open(&SPEC, &mut self.tree, "board");
         }

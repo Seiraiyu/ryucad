@@ -433,6 +433,9 @@ pub struct Window {
     /// A board was opened: the app opens the Board tile
     /// ([`Window::take_open_board`]).
     open_board: bool,
+    /// A sheet was shown: the Sheet tile comes to the front
+    /// ([`Window::take_open_sheet`]).
+    open_sheet: bool,
     /// The Board tile is the centre's active tab: the view sent is the
     /// board's ([`Window::board_active`]).
     board_active: bool,
@@ -631,6 +634,7 @@ impl Window {
             frame_refs: Vec::new(),
             board: None,
             open_board: false,
+            open_sheet: false,
             board_active: false,
             comments: Default::default(),
             open_comments: false,
@@ -1407,7 +1411,12 @@ impl Window {
             });
         }
         self.ask_board();
-        self.open_board = true;
+    }
+
+    /// Whether a sheet was shown since the last call: the app brings the
+    /// Sheet tile to the front.
+    pub fn take_open_sheet(&mut self) -> bool {
+        std::mem::take(&mut self.open_sheet)
     }
 
     /// Whether a board was opened since the last call: the app opens the
@@ -1478,6 +1487,14 @@ impl Window {
         self.library.searched = ask.clone();
         self.library.found = None;
         if let Some(a) = ask {
+            self.send(req("parts.search", a.clone()), Why::LibSearch(a));
+        }
+    }
+
+    /// The search in force run again, a write having moved a library
+    /// (#2158): what it found stays until its answer.
+    fn library_search_again(&mut self) {
+        if let Some(a) = self.library.searched.clone() {
             self.send(req("parts.search", a.clone()), Why::LibSearch(a));
         }
     }
@@ -3265,6 +3282,7 @@ impl Window {
                     .any(|k| k.as_str().is_some_and(|k| k.starts_with("lib/")))
                 {
                     self.send(req("libcomp.list", json!({})), Why::Libcomps);
+                    self.library_search_again();
                 }
                 if changed
                     .as_array()
@@ -3396,6 +3414,9 @@ impl Window {
             self.open_board = true;
             self.board_active = true;
         } else if v.block.is_some() {
+            // In front of the Board tile, as a board comes to the front
+            // (#2160).
+            self.open_sheet = true;
             self.board_active = false;
         }
         if v.block.is_none() {
