@@ -2328,7 +2328,7 @@ fn packages_say_a_rule_their_files_may_not_follow() {
     let every = [r#"{"everything":true}"#];
     ok(&board, &run, false, &[&room[..], &area, &every].concat());
     let rule = ["board", "rules", "add", b, "masks", "--priority", "1"];
-    let scope = ["--scope", r#"{"region":"all"}"#, "track_width=0.2mm"];
+    let scope = ["--scope", r#"{"region":"all"}"#, "vias_max=99"];
     ok(&board, &run, false, &[&rule[..], &scope].concat());
     release_buck_board(&top, &board, &run);
     release_buck_design(&top, &board, &run);

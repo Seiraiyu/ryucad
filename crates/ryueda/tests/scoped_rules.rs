@@ -7,14 +7,15 @@
 //! leaves findings out, and one that matches whatever the key says finds
 //! them twice. The table says what each setting judges; [`Judged::knows`]
 //! what such an object can be asked. A key nothing a setting judges can
-//! answer finds nothing, and is the scope warning's to say.
+//! answer finds nothing; where that key is a room or a pour, the scope
+//! warning says so ([`ROOM_POUR`], held to the table here).
 
 use rayon::prelude::*;
 use ryueda::board::{
     drc,
     load::BoardFiles,
     room::Room,
-    rules::{RuleSet, RulesFile},
+    rules::{Honours, ROOM_POUR, RuleSet, RulesFile},
 };
 use ryueda::error::Code;
 use ryueda::library::Loaded;
@@ -230,7 +231,8 @@ rows! {
     via_stub_max_nm: Row::Judged(Code::ViaStub, json!(1), &[Via], By::One),
     creepage_nm: Row::Judged(Code::DrcCreepage, json!(2 * MM), &[Copper], By::Two),
     routing_priority: Row::Not(DRAWN),
-    testpoint_pads: Row::Not("says what a test point is; every testpoint setting's rows read it"),
+    // Its findings are those of the board's `testpoint` ([`beside`]).
+    testpoint_pads: Row::Judged(Code::TestpointStyle, json!({"any": [{"kind": "smd_pad"}, {"kind": "via"}]}), &[Pad, Via], By::One),
     testpoint: Row::Judged(Code::TestpointStyle, json!({"size_min_nm": 9 * MM}), &[Pad], By::One),
     testpoint_required: Row::Judged(Code::TestpointMissing, json!("one"), &[Net], By::One),
     testpoint_max: Row::Judged(Code::TestpointExtra, json!(0), &[Net], By::One),
@@ -355,8 +357,12 @@ fn fixture(name: &str) -> Fixture {
 type Said = BTreeSet<(String, Vec<String>)>;
 
 impl Fixture {
-    fn said(&self, scoped: Option<(&Value, &Value)>) -> Said {
+    /// What it finds under a rule, and with settings of the board's own.
+    fn said(&self, scoped: Option<(&Value, &Value)>, beside: &Value) -> Said {
         let mut r = self.rules.clone();
+        for (k, v) in beside.as_object().into_iter().flatten() {
+            r["defaults"][k] = v.clone();
+        }
         if let Some((scope, set)) = scoped {
             r["scoped"] = json!({"p": {"priority": 9, "scope": scope, "set": set}});
         }
@@ -383,7 +389,7 @@ fn wrong(
 ) -> Option<String> {
     let both: Said = on.union(off).cloned().collect();
     if judged.iter().all(|j| j.knows(key) == Knows::No) {
-        // Nothing to find; the warning is Task 10's.
+        // Nothing to find.
         return (!on.is_empty()).then(|| format!("{} found where nothing knows {key}", on.len()));
     }
     // Every finding naming an object that surely knows the key.
@@ -430,7 +436,7 @@ type Got = (
 )]
 fn every_setting_follows_every_scope_its_objects_know() {
     let boards = ["buck-board", RP2040].map(fixture);
-    let base = boards.each_ref().map(|f| f.said(None));
+    let base = boards.each_ref().map(|f| f.said(None, &Value::Null));
     let everything = json!({"everything": true});
     let table = rows();
     let got: Vec<Got> = table
@@ -444,6 +450,10 @@ fn every_setting_follows_every_scope_its_objects_know() {
             if ["testpoint", "testpoint_max"].contains(name) {
                 set["testpoint_pads"] = json!({"kind": "smd_pad"});
             }
+            let beside = match *name {
+                "testpoint_pads" => json!({"testpoint": {"size_min_nm": 9 * MM}}),
+                _ => Value::Null,
+            };
             // A chain's stubs are looked for on a chain.
             if *name == "stub_max_nm" {
                 set["topology"] = json!({"kind": "daisy_chain"});
@@ -452,13 +462,15 @@ fn every_setting_follows_every_scope_its_objects_know() {
             let mut found = 0;
             let mut unnamed = judged.to_vec();
             for (f, base) in boards.iter().zip(&base) {
+                let own = beside.is_object().then(|| f.said(None, &beside));
+                let base = own.as_ref().unwrap_or(base);
                 // The RP2040's larger board only for what the buck's
                 // doesn't show.
                 if unnamed.is_empty() {
                     break;
                 }
                 let new = |scope: &Value| -> Said {
-                    f.said(Some((scope, &set)))
+                    f.said(Some((scope, &set)), &beside)
                         .symmetric_difference(base)
                         .filter(|f| f.0 == format!("{code:?}"))
                         .filter(|f| {
@@ -515,6 +527,43 @@ fn every_setting_follows_every_scope_its_objects_know() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// The scope warning's table says of each setting what it judges can
+/// answer: a room or a pour is followed where something it judges is in
+/// one, but by what is made before rooms are known (#2216), and what no
+/// check judges is shown neither way.
+#[test]
+fn the_scope_warnings_rows_are_what_each_setting_judges() {
+    // Those whose value a pour's fill is made with, too.
+    let fills = ["edge_clearance_nm", "edge_clearance_by", "clearance_by"];
+    let mut wrong = Vec::new();
+    for (name, row) in rows() {
+        let said = ROOM_POUR.iter().find(|(k, ..)| *k == name);
+        let want = |key: &str| match &row {
+            Row::Refused(_) => None,
+            _ if fills.contains(&name) => Some(Honours::InPart),
+            Row::Judged(_, _, judged, _) if judged.iter().any(|j| j.knows(key) != Knows::No) => {
+                Some(Honours::Yes)
+            }
+            Row::Judged(..) => Some(Honours::Never),
+            // Tested in rules.rs: parts, in rooms and in no pour.
+            Row::Not(_) if name == "polarised_same" => Some(match key {
+                "region" => Honours::Yes,
+                _ => Honours::Never,
+            }),
+            Row::Not(DRAWN) => Some(Honours::Unshown),
+            Row::Not(_) => Some(match name {
+                "mask" | "via_mask" | "paste" => Honours::Never,
+                _ => Honours::InPart,
+            }),
+        };
+        let (room, pour) = (want("region"), want("in_pour"));
+        if (room, pour) != (said.map(|s| s.1), said.map(|s| s.2)) {
+            wrong.push(format!("{name}: {said:?}, not {room:?} and {pour:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A class's edge clearance is its holes' too, with no scoped rule, both
 /// when it asks for more than the board and when it asks for less.
 #[test]
@@ -522,7 +571,7 @@ fn a_classs_edge_clearance_is_its_holes_too() {
     let mut f = fixture("buck-board");
     let mut found = |rules: Value| {
         f.rules = rules;
-        let said = f.said(None);
+        let said = f.said(None, &Value::Null);
         let edge = said.iter().filter(|x| x.0 == "DrcEdgeClearance");
         let (holes, copper): (Vec<_>, Vec<_>) = edge.partition(|x| x.1[0].ends_with("#hole"));
         (copper.len(), holes.len())

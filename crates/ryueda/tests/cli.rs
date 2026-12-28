@@ -34159,14 +34159,14 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
         "2",
         "--scope",
         r#"{"all":[{"kind":"track"},{"not":{"region":"all"}}]}"#,
-        "track_width=0.2mm",
+        "vias_max=99",
         "layers_allowed=top,bottom",
     ]);
     let w = of(&added["drc"]["added"]);
     assert_eq!(w.len(), 1, "{added}");
     assert_eq!(w[0]["severity"], "warning");
     assert_eq!(w[0]["details"]["rule"], "wide");
-    assert_eq!(w[0]["details"]["settings"], json!(["track_width"]));
+    assert_eq!(w[0]["details"]["settings"], json!(["vias_max"]));
     assert_eq!(w[0]["details"]["scopes"], json!(["region"]));
     let drc = ok(&["board", "drc", board]);
     assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");

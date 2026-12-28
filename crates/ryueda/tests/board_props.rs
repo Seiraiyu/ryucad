@@ -612,8 +612,7 @@ fn testpoint_faults_give_exactly_their_findings() {
 
 /// ryueda 16.F: `Spec::bar()`'s 64 scoped rules, carrying 16.F's keys
 /// (plan 1664 Task 24), are inert: the bar's board says what it says
-/// without them, so the bar times lookups, not findings. All but the
-/// one warning a rule that some are scoped by a room or a pour (#2214).
+/// without them, so the bar times lookups, not findings.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: the bar's board")]
 fn the_bars_scoped_rules_are_inert() {
@@ -622,18 +621,14 @@ fn the_bars_scoped_rules_are_inert() {
             scoped_many,
             ..Spec::bar()
         });
-        let (scopes, rest): (Vec<_>, Vec<_>) =
-            f.iter().partition(|x| x.code == Code::RuleScopeUnreliable);
-        let mut c: Vec<String> = rest
+        let mut c: Vec<String> = f
             .iter()
             .map(|x| format!("{:?} {:?}", x.code, x.refs))
             .collect();
         c.sort();
-        (c, scopes.len())
+        c
     };
-    let ((with, scopes), (without, none)) = (codes_of(true), codes_of(false));
-    assert_eq!(with, without);
-    assert_eq!((scopes, none), (8, 0));
+    assert_eq!(codes_of(true), codes_of(false));
 }
 
 /// ryueda 16.B: mask, paste and designator faults on seeded boards each

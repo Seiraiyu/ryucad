@@ -1818,8 +1818,8 @@ pub enum Honours {
     Yes,
     /// The rule has no effect.
     Never,
-    /// The rule is applied to some of what it names, or to other things
-    /// too (a pour is in no room, so clearances against one go astray).
+    /// The rule is applied to some of what it names: a pour's fill is made
+    /// without it.
     InPart,
     /// Nobody has shown it either way.
     Unshown,
@@ -1827,67 +1827,74 @@ pub enum Honours {
 
 /// How far each setting a scoped rule can hold honours a scope by a room
 /// (`region`, `touching`), then one by a pour (`in_pour`) (#2214). All
-/// but `Yes` warn (`rule_scope_unreliable`): a setting that is fixed, or
-/// shown right, turns `Yes` here. None is `Yes` for a pour: which copper
-/// lies in one is itself wrong at the fill's tile seams (#2209).
+/// but `Yes` warn (`rule_scope_unreliable`). `tests/scoped_rules.rs` holds
+/// each `Yes` to a board, and each row to what its setting judges. What
+/// isn't `Yes`:
+/// - used while pours, masks and pastes are made, before rooms are known
+///   (#2216): nothing of `mask`, `via_mask` and `paste` follows, and of
+///   the clearances, `connect` and the edge clearances a pour's fill
+///   doesn't;
+/// - judged for a whole net, which is in no room and no pour;
+/// - judged of a part or its silk, which is in no pour;
+/// - drawn with and judged by no check, so shown neither way.
 pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
     use Honours::*;
     &[
-        ("clearance_nm", InPart, Unshown),
-        ("track_width_nm", Never, Unshown),
+        ("clearance_nm", InPart, InPart),
+        ("track_width_nm", Yes, Yes),
         ("via", Unshown, Unshown),
-        ("hole_clearance_nm", Never, Unshown),
-        ("edge_clearance_nm", InPart, Unshown),
-        ("pair", Unshown, Unshown),
+        ("hole_clearance_nm", Yes, Yes),
+        ("edge_clearance_nm", InPart, InPart),
+        ("pair", Never, Never),
         ("tune", Unshown, Unshown),
-        ("impedance_tolerance_ppm", Unshown, Unshown),
-        ("clearance_by", InPart, Unshown),
-        ("same_net", Unshown, Unshown),
-        ("via_in_pad", Never, Unshown),
-        ("mask", Never, Unshown),
-        ("via_mask", Never, Unshown),
-        ("paste", Unshown, Unshown),
-        ("mask_sliver_min_nm", Never, Unshown),
-        ("silk_to_mask_nm", Yes, Unshown),
-        ("silk_to_via_nm", Yes, Unshown),
-        ("silk_to_silk_nm", Yes, Unshown),
-        ("silk_to_edge_nm", Yes, Unshown),
-        ("silk_text", Yes, Unshown),
-        ("designator_orientation", Unshown, Unshown),
-        ("connect", Unshown, Unshown),
-        ("plane_clearance_nm", InPart, Unshown),
-        ("plane_neck_min_nm", Unshown, Unshown),
-        ("return_path", Unshown, Unshown),
-        ("return_stitch_max_nm", Unshown, Unshown),
-        ("acute_angle_min_mdeg", Never, Unshown),
-        ("copper_sliver_min_nm", Never, Unshown),
-        ("layer_pairs", Unshown, Unshown),
-        ("edge_clearance_by", InPart, Unshown),
-        ("smd_to_corner_nm", Never, Unshown),
-        ("smd_neck", Never, Unshown),
-        ("smd_entry", Never, Unshown),
-        ("smd_to_plane_max_nm", Never, Unshown),
+        ("impedance_tolerance_ppm", Never, Never),
+        ("clearance_by", InPart, InPart),
+        ("same_net", Yes, Yes),
+        ("via_in_pad", Yes, Yes),
+        ("mask", Never, Never),
+        ("via_mask", Never, Never),
+        ("paste", Never, Never),
+        ("mask_sliver_min_nm", Yes, Yes),
+        ("silk_to_mask_nm", Yes, Never),
+        ("silk_to_via_nm", Yes, Never),
+        ("silk_to_silk_nm", Yes, Never),
+        ("silk_to_edge_nm", Yes, Never),
+        ("silk_text", Yes, Never),
+        ("designator_orientation", Yes, Never),
+        ("connect", InPart, InPart),
+        ("plane_clearance_nm", InPart, InPart),
+        ("plane_neck_min_nm", Yes, Yes),
+        ("return_path", Yes, Yes),
+        ("return_stitch_max_nm", Yes, Yes),
+        ("acute_angle_min_mdeg", Yes, Yes),
+        ("copper_sliver_min_nm", Yes, Yes),
+        ("layer_pairs", Yes, Yes),
+        ("edge_clearance_by", InPart, InPart),
+        ("smd_to_corner_nm", Yes, Yes),
+        ("smd_neck", Yes, Yes),
+        ("smd_entry", Yes, Yes),
+        ("smd_to_plane_max_nm", Yes, Yes),
         ("neck", Unshown, Unshown),
-        ("component_spacing", Yes, Unshown),
-        ("orientations", Yes, Unshown),
-        ("polarised_same", Yes, Unshown),
-        ("sides", Yes, Unshown),
-        ("under_parts", Unshown, Unshown),
-        ("via_styles", Yes, Unshown),
-        ("layers_allowed", Yes, Unshown),
-        ("vias_max", Never, Unshown),
-        ("corners", Yes, Unshown),
-        ("topology", Unshown, Unshown),
-        ("stub_max_nm", Unshown, Unshown),
-        ("exposed_max_nm", Never, Unshown),
-        ("parallel", Unshown, Unshown),
-        ("via_stub_max_nm", Never, Unshown),
-        ("creepage_nm", Never, Unshown),
+        ("component_spacing", Yes, Never),
+        ("orientations", Yes, Never),
+        ("polarised_same", Yes, Never),
+        ("sides", Yes, Never),
+        ("under_parts", Yes, Never),
+        ("via_styles", Yes, Yes),
+        ("layers_allowed", Yes, Yes),
+        ("vias_max", Never, Never),
+        ("corners", Yes, Yes),
+        ("topology", Never, Never),
+        ("stub_max_nm", Never, Never),
+        ("exposed_max_nm", Never, Never),
+        ("parallel", Never, Never),
+        ("via_stub_max_nm", Yes, Yes),
+        ("creepage_nm", Yes, Yes),
         ("routing_priority", Unshown, Unshown),
-        ("testpoint_pads", Unshown, Unshown),
-        ("testpoint", Unshown, Unshown),
-        ("testpoint_required", Unshown, Unshown),
-        ("testpoint_max", Unshown, Unshown),
+        ("testpoint_pads", Yes, Yes),
+        ("testpoint", Yes, Yes),
+        ("testpoint_required", Never, Never),
+        ("testpoint_max", Never, Never),
     ]
 };
 
@@ -1916,10 +1923,7 @@ impl Unreliable {
     pub fn message(&self) -> String {
         let said: Vec<String> = [
             (Honours::Never, "no effect"),
-            (
-                Honours::InPart,
-                "applied only in part, or outside that scope too",
-            ),
+            (Honours::InPart, "a pour's fill is made without it"),
             (Honours::Unshown, "not reliably applied"),
         ]
         .into_iter()
@@ -5332,28 +5336,6 @@ mod tests {
             rows, want,
             "a setting without a row in ROOM_POUR, or a row without one"
         );
-        let honoured: BTreeSet<&str> = ROOM_POUR
-            .iter()
-            .filter(|(_, r, _)| *r == Honours::Yes)
-            .map(|(k, ..)| *k)
-            .collect();
-        assert_eq!(
-            honoured,
-            BTreeSet::from([
-                "silk_to_mask_nm",
-                "silk_to_via_nm",
-                "silk_to_silk_nm",
-                "silk_to_edge_nm",
-                "silk_text",
-                "component_spacing",
-                "orientations",
-                "polarised_same",
-                "sides",
-                "via_styles",
-                "layers_allowed",
-                "corners",
-            ])
-        );
         let warns = |scope: serde_json::Value, scope2: Option<serde_json::Value>, k: &str| {
             let mut r = json!({"priority": 1, "scope": scope, "set": {k: every[k]}});
             if let Some(q) = scope2 {
@@ -5363,8 +5345,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{k}: {e}"));
             unreliable(&f)
         };
-        for &(k, ..) in ROOM_POUR {
-            let bad = !honoured.contains(k);
+        for &(k, room, pour) in ROOM_POUR {
+            let bad = room != Honours::Yes;
             for scope in [
                 json!({"region": "a"}),
                 json!({"touching": "a"}),
@@ -5376,8 +5358,8 @@ mod tests {
             }
             for scope in [json!({"in_pour": true}), json!({"not": {"in_pour": true}})] {
                 let w = warns(scope, None, k);
-                assert_eq!(w.len(), 1, "{k}");
-                assert_eq!(w[0].scopes, ["in_pour"]);
+                assert_eq!(w.len(), usize::from(pour != Honours::Yes), "{k}");
+                assert!(w.iter().all(|w| w.scopes == ["in_pour"]), "{k}");
             }
             assert!(
                 warns(
@@ -5395,21 +5377,21 @@ mod tests {
         // scopes and settings that do.
         let f: RulesFile = serde_json::from_value(json!({"scoped": {"r": {"priority": 1,
             "scope": {"region": "a"},
-            "set": {"track_width_nm": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
+            "set": {"track_width_nm": 1, "vias_max": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
         .unwrap();
         let w = unreliable(&f);
-        assert_eq!(w[0].names(), ["clearance", "neck", "track_width"]);
+        assert_eq!(w[0].names(), ["clearance", "neck", "vias_max"]);
         let m = w[0].message();
         for part in [
             "rule r is scoped by region",
-            "track_width (no effect)",
-            "clearance (applied only in part, or outside that scope too)",
+            "vias_max (no effect)",
+            "clearance (a pour's fill is made without it)",
             "neck (not reliably applied)",
             "by net or class instead, and a silk or placement one by part or footprint",
         ] {
             assert!(m.contains(part), "{part:?} isn't in {m:?}");
         }
-        assert!(!m.contains("sides"), "{m}");
+        assert!(!m.contains("sides") && !m.contains("track_width"), "{m}");
     }
 
     #[test]
