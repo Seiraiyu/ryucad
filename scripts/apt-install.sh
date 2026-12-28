@@ -2,8 +2,8 @@
 # Installs Ubuntu packages on a GitHub runner without waiting for a slow
 # mirror: sh scripts/apt-install.sh <package>...
 #
-# The runners' own mirror, azure.archive.ubuntu.com, now and then sends a
-# package at tens of kB/s: the 23 MB of lavapipe took from 3 to 15 minutes,
+# A runner is given a regional mirror (azure.archive.ubuntu.com, or one of
+# EC2's), and azure's now and then sends a package at tens of kB/s: the 23 MB of lavapipe took from 3 to 15 minutes,
 # once most of a job's 25. apt's timeouts don't see that, since data keeps
 # coming, so each try has a wall-clock limit. The tries after the first go
 # to Ubuntu's own mirror and go on from what is already downloaded. Only
@@ -22,11 +22,11 @@ try=0
 for limit in $limits; do
   try=$((try + 1))
   if [ "$try" -eq 2 ]; then
-    # azure.archive.ubuntu.com -> archive.ubuntu.com, and on ARM
-    # azure.ports.ubuntu.com -> ports.ubuntu.com, in the sources and in the
-    # runner's list of mirrors.
+    # <region>.archive.ubuntu.com -> archive.ubuntu.com, and on ARM
+    # <region>.ports.ubuntu.com -> ports.ubuntu.com, in the sources and in
+    # the runner's list of mirrors.
     sudo find "$apt" -type f \( -name '*.list' -o -name '*.sources' -o -name '*mirrors*.txt' \) \
-      -exec sed -i 's#//azure\.#//#g' {} +
+      -exec sed -i -E 's#//[^/ ]+\.(archive|ports)\.ubuntu\.com#//\1.ubuntu.com#g' {} +
   fi
   # shellcheck disable=SC2016 # "$@" is the inner shell's.
   if sudo timeout -k 5 "$limit" sh -c '
@@ -39,7 +39,7 @@ for limit in $limits; do
     got=1
     break
   fi
-  echo "::warning::apt-install: try $try did not download $* within $limit s"
+  echo "::warning::apt-install: try $try for $* failed, or ran past its $limit s"
 done
 [ -n "$got" ] || { echo "::error::apt-install: could not download $*" >&2; exit 1; }
 
