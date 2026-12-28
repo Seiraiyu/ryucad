@@ -658,34 +658,75 @@ fn split_faults(workflow: &str, crates: &[String]) -> Vec<String> {
     faults
 }
 
-/// What is wrong with the release suites' two parts: every platform has
-/// both, and every cargo step is in exactly one.
-fn suite_faults(workflow: &str) -> Vec<String> {
-    let lines = job(workflow, "release-suites");
-    let mut faults = Vec::new();
-    for os in [
-        "ubuntu-latest",
-        "ubuntu-24.04-arm",
-        "macos-latest",
-        "windows-latest",
-    ] {
-        let at = format!("- os: {os}");
-        let mut numbers: Vec<&str> = lines
-            .windows(2)
-            .filter(|w| w[0].trim() == at)
-            .map(|w| w[1].trim())
-            .collect();
-        numbers.sort();
-        if numbers != ["part: 1", "part: 2"] {
-            faults.push(format!("release-suites on {os}: its parts are {numbers:?}"));
+/// Whether a release suite step whose `if:` is `when` runs in part
+/// `part` of `of` on `os`; `None` where it doesn't say which part it is
+/// in, in a form this knows.
+fn suite_runs(when: &str, os: &str, part: usize, of: usize) -> Option<bool> {
+    let (platform, own) = when.split_at(when.find("matrix.part")?);
+    let here = match platform.strip_suffix(" && ") {
+        None if platform.is_empty() => true,
+        Some("runner.os == 'macOS'") => os.starts_with("macos"),
+        Some(p) => {
+            os == p
+                .trim_matches(['(', ')'])
+                .strip_prefix("matrix.os == '")?
+                .strip_suffix('\'')?
         }
+        None => return None,
+    };
+    let own = match own.strip_prefix("matrix.part == ")? {
+        "1" => 1,
+        "2" => 2,
+        "(matrix.of == 3 && 3 || 1)" => [1, 3][usize::from(of == 3)],
+        "(matrix.of == 3 && 3 || 2)" => [2, 3][usize::from(of == 3)],
+        _ => return None,
+    };
+    Some(here && part == own)
+}
+
+/// What is wrong with the release suites' split: each platform has its
+/// parts (three on Windows, two elsewhere), and every cargo step runs in
+/// exactly one of them on each platform it runs on.
+fn suite_faults(workflow: &str) -> Vec<String> {
+    let platforms = [
+        ("ubuntu-latest", 2),
+        ("ubuntu-24.04-arm", 2),
+        ("windows-latest", 3),
+        ("macos-latest", 2),
+    ];
+    let mut want: Vec<String> = platforms
+        .iter()
+        .flat_map(|(os, of)| {
+            (1..=*of).map(move |part| format!("- {{ os: {os}, part: {part}, of: {of} }}"))
+        })
+        .collect();
+    let mut have = entries(workflow, "release-suites");
+    want.sort();
+    have.sort();
+    let mut faults = Vec::new();
+    if have != want {
+        faults.push(format!("release-suites: its parts are {have:?}"));
     }
     for (when, what) in steps(workflow, "release-suites") {
-        let first = when.ends_with("matrix.part != 2");
-        let second = when.ends_with("matrix.part != 1");
-        if what.contains("cargo ") && first == second {
+        if !what.contains("cargo ") {
+            continue;
+        }
+        let ran: Vec<Option<usize>> = platforms
+            .iter()
+            .map(|(os, of)| {
+                (1..=*of)
+                    .map(|part| suite_runs(&when, os, part, *of).map(usize::from))
+                    .sum()
+            })
+            .collect();
+        // A step for one platform runs on no other; every other step on all.
+        let one = when.contains(".os == ");
+        let total: Option<usize> = ran.iter().copied().sum();
+        if ran.iter().any(|n| n.is_none_or(|n| n > 1))
+            || total != Some(if one { 1 } else { platforms.len() })
+        {
             faults.push(format!(
-                "release-suites: a step in no one part (if: {when:?}): {what}"
+                "release-suites: a step not in exactly one part (if: {when:?}): {what}"
             ));
         }
     }
@@ -821,16 +862,37 @@ fn a_broken_split_is_caught() {
     }
     // A suite's step in both parts, and a platform with one part.
     let both = suite_faults(&broken(
-        "      - if: matrix.part != 2\n        run: cargo test -p ryukei --release --test booleans\n",
+        "      - if: matrix.part == 1\n        run: cargo test -p ryukei --release --test booleans\n",
         "      - run: cargo test -p ryukei --release --test booleans\n",
     ));
     assert!(
         both.len() == 1 && both[0].contains("--test booleans"),
         "{both:?}"
     );
-    let one =
-        suite_faults(&full.replace("          - os: macos-latest\n            part: 2\n", ""));
-    assert!(one.len() == 1 && one[0].contains("macos-latest"), "{one:?}");
+    // Left as before there was a third part, when `!= 2` meant part 1.
+    let left = suite_faults(&broken(
+        "matrix.part == 1\n        run: cargo test -p ryukei --release --test booleans\n",
+        "matrix.part != 2\n        run: cargo test -p ryukei --release --test booleans\n",
+    ));
+    assert!(
+        left.len() == 1 && left[0].contains("--test booleans"),
+        "{left:?}"
+    );
+    // In Windows' third part and in no other platform's.
+    let nowhere = suite_faults(&broken(
+        "matrix.part == (matrix.of == 3 && 3 || 1)",
+        "matrix.part == 3",
+    ));
+    assert_eq!(nowhere.len(), 1, "{nowhere:?}");
+    // A platform's part gone, and one in a shape this can't read.
+    let third = "          - { os: windows-latest, part: 3, of: 3 }\n";
+    for to in ["", "          - os: windows-latest\n            part: 3\n"] {
+        let gone = suite_faults(&broken(third, to));
+        assert!(
+            gone.len() == 1 && gone[0].contains("its parts are"),
+            "{gone:?}"
+        );
+    }
     // Clippy in every part but the second, as before there was a third.
     let clippy = once_faults(&broken("if: matrix.part == 1", "if: matrix.part != 2"));
     assert_eq!(clippy.len(), 1, "{clippy:?}");
