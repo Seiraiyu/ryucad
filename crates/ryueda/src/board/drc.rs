@@ -225,7 +225,7 @@ pub fn sort(f: &mut [Finding]) {
 fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     if a.code == b.code {
         return a.refs.cmp(&b.refs).then_with(|| {
-            if !REGIONAL.contains(&a.code) {
+            if keep_of(a.code) != Some(Keep::Regional) {
                 return std::cmp::Ordering::Equal;
             }
             let place = |f: &Finding| {
@@ -3544,11 +3544,115 @@ pub struct Dirty {
     /// `None` where unknown.
     pub(crate) moved: Option<BTreeSet<Key>>,
     /// The nets whose tracks, vias or pads changed, those of a deleted
-    /// one too (ryueda 16.H): the net rules' ([`NETWISE`]) judge them.
+    /// one too (ryueda 16.H): the net rules' ([`Keep::Netwise`]) judge them.
     pub(crate) nets: BTreeSet<String>,
+    /// Every corner and end of a track the edit changed, where it was and
+    /// where it is, by layer (ryueda 27.A): where who is whose neighbour
+    /// may have changed.
+    pub(crate) corners: BTreeSet<(super::file::CopperLayer, ryu_board::geom::Point)>,
 }
 
 impl Dirty {
+    /// Takes in what the edit changed for a rule without changing it
+    /// (ryueda 27.A): each input of [`Reads`] an edit can move from beyond
+    /// the objects it wrote. `rooms` are the last check's and this one's,
+    /// and `poured` whose `in_pour` answer changed.
+    pub(crate) fn widen(
+        &mut self,
+        built: &super::layout::Built,
+        s: &BoardShapes,
+        board: &str,
+        rooms: [&super::room::Membership; 2],
+        poured: &BTreeSet<String>,
+    ) {
+        let mut more = BTreeSet::new();
+        let mut seen: Vec<Reads> = Vec::new();
+        for &input in KEPT.iter().flat_map(|r| r.reads) {
+            if seen.contains(&input) {
+                continue;
+            }
+            seen.push(input);
+            match input {
+                // The edit's own objects, keys and islands, and what they
+                // name before and after (`live::dirty_of`); the copper near
+                // them, by those keys and `marks`; their `nets`.
+                Reads::OwnCopper
+                | Reads::OwnArt
+                | Reads::Nearby
+                | Reads::Pours
+                | Reads::Islands
+                | Reads::NetCopper => {}
+                // A change builds the state anew (`live::rules_key`).
+                Reads::Rules => {}
+                // Compared with the last check's (`lint::read`).
+                Reads::Served => {}
+                Reads::Joints => more.extend(self.joined(s, board)),
+                Reads::Rooms => more.extend(rooms[0].changed(rooms[1])),
+                Reads::InPour => more.extend(poured.iter().cloned()),
+            }
+        }
+        more.retain(|r| !self.refs.contains(r));
+        if more.is_empty() {
+            return;
+        }
+        // What a rule reads of a place it judges is judged there again too.
+        let boxes = |on: bool, b: Option<ryu_board::geom::Rect>| on.then_some(b).flatten();
+        let own = |k: &str, id: &crate::id::Id| more.contains(&format!("{board}:{k}/{id}"));
+        self.marks.extend(
+            (s.tracks
+                .iter()
+                .filter_map(|t| boxes(own("track", &t.id), t.shape.bounds())))
+            .chain((s.vias.iter()).filter_map(|v| boxes(own("via", &v.id), v.shape.bounds())))
+            .chain(
+                (s.pads.iter())
+                    .filter_map(|p| boxes(more.contains(&p.reference), p.copper.bounds())),
+            )
+            .chain(
+                (s.pours.iter())
+                    .filter(|p| own("pour", &p.id))
+                    .flat_map(|p| {
+                        p.regions
+                            .iter()
+                            .filter_map(|r| r.bounds())
+                            .collect::<Vec<_>>()
+                    }),
+            ),
+        );
+        self.keys
+            .extend(more.iter().flat_map(|r| built.keys_named(r)).cloned());
+        self.refs.extend(more);
+    }
+
+    /// The tracks with a corner or an end where a changed track has or had
+    /// one: whoever is between two of them, or no longer is, decides
+    /// whether they are neighbours (#2183).
+    fn joined(&self, s: &BoardShapes, board: &str) -> Vec<String> {
+        let Some(first) = self.corners.first() else {
+            return Vec::new();
+        };
+        let around = self
+            .corners
+            .iter()
+            .fold(ryu_board::geom::Rect::new(first.1, first.1), |r, c| {
+                r.with(c.1)
+            });
+        s.tracks
+            .iter()
+            .filter(|t| {
+                t.shape.bounds().is_some_and(|b| {
+                    b.min.x <= around.max.x
+                        && around.min.x <= b.max.x
+                        && b.min.y <= around.max.y
+                        && around.min.y <= b.max.y
+                }) && super::pairs::edges(t).iter().any(|e| {
+                    self.corners.contains(&(t.layer, e.start()))
+                        || self.corners.contains(&(t.layer, e.end()))
+                })
+            })
+            .map(|t| format!("{board}:track/{}", t.id))
+            .collect()
+    }
+
     /// Whether `at` lies within `reach` of a box the edit marked (ryueda
     /// 16.D's regional rules): every item whose copper changed is marked,
     /// before and after, so a place beyond them all sees the same copper.
@@ -3577,6 +3681,7 @@ impl Clone for Dirty {
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
             nets: self.nets.clone(),
+            corners: self.corners.clone(),
         }
     }
 }
@@ -3836,7 +3941,7 @@ impl Scope<'_> {
         refs.iter().any(|r| self.reference(r))
     }
 
-    /// Whether a net rule judges `net` ([`NETWISE`]).
+    /// Whether a net rule judges `net` ([`Keep::Netwise`]).
     pub(crate) fn net(&self, net: &str) -> bool {
         match self {
             Scope::All => true,
@@ -4941,78 +5046,327 @@ pub fn cap<F: std::borrow::Borrow<Finding>>(findings: &mut Vec<F>) -> BTreeMap<S
 /// same finding.
 pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 
-/// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
-/// findings of these codes that name nothing dirty, and judges the rest
-/// again. Every other code is the whole-board rules', made again whole.
-const SCOPED: &[Code] = &[
-    Code::RouteLayer,
-    Code::RouteCorner,
-    Code::DrcViaStyle,
-    Code::RoomOutside,
-    Code::RoomIntruder,
-    Code::DrcUnderPart,
-    Code::DrcTrackWidth,
-    Code::CopperAcuteAngle,
-    Code::DrcLayerPair,
-    Code::SmdToCorner,
-    Code::SmdNeck,
-    Code::SmdEntry,
-    Code::DrcDrill,
-    Code::DrcViaSpan,
-    Code::DrcAnnularRing,
-    Code::DrcEdgeClearance,
-    Code::DrcClearance,
-    Code::DrcMaskClearance,
-    Code::DrcMaskSliver,
-    Code::DrcMaskOnPad,
-    Code::DrcPasteForbidden,
-    Code::DrcPasteOffPad,
-    Code::SilkOverPad,
-    Code::SilkOverVia,
-    Code::DrcSameNetSpacing,
-    Code::DrcViaInPad,
-    Code::DrcHoleClearance,
-    Code::DrcCourtyardOpen,
-    Code::DrcCourtyardOverlap,
-    Code::DrcComponentSpacing,
-    Code::DrcKeepout,
-    Code::SilkOverlap,
-    Code::SilkTextSmall,
-    Code::DesignatorUnreadable,
-    Code::DesignatorUnderPart,
-    Code::SilkOffBoard,
-    Code::DrcConnectOffCentre,
-    Code::PcbIdiomApart,
-    Code::PcbOffaxisEntry,
-    Code::PcbDesignatorFar,
+/// How an edit keeps a rule's last findings (ryueda 27.A). A code with no
+/// row in [`KEPT`] is judged whole by every check, its last findings
+/// dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Those that name nothing dirty stand (ryueda 7.E), and the rule judges
+    /// what is ([`Scope::reference`], [`Scope::key`]).
+    Scoped,
+    /// The verdict turns on any copper near a place, not only on what the
+    /// finding names (ryueda 16.D). It stands while nothing it names is
+    /// dirty and its `details.at` lies beyond every mark grown by its
+    /// `details.reach_nm`; the rule judges again exactly those places
+    /// ([`Scope::near`]).
+    Regional,
+    /// The verdict turns on `details.net`'s own tracks, vias and pads alone
+    /// (ryueda 16.H): it stands for every net the edit left alone
+    /// ([`Dirty::nets`], [`Scope::net`]).
+    Netwise,
+    /// Reference splits, by the tracks judged again (ryueda 25.A,
+    /// [`super::controlled::split_dirty`]).
+    Split,
+    /// Controlled impedance, by the nets judged again (ryueda 21.C,
+    /// [`super::controlled::dirty_nets`]).
+    Impedance,
+}
+
+/// What a kept rule reads (ryueda 27.A), each of which an edit accounts
+/// for: a rule that comes to read something else adds it to its row, and
+/// what isn't here yet is added here and to [`Dirty::widen`], which doesn't
+/// build until it says where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// The copper and drills of what the finding names.
+    OwnCopper,
+    /// The silk, openings, courtyard and text of what it names.
+    OwnArt,
+    /// The other tracks at its joints: who is whose neighbour there.
+    Joints,
+    /// Copper near it, the finding naming both or marking the place.
+    Nearby,
+    /// The fills of pours.
+    Pours,
+    /// The islands and nets the copper joins.
+    Islands,
+    /// Every track, via and pad of its net.
+    NetCopper,
+    /// Which room it is in or touches.
+    Rooms,
+    /// Whether it is in a pour of its net.
+    InPour,
+    /// The rules, thresholds, classes, stackup and part data.
+    Rules,
+    /// Which part the schematic says it serves.
+    Served,
+}
+
+/// A rule whose findings an edit keeps.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeptRule {
+    pub(crate) code: Code,
+    pub(crate) keep: Keep,
+    pub(crate) reads: &'static [Reads],
+}
+
+const fn kept_rule(code: Code, keep: Keep, reads: &'static [Reads]) -> KeptRule {
+    KeptRule { code, keep, reads }
+}
+
+/// Every rule whose findings an edit keeps, how, and what it reads (ryueda
+/// 27.A): the one place that says so.
+pub(crate) const KEPT: &[KeptRule] = {
+    use Keep::*;
+    use Reads::*;
+    &[
+        // One object against its own rule.
+        kept_rule(Code::RouteLayer, Scoped, &[OwnCopper, Rooms, InPour, Rules]),
+        kept_rule(
+            Code::RouteCorner,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcViaStyle,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcTrackWidth,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcLayerPair,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::DrcDrill, Scoped, &[OwnCopper, Rules]),
+        kept_rule(Code::DrcViaSpan, Scoped, &[OwnCopper, Rules]),
+        kept_rule(Code::DrcAnnularRing, Scoped, &[OwnCopper, Rules]),
+        kept_rule(
+            Code::DrcEdgeClearance,
+            Scoped,
+            &[OwnCopper, Pours, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::SilkOffBoard, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::SilkTextSmall, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::DesignatorUnreadable, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::DrcCourtyardOpen, Scoped, &[OwnArt]),
+        kept_rule(Code::PcbDesignatorFar, Scoped, &[OwnArt, Rules]),
+        // One object against what is near it, both named.
+        kept_rule(
+            Code::CopperAcuteAngle,
+            Scoped,
+            &[OwnCopper, Joints, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcClearance,
+            Scoped,
+            &[OwnCopper, Nearby, Pours, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcSameNetSpacing,
+            Scoped,
+            &[OwnCopper, Nearby, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcHoleClearance,
+            Scoped,
+            &[OwnCopper, Nearby, Pours, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcViaInPad,
+            Scoped,
+            &[OwnCopper, Nearby, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::DrcConnectOffCentre, Scoped, &[OwnCopper, Nearby]),
+        kept_rule(
+            Code::SmdToCorner,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::SmdNeck,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::SmdEntry,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::PcbOffaxisEntry,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcMaskClearance,
+            Scoped,
+            &[OwnCopper, OwnArt, Nearby, Pours, Islands, Rules],
+        ),
+        kept_rule(
+            Code::DrcMaskSliver,
+            Scoped,
+            &[OwnArt, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::DrcMaskOnPad, Scoped, &[OwnCopper, OwnArt, Rules]),
+        kept_rule(Code::DrcPasteForbidden, Scoped, &[OwnCopper, OwnArt, Rules]),
+        kept_rule(Code::DrcPasteOffPad, Scoped, &[OwnCopper, OwnArt, Rules]),
+        kept_rule(Code::SilkOverPad, Scoped, &[OwnArt, Nearby, Rooms, Rules]),
+        kept_rule(Code::SilkOverVia, Scoped, &[OwnArt, Nearby, Rooms, Rules]),
+        kept_rule(Code::SilkOverlap, Scoped, &[OwnArt, Nearby, Rooms, Rules]),
+        kept_rule(Code::DesignatorUnderPart, Scoped, &[OwnArt, Nearby]),
+        kept_rule(Code::DrcCourtyardOverlap, Scoped, &[OwnArt, Nearby, Rules]),
+        kept_rule(
+            Code::DrcComponentSpacing,
+            Scoped,
+            &[OwnArt, Nearby, Rooms, Rules],
+        ),
+        kept_rule(
+            Code::DrcKeepout,
+            Scoped,
+            &[OwnCopper, OwnArt, Nearby, Pours],
+        ),
+        kept_rule(Code::RoomOutside, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::RoomIntruder, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(
+            Code::DrcUnderPart,
+            Scoped,
+            &[OwnCopper, OwnArt, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::PcbIdiomApart,
+            Scoped,
+            &[OwnCopper, Nearby, Rules, Served],
+        ),
+        // A place.
+        kept_rule(Code::CopperAntenna, Regional, &[OwnCopper, Nearby, Pours]),
+        kept_rule(
+            Code::CopperSliver,
+            Regional,
+            &[OwnCopper, Nearby, Pours, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::PcbDecapFar,
+            Regional,
+            &[OwnCopper, Nearby, Pours, Islands, Rules, Served],
+        ),
+        // A net.
+        kept_rule(Code::PcbDetour, Netwise, &[NetCopper, Rules]),
+        kept_rule(Code::PcbBends, Netwise, &[NetCopper, Rules]),
+        kept_rule(Code::PcbJog, Netwise, &[NetCopper, Rules]),
+        kept_rule(Code::PcbRightAngle, Netwise, &[NetCopper, Rules]),
+        kept_rule(
+            Code::DrcReferenceSplit,
+            Split,
+            &[OwnCopper, Nearby, Pours, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::ImpedanceNoData, Impedance, &[NetCopper, Pours, Rules]),
+        kept_rule(
+            Code::ImpedanceUnreachable,
+            Impedance,
+            &[NetCopper, Pours, Rules],
+        ),
+        kept_rule(
+            Code::ImpedanceOutOfRange,
+            Impedance,
+            &[NetCopper, Pours, Rules],
+        ),
+        kept_rule(Code::DrcImpedance, Impedance, &[NetCopper, Pours, Rules]),
+        kept_rule(
+            Code::DrcReferenceVoid,
+            Impedance,
+            &[NetCopper, Pours, Rules],
+        ),
+    ]
+};
+
+/// Every other code a board's rules give: judged whole by every check.
+#[cfg(test)]
+const WHOLE: &[Code] = &[
+    Code::PinUnconnected,
+    Code::NetOpen,
+    Code::NetShort,
+    Code::NetlistPointOffCopper,
+    Code::NetClaimMismatch,
+    Code::CopperContactUncertain,
+    Code::PcbRotationMixed,
+    Code::PcbPin1Inconsistent,
+    Code::PcbOffGrid,
+    Code::PcbOutOfLine,
+    Code::PcbConnectorInward,
+    Code::PcbCrowded,
+    Code::PcbAccessBlocked,
+    Code::PcbUnderPart,
+    Code::PcbViasPerNet,
+    Code::PcbSplitCrossing,
+    Code::PcbUnreferenced,
+    Code::PcbWidthForCurrent,
+    Code::PcbPlaneFragmented,
+    Code::PcbSwissCheese,
+    Code::PcbCopperImbalance,
+    Code::PcbStitchingSparse,
+    Code::PcbDesignatorStyle,
+    Code::PcbPolarityMarkMissing,
+    Code::PcbBoardTextMissing,
+    Code::BoardOutlineInvalid,
+    Code::BoardFootprintUnsupported,
+    Code::BoardEdgeCutOutside,
+    Code::DrcKeepoutHeight,
+    Code::KeepoutHeightUnknown,
+    Code::BoardTextMissingGlyph,
+    Code::BoardUnplaced,
+    Code::BoardPlacementOrphan,
+    Code::DrcHoleSpacing,
+    Code::PlacementOrientation,
+    Code::PlacementSide,
+    Code::JumperStateMismatch,
+    Code::SilkRefOverlap,
+    Code::RuleScopeUnreliable,
+    Code::PlacementConstraintUnmet,
+    Code::PlacementNoRoom,
+    Code::PourEmpty,
+    Code::PourThermalStarved,
+    Code::PourNeck,
+    Code::RouteViaCount,
+    Code::RouteTopology,
+    Code::RouteStub,
+    Code::RouteExposed,
+    Code::RouteParallel,
+    Code::ViaStub,
+    Code::DrcDelay,
+    Code::DrcPairPhase,
+    Code::DrcCreepage,
+    Code::TestpointStyle,
+    Code::TestpointMissing,
+    Code::TestpointExtra,
+    Code::SmdToPlane,
+    Code::BoardLayerEmpty,
+    Code::DrcPairGap,
+    Code::DrcPairUncoupled,
+    Code::DrcPairSkew,
+    Code::DrcLength,
+    Code::CopperDangling,
 ];
 
-/// The codes the regional rules make (ryueda 16.D): their verdicts turn
-/// on any copper near a place, not only on what they name. An edit keeps
-/// such a finding while nothing it names is dirty and its `details.at`
-/// lies beyond every mark grown by its `details.reach_nm`; the rule
-/// judges again exactly those places ([`Scope::near`]).
-pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver, Code::PcbDecapFar];
+/// How an edit keeps findings of `code`; `None` when every check judges it
+/// whole.
+pub(crate) fn keep_of(code: Code) -> Option<Keep> {
+    KEPT.iter().find(|r| r.code == code).map(|r| r.keep)
+}
 
-/// The codes the net rules make (ryueda 16.H): each finding's verdict
-/// turns on its `details.net`'s own tracks, vias and pads alone. An edit
-/// keeps those of every net it left alone ([`Dirty::nets`]) and judges
-/// the others' again ([`Scope::net`]).
-pub(crate) const NETWISE: &[Code] = &[
-    Code::PcbDetour,
-    Code::PcbBends,
-    Code::PcbJog,
-    Code::PcbRightAngle,
-];
-
-/// Whether a net rule's finding stands after an edit: see [`NETWISE`].
+/// Whether a net rule's finding stands after an edit: see [`Keep::Netwise`].
 fn kept_net(f: &Finding, d: &Dirty) -> bool {
     f.details["net"]
         .as_str()
         .is_some_and(|n| !d.nets.contains(n))
 }
 
-/// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
+/// Whether a regional finding stands after an edit: see
+/// [`Keep::Regional`]. A
 /// finding with no place never does.
 fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
     let at = match f.details["at"].as_array().map(|a| a.as_slice()) {
@@ -5030,7 +5384,7 @@ fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
 /// wasn't judged again ([`super::controlled::split_dirty`]) and nothing
 /// it names is dirty (a deleted track's is).
 fn kept_split(f: &Finding, dirty: &DirtyRefs, judged: Option<&BTreeSet<String>>) -> bool {
-    f.code == Code::DrcReferenceSplit
+    keep_of(f.code) == Some(Keep::Split)
         && !dirty.any(&f.refs)
         && judged.is_some_and(|j| !f.details["track"].as_str().is_some_and(|t| j.contains(t)))
 }
@@ -5068,10 +5422,15 @@ fn kept_off_centre(f: &Finding, dirty: &DirtyRefs) -> bool {
 /// judged again naming nothing dirty (a deleted track's net has no track
 /// left to make it dirty) (ryueda 21.C).
 fn kept_exact(f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String>>) -> bool {
-    (SCOPED.contains(&f.code) && !dirty.any(&f.refs) && kept_off_centre(f, dirty))
-        || (super::controlled::CODES.contains(&f.code)
-            && !dirty.any(&f.refs)
-            && impedance.is_some_and(|n| !f.details["net"].as_str().is_some_and(|x| n.contains(x))))
+    match keep_of(f.code) {
+        Some(Keep::Scoped) => !dirty.any(&f.refs) && kept_off_centre(f, dirty),
+        Some(Keep::Impedance) => {
+            !dirty.any(&f.refs)
+                && impedance
+                    .is_some_and(|n| !f.details["net"].as_str().is_some_and(|x| n.contains(x)))
+        }
+        _ => false,
+    }
 }
 
 /// The last check's raw findings and their entries, and its pour gaps,
@@ -5452,11 +5811,7 @@ impl PourCache {
 /// reading the finding; any other is judged by [`kept_exact`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kept {
-    scoped: bool,
-    /// A regional rule's finding (ryueda 16.D): never `scoped`.
-    regional: bool,
-    /// A net rule's (ryueda 16.H): never `scoped`.
-    net: bool,
+    keep: Option<Keep>,
     /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
     n: u8,
     h: [u64; 3],
@@ -5470,13 +5825,11 @@ impl Kept {
         // track joins are scoped (ryueda 16.D).
         let whole = f.code == Code::CopperAcuteAngle && f.details["with"] == "pour";
         let mut k = Kept {
-            scoped: SCOPED.contains(&f.code) && !whole,
-            regional: REGIONAL.contains(&f.code),
-            net: NETWISE.contains(&f.code),
+            keep: keep_of(f.code).filter(|_| !whole),
             n: 0,
             h: [0; 3],
         };
-        if !k.scoped {
+        if k.keep != Some(Keep::Scoped) {
             return k;
         }
         let to = if f.code == Code::DrcConnectOffCentre {
@@ -5512,20 +5865,18 @@ impl Kept {
         impedance: Option<&BTreeSet<String>>,
         d: &Dirty,
     ) -> bool {
-        if self.regional {
-            return kept_regional(f, dirty, d);
+        match self.keep {
+            Some(Keep::Regional) => kept_regional(f, dirty, d),
+            Some(Keep::Netwise) => kept_net(f, d),
+            Some(Keep::Scoped) => {
+                (self.n != Kept::OVER
+                    && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h)))
+                    || kept_exact(f, dirty, impedance)
+            }
+            Some(Keep::Impedance) => kept_exact(f, dirty, impedance),
+            // [`kept_split`]'s to say.
+            Some(Keep::Split) | None => false,
         }
-        if self.net {
-            return kept_net(f, d);
-        }
-        if self.scoped
-            && self.n != Kept::OVER
-            && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h))
-        {
-            return true;
-        }
-        (self.scoped || super::controlled::CODES.contains(&f.code))
-            && kept_exact(f, dirty, impedance)
     }
 }
 
@@ -7179,7 +7530,7 @@ const RULES: [Rule; 57] = [
         via_styles_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
     // Whole-board: its findings aren't kept across an edit (not in
-    // `SCOPED`), so it counts every via, not the dirty ones.
+    // `KEPT`), so it counts every via, not the dirty ones.
     |c| via_counts(&Find::whole(c.shapes), c.board, c.rules),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
@@ -7484,7 +7835,7 @@ pub(crate) fn check_with(
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
-    prev: Option<(&[Arc<Finding>], &Dirty)>,
+    prev: Option<(&[Arc<Finding>], &mut Dirty)>,
     held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
@@ -7502,12 +7853,12 @@ pub(crate) fn check_edit(
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
-    prev: Option<(Raw, &Dirty)>,
+    prev: Option<(Raw, &mut Dirty)>,
     held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
-    let (prev, last_gaps, dirty_set) = match prev {
+    let (prev, last_gaps, mut dirty_set) = match prev {
         Some(((r, i, g), d)) => (Some((r, i)), Some(g), Some(d)),
         None => (None, None, None),
     };
@@ -7525,18 +7876,28 @@ pub(crate) fn check_edit(
     };
     // The rooms each item lies in, from this check's shapes (ryueda
     // 16.E): never the held rules' last.
-    rules.rooms = Arc::new(super::room::membership(&shapes));
+    let rooms = Arc::new(super::room::membership(&shapes));
+    let last_rooms = std::mem::replace(&mut rules.rooms, rooms);
     let board = b.id.to_string();
     // What 16.F's `in_pour` and `via_style` ask, likewise from this
     // check's shapes, and only when some scope asks.
     // Held rules hold the last check's, which an edit carries.
-    let last = dirty_set.map(|d| (std::mem::take(&mut rules.facts), d));
-    rules.facts = Arc::new(super::facts::after(&rules, &shapes, &board, last));
+    let last = dirty_set
+        .as_deref()
+        .map(|d| (std::mem::take(&mut rules.facts), d));
+    let (facts, poured) = super::facts::after(&rules, &shapes, &board, last);
+    rules.facts = Arc::new(facts);
     debug_assert_eq!(
         *rules.facts,
         super::facts::of(&rules, &shapes, &board),
         "what an edit carried of who is in a pour isn't what the board says"
     );
+    if let Some(d) = dirty_set.as_deref_mut() {
+        let _s = crate::profile::stage("check.widen");
+        let rooms = [&*last_rooms, &*rules.rooms];
+        d.widen(&conn.built, &shapes, &board, rooms, &poured);
+    }
+    let dirty_set = dirty_set.map(|d| &*d);
     // Topology's drivers and terminators (ryueda 16.F), from the netlist.
     if rules.sets(|s| s.topology.is_some()) {
         rules.roles = Arc::new(super::topology::roles(p, &netlist, &board));
@@ -10576,6 +10937,39 @@ mod tests {
         for scope in [json!({"net": "c"}), json!({"kind": "smd_pad"})] {
             assert!(found(scope.clone()).is_empty(), "{scope}");
         }
+    }
+
+    /// ryueda 27.A: every code a board's rules give is judged whole or has
+    /// one row saying how an edit keeps it, and every row reads something
+    /// an edit accounts for.
+    #[test]
+    fn each_kept_code_has_one_row() {
+        let given = |c: &Code| {
+            RAISES.contains(c)
+                || crate::board::lint::is_lint(*c)
+                || super::super::controlled::CODES.contains(c)
+        };
+        for (i, r) in KEPT.iter().enumerate() {
+            assert!(
+                !KEPT[..i].iter().any(|x| x.code == r.code),
+                "{:?} twice",
+                r.code
+            );
+            assert!(given(&r.code), "{:?} is no board code", r.code);
+            assert!(!r.reads.is_empty(), "{:?} reads nothing", r.code);
+        }
+        // Impedance's rows are the codes its rule gives.
+        let impedance: Vec<Code> = (KEPT.iter())
+            .filter(|r| r.keep == Keep::Impedance)
+            .map(|r| r.code)
+            .collect();
+        assert_eq!(impedance, super::super::controlled::CODES);
+        // The rest are judged whole: a code that joins them, or leaves them
+        // for the table, is a decision made here.
+        let whole: Vec<Code> = (Code::ALL.iter().copied())
+            .filter(|c| given(c) && keep_of(*c).is_none())
+            .collect();
+        assert_eq!(whole, WHOLE, "judged whole");
     }
 
     #[test]

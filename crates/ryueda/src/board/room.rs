@@ -80,6 +80,21 @@ impl Membership {
     pub fn is_empty(&self) -> bool {
         self.by.is_empty()
     }
+
+    /// The references whose rooms aren't `now`'s (ryueda 27.A).
+    pub(crate) fn changed(&self, now: &Membership) -> Vec<String> {
+        let one = |a: &Membership, b: &Membership| -> Vec<String> {
+            (a.by.iter().filter(|(k, v)| b.by.get(*k) != Some(*v)))
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if self == now {
+            return Vec::new();
+        }
+        let mut out = one(self, now);
+        out.extend(one(now, self));
+        out
+    }
 }
 
 /// A room's area as bodies: what it covers and its edge.

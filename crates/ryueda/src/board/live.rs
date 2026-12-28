@@ -261,7 +261,7 @@ impl Live {
             let _stage = crate::profile::stage("live.recheck");
             let old = self.check().clone();
             // The copper held: nothing changed, every pour gap stands.
-            let dirty = drc::Dirty {
+            let mut dirty = drc::Dirty {
                 moved: Some(Default::default()),
                 ..drc::Dirty::default()
             };
@@ -272,7 +272,7 @@ impl Live {
                 old.conn.clone(),
                 Some((
                     (old.raw.clone(), old.index.clone(), old.gaps.clone()),
-                    &dirty,
+                    &mut dirty,
                 )),
                 Some((old.preset.clone(), old.rules.clone(), old.read.clone())),
                 None,
@@ -363,7 +363,7 @@ impl Live {
                         .objs
                         .iter()
                         .any(|o| matches!(o, super::shapes::Obj::Room(_)));
-                let prev = (!most).then_some((raw, &dirty));
+                let prev = (!most).then_some((raw, &mut dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
                 self.check = Some(Arc::new(drc::check_edit(
@@ -427,6 +427,11 @@ fn dirty_of(
                 d.nets.extend(x.tracks.iter().map(|t| t.net.clone()));
                 d.nets.extend(x.vias.iter().map(|v| v.net.clone()));
                 d.nets.extend(x.pads.iter().filter_map(|p| p.net.clone()));
+                for t in &x.tracks {
+                    let ends = super::pairs::edges(t);
+                    let ends = ends.iter().flat_map(|e| [e.start(), e.end()]);
+                    d.corners.extend(ends.map(|p| (t.layer, p)));
+                }
             }
             match o {
                 Obj::Placement(r) => {
@@ -645,6 +650,160 @@ pub(crate) mod tests {
         }
     }
     use crate::board::shapes::tests::{placed, placed_with};
+
+    /// A `placed` board with these tracks (ID, points, net's own) and
+    /// other files, one net's all.
+    fn with_tracks(
+        net: &str,
+        tracks: &[(&str, &[[i64; 2]])],
+        extra: &[(String, String)],
+    ) -> (tempfile::TempDir, Project, crate::id::Id) {
+        let mut files: Vec<(String, String)> = extra.to_vec();
+        for (id, points) in tracks {
+            files.push((
+                format!("boards/b/tracks/{id}.json"),
+                serde_json::json!({"format": 1, "kind": "ryueda.track", "layer": "bottom",
+                    "net": net, "points": points, "width_nm": 200_000})
+                .to_string(),
+            ));
+        }
+        placed_with(&files)
+    }
+
+    /// #2183: a track between two others decides whether they are
+    /// neighbours, so taken out, put back or moved, the two are judged
+    /// again though neither changed.
+    #[test]
+    fn tracks_that_become_neighbours_are_judged_again() {
+        let net = crate::board::shapes::tests::a_net(&placed().1);
+        const MM: i64 = 1_000_000;
+        let from = [30 * MM, 30 * MM];
+        let to = |x: i64, y: i64| [from, [(30 + x) * MM, (30 + y) * MM]];
+        let (a, mid, b) = (to(8, 0), to(8, 3), to(6, 6));
+        let away = [[10 * MM, 40 * MM], [18 * MM, 40 * MM]];
+        let rules = (
+            "boards/b/rules.json".to_owned(),
+            r#"{"defaults":{"acute_angle_min_mdeg":80000},"format":3,"kind":"ryueda.board-rules"}"#
+                .to_owned(),
+        );
+        let boards = [
+            with_tracks(
+                &net,
+                &[("a", &a), ("b", &b), ("m", &mid)],
+                std::slice::from_ref(&rules),
+            ),
+            with_tracks(&net, &[("a", &a), ("b", &b)], std::slice::from_ref(&rules)),
+            with_tracks(
+                &net,
+                &[("a", &a), ("b", &b), ("m", &mid)],
+                std::slice::from_ref(&rules),
+            ),
+            with_tracks(
+                &net,
+                &[("a", &a), ("b", &b), ("m", &away)],
+                std::slice::from_ref(&rules),
+            ),
+            with_tracks(&net, &[("a", &a), ("b", &b), ("m", &mid)], &[rules]),
+        ];
+        let id = &boards[0].2;
+        let acute = |c: &BoardCheck| {
+            (c.findings.iter())
+                .filter(|f| f.code == crate::error::Code::CopperAcuteAngle)
+                .count()
+        };
+        let mut live = Live::build(&boards[0].1, &boards[0].1.boards[id]).unwrap();
+        let mut found = vec![acute(live.check())];
+        for (_, p, _) in &boards[1..] {
+            assert_eq!(live.update(p, &p.boards[id]).unwrap(), Update::Edited);
+            found.push(acute(live.check()));
+            let fresh = crate::board::drc::check(p, &p.boards[id]).unwrap();
+            assert_eq!(said(live.check()), said(&fresh));
+        }
+        assert_eq!(found, [2, 1, 2, 1, 2]);
+    }
+
+    /// #2210: a pour that shrinks, grows or goes takes tracks, vias and
+    /// pads out of an `in_pour` rule and puts them under it, though none
+    /// of them changed.
+    #[test]
+    fn what_a_pour_let_go_or_took_in_is_judged_again() {
+        use crate::board::file::CopperLayer::{Bottom, Top};
+        const MM: i64 = 1_000_000;
+        let first = placed().1;
+        let id = crate::id::Id::parse("b", "board").unwrap();
+        let shapes = crate::board::shapes::build(&first, &first.boards[&id]).unwrap();
+        let pad = (shapes.pads.iter())
+            .find(|p| p.net.is_some() && p.top)
+            .expect("a pad of a net");
+        let net = pad.net.clone().unwrap();
+        let at = pad.copper.bounds().unwrap();
+        let rules = (
+            "boards/b/rules.json".to_owned(),
+            r#"{"format":3,"kind":"ryueda.board-rules","defaults":{"connect":{"style":"solid"}},
+              "scoped":{"p":{"priority":1,"scope":{"in_pour":true},
+              "set":{"edge_clearance_nm":40000000,"smd_entry":{"sides":"ends","corners":"forbid","angle":"axis"}}}}}"#
+                .to_owned(),
+        );
+        let via = (
+            "boards/b/vias/v1.json".to_owned(),
+            serde_json::json!({"format": 1, "kind": "ryueda.via", "net": net, "at": [36 * MM, 36 * MM],
+                "drill_nm": 300_000, "diameter_nm": 600_000})
+            .to_string(),
+        );
+        // A track into the pad at a slant, beside the ones under the pour.
+        let slant = (
+            "boards/b/tracks/s.json".to_owned(),
+            serde_json::json!({"format": 1, "kind": "ryueda.track", "layer": "top", "net": net,
+                "points": [[at.min.x / 2 + at.max.x / 2, at.min.y / 2 + at.max.y / 2],
+                    [at.max.x + MM, at.max.y + 2 * MM]], "width_nm": 150_000})
+            .to_string(),
+        );
+        // Both sides poured to `y`: over the pad on top, over the rest below.
+        let board = |far: Option<i64>| {
+            let mut files = vec![rules.clone(), via.clone(), slant.clone()];
+            if let Some(y) = far {
+                for (pid, layer, from) in [("pt", Top, MM), ("pb", Bottom, 25 * MM)] {
+                    let mut p = rect_pour(&net, layer, [MM, from], [49 * MM, from + y], 0);
+                    p.islands = crate::board::pour::Islands::Keep;
+                    files.push(pour_file(pid, &p));
+                }
+            }
+            with_tracks(
+                &net,
+                &[("t1", &[[33 * MM, 33 * MM], [35 * MM, 33 * MM]])],
+                &files,
+            )
+        };
+        let (big, small, none) = (board(Some(20 * MM)), board(Some(3 * MM)), board(None));
+        let edge = |c: &BoardCheck| {
+            let near = |what: &str| {
+                (c.findings.iter())
+                    .filter(|f| f.code == crate::error::Code::DrcEdgeClearance)
+                    .any(|f| f.refs.iter().any(|r| r == what) && f.details["rule"] == "rule:p")
+            };
+            [near("b:track/t1"), near("b:via/v1"), near(&pad.reference)]
+        };
+        let entry = |c: &BoardCheck| {
+            (c.findings.iter().chain(c.lint.iter().map(|f| &**f)))
+                .filter(|f| f.code == crate::error::Code::SmdEntry)
+                .count()
+        };
+        let mut live = Live::build(&big.1, &big.1.boards[&id]).unwrap();
+        assert_eq!(
+            edge(live.check()),
+            [true; 3],
+            "{:#?}",
+            live.check().findings
+        );
+        assert!(entry(live.check()) > 0);
+        for (to, inside) in [(&small, false), (&big, true), (&none, false), (&big, true)] {
+            let p = &to.1;
+            assert_eq!(live.update(p, &p.boards[&id]).unwrap(), Update::Edited);
+            let fresh = crate::board::drc::check(p, &p.boards[&id]).unwrap();
+            assert_eq!(edge(&fresh), [inside; 3]);
+            assert_eq!(said(live.check()), said(&fresh));
+        }
+    }
 
     /// Review of #1587: when nothing drawn moves, the kept state still
     /// takes the project's net names. (A rail renamed today rebuilds, so

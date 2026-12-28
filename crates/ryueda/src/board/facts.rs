@@ -13,7 +13,7 @@ use ryu_board::model::Polarity;
 use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// Whether some scope of the file asks `in_pour`, and `via_style`.
@@ -235,18 +235,20 @@ fn meet(a: &Rect, b: &Rect) -> bool {
 
 /// The facts the rules' scopes ask of the board's items.
 pub fn of(rules: &Rules, s: &BoardShapes, board: &str) -> ItemFacts {
-    after(rules, s, board, None)
+    after(rules, s, board, None).0
 }
 
 /// [`of`], given the last check's facts and what the edit since changed:
 /// `in_pour` is asked again only of what changed and of what lies near
-/// copper that did, a pour's regions among it.
+/// copper that did, a pour's regions among it. With them, every reference
+/// whose `in_pour` answer isn't the last one's (ryueda 27.A).
 pub(crate) fn after(
     rules: &Rules,
     s: &BoardShapes,
     board: &str,
     last: Option<(Arc<ItemFacts>, &Dirty)>,
-) -> ItemFacts {
+) -> (ItemFacts, BTreeSet<String>) {
+    let mut changed = BTreeSet::new();
     let (asks_in_pour, asks_via_style) = asks(&rules.file);
     let mut out = ItemFacts {
         asks_in_pour,
@@ -268,7 +270,7 @@ pub(crate) fn after(
         }
     }
     if !asks_in_pour {
-        return out;
+        return (out, changed);
     }
     // Facts nobody asked before say nothing of who is in a pour.
     let edit = match last {
@@ -286,10 +288,14 @@ pub(crate) fn after(
             .is_some_and(|b| d.marks.iter().any(|m| meet(m, &b)))
     };
     let mut say = |reference: String, inside: bool| {
-        if inside {
-            out.in_pour.insert(reference);
+        let was = if inside {
+            !out.in_pour.insert(reference.clone())
         } else {
-            out.in_pour.remove(&reference);
+            out.in_pour.remove(&reference)
+        };
+        // Said twice, an answer may come back to what it was.
+        if was != inside && edit.is_some() && !changed.remove(&reference) {
+            changed.insert(reference);
         }
     };
     // What the edit took away, and what it changed, asked again below.
@@ -341,7 +347,7 @@ pub(crate) fn after(
         });
         say(p.reference.clone(), inside);
     }
-    out
+    (out, changed)
 }
 
 #[cfg(test)]

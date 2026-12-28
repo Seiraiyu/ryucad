@@ -157,7 +157,8 @@ fn arriving(e: &Edge) -> V {
 /// each point where tracks of one net meet on a layer (end to end, or an
 /// end on another's side), its directions judged in turn round the point,
 /// each gap against the lesser rule of its two tracks. Warnings; judged
-/// where any of a join's tracks is dirty (`SCOPED`).
+/// where any of a join's tracks is dirty: `Dirty::widen` takes in
+/// whoever an edit made neighbours, or no longer (#2183).
 pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
     let n = s.n();
     let names = super::stackup::names(n);
