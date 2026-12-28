@@ -131,6 +131,20 @@ pub(super) fn ends(b: &Body, e: EdgeId) -> [Point3; 2] {
     [b.vertices[edge.start].point, b.vertices[edge.end].point]
 }
 
+/// Whether an edge is straight and a face `on` accepts meets each of its
+/// ends. A straight edge of the sheet from one side of a flange to the
+/// other, or along one, lies in that flange; this tells so from the
+/// topology alone.
+pub(super) fn ends_meet(b: &Body, e: EdgeId, on: impl Fn(FaceId) -> bool) -> bool {
+    let edge = &b.edges[e];
+    matches!(b.curves[edge.curve], Curve::Line(_))
+        && [edge.start, edge.end].iter().all(|&v| {
+            b.vertex_edges(v)
+                .iter()
+                .any(|&x| faces_of(b, x).into_iter().any(&on))
+        })
+}
+
 /// The point at the middle of an edge's interval.
 pub(super) fn middle(b: &Body, e: EdgeId) -> Point3 {
     let edge = &b.edges[e];
