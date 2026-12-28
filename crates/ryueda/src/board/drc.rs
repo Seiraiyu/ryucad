@@ -218,10 +218,26 @@ pub fn sort(f: &mut [Finding]) {
 
 /// The findings' order: by code's name, then references. A code's name is
 /// printed only when two codes differ (ryueda 21.C: printing it every
-/// comparison was most of the merge).
+/// comparison was most of the merge). Regional findings of the same
+/// references go by place, then layer (ryueda 16.H): an edit keeps one of
+/// a track's slivers and judges the next again, so the order they were
+/// made in isn't a rebuild's.
 fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     if a.code == b.code {
-        return a.refs.cmp(&b.refs);
+        return a.refs.cmp(&b.refs).then_with(|| {
+            if !REGIONAL.contains(&a.code) {
+                return std::cmp::Ordering::Equal;
+            }
+            let place = |f: &Finding| {
+                let at = |k: usize| f.details["at"][k].as_i64();
+                (at(0), at(1))
+            };
+            place(a).cmp(&place(b)).then_with(|| {
+                a.details["layer"]
+                    .as_str()
+                    .cmp(&b.details["layer"].as_str())
+            })
+        });
     }
     (json!(a.code).as_str().unwrap_or_default(), &a.refs)
         .cmp(&(json!(b.code).as_str().unwrap_or_default(), &b.refs))
@@ -11797,6 +11813,27 @@ mod tests {
         assert_eq!(m.findings[0].code, Code::DrcDrill);
         assert_eq!(m.lint.len(), 1);
         assert_eq!(m.lint[0].code, Code::PcbJog);
+    }
+
+    /// A track's slivers fold in the order of their places, whichever of
+    /// them an edit kept (ryueda 16.H).
+    #[test]
+    fn a_kept_sliver_folds_where_a_rebuild_puts_it() {
+        let at = |x: i64| {
+            Arc::new(finding(
+                Code::CopperSliver,
+                Severity::Warning,
+                "b",
+                vec!["b:track/t".into()],
+                format!("at {x}"),
+                json!({"at": [x, 0], "layer": "top"}),
+            ))
+        };
+        let fresh = unique_arcs(&[at(1), at(2), at(3)]);
+        // The far two kept, the near one judged again.
+        let live = unique_arcs(&merge_sorted(vec![at(2), at(3)], vec![at(1)]));
+        assert_eq!(json!(*live[0]), json!(*fresh[0]));
+        assert_eq!(live[0].message, "at 1");
     }
 
     #[test]

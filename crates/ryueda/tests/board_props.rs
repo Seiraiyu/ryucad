@@ -1991,6 +1991,33 @@ fn live_equals_a_rebuild_after_every_edit() {
                 last = said(&fresh);
                 assert_eq!(said(live.check()), last, "seed {seed} step {step}: lint's");
             }
+            // And what a rule may read besides copper and parts: holes, the
+            // stackup, the rules, lint's settings and files deleted by hand,
+            // three in a row on a stream of its own. Taken back after, so
+            // the sequences above stay on the board they were on.
+            if step % 4 == 2 {
+                let kept = files.clone();
+                let mut ro = r ^ 0x6f74_6865;
+                for k in 0..4 {
+                    let before = files.clone();
+                    if k < 3 {
+                        board_gen::edit(&mut files, &spec, 17, &mut ro);
+                    } else {
+                        files = kept.clone();
+                    }
+                    let p = carry(&carried, &before, &files, &Default::default());
+                    carried = p.clone();
+                    let b = &p.boards[&id];
+                    live.update(&p, b).unwrap();
+                    let fresh = ryueda::board::drc::check(&p, b).unwrap();
+                    last = said(&fresh);
+                    assert_eq!(
+                        said(live.check()),
+                        last,
+                        "seed {seed} step {step}: other edit {k}"
+                    );
+                }
+            }
             // ryueda 15.B: every fourth step, a via's or track's net
             // changed alone (the claim-only path), on a stream of its own
             // so the sequences above are as they were.

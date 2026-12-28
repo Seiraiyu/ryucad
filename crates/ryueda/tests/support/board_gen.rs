@@ -1284,7 +1284,12 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// or, where the parts are jumpers, a component's jumper state set or
 /// cleared (a design edit). Or what board lint judges (ryueda 16.H; 16,
 /// drawn only when asked for by name): a track's middle drawn as square
-/// teeth 3 mm deep, or a designator shown 5 mm off its part. Nothing to edit leaves the files as they are.
+/// teeth 3 mm deep, or a designator shown 5 mm off its part. Or what a rule
+/// may read besides copper and parts (ryueda 16.H; 17, drawn only when
+/// asked for by name): a hole put on a track or a part, or taken away; a
+/// stackup's core made thicker; the board's rules or its lint settings
+/// changed; or a pour's, placement's, track's or the rules' file deleted by
+/// hand. Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -1570,6 +1575,107 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
             v.as_object_mut().unwrap().remove("format");
             v.as_object_mut().unwrap().remove("kind");
             put_in(files, &t, "ryueda.track", v);
+        }
+        17 => {
+            let bare = |mut v: Value| {
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                v
+            };
+            match next(r) % 6 {
+                0 | 1 => {
+                    let holes = under(files, "holes");
+                    if next(r).is_multiple_of(3)
+                        && let Some(h) = pick(&holes, r)
+                    {
+                        files.remove(&h);
+                        return;
+                    }
+                    let at = if next(r).is_multiple_of(2) {
+                        pick(&tracks, r).map(|t| json_of(files, &t)["points"][0].clone())
+                    } else {
+                        pick(&under(files, "placements"), r)
+                            .map(|p| json_of(files, &p)["at"].clone())
+                    };
+                    let Some(at) = at else { return };
+                    let (x, y) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+                    let mut hole = json!({"at": [x + shift(r, MM / 2), y + shift(r, MM / 2)],
+                        "drill_nm": 600 * UM});
+                    if next(r).is_multiple_of(2) {
+                        hole["plated"] = json!(true);
+                        hole["pad_nm"] = json!(MM);
+                    }
+                    let id = format!("h{}", next(r) % 100_000);
+                    put_in(
+                        files,
+                        &format!("boards/main/holes/{id}.json"),
+                        "ryueda.hole",
+                        hole,
+                    );
+                }
+                2 => {
+                    let mut v = bare(json_of(files, "boards/main/board.json"));
+                    if !v["stackup"].is_object() {
+                        let st = ryueda::board::stackup::even(
+                            &ryueda::board::preset::JLC_2L,
+                            s.layers.max(2),
+                        );
+                        v["stackup"] = serde_json::to_value(st.unwrap()).unwrap();
+                    }
+                    let l = v["stackup"]["layers"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|l| l["kind"] == "dielectric")
+                        .unwrap();
+                    l["thickness_nm"] = json!(l["thickness_nm"].as_i64().unwrap() + 50 * UM);
+                    put_in(files, "boards/main/board.json", "ryueda.board", v);
+                }
+                3 => {
+                    let path = "boards/main/rules.json";
+                    let mut v = if files.contains_key(path) {
+                        bare(json_of(files, path))
+                    } else {
+                        json!({})
+                    };
+                    let um = 100 + 50 * (next(r) % 5) as i64;
+                    v["defaults"]["clearance_nm"] = json!(um * UM);
+                    put_in(files, path, "ryueda.board-rules", v);
+                }
+                4 => {
+                    let path = "boards/main/lint.json";
+                    if files.remove(path).is_none() {
+                        // The first length of each rule, halved.
+                        let mut params = serde_json::Map::new();
+                        for l in ryueda::board::lint::RULES {
+                            if let Some(p) = l.params.iter().find(|p| p.unit == "nm") {
+                                params.insert(
+                                    l.rule.code.to_owned(),
+                                    json!({p.name: (p.default / 2).max(p.min)}),
+                                );
+                            }
+                        }
+                        put_in(
+                            files,
+                            path,
+                            ryueda::board::lint::KIND,
+                            json!({"params": params}),
+                        );
+                    }
+                }
+                _ => {
+                    let from = match next(r) % 4 {
+                        0 => under(files, "pours"),
+                        1 => under(files, "placements"),
+                        2 => tracks,
+                        _ => vec!["boards/main/rules.json".to_owned()],
+                    };
+                    if let Some(f) = pick(&from, r) {
+                        files.remove(&f);
+                    }
+                }
+            }
         }
         15 => match next(r) % 3 {
             0 => {
