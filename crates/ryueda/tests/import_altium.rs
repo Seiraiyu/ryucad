@@ -846,3 +846,146 @@ fn a_split_parts_board_id_may_name_another_sheets_unit() {
         assert_eq!(parts, 4, "{uid}: the board's own U1 beside the schematic's");
     }
 }
+
+/// A file of project `root` that is JSON, edited and written back.
+fn edited(root: &std::path::Path, file: &str, f: impl FnOnce(&mut serde_json::Value)) {
+    let p = root.join(file);
+    let mut v = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    f(&mut v);
+    std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+}
+
+/// A board imported before a split part's ID was found on any of its
+/// sheets holds the part twice; an update drops the board's own (ryueda
+/// 25.C, #1396). The import that made the two is written here by a board
+/// naming U1 by an ID no sheet holds. Untouched, the extra part goes and
+/// its placement is the schematic's part's; a placement moved since is
+/// kept as an orphan and not carried over (question 2557); the extra
+/// part itself edited is refused, with the command past it.
+#[test]
+fn updates_drop_the_extra_part() {
+    for case in ["untouched", "moved", "edited"] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::split(src.path(), "\\SMAIN\\GONE", 500);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{case}: {v}");
+        // U1's two components, and the board's placement of the extra.
+        let u1s = || -> Vec<String> {
+            let mut out = Vec::new();
+            for b in std::fs::read_dir(root.join("blocks")).unwrap() {
+                let dir = b.unwrap().path().join("components");
+                for f in std::fs::read_dir(&dir).into_iter().flatten() {
+                    let f = f.unwrap().path();
+                    let c: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+                    if c["refdes"].as_str().unwrap().starts_with('U') {
+                        out.push(
+                            f.strip_prefix(&root)
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .replace('\\', "/"),
+                        );
+                    }
+                }
+            }
+            out.sort();
+            out
+        };
+        let placements = || -> BTreeSet<String> {
+            let board = std::fs::read_dir(root.join("boards")).unwrap();
+            board
+                .flat_map(|b| std::fs::read_dir(b.unwrap().path().join("placements")).unwrap())
+                .map(|f| {
+                    let f = f.unwrap().path();
+                    f.strip_prefix(&root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/")
+                })
+                .collect()
+        };
+        let before = u1s();
+        assert_eq!(before.len(), 2, "{case}: U1 twice: {before:?}");
+        // The extra part's placement: the component in the design's root,
+        // so its file is the component's own ID.
+        let own = |c: &String| {
+            let id = c.rsplit('/').next().unwrap().to_owned();
+            placements()
+                .into_iter()
+                .find(|p| p.ends_with(&format!("/{id}")))
+        };
+        let (extra, place) = before
+            .iter()
+            .find_map(|c| Some((c.clone(), own(c)?)))
+            .unwrap_or_else(|| panic!("{case}: {before:?} {:?}", placements()));
+        let old =
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(root.join(&place)).unwrap())
+                .unwrap();
+        match case {
+            "moved" => edited(&root, &place, |v| {
+                v["at"][0] = serde_json::json!("9mm");
+            }),
+            "edited" => edited(&root, &extra, |v| v["refdes"] = serde_json::json!("U99")),
+            _ => {}
+        }
+        altium_project::split(src.path(), "\\SMAIN\\UPWR", 500);
+        let mut u = ryueda(&root, &["import", "update", "split"]);
+        if case == "edited" {
+            assert_eq!(u["error"]["code"], "net_not_found", "{case}: {u}");
+            assert_eq!(u["error"]["details"]["kept"], serde_json::json!([extra]));
+            let way = format!("ryueda import update split --take source {extra}");
+            for said in [&u["error"]["message"], &u["error"]["details"]["hint"]] {
+                assert!(said.as_str().unwrap().contains(&way), "{case}: {u}");
+            }
+            assert_eq!(u1s(), before, "{case}: nothing written");
+            // The dry run refuses alike.
+            let dry = ryueda(&root, &["--dry-run", "import", "update", "split"]);
+            assert_eq!(
+                dry["error"]["details"]["kept"],
+                u["error"]["details"]["kept"]
+            );
+            // The command given completes it.
+            u = ryueda(&root, &way.split(' ').skip(1).collect::<Vec<_>>());
+        }
+        assert_eq!(u["ok"], true, "{case}: {u}");
+        assert_eq!(u1s().len(), 1, "{case}: U1 once: {u}");
+        assert!(
+            !root.join(&extra).exists(),
+            "{case}: the board's own is gone"
+        );
+        let conflicts: Vec<&str> = u["result"]["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["details"]["path"].as_str().unwrap())
+            .collect();
+        let want: &[&str] = match case {
+            "moved" => &[&place],
+            "edited" => &[&extra],
+            _ => &[],
+        };
+        assert_eq!(conflicts, want, "{case}: {u}");
+        // The schematic's U1 is placed where the source places it.
+        let id = u1s()[0].rsplit('/').next().unwrap().to_owned();
+        let now = placements();
+        let of_u1 = now
+            .iter()
+            .find(|p| p.ends_with(&format!(".{id}")))
+            .unwrap_or_else(|| panic!("{case}: {now:?}"));
+        let new: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(of_u1)).unwrap()).unwrap();
+        assert_eq!(new["at"], old["at"], "{case}: {new}");
+        // What is left of the old placement: nothing, or the moved one,
+        // an orphan.
+        assert_eq!(now.contains(&place), case == "moved", "{case}: {now:?}");
+        let drc = ryueda(&root, &["check"]);
+        assert_eq!(
+            drc.to_string().contains("board_placement_orphan"),
+            case == "moved",
+            "{case}: {drc}"
+        );
+    }
+}

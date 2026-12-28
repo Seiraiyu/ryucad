@@ -124,6 +124,11 @@ pub const COMMON: &[Key] = &[
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
     key(
+        "kept",
+        Arr,
+        "The files edited here and kept that a refused import update's faults are in; `hint` says the way past them (ryueda 25.C).",
+    ),
+    key(
         "net_name",
         Kind::Str,
         "The flattened name of the net `net` names by its ID (ryueda 18.B).",

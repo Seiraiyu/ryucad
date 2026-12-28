@@ -688,16 +688,15 @@ pub fn update_with(
             let added_errors =
                 crate::write::added_errors(&session.project().faults(), &after.faults());
             if !added_errors.is_empty() {
-                return Err(crate::write::refused(
-                    &format!("import update {id}"),
-                    &added_errors,
-                ));
+                let e = crate::write::refused(&format!("import update {id}"), &added_errors);
+                return Err(over_kept(e, &id, &kept, &conflicts));
             }
             after_faults(&after)
         } else {
             job.writing();
             let _s = crate::profile::stage("import.commit");
-            crate::write::commit_with(session, &format!("import update {id}"), w, blobs)?;
+            crate::write::commit_with(session, &format!("import update {id}"), w, blobs)
+                .map_err(|e| over_kept(e, &id, &kept, &conflicts))?;
             after_faults(session.project())
         }
     };
@@ -717,6 +716,62 @@ pub fn update_with(
         "notes": notes.notes_json(),
         "faults": crate::fault::list(&faults),
     }))
+}
+
+/// An update's refusal `e`, saying which of the files kept as ours its
+/// faults are in and the way past it (ryueda 25.C, #1396): a file edited
+/// here that needs something the source dropped (a component on nets the
+/// source no longer has). A file both sides changed can take the source's
+/// version, by the command given; one only edited here has none newer to
+/// take, and is edited. A refusal in no kept file is as it was.
+fn over_kept(e: Error, id: &Id, kept: &[String], conflicts: &[crate::fault::Fault]) -> Error {
+    let at: std::collections::BTreeSet<&str> = e
+        .details
+        .get("faults")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["details"]["path"].as_str())
+        .collect();
+    let taken: Vec<&str> = conflicts
+        .iter()
+        .filter(|c| c.error.details["taken"] == false)
+        .filter_map(|c| c.error.details["path"].as_str())
+        .filter(|p| at.contains(p))
+        .collect();
+    let edited: Vec<&str> = kept
+        .iter()
+        .map(String::as_str)
+        .filter(|p| at.contains(p) && !taken.contains(p))
+        .collect();
+    let mut ways = Vec::new();
+    if !taken.is_empty() {
+        ways.push(format!(
+            "`ryueda import update {id} --take source {}` takes the source's version",
+            taken.join(" ")
+        ));
+    }
+    if !edited.is_empty() {
+        ways.push(format!(
+            "edit {} to use what the source still has",
+            edited.join(", ")
+        ));
+    }
+    if ways.is_empty() {
+        return e;
+    }
+    let files = [taken, edited].concat();
+    let mut out = Error::new(
+        e.code,
+        format!(
+            "{}; the source dropped what a file edited here and kept needs ({}): {}",
+            e.message,
+            files.join(", "),
+            ways.join("; ")
+        ),
+    );
+    out.details = e.details;
+    out.with("kept", &files).with("hint", ways.join("; "))
 }
 
 /// Whether the source plans every file as the record says it wrote it
