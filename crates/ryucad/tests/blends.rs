@@ -240,7 +240,9 @@ fn a_bosss_foot_filled() {
 
 /// #1782 through the protocol: a slot's rim of R5 half circles, 10 mm
 /// tall, rounded at 3 mm (past half the arcs' radius) against Pappus,
-/// then at 5 mm (the arcs' own radius), refused with a hint.
+/// then just below their radius, refused with a hint that says what to
+/// use, past it, and at it, where the fillets of both sides would meet
+/// along the middle and leave no top: an overflow (#1826).
 #[test]
 fn a_rim_rounded_past_half_its_arcs_and_at_their_radius() {
     let (_dir, mut s) = project();
@@ -280,21 +282,89 @@ fn a_rim_rounded_past_half_its_arcs_and_at_their_radius() {
     let (area, d0) = corner(rr);
     let want = h * (2.0 * big * l + PI * big * big) - area * (2.0 * l + 2.0 * PI * (big - d0));
     near(volume(&mut s, "f", "e"), want, 1e-5);
-    let e = call(
+    for (r, reason, says) in [
+        (
+            4.9995,
+            "radius_too_large",
+            Some("use exactly 5 mm, or 4.998 mm or less"),
+        ),
+        (
+            5.5,
+            "radius_too_large",
+            Some("(5.5 mm) is larger than this arc's (5 mm)"),
+        ),
+        (5.0, "overflow", None),
+    ] {
+        must(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "f", "radius": r}),
+        );
+        let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
+        let f = &e.details["parts"][0]["features"][2]["error"];
+        assert_eq!(
+            (f["code"].as_str(), f["details"]["reason"].as_str()),
+            (Some("blend_failed"), Some(reason)),
+            "{r}: {f}"
+        );
+        if let Some(says) = says {
+            let hint = f["details"]["hint"].as_str().expect("a hint");
+            assert!(hint.contains(says), "{r}: {hint}");
+        }
+    }
+}
+
+/// #1825 through the protocol: a 40 × 20 plate with four R5 corners, 10
+/// mm tall, its rim rounded at the corners' own radius, against Pappus.
+#[test]
+fn a_rim_rounded_at_its_corners_own_radius() {
+    let (_dir, mut s) = project();
+    let (w, l, big, h) = (40.0, 20.0, 5.0, 10.0);
+    add(&mut s, json!({"type": "sketch", "id": "s"}));
+    // Round from the bottom side: each side's two ends, then the arc to
+    // the next side about the corner's centre.
+    let ends = [
+        ([big, 0.0], [w - big, 0.0], [w - big, big]),
+        ([w, big], [w, l - big], [w - big, l - big]),
+        ([w - big, l], [big, l], [big, l - big]),
+        ([0.0, l - big], [0.0, big], [big, big]),
+    ];
+    let mut ops = Vec::new();
+    for (i, (a, b, c)) in ends.iter().enumerate() {
+        for (id, at) in [("a", a), ("b", b), ("c", c)] {
+            ops.push(json!({"op": "add", "id": format!("{id}{i}"), "type": "point", "at": at}));
+        }
+    }
+    for i in 0..4 {
+        let next = format!("a{}", (i + 1) % 4);
+        let (a, b, c) = (format!("a{i}"), format!("b{i}"), format!("c{i}"));
+        ops.push(json!({"op": "add", "id": format!("l{i}"), "type": "line", "start": a, "end": b}));
+        ops.push(json!({"op": "add", "id": format!("r{i}"), "type": "arc", "center": c, "start": b, "end": next}));
+    }
+    must(
         &mut s,
-        "feature.edit",
-        json!({"part": "p", "id": "f", "radius": 5}),
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": ops}),
     );
-    assert!(e.is_ok(), "{e:?}");
-    let e = call(&mut s, "rebuild", json!({"part": "p"})).unwrap_err();
-    let f = &e.details["parts"][0]["features"][2]["error"];
-    assert_eq!(
-        (f["code"].as_str(), f["details"]["reason"].as_str()),
-        (Some("blend_failed"), Some("radius_too_large")),
-        "{f}"
+    add(
+        &mut s,
+        json!({"type": "extrude", "id": "e", "sketch": "s", "extent": {"length": h}}),
     );
-    let hint = f["details"]["hint"].as_str().expect("a hint");
-    assert!(hint.contains("reaches this arc's (5 mm)"), "{hint}");
+    let top = edge(
+        &body(&mut s, "e"),
+        "e",
+        [0.005, 0.0, 0.01],
+        [0.035, 0.0, 0.01],
+    );
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "f", "radius": 5, "edges": [top]}),
+    );
+    let [w, l, big, h] = [w, l, big, h].map(|x| x * 1e-3);
+    let (area, d0) = corner(big);
+    let runs = 2.0 * (w + l - 4.0 * big);
+    let want = h * (w * l - (4.0 - PI) * big * big) - area * (runs + 2.0 * PI * (big - d0));
+    near(volume(&mut s, "f", "e"), want, 1e-5);
 }
 
 /// #1786's squircle a fifth its size (R40 sides, R3.85 corners, 18.2 mm
