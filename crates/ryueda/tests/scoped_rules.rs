@@ -515,6 +515,27 @@ fn every_setting_follows_every_scope_its_objects_know() {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// A class's edge clearance is its holes' too, with no scoped rule, both
+/// when it asks for more than the board and when it asks for less.
+#[test]
+fn a_classs_edge_clearance_is_its_holes_too() {
+    let mut f = fixture("buck-board");
+    let mut found = |rules: Value| {
+        f.rules = rules;
+        let said = f.said(None);
+        let edge = said.iter().filter(|x| x.0 == "DrcEdgeClearance");
+        let (holes, copper): (Vec<_>, Vec<_>) = edge.partition(|x| x.1[0].ends_with("#hole"));
+        (copper.len(), holes.len())
+    };
+    let power = |nm: i64| json!({"power": {"edge_clearance_nm": nm}});
+    assert_eq!(found(json!({"classes": {"power": {}}})), (0, 0));
+    // More than the board: each pad and via too near, and its hole.
+    assert_eq!(found(json!({"classes": power(3 * MM)})), (23, 13));
+    // Less than the board: only what is of no class is still too near.
+    let less = json!({"defaults": {"edge_clearance_nm": 3 * MM}, "classes": power(MM / 2)});
+    assert_eq!(found(less), (2, 1));
+}
+
 /// A setting no scoped rule may hold is refused when the file loads, and
 /// what the table leaves out says why.
 #[test]
