@@ -1122,6 +1122,11 @@ impl Branch<'_> {
                 + rows[2].cross(rows[0]) * rhs[1]
                 + rows[0].cross(rows[1]) * rhs[2])
                 / det;
+            // A diverging step overflows: refused like a singular one,
+            // before a pipe is asked for the foot of no point (#2197).
+            if !dx.length().is_finite() {
+                return Err(Failure::Uncertain);
+            }
             x += dx;
             if dx.length() <= 1e-15 * (1.0 + x.to_vector().length()) {
                 break;
@@ -2184,6 +2189,50 @@ mod tests {
         }
         // Closed: it ends where it starts.
         assert!(f.curve.point(d0).distance(f.curve.point(d1)) <= f.tolerance);
+    }
+
+    #[test]
+    fn a_step_that_overflows_is_uncertain() {
+        // #2197: a straight pipe along x on the plane z = 0, and a plane
+        // tilted by 1e-310 from the one square to the pipe's foot. The
+        // three rows' determinant is that tilt, neither zero nor infinite,
+        // and the step across it overflows. Taken, it asked the pipe for
+        // the foot of no point, which it has none of.
+        let knots = crate::geom::KnotVector::clamped(3, &[0.0, 1.0], &[4, 4]).unwrap();
+        let points = (0..4)
+            .map(|i| Point3::new(f64::from(i), 0.0, 1.0))
+            .collect();
+        let spine = crate::geom::NurbsCurve::new(knots, points, None).unwrap();
+        let pipe = Pipe::new(
+            Curve::Nurbs(std::sync::Arc::new(spine)),
+            1.0,
+            Surface::Plane(Plane::new(Frame::WORLD)),
+        )
+        .unwrap();
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vector3::new(0.0, 1e-310, 1.0), x).unwrap(),
+        ));
+        let ps = Surface::Pipe(std::sync::Arc::new(pipe));
+        let surfaces = [&ps, &plane];
+        // unmetered: a unit test
+        let meter = Meter::free();
+        let branch = Branch {
+            surfaces,
+            imps: surfaces.map(Side::of),
+            meter: &meter,
+        };
+        let sample = |s: f64| Sample {
+            s,
+            p: Point3::new(1.5 + s, 0.0, 3.0),
+            d: x,
+            uv: [Point2::new(0.5, 0.0), Point2::new(0.0, 0.0)],
+            duv: [Vector2::new(1.0, 0.0); 2],
+        };
+        assert!(matches!(
+            branch.between(&sample(-1e-3), &sample(1e-3)),
+            Err(Failure::Uncertain)
+        ));
     }
 
     #[test]
