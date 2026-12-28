@@ -198,7 +198,10 @@ fn justified(
     if words.is_empty() {
         return at;
     }
-    let [w, h] = crate::board::text::drawn_size(g.arg(0, "the text").unwrap_or(""), size_nm);
+    let [w, h] = crate::board::text::drawn_size(
+        super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")),
+        size_nm,
+    );
     let dx = if words.contains(&"left") {
         w / 2
     } else if words.contains(&"right") {
@@ -932,7 +935,8 @@ pub fn map(
             field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
                 layer: fl.layer.clone(),
                 shape: Shape::Text {
-                    text: g.arg(0, "the text").unwrap_or("").to_owned(),
+                    text: super::footprint::drawn_text(g.arg(0, "the text").unwrap_or(""))
+                        .to_owned(),
                     at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm),
                     rotation_mdeg: fl.rotation_mdeg,
                     size_nm: fl.size_nm,
@@ -1726,6 +1730,40 @@ mod tests {
             .map(|n| n.0.error.details["item"].as_str().unwrap())
             .collect();
         assert_eq!(said, ["h3:1"]);
+    }
+
+    #[test]
+    fn a_texts_last_line_break_starts_no_line() {
+        // lpddr4-test-board's copper reads "LPDDR4 Test Board\n": KiCad
+        // draws one line, centred on its place; an empty second line
+        // lifted ours by half a line's pitch (ryueda 25.B).
+        let text = |name: &str, string: &str| {
+            format!(
+                r#"(gr_text "{string}" (at 10 5) (layer "F.Cu") (uuid "{name}") (effects (font (size 1 1) (thickness 0.15)) (justify left)))"#
+            )
+        };
+        let items = [
+            text("one", "AB"),
+            text("end", r"AB\n"),
+            text("two", r"AB\nCD"),
+            text("gap", r"AB\n\n"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        let of = |uuid: &str| {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            match &g.shape {
+                Shape::Text { text, at, .. } => (text.clone(), *at),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(of("one").0, "AB");
+        assert_eq!(of("end"), of("one"));
+        assert_eq!(of("two").0, "AB\nCD");
+        // Only the last break goes: the line before it is a line.
+        assert_eq!(of("gap").0, "AB\n");
     }
 
     #[test]

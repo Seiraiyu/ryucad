@@ -2026,6 +2026,36 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     (opens, shorts)
 }
 
+/// The texts drawn on copper layer `layer` of an imported board: each
+/// one's string, centre and character size, in its file's order by name.
+fn copper_texts(root: &Path, board: &str, layer: &str) -> Vec<(String, [i64; 2], [i64; 2])> {
+    let mut files: Vec<PathBuf> =
+        std::fs::read_dir(root.join("boards").join(board).join("drawings"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+    files.sort();
+    files
+        .iter()
+        .map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap())
+        .filter(|d| d["type"] == "text" && d["layer"] == format!("copper.{layer}"))
+        .map(|d| {
+            let two = |k: &str| serde_json::from_value::<[i64; 2]>(d[k].clone()).unwrap();
+            assert_eq!(
+                d["rotation_mdeg"], 0,
+                "a turned copper text has no box here"
+            );
+            (
+                d["text"].as_str().unwrap().to_owned(),
+                two("at"),
+                two("size_nm"),
+            )
+        })
+        .collect()
+}
+
 /// Copper layers whose Gerber differs from KiCad's for a known reason,
 /// printed rather than asserted: (project, KiCad layer, the issues).
 const KNOWN_GERBER: &[(&str, &str, &str)] = &[
@@ -2408,6 +2438,45 @@ fn pinned_projects_against_kicad() {
                             r.ink[py * r.w + px] = false;
                         }
                     }
+                }
+            }
+            // A copper text (#2052) is judged by its place, not its strokes:
+            // ryueda's stroke font isn't KiCad's. Its box, where ours is
+            // drawn, must hold ink of both, starting, topping and ending
+            // within a third of a character of each other; then the box is
+            // left out, so ink of a text outside it still fails below.
+            for (text, at, size) in copper_texts(&root, &board, &our_layer(layer)) {
+                let [tw, th] = ryueda::board::text::drawn_size(&text, size);
+                let (hw, hh) = ((tw + size[0]) / 2, (th + size[1]) / 2);
+                let px = |x: i64| ((x - minx) as f64 / npp).max(0.0) as usize;
+                let py = |y: i64| ((maxy - y) as f64 / npp).max(0.0) as usize;
+                let cols = px(at[0] - hw)..px(at[0] + hw).min(w);
+                let rows = py(at[1] + hh)..py(at[1] - hh).min(h);
+                // Its ink's left, right, top and bottom, in mm of the board.
+                let mut ink = [None::<[f64; 4]>; 2];
+                for (r, ink) in [&mut ours, &mut theirs].into_iter().zip(&mut ink) {
+                    for y in rows.clone().filter(|y| *y < r.h) {
+                        for x in cols.clone().filter(|x| *x < r.w) {
+                            if !std::mem::take(&mut r.ink[y * r.w + x]) {
+                                continue;
+                            }
+                            let (mx, my) = (
+                                (minx as f64 + (x as f64 + 0.5) * npp) / 1e6,
+                                (maxy as f64 - (y as f64 + 0.5) * npp) / 1e6,
+                            );
+                            let b = ink.get_or_insert([mx, mx, my, my]);
+                            *b = [b[0].min(mx), b[1].max(mx), b[2].max(my), b[3].min(my)];
+                        }
+                    }
+                }
+                println!("{name}: {layer}: text {text:?} left, right, top, bottom: {ink:.2?}");
+                let third = size[1] as f64 / 3e6;
+                let placed = matches!(ink, [Some(a), Some(b)]
+                    if [0, 2, 3].iter().all(|k| (a[*k] - b[*k]).abs() <= third));
+                if !placed {
+                    failed.push(format!(
+                        "{name}: {layer}: text {text:?} isn't where KiCad draws it: {ink:.2?}"
+                    ));
                 }
             }
             let c = compare(&ours, &theirs);
