@@ -3,12 +3,13 @@
 # mirror: sh scripts/apt-install.sh <package>...
 #
 # A runner is given a regional mirror (azure.archive.ubuntu.com, or one of
-# EC2's), and azure's now and then sends a package at tens of kB/s: the 23 MB of lavapipe took from 3 to 15 minutes,
-# once most of a job's 25. apt's timeouts don't see that, since data keeps
-# coming, so each try has a wall-clock limit. The tries after the first go
-# to Ubuntu's own mirror and go on from what is already downloaded. Only
-# downloading is ever cut short, never dpkg. If every try runs out, this
-# fails, and so does the job: its tests must not run without the package.
+# EC2's), and azure's now and then sends a package at tens of kB/s: the 23 MB
+# of lavapipe took from 3 to 15 minutes, once most of a job's 25. apt's
+# timeouts don't see that, since data keeps coming, so each try has a
+# wall-clock limit. The tries after the first go to Ubuntu's own mirror and
+# go on from what is already downloaded. Only downloading is ever cut short,
+# never dpkg. If every try runs out, this fails, and so does the job: its
+# tests must not run without the package.
 set -eu
 
 [ $# -gt 0 ] || { echo "usage: apt-install.sh <package>..." >&2; exit 2; }
