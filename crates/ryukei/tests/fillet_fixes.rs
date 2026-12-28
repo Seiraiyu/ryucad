@@ -1684,3 +1684,87 @@ fn a_rim_whose_own_spline_has_a_sliver() {
     let o = fillet_at(&far, upright, r).unwrap();
     assert!(check(&o).is_empty());
 }
+
+/// A fillet doesn't depend on where the body is (#1952): the tilted
+/// family's prisms, 15 to 30 mm across, rounded upright at the origin and
+/// under two placements each, turned about any axis and up to 100 m off.
+/// Each builds or refuses alike, to the same entities by name, the closed
+/// form's volume and no crossing faces. The mesher may halve the rims once
+/// more at one place than at another about the same spine: up to 2.8 times
+/// the triangles, where a seam's sliver took 9 to 61. `jobs` are cases of
+/// the eleven and their radii over the rim's least curvature radius.
+fn placed_alike(jobs: &[(usize, f64)], count: usize) {
+    use rayon::prelude::*;
+    let rims = tilted_rims(0x3441_7069_7065, 11);
+    let mut g = Lcg::new(0x1952);
+    let places: Vec<[Rigid; 2]> = (0..rims.len())
+        .map(|_| {
+            [0; 2].map(|_| {
+                let mut v =
+                    |m: f64| Vector3::new(g.next_f64(-m, m), g.next_f64(-m, m), g.next_f64(-m, m));
+                let (axis, t) = (v(1.0).normalize().unwrap(), v(100.0));
+                Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)))
+            })
+        })
+        .collect();
+    jobs.par_iter().for_each(|&(i, k)| {
+        let ((a, b, h), _) = rims[i];
+        let (a, b, h) = (a / 100.0, b / 100.0, h / 100.0);
+        let r = k * b * b / a;
+        let names = |o: &Body| {
+            let mut n: Vec<Name> = o.faces().map(|f| o.face(f).unwrap().name).collect();
+            n.extend(o.edges().map(|e| o.edge(e).unwrap().name));
+            n.extend(o.vertices().map(|v| o.vertex(v).unwrap().name));
+            n.sort();
+            n
+        };
+        let rounded = |place: &Rigid| {
+            let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, place).unwrap();
+            let top = edges_where(&body, place, |p, q| at(p[2], h) && at(q[2], h));
+            let (o, _) = blend(K, &body, &[fillet(top[0], r)]).map_err(|e| format!("{e:?}"))?;
+            let mut m = tessellate(&o, &MeshParams::new(a / 1000.0, 0.1)).unwrap();
+            let count = m.welded_triangles().count();
+            // The volume about a point of its own, not 100 m away.
+            let by = m.positions[0];
+            for p in &mut m.positions {
+                *p = ryukei::geom::Point3::ORIGIN + (*p - by);
+            }
+            let (v, _) = ryukei_testkit::mesh::volume_and_area(&m);
+            Ok::<_, String>((names(&o), v, count, check_intersections(&o)))
+        };
+        let upright = rounded(&Rigid::IDENTITY);
+        for place in &places[i][..count] {
+            let placed = rounded(place);
+            let what = format!("case {i} at {k}");
+            match (&upright, &placed) {
+                (Ok(u), Ok(p)) => {
+                    assert_eq!(p.0, u.0, "{what}");
+                    let want = elliptic_rim_filleted(a, b, h, r);
+                    assert!((p.1 - want).abs() <= 1e-3 * want, "{what}: {} {want}", p.1);
+                    assert_eq!(p.3, [], "{what}");
+                    assert!(p.2 <= 4 * u.2, "{what}: {} against {}", p.2, u.2);
+                }
+                (u, p) => assert_eq!(p.as_ref().err(), u.as_ref().err(), "{what}"),
+            }
+        }
+    });
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn three_placed_rims_are_alike() {
+    placed_alike(&[(1, 0.3), (4, 0.8), (10, 0.4)], 1);
+}
+
+/// The whole family at each radius, under both placements.
+#[test]
+#[ignore = "minutes: full.yml runs it on Linux"]
+fn placed_rims_are_alike() {
+    let jobs: Vec<_> = (0..11)
+        .flat_map(|i| [0.3, 0.4, 0.8].map(|k| (i, k)))
+        .collect();
+    placed_alike(&jobs, 2);
+}
