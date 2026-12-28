@@ -173,7 +173,8 @@ def self_test():
     text = "jobs:\n  native:\n    strategy:\n      matrix:\n        include:\n          # y is part 2's\n" + text
     end = "    runs-on: x\n    steps:\n      - uses: checkout\n  other:\n        include:\n          - os: x\n"
     assert legs(text + end) == ({"--workspace --exclude y": ["ubuntu-latest (1/2)"]}, [])
-    # A line this can't read is a part nobody checks: it is named, never skipped.
+    # A line this can't read is a part nobody checks: it is named, never
+    # skipped.
     for bad in (
         '- { os: windows-latest, part: 2, of: 2, tests: "-p y", extra: 1 }',
         "- { os: windows-latest, part: 2, of: 2 }",
