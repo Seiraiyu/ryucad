@@ -70,6 +70,7 @@ impl Live {
             raw: c.raw.clone(),
             index: c.index.clone(),
             gaps: c.gaps.clone(),
+            read: c.read.clone(),
             out: c.out.clone(),
             lint: c.lint.clone(),
             necks: c.necks.clone(),
@@ -260,7 +261,7 @@ impl Live {
                     (old.raw.clone(), old.index.clone(), old.gaps.clone()),
                     &dirty,
                 )),
-                Some((old.preset.clone(), old.rules.clone())),
+                Some((old.preset.clone(), old.rules.clone(), old.read.clone())),
                 None,
             )?;
             let moved = c.findings != old.findings;
@@ -288,7 +289,7 @@ impl Live {
                 (
                     conn,
                     (c.raw, c.index, c.gaps),
-                    (c.preset, c.rules),
+                    (c.preset, c.rules, c.read),
                     Some((c.out, c.findings)),
                 )
             }
@@ -301,7 +302,11 @@ impl Live {
                         shared.index.clone(),
                         shared.gaps.clone(),
                     ),
-                    (shared.preset.clone(), shared.rules.clone()),
+                    (
+                        shared.preset.clone(),
+                        shared.rules.clone(),
+                        shared.read.clone(),
+                    ),
                     None,
                 )
             }

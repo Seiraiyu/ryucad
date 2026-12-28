@@ -10,6 +10,7 @@ pub mod cmd;
 pub(crate) mod currents;
 pub(crate) mod placement;
 pub(crate) mod planes;
+pub(crate) mod read;
 pub(crate) mod reference;
 pub(crate) mod routing;
 pub(crate) mod rows;

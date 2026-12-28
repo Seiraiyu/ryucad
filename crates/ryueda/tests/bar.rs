@@ -2600,16 +2600,20 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         pieces < bar(Duration::from_millis(10)),
         "live.pieces {pieces:?}"
     );
-    // Design 1374's budgets for 21.C on the same writes: the check within
-    // 30 ms, the compare within 5 ms, and the shapes concatenated and the
+    // Design 1374's budgets for 21.C on the same writes: the check
+    // (below), the compare within 5 ms, and the shapes concatenated and the
     // layout's items built under 5 ms each (#1127, #1129, #1130).
     let (check, compare) = (worst_of("live.check"), worst_of("apply.compare"));
     let (concat, build) = (worst_of("assemble.concat"), worst_of("apply.build"));
     println!(
         "scale board: a track write's stages: live.check worst {check:?}, apply.compare worst {compare:?}, assemble.concat worst {concat:?}, apply.build worst {build:?}"
     );
+    // Design 1374's 30 ms, raised to 35 by the owner when board lint joined
+    // the check (ryueda 16.H): in bars run 52270648657, on a calm runner, the
+    // worst write of three rounds took 27.6, 29.1 and 27.9 ms on main and
+    // 32.0, 29.2 and 30.3 ms with lint. #2192 brings it back to 30.
     assert!(
-        check <= bar(Duration::from_millis(30)),
+        check <= bar(Duration::from_millis(35)),
         "live.check {check:?}"
     );
     assert!(

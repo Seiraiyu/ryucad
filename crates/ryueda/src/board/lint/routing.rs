@@ -516,7 +516,19 @@ fn entries(c: &Ctx) -> Vec<Finding> {
         .lint
         .param(&super::name(Code::PcbOffaxisEntry), "off_max_mdeg");
     let mut out = Vec::new();
-    smd::entries(c.shapes, c.board, &c.scope, |pd, t, e, refs| {
+    // The pads a pour came to hold, or let go, where a rule's scope asks
+    // `in_pour`: what their entry rule is may have changed.
+    let again = c.read.again(Code::PcbOffaxisEntry, |last| {
+        let (was, now) = (&last.facts.in_pour, &c.rules.facts.in_pour);
+        if was == now {
+            return BTreeSet::new();
+        }
+        let pads = c.shapes.pads.iter().map(|p| &p.reference);
+        pads.filter(|r| was.contains(*r) != now.contains(*r))
+            .cloned()
+            .collect()
+    });
+    smd::entries(c.shapes, c.board, &c.scope, again, |pd, t, e, refs| {
         if e.off_mdeg <= most || smd::entry_ruled(c.rules, pd, t, e) {
             return;
         }

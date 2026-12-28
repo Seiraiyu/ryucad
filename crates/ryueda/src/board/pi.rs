@@ -341,7 +341,8 @@ pub(crate) struct Whole<'a> {
     pieces: Vec<Piece<'a>>,
 }
 
-pub(crate) fn whole<'a>(s: &'a BoardShapes, net: &str) -> Whole<'a> {
+/// [`Whole`] of `net`, whose [`origins`] are given.
+pub(crate) fn whole<'a>(s: &'a BoardShapes, net: &str, origins: Vec<Option<Point>>) -> Whole<'a> {
     let boxed = |r: &'a Vec<Point>| {
         let b = r
             .iter()
@@ -350,7 +351,7 @@ pub(crate) fn whole<'a>(s: &'a BoardShapes, net: &str) -> Whole<'a> {
         Some((b, r.as_slice()))
     };
     Whole {
-        origins: origins(s, net),
+        origins,
         pieces: s
             .pours
             .iter()
@@ -366,7 +367,9 @@ pub(crate) fn whole<'a>(s: &'a BoardShapes, net: &str) -> Whole<'a> {
     }
 }
 
-fn origins(s: &BoardShapes, net: &str) -> Vec<Option<Point>> {
+/// Where the mesh of all `net`'s copper starts on each layer: the least
+/// corner of its pours and pads there.
+pub(crate) fn origins(s: &BoardShapes, net: &str) -> Vec<Option<Point>> {
     use ryu_board::geom::Rect;
     let n = s.n();
     let opts = ryu_copper::fill::opts();

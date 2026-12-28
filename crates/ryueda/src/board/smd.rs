@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 /// tracks that leaves it, where the scope holds the pad or the track.
 pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
     let mut out = Vec::new();
-    entries(s, board, scope, |pd, t, e, refs| {
+    entries(s, board, scope, &BTreeSet::new(), |pd, t, e, refs| {
         scope.judging();
         let layer = format!("copper.{}", t.layer.short());
         let subject = super::drc::pad_subject(rules, pd, &layer);
@@ -34,12 +34,13 @@ pub(crate) fn entry_ruled(rules: &Rules, pd: &PadInfo, t: &TrackInfo, e: &Entry)
 }
 
 /// Every entry of a track into an SMD pad of its net, where the scope
-/// holds the pad or the track, given with the two's references (the
-/// track's first).
+/// holds the pad or the track, or `again` the pad, given with the two's
+/// references (the track's first).
 pub(crate) fn entries(
     s: &BoardShapes,
     board: &str,
     scope: &Scope,
+    again: &BTreeSet<String>,
     mut each: impl FnMut(&PadInfo, &TrackInfo, &Entry, &[String]),
 ) {
     // Asked of the few pads a track is near.
@@ -80,7 +81,8 @@ pub(crate) fn entries(
         if pd.inner || (pd.top && pd.bottom) {
             continue;
         }
-        let mut ks: Vec<usize> = if !all && scope.reference(&pd.reference) {
+        let again = again.contains(&pd.reference);
+        let mut ks: Vec<usize> = if !all && (again || scope.reference(&pd.reference)) {
             (0..s.tracks.len()).collect()
         } else {
             // The frame's every point lies within its half sides' sum of its
@@ -122,7 +124,7 @@ pub(crate) fn entries(
             }
             let tref = format!("{board}:track/{}", t.id);
             let refs = vec![tref, pd.reference.clone()];
-            if !scope.any(&refs) {
+            if !again && !scope.any(&refs) {
                 continue;
             }
             let Some(e) = pad_frame::entry(pd, t) else {

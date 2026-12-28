@@ -1,11 +1,11 @@
 //! Board lint's placement rules (ryueda 16.H).
 
-use super::super::drc::{Ctx, Finding};
+use super::super::drc::{Ctx, Finding, Scope};
 use super::super::load::BoardFiles;
 use super::super::occ::Occ;
 use super::super::picmd::{Served, return_half, supply_half};
 use super::super::shapes::PadInfo;
-use super::rows;
+use super::{read, rows};
 use crate::error::Code;
 use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
@@ -399,6 +399,7 @@ fn half(
 /// least window that settles it ([`half`]).
 fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
     let code = super::name(Code::PcbDecapFar);
+    let me = |s: &Served| format!("{}:{}", c.board, label(c, &s.part));
     let (limit, _) = c.lint.param(&code, "loop_max_nm");
     struct Loop<'a> {
         cap: &'a str,
@@ -408,6 +409,8 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
         w: i64,
         refs: Vec<String>,
         reach: i64,
+        /// Whether the edit's scope holds it.
+        scoped: bool,
     }
     let mut loops: Vec<Loop> = Vec::new();
     for s in pairs(c, &[IdiomKind::Decoupling]) {
@@ -447,10 +450,7 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             cg.reference.clone(),
             pin.reference.clone(),
         ];
-        if !c.scope.judges(&refs, pin.at, reach) {
-            continue;
-        }
-        c.scope.judging();
+        let scoped = c.scope.judges(&refs, pin.at, reach);
         loops.push(Loop {
             cap,
             pin,
@@ -459,6 +459,7 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             w,
             refs,
             reach,
+            scoped,
         });
     }
     let nets: BTreeSet<&str> = loops
@@ -466,9 +467,68 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
         .flat_map(|l| [l.cs.net.as_deref(), l.cg.net.as_deref()])
         .flatten()
         .collect();
-    let wholes: BTreeMap<&str, _> = nets
+    let starts: BTreeMap<&str, Vec<Option<Point>>> = nets
         .into_iter()
-        .map(|n| (n, super::super::pi::whole(c.shapes, n)))
+        .map(|n| (n, super::super::pi::origins(c.shapes, n)))
+        .collect();
+    // Only where in a cell a mesh starts places its cells.
+    let cell = super::super::pi::CELL_NM;
+    let within = |p: &Point| (p.x.rem_euclid(cell), p.y.rem_euclid(cell));
+    let origins = c.read.origins.get_or_init(|| {
+        starts
+            .iter()
+            .map(|(n, o)| {
+                let o = o.iter().map(|p| p.as_ref().map(within)).collect();
+                ((*n).to_owned(), o)
+            })
+            .collect()
+    });
+    // What moved from beyond a loop's window (`read`'s inventory).
+    let again = c.read.again(Code::PcbDecapFar, |last| {
+        let mut out: BTreeSet<String> = read::moved(&last.served, &c.served)
+            .into_iter()
+            .filter(|s| s.kind == IdiomKind::Decoupling)
+            .map(me)
+            .collect();
+        let joined: Vec<_> = match &c.scope {
+            Scope::All => Vec::new(),
+            Scope::Dirty(d) => {
+                let ids: BTreeSet<&str> = d
+                    .refs
+                    .iter()
+                    .filter_map(|r| r.strip_prefix(c.board)?.strip_prefix(":via/"))
+                    .collect();
+                c.shapes
+                    .vias
+                    .iter()
+                    .filter(|v| !ids.is_empty() && ids.contains(v.id.as_str()))
+                    .collect()
+            }
+        };
+        let moved = |n: &str| last.origins.get(n) != origins.get(n);
+        for l in &loops {
+            let nets = [l.cs.net.as_deref(), l.cg.net.as_deref()];
+            if nets.into_iter().flatten().any(moved)
+                || joined
+                    .iter()
+                    .any(|v| Some(v.net.as_str()) == nets[1] && dist(v.at, l.cg.at) <= l.w + OFF_NM)
+            {
+                out.insert(format!("{}:{}", c.board, l.cap));
+            }
+        }
+        out
+    });
+    loops.retain(|l| l.scoped || l.refs.iter().any(|r| again.contains(r)));
+    loops.iter().for_each(|_| c.scope.judging());
+    let judged: BTreeSet<&str> = loops
+        .iter()
+        .flat_map(|l| [l.cs.net.as_deref(), l.cg.net.as_deref()])
+        .flatten()
+        .collect();
+    let wholes: BTreeMap<&str, _> = starts
+        .into_iter()
+        .filter(|(n, _)| judged.contains(n))
+        .map(|(n, o)| (n, super::super::pi::whole(c.shapes, n, o)))
         .collect();
     let judge = |l: &Loop| -> Option<Finding> {
         let Loop {
@@ -554,16 +614,22 @@ fn idiom_apart(c: &Ctx, pads: &Pads) -> Vec<Finding> {
     let code = super::name(Code::PcbIdiomApart);
     let (reach, _) = c.lint.param(&code, "reach_nm");
     let (crystal, _) = c.lint.param(&code, "crystal_reach_nm");
+    let kinds = [
+        IdiomKind::PullUp,
+        IdiomKind::PullDown,
+        IdiomKind::SeriesTermination,
+        IdiomKind::Crystal,
+    ];
+    // The parts whose pin served changed with nothing of theirs moved.
+    let again = c.read.again(Code::PcbIdiomApart, |last| {
+        read::moved(&last.served, &c.served)
+            .into_iter()
+            .filter(|s| kinds.contains(&s.kind))
+            .map(|s| format!("{}:{}", c.board, label(c, &s.part)))
+            .collect()
+    });
     let mut out = Vec::new();
-    for s in pairs(
-        c,
-        &[
-            IdiomKind::PullUp,
-            IdiomKind::PullDown,
-            IdiomKind::SeriesTermination,
-            IdiomKind::Crystal,
-        ],
-    ) {
+    for s in pairs(c, &kinds) {
         let own = pads.of_occ(&s.part);
         let serves: Vec<&PadInfo> = match &s.pin {
             Some((_, names)) => pads.named(&s.served, names),
@@ -583,7 +649,7 @@ fn idiom_apart(c: &Ctx, pads: &Pads) -> Vec<Finding> {
         let mut refs = vec![format!("{}:{}", c.board, label(c, &s.part))];
         refs.extend(own.iter().map(|p| p.reference.clone()));
         refs.extend(serves.iter().map(|p| p.reference.clone()));
-        if !c.scope.any(&refs) {
+        if !c.scope.any(&refs) && !refs.iter().any(|r| again.contains(r)) {
             continue;
         }
         c.scope.judging();

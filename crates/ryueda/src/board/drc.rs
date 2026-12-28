@@ -4765,6 +4765,9 @@ pub struct BoardCheck {
     pub(crate) index: Vec<Kept>,
     /// Its pour gaps, for the next edit's check (plan 1478 addendum 7).
     pub(crate) gaps: PourGaps,
+    /// What its kept lint rules read beyond an edit's scope, for the next
+    /// edit's check to compare (ryueda 16.H).
+    pub(crate) read: Arc<super::lint::read::Read>,
     /// `findings` by pointer, in their order: an edit's check gives the
     /// last check's finding back, moved, where it holds the same one
     /// (ryueda 21.C).
@@ -6881,6 +6884,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) erc: crate::erc::Config,
     /// The board's lint preferences (ryueda 16.H): its rules' thresholds.
     pub(crate) lint: super::lint::Prefs,
+    /// What the kept lint rules read beyond the scope, compared with the
+    /// last check's (ryueda 16.H).
+    pub(crate) read: super::lint::read::Compared,
     /// The design's idiom parts and the pins they serve (ryueda 16.H's
     /// placement lint), from the project's memo.
     pub(crate) served: Arc<Vec<super::picmd::Served>>,
@@ -7318,16 +7324,20 @@ pub fn check_shapes(p: &Project, b: &BoardFiles, shapes: Arc<BoardShapes>) -> Re
     check_with(p, b, shapes, conn, None, None, None)
 }
 
+/// What a check hands the next while [`super::live`]'s `rules_key` holds:
+/// its preset, its rules, and what its kept lint rules read.
+pub(crate) type LastRules = (Arc<Preset>, Rules, Arc<super::lint::read::Read>);
+
 /// A board checked from its shapes and its connectivity, both built
 /// already (ryueda 7.E: [`super::live::Live`] edits the connectivity in
 /// place).
-pub fn check_with(
+pub(crate) fn check_with(
     p: &Project,
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
     prev: Option<(&[Arc<Finding>], &Dirty)>,
-    held: Option<(Arc<Preset>, Rules)>,
+    held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let prev = prev.map(|(r, d)| {
@@ -7345,7 +7355,7 @@ pub(crate) fn check_edit(
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
     prev: Option<(Raw, &Dirty)>,
-    held: Option<(Arc<Preset>, Rules)>,
+    held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
@@ -7358,9 +7368,12 @@ pub(crate) fn check_edit(
     let stackup = super::stackup::of(&p.presets, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
-    let (preset, mut rules) = match held {
-        Some(h) => h,
-        None => rules_of(p, b, &netlist, &occs, &stackup)?,
+    let (preset, mut rules, read) = match held {
+        Some((p, r, read)) => (p, r, Some(read)),
+        None => {
+            let (p, r) = rules_of(p, b, &netlist, &occs, &stackup)?;
+            (p, r, None)
+        }
     };
     // The rooms each item lies in, from this check's shapes (ryueda
     // 16.E): never the held rules' last.
@@ -7399,6 +7412,8 @@ pub(crate) fn check_edit(
         design: &file.design,
         erc: crate::erc::config(p),
         lint: super::lint::prefs(b),
+        // An edit given no last reading is judged against an empty one.
+        read: super::lint::read::Compared::with(dirty_set.map(|_| read.unwrap_or_default())),
         served: super::picmd::served(p, &netlist),
         rails: super::picmd::resolved(p, &shapes, &netlist, &file.design, &rules),
         grounds: super::lint::planes::grounds(p, &file.design, &netlist),
@@ -7515,6 +7530,7 @@ pub(crate) fn check_edit(
                 .zip(old_index)
                 .filter(|(f, k)| {
                     (k.keeps(f, &dirty, impedance, d) || kept_split(f, &dirty, split_judged))
+                        && !ctx.read.drops(f)
                         && (touched.is_empty()
                             || f.code != Code::DrcConnectOffCentre
                             || !f.refs.first().is_some_and(|r| touched.contains(r)))
@@ -7538,6 +7554,11 @@ pub(crate) fn check_edit(
     } = merged(&raw, &rules.file, &board, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
+    let read = Arc::new(super::lint::read::Read {
+        served: ctx.served,
+        facts: rules.facts.clone(),
+        origins: ctx.read.origins.into_inner().unwrap_or_default(),
+    });
     let mut notes = super::topology::notes(&shapes, &rules);
     let old = rules.file.severity.contains_key("silk_ref_overlap")
         || rules
@@ -7561,6 +7582,7 @@ pub(crate) fn check_edit(
         raw,
         index,
         gaps,
+        read,
         out,
         lint,
         necks: Default::default(),
