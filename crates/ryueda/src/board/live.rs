@@ -1347,6 +1347,7 @@ mod tests {
         let mut all = PourRun::default();
         for r in runs.into_iter().flatten() {
             all.kept += r.kept;
+            all.holes += r.holes;
             all.edited += r.edited;
             for (k, n) in r.kinds {
                 *all.kinds.entry(k).or_insert(0) += n;
@@ -1355,6 +1356,7 @@ mod tests {
         println!("{all:?}");
         // The property is of kept fills under every kind of edit.
         assert!(all.kept > seeds.len(), "{all:?}");
+        assert!(all.holes > seeds.len(), "{all:?}");
         assert_eq!(all.kinds.len(), POUR_EDITS as usize, "{all:?}");
         assert!(all.kinds.values().all(|n| *n > 0), "{all:?}");
     }
@@ -1364,6 +1366,8 @@ mod tests {
     #[derive(Debug, Default)]
     struct PourRun {
         kept: usize,
+        /// The holes standing, summed over the steps.
+        holes: usize,
         edited: usize,
         kinds: std::collections::BTreeMap<u64, usize>,
     }
@@ -1396,6 +1400,7 @@ mod tests {
         let nets = nets_of(&p0);
         let occs: Vec<String> = p0.boards[&id].placements.keys().cloned().collect();
         let mut g = ryu_board::testing::Lcg::new(seed);
+        let mut holes = ryu_board::testing::Lcg::new(seed ^ 0x686f_6c65);
         let layer = |g: &mut ryu_board::testing::Lcg| match g.range(0, 5) {
             0 => CopperLayer::Top,
             1 => CopperLayer::Bottom,
@@ -1510,6 +1515,7 @@ mod tests {
             (d, p)
         };
         let mut run = PourRun::default();
+        let mut drilled = 0;
         let (mut _d, p) = board(&st);
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
         for step in 0..14 {
@@ -1613,6 +1619,51 @@ mod tests {
                     }
                 }
             }
+            // A hole drilled, moved or filled in, on a stream of its own so
+            // the edits above are the same with it.
+            if holes.range(0, 2) == 0 {
+                let path = format!("boards/b/holes/h{}.json", holes.range(0, 2));
+                if st.files.remove(&path).is_none() || holes.coin() {
+                    let (x, y) = (holes.range(1, 90) * MM / 2, holes.range(1, 90) * MM / 2);
+                    let plated = if holes.coin() {
+                        r#","pad_nm":3300000,"plated":true"#
+                    } else {
+                        ""
+                    };
+                    st.files.insert(
+                        path,
+                        format!(
+                            r#"{{"at":[{x},{y}],"drill_nm":2000000,"format":3,"kind":"ryueda.hole"{plated}}}"#
+                        ),
+                    );
+                }
+            }
+            // Clear of every part's pads: where a hole cuts a pad's copper
+            // a live clearance finding may name another of its nearest
+            // points than a rebuild's (#1745).
+            let at = |text: &str| -> [i64; 2] {
+                let v: serde_json::Value = serde_json::from_str(text).unwrap();
+                serde_json::from_value(v["at"].clone()).unwrap()
+            };
+            let parts: Vec<[i64; 2]> = st
+                .files
+                .iter()
+                .filter(|(k, _)| k.starts_with("boards/b/placements/"))
+                .map(|(_, v)| at(v))
+                .collect();
+            st.files.retain(|k, v| {
+                !k.starts_with("boards/b/holes/") || {
+                    let h = at(v);
+                    parts
+                        .iter()
+                        .all(|p| (p[0] - h[0]).abs().max((p[1] - h[1]).abs()) > 8 * MM)
+                }
+            });
+            drilled += st
+                .files
+                .keys()
+                .filter(|k| k.starts_with("boards/b/holes/"))
+                .count();
             let (d2, p2) = board(&st);
             let was: BTreeMap<_, _> = live
                 .check()
@@ -1643,6 +1694,7 @@ mod tests {
             }
             _d = d2;
         }
+        run.holes = drilled;
         run
     }
 
