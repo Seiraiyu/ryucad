@@ -258,9 +258,8 @@ fn scopes() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// The settings that ignore a key today, which Task 8 of ryueda 27.A
-/// makes follow it: this list must shrink to nothing, and a cell fixed or
-/// broken fails the test until it says so.
+/// The settings that ignore a key today: none. A cell broken, or one here
+/// that is fixed, fails the test until this says so.
 const IGNORED_TODAY: &[(&str, &[&str])] = &[];
 
 struct Fixture {

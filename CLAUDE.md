@@ -107,6 +107,8 @@ RYUEDA_REQUIRE_IPC2581=1 RYUEDA_REQUIRE_EDIF=1 cargo test -p ryueda --release --
 RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture   # the import fixture read by kicad-cli, its nets and pads against ryueda's; devcontainer only
 UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism   # after a deliberate change to ryueda's netlists, ERC or imports
 cargo test -p ryueda --release --test design_review        # design review on the RP2040: its review data clean, then the review round's eight seeded faults in its brief
+RYUEDA_CHECK_KEPT=1 cargo test -p ryueda --release --test cli   # every board check a session keeps held to a fresh one, once a state: it panics with what differs
+RYUEDA_SEED=1000 RYUEDA_SEEDS=300 cargo test -p ryueda --release --test board_props a_session_says   # more seeds of a session's checks against fresh ones (20 by default)
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --nocapture   # design 157's bars: 10,000 occurrences loaded, flattened and checked, and a warm daemon's write (ten times looser without RYUEDA_BARS)
 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test gerbv -- --ignored --nocapture   # ryueda's fabrication packages read by gerbv, its rasters against ryu-board's; devcontainer only
 cargo build -p ryueda --release && RYUEDA_EXE=target/release/ryueda RYUEDA_REQUIRE_NGSPICE=1 cargo test -p ryueda-bench --features ngspice --release --test ngspice -- --nocapture   # ryu-spice's circuits and the corpus's testbenches against ngspice, every margin printed; devcontainer only

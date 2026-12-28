@@ -1901,10 +1901,9 @@ pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
     ]
 };
 
-/// What the warning says to do instead. On the buck, `net` and `class`
-/// found what a rule over everything did for the copper, mask and via
-/// settings, but nothing for silk and placement ones; `part` and
-/// `footprint` the other way round, and `layer` neither (#2211).
+/// What the warning says to do instead: `net` and `class` reach copper,
+/// mask, via and whole-net settings but no silk or placement one, `part`
+/// and `footprint` those (#2211).
 const INSTEAD: &str = "scope a copper, mask or via setting by net or class instead, and a silk or placement one by part or footprint, then check that the rule finds what it should (edge_clearance by net or class misses copper on no net: set it for the whole board)";
 
 /// A scoped rule whose scope some of its settings don't honour yet.
