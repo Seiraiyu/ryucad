@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 /// One board's delta: the board, its findings before the write (the dry
 /// run's own, shared), the findings the write added, and the answer's
-/// entry (`{board, revision, drc}`).
+/// entry (`{board, revision, drc, lint}`).
 pub struct BoardDelta {
     pub board: crate::id::Id,
     pub before: drc::Found,
@@ -79,8 +79,10 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
             Err(e) if !session.batching => (Vec::new(), json!({"error": e})),
             Err(_) => (Vec::new(), Value::Null),
         };
+        let lint = lint(session, &id);
         out.push(BoardDelta {
-            json: json!({"board": format!("board/{id}"), "revision": revision, "drc": drc}),
+            json: json!({"board": format!("board/{id}"), "revision": revision, "drc": drc,
+                         "lint": lint}),
             board: id,
             before,
             added,
@@ -88,6 +90,24 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
     }
     out.sort_by(|a, b| a.board.cmp(&b.board));
     out
+}
+
+/// What the write did to `id`'s lint (ryueda 16.H): `{score, delta,
+/// added, removed}`, judged from the dry run's lint before; `null` in a
+/// batch's op, whose end state is judged once, and for a board that
+/// can't be checked.
+fn lint(session: &mut Session, id: &crate::id::Id) -> Value {
+    if session.batching {
+        return Value::Null;
+    }
+    let _s = crate::profile::stage("lint.delta");
+    let Ok(c) = session.board_check(id) else {
+        return Value::Null;
+    };
+    let prefs = crate::board::lint::prefs(&session.project().boards[id]);
+    let now = crate::board::lint::Sums::of(&c, &prefs);
+    // A board only documents were written under lints as it did.
+    now.since(Some(session.dry_lint(id).unwrap_or(&now)), session.brief)
 }
 
 /// Each design's ERC delta in a dry run, in design order: the findings

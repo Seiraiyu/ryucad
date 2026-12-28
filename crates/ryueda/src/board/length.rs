@@ -371,6 +371,32 @@ pub fn of_net(s: &BoardShapes, stackup: &Stackup, net: &str) -> NetLength {
 /// on a straight segment splits it too; 8.C's lengths never take that, so
 /// no routed length moves.
 pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments: bool) -> NetGraph {
+    let of = NetItems {
+        tracks: s.tracks.iter().filter(|t| t.net == net).collect(),
+        vias: s.vias.iter().filter(|v| v.net == net).collect(),
+        pads: (0..s.pads.len())
+            .filter(|i| s.pads[*i].net.as_deref() == Some(net))
+            .collect(),
+    };
+    graph_with(s, stackup, &of, vias_on_segments)
+}
+
+/// A net's copper in the shapes' order, its pads by index: gathered once
+/// for every net judged, where a rule asks about them all (ryueda 16.H).
+#[derive(Default)]
+pub(crate) struct NetItems<'a> {
+    pub tracks: Vec<&'a super::shapes::TrackInfo>,
+    pub vias: Vec<&'a super::shapes::ViaInfo>,
+    pub pads: Vec<usize>,
+}
+
+/// [`graph_of`] the net whose copper is `of`.
+pub(crate) fn graph_with(
+    s: &BoardShapes,
+    stackup: &Stackup,
+    of: &NetItems,
+    vias_on_segments: bool,
+) -> NetGraph {
     let n = s.n();
     let z = depths_of(stackup);
     let mut j = Joints {
@@ -378,7 +404,9 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
         at: BTreeMap::new(),
         links: BTreeMap::new(),
     };
-    let tracks: Vec<_> = s.tracks.iter().filter(|t| t.net == net).collect();
+    let tracks = &of.tracks;
+    // Each track's box: an end outside it is on none of its segments.
+    let boxes: Vec<_> = tracks.iter().map(|t| t.shape.bounds()).collect();
     let edges: Vec<Vec<Edge>> = tracks.iter().map(|t| super::pairs::edges(t)).collect();
     let layer = |i: usize| tracks[i].layer.index(n).unwrap_or(0);
     // T-joins: a track's end on another track's straight segment splits
@@ -392,7 +420,10 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
         ];
         for q in ends.into_iter().flatten() {
             for (k, u) in tracks.iter().enumerate() {
-                if i == k || layer(k) != layer(i) {
+                let off = boxes[k].is_some_and(|b| {
+                    q.x < b.min.x || q.x > b.max.x || q.y < b.min.y || q.y > b.max.y
+                });
+                if i == k || off || layer(k) != layer(i) {
                     continue;
                 }
                 for (e, f) in edges[k].iter().enumerate() {
@@ -411,7 +442,7 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
     // A via standing on a track's straight segment (not at its end) splits
     // it there, the via joined at the nearest point (ryueda 12.D: a via
     // dropped on a run is a stub; DRC's connectivity already joins them).
-    for v in s.vias.iter().filter(|v| vias_on_segments && v.net == net) {
+    for v in of.vias.iter().filter(|_| vias_on_segments) {
         for (k, u) in tracks.iter().enumerate() {
             let l = layer(k);
             if !(v.from..=v.to).contains(&l) {
@@ -496,7 +527,7 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
     // Vias: a node on each layer of the span, barrels between, joined to
     // any track vertex inside the disc on that layer.
     let mut vias_nm = 0.0;
-    for v in s.vias.iter().filter(|v| v.net == net) {
+    for v in &of.vias {
         for l in v.from..v.to {
             let (a, b) = (j.node(v.at, l), j.node(v.at, l + 1));
             let link = Link::Barrel {
@@ -526,11 +557,8 @@ pub fn graph_of(s: &BoardShapes, stackup: &Stackup, net: &str, vias_on_segments:
     // Pads: a node each, joined to every track end inside its copper on a
     // layer it is on, and to a track vertex on its anchor (#1364).
     let opts = BodyOptions::default();
-    let pads: Vec<usize> = (0..s.pads.len())
-        .filter(|i| s.pads[*i].net.as_deref() == Some(net))
-        .collect();
     let mut pad_nodes = Vec::new();
-    for &pi in &pads {
+    for &pi in &of.pads {
         let p = &s.pads[pi];
         let body = Body::of_shape(&p.copper, &opts);
         let mut inside: Vec<usize> = ends

@@ -2192,6 +2192,11 @@ fn judge_scoped(
                 at,
                 format!("{name}'s severity can't change: fix it"),
             )),
+            // Board lint's codes (ryueda 16.H) are priced by its own file.
+            Ok(c) if super::lint::is_lint(c) => out.push(invalid(
+                at,
+                format!("{name} is board lint's: `ryueda board lint configure --severity` sets it"),
+            )),
             // #1746: a code DRC never raises (an SI or PI analysis's, ERC's)
             // would be written and do nothing.
             Ok(c) if !super::drc::RAISES.contains(&c) => out.push(invalid(

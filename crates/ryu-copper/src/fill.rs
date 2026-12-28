@@ -274,37 +274,56 @@ pub fn necks(fill: &Polygons, width: Nm) -> Vec<Neck> {
     let opened = poly::open(fill, width / 2, &o);
     let lost = poly::difference(fill, &opened);
     let touch = opened.bound + lost.bound + 2;
-    let kept: Vec<Polygons> = opened
+    // Each kept piece's rings and box, made once: a plane's are asked by
+    // every piece it lost.
+    let kept: Vec<(Rings, Rect)> = opened
         .polygons
         .iter()
-        .map(|p| Polygons {
-            polygons: vec![p.clone()],
-            bound: opened.bound,
+        .map(|p| {
+            let rings = Rings {
+                rings: p.rings().cloned().collect(),
+                bound: opened.bound,
+            };
+            (rings, p.bounds())
         })
         .collect();
-    let mut out = Vec::new();
-    for p in &lost.polygons {
+    let judged = |p: &poly::Polygon| {
         let piece = Polygons {
             polygons: vec![p.clone()],
             bound: lost.bound,
         };
         let near = poly::grow(&piece, touch, &o);
-        let Some(nb) = near.bounds() else { continue };
+        let nb = near.bounds()?;
+        let rings = near.rings();
         let touches = kept
             .iter()
-            .filter(|k| k.bounds().is_some_and(|kb| tree::meets(&kb, &nb)))
-            .filter(|k| !poly::intersection(&near, k).is_empty())
+            .filter(|(_, kb)| tree::meets(kb, &nb))
+            .filter(|(k, _)| touches(&rings, &nb, k))
+            .take(2)
             .count();
-        if touches < 2 {
-            continue;
-        }
-        out.push(Neck {
+        (touches == 2).then(|| Neck {
             at: inside(&piece, p),
             width: widest_opening(&piece, width, &o),
-        });
-    }
+        })
+    };
+    let mut out: Vec<Neck> = lost.polygons.par_iter().filter_map(judged).collect();
     out.sort_by_key(|n| (n.at.x, n.at.y, n.width));
     out
+}
+
+/// Whether `near`, whose box is `nb`, meets `kept`: only the kept copper
+/// beside it is read (cut to the box and two nanometres round it, so the
+/// cut's own rounding lies outside `near`), not a whole plane's rings.
+fn touches(near: &Rings, nb: &Rect, kept: &Rings) -> bool {
+    let beside = poly::clip(kept, tree::grown(nb, 2));
+    !poly::boolean(
+        near,
+        FillRule::NonZero,
+        &beside,
+        FillRule::NonZero,
+        Op::Intersection,
+    )
+    .is_empty()
 }
 
 /// The widest opening under `width` that keeps any of `piece`, to 1 µm
@@ -1341,6 +1360,58 @@ pub(crate) mod tests {
         assert!((n[0].width - 300_000).abs() <= 2_000, "{n:?}");
         assert!(necks(&plate, MM / 5).is_empty());
         assert!(necks(&rect(0, 0, 4 * MM, 4 * MM), MM).is_empty());
+    }
+
+    /// The kept copper beside a lost piece says whether they touch as the
+    /// whole of it does (ryueda 16.H): seeded plates cut by slots and
+    /// discs, whose lost pieces touch none, one or several kept ones.
+    #[test]
+    fn beside_a_piece_is_as_the_whole_plane() {
+        let mut x = 7u64;
+        let mut next = |n: i64| {
+            x = x
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((x >> 33) as i64).rem_euclid(n)
+        };
+        let o = opts();
+        let (mut yes, mut no) = (0, 0);
+        for _ in 0..24 {
+            let cuts: Vec<Polygons> = (0..14)
+                .map(|_| {
+                    let (cx, cy) = (next(10 * MM), next(6 * MM));
+                    let (w, h) = (MM / 10 + next(2 * MM), MM / 10 + next(MM));
+                    let r = rect(cx, cy, cx + w, cy + h);
+                    if next(2) == 0 {
+                        r
+                    } else {
+                        poly::grow(&r, MM / 5, &o)
+                    }
+                })
+                .collect();
+            let plate = poly::difference(&rect(0, 0, 10 * MM, 6 * MM), &union_all(&cuts));
+            let opened = poly::open(&plate, MM / 4, &o);
+            let lost = poly::difference(&plate, &opened);
+            let touch = opened.bound + lost.bound + 2;
+            for p in &lost.polygons {
+                let piece = Polygons {
+                    polygons: vec![p.clone()],
+                    bound: lost.bound,
+                };
+                let near = poly::grow(&piece, touch, &o);
+                let nb = near.bounds().unwrap();
+                for k in &opened.polygons {
+                    let k = Polygons {
+                        polygons: vec![k.clone()],
+                        bound: opened.bound,
+                    };
+                    let whole = !poly::intersection(&near, &k).is_empty();
+                    assert_eq!(touches(&near.rings(), &nb, &k.rings()), whole, "{nb:?}");
+                    if whole { yes += 1 } else { no += 1 }
+                }
+            }
+        }
+        assert!(yes > 50 && no > 50, "{yes} touch, {no} don't");
     }
 
     #[test]

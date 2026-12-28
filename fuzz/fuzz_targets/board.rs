@@ -903,6 +903,12 @@ fuzz_target!(|data: &[u8]| {
             put(&mut files, path, "ryueda.footprint", f);
         }
     }
+    // ryueda 16.H: board lint's preferences, drawn last so older inputs
+    // read as they did.
+    if b.next() % 3 != 0 {
+        let v = lint_prefs(&mut b);
+        put(&mut files, "boards/f/lint.json", ryueda::board::lint::KIND, v);
+    }
     let p = load(&files);
     let _ = p.faults();
     let (one, eight) = pools();
@@ -992,7 +998,16 @@ fuzz_target!(|data: &[u8]| {
                     let walked = g.from_parts(&occs, &Default::default());
                     assert!(walked.iter().all(ryueda::board::unroute::Thing::routed), "{walked:?}");
                     let queries = format!("{near}{over}{described}{walked:?}");
-                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene, queries))
+                    // Its lint under the drawn preferences (ryueda 16.H):
+                    // a score of 100 at most, and every finding named once.
+                    let prefs = ryueda::board::lint::prefs(board);
+                    let regions = ryueda::board::lint::Regions::of(&c);
+                    let l = ryueda::board::lint::lint(&c, &prefs, &regions);
+                    assert!(l.score.value <= 100, "{:?}", l.score);
+                    let ids: std::collections::BTreeSet<&str> = l.findings.iter().map(|f| f.id.as_str()).collect();
+                    assert_eq!(ids.len(), l.findings.len(), "a lint finding twice: {:?}", l.findings);
+                    let linted = format!("{:?}{:?}{:?}", l.findings, l.per_region, l.notes);
+                    Ok((serde_json::to_string(&c.findings).unwrap(), fab, rows, legal, scene, queries, linted))
                 }
                 Err(e) => Err(e.code),
             })
@@ -1039,6 +1054,41 @@ fuzz_target!(|data: &[u8]| {
         }
     }
 });
+
+/// Board lint preferences (ryueda 16.H): weights, severities, any rule's
+/// parameters within their ranges and the normaliser. They read, check
+/// clean, and write and read back the same.
+fn lint_prefs(b: &mut Bytes) -> Value {
+    use ryueda::board::lint::{FORMAT, KIND, Prefs, RULES};
+    let mut v = json!({});
+    for _ in 0..b.next() % 6 {
+        let r = &RULES[b.next() % RULES.len()];
+        match b.next() % 3 {
+            0 => v["weights"][r.code()] = json!(b.next() % 101),
+            1 => v["severity"][r.code()] = json!(["error", "warning", "off"][b.next() % 3]),
+            _ => {
+                let Some(q) = r.params.get(b.next() % r.params.len().max(1)) else {
+                    continue;
+                };
+                // The ends of its range, and between them.
+                let n = match b.next() % 6 {
+                    0 => q.min,
+                    1 => q.max,
+                    k => q.min + ((q.max - q.min) >> (k * 2)) + (b.next() as i64).min((q.max - q.min) / 2),
+                };
+                v["params"][r.code()][q.name] = json!(n);
+            }
+        }
+    }
+    if b.next() % 3 == 0 {
+        v["normalise_per"] = json!(1 + b.next() % 40);
+    }
+    let prefs: Prefs = serde_json::from_value(v.clone()).expect("drawn preferences read");
+    assert!(prefs.check("lint.json").is_empty(), "{:?}", prefs.check("lint.json"));
+    let text = ryueda::doc::to_string(&prefs, KIND, FORMAT);
+    assert_eq!(ryueda::board::lint::read(text.as_bytes(), "lint.json").expect("preferences written read"), prefs);
+    v
+}
 
 /// The board's diff and compare between two edits' files (ryueda 14.B):
 /// `objects` names exactly the object files whose JSON differs, every

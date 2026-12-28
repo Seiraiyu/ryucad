@@ -593,14 +593,14 @@ mod tests {
             200_000,
             pts.iter().map(|p| [p.0, p.1]).collect(),
         );
-        TrackInfo {
-            id: crate::id::Id::parse(id, "track").unwrap(),
-            net: net.into(),
-            layer: CopperLayer::Top,
-            width_nm: 200_000,
-            shape: std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
-            locked: false,
-        }
+        TrackInfo::new(
+            crate::id::Id::parse(id, "track").unwrap(),
+            net.into(),
+            CopperLayer::Top,
+            200_000,
+            std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
+            false,
+        )
     }
 
     fn pad(r: &str, x: i64, y: i64) -> crate::board::shapes::PadInfo {

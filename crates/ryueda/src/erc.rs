@@ -1563,11 +1563,11 @@ pub fn check_project(
     without_board_pins(&mut erc, &boards);
     let board_errors: u64 = boards
         .iter()
-        .map(|b| b["errors"].as_u64().unwrap_or(0))
+        .map(|b| b["errors"].as_u64().unwrap_or(0) + b["lint"]["errors"].as_u64().unwrap_or(0))
         .sum();
     let board_warnings: u64 = boards
         .iter()
-        .map(|b| b["warnings"].as_u64().unwrap_or(0))
+        .map(|b| b["warnings"].as_u64().unwrap_or(0) + b["lint"]["warnings"].as_u64().unwrap_or(0))
         .sum();
     let sim_errors: u64 = sims
         .unwrap_or_default()
@@ -1718,11 +1718,14 @@ pub fn brief(report: &Value) -> Value {
     let mut boards = serde_json::Map::new();
     for b in list(&report["boards"]) {
         let name = b["board"].as_str().unwrap_or_default().to_owned();
-        if let Some(s) = section(
-            list(&b["findings"]),
-            b["errors"].as_u64(),
-            b["warnings"].as_u64(),
-        ) {
+        // Its lint with its DRC (ryueda 16.H), as the totals count them.
+        let mut found = list(&b["findings"]);
+        found.extend(list(&b["lint"]["findings"]));
+        let sum = |k: &str| {
+            b[k].as_u64()
+                .map(|n| n + b["lint"][k].as_u64().unwrap_or(0))
+        };
+        if let Some(s) = section(found, sum("errors"), sum("warnings")) {
             boards.insert(name, s);
         }
     }

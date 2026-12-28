@@ -185,6 +185,8 @@ impl Request {
             | Request::BoardHoleAdd { board, .. }
             | Request::BoardHoleDelete { board, .. }
             | Request::BoardDrc { board, .. }
+            | Request::BoardLint { board, .. }
+            | Request::BoardLintConfigure { board, .. }
             | Request::BoardRulesShow { board, .. }
             | Request::BoardRulesSet { board, .. }
             | Request::BoardRulesUnset { board, .. }
@@ -1742,6 +1744,43 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
         board: BoardArg,
         holes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// A board's lint findings and score (ryueda 16.H), in a region or of
+    /// codes; with `explain`, one rule.
+    #[serde(rename = "board.lint")]
+    BoardLint {
+        /// Answer with counts and the first findings.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        brief: bool,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        region: Option<String>,
+        /// Only findings of these codes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        codes: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explain: Option<String>,
+    },
+    /// Sets a board's lint preferences (`lint.json`, ryueda 16.H): weights,
+    /// severities and thresholds, each `null` for its default; the answer
+    /// is what that did to its lint.
+    #[serde(rename = "board.lint.configure")]
+    BoardLintConfigure {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        weights: serde_json::Map<String, Value>,
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        severity: serde_json::Map<String, Value>,
+        /// Thresholds by `CODE.NAME`: a length (`5mm`) or a whole number.
+        #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+        params: serde_json::Map<String, Value>,
+        /// The parts the score's points are spread over, at the least.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        normalise_per: Option<Value>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -3915,6 +3954,7 @@ impl Request {
                 | Request::BoardRulesEdit { .. }
                 | Request::BoardRulesRemove { .. }
                 | Request::BoardRulesSeverity { .. }
+                | Request::BoardLintConfigure { .. }
                 | Request::BoardWaive { .. }
                 | Request::BoardWaiveImport { .. }
                 | Request::BoardGroupMove { .. }
@@ -4118,6 +4158,7 @@ pub const WRITES: &[&str] = &[
     "board.rules.edit",
     "board.rules.remove",
     "board.rules.severity",
+    "board.lint.configure",
     "board.waive",
     "board.waive_import",
     "board.group.move",
@@ -4222,7 +4263,7 @@ pub const OWN_DRY: [&str; 13] = [
 ];
 
 /// Reads whose own `brief` field is theirs.
-const OWN_BRIEF: [&str; 3] = ["board.drc", "sim.run", "check"];
+const OWN_BRIEF: [&str; 4] = ["board.drc", "board.lint", "sim.run", "check"];
 
 impl Call {
     /// Reads a request and its preview from its method and params.
@@ -4299,7 +4340,7 @@ impl Call {
         if brief && !writes && !own_brief {
             return Err(Error::new(
                 Code::InvalidParam,
-                "--brief is for writes, board drc, sim run and check",
+                "--brief is for writes, board drc, board lint, sim run and check",
             )
             .with("flag", "--brief"));
         }
