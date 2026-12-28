@@ -285,3 +285,11 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 
 - **Rows.** `board rules kinds` answers each kind's `values` (an enum's or a flag's choices; `kinds::ENUM_VALUES` for the two whose unit says only `enum`) and `field` (where a rule set's file holds its one value, `/silk_to_silk_nm`, `/paste/ratio_ppm`, found by reading a rule set that holds only it; none for a map, a pair or a list). The tile reads the kinds once per board load and builds a row for every kind with a field: a length field (checked against the floor), a number with its unit (`ppm`), or a choice. The dotted kinds under `rules::FORMS` (`mask`, `paste`, `silk_text`) are forms, their rows under one heading; other dotted kinds aren't shown. Rows keep the catalogue's order, so a later stage's one-value rule shows up with no app change.
 - **Values.** `rules show` resolves only the plain length rules; a form's field shows what the chosen set writes, and on a class's page "inherited" where the class leaves it. Every row edits through the same `board rules set <key>=<value>`, dry run, guard and Apply.
+
+## pre.2's recheck (decided in ryueda v0.4.0's second burn-down)
+
+- **Restored tiles (#2202).** `Window::tile_shown` runs each frame for a Rules, Stackup or Library tile on screen, and asks what the tile shows when nothing has answered or is awaited; a refusal isn't asked again. A tile added later that reads something of its own needs its line there, or a saved layout opens it empty.
+- **3D picks (#2203).** A click takes no part behind a solid board, except through a hole; with the substrate see-through it still does.
+- **Escape (#2205).** The app's keys take Escape before any box sees it, so `App::close_box` closes the palette, Compare with or Find first, and only then does Escape clear the selection.
+- **Sheets (#2206).** A sheet chosen in the Navigator brings its tile forward (`choose_sheet`); stepping sheets and following don't go through it.
+- **Rails in a query (#2204).** A board's rail nets go by ID (`net=rail:gnd`). `net=GND` still matches nothing, but the answer carries `warnings` naming the ID, which Find shows. The matching itself wasn't widened, because rules' scopes share it.

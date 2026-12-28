@@ -2985,6 +2985,14 @@ fn queries_on_the_buck_answer_alike_both_ways() {
     // A net's copper on one inner layer: GND's vias reach in1.
     let gnd_in1 = q("kind=via net=rail:gnd layer=in1");
     assert!(gnd_in1["count"].as_u64().unwrap() > 0, "{gnd_in1}");
+    assert!(gnd_in1.get("warnings").is_none(), "{gnd_in1}");
+    // A rail named as its label reads says how its net is written (#2204).
+    let by_name = q("kind=via net=GND");
+    assert_eq!(by_name["count"], 0, "{by_name}");
+    assert_eq!(
+        by_name["warnings"],
+        json!(["GND is a rail, and a rail's net goes by its ID: write net=rail:gnd"])
+    );
     // Parts by designator pattern and value; pads inherit their part's.
     let caps = q("kind=part part=C#");
     assert!(
