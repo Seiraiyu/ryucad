@@ -293,6 +293,53 @@ pub fn read(name: &str, text: &str) -> Option<Result<Value, Error>> {
     }))
 }
 
+/// A source's value for a vocabulary parameter as an import keeps it
+/// (#2151): its name and text, `None` when the source left it blank (``,
+/// `-`, `~`, `*`). Text that reads is kept as written. Otherwise a list of
+/// one value's forms (`0.1W, 1/10W`) is its first, `Surface Mount` is
+/// `smd` and `Through Hole` `through`, and a temperature coefficient that
+/// is a dielectric (`X7R`) is the `dielectric`. What still doesn't read is
+/// kept, for `parameter_invalid` to name.
+pub fn imported(name: &'static str, text: &str) -> Option<(&'static str, String)> {
+    if matches!(text.trim(), "" | "-" | "~" | "*") {
+        return None;
+    }
+    let read_as = |n: &'static str| {
+        let kind = kind_of(n)?;
+        if read_kind(kind, text).is_some() {
+            return Some((n, text.to_owned()));
+        }
+        // A comma and a space: `4,7k` isn't a list.
+        let mut forms = text.split(", ").map(|t| form(kind, t.trim()));
+        let first = forms.next()?;
+        let value = read_kind(kind, first)?;
+        // Two values (`16V, 25V`) aren't two forms of one.
+        forms
+            .filter_map(|t| read_kind(kind, t))
+            .all(|v| v == value)
+            .then(|| (n, first.to_owned()))
+    };
+    let found = read_as(name).or_else(|| {
+        (name == "temperature_coefficient")
+            .then(|| read_as("dielectric"))
+            .flatten()
+    });
+    Some(found.unwrap_or_else(|| (name, text.to_owned())))
+}
+
+/// One of a list's forms as the vocabulary writes it: a mounting's words.
+fn form(kind: Kind, text: &str) -> &str {
+    if kind != Kind::Mounting {
+        return text;
+    }
+    let l = text.to_ascii_lowercase().replace('-', " ");
+    match l.as_str() {
+        "surface mount" => "smd",
+        "through hole" => "through",
+        _ => text,
+    }
+}
+
 fn describe(k: Kind) -> String {
     match k {
         Kind::Quantity(d) => format!("a {}", d.name()),
@@ -600,5 +647,53 @@ mod tests {
             Some("-55 °C to 125 °C")
         );
         assert_eq!(range_text(125.0, -55.0), None);
+    }
+
+    /// #2151: what distributors write in a schematic's fields.
+    #[test]
+    fn a_sources_everyday_values_are_imported_as_the_vocabulary_reads_them() {
+        let i = |n: &'static str, t: &str| imported(n, t);
+        for blank in ["", " ", "-", "~", "*"] {
+            assert_eq!(i("tolerance", blank), None, "{blank:?}");
+            assert_eq!(i("dielectric", blank), None, "{blank:?}");
+            assert_eq!(i("package", blank), None, "{blank:?}");
+        }
+        for (name, text, want) in [
+            ("mounting", "Surface Mount", ("mounting", "smd")),
+            ("mounting", "Surface Mount, MLCC", ("mounting", "smd")),
+            ("mounting", "Through Hole", ("mounting", "through")),
+            ("mounting", "SMD", ("mounting", "SMD")),
+            ("power_rating", "0.1W, 1/10W", ("power_rating", "0.1W")),
+            ("temperature_coefficient", "X7R", ("dielectric", "X7R")),
+            ("temperature_coefficient", "C0G, NP0", ("dielectric", "C0G")),
+            (
+                "temperature_coefficient",
+                "100 ppm/K",
+                ("temperature_coefficient", "100 ppm/K"),
+            ),
+            // What reads is kept as written, and what can't be read is too,
+            // for `parameter_invalid` to name.
+            ("resistance", "4.7 kOhm", ("resistance", "4.7 kOhm")),
+            ("package", "SOT-23, 3 pin", ("package", "SOT-23, 3 pin")),
+            (
+                "mounting",
+                "Surface Mount, Through Hole",
+                ("mounting", "Surface Mount, Through Hole"),
+            ),
+            ("voltage_rating", "16V, 25V", ("voltage_rating", "16V, 25V")),
+            ("resistance", "4,7k", ("resistance", "4,7k")),
+            ("mounting", "Panel", ("mounting", "Panel")),
+            (
+                "operating_temperature",
+                "-55°C ~ 150°C (TJ)",
+                ("operating_temperature", "-55°C ~ 150°C (TJ)"),
+            ),
+        ] {
+            assert_eq!(
+                i(name, text),
+                Some((want.0, want.1.to_owned())),
+                "{name} {text:?}"
+            );
+        }
     }
 }

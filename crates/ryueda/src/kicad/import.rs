@@ -295,6 +295,7 @@ pub(crate) fn component(
         footprint_only: false,
         assembly: Default::default(),
     };
+    let mut moved: BTreeMap<&'static str, String> = BTreeMap::new();
     for (k, v) in props {
         let key = squash(k);
         match k.as_str() {
@@ -327,18 +328,27 @@ pub(crate) fn component(
                 None => match ryueda_parts::param::name_for(k) {
                     // A known name takes the vocabulary's spelling, so a part
                     // from any source has the same names; the first a symbol
-                    // gives wins (design 347).
-                    Some(name) => {
-                        c.parameters
-                            .entry(name.to_owned())
-                            .or_insert_with(|| v.clone());
-                    }
+                    // gives wins (design 347). A blank value gives none, and
+                    // a dielectric written as a temperature coefficient
+                    // waits for one written as such (#2151).
+                    Some(name) => match ryueda_parts::param::imported(name, v) {
+                        Some((n, v)) if n == name => {
+                            c.parameters.entry(n.to_owned()).or_insert(v);
+                        }
+                        Some((n, v)) => {
+                            moved.entry(n).or_insert(v);
+                        }
+                        None => {}
+                    },
                     None => {
                         c.parameters.insert(k.clone(), v.clone());
                     }
                 },
             },
         }
+    }
+    for (n, v) in moved {
+        c.parameters.entry(n.to_owned()).or_insert(v);
     }
     if let Some((_, fp)) = props.iter().find(|(k, _)| k == "Footprint") {
         if jumper_footprint(fp) {
@@ -1073,6 +1083,54 @@ mod vocabulary_tests {
         );
         assert!(!c.parameters.contains_key("Voltage Rating"));
         assert_eq!(crate::libcomp::format_of(&c), 1);
+    }
+
+    /// #2151: a source's everyday and blank values raise no
+    /// `parameter_invalid`; a dielectric given as such wins over one given
+    /// as a temperature coefficient, whichever is written first.
+    #[test]
+    fn everyday_values_are_read_and_blank_ones_dropped() {
+        let of = |props: &[(&str, &str)]| {
+            let props: Vec<(String, String)> = props
+                .iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect();
+            let c = component(
+                &props,
+                LibRef::local(crate::id::Id::parse("c", "symbol").unwrap()),
+                Vec::new(),
+            );
+            assert_eq!(c.check_data(), [], "{:?}", c.parameters);
+            c.parameters.into_iter().collect::<Vec<(String, String)>>()
+        };
+        let own = |v: &[(&str, &str)]| -> Vec<(String, String)> {
+            v.iter()
+                .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            of(&[
+                ("Mounting Type", "Surface Mount, MLCC"),
+                ("Power (Watts)", "0.1W, 1/10W"),
+                ("Temperature Coefficient", "X7R"),
+                ("Tolerance", "~"),
+                ("Operating Temperature", "-"),
+            ]),
+            own(&[
+                ("dielectric", "X7R"),
+                ("mounting", "smd"),
+                ("power_rating", "0.1W"),
+            ])
+        );
+        assert_eq!(
+            of(&[
+                ("Temperature Coefficient", "C0G, NP0"),
+                ("Dielectric", "X5R"),
+                ("Tolerance", ""),
+                ("Tolerance", "10%"),
+            ]),
+            own(&[("dielectric", "X5R"), ("tolerance", "10%")])
+        );
     }
 
     #[test]
