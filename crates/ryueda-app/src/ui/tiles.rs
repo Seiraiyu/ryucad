@@ -928,7 +928,7 @@ fn refused(ui: &mut egui::Ui, e: &ryu_doc::error::Error) {
     );
 }
 
-/// Show, and Show ours and Show theirs for an item in a block.
+/// Show, and Show ours and Show theirs for an item in a block or on a board.
 fn shows(
     ui: &mut egui::Ui,
     r: &crate::core::merge::Row,
@@ -940,11 +940,11 @@ fn shows(
     {
         *show = Some((r.clone(), None));
     }
-    if r.block.is_some() {
+    if r.block.is_some() || r.board.is_some() {
         for (label, side) in [("Show ours", "ours"), ("Show theirs", "theirs")] {
             if ui
                 .small_button(label)
-                .on_hover_text("The sheet as that side's commit draws it, read only")
+                .on_hover_text("The sheet or board as that side's commit draws it, read only")
                 .clicked()
             {
                 *show = Some((r.clone(), Some(side)));

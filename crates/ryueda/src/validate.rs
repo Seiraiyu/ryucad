@@ -115,7 +115,9 @@ pub fn own(files: &Files) -> Files {
 }
 
 /// What a file, and a pointer in it, are about, as stage 3's reference
-/// paths: a block's component (a pin of it), net, instance, port or bus.
+/// paths: a block's component (a pin of it), net, instance, port or bus;
+/// a board's object (`<board>:track/<id>`), a placement by its occurrence
+/// until [`label_parts`] gives it its designator (#2159).
 pub fn concerns(path: &str, pointer: &str) -> Value {
     let seg: Vec<&str> = path.trim_end_matches(".json").split('/').collect();
     let ptr: Vec<String> = pointer
@@ -155,11 +157,51 @@ pub fn concerns(path: &str, pointer: &str) -> Value {
         ["blocks", b, ..] => Some(*b),
         _ => None,
     };
+    let board = match seg.as_slice() {
+        ["boards", b, folder, stem] => {
+            if let Some(r) = crate::board::diff::object_ref(b, folder, stem) {
+                refs.push(r);
+            }
+            Some(*b)
+        }
+        ["boards", b, ..] => Some(*b),
+        _ => None,
+    };
     let mut v = json!({ "refs": refs });
     if let Some(b) = block {
         v["block"] = json!(b);
     }
+    if let Some(b) = board {
+        v["board"] = json!(b);
+    }
     v
+}
+
+/// Names each board item's parts by designator, as the board's other
+/// references do (`main:R1`, not `main:r1`), where the merged project
+/// flattens its design; else the occurrence stays (#2159).
+fn label_parts(conflicts: &mut [Value], p: &Project) {
+    let mut names: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for c in conflicts {
+        let Some(board) = c["concerns"]["board"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(id) = Id::parse(&board, "board") else {
+            continue;
+        };
+        let labels = names
+            .entry(board.clone())
+            .or_insert_with(|| crate::board::clash::part_labels(p, &id));
+        for r in c["concerns"]["refs"].as_array_mut().into_iter().flatten() {
+            let label = r
+                .as_str()
+                .and_then(|r| r.split_once(':'))
+                .and_then(|(_, occ)| labels.get(occ));
+            if let Some(l) = label {
+                *r = json!(format!("{board}:{l}"));
+            }
+        }
+    }
 }
 
 /// What `--expect` guards for a conflict ID: its board (`board:<b>…`,
@@ -1027,6 +1069,9 @@ fn findings(
     let mut conflicts = records(working, collided_sides.as_ref());
     let (more, settled) = unmerged(working, &paths);
     conflicts.extend(more);
+    if let Some(p) = project {
+        label_parts(&mut conflicts, p);
+    }
     unstaged.extend(settled);
     unstaged.sort();
     unstaged.dedup();
@@ -1846,6 +1891,17 @@ pub(crate) mod tests {
             json!({"block": "b", "refs": ["b/instance:i1"]})
         );
         assert_eq!(concerns("erc.json", "/severity/x"), json!({"refs": []}));
+        // A board's objects (#2159).
+        for (path, refs) in [
+            ("boards/main/placements/s1.u1.json", json!(["main:s1/u1"])),
+            ("boards/main/tracks/t1.json", json!(["main:track/t1"])),
+            ("boards/main/board.json", json!([])),
+        ] {
+            assert_eq!(
+                concerns(path, "/at"),
+                json!({"board": "main", "refs": refs})
+            );
+        }
         assert_eq!(scope("blocks/b/nets/n.json#/name"), "b");
         assert_eq!(scope("b#area:2"), "b");
         assert_eq!(scope("erc.json#/severity/x"), "project");

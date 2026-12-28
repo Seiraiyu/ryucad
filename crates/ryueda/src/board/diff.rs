@@ -29,6 +29,16 @@ pub const KINDS: [(&str, &str, &str); 10] = [
     ("documents", crate::board::document::DOCUMENTS, "document"),
 ];
 
+/// The reference of the object `stem` in a board's `folder`: a part's by
+/// its occurrence.
+pub fn object_ref(board: &str, folder: &str, stem: &str) -> Option<String> {
+    let (_, _, word) = KINDS.iter().find(|(_, f, _)| *f == folder)?;
+    Some(match folder {
+        PLACEMENTS => format!("{board}:{}", super::file::occurrence_of(stem)?),
+        _ => format!("{board}:{word}/{stem}"),
+    })
+}
+
 /// The boards on either side, by ID: every folder under `boards/`.
 pub fn board_ids(from: &Files, to: &Files) -> BTreeSet<String> {
     let prefix = format!("{BOARDS}/");
