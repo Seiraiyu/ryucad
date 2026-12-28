@@ -1433,7 +1433,7 @@ mod tests {
         };
         let place = |g: &mut ryu_board::testing::Lcg| {
             format!(
-                r#"{{"at":[{},{}],"fields":{{"reference":{{"at":[0,1000000],"mirrored":{}}}}},"format":2,"kind":"ryueda.placement","rotation_mdeg":{},"side":"{}"}}"#,
+                r#"{{"at":[{},{}],"fields":{{"reference":{{"at":[0,1000000],"mirrored":{}}}}},"format":3,"kind":"ryueda.placement","rotation_mdeg":{},"side":"{}"}}"#,
                 g.range(4, 90) * MM / 2,
                 g.range(4, 90) * MM / 2,
                 g.coin(),

@@ -2021,9 +2021,10 @@ fn via_openings<'a>(
 }
 
 /// The pads a dirty scope names, for the rules that read their openings
-/// (plan 1478 addendum 8): those whose keys are dirty, and every pad of
-/// a dirty placement, and every pad flash moved. A pad with no copper, a mask opening alone (a
-/// Tag-Connect's), has no layout key, so its placement names it.
+/// (plan 1478 addendum 8): those whose keys are dirty, those flash moved,
+/// and every pad of a dirty placement. A pad with no copper, a mask
+/// opening alone (a Tag-Connect's), has no layout key, so its placement
+/// names it.
 fn dirty_pads(find: &Find, s: &BoardShapes, d: &Dirty) -> BTreeSet<super::kept::PadKey> {
     let mut v: BTreeSet<super::kept::PadKey> = d
         .keys
