@@ -486,7 +486,18 @@ fn a_part_dragged_in_the_window_is_moved_and_undone() {
     };
     assert_ne!(y(h.state(), "breakout/c2/1"), y(h.state(), "breakout/u2/1"));
     // Two steps up, less a pixel or two: the pin draws it in.
-    let from = on_sheet(&h, "breakout/c2");
+    // Pressed on its symbol, between its pins: its box's middle is empty
+    // sheet, the box holding its text too.
+    let from = {
+        let w = h.state().opened().unwrap();
+        let sc = w.scene.as_ref().unwrap();
+        let o = sc.owner("breakout/c2").unwrap();
+        let b = sc.owners[o].boxed.unwrap();
+        let middle = f64::midpoint(b[0][0], b[1][0]);
+        let pin = sc.pins.iter().find(|p| p.reference == "breakout/c2/1");
+        let left = (middle - pin.unwrap().at[0]) * w.camera.unwrap().zoom;
+        on_sheet(&h, "breakout/c2") - egui::vec2(left as f32, 0.0)
+    };
     let to = from - egui::vec2(0.0, 2.0 * 1.27 * 8.0 - 2.0);
     h.event(egui::Event::PointerMoved(from));
     h.step();

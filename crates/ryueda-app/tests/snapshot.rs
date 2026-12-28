@@ -114,6 +114,14 @@ fn a_dragged_part_and_its_guides_look_as_they_did() {
             ));
             h.step();
         }
+        // The part's properties are asked for as the press selects it: the
+        // picture waits for them.
+        let end = Instant::now() + Duration::from_secs(30);
+        while !h.state().opened().is_some_and(|w| w.idle()) {
+            assert!(Instant::now() < end, "the properties never came");
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
         h.run_steps(2);
         let held = h.state().opened().unwrap().drag.clone().expect("a drag");
         assert_eq!(held.drag.parts, ["breakout/r2"]);
