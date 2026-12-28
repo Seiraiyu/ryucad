@@ -40,7 +40,7 @@ ryueda place top "orient R3 90" "text R3 value right"
 ryueda place top "group R1 R2" "edge R3 right"
 ryueda place top "net OUT label"
 ryueda place top --move "shift R3 down 2"
-ryueda place top --move "shift U1 left 3 alone"
+ryueda place top --move "shift R3 left 3 alone"
 ryueda place top --list
 ryueda place top "release R3"
 ryueda describe
