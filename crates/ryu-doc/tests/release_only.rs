@@ -978,3 +978,126 @@ fn a_broken_split_is_caught() {
         );
     }
 }
+
+/// What a release's `gate` job is: it may only read, and it asks
+/// scripts/full-gate-passed.py from the tagged commit.
+const GATE: &str = "    name: full tests needed?
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      full: ${{ steps.g.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/full-gate-passed.py ask";
+
+/// The full tests run unless `gate` said this commit passed them.
+const FULL: &str = "    name: full tests
+    needs: gate
+    if: needs.gate.outputs.full == 'true'
+    uses: ./.github/workflows/full.yml";
+
+/// Nothing is published unless they passed, or were skipped because
+/// `gate` said so.
+const PUBLISH: &str = "    if: >-
+      always() && github.ref_type == 'tag'
+      && needs.version.result == 'success' && needs.build.result == 'success'
+      && needs.gate.result == 'success'
+      && (needs.full.result == 'success'
+          || (needs.full.result == 'skipped' && needs.gate.outputs.full == 'false'))
+    needs: [version, build, gate, full]";
+
+/// Every workflow's file name and text.
+fn workflows() -> Vec<(String, String)> {
+    let mut out: Vec<_> = std::fs::read_dir(root().join(".github/workflows"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .map(|name| (name.clone(), workflow(&name)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// What is wrong with how a release asks whether its commit passed.
+fn gate_faults(workflow: &str) -> Vec<String> {
+    let text = |name: &str| job(workflow, name).join("\n").trim_end().to_string();
+    let mut faults = Vec::new();
+    for (name, want) in [("gate", GATE), ("full", FULL)] {
+        if text(name) != want {
+            faults.push(format!("{name} is not\n{want}\nbut\n{}", text(name)));
+        }
+    }
+    if !text("publish").contains(PUBLISH) {
+        faults.push(format!("publish doesn't hold\n{PUBLISH}"));
+    }
+    faults
+}
+
+/// No commit is gated twice (ryucad 58.C): every release asks the same
+/// question the same way, and the script knows every workflow that runs
+/// the full tests.
+#[test]
+fn every_release_asks_whether_its_commit_passed() {
+    let callers: Vec<_> = workflows()
+        .into_iter()
+        .filter(|(_, w)| w.contains("uses: ./.github/workflows/full.yml"))
+        .collect();
+    let script = std::fs::read_to_string(root().join("scripts/full-gate-passed.py")).unwrap();
+    let known: Vec<&str> = script
+        .lines()
+        .skip_while(|l| *l != "WORKFLOWS = [")
+        .skip(1)
+        .take_while(|l| *l != "]")
+        .map(|l| l.trim().trim_matches(['"', ',']))
+        .collect();
+    let names: Vec<&str> = callers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        known, names,
+        "full-gate-passed.py's WORKFLOWS, against the workflows that call full.yml"
+    );
+    let releases: Vec<_> = callers.iter().filter(|(n, _)| n != "nightly.yml").collect();
+    assert_eq!(releases.len(), 4, "{names:?}");
+    for (name, text) in releases {
+        let faults = gate_faults(text);
+        assert!(faults.is_empty(), "{name}: {}", faults.join("\n"));
+        // Each way to publish without the tests is caught.
+        for (from, to) in [
+            ("outputs.full == 'true'", "outputs.full == 'yes'"),
+            ("&& needs.gate.result == 'success'", ""),
+            (
+                "|| (needs.full.result == 'skipped' && needs.gate.outputs.full == 'false'))",
+                "|| needs.full.result == 'skipped')",
+            ),
+            ("full-gate-passed.py ask", "full-gate-passed.py ask || true"),
+        ] {
+            let broken = text.replacen(from, to, 1);
+            assert_ne!(&broken, text, "{name} has no {from}");
+            assert!(!gate_faults(&broken).is_empty(), "{name}: {to} passes");
+        }
+    }
+}
+
+/// Packages are installed through scripts/apt-install.sh, which leaves a
+/// slow mirror (#2234).
+#[test]
+fn no_workflow_installs_packages_by_itself() {
+    let mut own = Vec::new();
+    for (name, text) in workflows() {
+        for line in text.lines() {
+            if !line.trim_start().starts_with('#') && line.contains("apt-get install") {
+                own.push(format!("{name}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(
+        own.is_empty(),
+        "use scripts/apt-install.sh:\n{}",
+        own.join("\n")
+    );
+}

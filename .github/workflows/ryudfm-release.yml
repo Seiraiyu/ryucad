@@ -42,36 +42,27 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   gate:
-    # A final tag (ryudfm-vX.Y.Z) at a commit whose pre-release
-    # (ryudfm-vX.Y.Z-pre.N) already passed this workflow, full tests and
-    # all, releases that candidate without running the full tests again
-    # (#253). Pre-release tags, other final tags and dry runs
-    # (workflow_dispatch, on any ref) run them.
+    # A tag at a commit whose full tests already passed, in any release
+    # workflow's run or one of nightly.yml started by hand, doesn't run
+    # them again: the same commit, the same full.yml, every job of it
+    # green (#253, ryucad 58.C). The page of the run that skips them names
+    # the run that passed. A run started by hand always runs them, and so
+    # does a tag when GitHub's answer is unclear.
     name: full tests needed?
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       actions: read
     outputs:
       full: ${{ steps.g.outputs.full }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
       - id: g
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          full=true
-          tag=$GITHUB_REF_NAME
-          case "$GITHUB_EVENT_NAME:${tag#ryudfm-v}" in
-          push:*-*) ;;
-          push:*)
-            pre=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ryudfm-release.yml/runs?head_sha=$GITHUB_SHA&status=success&event=push&per_page=100" \
-              --jq ".workflow_runs[].head_branch | select(startswith(\"$tag-pre.\"))" | head -n 1)
-            if [ -n "$pre" ]; then
-              echo "$pre passed this workflow at $GITHUB_SHA: its full tests stand for $tag"
-              full=false
-            fi
-            ;;
-          esac
-          echo "full=$full" >> "$GITHUB_OUTPUT"
+        run: python3 -I scripts/full-gate-passed.py ask
 
   full:
     name: full tests
@@ -107,7 +98,7 @@ jobs:
       - run: rustup toolchain install && rustup target add "$TARGET"
         shell: bash
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+        run: sh scripts/apt-install.sh musl-tools
       - uses: Swatinem/rust-cache@v2
         with:
           key: ryudfm-${{ matrix.target }}
@@ -158,7 +149,7 @@ jobs:
 
   publish:
     name: publish
-    # The full tests passed, or the gate found a pre-release's that did.
+    # The full tests passed, or the gate found they had at this commit.
     if: >-
       always() && github.ref_type == 'tag'
       && needs.version.result == 'success' && needs.build.result == 'success'
