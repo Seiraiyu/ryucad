@@ -749,3 +749,38 @@ fn revolution_bounds_stay_tight_over_quarter_arcs() {
         assert!(b.dvv < 2.0, "{b:?}");
     }
 }
+
+/// The band of a spindle torus between two angles of its section (#1826):
+/// on the torus, its natural normal away from the spine; none where the
+/// arc comes within `100 × LINEAR_RESOLUTION` of the axis.
+#[test]
+fn a_torus_band_keeps_off_its_axis() {
+    let f = frame();
+    let (x, z) = (f.x().get(), f.z().get());
+    // Past half: a spine circle smaller than the ball.
+    let (rho, r) = (0.4, 0.6);
+    let spun = |ends: [f64; 2]| Revolution::torus_band(&f, rho, r, ends);
+    let band = spun([FRAC_PI_2, 0.0]).unwrap();
+    // The angles in either order give one band.
+    let back = spun([0.0, FRAC_PI_2]).unwrap();
+    assert_eq!(format!("{back:?}"), format!("{band:?}"));
+    let s = Surface::Revolution(Arc::new(band));
+    for i in 0..=8 {
+        let phi = FRAC_PI_2 * f64::from(i) / 8.0;
+        let out = x * math::cos(phi) + z * math::sin(phi);
+        let q = s.project(f.origin() + x * rho + out * r);
+        assert!(q.distance < 1e-12, "{phi}: {}", q.distance);
+        let n = s.normal(q.param.0, q.param.1).unwrap().get();
+        assert!(n.dot(out) > 1.0 - 1e-12, "{phi}: {n:?}");
+    }
+    // The arc's end at φ = π/2 is ρ from the axis: 1.1 µm is
+    // kept, 0.9 µm is not.
+    for (rho, built) in [(1.1e-6, true), (0.9e-6, false)] {
+        let b = Revolution::torus_band(&f, rho, r, [0.0, FRAC_PI_2]);
+        assert_eq!(b.is_some(), built, "{rho}");
+    }
+    // An arc through φ = π is nearest the axis there.
+    let round = [0.9 * core::f64::consts::PI, 1.1 * core::f64::consts::PI];
+    assert!(Revolution::torus_band(&f, 0.4, 0.6, round).is_none());
+    assert!(Revolution::torus_band(&f, 1.0, 0.6, round).is_some());
+}
