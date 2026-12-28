@@ -19130,6 +19130,142 @@ fn designators_overlapping_are_a_warning() {
     );
 }
 
+/// The commands a finding's message quotes in backticks, each as its
+/// arguments after `ryueda`: words, and single-quoted JSON.
+fn quoted_commands(message: &str) -> Vec<Vec<String>> {
+    message
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .filter_map(|c| c.strip_prefix("ryueda "))
+        .map(|c| {
+            c.split('\'')
+                .enumerate()
+                .flat_map(|(i, part)| {
+                    if i % 2 == 1 {
+                        vec![part.to_owned()]
+                    } else {
+                        part.split_whitespace().map(str::to_owned).collect()
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// #2142: `silk_text_small`'s message quotes commands that run as printed
+/// and clear it: the height by the placement, the stroke by the footprint.
+#[test]
+fn a_small_designators_suggested_commands_clear_it() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let small = |v: &Value| -> Option<String> {
+        v["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "silk_text_small")
+            .map(|f| f["message"].as_str().unwrap().to_owned())
+    };
+    // The other parts aren't placed, so `board drc` exits 1 with its report.
+    let drc = || p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let run = |message: &str, wanted: usize| {
+        let commands = quoted_commands(message);
+        assert_eq!(commands.len(), wanted, "{message}");
+        for c in &commands {
+            p.ok(&c.iter().map(String::as_str).collect::<Vec<_>>());
+        }
+    };
+    assert_eq!(small(&drc()), None);
+    let thin =
+        r#"[{"op":"set","field":"reference","size":["0.8 mm","0.8 mm"],"thickness":"0.12 mm"}]"#;
+    p.ok(&[
+        "footprint",
+        "edit",
+        "r_0402",
+        "--ops",
+        thin,
+        "--allow-errors",
+    ]);
+    let m = small(&drc()).expect("0.8 mm text with a 0.12 mm stroke is small");
+    run(&m, 2);
+    assert_eq!(small(&drc()), None);
+    // Only what is wrong is suggested.
+    let low = r#"[{"ref":"R1","fields":{"reference":{"size":["0.8 mm","0.8 mm"]}}}]"#;
+    p.ok(&["board", "place", "main", "--ops", low, "--allow-errors"]);
+    let m = small(&drc()).expect("0.8 mm text is low");
+    run(&m, 1);
+    assert_eq!(small(&drc()), None);
+}
+
+/// #2142: a linked library's footprint can't be edited from the design, so
+/// the message gives the command for the library's own project, where it
+/// runs as printed and clears the finding.
+#[test]
+fn a_linked_footprints_thin_stroke_is_mended_in_its_library() {
+    let p = Pair::breakout();
+    let file = fs::read_to_string(p.direct.join("board/library/footprints/r_0402.json")).unwrap();
+    p.write("passives/library/footprints/r_0402.json", &file);
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_4k7",
+        "--footprint",
+        "lib/passives/footprint/r_0402",
+    ]);
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let small = || -> Option<String> {
+        p.fails(&["board", "drc", "main"], "check_failed", 1)["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "silk_text_small")
+            .map(|f| f["message"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(small(), None);
+    let thin = r#"[{"op":"set","field":"reference","thickness":"0.12 mm"}]"#;
+    p.ok_in("passives", &["footprint", "edit", "r_0402", "--ops", thin]);
+    let m = small().expect("a 0.12 mm stroke is thin");
+    assert!(m.contains("in the library `passives`'s own project"), "{m}");
+    let commands = quoted_commands(&m);
+    assert_eq!(commands.len(), 1, "{m}");
+    let c: Vec<&str> = commands[0].iter().map(String::as_str).collect();
+    p.ok_in("passives", &c);
+    assert_eq!(small(), None);
+}
+
+/// #2142: bare integers are nanometres, so `[1,1]` would draw a designator
+/// 1 nm high; a character that small is refused and nothing is written.
+#[test]
+fn a_designator_of_a_few_nanometres_is_refused() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    for field in ["reference", "value"] {
+        let ops = json!([{"ref": "R1", "fields": {field: {"size": [1, 1]}}}]).to_string();
+        let e = p.fails(
+            &["board", "place", "main", "--ops", &ops, "--allow-errors"],
+            "invalid_param",
+            1,
+        );
+        assert!(e["message"].as_str().unwrap().contains("1 nm"), "{e}");
+        assert!(
+            e["details"]["hint"].as_str().unwrap().contains("\"1 mm\""),
+            "{e}"
+        );
+    }
+    let v = p.ok(&["board", "show", "main"]);
+    assert!(!v.to_string().contains("size_nm\":[1,1]"), "{v}");
+}
+
 /// A designator given on the board (#1488): a part at 180° stores the
 /// offset in its own frame, so the designator is drawn where it was asked;
 /// the overlap's advice names both flags and the part's turn.
@@ -19685,7 +19821,7 @@ fn text_and_drawings_from_the_cli() {
             "add",
             id,
             "--layer",
-            "copper.top",
+            "copper.all",
             "--at",
             "1,1",
             "--text",
@@ -28516,6 +28652,189 @@ fn a_write_removing_findings_past_the_cap_adds_none() {
     );
 }
 
+/// ryueda 25.B (#2053): board text goes on a copper layer the board has,
+/// through the direct path and the daemon alike.
+#[test]
+fn board_text_goes_on_a_copper_layer_the_board_has() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let add = |layer: &'static str, id: &'static str| {
+        [
+            "board", "text", "add", "main", "--layer", layer, "--at", "15,10", "--text", "ZQ",
+            "--id", id,
+        ]
+    };
+    let t = p.ok(&add("copper.top", "logo"));
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["layer"], &d["format"]),
+        (&json!("copper.top"), &json!(1))
+    );
+    p.fails(&add("copper.in1", "in"), "board_layer_not_found", 1);
+    p.fails(&add("copper.all", "all"), "invalid_document", 1);
+}
+
+/// ryueda 25.B: copper drawings added, moved onto a pad, moved off and
+/// deleted on a board with a pour: a warm daemon's DRC and exported files
+/// are, step by step, those of a process that read the project whole.
+#[test]
+fn copper_drawings_check_and_export_alike_warm_and_whole() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&["board", "place", "main", "R2", "--at", "20,10"]);
+    p.ok(&[
+        "board", "pour", "add", "main", "--net", "rail:gnd", "--layer", "top", "--whole", "--id",
+        "g",
+    ]);
+    let same = |what: &str| -> (Vec<Value>, String) {
+        let (_, drc) = p.both_in("board", &["board", "drc", "main"]);
+        p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+        let names = |top: &Path| -> Vec<String> {
+            let mut v: Vec<String> = fs::read_dir(top.join("board/fab"))
+                .unwrap()
+                .map(|f| f.unwrap().file_name().into_string().unwrap())
+                .collect();
+            v.sort();
+            v
+        };
+        let files = names(&p.direct);
+        assert_eq!(files, names(&p.daemon), "{what}");
+        for f in files
+            .iter()
+            .filter(|f| f.contains("copper") || f.contains("mask"))
+        {
+            let [a, b] = [&p.direct, &p.daemon].map(|t| fs::read(t.join("board/fab").join(f)));
+            assert!(a.unwrap() == b.unwrap(), "{what}: {f}");
+        }
+        let report = if drc["ok"] == true {
+            &drc["result"]
+        } else {
+            &drc["error"]["details"]["report"]
+        };
+        let found = report["findings"].as_array().unwrap().clone();
+        let top = fs::read_to_string(p.direct.join("board/fab/main-copper-top.gtl")).unwrap();
+        (found, top)
+    };
+    let on = |found: &[Value]| -> usize {
+        found
+            .iter()
+            .filter(|f| {
+                f["refs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r == "main:drawing/d")
+            })
+            .count()
+    };
+    let (_, bare) = same("no drawing");
+    let line = |y: &str| {
+        format!(
+            r#"{{"id":"d","layer":"copper.top","type":"line","start":["9 mm","{y}"],"end":["11 mm","{y}"],"width_nm":"0.2 mm"}}"#
+        )
+    };
+    p.ok(&["board", "drawing", "add", "main", "--ops", &line("5 mm")]);
+    let (f, top) = same("added");
+    assert_eq!(on(&f), 0, "{f:?}");
+    assert!(top.contains("NonConductor") && !bare.contains("NonConductor"));
+    // Across both of R1's pads: a short that names it, refused unasked.
+    let edit = |y: &str, more: &[&str]| -> Vec<String> {
+        let ops = line(y);
+        let args = ["board", "drawing", "edit", "main", "d", "--ops", &ops];
+        args.iter().chain(more).map(|x| (*x).to_owned()).collect()
+    };
+    let refs =
+        |v: &[String]| -> Vec<&'static str> { v.iter().map(|x| &*x.clone().leak()).collect() };
+    let e = p.fails(&refs(&edit("10 mm", &[])), "route_blocked", 1);
+    assert!(
+        e["details"]["findings"][0]["refs"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("main:drawing/d"))
+    );
+    p.ok(&refs(&edit("10 mm", &["--allow-errors"])));
+    let (f, _) = same("across R1");
+    let short: Vec<_> = f.iter().filter(|f| f["code"] == "net_short").collect();
+    assert!(on(&f) > 0 && !short.is_empty(), "{f:?}");
+    // A hair from the board's edge.
+    p.ok(&refs(&edit("0.15 mm", &["--allow-errors"])));
+    let (f, _) = same("at the edge");
+    assert!(
+        f.iter()
+            .any(|f| f["code"] == "drc_edge_clearance" && f["refs"][0] == "main:drawing/d"),
+        "{f:?}"
+    );
+    p.ok(&["board", "drawing", "delete", "main", "d"]);
+    let (_, top) = same("deleted");
+    assert_eq!(top, bare);
+}
+
+/// ryueda 25.B (Q2526): a tented hole's ring is copper on every layer
+/// under the mask, at format 4; the other holes' files keep every byte
+/// while one is added and deleted.
+#[test]
+fn a_tented_hole_opens_no_mask_and_leaves_the_other_holes_files() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "25,5", "--drill", "3.2", "--id", "plain",
+    ]);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "25,15", "--drill", "0.3", "--plated", "--pad",
+        "0.8", "--id", "ring",
+    ]);
+    let files = || {
+        [&p.direct, &p.daemon].map(|top| {
+            ["plain", "ring"].map(|h| {
+                fs::read_to_string(top.join(format!("board/boards/main/holes/{h}.json"))).unwrap()
+            })
+        })
+    };
+    let was = files();
+    assert!(was[0][0].contains("\"format\": 1") && was[0][1].contains("\"format\": 3"));
+    let h = p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,15", "--drill", "0.3", "--plated", "--pad",
+        "0.8", "--tented", "--id", "tent",
+    ]);
+    let hole = &h["holes"][0]["hole"];
+    assert_eq!(
+        (&hole["tented"], &hole["format"]),
+        (&json!(true), &json!(4))
+    );
+    assert_eq!(files(), was);
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let read = |f: &str| fs::read_to_string(top.join("board/fab").join(f)).unwrap();
+        let (copper, mask) = (read("main-copper-top.gtl"), read("main-mask-top.gts"));
+        let (ring, tent) = ("X25000000Y15000000D03", "X5000000Y15000000D03");
+        assert!(copper.contains(ring) && copper.contains(tent), "{copper}");
+        assert!(mask.contains(ring) && !mask.contains(tent), "{mask}");
+    }
+    p.ok(&["board", "hole", "delete", "main", "tent"]);
+    assert_eq!(files(), was);
+    let e = p.fails(
+        &[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            r#"[{"at":["5","5"],"drill":"3.2","tented":true}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "tented", "{e}");
+}
+
 /// #1383: a plated hole of no part: its ring on every layer, its net,
 /// its drill in the plated file, refused without a ring.
 #[test]
@@ -32714,6 +33033,96 @@ fn without_ryucad_every_model_is_a_placeholder() {
         4,
     );
     assert_eq!(e["details"]["model"], key);
+}
+
+/// #2149: a net with copper on a board isn't joined on its own, and the
+/// refusal's hint says how; the batch it names, copper first, does it.
+#[test]
+fn a_routed_net_is_joined_in_a_batch_its_refusal_names() {
+    let p = breakout_with_main();
+    p.ok(&["net", "add", "breakout", "SPARE", "--id", "spare"]);
+    p.ok(&["component", "add", "breakout", "--of", "r_4k7", "--id", "x"]);
+    p.ok(&["connect", "breakout/x/1", "SPARE"]);
+    let track = "board track add main --net spare --layer top --path 20,15 24,15 --id t1";
+    p.ok(&track.split(' ').collect::<Vec<_>>());
+    let e = p.fails(
+        &["net", "join", "breakout/spare", "rail:GND"],
+        "board_net_not_found",
+        1,
+    );
+    let hint = e["details"]["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("ryueda batch") && hint.contains("board/renetting"),
+        "{e}"
+    );
+    for d in [&p.direct, &p.daemon] {
+        fs::write(
+            d.join("board/ops.jsonl"),
+            r#"{"method": "board.track.edit", "params": {"board": "main", "track": "t1", "net": "rail:gnd"}}
+{"method": "net.join", "params": {"net": "breakout/spare", "into": "rail:gnd"}}
+"#,
+        )
+        .unwrap();
+    }
+    p.ok(&["batch", "ops.jsonl"]);
+    let c = p.ok(&["component", "show", "breakout/x"]);
+    assert_eq!(c["connections"]["1"], "rail/gnd", "{c}");
+    let b = p.ok(&["board", "show", "main", "--tracks"]);
+    assert_eq!(b["tracks"][0]["net"], "rail:gnd", "{b}");
+}
+
+/// #2165: a via left with no copper of its own (`unused: remove`, nothing
+/// of its net meeting it) is still judged by the live check, in a pad or
+/// not. Adding one across a pad is refused, and once such a via is
+/// written, or loses its last track, an export through a warm daemon is
+/// refused as one from a fresh process is.
+#[test]
+fn a_via_with_no_copper_in_a_pad_stops_a_warm_daemons_export() {
+    let p = Pair::breakout();
+    for args in [
+        "block create Mini --id mini",
+        "component add mini --of r_4k7 --id a",
+        "component add mini --of r_4k7 --id b",
+        "net add mini NA --id na",
+        "net add mini NB --id nb",
+        "connect mini/a/1 NA",
+        "connect mini/b/1 NA",
+        "connect mini/a/2 NB",
+        "connect mini/b/2 NB",
+        "design create Mini --root mini --id mini",
+        "board create Two --design mini --rect 12,9 --id two",
+        "board place two R3 --at 3,4",
+        "board place two R4 --at 8,4 --rotation 180",
+        "board route two --from R3/2 --to R4/2 --layer top",
+        "board route two --from R3/1 --to R4/1 --layer top",
+        "board export two --out clean",
+    ] {
+        p.ok(&args.split(' ').collect::<Vec<_>>());
+    }
+    let via: Vec<&str> = "board via add two --net na --at 2.49,3.6 --diameter 0.45mm --drill 0.2mm --unused remove --id bare"
+        .split(' ')
+        .collect();
+    let e = p.fails(&via, "route_blocked", 1);
+    assert_eq!(e["details"]["findings"][0]["code"], "drc_via_in_pad", "{e}");
+    let refused = |out: &str| {
+        let e = p.fails(&["board", "export", "two", "--out", out], "drc_failed", 1);
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .contains("has 1 DRC error(s)"),
+            "{e}"
+        );
+        assert!(!p.daemon.join("board").join(out).exists());
+    };
+    p.ok(&[&via[..], &["--allow-errors"]].concat());
+    refused("added");
+    // Joined on the bottom, then its track deleted: bare again.
+    let track = "board track add two --net na --layer bottom --path 2.49,3.6 2.49,2.6 --id stub --allow-errors";
+    p.ok(&track.split(' ').collect::<Vec<_>>());
+    refused("joined");
+    p.ok(&["board", "track", "delete", "two", "stub"]);
+    refused("bare");
 }
 
 /// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,

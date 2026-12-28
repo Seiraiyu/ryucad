@@ -109,6 +109,12 @@ fn inside(f: &Frame, q: Point) -> bool {
     q.x.abs() <= f.half[0] && q.y.abs() <= f.half[1]
 }
 
+/// How far to its side a track may stray and still lie on a pad's normal
+/// (Q2438): 1 µm. Boards drawn on a grid in inches have pads whose centres
+/// miss it by a few hundred nanometres, and the jogs that close the gap
+/// aren't entries at an angle; no fabricator holds copper to 1 µm.
+const ON_NORMAL_NM: i64 = 1_000;
+
 /// Where a track first leaves a pad, from its end inside it: `None`
 /// where neither end lies in the pad, or the track never leaves it. An
 /// arc is judged by its chord.
@@ -187,17 +193,27 @@ pub fn entry(p: &PadInfo, t: &TrackInfo) -> Option<Entry> {
             }
         };
         let off_mdeg = if f.round {
+            // A circle's normals all meet at its centre, so a line through
+            // it, to `ON_NORMAL_NM`, is on one: read off the segment's own
+            // end, not the rounded crossing.
             let radius = V(c.x as i128, c.y as i128);
-            if radius.is_zero() {
+            let own = V(oa.x as i128, oa.y as i128);
+            if radius.is_zero() || super::angle::within(dir, own, ON_NORMAL_NM) {
                 0
             } else {
                 super::angle::mdeg(dir, radius)
             }
         } else {
-            // Exactly along the normal where the other coordinate holds,
-            // to 1 µm, over the segment.
-            let across = if axis == 0 { dy } else { dx };
-            if across.abs() <= 1_000 {
+            // Along the normal where the track strays no further than
+            // `ON_NORMAL_NM` to its side over the segment, or between the
+            // face and the level of the pad's centre.
+            let (across, along, depth) = if axis == 0 {
+                (dy.abs(), dx.abs(), hx)
+            } else {
+                (dx.abs(), dy.abs(), hy)
+            };
+            let least = i128::from(ON_NORMAL_NM);
+            if across <= least || across * i128::from(depth) <= least * along {
                 0
             } else {
                 super::angle::mdeg(dir, normal)

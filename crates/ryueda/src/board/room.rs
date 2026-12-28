@@ -146,7 +146,7 @@ fn holds_sides(r: &RoomInfo, sides: [bool; 2]) -> bool {
 }
 
 /// Each item's rooms (ryueda 16.E): a part's body (its courtyard), a
-/// pad's, track's or via's copper, on the sides it is on (an inner
+/// pad's, track's, via's or drawing's copper, on the sides it is on (an inner
 /// layer's copper is on both).
 pub fn membership(s: &BoardShapes) -> Membership {
     let mut out = Membership::default();
@@ -206,6 +206,18 @@ pub fn membership(s: &BoardShapes) -> Membership {
             [true, true]
         };
         judge(format!("{board}:via/{}", v.id), &v.shape, sides);
+    }
+    // A board drawing's copper (ryueda 25.B); a part's graphics are its
+    // part's.
+    for g in &s.copper_graphics {
+        if g.occurrence().is_none() {
+            let sides = match g.layer {
+                0 => [true, false],
+                l if l + 1 >= n => [false, true],
+                _ => [true, true],
+            };
+            judge(g.reference.clone(), &g.shape, sides);
+        }
     }
     out
 }

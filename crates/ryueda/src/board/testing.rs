@@ -392,6 +392,24 @@ impl BoardShapes {
         pad: i64,
         net: Option<&str>,
     ) -> &mut Self {
+        self.ringed(hid, at, drill, pad, net, false)
+    }
+
+    /// [`Self::plated_hole`] of no net, its ring under the mask
+    /// (ryueda 25.B).
+    pub fn tented_hole(&mut self, hid: &str, at: (i64, i64), drill: i64, pad: i64) -> &mut Self {
+        self.ringed(hid, at, drill, pad, None, true)
+    }
+
+    fn ringed(
+        &mut self,
+        hid: &str,
+        at: (i64, i64),
+        drill: i64,
+        pad: i64,
+        net: Option<&str>,
+        tented: bool,
+    ) -> &mut Self {
         let h = super::file::Hole {
             at: [at.0, at.1],
             drill_nm: drill,
@@ -399,6 +417,7 @@ impl BoardShapes {
             pad_nm: Some(pad),
             net: net.map(Into::into),
             unused: Default::default(),
+            tented,
             mcad: None,
         };
         let n = self.n();
@@ -615,9 +634,29 @@ impl BoardShapes {
     ) -> &mut Self {
         self.copper_graphics.push(shapes::CopperGraphicInfo {
             reference: format!("b:{occ}#graphic/{gid}"),
-            occurrence: occ.into(),
-            refdes: occ.into(),
-            graphic: gid.into(),
+            of: shapes::GraphicOf::Part {
+                occurrence: occ.into(),
+                refdes: occ.into(),
+                graphic: gid.into(),
+            },
+            layer,
+            shape: rect(Point::new(at.0, at.1), size.0, size.1),
+        });
+        self
+    }
+
+    /// A board drawing on copper layer `layer` (ryueda 25.B): a filled
+    /// rectangle `size` centred on `at`.
+    pub fn copper_drawing(
+        &mut self,
+        id: &str,
+        layer: usize,
+        at: (i64, i64),
+        size: (i64, i64),
+    ) -> &mut Self {
+        self.copper_graphics.push(shapes::CopperGraphicInfo {
+            reference: format!("b:drawing/{id}"),
+            of: shapes::GraphicOf::Drawing(crate::id::Id::parse(id, "drawing").unwrap()),
             layer,
             shape: rect(Point::new(at.0, at.1), size.0, size.1),
         });

@@ -216,22 +216,43 @@ pub struct KeepoutInfo {
     pub side: Option<super::keepout::Side>,
 }
 
-/// A footprint's graphic on a copper layer, placed (#1381): logos,
-/// antennas, net-tie copper. It claims no net: it joins whatever copper it
-/// touches, is written as `NonConductor` copper, and DRC holds it clear.
+/// A graphic on a copper layer: a footprint's, placed (#1381: logos,
+/// antennas, net-tie copper), or a board drawing (ryueda 25.B, #2053). It
+/// claims no net: it joins whatever copper it touches, is written as
+/// `NonConductor` copper, and DRC holds it clear.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CopperGraphicInfo {
-    /// `<board>:<refdes>#graphic/<id>`.
+    /// `<board>:<refdes>#graphic/<id>`, or `<board>:drawing/<id>`.
     pub reference: String,
-    /// The placement's occurrence (`s1/u1`).
-    pub occurrence: String,
-    /// The placement's designator (its label), Gerber's `.C`.
-    pub refdes: String,
-    /// The graphic's ID in its footprint.
-    pub graphic: String,
+    pub of: GraphicOf,
     /// The copper layer, by index.
     pub layer: usize,
     pub shape: Shape,
+}
+
+/// Whose copper graphic it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GraphicOf {
+    Part {
+        /// The placement's occurrence (`s1/u1`).
+        occurrence: String,
+        /// The placement's designator (its label), Gerber's `.C`.
+        refdes: String,
+        /// The graphic's ID in its footprint.
+        graphic: String,
+    },
+    /// A board drawing's, by its ID.
+    Drawing(crate::id::Id),
+}
+
+impl CopperGraphicInfo {
+    /// The part whose footprint holds it; `None` for a board drawing.
+    pub fn occurrence(&self) -> Option<&str> {
+        match &self.of {
+            GraphicOf::Part { occurrence, .. } => Some(occurrence),
+            GraphicOf::Drawing(_) => None,
+        }
+    }
 }
 
 /// A track as drawn.
@@ -488,7 +509,8 @@ pub type LayerEntry = (String, String, Arc<Shape>);
 
 /// A board hole as drawn (#1383): its drill and, when plated with a
 /// ring, the ring as a pad of no part on every copper layer, its mask
-/// opening the ring grown by `mask` on both sides, and the layers'
+/// opening the ring grown by `mask` on both sides (none when tented,
+/// ryueda 25.B), and the layers'
 /// entries that draw them (owner `<board>:hole/<id>`).
 pub fn board_hole(
     board: &str,
@@ -510,15 +532,20 @@ pub fn board_hole(
     let Some(d) = h.pad_nm.filter(|_| h.plated) else {
         return (hole, None, Vec::new());
     };
-    let change = mask.clone();
+    let change = (!h.tented).then(|| mask.clone());
     let copper = Arc::new(disc(at, d));
-    let mask = Arc::new(disc(at, d + 2 * change.change_nm));
+    let mask = change
+        .as_ref()
+        .map(|c| Arc::new(disc(at, d + 2 * c.change_nm)));
     let mut layers: Vec<LayerEntry> = super::stackup::names(n)
         .into_iter()
         .map(|l| (l, owner.clone(), copper.clone()))
         .collect();
     for side in ["mask.top", "mask.bottom"] {
-        layers.push((side.to_owned(), owner.clone(), mask.clone()));
+        layers.extend(
+            mask.iter()
+                .map(|m| (side.to_owned(), owner.clone(), m.clone())),
+        );
     }
     let per_layer = vec![Some(copper.clone()); n];
     let pad = PadInfo {
@@ -534,9 +561,9 @@ pub fn board_hole(
         inner: true,
         net: h.net.clone(),
         copper,
-        mask: [Some(mask.clone()), Some(mask)],
+        mask: [mask.clone(), mask],
         openings: PadOpenings {
-            mask: [Some(change.clone()), Some(change)],
+            mask: [change.clone(), change],
             ..PadOpenings::default()
         },
         connect: None,
@@ -1275,9 +1302,11 @@ fn one(
         {
             out.copper_graphics.push(CopperGraphicInfo {
                 reference: format!("{owner}#graphic/{gid}"),
-                occurrence: o.reference.clone(),
-                refdes: refdes.clone(),
-                graphic: gid.as_str().to_owned(),
+                of: GraphicOf::Part {
+                    occurrence: o.reference.clone(),
+                    refdes: refdes.clone(),
+                    graphic: gid.as_str().to_owned(),
+                },
                 layer: l,
                 shape: s.placed(&place, Polarity::Positive),
             });
@@ -2039,11 +2068,21 @@ fn file_entry(
                     .with("drawing", did.as_str()),
                 );
             }
-            piece.layers.push((
-                g.layer.clone(),
-                format!("{board}:drawing/{did}"),
-                Arc::new(shape),
-            ));
+            let reference = format!("{board}:drawing/{did}");
+            // On a copper layer it is copper of no net (ryueda 25.B).
+            if let Some(layer) = super::drawing::copper(&g.layer).and_then(|l| l.index(n))
+                && !shape.parts.is_empty()
+            {
+                piece.copper_graphics.push(CopperGraphicInfo {
+                    reference: reference.clone(),
+                    of: GraphicOf::Drawing(did.clone()),
+                    layer,
+                    shape: shape.clone(),
+                });
+            }
+            piece
+                .layers
+                .push((g.layer.clone(), reference, Arc::new(shape)));
             made(h, piece)
         }
     }
@@ -4141,6 +4180,7 @@ pub(crate) mod tests {
             pad_nm: Some(6_000_000),
             net: Some("n".into()),
             unused: Default::default(),
+            tented: false,
             mcad: None,
         };
         let id = crate::id::Id::parse("m1", "hole").unwrap();
@@ -4174,6 +4214,19 @@ pub(crate) mod tests {
                 "mask.bottom"
             ]
         );
+        // ryueda 25.B: tented, the same ring under the mask.
+        let tented = crate::board::file::Hole {
+            tented: true,
+            ..h.clone()
+        };
+        let (_, ring, layers) = board_hole("b", &id, &tented, &mask, 4);
+        let ring = ring.expect("a ring");
+        assert!((0..4).all(|l| ring.on(l, 4)));
+        assert_eq!(
+            (ring.mask, ring.openings.mask),
+            ([None, None], [None, None])
+        );
+        assert!(layers.len() == 4 && layers.iter().all(|(l, _, _)| l.starts_with("copper.")));
         let plain = crate::board::file::Hole {
             plated: false,
             pad_nm: None,
@@ -4401,10 +4454,18 @@ pub(crate) mod tests {
                 x + 2_000_000
             )
         };
+        // On copper (ryueda 25.B).
+        let drawing = |x: i64| {
+            format!(
+                r#"{{"end":[{},3000000],"format":1,"kind":"ryueda.board-drawing","layer":"copper.top","start":[{x},3000000],"type":"line","width_nm":200000}}"#,
+                x + 500_000
+            )
+        };
         let base: Vec<(String, String)> = vec![
             ("boards/b/pours/p1.json".into(), pour.clone()),
             ("boards/b/tracks/t1.json".into(), track(1_000_000)),
             ("boards/b/keepouts/k1.json".into(), keepout(0)),
+            ("boards/b/drawings/d1.json".into(), drawing(2_000_000)),
         ];
         let (_d, p, _) = placed_with(&base);
         let b = &p.boards[&id];
@@ -4454,6 +4515,9 @@ pub(crate) mod tests {
                 "a keepout swapped",
                 with(&[("boards/b/keepouts/k2.json", keepout(6_000_000))], &["boards/b/keepouts/k1.json"]),
             ),
+            ("a copper drawing added", with(&[("boards/b/drawings/d2.json", drawing(6_000_000))], &[])),
+            ("a copper drawing moved", with(&[("boards/b/drawings/d1.json", drawing(4_000_000))], &[])),
+            ("a copper drawing deleted", with(&[], &["boards/b/drawings/d1.json"])),
             ("nothing", with(&[], &[])),
         ];
         for (what, files) in edits {
@@ -4887,6 +4951,47 @@ pub(crate) mod tests {
             s.layers["silk.top"]
                 .iter()
                 .any(|(o, _)| o == "b:drawing/d1")
+        );
+    }
+
+    /// ryueda 25.B (#2053): a drawing on a copper layer is drawn there and
+    /// is copper of no net; a hidden text is neither.
+    #[test]
+    fn a_copper_drawing_is_netless_copper_on_its_layer() {
+        let text = |hidden: bool| {
+            format!(
+                r#"{{"at":[3000000,3000000],"format":1,"hidden":{hidden},"kind":"ryueda.board-drawing","layer":"copper.top","size_nm":[1000000,1000000],"text":"HI","thickness_nm":150000,"type":"text"}}"#
+            )
+        };
+        let line = r#"{"end":[3000000,1000000],"format":1,"kind":"ryueda.board-drawing","layer":"copper.in1","start":[1000000,1000000],"type":"line","width_nm":150000}"#;
+        let (_d, p, id) = placed_on(
+            4,
+            &[
+                ("boards/b/drawings/d1.json".into(), text(false)),
+                ("boards/b/drawings/d2.json".into(), line.into()),
+                ("boards/b/drawings/d3.json".into(), text(true)),
+            ],
+        );
+        let s = build(&p, &p.boards[&id]).unwrap();
+        for (layer, name, did) in [(0, "copper.top", "d1"), (1, "copper.in1", "d2")] {
+            let r = format!("b:drawing/{did}");
+            let drawn: Vec<_> = s.layers[name].iter().filter(|(o, _)| *o == r).collect();
+            assert_eq!(drawn.len(), 1, "{r}");
+            let g: Vec<_> = s
+                .copper_graphics
+                .iter()
+                .filter(|g| g.reference == r)
+                .collect();
+            assert_eq!(g.len(), 1, "{r}");
+            assert_eq!((g[0].layer, g[0].occurrence()), (layer, None));
+            assert_eq!(g[0].shape, *drawn[0].1);
+        }
+        assert_eq!(s.copper_graphics.len(), 2);
+        assert!(
+            !s.layers
+                .values()
+                .flatten()
+                .any(|(o, _)| o == "b:drawing/d3")
         );
     }
 

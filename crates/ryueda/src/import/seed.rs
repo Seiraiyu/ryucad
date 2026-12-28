@@ -29,11 +29,22 @@ pub fn snap(v: i64) -> i64 {
 /// key, each with the first hard rule its drawn place broke and that
 /// rule's message) and how many
 /// places snapped.
+/// A part whose source place a hard rule of the schematic refuses.
+pub struct Left {
+    /// Its key.
+    pub part: String,
+    pub rule: &'static str,
+    /// The rule's own words, naming parts by key.
+    pub why: String,
+    /// The parts it names, by key.
+    pub refs: Vec<String>,
+}
+
 pub fn layout(
     block: &Block,
     d: &Drawing,
     keys: &BTreeMap<(Key, Option<u32>), String>,
-) -> (Layout, Vec<(String, &'static str, String)>, usize) {
+) -> (Layout, Vec<Left>, usize) {
     let mut l = Layout::default();
     // Side by side as the engine puts a block's sheets
     // (`ryusch::engine::SHEET_GAP` between each drawing area and the next).
@@ -64,31 +75,32 @@ pub fn layout(
             },
         );
     }
-    let mut out: BTreeMap<String, (&'static str, String)> = BTreeMap::new();
+    let mut out: BTreeMap<String, Left> = BTreeMap::new();
     loop {
-        let broken: Vec<(String, &'static str, String)> = ryusch::rules::check(block, &l)
+        let broken: Vec<Left> = ryusch::rules::check(block, &l)
             .into_iter()
             .filter(|v| !matches!(v.rule, "connected" | "label_text"))
             .flat_map(|v| {
-                let (rule, message) = (v.rule, v.message);
-                v.refs.into_iter().map(move |r| (r, rule, message.clone()))
+                let refs = v.refs.clone();
+                v.refs.into_iter().map(move |part| Left {
+                    part,
+                    rule: v.rule,
+                    why: v.message.clone(),
+                    refs: refs.clone(),
+                })
             })
-            .filter(|(r, ..)| l.placed.contains_key(r))
+            .filter(|x| l.placed.contains_key(&x.part))
             .collect();
         if broken.is_empty() {
             break;
         }
-        for (r, rule, message) in broken {
-            if l.placed.remove(&r).is_some() {
-                out.entry(r).or_insert((rule, message));
+        for x in broken {
+            if l.placed.remove(&x.part).is_some() {
+                out.entry(x.part.clone()).or_insert(x);
             }
         }
     }
-    (
-        l,
-        out.into_iter().map(|(r, (rule, m))| (r, rule, m)).collect(),
-        snapped,
-    )
+    (l, out.into_values().collect(), snapped)
 }
 
 #[cfg(test)]

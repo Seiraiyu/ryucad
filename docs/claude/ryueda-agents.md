@@ -28,6 +28,7 @@ The design is document 1366 in the Coxswain planning project `ryucad-ryukei` ("S
   - `tests/skills.rs` checks that every errors-table code and every `expect-error=` exists, that `json op=` blocks read as requests, and that every `run=<fixture>` block runs. The fixtures are `kicad-files` (the test library renamed MyParts) and `divider` (ryueda-start's first block run whole), and the blocks of one file share one project per fixture, in order.
 - **Shipped.** The installers run `ryueda skills install` by default; `RYUEDA_NO_SKILLS=1` or `RYUEDA_NO_MODIFY_PATH=1` leaves it out, and a failure only warns. Archives carry `share/skills/`, written by the built binary. The smoke test prints and installs them.
 - **Pitfalls.** One line each in `ryueda-pitfalls/references/pitfalls.md`, `- **title** (#N): what happens; what to do instead.`, and their issues carry the `agent-pitfall` label. A fix's PR removes its line, and `scripts/skills-pitfalls.sh crates/ryueda/skills` (two `gh` calls) at each release cut catches what it missed.
+- **Traps with no issue.** A rule that is meant but easy to trip over is listed with its plan (`(16.F)`), not an issue, and the guide's opening says so (#2147).
 - **The rule for later plans.** A plan that adds or changes a command updates the skills in the same PR; the drift tests fail otherwise.
 
 ## Uniform writes (decided in ryueda 15.A)

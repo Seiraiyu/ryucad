@@ -465,7 +465,12 @@ mod tests {
 
     #[test]
     fn a_footprints_copper_graphic_is_a_netless_set_on_its_layer() {
-        let (_dir, mut p, id) = crate::board::shapes::tests::placed();
+        // A board drawing's copper is written the same (ryueda 25.B).
+        let line = r#"{"end":[3000000,1000000],"format":1,"kind":"ryueda.board-drawing","layer":"copper.top","start":[1000000,1000000],"type":"line","width_nm":200000}"#;
+        let (_dir, mut p, id) = crate::board::shapes::tests::placed_with(&[(
+            "boards/b/drawings/d1.json".into(),
+            line.into(),
+        )]);
         crate::board::shapes::tests::with_graphic(
             &mut p,
             "copper.top",
@@ -474,7 +479,8 @@ mod tests {
         let b = &p.boards[&id];
         let file = crate::board::cmd::board_of(b).unwrap();
         let s = crate::board::shapes::build(&p, b).unwrap();
-        assert!(!s.copper_graphics.is_empty());
+        assert!(s.copper_graphics.iter().any(|g| g.occurrence().is_none()));
+        assert!(s.copper_graphics.iter().any(|g| g.occurrence().is_some()));
         let (_, occs) = crate::board::occ::occurrences(&p, &file.design).unwrap();
         let ipc = board(
             id.as_str(),

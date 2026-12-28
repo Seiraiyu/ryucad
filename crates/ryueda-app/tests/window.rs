@@ -22,6 +22,7 @@ fn window(root: &Path) -> Harness<'static, App> {
 }
 
 /// Steps frames until `done` holds, 30 s at most.
+#[track_caller]
 fn frames(h: &mut Harness<'static, App>, done: impl Fn(&App) -> bool) {
     let end = Instant::now() + Duration::from_secs(30);
     while !done(h.state()) {
@@ -268,6 +269,105 @@ fn undo_goes_through_the_daemon() {
             .and_then(|w| w.scene.as_ref())
             .is_some_and(|s| s.revision == before)
     });
+}
+
+/// #2154: a toast's Undo undoes the change the toast names, though a newer
+/// one could be undone, and goes with its toast: pressed again, it can't
+/// take an older change nobody named.
+#[test]
+fn a_toasts_undo_takes_only_the_changes_it_names() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = breakout("undo-toast");
+    let mut h = window(&root);
+    frames(&mut h, |a| shown(a).is_some());
+    let edit = |part: &str, value: &str| {
+        agent(
+            &root,
+            "component.edit",
+            json!({"component": part, "value": value}),
+        );
+    };
+    let value = |part: &str| {
+        agent(&root, "component.show", json!({"component": part}))["component"]["value"].clone()
+    };
+    let (r1, c2) = (value("breakout/r1"), value("breakout/c2"));
+    let toasts = |a: &App| a.opened().map_or(0, |w| w.toasts.shown().len());
+    // The entries undone, from the log's undos.
+    let undone = || -> Vec<u64> {
+        agent(&root, "activity.log", json!({}))["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "undo")
+            .map(|e| e["target"].as_u64().unwrap())
+            .collect()
+    };
+    // An older change, whose toast is closed: never to be touched.
+    edit("breakout/r1", "11k");
+    frames(&mut h, |a| toasts(a) == 1);
+    let id = h.state().opened().unwrap().toasts.shown()[0].id;
+    h.state_mut().opened_mut().unwrap().toasts.close(id);
+    // Two changes more than a batch (a second) apart, two toasts: the older
+    // one's Undo first.
+    std::thread::sleep(Duration::from_millis(1100));
+    edit("breakout/r1", "12k");
+    frames(&mut h, |a| toasts(a) == 1);
+    std::thread::sleep(Duration::from_millis(1100));
+    edit("breakout/c2", "13n");
+    frames(&mut h, |a| {
+        toasts(a) == 2
+            && a.opened()
+                .is_some_and(|w| w.activity.iter().filter(|e| e.undo).count() >= 3)
+    });
+    h.step();
+    let all: Vec<egui::Rect> = h.get_all_by_label("Undo").map(|n| n.rect()).collect();
+    assert_eq!(all.len(), 2, "one Undo a toast");
+    let top = all
+        .iter()
+        .min_by(|a, b| a.top().total_cmp(&b.top()))
+        .unwrap()
+        .center();
+    click_at(&mut h, top);
+    frames(&mut h, |a| toasts(a) == 1);
+    frames(&mut h, |_| undone().len() == 1);
+    assert_eq!(value("breakout/r1"), json!("11k"), "the change it names");
+    assert_eq!(value("breakout/c2"), json!("13n"), "not the newest");
+    // The last toast's Undo pressed twice: it goes with its toast, and the
+    // older change stays.
+    for _ in 0..3 {
+        h.step(); // the toasts' area settles at its new size
+    }
+    let last = h.get_by_label("Undo").rect().center();
+    click_at(&mut h, last);
+    click_at(&mut h, last);
+    frames(&mut h, |a| toasts(a) == 0);
+    frames(&mut h, |_| undone().len() == 2);
+    for _ in 0..10 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(undone().len(), 2);
+    assert_eq!(value("breakout/c2"), c2);
+    assert_eq!(value("breakout/r1"), json!("11k"));
+    assert_ne!(r1, json!("11k"));
+    // A change undone elsewhere: its toast stays, without an Undo.
+    edit("breakout/r2", "9k");
+    frames(&mut h, |a| {
+        toasts(a) == 1
+            && a.opened()
+                .is_some_and(|w| w.activity.iter().filter(|e| e.undo).count() == 2)
+    });
+    h.state_mut().opened_mut().unwrap().undo();
+    frames(&mut h, |a| {
+        a.opened()
+            .is_some_and(|w| w.activity.iter().filter(|e| e.undo).count() == 1)
+    });
+    h.step();
+    assert_eq!(toasts(h.state()), 1);
+    assert_eq!(h.query_all_by_label("Undo").count(), 0);
 }
 
 /// `--smoke` on a project fresh from `ryueda init` draws its empty state at

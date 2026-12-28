@@ -858,6 +858,9 @@ pub fn join_writes(p: &Project, target: &str, into: &str) -> Result<Joined> {
     })
 }
 
+/// How a net with copper on a board is joined.
+const JOIN_ROUTED: &str = "the net has copper on a board, which net join doesn't move: in one `ryueda batch`, put its tracks, vias and pours on the other net first (board.track.edit, board.via.edit, board.pour.edit with `net`), then net.join; `ryueda docs board/renetting` shows it";
+
 /// `net.join`: [`join_writes`], guarded by the block's revision, as one
 /// change.
 pub fn net_join(
@@ -870,7 +873,14 @@ pub fn net_join(
     let (b, _, _) = net(p, target)?;
     check_revision(&format!("block {}", b.id), &b.revision, expected)?;
     let j = join_writes(p, target, into)?;
-    commit(session, &format!("net {}/{}", j.block, j.net), j.writes)?;
+    commit(session, &format!("net {}/{}", j.block, j.net), j.writes).map_err(|e| {
+        // A board's copper stays on the net joined away (#2149).
+        if e.code == Code::BoardNetNotFound {
+            e.with("hint", JOIN_ROUTED)
+        } else {
+            e
+        }
+    })?;
     let b = session.project().conn.block(&j.block)?;
     Ok(json!({
         "joined": format!("{}/{}", j.block, j.net),

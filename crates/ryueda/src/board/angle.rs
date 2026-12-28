@@ -36,6 +36,21 @@ pub fn below(u: V, v: V, least: i64) -> bool {
     }
 }
 
+/// Whether the line along `dir` passes within `least_nm` of the point at
+/// `offset` from it (ryueda 25.B): `cross(dir, offset)² ≤ least² · |dir|²`,
+/// exactly. False where a product overflows, so the caller judges the
+/// angle, and for no direction at all.
+pub fn within(dir: V, offset: V, least_nm: i64) -> bool {
+    let mul = |a: i128, b: i128| a.checked_mul(b);
+    let near = || {
+        let len2 = mul(dir.0, dir.0)?.checked_add(mul(dir.1, dir.1)?)?;
+        let cross = mul(dir.0, offset.1)?.checked_sub(mul(dir.1, offset.0)?)?;
+        let least = i128::from(least_nm);
+        Some(len2 > 0 && mul(cross, cross)? <= mul(mul(least, least)?, len2)?)
+    };
+    near().unwrap_or(false)
+}
+
 fn gcd(a: i128, b: i128) -> i128 {
     let (mut a, mut b) = (a.abs(), b.abs());
     while b != 0 {
@@ -355,6 +370,24 @@ mod tests {
 
     /// ryueda 16.F: 45° and 90° turns are exact; a nanometre off either
     /// is another turn.
+    #[test]
+    fn a_line_is_within_a_micrometre_of_a_point_to_the_nanometre() {
+        // Along x: the offset's y is the distance.
+        for sign in [1, -1] {
+            assert!(within(V(3_000_000, 0), V(5, sign * 1_000), 1_000));
+            assert!(!within(V(3_000_000, 0), V(5, sign * 1_001), 1_000));
+            assert!(within(V(sign * 7, 0), V(-900_000, 1_000), 1_000));
+        }
+        // At 3-4-5: 5 across is a distance of 4 and 3.
+        assert!(within(V(3, 4), V(5, 0), 4) && !within(V(3, 4), V(5, 0), 3));
+        // At the board's size nothing overflows; past it the answer is no.
+        let far = 1i128 << 41;
+        assert!(within(V(far, far), V(far, far + 1_414), 1_000));
+        assert!(!within(V(far, far), V(far, far + 1_415), 1_000));
+        assert!(!within(V(i128::MAX, 1), V(0, 0), 1_000));
+        assert!(!within(V(0, 0), V(0, 0), 1_000));
+    }
+
     #[test]
     fn turns_are_classified_exactly() {
         assert_eq!(turn(V(10, 0), V(7, 0)), Turn::Straight);

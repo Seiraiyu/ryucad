@@ -616,6 +616,7 @@ pub fn vias(
                     pad_nm: None,
                     net: None,
                     unused: Default::default(),
+                    tented: false,
                     mcad: None,
                 },
             ),

@@ -5,7 +5,7 @@
 
 use super::pour::PourInfo;
 use super::shapes::{
-    BoardShapes, CopperGraphicInfo, HoleInfo, HoleOf, PadInfo, TrackInfo, ViaInfo,
+    BoardShapes, CopperGraphicInfo, GraphicOf, HoleInfo, HoleOf, PadInfo, TrackInfo, ViaInfo,
 };
 use ryu_board::geom::Point;
 use ryu_board::model::Side;
@@ -44,6 +44,12 @@ pub enum Key {
         graphic: String,
         layer: u8,
         label: String,
+    },
+    /// A board drawing on a copper layer (ryueda 25.B). Last, so the keys
+    /// before it keep their order.
+    Drawing {
+        id: String,
+        layer: u8,
     },
 }
 
@@ -171,6 +177,7 @@ impl Built {
             Key::Hole(id) => format!("{b}:hole/{id}"),
             Key::Pour { id, .. } => format!("{b}:pour/{id}"),
             Key::Graphic { label, graphic, .. } => format!("{b}:{label}#graphic/{graphic}"),
+            Key::Drawing { id, .. } => format!("{b}:drawing/{id}"),
         }
     }
 
@@ -330,17 +337,27 @@ pub fn put_pour_changed(
     }
 }
 
-/// A footprint's copper graphics (#1381) as items claiming no net: they
-/// join whatever copper they touch, and clearance holds their island
-/// apart from every other.
+/// Copper graphics, a footprint's (#1381) or board drawings (ryueda 25.B),
+/// as items claiming no net: they join whatever copper they touch, and
+/// clearance holds their island apart from every other.
 pub fn put_graphics(n: usize, graphics: &[CopperGraphicInfo], items: &mut BTreeMap<Key, Item>) {
     for g in graphics.iter().filter(|g| g.layer < n) {
         items.insert(
-            Key::Graphic {
-                occ: g.occurrence.clone(),
-                graphic: g.graphic.clone(),
-                layer: g.layer as u8,
-                label: g.refdes.clone(),
+            match &g.of {
+                GraphicOf::Part {
+                    occurrence,
+                    refdes,
+                    graphic,
+                } => Key::Graphic {
+                    occ: occurrence.clone(),
+                    graphic: graphic.clone(),
+                    layer: g.layer as u8,
+                    label: refdes.clone(),
+                },
+                GraphicOf::Drawing(id) => Key::Drawing {
+                    id: id.to_string(),
+                    layer: g.layer as u8,
+                },
             },
             Item {
                 layer: g.layer,

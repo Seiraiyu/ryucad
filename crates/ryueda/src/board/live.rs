@@ -430,7 +430,7 @@ fn dirty_of(
                     d.refs.extend(
                         x.copper_graphics
                             .iter()
-                            .filter(|x| &x.occurrence == r)
+                            .filter(|x| x.occurrence() == Some(r.as_str()))
                             .map(|x| x.reference.clone()),
                     );
                     d.refs.extend(x.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));
@@ -1324,15 +1324,20 @@ mod tests {
         // 618, 652).
         let pinned = [66, 68, 383, 391, 450, 618, 652];
         let first = if cfg!(debug_assertions) { 17 } else { 120 };
-        let seeds: Vec<u64> = (0..first)
+        // The first seeds again with copper drawings edited too (ryueda
+        // 25.B), so the boards the seeds above make stay as they were.
+        let drawn = if cfg!(debug_assertions) { 8 } else { 60 };
+        let seeds: Vec<(u64, bool)> = (0..first)
             .chain(pinned.into_iter().filter(|s| *s >= first))
+            .map(|s| (s, false))
+            .chain((0..drawn).map(|s| (s, true)))
             .collect();
         // Each seed apart, so the failures of all are told at once.
         use rayon::prelude::*;
         let runs: Vec<std::result::Result<PourRun, String>> = seeds
             .par_iter()
-            .map(|&seed| {
-                std::panic::catch_unwind(|| pour_run(seed)).map_err(|e| {
+            .map(|&(seed, draws)| {
+                std::panic::catch_unwind(|| pour_run(seed, draws)).map_err(|e| {
                     e.downcast_ref::<String>()
                         .map_or_else(|| "?".to_owned(), |s| s.lines().next().unwrap_or("").into())
                 })
@@ -1349,6 +1354,7 @@ mod tests {
         for r in runs.into_iter().flatten() {
             all.kept += r.kept;
             all.holes += r.holes;
+            all.drawings += r.drawings;
             all.edited += r.edited;
             for (k, n) in r.kinds {
                 *all.kinds.entry(k).or_insert(0) += n;
@@ -1358,8 +1364,74 @@ mod tests {
         // The property is of kept fills under every kind of edit.
         assert!(all.kept > seeds.len(), "{all:?}");
         assert!(all.holes > seeds.len(), "{all:?}");
+        assert!(all.drawings > drawn as usize, "{all:?}");
         assert_eq!(all.kinds.len(), POUR_EDITS as usize, "{all:?}");
         assert!(all.kinds.values().all(|n| *n > 0), "{all:?}");
+    }
+
+    /// ryueda 25.B (#2053): a copper drawing added, moved onto a pour,
+    /// onto a part's pad, off again and taken away: each time the check
+    /// is a rebuild's, edited in place.
+    #[test]
+    fn copper_drawings_live_equal_a_rebuild() {
+        use crate::board::file::CopperLayer::Top;
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let net = crate::board::shapes::tests::a_net(&p0);
+        let base = drc::check(&p0, &p0.boards[&id]).unwrap();
+        let pad = base
+            .shapes
+            .pads
+            .iter()
+            .find(|x| x.top && x.net.is_some())
+            .unwrap();
+        let pour = pour_file(
+            "p1",
+            &rect_pour(&net, Top, [20 * MM, 20 * MM], [35 * MM, 35 * MM], 0),
+        );
+        let track = (
+            "boards/b/tracks/t1.json".to_owned(),
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[5000000,40000000],[15000000,40000000]],"width_nm":250000}}"#
+            ),
+        );
+        let line = |layer: &str, x: i64, y: i64| {
+            vec![(
+                "boards/b/drawings/d1.json".to_owned(),
+                format!(
+                    r#"{{"end":[{},{y}],"format":1,"kind":"ryueda.board-drawing","layer":"{layer}","start":[{x},{y}],"type":"line","width_nm":300000}}"#,
+                    x + 2 * MM
+                ),
+            )]
+        };
+        let with = |d: Vec<(String, String)>| {
+            let files: Vec<_> = [pour.clone(), track.clone()].into_iter().chain(d).collect();
+            crate::board::shapes::tests::placed_with(&files)
+        };
+        let (_d, p, _) = with(Vec::new());
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for (what, d) in [
+            (
+                "beside a track",
+                line("copper.top", 8 * MM, 40 * MM + 300_000),
+            ),
+            ("on the pour", line("copper.top", 25 * MM, 25 * MM)),
+            ("across a pad", line("copper.top", pad.at.x, pad.at.y)),
+            ("on the other side", line("copper.bottom", 25 * MM, 25 * MM)),
+            ("on silk", line("silk.top", 25 * MM, 25 * MM)),
+            ("on the pour again", line("copper.top", 25 * MM, 25 * MM)),
+            ("taken away", Vec::new()),
+        ] {
+            let (_d, p, _) = with(d);
+            let how = live.update(&p, &p.boards[&id]).unwrap();
+            assert_eq!(how, Update::Edited, "{what}");
+            as_rebuilt(&live, &p, &id, what);
+            let near = live.check().findings.iter().any(|f| {
+                f.code == crate::error::Code::DrcClearance
+                    && f.refs == ["b:drawing/d1", "b:track/t1"]
+            });
+            assert_eq!(near, what == "beside a track", "{what}");
+        }
     }
 
     /// How [`pour_run`] went: the pours kept whole, the edits made in
@@ -1369,13 +1441,15 @@ mod tests {
         kept: usize,
         /// The holes standing, summed over the steps.
         holes: usize,
+        /// The copper drawings standing, summed likewise.
+        drawings: usize,
         edited: usize,
         kinds: std::collections::BTreeMap<u64, usize>,
     }
 
     const POUR_EDITS: u64 = 16;
 
-    fn pour_run(seed: u64) -> PourRun {
+    fn pour_run(seed: u64, draws: bool) -> PourRun {
         use crate::board::file::CopperLayer;
         use crate::board::pour::{Connect, Islands, Pour};
         use crate::board::shapes::tests::placed_on;
@@ -1402,6 +1476,7 @@ mod tests {
         let occs: Vec<String> = p0.boards[&id].placements.keys().cloned().collect();
         let mut g = ryu_board::testing::Lcg::new(seed);
         let mut holes = ryu_board::testing::Lcg::new(seed ^ 0x686f_6c65);
+        let mut art = ryu_board::testing::Lcg::new(seed ^ 0x6472_6177);
         let layer = |g: &mut ryu_board::testing::Lcg| match g.range(0, 5) {
             0 => CopperLayer::Top,
             1 => CopperLayer::Bottom,
@@ -1516,7 +1591,7 @@ mod tests {
             (d, p)
         };
         let mut run = PourRun::default();
-        let mut drilled = 0;
+        let (mut drilled, mut drawn) = (0, 0);
         let (mut _d, p) = board(&st);
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
         for step in 0..14 {
@@ -1639,6 +1714,40 @@ mod tests {
                     );
                 }
             }
+            // A copper drawing drawn, moved or taken away, likewise.
+            if draws && art.range(0, 2) > 0 {
+                let path = format!("boards/b/drawings/d{}.json", art.range(0, 2));
+                if st.files.remove(&path).is_none() || art.coin() {
+                    let (x, y) = (art.range(1, 90) * MM / 2, art.range(1, 90) * MM / 2);
+                    let l = layer(&mut art).name();
+                    let shape = match art.range(0, 2) {
+                        0 => format!(
+                            r#""at":[{x},{y}],"size_nm":[2000000,2000000],"text":"HO","thickness_nm":300000,"type":"text""#
+                        ),
+                        1 => format!(
+                            r#""end":[{},{}],"start":[{x},{y}],"type":"line","width_nm":200000"#,
+                            x + art.range(-6, 6) * MM + 1,
+                            y + art.range(-6, 6) * MM,
+                        ),
+                        _ => format!(
+                            r#""end":[{},{}],"fill":true,"start":[{x},{y}],"type":"rect","width_nm":0"#,
+                            x + art.range(1, 6) * MM,
+                            y + art.range(1, 6) * MM,
+                        ),
+                    };
+                    st.files.insert(
+                        path,
+                        format!(
+                            r#"{{"format":1,"kind":"ryueda.board-drawing","layer":"{l}",{shape}}}"#
+                        ),
+                    );
+                }
+            }
+            drawn += st
+                .files
+                .keys()
+                .filter(|k| k.starts_with("boards/b/drawings/"))
+                .count();
             drilled += st
                 .files
                 .keys()
@@ -1675,6 +1784,7 @@ mod tests {
             _d = d2;
         }
         run.holes = drilled;
+        run.drawings = drawn;
         run
     }
 
