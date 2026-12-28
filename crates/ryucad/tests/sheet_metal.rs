@@ -1612,3 +1612,63 @@ fn an_angle_with_a_tab_on_a_legs_end_unfolds() {
         must(&mut s, "feature.delete", json!({"part": "p", "id": "tab"}));
     }
 }
+
+/// #2237: a notched plate flanged on two neighbouring edges, one flange
+/// with a return, answers `flat.get`: the plate less its notches and the
+/// bends' trims, plus each flange's and the return's strip. v0.13.3
+/// refused it `uncertain` at the notch's inner corner.
+#[test]
+fn a_return_beside_a_flange_on_the_next_edge_unfolds() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "sk",
+        "xy",
+        &[
+            [5.0, 0.0],
+            [195.0, 0.0],
+            [195.0, 5.0],
+            [200.0, 5.0],
+            [200.0, 145.0],
+            [195.0, 145.0],
+            [195.0, 150.0],
+            [5.0, 150.0],
+            [5.0, 145.0],
+            [0.0, 145.0],
+            [0.0, 5.0],
+            [5.0, 5.0],
+        ],
+        true,
+    );
+    base(
+        &mut s,
+        "body",
+        "sk",
+        json!({"thickness": "2 mm", "radius": "2 mm", "allowance": {"k_factor": "0.35"}}),
+    );
+    let b = body(&mut s, "body");
+    let right = edge(&b, "body", [200.0, 5.0, 2.0], [200.0, 145.0, 2.0]);
+    let front = edge(&b, "body", [5.0, 0.0, 2.0], [195.0, 0.0, 2.0]);
+    let flange = |id: &str, edge: String, length: &str| {
+        json!({"type": "flange", "id": id, "edges": [edge], "angle": "90 deg",
+               "length": length})
+    };
+    add(&mut s, flange("sides", right, "20 mm"));
+    add(&mut s, flange("ends", front, "17 mm"));
+    let b = body(&mut s, "ends");
+    let tip = edge(&b, "body", [198.0, 5.0, 20.0], [198.0, 145.0, 20.0]);
+    add(&mut s, flange("rets", tip, "16 mm"));
+
+    let v = must(&mut s, "flat.get", json!({"part": "p"}));
+    assert_eq!(v["bend_lines"].as_array().unwrap().len(), 3, "{v}");
+    let loops = v["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 1, "{v}");
+    // Straight past each bend: 20 less a bend at both its ends, 17 less
+    // one, 16 less one; each bend 4 mm of the plate or flange it cuts.
+    let ba = Q * (2.0 + 0.35 * 2.0);
+    let want = 200.0 * 150.0 - 4.0 * 25.0
+        + 140.0 * (-4.0 + ba + 12.0 + ba + 12.0)
+        + 190.0 * (-4.0 + ba + 13.0);
+    let got = loops[0]["area_mm2"].as_f64().unwrap();
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
+}
