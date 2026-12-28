@@ -3675,6 +3675,19 @@ fn live_equals_a_rebuild_after_the_design_is_rewired() {
             }))
             .into_bytes(),
         );
+        // No entry rule of the board's: DRC's own would judge the askew track,
+        // and lint would leave it to that.
+        files.insert(
+            format!("boards/{}/rules.json", buck_board::BOARD),
+            ryueda::canonical::to_string(&json!({
+                "format": 1,
+                "kind": "ryueda.board-rules",
+                "defaults": {
+                    "smd_entry": {"sides": "any", "corners": "allow", "angle": "any"},
+                },
+            }))
+            .into_bytes(),
+        );
         // A track that enters its pad askew.
         files.insert(
             format!("boards/{}/tracks/askew.json", buck_board::BOARD),
