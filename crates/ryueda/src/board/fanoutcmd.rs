@@ -43,7 +43,7 @@ fn invalid(msg: impl Into<String>, param: &str) -> Error {
 
 /// A pad's name as part of an ID (`--id`, ryueda 17.D): `U3/57` as
 /// `u3-57`.
-fn pad_slug(name: &str) -> String {
+pub(crate) fn pad_slug(name: &str) -> String {
     name.chars()
         .map(|c| match c {
             'a'..='z' | '0'..='9' | '_' | '-' => c,
