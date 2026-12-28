@@ -764,6 +764,66 @@ fn once_faults(workflow: &str) -> Vec<String> {
     faults
 }
 
+/// What is wrong with macOS's order (ryucad 58.B): `release-only` and
+/// `installers` each leave macOS to a job of its own, which runs the same
+/// steps, and the installers' waits for the release-only tests', so a
+/// short job never takes one of the five macOS runners from a long one.
+fn order_faults(workflow: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    // A job's own lines, less its steps.
+    let head = |name: &str| -> Vec<String> {
+        job(workflow, name)
+            .into_iter()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("      - "))
+            .take_while(|l| !l.starts_with("    steps: &"))
+            .map(|l| l.trim().to_string())
+            .collect()
+    };
+    let has = |name: &str, line: &str| job(workflow, name).iter().any(|l| l.trim() == line);
+    for (name, others, anchor) in [
+        (
+            "release-only",
+            "os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]",
+            "release_only_steps",
+        ),
+        (
+            "installers",
+            "os: [ubuntu-latest, windows-latest]",
+            "installers_steps",
+        ),
+    ] {
+        let mac = format!("{name}-macos");
+        for (job, line) in [
+            (name, others.to_string()),
+            (name, format!("steps: &{anchor}")),
+            (&mac, "os: [macos-latest]".to_string()),
+            (&mac, format!("steps: *{anchor}")),
+        ] {
+            if !has(job, &line) {
+                faults.push(format!("{job} has no line `{line}`"));
+            }
+        }
+    }
+    // Skipped, the tests would leave the gate green: nothing may skip
+    // them. Red, they don't stop the installers, and the gate is red.
+    for (name, want) in [
+        ("release-only-macos", &[][..]),
+        (
+            "installers-macos",
+            &["needs: release-only-macos", "if: ${{ !cancelled() }}"][..],
+        ),
+    ] {
+        let have: Vec<String> = head(name)
+            .into_iter()
+            .filter(|l| l.starts_with("if:") || l.starts_with("needs:"))
+            .collect();
+        if have != want {
+            faults.push(format!("{name} waits and runs on {have:?}, not {want:?}"));
+        }
+    }
+    faults
+}
+
 fn crates() -> Vec<String> {
     packages().into_iter().map(|(_, name)| name).collect()
 }
@@ -817,7 +877,13 @@ fn clippy_and_the_burst_run_once_a_platform() {
     assert!(faults.is_empty(), "full.yml:\n  {}", faults.join("\n  "));
 }
 
-/// The three checks above, each on a full.yml broken for it.
+#[test]
+fn macos_installers_wait_for_the_release_only_tests() {
+    let faults = order_faults(&workflow("full.yml"));
+    assert!(faults.is_empty(), "full.yml:\n{}", faults.join("\n"));
+}
+
+/// The checks above, each on a full.yml broken for it.
 #[test]
 fn a_broken_split_is_caught() {
     let full = workflow("full.yml");
@@ -896,4 +962,19 @@ fn a_broken_split_is_caught() {
     // Clippy in every part but the second, as before there was a third.
     let clippy = once_faults(&broken("if: matrix.part == 1", "if: matrix.part != 2"));
     assert_eq!(clippy.len(), 1, "{clippy:?}");
+    // macOS's release-only tests that something could skip, and its
+    // installers no longer waiting for them.
+    for (from, to) in [
+        (
+            "  release-only-macos:\n",
+            "  release-only-macos:\n    if: inputs.macos\n",
+        ),
+        ("    needs: release-only-macos\n", ""),
+    ] {
+        let order = order_faults(&broken(from, to));
+        assert!(
+            order.len() == 1 && order[0].contains("waits and runs on"),
+            "{order:?}"
+        );
+    }
 }

@@ -487,9 +487,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &release_only_steps
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         name: room on the disk
@@ -545,6 +545,20 @@ jobs:
       # to 49 minutes on ubuntu, 43 to 47 on arm and 64 to 114 on windows.
       - if: ${{ !cancelled() && matrix.os != 'macos-latest' }}
         run: cargo bench --workspace --no-run
+
+  release-only-macos:
+    # `release-only` on macOS, the same steps: a job of its own only so
+    # that `installers-macos` can wait for it. No `if` and no `needs`: a
+    # skipped job doesn't fail the gate, so nothing may skip this one
+    # (crates/ryu-doc/tests/release_only.rs checks it).
+    name: release-only tests on ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps: *release_only_steps
 
   kicad-corpus:
     # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
@@ -948,9 +962,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &installers_steps
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -1094,3 +1108,19 @@ jobs:
         name: Defender scan
         shell: pwsh
         run: scripts/defender-scan.ps1 target/release/ryucad.exe target/release/ryucad-app.exe target/release/ryueda.exe target/release/ryueda-app.exe target/release/ryudfm.exe target/release/ryuplm.exe target/release/ryuplm-app.exe
+
+  installers-macos:
+    # `installers` on macOS, the same steps, after macOS's release-only
+    # tests: the account has five macOS runners and a gate more macOS jobs
+    # than that, so when this short one (about 30 min) went first, a long
+    # one waited for it (ryucad 58.B). It runs when those tests are red
+    # too; the gate is red all the same.
+    name: installers on ${{ matrix.os }}
+    needs: release-only-macos
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps: *installers_steps
