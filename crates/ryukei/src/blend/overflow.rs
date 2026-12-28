@@ -7,7 +7,8 @@
 //! at an end or the smooth edge at a smooth join, an end curve the two
 //! cuts beside its vertex. The blended edges themselves are left out,
 //! since they become rails. New curves on one face may not meet either,
-//! except end to end. And no other loop of the face, and no other blend's
+//! except end to end, and never run along each other: rails that do take
+//! the whole face between them, and leave one with no area. And no other loop of the face, and no other blend's
 //! curve, may lie in a strip a blend takes: a point is in a strip when it
 //! lies between its nearest points on the strip's rail and on the
 //! strip's blended edges, within the strip's ends. A loop that crosses a
@@ -359,6 +360,8 @@ pub(crate) fn check(
                         meets(body, face, (it.pcurve.0, inner), (c2, range))
                     })
                     .ok_or(BlendError::Uncertain { at: it.edge })?
+                    .into_iter()
+                    .flat_map(|m| m.points)
                 {
                     let at_end = it.ends().iter().any(|q| q.distance(p) <= wedge);
                     if !(at_end && it.allowed.contains(&g)) && !it.through.contains(&g) {
@@ -374,14 +377,17 @@ pub(crate) fn check(
                     continue;
                 }
                 let reach = 10.0 * (a.tolerance + b.tolerance);
-                for p in meets(
+                let met = meets(
                     body,
                     face,
                     (a.pcurve.0, a.range2()),
                     (b.pcurve.0, b.range2()),
                 )
-                .ok_or(BlendError::Uncertain { at: a.edge })?
-                {
+                .ok_or(BlendError::Uncertain { at: a.edge })?;
+                if met.iter().any(|m| m.along > reach) {
+                    return Err(overflow(a));
+                }
+                for p in met.into_iter().flat_map(|m| m.points) {
                     let end_of = |it: &Item| it.ends().iter().any(|q| q.distance(p) <= reach);
                     let corner = feet.iter().any(|q| q.distance(p) <= reach);
                     if !((a.chain == b.chain || corner) && end_of(a) && end_of(b)) {
@@ -493,30 +499,90 @@ fn face_edges(body: &Body, face: FaceId, blended: &BTreeSet<EdgeId>) -> Vec<(Edg
         .collect()
 }
 
-/// Where two curves in `face`'s parameter plane meet, as points on the
-/// first's image, every shift by whole periods tried. `None` where a
-/// meeting can't be certified.
+/// Where two curves on a face meet.
+struct Meet {
+    /// The point, or the two ends of the stretch they share.
+    points: Vec<Point3>,
+    /// How far they run along each other: the longest chord between the
+    /// stretch's ends and its middle, so a whole turn isn't read as a
+    /// point. Zero at a point.
+    along: f64,
+}
+
+/// Where two curves in `face`'s parameter plane meet, on the first's
+/// image, every shift by whole periods tried. `None` where a meeting
+/// can't be certified.
 fn meets(
     body: &Body,
     face: FaceId,
     a: (&Curve2, [f64; 2]),
     b: (&Curve2, [f64; 2]),
-) -> Option<Vec<Point3>> {
+) -> Option<Vec<Meet>> {
     let surface = &body.surfaces[body.faces[face].surface];
     let (pu, pv) = surface.periods();
+    let at = |t: f64| {
+        let uv = a.0.point(t);
+        surface.point(uv.x, uv.y)
+    };
     let mut out = Vec::new();
     for shift in shifts(a.0, a.1, b.0, b.1, [pu, pv]) {
         let moved = shifted(b.0, shift)?;
         for m in crossings(a, (&moved, b.1), LINEAR_RESOLUTION)? {
-            let s = match m {
-                Meet2::Point { ta, .. } => vec![ta],
-                Meet2::Overlap { ta, .. } => ta.to_vec(),
-            };
-            for t in s {
-                let uv = a.0.point(t);
-                out.push(surface.point(uv.x, uv.y));
-            }
+            out.push(match m {
+                Meet2::Point { ta, .. } => Meet {
+                    points: vec![at(ta)],
+                    along: 0.0,
+                },
+                Meet2::Overlap { ta: [t0, t1], .. } => {
+                    let (p, mid, q) = (at(t0), at(0.5 * (t0 + t1)), at(t1));
+                    Meet {
+                        points: vec![p, q],
+                        along: p.distance(q).max(p.distance(mid)).max(mid.distance(q)),
+                    }
+                }
+            });
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::blend::tests::block;
+    use crate::geom::{Circle2, Frame2, Line2, Point2, Vector2};
+
+    /// Two rails that lie along each other are told from two that share
+    /// an end, though the ends of what they share are ends of both.
+    #[test]
+    fn rails_along_each_other_are_told_from_ones_that_share_an_end() {
+        let b = block();
+        let face = b.faces().next().unwrap();
+        let line = |a: [f64; 2], to: [f64; 2]| {
+            let [a, to] = [a, to].map(|p| Point2::new(p[0], p[1]));
+            let r = [0.0, a.distance(to)];
+            (Curve2::Line2(Line2::through(a, to).unwrap()), r)
+        };
+        let along = |a: &(Curve2, [f64; 2]), c: &(Curve2, [f64; 2])| {
+            let met = meets(&b, face, (&a.0, a.1), (&c.0, c.1)).unwrap();
+            assert_eq!(met.len(), 1, "one meeting");
+            met[0].along
+        };
+        let rail = line([0.0, 0.0], [0.5, 0.0]);
+        // The same line, back again, and half of it.
+        assert!((along(&rail, &line([0.5, 0.0], [0.0, 0.0])) - 0.5).abs() < 1e-12);
+        assert!((along(&rail, &line([0.25, 0.0], [0.5, 0.0])) - 0.25).abs() < 1e-12);
+        // Round a corner, and straight on.
+        assert_eq!(along(&rail, &line([0.5, 0.0], [0.5, 0.5])), 0.0);
+        assert!(along(&rail, &line([0.5, 0.0], [0.9, 0.0])) <= LINEAR_RESOLUTION);
+        // A whole circle over itself: its ends are one point, and its
+        // middle is a diameter off.
+        let f = Frame2::new(Point2::new(0.5, 0.5), Vector2::new(1.0, 0.0), true).unwrap();
+        let round = (
+            Curve2::Circle2(Circle2::new(f, 0.25).unwrap()),
+            [0.0, core::f64::consts::TAU],
+        );
+        let met = meets(&b, face, (&round.0, round.1), (&round.0, round.1)).unwrap();
+        assert!(met.iter().any(|m| m.along > 0.25), "a whole turn");
+    }
 }
