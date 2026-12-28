@@ -3472,6 +3472,7 @@ impl Window {
         }
         if let Some(scene) = b.scene.as_mut() {
             scene.checked(&params["delta"]);
+            scene.linted(&params["lint"]);
             if let Some(cut) = b.cut.as_mut() {
                 cut.overlays = crate::core::board::overlays(scene);
             }

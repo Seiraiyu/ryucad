@@ -263,8 +263,44 @@ pub struct TrackInfo {
     pub layer: super::file::CopperLayer,
     pub width_nm: i64,
     pub shape: Arc<Shape>,
+    /// Its shape's length ([`TrackInfo::length`]), its bits.
+    length: u64,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
+}
+
+impl TrackInfo {
+    pub fn new(
+        id: crate::id::Id,
+        net: String,
+        layer: super::file::CopperLayer,
+        width_nm: i64,
+        shape: Arc<Shape>,
+        locked: bool,
+    ) -> TrackInfo {
+        let mut t = TrackInfo {
+            id,
+            net,
+            layer,
+            width_nm,
+            shape,
+            length: 0,
+            locked,
+        };
+        t.length = t.measured().to_bits();
+        t
+    }
+
+    fn measured(&self) -> f64 {
+        ryu_route::length::edges_f(&super::pairs::edges(self))
+    }
+
+    /// Its centre line's length, nanometres, unrounded: measured once, when
+    /// it was drawn. Whole-board rules read every track's on every write.
+    pub fn length(&self) -> f64 {
+        debug_assert_eq!(self.length, self.measured().to_bits(), "a shape changed");
+        f64::from_bits(self.length)
+    }
 }
 
 impl ViaInfo {
@@ -1856,14 +1892,14 @@ fn file_entry(
                         format!("{board}:track/{tid}"),
                         shape.clone(),
                     )],
-                    tracks: vec![TrackInfo {
-                        id: tid.clone(),
-                        net: track.net.clone(),
-                        layer: track.layer,
-                        width_nm: track.width_nm,
+                    tracks: vec![TrackInfo::new(
+                        tid.clone(),
+                        track.net.clone(),
+                        track.layer,
+                        track.width_nm,
                         shape,
-                        locked: track.locked,
-                    }],
+                        track.locked,
+                    )],
                     ..ObjShapes::default()
                 },
             )

@@ -10,6 +10,12 @@
           "removed": [],
           "warnings": 1
         },
+        "lint": {
+          "added": [],
+          "delta": 0,
+          "removed": [],
+          "score": 92
+        },
         "revision": "4af1018a9fe6791f7a1ed26e6d5673d4"
       }
     ]
@@ -269,6 +275,12 @@
           "errors": 3,
           "removed": [],
           "warnings": 1
+        },
+        "lint": {
+          "added": [],
+          "delta": 0,
+          "removed": [],
+          "score": 92
         },
         "revision": "5296eb154efda6f5768c30ea64465e37"
       }
@@ -531,6 +543,12 @@
           "errors": 3,
           "removed": [],
           "warnings": 1
+        },
+        "lint": {
+          "added": [],
+          "delta": 0,
+          "removed": [],
+          "score": 92
         },
         "revision": "dac5fe58b21b2cfff27b4add2ad0b09e"
       }

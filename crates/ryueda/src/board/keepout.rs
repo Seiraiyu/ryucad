@@ -457,6 +457,7 @@ mod tests {
             tiled: Default::default(),
             places: vec![(0, 0, 0)],
             grown: Default::default(),
+            summed: Default::default(),
             source: [0; 32],
             area: None,
             after: Vec::new(),

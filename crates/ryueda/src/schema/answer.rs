@@ -279,6 +279,7 @@ pub fn of(method: &str) -> Option<Value> {
                 ("warnings", COUNT()),
             ],
             &[
+                ("lint", OBJECT()),
                 ("since", STRING()),
                 ("removed", ARRAY()),
                 ("whole", BOOL()),

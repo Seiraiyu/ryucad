@@ -805,6 +805,11 @@ impl Session {
                         o.checks.push(k);
                     }
                 }
+                for k in i.lints {
+                    if !o.lints.iter().any(|(id, _)| id == &k.0) {
+                        o.lints.push(k);
+                    }
+                }
                 o.unheld.extend(i.unheld);
                 o.writes.extend(i.writes);
                 let more = same_new(&o.same, i.same);
@@ -826,6 +831,13 @@ impl Session {
     pub(crate) fn dry_before(&self) -> Option<(&Project, DryBoards<'_>)> {
         let d = self.dry.as_ref()?.as_ref()?;
         Some((&d.project, d.checks.iter().map(|(i, c)| (i, c)).collect()))
+    }
+
+    /// In a dry run, `board`'s lint before it (ryueda 16.H), if the dry
+    /// run put it aside.
+    pub(crate) fn dry_lint(&self, board: &crate::id::Id) -> Option<&crate::board::lint::Sums> {
+        let d = self.dry.as_ref()?.as_ref()?;
+        d.lints.iter().find(|(i, _)| i == board).map(|(_, l)| l)
     }
 
     /// In a dry run, the boards only documents were written under and
@@ -923,6 +935,26 @@ impl Session {
         }
         let held: std::collections::BTreeSet<String> =
             self.lives.iter().map(|(i, _, _)| i.to_string()).collect();
+        let base = match &self.dry {
+            Some(Some(d)) => &d.project,
+            _ => &self.project,
+        };
+        let lint_of = |id: &crate::id::Id, l: &crate::board::live::Live| {
+            let _s = crate::profile::stage("lint.before");
+            let prefs = base
+                .boards
+                .get(id)
+                .map(crate::board::lint::prefs)
+                .unwrap_or_default();
+            crate::board::lint::Sums::of(l.check(), &prefs)
+        };
+        // Its lint before, summed (ryueda 16.H).
+        let mut lints: Vec<(crate::id::Id, crate::board::lint::Sums)> = self
+            .lives
+            .iter()
+            .filter(|(i, _, _)| touched.contains(i.as_str()) && !already.contains(i.as_str()))
+            .map(|(i, _, l)| (i.clone(), lint_of(i, l)))
+            .collect();
         // Each touched board's findings before, by pointer: not the check,
         // which held would make the board's update copy its connectivity.
         // Those past the cap too, so the write's delta doesn't count a
@@ -935,10 +967,6 @@ impl Session {
             .collect();
         // A touched board the session keeps no state for has it built from
         // the project before the dry run, so its findings before are known.
-        let base = match &self.dry {
-            Some(Some(d)) => &d.project,
-            _ => &self.project,
-        };
         let mut built = Vec::new();
         for (b, files) in &base.boards {
             if touched.contains(b.as_str())
@@ -949,6 +977,7 @@ impl Session {
                     crate::board::live::Live::build(base, files),
                 )
             {
+                lints.push((b.clone(), lint_of(b, &live)));
                 built.push((b.clone(), key, live));
             }
         }
@@ -961,30 +990,40 @@ impl Session {
         let unheld: std::collections::BTreeSet<String> =
             touched.difference(&held).cloned().collect();
         // A second commit in one dry request keeps the first's originals.
-        let (project, lives, mut all_checks, mut all_unheld, writes, befores, mut same) =
-            match self.dry.take() {
-                Some(Some(d)) => {
-                    let mut all = d.writes;
-                    all.extend(writes);
-                    self.project = after;
-                    (
-                        d.project, d.lives, d.checks, d.unheld, all, d.befores, d.same,
-                    )
-                }
-                // The states kept for undo are put aside with the rest: a
-                // board checked in the dry run keeps its state before in
-                // `befores`, which the dry run must not leave behind (15.A).
-                _ => (
-                    std::mem::replace(&mut self.project, after),
-                    Vec::new(),
-                    Vec::new(),
-                    Default::default(),
-                    writes,
-                    std::mem::take(&mut self.befores),
-                    Vec::new(),
-                ),
-            };
+        let (
+            project,
+            lives,
+            mut all_checks,
+            mut all_unheld,
+            writes,
+            befores,
+            mut same,
+            mut all_lints,
+        ) = match self.dry.take() {
+            Some(Some(d)) => {
+                let mut all = d.writes;
+                all.extend(writes);
+                self.project = after;
+                (
+                    d.project, d.lives, d.checks, d.unheld, all, d.befores, d.same, d.lints,
+                )
+            }
+            // The states kept for undo are put aside with the rest: a
+            // board checked in the dry run keeps its state before in
+            // `befores`, which the dry run must not leave behind (15.A).
+            _ => (
+                std::mem::replace(&mut self.project, after),
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                writes,
+                std::mem::take(&mut self.befores),
+                Vec::new(),
+                Vec::new(),
+            ),
+        };
         all_checks.extend(checks);
+        all_lints.extend(lints);
         all_unheld.extend(unheld);
         let more = same_new(&same, same_now);
         same.extend(more);
@@ -997,6 +1036,7 @@ impl Session {
             writes,
             befores,
             same,
+            lints: all_lints,
         }));
     }
 
@@ -1262,6 +1302,8 @@ pub(crate) struct Dry {
     /// Boards only documents were written under: their state is kept,
     /// not put aside, and is theirs before as after (ryueda 20.E).
     same: Vec<crate::id::Id>,
+    /// Each of `checks`' boards' lint before the dry run (ryueda 16.H).
+    lints: Vec<(crate::id::Id, crate::board::lint::Sums)>,
 }
 
 /// The boards of `now` not already in `same`.

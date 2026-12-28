@@ -122,6 +122,9 @@ fn a_board_opens_from_the_navigator() {
         .filter(|(x, y, p)| inside(*x, *y) && p.0[..3] != background)
         .count();
     assert!(drawn > 20_000, "the tile drew {drawn} pixels of board");
+    // The status bar says its lint score (ryueda 16.H).
+    let score = scene(h.state()).unwrap().lint.as_ref().unwrap().score;
+    h.get_by_label(&format!("lint {score}"));
 }
 
 /// #2206: a block chosen in the Navigator brings the Sheet tile in front

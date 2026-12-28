@@ -408,6 +408,21 @@ impl App {
                     ui.weak(format!("layer {layer}"));
                 }
             }
+            // The shown board's lint score (ryueda 16.H).
+            if let Some(l) = w
+                .board
+                .as_ref()
+                .and_then(|b| b.scene.as_ref())
+                .and_then(|s| s.lint.as_ref())
+            {
+                let c = if l.score >= crate::core::board::Lint::GOOD {
+                    ui.visuals().text_color()
+                } else {
+                    ui.visuals().warn_fg_color
+                };
+                ui.colored_label(c, format!("lint {}", l.score))
+                    .on_hover_text("The board's lint score of 100: the Findings tile lists why");
+            }
             if let Some(m) = &w.merge {
                 let c = if m.clean() {
                     ui.visuals().text_color()
