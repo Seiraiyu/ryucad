@@ -806,3 +806,43 @@ fn a_harness_bus_joins_by_position() {
         }
     }
 }
+
+/// A board may name a split part by any of its units' IDs, under a sheet
+/// that holds another unit (ryueda 25.C, #1396: titan's U1, its unit 10's
+/// ID under the main sheet's symbol). It is that part, not one of the
+/// board's own beside it; an ID no sheet holds, or one whose path leads
+/// where the part isn't drawn, still makes the board's own.
+#[test]
+fn a_split_parts_board_id_may_name_another_sheets_unit() {
+    let read = |uid: &str| {
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::split(src.path(), uid, 500);
+        ryueda::altium::project::read(&p, &ryu_session::job::Job::default())
+            .unwrap()
+            .0
+    };
+    let set = |n: &[&str]| n.iter().map(|p| (*p).to_owned()).collect::<BTreeSet<_>>();
+    for uid in [
+        "\\SMAIN\\UMAIN",
+        "\\SPWR\\UPWR",
+        "\\SMAIN\\UPWR",
+        "\\SPWR\\UMAIN",
+    ] {
+        let m = read(uid);
+        let d = m.design.as_ref().unwrap();
+        let parts: usize = d.blocks.values().map(|b| b.components.len()).sum();
+        assert_eq!(parts, 3, "{uid}: U1 once");
+        let b = m.boards.values().next().unwrap();
+        assert_eq!(b.placements.len(), 3, "{uid}: every part placed");
+        let nets = netlist(&m);
+        for joined in [set(&["U1.2", "R1.1"]), set(&["U1.4", "R2.1"])] {
+            assert!(nets.contains(&joined), "{uid}: {joined:?} in {nets:?}");
+        }
+    }
+    for uid in ["\\SMAIN\\GONE", "\\SMAIN\\R2U"] {
+        let m = read(uid);
+        let d = m.design.as_ref().unwrap();
+        let parts: usize = d.blocks.values().map(|b| b.components.len()).sum();
+        assert_eq!(parts, 4, "{uid}: the board's own U1 beside the schematic's");
+    }
+}
