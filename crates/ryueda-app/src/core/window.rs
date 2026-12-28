@@ -3669,6 +3669,8 @@ impl Window {
         self.view3d.whole = true;
         // Nothing asked while there was no link is ever answered.
         self.pending.clear();
+        self.documents.saving = false;
+        self.changes_asked = false;
         self.ask_all();
         // A new session doesn't know this window's compare: tell it again.
         if let Some(r) = self.blink.of.clone() {
@@ -4055,6 +4057,27 @@ pub(crate) mod tests {
             methods.contains(&"board.document.list".to_owned()),
             "{methods:?}"
         );
+    }
+
+    /// #2185: what waits for an answer that the lost link took with it, or
+    /// that was asked while there was none, doesn't wait for ever.
+    #[test]
+    fn a_link_found_again_waits_for_no_save_and_no_changes_from_before() {
+        let mut w = Window::for_test();
+        w.show_documents("buck");
+        w.documents.chosen = Some("fab".into());
+        w.documents.shown(&crate::core::documents::tests::answer());
+        w.document_drag("t1", [-10.0, 0.0]);
+        assert!(w.documents.saving);
+        w.handle(Event::Lost);
+        w.blink.of = Some("HEAD".into());
+        w.ask_changes();
+        w.reconnected_for_test();
+        assert!(!w.documents.saving, "Apply can be pressed");
+        w.sent_for_test();
+        w.ask_changes();
+        let sent = w.sent_for_test();
+        assert!(sent.iter().any(|a| a.method == "diff"), "{sent:?}");
     }
 
     /// A drag let go is one `board.document.edit` at the sheet's revision;
