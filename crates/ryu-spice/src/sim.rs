@@ -1634,6 +1634,105 @@ mod tests {
         }
     }
 
+    /// A device with breakpoints whose truncation error steers the run to
+    /// land a point exactly on `target`, a time that isn't one: order 2's
+    /// steps double until about twenty are left, then divide what is left
+    /// evenly. Each time point solved, with its order, is recorded.
+    struct Steering {
+        breaks: Vec<f64>,
+        target: f64,
+        now: std::sync::Mutex<f64>,
+        solved: std::sync::Arc<std::sync::Mutex<Vec<(f64, usize)>>>,
+    }
+
+    impl Device for Steering {
+        fn name(&self) -> &str {
+            "x1.steering"
+        }
+
+        fn load(&self, ctx: &mut Load) {
+            if ctx.mode != Mode::Tran {
+                return;
+            }
+            *self.now.lock().unwrap() = ctx.time;
+            let mut solved = self.solved.lock().unwrap();
+            if solved.last().map(|s| s.0) != Some(ctx.time) {
+                solved.push((ctx.time, ctx.integration.order));
+            }
+        }
+
+        fn ac_load(&self, _ctx: &mut crate::core::AcLoad) {}
+
+        fn breakpoints(&self, _tstep: f64, _tstop: f64, out: &mut Vec<f64>) {
+            out.extend(&self.breaks);
+        }
+
+        fn trunc(&self, ctx: &Trunc) -> f64 {
+            let left = self.target - *self.now.lock().unwrap();
+            let steps = (left / ctx.deltas[0] - 1e-6).ceil();
+            if left <= 0.0 || steps > 20.0 {
+                f64::INFINITY
+            } else {
+                left / steps
+            }
+        }
+    }
+
+    /// `tran_with` steered to `target`, with every time point solved.
+    fn steered(breaks: &[f64], target: f64) -> (Waveforms, Vec<(f64, usize)>) {
+        let solved = std::sync::Arc::default();
+        let w = tran_with(Box::new(Steering {
+            breaks: breaks.to_vec(),
+            target,
+            now: std::sync::Mutex::new(0.0),
+            solved: std::sync::Arc::clone(&solved),
+        }))
+        .unwrap();
+        let solved = solved.lock().unwrap().clone();
+        (w, solved)
+    }
+
+    /// `tran_with`'s `delmin`: 1e-11 of its longest step, 1 µs.
+    const DELMIN: f64 = 1e-17;
+
+    /// A point that ends within `delmin` short of a breakpoint is at it
+    /// (#1829; ngspice 44.2's `breaks[0] - time <= delmin` at `resume`):
+    /// the next step is order 1 and a tenth of the lesser of the step
+    /// saved and the gap to the next breakpoint, and the breakpoint is no
+    /// time point of its own.
+    #[test]
+    fn a_point_within_delmin_of_a_breakpoint_is_at_it() {
+        let (bp, next) = (1e-4, 1.02e-4);
+        let (w, solved) = steered(&[bp, next], bp - DELMIN / 2.0);
+        let k = w.x.iter().position(|t| *t > bp - 1e-9).unwrap();
+        let short = bp - w.x[k];
+        assert!(short > 0.0 && short < DELMIN, "{short:e} short");
+        // Order 2 up to the point, so order 1 after it is the rule's.
+        let i = solved.iter().position(|s| s.0 == w.x[k]).unwrap();
+        assert_eq!((solved[i].1, solved[i + 1].1), (2, 1));
+        // No landing yet, so the step saved is the first, a fiftieth of
+        // the 1 ms stop.
+        let cut = 0.1 * f64::min(1e-3 / 50.0, next - bp);
+        let step = w.x[k + 1] - w.x[k];
+        assert!((step - cut).abs() < 1e-6 * cut, "{step:e}, not {cut:e}");
+        assert!(!w.x.contains(&bp), "the breakpoint is passed by");
+        assert!(w.x.contains(&next), "the next is landed on");
+    }
+
+    /// The same short of the stop isn't at it: one more point lands on
+    /// the stop exactly.
+    #[test]
+    fn a_point_within_delmin_of_the_stop_still_lands_on_it() {
+        let stop = 1e-3;
+        let (w, _) = steered(&[], stop - DELMIN / 2.0);
+        let [.., before, last] = w.x.as_slice() else {
+            panic!("{:?}", w.x);
+        };
+        let short = stop - before;
+        assert!(short > 0.0 && short < DELMIN, "{short:e} short");
+        assert_eq!(*last, stop);
+    }
+
     /// A linear circuit's devices keep the default test: its operating
     /// point takes the iterations it took before the test existed.
     #[test]
