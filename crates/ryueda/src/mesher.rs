@@ -25,7 +25,7 @@ pub const CAP: Duration = Duration::from_secs(60);
 
 /// The first ryucad release that meshes a STEP model (`mesh --step`): what
 /// an older one is told to update to (#2153).
-pub const RYUCAD_NEEDED: &str = "0.14.0";
+pub const RYUCAD_NEEDED: &str = "0.13.3";
 
 /// The ryucad to mesh with: `RYUCAD_EXE` when it names a file (and
 /// none when it names nothing there, so a test can turn meshing off),
