@@ -106,6 +106,23 @@ fn all_meshed(a: &App) -> bool {
     })
 }
 
+/// Whether the board says no model can be drawn, and each part with one
+/// has its placeholder for `reason`. Both, as the first can come a round
+/// trip before the second: an answer since the token brings the meshes'
+/// states without the parts, and the window then asks for the whole.
+fn none_drawn(a: &App, reason: &str) -> bool {
+    a.opened().is_some_and(|w| {
+        let v = &w.view3d;
+        v.no_models().is_some()
+            && v.model.as_ref().is_some_and(|m| {
+                m.parts
+                    .iter()
+                    .filter(|p| !p.models.is_empty())
+                    .all(|p| p.placeholder.as_ref().is_some_and(|x| x.reason == reason))
+            })
+    })
+}
+
 #[test]
 fn the_buck_in_3d_with_every_model_meshed_by_ryucad() {
     let _one = one_at_a_time();
@@ -141,9 +158,7 @@ fn without_ryucad_the_banner_shows_and_every_model_is_a_placeholder() {
     }
     let root = project("view3d-none", Path::new("/no/such/ryucad"));
     let mut h = opened(&root);
-    frames_to(&mut h, "no mesher", |a| {
-        a.opened().is_some_and(|w| w.view3d.no_mesher())
-    });
+    frames_to(&mut h, "no mesher", |a| none_drawn(a, "no_mesher"));
     let w = h.state().opened().unwrap();
     let m = w.view3d.model.as_ref().unwrap();
     assert!(m.parts.iter().filter(|p| !p.models.is_empty()).all(|p| {
@@ -212,7 +227,7 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step 
     let root = project("view3d-old", &exe);
     let mut h = opened(&root);
     frames_to(&mut h, "the ryucad too old", |a| {
-        a.opened().is_some_and(|w| w.view3d.no_models().is_some())
+        none_drawn(a, "mesher_too_old")
     });
     let w = h.state().opened().unwrap();
     let why = w.view3d.no_models().unwrap().to_owned();
@@ -439,9 +454,7 @@ fn every_board3d_control_is_named() {
     }
     let root = project("names-board3d", Path::new("/no/such/ryucad"));
     let mut h = opened(&root);
-    frames_to(&mut h, "no mesher", |a| {
-        a.opened().is_some_and(|w| w.view3d.no_mesher())
-    });
+    frames_to(&mut h, "no mesher", |a| none_drawn(a, "no_mesher"));
     for label in [
         "Top",
         "Bottom",

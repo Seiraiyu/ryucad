@@ -5647,6 +5647,53 @@ pub(crate) mod tests {
             assert_eq!(shown[1].marked, None);
         }
 
+        /// The daemon can say a ryucad is too old in an answer since the
+        /// token, which has no parts, before it tells the mesh failed: the
+        /// message is said at once, the board asked whole for its
+        /// placeholders, and the note that follows leaves them.
+        #[test]
+        fn a_ryucad_found_too_old_since_the_token_brings_its_placeholders() {
+            let placeholders = |w: &Window| {
+                let m = w.view3d.model.as_ref().unwrap();
+                m.parts.iter().filter(|p| p.placeholder.is_some()).count()
+            };
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "pending")]));
+            let before = placeholders(&w);
+            w.sent_for_test();
+            w.note_for_test(
+                "project.changed",
+                json!({"changed": ["board/b"], "revisions": {"board/b": "r2"}}),
+            );
+            assert_eq!(sent(&mut w, "board.model3d")[0].params["since"], "t1");
+            let e = json!({"code": "mesher_failed", "message": "update ryucad"});
+            w.answer_for_test(
+                "board.model3d",
+                json!({"board": "board/b", "token": "t1", "since": "t1", "mesher_error": e,
+                       "meshes": [{"key": "k1", "state": "mesher_too_old"}]}),
+            );
+            assert_eq!(w.view3d.no_models(), Some("update ryucad"));
+            assert_eq!(placeholders(&w), before, "none in that answer");
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1, "asked at once");
+            assert!(r[0].params.get("since").is_none(), "whole: {r:?}");
+            // The mesh's failure is told while that ask is out.
+            w.note_for_test(
+                "model3d.meshed",
+                json!({"key": "k1", "ok": false, "error": e}),
+            );
+            let mut whole = answer("t1", &[("k1", "mesher_too_old")]);
+            whole["mesher_error"] = e;
+            for p in whole["parts"].as_array_mut().unwrap() {
+                p["placeholder"] = json!({"reason": "mesher_too_old", "outline": [],
+                                          "height_nm": 1_000_000});
+            }
+            let parts = whole["parts"].as_array().unwrap().len();
+            w.answer_for_test("board.model3d", whole);
+            assert_eq!(placeholders(&w), parts);
+            assert_eq!(w.view3d.no_models(), Some("update ryucad"));
+        }
+
         #[test]
         fn a_ryucad_too_old_is_said_once_until_another_is_found() {
             let mut w = shown();
