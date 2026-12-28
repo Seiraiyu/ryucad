@@ -3980,8 +3980,9 @@ enum HoleCmd {
 #[derive(Subcommand)]
 enum TextCmd {
     /// Text centred on --at on --layer (silk.top, silk.bottom, fab.*, mask.*,
-    /// drawings, comments, eco.1, eco.2, user.N); on a bottom layer it reads
-    /// from below. Copper layers are refused: copper is tracks and pours.
+    /// drawings, comments, eco.1, eco.2, user.N, copper.top, copper.inN,
+    /// copper.bottom); on a bottom layer it reads from below. On a copper
+    /// layer it is copper of no net.
     Add {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,

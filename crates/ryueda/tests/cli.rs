@@ -27851,6 +27851,30 @@ fn a_write_removing_findings_past_the_cap_adds_none() {
     );
 }
 
+/// ryueda 25.B (#2053): board text goes on a copper layer the board has,
+/// through the direct path and the daemon alike.
+#[test]
+fn board_text_goes_on_a_copper_layer_the_board_has() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    let add = |layer: &'static str, id: &'static str| {
+        [
+            "board", "text", "add", "main", "--layer", layer, "--at", "15,10", "--text", "ZQ",
+            "--id", id,
+        ]
+    };
+    let t = p.ok(&add("copper.top", "logo"));
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["layer"], &d["format"]),
+        (&json!("copper.top"), &json!(1))
+    );
+    p.fails(&add("copper.in1", "in"), "board_layer_not_found", 1);
+    p.fails(&add("copper.all", "all"), "invalid_document", 1);
+}
+
 /// ryueda 25.B (Q2526): a tented hole's ring is copper on every layer
 /// under the mask, at format 4; the other holes' files keep every byte
 /// while one is added and deleted.

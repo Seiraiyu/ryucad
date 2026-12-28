@@ -1847,7 +1847,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// Text on a non-copper layer, centred on `at`, mirrored on a bottom layer.
+    /// Text on one layer, centred on `at`, mirrored on a bottom layer.
     #[serde(rename = "board.text.add")]
     BoardTextAdd {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
