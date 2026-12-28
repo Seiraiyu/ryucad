@@ -1213,6 +1213,10 @@ const WRITES: &[(&str, Dry)] = &[
         ),
     ),
     (
+        "board.lanes",
+        Dry::Covered("board_lanes_lays_a_band_as_one_change", &["board", "lanes"]),
+    ),
+    (
         "board.tune",
         Dry::Structural(
             "needs a net routed pad to pad, which the breakout's nets aren't here; tune certifies through routecmd::certify, which commits as every write does, so the dry run previews it (determinism's board.route.tune covers the write)",
@@ -16019,6 +16023,667 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
         1,
     );
     assert_eq!(e["details"]["entry"], 1, "{e}");
+}
+
+/// `board lanes`' waypoints for the RP2040's GPIO band, from under U3 to
+/// under J4 (ryueda 24.B).
+const GPIO_BAND: [&str; 4] = ["--through", "27,17.5", "--through", "32,17.5"];
+
+/// `board lanes` on the RP2040 with each of `nets` and then `more`.
+fn lanes_args<'a>(nets: &[&'a str], more: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec!["board", "lanes", rp2040_board::BOARD];
+    for n in nets {
+        args.extend(["--net", n]);
+    }
+    args.extend(more);
+    args
+}
+
+/// ryueda 24.B: what `board lanes` refuses before it lays anything, each
+/// naming its parameter.
+#[test]
+fn board_lanes_refusals() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let two = ["gpio23", "gpio24"];
+    let band = GPIO_BAND;
+    let with = |nets: &[&'static str], more: &[&'static str]| {
+        let mut all = band.to_vec();
+        all.extend(more);
+        lanes_args(nets, &all)
+    };
+    let refused = |args: &[&str], param: &str| {
+        let e = p.fails(args, "invalid_param", 1);
+        assert_eq!(e["details"]["param"], param, "{args:?}: {e}");
+        e
+    };
+    let e = refused(&with(&["gpio23"], &[]), "net");
+    assert_eq!(e["details"]["value"], 1, "{e}");
+    let e = refused(&with(&["gpio23", "gpio24", "gpio23"], &[]), "net");
+    assert_eq!(e["details"]["net"], "gpio23", "{e}");
+    p.fails(&with(&["gpio23", "nope"], &[]), "board_net_not_found", 1);
+    p.fails(&with(&two, &["--from", "U3/35"]), "usage", 2);
+    refused(
+        &with(
+            &two,
+            &["--ends", "free", "--from", "U3/35", "--from", "U3/36"],
+        ),
+        "ends",
+    );
+    let e = refused(&with(&two, &["--from", "U3/35", "--from", "U3/36"]), "to");
+    assert_eq!(e["details"]["net"], "gpio23", "{e}");
+    refused(&with(&two, &["--ends", "free", "--order", "ends"]), "order");
+    refused(
+        &with(&two, &["--ends", "free", "--search-layers", "top"]),
+        "search_layers",
+    );
+    refused(&lanes_args(&two, &["--through", "27,17.5"]), "through");
+    refused(
+        &lanes_args(&two, &["--through", "27,17.5", "--through", "27,17.5"]),
+        "through",
+    );
+    let e = refused(&with(&two, &["--corners", "arc"]), "corners");
+    assert_eq!(e["details"]["known"], json!(["45", "90"]), "{e}");
+    // An end on another net, as route's.
+    let e = p.fails(
+        &with(
+            &two,
+            &[
+                "--from", "U3/36", "--from", "U3/36", "--to", "J4/15", "--to", "J4/14",
+            ],
+        ),
+        "route_net_mismatch",
+        1,
+    );
+    assert_eq!(e["details"]["net"], "gpio23", "{e}");
+    // A turn tighter than the outer lanes' offset.
+    let e = refused(
+        &lanes_args(
+            &["gpio22", "gpio23", "gpio24"],
+            &[
+                "--ends",
+                "free",
+                "--corners",
+                "90",
+                "--through",
+                "27,17.5",
+                "--through",
+                "28,17.5",
+                "--through",
+                "28,17.6",
+                "--through",
+                "27,17.6",
+            ],
+        ),
+        "through",
+    );
+    assert!(e["details"]["at"].is_array(), "{e}");
+    assert!(e["details"]["net"].is_string(), "{e}");
+    // A layer some net's rules leave out.
+    p.ok(&["board", "rules", "set", id, "layers_allowed=bottom"]);
+    refused(&with(&two, &["--ends", "free"]), "layer");
+}
+
+/// ryueda 24.B: a band with free ends is one write: a track a net at the
+/// rules' pitch, no DRC error but that the nets are still open, one entry
+/// in the activity log and one undo; its dry run answers alike and writes
+/// nothing.
+#[test]
+fn board_lanes_lays_a_band_as_one_change() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = (files(&p.direct), files(&p.daemon));
+    let mut more = GPIO_BAND.to_vec();
+    more.extend(["--ends", "free", "--id", "b"]);
+    let args = lanes_args(&["gpio24", "gpio23", "gpio22"], &more);
+    let d = p.ok(&[
+        "board",
+        "lanes",
+        id,
+        "--net",
+        "gpio24",
+        "--net",
+        "gpio23",
+        "--net",
+        "gpio22",
+        "--through",
+        "27,17.5",
+        "--through",
+        "32,17.5",
+        "--ends",
+        "free",
+        "--id",
+        "b",
+        "--dry-run",
+    ]);
+    assert_eq!(d["dry_run"], json!(true), "{d}");
+    assert_eq!((files(&p.direct), files(&p.daemon)), before);
+    let v = p.ok(&args);
+    assert_eq!(d["lanes"], v["lanes"], "{d} {v}");
+    assert_eq!(v["ends"], "free", "{v}");
+    assert_eq!(v["order"], "given", "{v}");
+    let lanes = v["lanes"].as_array().unwrap();
+    for (k, (l, net)) in lanes.iter().zip(["gpio24", "gpio23", "gpio22"]).enumerate() {
+        assert_eq!(l["net"], net, "{v}");
+        assert_eq!(l["lane"], k, "{v}");
+        assert_eq!(l["length_nm"], 5_000_000, "{v}");
+        let y = 17_800_000 - 300_000 * k as i64;
+        let t = &l["tracks"][0];
+        assert_eq!(t["id"], format!("b-{net}-0"), "{v}");
+        assert_eq!(t["track"]["layer"], "top", "{v}");
+        assert_eq!(
+            t["track"]["points"],
+            json!([[27_000_000, y], [32_000_000, y]]),
+            "{v}"
+        );
+    }
+    assert_eq!(lanes.len(), 3, "{v}");
+    for f in v["drc"]["added"].as_array().unwrap() {
+        let code = f["code"].as_str().unwrap();
+        assert!(
+            ["net_open", "copper_dangling", "copper_antenna"].contains(&code),
+            "{f}"
+        );
+    }
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let (_, h) = run(&["history", "--limit", "1"]);
+    assert_eq!(
+        h["result"]["entries"][0]["method"],
+        json!("board.lanes"),
+        "{h}"
+    );
+    let (code, u) = run(&["undo"]);
+    assert_eq!(code, 0, "{u}");
+    assert_eq!(files(&p.daemon), before.1);
+}
+
+/// ryueda 24.B: the pitch is what the rules need between the neediest
+/// neighbours, rounded up to the routing grid; a narrower one is refused
+/// with the need.
+#[test]
+fn board_lanes_takes_its_pitch_from_the_rules() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let mut more = GPIO_BAND.to_vec();
+    more.extend(["--ends", "free", "--dry-run"]);
+    let args = lanes_args(&["gpio24", "gpio23", "gpio22"], &more);
+    let v = p.ok(&args);
+    assert_eq!(v["pitch_nm"]["value"], 300_000, "{v}");
+    assert_eq!(v["pitch_nm"]["source"], "rules", "{v}");
+    p.ok(&["class", "add", "Quiet", "--id", "quiet"]);
+    p.ok(&["net", "edit", "mitayi/gpio22", "--class", "quiet"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "--class",
+        "quiet",
+        "clearance=0.2mm",
+    ]);
+    let v = p.ok(&args);
+    assert_eq!(
+        v["pitch_nm"],
+        json!({"value": 400_000, "source": "rules", "pair": ["gpio23", "gpio22"]}),
+        "{v}"
+    );
+    let mut tight = args.clone();
+    tight.extend(["--pitch", "0.25"]);
+    let e = p.fails(&tight, "invalid_param", 1);
+    assert_eq!(e["details"]["param"], "pitch", "{e}");
+    assert_eq!(e["details"]["wanted"], 400_000, "{e}");
+    assert_eq!(e["details"]["nets"], json!(["gpio23", "gpio22"]), "{e}");
+    let mut wide = args;
+    wide.extend(["--pitch", "0.5"]);
+    let v = p.ok(&wide);
+    assert_eq!(
+        v["pitch_nm"],
+        json!({"value": 500_000, "source": "given"}),
+        "{v}"
+    );
+}
+
+/// ryueda 24.B: a band across a part's pads is refused whole, naming the
+/// lane and what stands in it.
+#[test]
+fn board_lanes_refuses_a_band_whole() {
+    let p = Pair::fixture("rp2040-round");
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = (files(&p.direct), files(&p.daemon));
+    let e = p.fails(
+        &lanes_args(
+            &["gpio23", "gpio24"],
+            &[
+                "--through",
+                "21,14.9",
+                "--through",
+                "28,14.9",
+                "--ends",
+                "free",
+            ],
+        ),
+        "route_blocked",
+        1,
+    );
+    let d = &e["details"];
+    assert_eq!(d["part"], "band", "{e}");
+    assert_eq!(d["net"], "gpio23", "{e}");
+    assert!(d["by"].as_str().unwrap().contains(":U3/"), "{e}");
+    assert_eq!((files(&p.direct), files(&p.daemon)), before);
+}
+
+/// ryueda 24.B: each lane joins its net's one open connection, by a route
+/// in and a route out, all one change; its dry run and a batch answer as
+/// the write does, and leave the session as it was.
+#[test]
+fn board_lanes_joins_its_pads() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = files(&p.daemon);
+    let mut more = GPIO_BAND.to_vec();
+    more.extend(["--id", "b"]);
+    let args = lanes_args(&["gpio23", "gpio24"], &more);
+    let run = |args: &[&str]| p.run_in(&p.daemon, "board", args);
+    let mut dry = args.clone();
+    dry.push("--dry-run");
+    let (code, d) = run(&dry);
+    assert_eq!(code, 0, "{d}");
+    let v = p.ok(&args);
+    assert_eq!(d["result"]["lanes"], v["lanes"], "{d} {v}");
+    assert_eq!(v["order"], "ends", "{v}");
+    // Left to right as their ends lie, not as given.
+    let lanes = v["lanes"].as_array().unwrap();
+    assert_eq!(lanes[0]["net"], "gpio24", "{v}");
+    assert_eq!(lanes[1]["net"], "gpio23", "{v}");
+    for l in lanes {
+        for (part, end) in [("entry", "in"), ("exit", "out")] {
+            let want = format!("b-{}-{end}-0", l["net"].as_str().unwrap());
+            assert_eq!(l[part]["tracks"][0]["id"], want, "{v}");
+        }
+    }
+    for net in ["gpio23", "gpio24"] {
+        let r = p.ok(&["board", "ratsnest", id, "--net", net]);
+        assert_eq!(r["connections"], json!([]), "{r}");
+    }
+    for f in v["drc"]["added"].as_array().unwrap() {
+        assert_ne!(f["severity"], "error", "{f}");
+    }
+    let (_, h) = run(&["history", "--limit", "1"]);
+    assert_eq!(h["result"]["entries"][0]["method"], "board.lanes", "{h}");
+    assert_eq!(run(&["undo"]).0, 0);
+    assert_eq!(files(&p.daemon), before);
+    // In a batch, the same tracks.
+    let ops = format!(
+        r#"[{{"method":"board.lanes","params":{{"board":"{id}","ask":{{"nets":[{{"net":"gpio23"}},{{"net":"gpio24"}}],"through":[["27mm","17.5mm"],["32mm","17.5mm"]],"id":"b"}}}}}},
+            {{"method":"class.add","params":{{"name":"After","id":"after"}}}}]"#
+    );
+    p.write("board/lanes.json", &ops);
+    let (code, b) = run(&["batch", "lanes.json"]);
+    assert_eq!(code, 0, "{b}");
+    fs::remove_file(p.daemon.join("board/lanes.json")).unwrap();
+    let mut both = files(&p.daemon);
+    both.retain(|k, _| k.starts_with("boards/"));
+    let mut direct = files(&p.direct);
+    direct.retain(|k, _| k.starts_with("boards/"));
+    assert_eq!(first_difference(&both, &direct), None);
+}
+
+/// ryueda 24.B: lanes whose nets start in one order and end in the other
+/// are refused with the pairs, unless the order is given.
+#[test]
+fn board_lanes_refuses_ends_that_cross() {
+    let p = Pair::fixture("rp2040-round");
+    let mut args = lanes_args(
+        &["rail:vbus", "n_jp6_2"],
+        &[
+            "--from",
+            "J2/A4",
+            "--from",
+            "JP6/2",
+            "--to",
+            "J6/1",
+            "--to",
+            "SW2/1@p2",
+            "--through",
+            "10.75,13",
+            "--through",
+            "10.75,15.63",
+            "--through",
+            "29.3,15.63",
+            "--layer",
+            "bottom",
+            "--mode",
+            "strict",
+        ],
+    );
+    let e = p.fails(&args, "route_crosses", 1);
+    assert_eq!(
+        e["details"]["pairs"],
+        json!([["rail:vbus", "n_jp6_2"]]),
+        "{e}"
+    );
+    assert!(
+        e["details"]["fix"]
+            .as_str()
+            .unwrap()
+            .contains("--order given"),
+        "{e}"
+    );
+    // Given, the band is laid, and strict mode's first entry stops it.
+    args.extend(["--order", "given"]);
+    let e = p.fails(&args, "route_blocked", 1);
+    assert_eq!(e["details"]["part"], "entry", "{e}");
+}
+
+/// ryueda 24.B: a pad walled in by a keepout refuses its lane's entry, by
+/// net, with what the search found; nothing is written, not even the
+/// band, and the session answers on.
+#[test]
+fn board_lanes_says_which_part_was_refused() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board",
+        "keepout",
+        "add",
+        id,
+        "--rect",
+        "33,18.9,35.3,21.2",
+        "--keep",
+        "tracks",
+        "--keep",
+        "vias",
+        "--id",
+        "wall",
+    ]);
+    let files = |top: &Path| ryueda_files(&top.join("board"));
+    let before = (files(&p.direct), files(&p.daemon));
+    let e = p.fails(
+        &lanes_args(&["gpio23", "gpio24"], &GPIO_BAND),
+        "route_blocked",
+        1,
+    );
+    let d = &e["details"];
+    assert_eq!(d["part"], "exit", "{e}");
+    assert_eq!(d["net"], "gpio24", "{e}");
+    assert!(d["searched"].is_object(), "{e}");
+    assert!(d["fix"].as_str().unwrap().contains("--ends free"), "{e}");
+    assert_eq!((files(&p.direct), files(&p.daemon)), before);
+    let s = p.ok(&["board", "status", id]);
+    assert_eq!(s["unplaced"], 0, "{s}");
+}
+
+/// The default end is the open connection's nearest point, on the via's edge
+/// and rounded to the nanometre: outside the via at the first four of these
+/// places (#2169's second review), inside at the last two. The via is held
+/// as the object it is, so the band never pushes it from under its entry;
+/// nor when the agent gives that point itself.
+#[test]
+fn board_lanes_holds_a_default_end_rounded_off_its_via() {
+    let id = rp2040_board::BOARD;
+    for at in [
+        "26.6,17.6",
+        "26.8,17.75",
+        "26.83,17.79",
+        "26.75,17.65",
+        "26.7,17.55",
+        "26.65,17.63",
+    ] {
+        let p = Pair::fixture("rp2040-round");
+        p.ok(&[
+            "board", "via", "add", id, "--net", "gpio24", "--at", at, "--id", "v24",
+        ]);
+        p.ok(&[
+            "board", "route", id, "--from", "U3/36", "--to", "via/v24", "--id", "s",
+        ]);
+        let ask = lanes_args(
+            &["gpio24", "gpio23"],
+            &[
+                "--order",
+                "given",
+                "--through",
+                "27,17.5",
+                "--through",
+                "32,17.5",
+                "--id",
+                "b",
+                "--dry-run",
+            ],
+        );
+        let e = p.fails(&ask, "route_blocked", 1);
+        assert_eq!(e["details"]["by"], format!("{id}:via/v24"), "{at}: {e}");
+        assert_eq!(e["details"]["part"], "band", "{at}: {e}");
+    }
+}
+
+/// #2169's review: a lane never pushes the track or via another lane's
+/// entry or exit joins (the entry was laid to where it had been, and
+/// answered ok). The band is refused, naming it; clear of it, the band
+/// lands and every end meets its anchor; and copper that is no lane's end
+/// is still pushed.
+#[test]
+fn board_lanes_never_pushes_a_lanes_own_end() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board", "track", "add", id, "--net", "gpio24", "--layer", "top", "--path", "25.6,16",
+        "26.6,17", "30,17", "31,16", "--id", "t24",
+    ]);
+    let ask = |from: &'static str, y: [&'static str; 2]| {
+        lanes_args(
+            &["gpio23", "gpio24"],
+            &[
+                "--from",
+                "31.2,17.2",
+                "--to",
+                "26,17.2",
+                "--from",
+                from,
+                "--to",
+                "26,17.8",
+                "--order",
+                "given",
+                "--pitch",
+                "0.6",
+                "--through",
+                y[0],
+                "--through",
+                y[1],
+                "--id",
+                "b",
+                "--dry-run",
+            ],
+        )
+    };
+    let near = ["30.9,17.5", "27,17.5"];
+    let e = p.fails(&ask("track/t24@30.4,16.6", near), "route_blocked", 1);
+    let d = &e["details"];
+    assert_eq!(d["by"], format!("{id}:track/t24"), "{e}");
+    assert_eq!(d["part"], "band", "{e}");
+    assert_eq!(d["net"], "gpio23", "{e}");
+    assert!(
+        d["fix"].as_str().unwrap().contains("own lanes end on"),
+        "{e}"
+    );
+    // An end elsewhere: the track is in the way, and is pushed.
+    let v = p.ok(&ask("31.2,17.8", near));
+    assert_eq!(
+        v["shoved"][0]["reference"],
+        format!("{id}:track/t24"),
+        "{v}"
+    );
+    // The band 0.3 mm higher clears it: the entry starts on it.
+    let v = p.ok(&ask("track/t24@30.4,16.6", ["30.9,17.8", "27,17.8"]));
+    assert!(v.get("shoved").is_none(), "{v}");
+    let entry = &v["lanes"][1]["entry"]["tracks"][0]["track"];
+    assert_eq!(
+        entry["points"][0],
+        json!([30_400_000, 16_600_000]),
+        "{entry}"
+    );
+    for f in v["drc"]["added"].as_array().unwrap() {
+        let at_t24 = f["refs"].to_string().contains("b-gpio24-in-0#start");
+        assert!(!at_t24, "the entry touches nothing: {f}");
+    }
+    // The same of a via, between the lanes, which would push it.
+    p.ok(&["board", "track", "delete", id, "t24"]);
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "gpio24",
+        "--at",
+        "29,17.5",
+        "--id",
+        "v24",
+        "--allow-errors",
+    ]);
+    let e = p.fails(&ask("via/v24", near), "route_blocked", 1);
+    assert_eq!(e["details"]["by"], format!("{id}:via/v24"), "{e}");
+    let v = p.ok(&ask("31.2,17.8", near));
+    assert_eq!(v["shoved"][0]["reference"], format!("{id}:via/v24"), "{v}");
+}
+
+/// ryueda 24.B: a net with several open connections is asked which its
+/// lane joins, each listed as --from and --to read them.
+#[test]
+fn board_lanes_asks_which_ends_when_a_net_has_several() {
+    let p = Pair::fixture("rp2040-round");
+    let e = p.fails(
+        &lanes_args(&["gpio23", "run"], &GPIO_BAND),
+        "invalid_param",
+        1,
+    );
+    let d = &e["details"];
+    assert_eq!(d["param"], "from", "{e}");
+    assert_eq!(d["net"], "run", "{e}");
+    let wanted = d["wanted"].as_array().unwrap();
+    assert_eq!(wanted.len(), 6, "{e}");
+    for w in wanted {
+        assert!(w["from"].is_string() && w["to"].is_string(), "{w}");
+    }
+}
+
+/// ryueda 24.B: round 2 of the RP2040 laid seven nets side by side under
+/// U3 with a script and an offset by hand; `board lanes` lays them in one
+/// command at the rules' pitch, and an end is routed on from the band.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_round_2_band_is_one_command"
+)]
+fn the_round_2_band_is_one_command() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let nets = [
+        "usb_dp",
+        "usb_dm",
+        "rail:vbus",
+        "n_jp6_2",
+        "run",
+        "swdio",
+        "swclk",
+    ];
+    let v = p.ok(&lanes_args(
+        &nets,
+        &[
+            "--through",
+            "19.6,16.08",
+            "--through",
+            "29.3,16.08",
+            "--layer",
+            "bottom",
+            "--ends",
+            "free",
+            "--id",
+            "b",
+        ],
+    ));
+    assert_eq!(v["pitch_nm"]["value"], 300_000, "{v}");
+    assert_eq!(v["pitch_nm"]["source"], "rules", "{v}");
+    let lanes = v["lanes"].as_array().unwrap();
+    assert_eq!(lanes.len(), 7, "{v}");
+    for (k, (l, net)) in lanes.iter().zip(nets).enumerate() {
+        assert_eq!(l["net"], net, "{v}");
+        let want = 16_980_000 - 300_000 * k as i64;
+        let pts = l["tracks"][0]["track"]["points"].as_array().unwrap();
+        assert_eq!(pts.len(), 2, "{v}");
+        for q in pts {
+            assert!((q[1].as_i64().unwrap() - want).abs() <= 12, "{q}: {want}");
+        }
+    }
+    // Legal: the nets are still open, and USB's two halves at the lanes'
+    // pitch aren't at their pair's gap, which lanes report as route does
+    // (coupling them is `board pair`'s).
+    let errors: Vec<&Value> = v["drc"]["added"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["severity"] == "error")
+        .filter(|f| f["code"] != "net_open" && f["code"] != "copper_dangling")
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0]["code"], "drc_pair_gap", "{errors:?}");
+    // How an agent carries on: an end of the band to its pad.
+    p.ok(&[
+        "board",
+        "route",
+        id,
+        "--from",
+        "U3/24",
+        "--to",
+        "track/b-swclk-0:end",
+    ]);
+}
+
+/// ryueda 24.B: two of round 2's nets from the USB corner across the
+/// RP2040 in one command, their entries and exits searched, clean.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli a_band_with_ends_routes_two_nets_across_the_rp2040"
+)]
+fn a_band_with_ends_routes_two_nets_across_the_rp2040() {
+    let p = Pair::fixture("rp2040-round");
+    let v = p.ok(&lanes_args(
+        &["rail:vbus", "n_jp6_2"],
+        &[
+            "--from",
+            "J2/A4",
+            "--to",
+            "J6/1",
+            "--from",
+            "JP6/2",
+            "--to",
+            "SW2/1@p2",
+            "--order",
+            "given",
+            "--through",
+            "10.75,13.0",
+            "--through",
+            "10.75,15.63",
+            "--through",
+            "29.3,15.63",
+            "--layer",
+            "bottom",
+            "--id",
+            "b",
+        ],
+    ));
+    let lanes = v["lanes"].as_array().unwrap();
+    assert_eq!(lanes.len(), 2, "{v}");
+    for l in lanes {
+        for part in ["entry", "exit"] {
+            assert!(!l[part]["tracks"].as_array().unwrap().is_empty(), "{l}");
+        }
+    }
+    for f in v["drc"]["added"].as_array().unwrap() {
+        assert!(f["severity"] != "error" || f["code"] == "net_open", "{f}");
+    }
 }
 
 #[test]

@@ -43,6 +43,26 @@ ryueda board via edit main v1 --no-backdrill
 - **`--via-style ID`.** One of the net's `via_styles`: the via takes its drill, diameter and span. A style the net hasn't is refused `invalid_param`.
 - **`--backdrill L`.** Drills the via out from the far surface up to layer `L`, keeping `L`: on four layers `in1` drills out `bottom` and `in2`. The drill is 0.2 mm over the via's unless `--backdrill-drill` says. It is refused where the via's net meets it on a layer it would drill out, or where it removes nothing; `--no-backdrill` takes it out. The export writes a non-plated Excellon file per span (`backdrill-l3-l4.drl`) and an IPC-2581 drill layer for it, only when a via holds a back-drill.
 
+## Lanes: several nets side by side
+
+`board lanes` lays the nets you name as parallel tracks at one pitch along your waypoints, all in one change or none. You choose the nets and the way; ryueda works out the pitch, every lane's corners and the DRC.
+
+```sh run=divider
+ryueda board lanes main --net out --net rail:vin --through 2,7.5 --through 6,7.5 --layer bottom --ends free --id bus --dry-run
+```
+
+```text
+ryueda board lanes main --net sda --net scl --through 12,8 --through 30,8 --layer bottom --id bus
+ryueda board route main --from track/bus-scl-0:end --to J4/3
+```
+
+- **Ends.** Each lane joins its net's one open connection, by a route in and a route out that are searched as `board route` searches. When a net has several, give `--from` and `--to` once for each `--net`, in order; the refusal lists them. `--ends free` lays the band alone: use it where parts crowd the band's ends, as beside a fine-pitch connector, then route each end on from `track/<id>:start` or `:end`.
+- **Order.** Left to right along the band, as the nets' ends lie. `--order given` takes the `--net` order (the default with `--ends free`).
+- **Pitch.** What the rules need between the neediest neighbours, rounded up to 0.05 mm; `pitch_nm.pair` names them. `--pitch` may be wider, never narrower.
+- **The band goes where you put it.** It never goes round anything: a part or a hole in it is `route_blocked`. It pushes other nets' unlocked tracks and vias aside unless `--mode` is `walkaround` or `strict`. Entries and exits never push.
+- **Not for a differential pair.** Its halves would run at the band's pitch, not the pair's gap (`drc_pair_gap` in `drc`): use `board pair`.
+- **IDs.** With `--id bus`, a lane is `bus-<net>-0`, its entry `bus-<net>-in-0` …, its exit `bus-<net>-out-0` …
+
 ## Differential pairs and length
 
 ```text
@@ -61,6 +81,8 @@ ryueda board tune main clk --target 30mm --side both
 |---|---|---|
 | `route_blocked` | DRC would reject the route; `details.findings` and `details.by` name the blocker, `details.fix` what to try. When the narrowest gap is too narrow, `details.shortfall` gives the two sides, what it has and what it needs (`needs 0.38 mm between J2/A4 and J2/B8, has 0.2 mm`). When the route's own via would void a controlled track's reference plane, `details.vias` lists those vias and `details.by` the track. After a search found nothing, `details.searched.best` or `.enclosed` says where it stopped | for a shortfall, route narrower or move a side; a waypoint can't widen the gap. For a void, put the via farther from the track, or route without it |
 | `route_crosses` | the path crosses another net on this layer | `--via X,Y --to-layer bottom` before the crossing |
+| `route_crosses` with `pairs` | `board lanes`: these nets start in one order and end in the other | `--order given` (their ends then change layer), or route one of each pair alone |
+| `route_blocked` with `net` and `part` | `board lanes`: which lane was refused, and its `entry`, `band` or `exit`; nothing was written | `band`: move the waypoints or change `--layer`; `entry` or `exit`: `--ends free` and route that end yourself |
 | `route_ambiguous` | walkaround could go either side | `--through X,Y` on the side you want |
 | `tune_no_room` | the meanders aren't legal where they would go | another side, segment or amplitude |
 | `tune_short` | the segment can't reach the target | tune a longer segment, or route longer first |

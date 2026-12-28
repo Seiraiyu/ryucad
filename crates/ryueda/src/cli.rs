@@ -3226,6 +3226,86 @@ enum BoardCmd {
         #[arg(skip)]
         order: Vec<bool>,
     },
+    /// Lay several nets as parallel lanes along waypoints (ryueda 24.B).
+    ///
+    /// The nets named, side by side at one pitch along the band --through
+    /// gives, all written as one change or none. The band runs where its
+    /// waypoints put it, on one layer: it never goes round anything, but
+    /// it pushes other nets' unlocked tracks and vias aside (--mode
+    /// walkaround or strict refuses instead). The pitch is what the rules
+    /// need between neighbours, rounded up to 0.05 mm, unless --pitch
+    /// gives a wider one.
+    ///
+    /// Each lane then joins its net's two ends, by a route from its start
+    /// to the band and one from the band to its end, searched as `board
+    /// route` searches and never pushing. The ends are --from and --to, or
+    /// the net's one open connection. Where parts crowd the band's ends,
+    /// --ends free lays the band alone: route each net on yourself, `board
+    /// route --from track/<id>:end`.
+    ///
+    /// Lanes run left to right, looking along the band, as their nets'
+    /// ends lie; nets whose ends lie in opposite orders are route_crosses,
+    /// and --order given takes the --net order instead. A refusal names
+    /// the net and the part of its lane: entry, band or exit. Lanes
+    /// aren't matched in length (`board tune`) nor coupled (`board pair`).
+    Lanes {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+        /// A lane's net; repeat for each, two or more.
+        #[arg(long)]
+        net: Vec<String>,
+        /// A waypoint on the band's centreline, X,Y; two or more.
+        #[arg(long, value_name = "X,Y", allow_hyphen_values = true)]
+        through: Vec<String>,
+        /// Where a lane starts (a pad, via, track's end or X,Y): one for
+        /// each --net in order, or none.
+        #[arg(long, allow_hyphen_values = true)]
+        from: Vec<String>,
+        /// Where a lane ends, as --from.
+        #[arg(long, allow_hyphen_values = true)]
+        to: Vec<String>,
+        /// anchors (the default): each lane joins its net's ends. free:
+        /// the band alone.
+        #[arg(long)]
+        ends: Option<String>,
+        /// ends (the default): left to right as the nets' ends lie. given:
+        /// as the --net are given (the default with --ends free).
+        #[arg(long)]
+        order: Option<String>,
+        /// Between neighbouring lanes' centres (a length).
+        #[arg(long)]
+        pitch: Option<String>,
+        /// top, in1 … or bottom: the band's layer (top by default).
+        #[arg(long)]
+        layer: Option<String>,
+        /// Every lane's width (a length); the rules' for each when left out.
+        #[arg(long)]
+        width: Option<String>,
+        /// 45 (the default) or 90.
+        #[arg(long)]
+        corners: Option<String>,
+        /// straight (the default: along the axis first) or diagonal.
+        #[arg(long)]
+        posture: Option<String>,
+        /// shove (the default), walkaround or strict.
+        #[arg(long)]
+        mode: Option<String>,
+        /// The layers entries' and exits' searches may use,
+        /// comma-separated, as `board route`'s.
+        #[arg(long = "search-layers", value_name = "L,…")]
+        search_layers: Option<String>,
+        /// A lane's track is <ID>-<net>-0; its entry's tracks and vias
+        /// <ID>-<net>-in-0 and <ID>-<net>-in-v0 …, its exit's -out-.
+        #[arg(long)]
+        id: Option<String>,
+        /// JSON: one ask {nets: [{net, from?, to?}], through, ends?, order?, pitch?, layer?, width?, corners?, posture?, mode?, search_layers?, id?};
+        /// integers are nanometres, strings lengths. A list of exactly one
+        /// is taken too. @FILE reads it from FILE, - from stdin.
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "through", "from", "to", "ends", "order", "pitch", "layer", "width", "corners", "posture", "mode", "search_layers", "id"])]
+        ops: Option<String>,
+        #[command(flatten)]
+        expect: Expect,
+    },
     /// Tune a net's length with meanders (ryueda 8.C).
     ///
     /// Replaces one straight segment of --track (--segment K, counted from
@@ -8887,6 +8967,52 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ask.net = Some(net.clone());
             Request::BoardPair { board: board.clone().into(), ask: One(ask), expected_revision: expect.expect.clone() }
         }
+        Command::Board(BoardCmd::Lanes {
+            board, net, through, from, to, ends, order, pitch, layer, width, corners, posture, mode, search_layers, id, ops, expect,
+        }) => {
+            use ryueda::board::asks;
+            use ryueda::input::{Length, One};
+            let ask = match ops {
+                Some(o) => json_typed::<One<asks::LanesAsk>>("--ops", "/ops", o)?,
+                None => {
+                    let each = |flag: &str, list: &[String]| -> Result<Vec<Option<asks::Spot>>> {
+                        if list.is_empty() {
+                            return Ok(vec![None; net.len()]);
+                        }
+                        if list.len() != net.len() {
+                            return Err(Error::new(
+                                Code::Usage,
+                                format!("give one {flag} for each --net, in order, or none"),
+                            )
+                            .with("flag", flag));
+                        }
+                        list.iter().map(|t| spot_arg(flag, t).map(Some)).collect()
+                    };
+                    let (from, to) = (each("--from", from)?, each("--to", to)?);
+                    One(asks::LanesAsk {
+                        nets: net
+                            .iter()
+                            .zip(from.into_iter().zip(to))
+                            .map(|(n, (from, to))| asks::LaneNet { net: n.clone(), from, to })
+                            .collect(),
+                        through: through.iter().map(|t| through_arg(t)).collect::<Result<_>>()?,
+                        ends: ends.as_deref().map(|e| word_arg("--ends", e)).transpose()?,
+                        order: order.as_deref().map(|o| word_arg("--order", o)).transpose()?,
+                        pitch: pitch.clone().map(Length::Text),
+                        layer: layer.clone(),
+                        width: width.clone().map(Length::Text),
+                        corners: corners.as_deref().map(|c| word_arg("--corners", c)).transpose()?,
+                        posture: posture.as_deref().map(|p| word_arg("--posture", p)).transpose()?,
+                        mode: mode.as_deref().map(|m| word_arg("--mode", m)).transpose()?,
+                        search_layers: search_layers
+                            .as_deref()
+                            .map(|l| l.split(',').map(|s| s.trim().to_owned()).collect()),
+                        id: id.clone(),
+                    })
+                }
+            };
+            Request::BoardLanes { board: board.clone().into(), ask, expected_revision: expect.expect.clone() }
+        }
         Command::Board(BoardCmd::Track(TrackCmd::Add { board, net, layer, width, path, id, ops, expect })) => Request::BoardTrackAdd {
             board: board.clone().into(),
             net: net.clone(),
@@ -12005,6 +12131,69 @@ mod tests {
         ])
         .unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/1");
+    }
+
+    /// `board lanes`' flags and `--ops` make one request (ryueda 24.B);
+    /// a --from for only some of the nets is a usage error.
+    #[test]
+    fn lanes_flags_and_ops_make_one_request() {
+        let flags = request_of(&[
+            "board",
+            "lanes",
+            "main",
+            "--net",
+            "sda",
+            "--net",
+            "scl",
+            "--through",
+            "1,2",
+            "--through",
+            "9,2",
+            "--from",
+            "U1/5",
+            "--from",
+            "3,4",
+            "--to",
+            "J1/3",
+            "--to",
+            "via/v1",
+            "--order",
+            "given",
+            "--pitch",
+            "0.4",
+            "--layer",
+            "bottom",
+            "--mode",
+            "strict",
+            "--search-layers",
+            "top, in2",
+            "--id",
+            "b",
+        ])
+        .unwrap();
+        let ops = request_of(&[
+            "board", "lanes", "main", "--ops",
+            r#"[{"nets": [{"net": "sda", "from": "U1/5", "to": "J1/3"}, {"net": "scl", "from": ["3", "4"], "to": "via/v1"}], "through": [["1", "2"], ["9", "2"]], "order": "given", "pitch": "0.4", "layer": "bottom", "mode": "strict", "search_layers": ["top", "in2"], "id": "b"}]"#,
+        ])
+        .unwrap();
+        assert_eq!(flags, ops);
+        let e = request_of(&[
+            "board",
+            "lanes",
+            "main",
+            "--net",
+            "sda",
+            "--net",
+            "scl",
+            "--through",
+            "1,2",
+            "--through",
+            "9,2",
+            "--from",
+            "U1/5",
+        ])
+        .unwrap_err();
+        assert_eq!(e.details["flag"], "--from");
     }
 
     /// The request a command line makes, parsed on the CLI's own stack.

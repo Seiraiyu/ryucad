@@ -3952,6 +3952,98 @@ fn a_board_crossing_search_is_within_its_bar() {
     assert!(worst < bar(Duration::from_millis(3_500)), "{worst:?}");
 }
 
+/// Design 1731's bar for lanes (ryueda 24.B): round 2's seven nets under
+/// the RP2040's QFN as one band, `--ends free`, a dry run through a warm
+/// daemon, worst of five, under 2 s. The two-net band with its entries
+/// and exits is timed and printed; the design set no bar for it.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_round_2_band_is_within_its_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/rp2040-round");
+    copy_dir(&fixture, dir.path());
+    let board = dir.path().join("board");
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let ryueda = warm(&board, &run, dir.path());
+    let id = rp2040_board::BOARD;
+    ryueda(&["board", "status", id]);
+    let free = [
+        "--dry-run",
+        "board",
+        "lanes",
+        id,
+        "--net",
+        "usb_dp",
+        "--net",
+        "usb_dm",
+        "--net",
+        "rail:vbus",
+        "--net",
+        "n_jp6_2",
+        "--net",
+        "run",
+        "--net",
+        "swdio",
+        "--net",
+        "swclk",
+        "--through",
+        "19.6,16.08",
+        "--through",
+        "29.3,16.08",
+        "--layer",
+        "bottom",
+        "--ends",
+        "free",
+    ];
+    let ends = [
+        "--dry-run",
+        "board",
+        "lanes",
+        id,
+        "--net",
+        "rail:vbus",
+        "--from",
+        "J2/A4",
+        "--to",
+        "J6/1",
+        "--net",
+        "n_jp6_2",
+        "--from",
+        "JP6/2",
+        "--to",
+        "SW2/1@p2",
+        "--order",
+        "given",
+        "--through",
+        "10.75,13.0",
+        "--through",
+        "10.75,15.63",
+        "--through",
+        "29.3,15.63",
+        "--layer",
+        "bottom",
+    ];
+    let worst = |args: &[&str], lanes: usize| {
+        let mut worst = Duration::ZERO;
+        for _ in 0..5 {
+            let t = Instant::now();
+            let v = ryueda(args);
+            worst = worst.max(t.elapsed());
+            assert_eq!(v["lanes"].as_array().unwrap().len(), lanes, "{v}");
+        }
+        worst
+    };
+    let (band, joined) = (worst(&free, 7), worst(&ends, 2));
+    println!("lanes: round 2's seven, worst {band:?}; two with their ends, worst {joined:?}");
+    ryueda(&["daemon", "stop"]);
+    assert!(band < bar(Duration::from_secs(2)), "{band:?}");
+}
+
 /// `from`'s files and folders copied into `to`.
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();

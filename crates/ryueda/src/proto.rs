@@ -169,6 +169,7 @@ impl Request {
             | Request::BoardShow { board, .. }
             | Request::BoardRoute { board, .. }
             | Request::BoardPair { board, .. }
+            | Request::BoardLanes { board, .. }
             | Request::BoardTune { board, .. }
             | Request::BoardTrackDrag { board, .. }
             | Request::BoardViaMove { board, .. }
@@ -1479,6 +1480,18 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
         board: BoardArg,
         ask: crate::input::One<crate::board::asks::PairAsk>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
+    },
+    /// Nets laid as parallel lanes at one pitch, one change (ryueda
+    /// 24.B): `ask` is `{nets: [{net, from?, to?}], through, ends?,
+    /// order?, pitch?, layer?, width?, corners?, posture?, mode?,
+    /// search_layers?, id?}`, or a list of exactly one.
+    #[serde(rename = "board.lanes")]
+    BoardLanes {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+        ask: crate::input::One<crate::board::asks::LanesAsk>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
@@ -3935,6 +3948,7 @@ impl Request {
                 | Request::BoardUnplace { .. }
                 | Request::BoardRoute { .. }
                 | Request::BoardPair { .. }
+                | Request::BoardLanes { .. }
                 | Request::BoardTune { .. }
                 | Request::BoardTrackDrag { .. }
                 | Request::BoardViaMove { .. }
@@ -4137,6 +4151,7 @@ pub const WRITES: &[&str] = &[
     "board.unplace",
     "board.route",
     "board.pair",
+    "board.lanes",
     "board.tune",
     "board.track.drag",
     "board.via.move",

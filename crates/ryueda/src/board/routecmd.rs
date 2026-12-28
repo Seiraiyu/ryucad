@@ -40,21 +40,25 @@ pub(crate) fn invalid(msg: impl Into<String>, param: &str) -> Error {
 
 /// An end of the route: where, which copper layers it is on (empty: any),
 /// and the net its copper carries, if it is copper.
-struct Anchor {
-    at: Point,
-    layers: Vec<usize>,
-    net: Option<String>,
-    text: String,
+pub(crate) struct Anchor {
+    /// The board reference of the object it names, none for a bare point.
+    /// What asks for that object asks by this, never by `at`: a nearest
+    /// point is rounded, and may lie just off its object.
+    pub(crate) object: Option<String>,
+    pub(crate) at: Point,
+    pub(crate) layers: Vec<usize>,
+    pub(crate) net: Option<String>,
+    pub(crate) text: String,
 }
 
-fn pt(p: [i64; 2]) -> Point {
+pub(crate) fn pt(p: [i64; 2]) -> Point {
     Point::new(p[0], p[1])
 }
 
 /// An anchor: a pad (`R1/1`), a via (`via/<id>`), a track's end
 /// (`track/<id>:start|end`) or nearest point (`track/<id>@X,Y`), or a
 /// point (`X,Y` or `[x, y]`).
-fn anchor(
+pub(crate) fn anchor(
     v: &Value,
     unit: crate::units::Unit,
     board: &str,
@@ -64,6 +68,7 @@ fn anchor(
     let Some(text) = v.as_str() else {
         let p = coord::point(v, unit)?;
         return Ok(Anchor {
+            object: None,
             at: pt(p),
             layers: vec![],
             net: None,
@@ -88,6 +93,7 @@ fn anchor(
             layers.push(n - 1);
         }
         return Ok(Anchor {
+            object: Some(full),
             at: pd.at,
             layers,
             net: pd.net.clone(),
@@ -98,6 +104,7 @@ fn anchor(
         && let Some(v) = s.vias.iter().find(|x| x.id.as_str() == id)
     {
         return Ok(Anchor {
+            object: Some(full),
             at: v.at,
             layers: (v.from..=v.to).collect(),
             net: Some(v.net.clone()),
@@ -147,6 +154,7 @@ fn anchor(
         }
         .ok_or_else(|| invalid(format!("{text} isn't a track's end or point"), "anchor"))?;
         return Ok(Anchor {
+            object: Some(format!("{board}:track/{id}")),
             at,
             layers: vec![layer],
             net: Some(t.net.clone()),
@@ -165,6 +173,7 @@ fn anchor(
     });
     if let Ok(p) = bare {
         return Ok(Anchor {
+            object: None,
             at: pt(p),
             layers: vec![],
             net: None,
@@ -473,6 +482,46 @@ pub(crate) fn posture_of(ask: &Value) -> Result<Posture> {
     }
 }
 
+/// The two ends of an open connection of `net`: each a pad's own point
+/// and layers, or where a track or via is nearest.
+pub(crate) fn connection_ends(
+    check: &super::drc::BoardCheck,
+    net: &str,
+    x: &super::connect::Connection,
+    n: usize,
+) -> (Anchor, Anchor) {
+    let end = |key: &super::layout::Key, at: Point| -> Anchor {
+        let reference = check.conn.built.reference(key);
+        if let Some(pd) = check.shapes.pads.iter().find(|p| p.reference == reference) {
+            let mut layers = Vec::new();
+            if pd.top {
+                layers.push(0);
+            }
+            if pd.inner {
+                layers.extend(1..n.saturating_sub(1));
+            }
+            if pd.bottom {
+                layers.push(n - 1);
+            }
+            return Anchor {
+                object: Some(reference.clone()),
+                at: pd.at,
+                layers,
+                net: pd.net.clone(),
+                text: reference,
+            };
+        }
+        Anchor {
+            object: Some(reference.clone()),
+            at,
+            layers: vec![check.conn.layer_of(key)],
+            net: Some(net.to_owned()),
+            text: reference,
+        }
+    };
+    (end(&x.a.0, x.distance.a), end(&x.b.0, x.distance.b))
+}
+
 /// `board route`: one connection, legal or refused.
 pub fn route(
     session: &mut Session,
@@ -532,34 +581,7 @@ fn route_by_id(
                     Error::new(Code::NotFound, format!("net {cnet} has no connection {k}"))
                         .with("connection", c)
                 })?;
-            let end = |key: &super::layout::Key, at: Point| -> Anchor {
-                let reference = check.conn.built.reference(key);
-                if let Some(pd) = check.shapes.pads.iter().find(|p| p.reference == reference) {
-                    let mut layers = Vec::new();
-                    if pd.top {
-                        layers.push(0);
-                    }
-                    if pd.inner {
-                        layers.extend(1..n.saturating_sub(1));
-                    }
-                    if pd.bottom {
-                        layers.push(n - 1);
-                    }
-                    return Anchor {
-                        at: pd.at,
-                        layers,
-                        net: pd.net.clone(),
-                        text: reference,
-                    };
-                }
-                Anchor {
-                    at,
-                    layers: vec![check.conn.layer_of(key)],
-                    net: Some(cnet.clone()),
-                    text: reference,
-                }
-            };
-            (end(&x.a.0, x.distance.a), end(&x.b.0, x.distance.b))
+            connection_ends(&check, &cnet, &x, n)
         }
         None => {
             let need = |k: &str| {
@@ -776,6 +798,21 @@ fn route_by_id(
             Err(e) => return Err(e),
         },
     };
+    let made = searched(session, &ctx, err, &before)?;
+    Ok(answer(session, &id, made, before))
+}
+
+/// What a search makes of `ctx` after `err` refused the route as asked
+/// (or its end is on another layer): the first of its guides' routes
+/// that passes, with `searched`; or the refusal saying where the search
+/// stopped. `board route`'s, and each end of `board lanes`' (24.B).
+pub(crate) fn searched(
+    session: &mut Session,
+    ctx: &Ctx,
+    err: Error,
+    before: &Before,
+) -> Result<Value> {
+    let n = ctx.n;
     // Refused: the guide's routes, cheapest first, each built and certified
     // as the route as asked is (design 1358). Waypoints the agent gave are
     // its topology, never searched round.
@@ -789,10 +826,10 @@ fn route_by_id(
     // found no guide, where the search got nearest the end.
     let mut dropped: Option<(Vec<Step>, Error)> = None;
     let mut enclosed: Option<(ryu_route::search::Enclosed, Ctx)> = None;
-    let layers = searched_layers(session, &ctx)?;
+    let layers = searched_layers(session, ctx)?;
     // What each pitch's shove search learnt, for its walkaround repair.
     let mut prior = None;
-    for (pitch, pass) in search_passes(session, &ctx)? {
+    for (pitch, pass) in search_passes(session, ctx)? {
         let walked = pass.mode != ctx.mode;
         let (guides, searched, learnt) = guides_of(
             session,
@@ -811,7 +848,7 @@ fn route_by_id(
         for (k, g) in guides.iter().enumerate() {
             tried += 1;
             repairs += usize::from(walked);
-            match attempt(session, &pass, g.steps.clone(), &before) {
+            match attempt(session, &pass, g.steps.clone(), before) {
                 Ok(mut made) => {
                     made["searched"] = json!({
                         "tried": tried,
@@ -824,7 +861,7 @@ fn route_by_id(
                         "alternatives": guides.len() - 1,
                         "steps": steps_json(&g.steps, n),
                     });
-                    return Ok(answer(session, &id, made, before));
+                    return Ok(made);
                 }
                 Err(e) if SEARCHED.contains(&e.code) => {
                     let nearer = dropped
@@ -842,7 +879,7 @@ fn route_by_id(
     }
     Err(searched_refusal(
         session,
-        &ctx,
+        ctx,
         err,
         best,
         dropped,
@@ -1069,7 +1106,7 @@ pub(crate) struct Ctx {
 /// `--search-layers` (ryueda 24.A): each name a copper layer of the
 /// board's, each one the net's `layers_allowed` rule routes on, and only
 /// where a search runs.
-fn search_layers_of(
+pub(crate) fn search_layers_of(
     ask: &Value,
     rules: &super::rules::Rules,
     net: &str,
@@ -1520,7 +1557,7 @@ impl Ctx {
 
 /// The refusals the guide answers (ryueda 17.B): the router's and the
 /// certificate's.
-const SEARCHED: [Code; 4] = [
+pub(crate) const SEARCHED: [Code; 4] = [
     Code::RouteBlocked,
     Code::RouteAmbiguous,
     Code::RouteNoRoom,
