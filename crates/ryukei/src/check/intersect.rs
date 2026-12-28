@@ -500,10 +500,13 @@ fn face_off_edges(
 /// other's surface outside strips round those edges and the vertices'
 /// balls ([`face_beside`], under `cells` parts; [`Ball`]: the touch
 /// reach, and within the strip the parts the other face itself keeps
-/// out of), and the other face keeps off the strips outside balls of the
-/// touch reach ([`face_off_edges`]; two strips before #1697, design
-/// 1763). The faces' common points then lie within the touch reach of a
-/// vertex, where tangent wedges touch.
+/// out of), and the other face keeps off the strips outside balls of two
+/// strips ([`face_off_edges`]). A point of both within a strip of an
+/// edge inside those balls is within three strips of the vertex, and
+/// there a part along an edge is left out only past the touch reach
+/// where the other face itself keeps out of it ([`Ball::rails`], #1697,
+/// design 1763). The faces' common points then lie within the touch
+/// reach of a vertex, where tangent wedges touch.
 fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter) -> bool {
     let vertices = shared_vertices(body, a, b);
     if vertices.is_empty() {
@@ -522,6 +525,8 @@ fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter
     let ball = |y: FaceId| Ball {
         reach,
         off: Some(if y == a { &off_a } else { &off_b }),
+        // The edges' pcurves lie within the reach of their curves.
+        rails: 3.0 * strip + reach,
     };
     [(a, b), (b, a)].into_iter().any(|(x, y)| {
         let ex = edges_on(body, x, surface(y), reach);
@@ -538,7 +543,7 @@ fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter
                 m,
             )
             .is_ok()
-            && face_off_edges(body, y, &ex, &points, strip, reach, m)
+            && face_off_edges(body, y, &ex, &points, strip, 2.0 * strip, m)
     })
 }
 
@@ -756,6 +761,7 @@ fn crossing_beside(
                 &pieces,
                 w,
                 Ball::NONE,
+                false,
                 cells,
                 m,
             )
@@ -1103,8 +1109,27 @@ fn apart_beside_by(
     } else {
         BESIDE_CELLS
     };
-    let on_plane =
-        |x: FaceId| face_beside(body, x, &plane, &rails, &[], strip, Ball::NONE, cells, m).ok();
+    // A face on both sides of the plane fails the test below as one that
+    // can't be signed does, so its search ends there: a torus sector of
+    // most of a turn crosses its section's plane again on the far side,
+    // and spent every part on that crossing (KiCad's CP_Radial_D12.5mm).
+    let on_plane = |x: FaceId| {
+        let ball = Ball::NONE;
+        face_beside_skipping(
+            body,
+            x,
+            &plane,
+            &rails,
+            &[],
+            &[],
+            strip,
+            ball,
+            true,
+            cells,
+            m,
+        )
+        .ok()
+    };
     match (on_plane(a), on_plane(b)) {
         (Some(sa), Some(sb)) => crate::intersect::opposite_sides(sa, sb),
         _ => false,
@@ -1156,10 +1181,12 @@ fn apart_at_vertices(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter)
         Ball {
             reach,
             off: Some(&off_a),
+            rails: 0.0,
         },
         Ball {
             reach,
             off: Some(&off_b),
+            rails: 0.0,
         },
     );
     face_beside(body, a, surface(b), &[], &shared, strip, ball_b, cells, m).is_ok()
@@ -1885,10 +1912,9 @@ mod tests {
 
     /// #699: a pair of NIST FTC 06 (public domain) sharing vertices but no
     /// edge, one running along the other's surface on edges of its own,
-    /// cut out with its neighbours: checked clean. Since ryukei 38.A
-    /// (#1697) `apart_by_own_edges` excuses only the touch reach round
-    /// the vertices, not two strips, so it no longer certifies this pair
-    /// alone; the pair settles all the same, as it did without it.
+    /// cut out with its neighbours: certified apart by its own edges under
+    /// the early part limit, as `pair` tries it before any trace. (The
+    /// pair also settles without it, so only a direct call guards it.)
     #[test]
     fn ftc_06s_pair_is_apart_by_its_own_edges() {
         let bytes = include_bytes!("../../tests/data/nist_ftc_06_own_edges.body");
@@ -1902,8 +1928,9 @@ mod tests {
         let b = named(0xd55555ed5c3e772b47b10456d3f365d8);
         // unmetered: a test of one pair
         let m = Meter::free();
+        assert!(apart_by_own_edges(&body, a, b, EARLY_VERTICES, &m));
+        assert!(apart_by_own_edges(&body, b, a, EARLY_VERTICES, &m));
         assert_eq!(pair(&body, a, b, &m), None);
-        assert_eq!(pair(&body, b, a, &m), None);
     }
 
     /// The bottom's edges kept off the top face: certified under no limit,
@@ -2388,7 +2415,11 @@ mod tests {
             (bx.max() - bx.min()).length()
         };
         let strip = (2.0 * size * reach).sqrt();
-        let touch = Ball { reach, off: None };
+        let touch = Ball {
+            reach,
+            off: None,
+            rails: 0.0,
+        };
         for (x, y) in [(a, b), (b, a)] {
             assert!(
                 face_beside(

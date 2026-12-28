@@ -1345,15 +1345,16 @@ fn certified_apart(
             }
         }
     }
-    let [[u0, u1], _] = surface.domain();
-    let ranges = [
-        [u0.max(-1e6), u1.min(1e6)],
-        if v_range[0] <= v_range[1] {
-            v_range
-        } else {
-            surface.domain()[1]
-        },
-    ];
+    let [[u0, u1], whole] = surface.domain();
+    // The face can run past its boundary's own range, over a pole or
+    // round the back of a closed surface.
+    let v_range = match super::beside::face_cell(body, face) {
+        _ if v_range[0] > v_range[1] => whole,
+        Some([_, v]) if v_range[0] <= v[0] && v[1] <= v_range[1] => v_range,
+        Some([_, v]) if whole[0] <= v[0] && v[1] <= whole[1] => v,
+        _ => whole,
+    };
+    let ranges = [[u0.max(-1e6), u1.min(1e6)], v_range];
     let (nurbs, _) = surface.to_nurbs(ranges).map_err(|_| Failure::Unsupported)?;
     for patch in nurbs.patches() {
         m.charge(1)?;
