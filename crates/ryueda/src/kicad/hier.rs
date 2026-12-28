@@ -2057,6 +2057,15 @@ pub(crate) mod tests {
             let rule = n.0.error.details["rule"].as_str().expect("a rule");
             assert!(!rule.is_empty());
             assert!(n.0.error.message.contains(rule), "{}", n.0.error.message);
+            // #2150: the parts by designator, never by an ID just made up.
+            let item = n.0.error.details["item"].as_str().unwrap();
+            let parts = n.0.error.details["parts"].as_array().unwrap();
+            assert!(parts.iter().any(|p| p == item), "{:?}", n.0.error);
+            for p in parts {
+                let p = p.as_str().unwrap();
+                assert!(p.starts_with(|c: char| c.is_ascii_uppercase()), "{p}");
+                assert!(n.0.error.message.contains(p), "{}", n.0.error.message);
+            }
         }
     }
 

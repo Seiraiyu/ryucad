@@ -382,7 +382,8 @@ enum Command {
     },
     /// Load the project from nothing and report every file's faults and
     /// every design's ERC, and supply findings from the catalogues this
-    /// machine holds; fails (check_failed) on any error.
+    /// machine holds. Answers its report whatever it finds (`passed`),
+    /// and exits 1 on any error.
     Check {
         /// Stay off the network (check never fetches).
         #[arg(long)]
@@ -3726,8 +3727,8 @@ enum BoardCmd {
     },
     /// What the 3D board draws (ryueda 19.F): the stackup's heights,
     /// each part's models (their keys and poses) or its placeholder and
-    /// why (no_model, scaled, no_mesher, mesh_failed), and each mesh's
-    /// state. Models not yet meshed are meshed by ryucad (RYUCAD_EXE,
+    /// why (no_model, scaled, no_mesher, mesher_too_old, mesh_failed),
+    /// and each mesh's state; mesher_error says which ryucad is needed. Models not yet meshed are meshed by ryucad (RYUCAD_EXE,
     /// beside ryueda, or on PATH) in the background; ask again, or watch
     /// for model3d.meshed. With --out, model3d.json and each meshed
     /// model as <key>.mesh (ryucad.mesh.1) and <key>.looks.json.

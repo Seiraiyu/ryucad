@@ -1114,12 +1114,18 @@ pub fn symbol_render(
     let (at, _, sid, block, layout) = symbol_alone(p, target)?;
     let lib = p.library(&self::target(target, ObjKind::Symbol)?.0)?;
     let look = ryusch::style::Look::builtin(theme);
-    let svg = ryusch::svg::draw_with(
+    // Fitted to the symbol: the region round it isn't drawn
+    // (`symbol_painted`), so it takes no room.
+    let mut alone = layout.clone();
+    alone.regions.clear();
+    let sheets = [sid.as_str()];
+    let look_of = |_: &str| look.clone();
+    let svg = ryusch::svg::draw_within(
         &block,
         &layout,
-        &[sid.as_str()],
-        true,
-        &|_| look.clone(),
+        &sheets,
+        ryusch::svg::drawn(&block, &alone, &sheets, &look_of),
+        &look_of,
         &|sid, look| symbol_painted(&block, &layout, sid, look),
         None,
     );

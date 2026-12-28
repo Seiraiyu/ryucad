@@ -36,6 +36,8 @@ pub enum MeshState {
     Failed(Value),
     /// No ryucad to mesh it with.
     NoMesher,
+    /// The ryucad found is too old to mesh any model: why, once for all.
+    MesherTooOld(Value),
 }
 
 impl MeshState {
@@ -45,6 +47,7 @@ impl MeshState {
             MeshState::Pending => "pending",
             MeshState::Failed(_) => "failed",
             MeshState::NoMesher => "no_mesher",
+            MeshState::MesherTooOld(_) => "mesher_too_old",
         }
     }
 }
@@ -116,7 +119,8 @@ pub fn heights(s: &Stackup) -> Vec<Value> {
 /// parts, and the meshes they want with `state`'s word for each. A part
 /// carries its models' keys and poses; one no model draws, a placeholder
 /// as well, with its reason (`no_model`, `scaled`, `no_mesher`,
-/// `mesh_failed`). DNP parts are flagged, never left out: the window
+/// `mesher_too_old`, `mesh_failed`); a ryucad too old is said once, as
+/// `mesher_error`. DNP parts are flagged, never left out: the window
 /// shows them as ghosts or hides them.
 pub fn answer(
     p: &Project,
@@ -137,6 +141,7 @@ pub fn answer(
         .collect();
     let mut meshes: BTreeMap<String, (Wanted, MeshState)> = BTreeMap::new();
     let mut parts = Vec::new();
+    let mut mesher_error = None;
     for (occ, part) in &doc.parts {
         let mut models = Vec::new();
         let mut drawn = false;
@@ -158,6 +163,10 @@ pub fn answer(
             match s {
                 MeshState::NoMesher => {
                     reason = Some("no_mesher");
+                }
+                MeshState::MesherTooOld(e) => {
+                    reason = Some("mesher_too_old");
+                    mesher_error = Some(e);
                 }
                 MeshState::Failed(e) => {
                     reason = Some("mesh_failed");
@@ -209,6 +218,7 @@ pub fn answer(
         "meshes": meshes.iter().map(|(k, (_, s))| json!({"key": k, "state": s.word()})).collect::<Vec<_>>(),
     });
     for (k, x) in [
+        ("mesher_error", json!(mesher_error)),
         ("finish", json!(stackup.finish)),
         ("mask_colour", json!(stackup.mask_colour)),
         ("silk_colour", json!(stackup.silk_colour)),
@@ -237,6 +247,7 @@ pub fn run(
     let file = super::cmd::board_of(b)?;
     let (_, occs) = super::occ::occurrences(p, &file.design)?;
     let models = session.models();
+    models.refresh();
     let (mut v, wanted) = answer(p, b, &checked.shapes, &occs, &|w| models.state(w))?;
     models.queue(&wanted);
     if wait && models.installed() {
@@ -254,12 +265,16 @@ pub fn run(
         }
     }
     if since.is_some_and(|s| s == b.revision) {
-        return Ok(json!({
+        let mut a = json!({
             "board": v["board"],
             "token": v["token"],
             "since": since,
             "meshes": v["meshes"],
-        }));
+        });
+        if let Some(e) = v.get("mesher_error") {
+            a["mesher_error"] = e.clone();
+        }
+        return Ok(a);
     }
     if let Some(s) = since {
         v["since"] = json!(s);
@@ -284,12 +299,13 @@ pub fn mesh_answer(
         Err(Some(MeshState::Pending)) => Ok(ryu_session::rpc::Answer::json(
             json!({"key": key, "state": "pending"}),
         )),
-        Err(Some(MeshState::Failed(e))) => Err(serde_json::from_value::<Error>(e.clone())
-            .unwrap_or_else(|_| {
+        Err(Some(MeshState::Failed(e) | MeshState::MesherTooOld(e))) => Err(
+            serde_json::from_value::<Error>(e.clone()).unwrap_or_else(|_| {
                 Error::new(Code::MesherFailed, "ryucad couldn't mesh the model")
                     .with("model", key)
                     .with("error", e)
-            })),
+            }),
+        ),
         Err(Some(MeshState::NoMesher)) => Err(crate::mesher::not_installed(key)),
         Err(Some(MeshState::Cached) | None) => Err(Error::new(
             Code::InvalidParam,

@@ -1,3 +1,3 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
 board.lanes.ends 74f0df55d434bf603fd41ac4f174b8a1
-board.lanes.free ab790cb50e6f46d374895d62d37e7df9
+board.lanes.free 08cb0313a31970e2f7a176f64ba994db

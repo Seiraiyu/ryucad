@@ -41,6 +41,22 @@ pub fn occurrence_names(sides: &[&Project], board: &Id) -> BTreeMap<String, Stri
     out
 }
 
+/// Each occurrence of the board's design to the name its references give
+/// it: its designator, else its path.
+pub fn part_labels(p: &Project, board: &Id) -> BTreeMap<String, String> {
+    let design = p
+        .boards
+        .get(board)
+        .and_then(|b| b.board.item.as_ref().ok())
+        .map(|b| b.design.clone());
+    let Some(Ok((_, occs))) = design.map(|d| super::occ::occurrences(p, &d)) else {
+        return BTreeMap::new();
+    };
+    occs.iter()
+        .map(|o| (o.reference.clone(), o.label().to_owned()))
+        .collect()
+}
+
 /// The file a board reference names: an object's, a part's (or its
 /// pad's) placement, `board.json` for the outline and `rules.json` for a
 /// waiver; `None` for a net or a layer, which no one file holds.

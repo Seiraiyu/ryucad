@@ -34,6 +34,17 @@ ryueda board pour edit main <pour> --net NET
 
 `NET` is `rail:<name>` or `<block>/<net>`. Moving one item can short it to the copper it touches; such a write is refused (`route_blocked`) unless `--allow-errors`.
 
+## A routed net joined into another
+
+`net join` moves pins, not copper, so it is refused (`board_net_not_found`) while a board has tracks, vias or pours on the net. Put the copper on the other net first and join last, in one batch, so nothing in between is judged:
+
+```text
+{"method": "board.track.edit", "params": {"board": "main", "track": "<track>", "net": "rail:gnd"}}
+{"method": "net.join", "params": {"net": "top/out", "into": "rail:gnd"}}
+```
+
+The refusal's `details.faults` name each item by its file (`boards/main/tracks/<track>.json`), one line of the batch each; `board.via.edit` takes `via` and `board.pour.edit` takes `pour` in place of `track`. `ryueda batch ops.jsonl --dry-run` shows what DRC would then say.
+
 ## Anything else: a batch
 
 When a change takes several writes whose middle states fail DRC (pins first, then their copper), put them in one batch. It is judged once, at its end, and undone in one step:

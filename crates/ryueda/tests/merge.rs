@@ -1170,6 +1170,63 @@ fn board_branches(
     board
 }
 
+/// #2159: a part both sides moved: its item names the part by its
+/// designator and its board, as a DRC finding would, and a track's its
+/// track.
+#[test]
+fn a_placements_conflict_names_its_part_and_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, run) = (dir.path().join("repo"), dir.path().join("run"));
+    std::fs::create_dir_all(&top).unwrap();
+    let t = track("sda", "tsda", "2");
+    let board = board_branches(
+        &top,
+        &run,
+        &[vec!["board", "track", "add", "main", "--ops", &t]],
+        &[
+            vec![
+                "board",
+                "place",
+                "main",
+                "R1",
+                "--at",
+                "4.8,5",
+                "--allow-errors",
+            ],
+            vec![
+                "board", "track", "edit", "main", "tsda", "--width", "0.25mm",
+            ],
+        ],
+        &[
+            vec![
+                "board",
+                "place",
+                "main",
+                "R1",
+                "--at",
+                "5.2,5",
+                "--allow-errors",
+            ],
+            vec!["board", "track", "edit", "main", "tsda", "--width", "0.3mm"],
+        ],
+    );
+    let v = ok(&board, &run, false, &["merge", "status"]);
+    let mut seen = std::collections::BTreeMap::new();
+    for c in v["conflicts"].as_array().unwrap() {
+        assert_eq!(c["concerns"]["board"], "main", "{c}");
+        seen.insert(
+            c["pointer"].as_str().unwrap().to_owned(),
+            c["concerns"]["refs"].clone(),
+        );
+    }
+    assert_eq!(seen.get("/at"), Some(&json!(["main:R1"])), "{v}");
+    assert_eq!(
+        seen.get("/width_nm"),
+        Some(&json!(["main:track/tsda"])),
+        "{v}"
+    );
+}
+
 /// A track's `--ops` across the board at height `y` mm, 0.2 mm wide:
 /// theirs' `tscl` at 2 mm and ours' `tsda` at 2.25 mm are 0.05 mm apart.
 fn track(net: &str, id: &str, y: &str) -> String {
