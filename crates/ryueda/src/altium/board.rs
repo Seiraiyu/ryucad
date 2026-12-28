@@ -1538,7 +1538,8 @@ fn free_copper(
     use super::pcblib::Prim;
     use crate::board::file::{Contour, Op, Track, Via};
     let (mut tracks, mut vias) = (Left::default(), Left::default());
-    let (mut ringless, mut one_side) = (0usize, 0usize);
+    // What netless vias lose as holes, counted: one note each.
+    let mut lost: BTreeMap<crate::import::model::Lost, usize> = BTreeMap::new();
     let net_name = |n: u16| {
         doc.nets
             .get(usize::from(n))
@@ -1706,9 +1707,10 @@ fn free_copper(
                         tented,
                     );
                     match hole {
-                        Some(h) if through == [true; 2] && by.is_empty() => {
-                            ringless += usize::from(!h.plated);
-                            one_side += usize::from(h.plated && tented[0] != tented[1]);
+                        Some((h, less)) if through == [true; 2] && by.is_empty() => {
+                            if let Some(less) = less {
+                                *lost.entry(less).or_default() += 1;
+                            }
                             let key = Key::new(
                                 "hole",
                                 format!("via:{},{}:{}:{diameter}", c[0], c[1], h.drill_nm),
@@ -1782,17 +1784,12 @@ fn free_copper(
     }
     tracks.notes(source, "tracks", notes);
     vias.notes(source, "vias", notes);
-    for (count, field, why) in [
-        (ringless, "via.plating", crate::import::model::RINGLESS),
-        (one_side, "via.tenting", crate::import::model::ONE_SIDE),
-    ] {
-        if count > 0 {
-            notes.push(
-                Note::warning(Code::ImportIgnored, source, "vias", why)
-                    .with("fields", [field])
-                    .with("count", count),
-            );
-        }
+    for ((field, why), count) in lost {
+        notes.push(
+            Note::warning(Code::ImportIgnored, source, "vias", why)
+                .with("fields", [field])
+                .with("count", count),
+        );
     }
 }
 
@@ -3521,7 +3518,7 @@ mod tests {
     /// ryueda 25.B (#2052): a uniform through via of no net is a plated
     /// hole under its own tenting (bit 0x20 the top, 0x40 the bottom: as
     /// limesdr-usb's and gbpp's own mask Gerbers show); one no wider than
-    /// its drill is an unplated hole; a blind one and one of several
+    /// its drill is plated with no ring; a blind one and one of several
     /// diameters are left out and said.
     #[test]
     fn a_through_via_of_no_net_is_a_hole() {
@@ -3562,7 +3559,7 @@ mod tests {
                 via(1, 0x0c, 500_000, [1, 32], plain()),
                 via(2, 0x6c, 500_000, [1, 32], plain()),
                 via(3, 0x2c, 500_000, [1, 32], plain()),
-                via(4, 0x6c, 280_000, [1, 32], plain()),
+                via(4, 0x0c, 280_000, [1, 32], plain()),
                 via(5, 0x6c, 500_000, [1, 39], plain()),
                 via(6, 0x6c, 500_000, [1, 32], two),
                 via(7, 0x6c, 500_000, [1, 32], plain()),
@@ -3597,7 +3594,7 @@ mod tests {
                 (2_540_000, 711_200, ring, true, false),
                 (5_080_000, 711_200, ring, true, true),
                 (7_620_000, 711_200, ring, true, true),
-                (10_160_000, 711_200, None, false, false),
+                (10_160_000, 711_200, None, true, false),
                 (17_780_000, 711_200, ring, true, true),
             ]
         );
@@ -3619,7 +3616,7 @@ mod tests {
             [
                 (Code::ImportDropped, json!("duplicate"), Null, json!(1)),
                 (Code::ImportDropped, json!("no_net"), Null, json!(2)),
-                (Code::ImportIgnored, Null, json!(["via.plating"]), json!(1)),
+                (Code::ImportIgnored, Null, json!(["via.mask"]), json!(1)),
                 (Code::ImportIgnored, Null, json!(["via.tenting"]), json!(1)),
             ]
         );

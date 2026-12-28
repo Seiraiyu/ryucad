@@ -4021,7 +4021,8 @@ enum DrawingCmd {
         /// JSON: [{layer, type: line|rect|arc|circle|polygon|bezier|text, …,
         /// id?}] as a footprint's graphics; integers are nanometres, strings
         /// lengths; a text's rotation in degrees as "rotation". One object
-        /// alone is a list of one.
+        /// alone is a list of one. On copper.top, copper.inN or
+        /// copper.bottom it is copper of no net.
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON")]
         ops: String,

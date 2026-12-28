@@ -40,7 +40,8 @@ pub const NEWEST_ITEM: u64 = 2;
 /// 3 when it holds a stack (`layers`) or an `unused` rule (ryueda 22.B);
 /// else as `NEWEST` says.
 pub const VIA_NEWEST: u64 = 4;
-/// The newest hole format read: 4 when its ring is tented (ryueda 25.B);
+/// The newest hole format read: 4 when its ring is tented or it is plated
+/// with no ring (ryueda 25.B);
 /// 3 when the hole is plated (#1383), else
 /// as `NEWEST_ITEM` says.
 pub const HOLE_NEWEST: u64 = 4;
@@ -359,7 +360,9 @@ pub struct Hole {
     /// Plated through, with a ring of `pad_nm` (#1383).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plated: bool,
-    /// A plated hole's ring diameter: its copper on every layer.
+    /// A plated hole's ring diameter: its copper on every layer. None for
+    /// a bare plated barrel, as an imported via no wider than its drill
+    /// (ryueda 25.B, format 4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pad_nm: Option<i64>,
     /// A plated hole's net, by ID; none for copper of no net.
@@ -764,6 +767,18 @@ mod tests {
                 was,
                 "off again"
             );
+            // A plated hole with no ring is format 4 too.
+            let bare = text(&Hole {
+                pad_nm: None,
+                net: None,
+                unused: Default::default(),
+                ..read(&was)
+            });
+            assert!(
+                bare.contains("\"format\": 4") && !bare.contains("pad_nm"),
+                "{bare}"
+            );
+            assert_eq!(text(&read(&bare)), bare);
         }
     }
 

@@ -257,6 +257,8 @@ fn hole(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
     ));
     if let Some(pad) = o.get("pad_nm").and_then(Value::as_i64) {
         out.push(format!("{} plated, pad {}", named("hole", key), mm(pad)));
+    } else if o.contains_key("plated") {
+        out.push(format!("{} plated, no pad", named("hole", key)));
     }
     for k in ["net", "unused", "tented"] {
         if let Some(v) = o.get(k) {

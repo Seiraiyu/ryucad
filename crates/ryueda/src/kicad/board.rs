@@ -796,17 +796,10 @@ pub fn map(
             && v.layers.1 == "B.Cu"
             && v.stack.iter().all(|(_, d)| *d == v.size)
             && let tented = [0, 1].map(|i| v.tented[i].or(b.via_tented[i]).unwrap_or(true))
-            && let Some(h) =
+            && let Some((h, lost)) =
                 crate::import::model::netless_via(v.at, v.drill, v.size, v.unused, tented)
         {
-            let said = if !h.plated {
-                Some(("via.plating", crate::import::model::RINGLESS))
-            } else if tented[0] != tented[1] {
-                Some(("via.tenting", crate::import::model::ONE_SIDE))
-            } else {
-                None
-            };
-            if let Some((field, why)) = said {
+            if let Some((field, why)) = lost {
                 notes.push(
                     Note::warning(Code::ImportIgnored, src, &v.uuid, why).with("fields", [field]),
                 );
@@ -1867,15 +1860,15 @@ mod tests {
         // As wide as its drill: no copper is left, and the hole is kept.
         let (b, _, _, notes) = map_items(
             &one_sheet(),
-            r#"(via (at 5 6) (size 0.4) (drill 0.4) (layers "F.Cu" "B.Cu") (net 0) (uuid "w"))"#,
+            r#"(via (at 5 6) (size 0.4) (drill 0.4) (layers "F.Cu" "B.Cu") (tenting none) (net 0) (uuid "w"))"#,
         )
         .unwrap();
         let (_, h) = &b.holes[&Key::new("hole", "w")];
-        assert_eq!((h.plated, h.pad_nm, h.drill_nm), (false, None, 400_000));
+        assert_eq!((h.plated, h.pad_nm, h.drill_nm), (true, None, 400_000));
         assert!(
             notes
                 .iter()
-                .any(|n| n.0.error.details["fields"] == serde_json::json!(["via.plating"]))
+                .any(|n| n.0.error.details["fields"] == serde_json::json!(["via.mask"]))
         );
     }
 

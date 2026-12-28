@@ -293,9 +293,11 @@ fn the_owners_altium_projects_import() {
     // The two vias of no net (mounting holes in the original) are board
     // holes, and what they lose is said (ryueda 25.B).
     assert!(
-        r["notes"]["list"].as_array().unwrap().iter().any(|n| {
-            n["code"] == "import_ignored" && n["details"]["fields"][0] == "via.plating"
-        }),
+        r["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| { n["code"] == "import_ignored" && n["details"]["fields"][0] == "via.mask" }),
         "{r}"
     );
     let name = r["name"].as_str().unwrap();
@@ -432,8 +434,9 @@ fn minimal_clean_matches_its_odb() {
     );
     assert_eq!(a["ok"], true, "{a}");
     // The two vias of no net are as wide as their drills (43.3071 mil):
-    // Altium draws copper there that the drill takes whole, so their
-    // holes are kept, unplated, and it is said (ryueda 25.B).
+    // Altium draws copper there that the drill takes whole, so they are
+    // plated holes with no ring, as its own drill layer lists them, and
+    // their mask openings are said (ryueda 25.B).
     let of_vias = |code: &str| -> Vec<&serde_json::Value> {
         a["result"]["notes"]["list"]
             .as_array()
@@ -462,7 +465,11 @@ fn minimal_clean_matches_its_odb() {
     assert_eq!(holes.len(), 2);
     for h in &holes {
         assert_eq!(h["drill_nm"], 1_100_000);
-        assert!(h.get("plated").is_none(), "{h}");
+        assert_eq!(
+            (&h["plated"], h.get("pad_nm")),
+            (&serde_json::json!(true), None),
+            "{h}"
+        );
     }
     let mut ours: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     for side in ["top", "bottom"] {

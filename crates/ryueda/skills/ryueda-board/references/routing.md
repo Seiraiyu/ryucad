@@ -77,7 +77,7 @@ Warnings unless a severity says otherwise; `drc_layer_pair` is an error. Rules i
 | `drc_layer_pair` | a via spans layers `layer_pairs` doesn't name | delete it and `board via add` it again with `--from`/`--to` of a named pair, or name its span in the rules |
 | `smd_to_corner` | a track bends nearer the pad than `smd_to_corner` (`details.at`) | leave the pad straight for that far before the bend |
 | `smd_neck` | a track is wider than `smd_neck` of the pad face it enters | narrow the track at the pad (`board track edit --width`), or relax `smd_neck` for the part |
-| `smd_entry` | a track enters a pad at a corner, a side the rule forbids, or off its axis (`details.broken`) | enter through the middle of a face the rule allows, along the pad's axis |
+| `smd_entry` | a track enters a pad at a corner, a side the rule forbids, or off its axis by more than 1 µm (`details.broken`) | enter through the middle of a face the rule allows, along the pad's axis |
 | `smd_to_plane` | a decoupling capacitor's pad is far from a via into its plane, or reaches none (`details.length_nm`, `details.via`) | add a via by the pad, or in it where `via_in_pad` allows |
 
 ## Routing rule findings

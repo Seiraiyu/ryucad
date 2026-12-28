@@ -829,12 +829,9 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
         out.push(invalid("a hole's drill is positive", "/drill_nm"));
     }
     // #1383: a ring and a net are a plated hole's; its ring is wider than
-    // its drill.
+    // its drill. An imported one may have no ring (ryueda 25.B), and then
+    // nothing of a ring's.
     match (h.plated, h.pad_nm) {
-        (true, None) => out.push(invalid(
-            "a plated hole has a pad (its ring's diameter)",
-            "/pad_nm",
-        )),
         (false, Some(_)) => out.push(invalid("only a plated hole has a pad", "/pad_nm")),
         (true, Some(d)) if d <= h.drill_nm => out.push(invalid(
             "a plated hole's pad is wider than its drill",
@@ -842,10 +839,13 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
         )),
         _ => {}
     }
-    if h.net.is_some() && !h.plated {
-        out.push(invalid("only a plated hole has a net", "/net"));
+    if h.net.is_some() && h.pad_nm.is_none() {
+        out.push(invalid("only a plated hole's ring has a net", "/net"));
     }
-    if h.tented && !h.plated {
+    if !h.unused.is_keep() && h.plated && h.pad_nm.is_none() {
+        out.push(invalid("only a ring may be left out unused", "/unused"));
+    }
+    if h.tented && h.pad_nm.is_none() {
         out.push(invalid("only a plated hole's ring is tented", "/tented"));
     }
     if out_of_range(&h.at) {
@@ -1002,13 +1002,21 @@ mod tests {
         };
         assert!(pointers(h(true, Some(6_000_000), Some("rail:gnd"))).is_empty());
         assert!(pointers(h(false, None, None)).is_empty());
-        assert_eq!(pointers(h(true, None, None)), ["/pad_nm"]);
+        // No ring at all (ryueda 25.B), and so no net or tenting.
+        assert!(pointers(h(true, None, None)).is_empty());
+        assert_eq!(pointers(h(true, None, Some("rail:gnd"))), ["/net"]);
         assert_eq!(pointers(h(true, Some(3_200_000), None)), ["/pad_nm"]);
         assert_eq!(pointers(h(false, Some(6_000_000), None)), ["/pad_nm"]);
         assert_eq!(pointers(h(false, None, Some("rail:gnd"))), ["/net"]);
         let tented = |x: Hole| Hole { tented: true, ..x };
         assert!(pointers(tented(h(true, Some(6_000_000), None))).is_empty());
         assert_eq!(pointers(tented(h(false, None, None))), ["/tented"]);
+        assert_eq!(pointers(tented(h(true, None, None))), ["/tented"]);
+        let removed = |x: Hole| Hole {
+            unused: crate::footprint::Unused::Remove,
+            ..x
+        };
+        assert_eq!(pointers(removed(h(true, None, None))), ["/unused"]);
     }
 
     #[test]
