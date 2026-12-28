@@ -585,6 +585,7 @@ fn built(data: &[u8]) -> (Block, usize) {
                 parts,
                 side: SIDES[b.next() % 4],
                 steps: 1 + (b.next() % 8) as u16,
+                alone: false,
             },
         };
         if matches!(ins, Instruction::Shift { .. }) || b.next() % 4 == 0 {
@@ -849,6 +850,22 @@ fn built(data: &[u8]) -> (Block, usize) {
             block.derived.push(crate::input::Derived {
                 rule: format!("project:r{n}"),
                 instruction,
+            });
+        }
+    }
+    // Ryueda 25.D, from the bytes past the 200th: parts moved alone.
+    if data.len() > 200 {
+        let mut ab = Bytes(&data[200..], 0);
+        let keys: Vec<String> = block.parts.iter().map(|p| p.key.clone()).collect();
+        for _ in 0..ab.next() % 3 {
+            let parts = (0..1 + ab.next() % 2)
+                .map(|_| keys[ab.next() % keys.len()].clone())
+                .collect();
+            block.moves.push(Instruction::Shift {
+                parts,
+                side: SIDES[ab.next() % 4],
+                steps: 1 + (ab.next() % 8) as u16,
+                alone: true,
             });
         }
     }

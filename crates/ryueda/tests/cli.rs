@@ -33683,3 +33683,90 @@ fn board_export_names_the_corrected_footprints() {
     let line = own.lines().find(|l| l.starts_with("R1,")).unwrap();
     assert!(line.ends_with(",0,top"), "{line}");
 }
+
+/// ryueda 25.D: `shift … alone` moves exactly the parts it names, by one
+/// write undone by one undo; where it can't it is refused, naming the rule,
+/// and writes nothing. Plain `shift` still takes the parts a part leads.
+#[test]
+fn shift_alone_moves_exactly_what_it_names() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let file = p.direct.join("board/blocks/breakout/layout.json");
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        l["placed"].clone()
+    };
+    let moved = |a: &Value, b: &Value| -> Vec<String> {
+        a.as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, x)| b[*k]["at"] != x["at"])
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let refused = |args: &[&str]| -> Value {
+        let (code, v) = p.both_in("board", args);
+        assert_ne!(code, 0, "{args:?}: {v}");
+        v["error"].clone()
+    };
+    let (before, text) = (placed(), fs::read(&file).unwrap());
+    // The daemon's project undoes its write; the one served in process
+    // has no session to undo in and is put back by hand.
+    let undone = || {
+        let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+        assert_eq!(code, 0, "{v}");
+        let theirs = p.daemon.join("board/blocks/breakout/layout.json");
+        assert_eq!(fs::read(theirs).unwrap(), text, "one undo puts it back");
+        fs::write(&file, &text).unwrap();
+    };
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift U2 right 2 alone",
+        "--move",
+        "shift U2 up 1.27mm alone",
+    ]);
+    assert_eq!(v["notes"], json!([]), "{v}");
+    let after = placed();
+    assert_eq!(moved(&before, &after), ["u2"]);
+    let at = |v: &Value, i: usize| v["u2"]["at"][i].as_i64().unwrap();
+    assert_eq!(
+        [
+            at(&after, 0) - at(&before, 0),
+            at(&after, 1) - at(&before, 1)
+        ],
+        [2_540_000, 1_270_000]
+    );
+    assert_eq!(after["u2"]["held"], true);
+    undone();
+    p.ok(&["place", "breakout", "--move", "shift U2 right 2"]);
+    assert!(
+        moved(&before, &placed()).len() > 1,
+        "plain shift takes its cluster"
+    );
+    undone();
+    // Off the sheet: refused, nothing written.
+    let far = ["--move", "shift U2 left 40 alone"].repeat(8);
+    let mut args = vec!["place", "breakout"];
+    args.extend(far);
+    let e = refused(&args);
+    assert_eq!(e["code"], "layout_rule", "{e}");
+    assert_eq!(e["details"]["rule"], "inside", "{e}");
+    assert_eq!(fs::read(&file).unwrap(), text);
+    // A move only, and in its place in the words.
+    for (args, words) in [
+        (
+            vec!["place", "breakout", "shift U2 up 1 alone"],
+            "is a move",
+        ),
+        (
+            vec!["place", "breakout", "--move", "shift U2 up alone"],
+            "[alone]",
+        ),
+    ] {
+        let e = refused(&args);
+        assert_eq!(e["code"], "invalid_param", "{e}");
+        assert!(e.to_string().contains(words), "{e}");
+    }
+}

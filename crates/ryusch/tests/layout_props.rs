@@ -920,3 +920,99 @@ fn merges_keep_what_neither_side_touched() {
 fn one_merge_quickly() {
     merges(7, 3);
 }
+
+/// ryueda 25.D: a `shift … alone` over a layout either is refused, or puts
+/// every part it names exactly where asked, moves no other part, and
+/// stands: laid out over itself, nothing moves. Over seeded blocks, half
+/// with lasting instructions on the parts moved.
+#[test]
+fn a_part_moved_alone_lands_where_asked_or_is_refused() {
+    use ryusch::geom::{GRID, Side};
+    use ryusch::layout::Axis;
+    const SIDES: [(Side, [i64; 2]); 4] = [
+        (Side::Left, [-1, 0]),
+        (Side::Right, [1, 0]),
+        (Side::Up, [0, 1]),
+        (Side::Down, [0, -1]),
+    ];
+    let (mut landed, mut refused) = (0, 0);
+    for seed in 0..150u64 {
+        let mut b = seeded(seed, 1 + (seed % 5) as usize);
+        let keys: Vec<String> = b.parts.iter().map(|p| p.key.clone()).collect();
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut next = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            ((x >> 24) as usize) % n
+        };
+        let part = keys[next(keys.len())].clone();
+        if seed % 2 == 1 {
+            let other = keys[next(keys.len())].clone();
+            let ins = if seed % 4 == 1 {
+                Instruction::Beside {
+                    parts: vec![part.clone()],
+                    of: other,
+                    side: SIDES[next(4)].0,
+                }
+            } else {
+                Instruction::Align {
+                    parts: vec![other, part.clone()],
+                    axis: Axis::Row,
+                }
+            };
+            b.instructions.insert("i1".into(), ins);
+        }
+        let Ok(first) = lay_out(&b) else { continue };
+        let prev = first.layout;
+        for round in 0..4 {
+            let mut names = vec![part.clone()];
+            if round % 2 == 1 {
+                let also = keys[next(keys.len())].clone();
+                if also != part {
+                    names.push(also);
+                }
+            }
+            let mut by = [0, 0];
+            let mut m = b.clone();
+            m.previous = Some(prev.clone());
+            for _ in 0..2 {
+                let (side, d) = SIDES[next(4)];
+                let steps = 1 + next(6) as u16;
+                by[0] += d[0] * i64::from(steps) * GRID;
+                by[1] += d[1] * i64::from(steps) * GRID;
+                m.moves.push(Instruction::Shift {
+                    parts: names.clone(),
+                    side,
+                    steps,
+                    alone: true,
+                });
+            }
+            let out = match lay_out(&m) {
+                Ok(o) => o.layout,
+                Err(e) => {
+                    assert_eq!(e.code, "layout_rule", "seed {seed}: {e:?}");
+                    refused += 1;
+                    continue;
+                }
+            };
+            landed += 1;
+            for (k, was) in &prev.placed {
+                let mut want = was.clone();
+                if names.contains(k) {
+                    want.at = [was.at[0] + by[0], was.at[1] + by[1]];
+                    want.held = true;
+                }
+                assert_eq!(
+                    out.placed[k], want,
+                    "seed {seed}: {k} ({names:?} by {by:?})"
+                );
+            }
+            m.moves.clear();
+            m.previous = Some(out.clone());
+            assert_eq!(lay_out(&m).unwrap().layout, out, "seed {seed}: laid again");
+        }
+    }
+    println!("{landed} landed, {refused} refused");
+    assert!(landed >= 200 && refused >= 20, "{landed}, {refused}");
+}

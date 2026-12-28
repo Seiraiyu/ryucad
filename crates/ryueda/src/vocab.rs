@@ -599,15 +599,17 @@ impl Names<'_> {
                 parts: l,
                 side: s,
                 steps,
+                alone,
             } => format!(
-                "shift {} {} {steps}",
+                "shift {} {} {steps}{}",
                 parts(l),
                 match s {
                     Side::Up => "up",
                     Side::Down => "down",
                     Side::Left => "left",
                     Side::Right => "right",
-                }
+                },
+                if *alone { " alone" } else { "" }
             ),
             Instruction::Region { title, parts: l } => {
                 format!("region {} {}", Self::quote(title), parts(l))
@@ -735,7 +737,7 @@ pub const FORMS: &[&str] = &[
     "note REGION|SHEET TEXT (one line, up to 120 characters; {property} filled)",
     "idiom X... KIND|none",
     "flow X... reversed",
-    "shift X... up|down|left|right STEPS (a move only; a step is 1.27 mm, half the 2.54 mm pin pitch, or give a length of whole steps: 10.16mm)",
+    "shift X... up|down|left|right STEPS [alone] (a move only; alone: exactly the parts named, else each takes the parts it leads along; a step is 1.27 mm, half the 2.54 mm pin pitch, or give a length of whole steps: 10.16mm)",
     "release X...|ID|net:N",
     "region TITLE X... | region none X... | region REGION title TITLE (region rename REGION TITLE reads so) (X may be a region)",
     "paper SHEET SIZE [landscape|portrait]",
@@ -1124,7 +1126,8 @@ impl Names<'_> {
                 }
             }
             "shift" => {
-                let (x, t) = last(2)?;
+                let alone = rest.last().is_some_and(|w| w == "alone");
+                let (x, t) = last(2 + usize::from(alone))?;
                 let steps: u16 = shift_steps(&t[1])
                     .map_err(|e| e.with("instruction", text))?
                     .filter(|n| (1..=40).contains(n))
@@ -1133,6 +1136,7 @@ impl Names<'_> {
                     parts: many(x)?,
                     side: side(&t[0])?,
                     steps,
+                    alone,
                 }
             }
             "flow" => {
