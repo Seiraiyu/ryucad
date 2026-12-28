@@ -1640,7 +1640,7 @@ mod tests {
             }
             // Clear of every part's pads: where a hole cuts a pad's copper
             // a live clearance finding may name another of its nearest
-            // points than a rebuild's (#1745).
+            // points than a rebuild's (#2166).
             let at = |text: &str| -> [i64; 2] {
                 let v: serde_json::Value = serde_json::from_str(text).unwrap();
                 serde_json::from_value(v["at"].clone()).unwrap()
