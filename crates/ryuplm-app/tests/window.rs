@@ -249,6 +249,77 @@ fn undo_takes_the_newest_change() {
     }
 }
 
+/// #2162: a toast's Undo undoes the change the toast names, though a newer
+/// one could be undone, and goes with its toast: pressed again, it can't
+/// take an older change nobody named.
+#[test]
+fn a_toasts_undo_takes_only_the_changes_it_names() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = catalogue("undo-toast", 300);
+    let mut h = window(&root);
+    loaded(&mut h, 300);
+    let ids: Vec<String> = (0..3)
+        .map(|i| h.state().opened().unwrap().rows.get(i).unwrap().id.clone())
+        .collect();
+    let rename = |id: &str, name: &str| {
+        agent(&root, "item.edit", json!({"item": id, "name": name}));
+    };
+    let name = |id: &str| cli(&root, &["item", "show", id])["item"]["name"].clone();
+    let toasts = |a: &App| a.opened().map_or(0, |w| w.toasts.shown().len());
+    let was = name(&ids[1]);
+    // More than a batch (a second) apart: a toast each.
+    let gap = || std::thread::sleep(Duration::from_millis(1100));
+    // An older change, whose toast is closed: never to be touched.
+    rename(&ids[0], "Older");
+    frames(&mut h, |a| toasts(a) == 1);
+    let id = h.state().opened().unwrap().toasts.shown()[0].id;
+    h.state_mut().opened_mut().unwrap().toasts.close(id);
+    gap();
+    rename(&ids[1], "Named");
+    frames(&mut h, |a| toasts(a) == 1);
+    gap();
+    rename(&ids[2], "Newest");
+    frames(&mut h, |a| toasts(a) == 2);
+    // The older toast's Undo first (the upper one).
+    let settle = |h: &mut Harness<'static, App>| h.run_steps(4);
+    let undo = |h: &Harness<'static, App>| {
+        h.query_all_by_label("Undo")
+            .map(|n| n.rect().center())
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap()
+    };
+    let press = |h: &mut Harness<'static, App>, at: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+        h.step();
+    };
+    settle(&mut h);
+    let at = undo(&h);
+    press(&mut h, at);
+    frames(&mut h, |a| toasts(a) == 1);
+    frames(&mut h, |_| name(&ids[1]) == was);
+    assert_eq!(name(&ids[2]), json!("Newest"), "not the newest");
+    // The last toast's, pressed twice.
+    settle(&mut h);
+    let at = undo(&h);
+    press(&mut h, at);
+    press(&mut h, at);
+    frames(&mut h, |a| toasts(a) == 0);
+    frames(&mut h, |_| name(&ids[2]) != json!("Newest"));
+    settle(&mut h);
+    assert_eq!(name(&ids[0]), json!("Older"));
+}
+
 #[test]
 fn an_import_arriving_as_one_change_is_one_round() {
     let _one = one_at_a_time();
