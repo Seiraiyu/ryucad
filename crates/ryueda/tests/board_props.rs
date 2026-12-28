@@ -4326,6 +4326,23 @@ enum Turn {
     Missing,
 }
 
+/// A footprint without its courtyard.
+fn uncourt(v: &mut serde_json::Value) {
+    v["graphics"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, g| !g["layer"].as_str().unwrap_or("").starts_with("courtyard"));
+}
+
+/// One of eight tracks, four from each of two points.
+fn fan(n: usize) -> serde_json::Value {
+    const MM: i64 = 1_000_000;
+    let from = [[26 * MM, 13 * MM], [6 * MM, 3 * MM]][n / 4];
+    let (dx, dy) = [(4, 0), (4, 1), (3, 3), (0, 2)][n % 4];
+    serde_json::json!({"layer": "bottom", "net": "comp", "width_nm": 200_000,
+        "points": [from, [from[0] + dx * MM, from[1] + dy * MM / 2]]})
+}
+
 /// One step's edit of the files; the steps that aren't one do nothing.
 fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mut u64) {
     use serde_json::{Value, json};
@@ -4376,12 +4393,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
             let mut v = bare(files, &path);
             match at(6, r) {
                 // No courtyard at all, then one that isn't closed.
-                0 => {
-                    v["graphics"]
-                        .as_object_mut()
-                        .unwrap()
-                        .retain(|_, g| !g["layer"].as_str().unwrap_or("").starts_with("courtyard"));
-                }
+                0 => uncourt(&mut v),
                 1 => {
                     v["graphics"]["g1"] = json!({"layer": "courtyard.top", "type": "line",
                         "start": [-MM, MM], "end": [MM, -MM], "width_nm": 50_000});
@@ -4422,11 +4434,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 files.remove(&path);
                 return;
             }
-            let from = [[26 * MM, 13 * MM], [6 * MM, 3 * MM]][n / 4];
-            let (dx, dy) = [(4, 0), (4, 1), (3, 3), (0, 2)][n % 4];
-            let v = json!({"layer": "bottom", "net": "comp", "width_nm": 200_000,
-                "points": [from, [from[0] + dx * MM, from[1] + dy * MM / 2]]});
-            put(files, path, "ryueda.track", v);
+            put(files, path, "ryueda.track", fan(n));
         }
         Turn::Pour => {
             let path = format!(
@@ -4801,6 +4809,25 @@ fn session_run(seed: u64, steps: u32) -> Ran {
     turn(&mut files, Turn::Rules, &mut r);
     turn(&mut files, Turn::Room, &mut r);
     turn(&mut files, Turn::Lint, &mut r);
+    // Every track of the fans, so that one between two others can go at
+    // once (#2183): built a step at a time, three seldom met.
+    for n in 0..8 {
+        let path = format!("boards/{}/tracks/fan{n}.json", buck_board::BOARD);
+        put(&mut files, path, "ryueda.track", fan(n));
+    }
+    // And some footprints with no courtyard, whose parts' silk is still
+    // theirs (#1913).
+    let all: Vec<String> = (files.keys())
+        .filter(|k| k.starts_with("library/footprints/"))
+        .cloned()
+        .collect();
+    for path in all {
+        if board_gen::next(&mut r).is_multiple_of(2) {
+            let mut v = bare(&files, &path);
+            uncourt(&mut v);
+            put(&mut files, path, "ryueda.footprint", v);
+        }
+    }
     sync(&was, &files);
     let mut kept = Session::open(&root).unwrap();
     let mut ran = Ran::default();
