@@ -8,10 +8,11 @@
 //! cuts beside its vertex. The blended edges themselves are left out,
 //! since they become rails. New curves on one face may not meet either,
 //! except end to end, and never run along each other: rails that do take
-//! the whole face between them, and leave one with no area. And no other loop of the face, and no other blend's
-//! curve, may lie in a strip a blend takes: a point is in a strip when it
-//! lies between its nearest points on the strip's rail and on the
-//! strip's blended edges, within the strip's ends. A loop that crosses a
+//! the whole face between them, and leave one with no area. And no other
+//! loop of the face, and no other blend's curve, may lie in a strip a
+//! blend takes: a point is in a strip when it lies between its nearest
+//! points on the strip's rail and on the strip's blended edges, within
+//! the strip's ends. A loop that crosses a
 //! rail is caught by the crossings, so one point of each tells.
 
 use super::Near;

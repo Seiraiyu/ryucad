@@ -521,10 +521,13 @@ fn chain_build(
         runs_path(body, keys, chain, plan, &fins, &path_ends, &switched)?
     };
     for (k, &rail) in path.rails.iter().enumerate() {
-        let Some((edge, map)) = rail else {
-            continue;
-        };
         let seg = &plan.segments[k];
+        let Some((edge, map)) = rail else {
+            if seg.ball {
+                continue;
+            }
+            return Err(inconsistent());
+        };
         let rail = &seg.rails[0];
         let (pc, m) = &rail.pcurve;
         work.rail_face.push((edge, pc.clone(), compose(*m, map)));
@@ -1867,8 +1870,6 @@ fn closed_path(
             let (from, to) = (seg.edges[0], plan.segments[(s + 1) % k].edges[0]);
             let v = corners[from].or(corners[to]);
             (corners[from], corners[to]) = (v, v);
-        } else if rails[s].is_none() {
-            return Err(inconsistent());
         }
     }
     Ok(Path { rails, corners })
