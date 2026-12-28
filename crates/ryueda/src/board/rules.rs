@@ -4137,27 +4137,36 @@ impl Rules {
 
     /// The level that names `s` a test point by its `testpoint_pads`
     /// query (ryueda 16.G): the scoped rules matching `s`, highest first,
-    /// then its net's class, then the board's; `None` when none does.
+    /// then its net's class, then the board's; `None` when none does. A
+    /// probe reaches only the outer layers, so those are the layers it is
+    /// on here, and a via is on one only for a rule that names vias
+    /// ([`crate::query::Query::eval_probed`], ryueda 27.A).
     pub fn testpoint_by_rule(&self, s: &crate::query::Subject) -> Option<String> {
+        let outer: Vec<String> = (s.layers.into_iter().flatten())
+            .filter(|l| matches!(l.as_str(), "top" | "bottom"))
+            .cloned()
+            .collect();
+        let s = &crate::query::Subject {
+            layers: s.layers.map(|_| &outer[..]),
+            ..*s
+        };
+        let names = |q: &crate::query::Query, asked| q.eval_probed(s, asked) == Some(true);
         for (id, r) in &self.order {
             if r.scope2.is_none()
-                && r.scope.matches(s)
-                && r.set.testpoint_pads.as_ref().is_some_and(|q| q.matches(s))
+                && let Some(q) = &r.set.testpoint_pads
+                && names(&r.scope, q.names_vias())
+                && names(q, r.scope.names_vias())
             {
                 return Some(format!("rule:{id}"));
             }
         }
+        let by = |set: &RuleSet| (set.testpoint_pads.as_ref()).is_some_and(|q| names(q, false));
         if let Some((id, set)) = self.class_set(s.net)
-            && set.testpoint_pads.as_ref().is_some_and(|q| q.matches(s))
+            && by(set)
         {
             return Some(format!("class:{id}"));
         }
-        self.file
-            .defaults
-            .testpoint_pads
-            .as_ref()
-            .is_some_and(|q| q.matches(s))
-            .then(|| "board".to_owned())
+        by(&self.file.defaults).then(|| "board".to_owned())
     }
 
     /// A pad's subject (ryueda 16.G): its net, kind (`smd_pad` or
@@ -4978,6 +4987,95 @@ mod tests {
         assert_eq!(r.testpoint_of_via(&v, "b:via/v1").as_deref(), Some("board"));
         let v = via("v2", "sig", [0, 0], 0, 1);
         assert_eq!(r.testpoint_of_via(&v, "b:via/v2"), None);
+    }
+
+    /// ryueda 27.A: `layer` in `testpoint_pads` picks pads a probe
+    /// reaches. A through pad is on both sides and on no inner layer; a
+    /// via answers only a rule that names vias, whether its query or its
+    /// scope says so; and a rule that asks no layer names vias as ever.
+    #[test]
+    fn testpoint_pads_by_layer_takes_a_via_only_when_it_is_named() {
+        use crate::board::length::tests::{pad_on, via};
+        use serde_json::json;
+        let smd = pad_on("b:o1/1", "sig", [0, 0], true, false);
+        let through = pad_on("b:o1/2", "sig", [0, 0], true, true);
+        // Top to bottom, and between the inner layers.
+        let vias = [
+            via("v1", "sig", [0, 0], 0, 3),
+            via("v2", "sig", [0, 0], 1, 2),
+        ];
+        let named = |file: serde_json::Value| -> Vec<&str> {
+            let mut r = Rules::from_parts(
+                std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            );
+            r.layer_names = positions(4);
+            [
+                ("smd", r.testpoint_of_pad(&smd)),
+                ("through", r.testpoint_of_pad(&through)),
+                ("via", r.testpoint_of_via(&vias[0], "b:via/v1")),
+                ("buried", r.testpoint_of_via(&vias[1], "b:via/v2")),
+            ]
+            .into_iter()
+            .filter(|x| x.1.is_some())
+            .map(|x| x.0)
+            .collect()
+        };
+        let scoped = |scope: serde_json::Value, q: &serde_json::Value| {
+            json!({"scoped": {"tp": {"priority": 1, "scope": scope,
+                "set": {"testpoint_pads": q}}}})
+        };
+        let on = |l: &str| json!({"layer": [l]});
+        let kind = |k: &str| json!({"kind": k});
+        for (q, want) in [
+            // By layer alone: pads, on the outer layers.
+            (on("top"), &["smd", "through"][..]),
+            (on("bottom"), &["through"]),
+            (on("in1"), &[]),
+            (json!({"not": on("bottom")}), &["smd"]),
+            (json!({"all": [kind("smd_pad"), on("top")]}), &["smd"]),
+            // Vias, once named.
+            (json!({"all": [kind("via"), on("bottom")]}), &["via"]),
+            (json!({"all": [kind("via"), on("in1")]}), &[]),
+            (
+                json!({"all": [{"any": [kind("via"), kind("smd_pad")]}, on("top")]}),
+                &["smd", "via"],
+            ),
+            // Named by one choice, not by the one that asks the layer.
+            (
+                json!({"any": [{"all": [kind("via"), {"net": "x"}]}, on("bottom")]}),
+                &["through"],
+            ),
+            (
+                json!({"all": [{"not": kind("via")}, on("bottom")]}),
+                &["through"],
+            ),
+            // No layer: vias as they always were.
+            (kind("via"), &["via", "buried"]),
+            (json!({"net": "s*"}), &["smd", "through", "via", "buried"]),
+            (
+                json!({"everything": true}),
+                &["smd", "through", "via", "buried"],
+            ),
+            (
+                json!({"not": kind("smd_pad")}),
+                &["through", "via", "buried"],
+            ),
+        ] {
+            assert_eq!(
+                named(json!({"defaults": {"testpoint_pads": q}})),
+                want,
+                "{q}"
+            );
+            let all = json!({"everything": true});
+            assert_eq!(named(scoped(all, &q)), want, "scoped {q}");
+        }
+        // The rule's scope and its query are asked as one.
+        let bottom = |q: serde_json::Value| named(scoped(on("bottom"), &q));
+        assert_eq!(bottom(json!({"net": "s*"})), ["through"]);
+        assert_eq!(bottom(kind("via")), ["via"]);
+        assert_eq!(named(scoped(kind("via"), &on("bottom"))), ["via"]);
     }
 
     /// ryueda 16.G: a testpoint_pads query naming what the board lacks is

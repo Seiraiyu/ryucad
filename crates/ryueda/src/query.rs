@@ -373,6 +373,20 @@ fn whole(pattern: &str, name: &str) -> bool {
     crate::rulelang::pattern::matches(pattern, name)
 }
 
+/// Whether every answer is yes: no as soon as one is no, unknown while
+/// one is.
+fn all_of(answers: impl Iterator<Item = Option<bool>>) -> Option<bool> {
+    let mut unknown = false;
+    for a in answers {
+        match a {
+            Some(false) => return Some(false),
+            None => unknown = true,
+            Some(true) => {}
+        }
+    }
+    (!unknown).then_some(true)
+}
+
 impl Query {
     /// `Some(true)` it applies, `Some(false)` it doesn't, `None` the
     /// subject lacks a fact it asks.
@@ -408,28 +422,8 @@ impl Query {
                 .footprint
                 .map(|f| whole(p, f) || f.rsplit('/').next().is_some_and(|id| whole(p, id))),
             Query::Part(p) => s.part.map(|r| whole(p, r)),
-            Query::All(v) => {
-                let mut unknown = false;
-                for q in v {
-                    match q.eval(s) {
-                        Some(false) => return Some(false),
-                        None => unknown = true,
-                        Some(true) => {}
-                    }
-                }
-                (!unknown).then_some(true)
-            }
-            Query::Any(v) => {
-                let mut unknown = false;
-                for q in v {
-                    match q.eval(s) {
-                        Some(true) => return Some(true),
-                        None => unknown = true,
-                        Some(false) => {}
-                    }
-                }
-                (!unknown).then_some(false)
-            }
+            Query::All(v) => all_of(v.iter().map(|q| q.eval(s))),
+            Query::Any(v) => all_of(v.iter().map(|q| q.eval(s).map(|b| !b))).map(|b| !b),
             Query::Not(q) => q.eval(s).map(|b| !b),
             Query::Everything(b) => Some(*b),
             Query::Libcomp(p) => s.libcomp.map(|l| whole(p, l)),
@@ -463,6 +457,35 @@ impl Query {
     /// Whether it surely applies.
     pub fn matches(&self, s: &Subject) -> bool {
         self.eval(s) == Some(true)
+    }
+
+    /// [`Query::eval`] of what a probe could be put on (`testpoint_pads`,
+    /// ryueda 27.A): a via answers a `layer` term only beside a
+    /// `kind: via`, in its own `all` or one around it, as mask commonly
+    /// covers a via and it has to be asked for. `asked` is whether what
+    /// surrounds this query names vias.
+    pub fn eval_probed(&self, s: &Subject, asked: bool) -> Option<bool> {
+        match self {
+            Query::Layer(_) if s.kind == Some(Kind::Via) && !asked => None,
+            Query::All(v) => {
+                let asked = asked || self.names_vias();
+                all_of(v.iter().map(|q| q.eval_probed(s, asked)))
+            }
+            Query::Any(v) => {
+                all_of(v.iter().map(|q| q.eval_probed(s, asked).map(|b| !b))).map(|b| !b)
+            }
+            Query::Not(q) => q.eval_probed(s, asked).map(|b| !b),
+            _ => self.eval(s),
+        }
+    }
+
+    /// Whether it asks for vias by `kind: via`, not under a `not`.
+    pub fn names_vias(&self) -> bool {
+        match self {
+            Query::Kind(k) => *k == Kind::Via,
+            Query::All(v) | Query::Any(v) => v.iter().any(Query::names_vias),
+            _ => false,
+        }
     }
 
     /// Whether every term asks only of a net, so any object of one net
