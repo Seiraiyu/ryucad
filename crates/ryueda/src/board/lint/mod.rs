@@ -1194,6 +1194,13 @@ impl Sums {
     }
 }
 
+/// A rule (or what several share) under its own profile stage, inside its
+/// module's `lint.*`: what a write's lint is made of.
+fn timed<T>(stage: &'static str, f: impl FnOnce() -> T) -> T {
+    let _s = crate::profile::stage(stage);
+    f()
+}
+
 /// The board's lint: the check's lint findings and the DRC findings it
 /// prices (before `rules.json`'s severities drop any), each priced at its
 /// weight times its units with its severity, those a preference turns

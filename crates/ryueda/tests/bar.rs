@@ -2220,6 +2220,96 @@ fn stages_are_read_from_a_profile() {
     assert!(stages(&d.path().join("none")).is_empty());
 }
 
+/// Where a write's check goes on `Spec::scale()`, rule by rule: a track's
+/// writes through a daemon of one thread, whose stages are their rules'
+/// own work whatever else the pool holds. Printed, never judged: it says
+/// which rule a missed `live.check` bar is made of, with the DRC rules
+/// beside lint's as the yardstick of the machine.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_scale_boards_write_rule_by_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let profile = dir.path().join("profile.txt");
+    let run = dir.path().join("run");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![
+            (
+                "RYUEDA_PROFILE".to_owned(),
+                profile.to_string_lossy().into_owned(),
+            ),
+            ("RAYON_NUM_THREADS".to_owned(), "1".to_owned()),
+        ],
+    );
+    ryueda(&["board", "drc", "main"]);
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1) && x["number"] == "2")
+        .unwrap();
+    let net = p["net"].as_str().unwrap();
+    let (x, y) = (p["at"][0].as_i64().unwrap(), p["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    std::fs::write(&profile, "").unwrap();
+    for i in 0..5 {
+        let y = mm(y + (i + 1) * 60_000);
+        ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            net,
+            "--layer",
+            "top",
+            "--path",
+            &format!("{},{y}", mm(x)),
+            &format!("{},{y}", mm(x + 300_000)),
+            "--id",
+            &format!("x{i}"),
+        ]);
+    }
+    let mut by: Vec<(Duration, String)> = stages(&profile)
+        .into_iter()
+        .filter(|(n, _)| {
+            ["rule.", "lint.", "pcb.", "copper.", "check.", "live."]
+                .iter()
+                .any(|p| n.starts_with(p))
+        })
+        .map(|(n, v)| (judged(&v, false), n))
+        .collect();
+    ryueda(&["daemon", "stop"]);
+    by.sort_by(|a, b| b.cmp(a));
+    let sum = |p: &str| -> Duration {
+        by.iter()
+            .filter(|(_, n)| n.starts_with(p))
+            .map(|(t, _)| *t)
+            .sum()
+    };
+    println!(
+        "scale board, one thread, a track write's rules, median of five: DRC's {:?}, lint's {:?}",
+        sum("rule."),
+        sum("lint.")
+    );
+    for (t, n) in by.iter().filter(|(t, _)| *t >= Duration::from_micros(20)) {
+        println!("  {n} {:.3} ms", t.as_secs_f64() * 1e3);
+    }
+    assert!(by.iter().any(|(_, n)| n == "lint.placement"), "{by:?}");
+}
+
 /// Design 924's continuous-DRC bars (ryueda 7.E) on `Spec::scale()`:
 /// 5,000 parts, 4 layers, two inner planes and two outer pours. From
 /// nothing, loaded and checked (fills included) in 3 s; through a warm

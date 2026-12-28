@@ -19,15 +19,24 @@ use std::f64::consts::PI;
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let ((mut out, b), (d, e)) = rayon::join(
         || {
-            let fills: Vec<i128> = c
-                .shapes
-                .pours
-                .par_iter()
-                .map(|p| p.polygons.area2())
-                .collect();
-            rayon::join(|| cheese(c, &fills), || imbalance(c, &fills))
+            let fills: Vec<i128> = super::timed("pcb.fill_areas", || {
+                c.shapes
+                    .pours
+                    .par_iter()
+                    .map(|p| p.polygons.area2())
+                    .collect()
+            });
+            rayon::join(
+                || super::timed("pcb.swiss_cheese", || cheese(c, &fills)),
+                || super::timed("pcb.imbalance", || imbalance(c, &fills)),
+            )
         },
-        || rayon::join(|| fragmented(c), || stitching(c)),
+        || {
+            rayon::join(
+                || super::timed("pcb.fragmented", || fragmented(c)),
+                || super::timed("pcb.stitching", || stitching(c)),
+            )
+        },
     );
     out.extend(b);
     out.extend(d);

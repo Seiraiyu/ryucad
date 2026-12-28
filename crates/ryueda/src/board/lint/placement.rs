@@ -19,17 +19,17 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let pads = Pads::of(c);
     let (mut out, (placed, space)) = rayon::join(
         || {
-            let mut out = decap_far(c, &pads);
-            out.extend(idiom_apart(c, &pads));
+            let mut out = super::timed("pcb.decap_far", || decap_far(c, &pads));
+            out.extend(super::timed("pcb.idiom_apart", || idiom_apart(c, &pads)));
             out
         },
         || {
             rayon::join(
                 || {
-                    let placed = placed(c);
-                    let mut out = alignment(c, &placed);
-                    out.extend(off_grid(c, &placed));
-                    out.extend(pin1(c, &placed, &pads));
+                    let placed = super::timed("pcb.placed", || placed(c));
+                    let mut out = super::timed("pcb.alignment", || alignment(c, &placed));
+                    out.extend(super::timed("pcb.off_grid", || off_grid(c, &placed)));
+                    out.extend(super::timed("pcb.pin1", || pin1(c, &placed, &pads)));
                     out
                 },
                 || super::space::run(c),

@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Every routing rule's findings on the check's board.
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
-    let nets = judged(c);
+    let nets = super::timed("pcb.nets", || judged(c));
     let mut out: Vec<Finding> = nets
         .par_iter()
         .flat_map_iter(|(net, of)| {
@@ -31,8 +31,13 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
         })
         .collect();
     let (a, (b, d)) = rayon::join(
-        || entries(c),
-        || rayon::join(|| super::currents::run(c), || super::reference::run(c)),
+        || super::timed("pcb.entries", || entries(c)),
+        || {
+            rayon::join(
+                || super::timed("pcb.currents", || super::currents::run(c)),
+                || super::timed("pcb.unreferenced", || super::reference::run(c)),
+            )
+        },
     );
     out.extend(a);
     out.extend(b);

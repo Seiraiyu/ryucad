@@ -16,9 +16,9 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
-    let mut out = connectors(c);
-    out.extend(crowded(c));
-    out.extend(access(c));
+    let mut out = super::timed("pcb.connectors", || connectors(c));
+    out.extend(super::timed("pcb.crowded", || crowded(c)));
+    out.extend(super::timed("pcb.access", || access(c)));
     out
 }
 
