@@ -3074,16 +3074,20 @@ fn dispatch(
             ref_rotation,
             ref_hide,
             ref_show,
+            ref_mirror,
             ops,
             expected_revision,
         } => {
-            let one = json!({
+            let mut one = json!({
                 "ref": r#ref, "at": at, "rotation": rotation, "side": side,
                 "near": near, "edge": edge, "within": within, "hold_side": hold_side,
                 "unconstrain": unconstrain, "group": group, "ungroup": ungroup,
                 "ref_at": ref_at, "ref_at_board": ref_at_board, "ref_rotation": ref_rotation,
                 "ref_hide": ref_hide, "ref_show": ref_show,
             });
+            if let Some(m) = ref_mirror {
+                one["ref_mirror"] = json!(m);
+            }
             let asks = if ops.is_none() && r#ref.is_none() {
                 Vec::new()
             } else {
@@ -3487,6 +3491,7 @@ fn dispatch(
             size,
             thickness,
             rotation,
+            mirror,
             id,
             expected_revision,
         } => {
@@ -3496,11 +3501,14 @@ fn dispatch(
                 Some(t) => crate::coord::nm(&json!(t), unit)?,
                 None => (s / 7).max(100_000),
             };
-            let op = json!({
+            let mut op = json!({
                 "layer": layer, "type": "text", "text": text, "at": at,
                 "rotation": rotation.unwrap_or_else(|| "0".into()),
                 "size_nm": [s, s], "thickness_nm": t, "id": id,
             });
+            if let Some(m) = mirror {
+                op["mirrored"] = json!(m);
+            }
             crate::board::drawcmd::add(session, &board, vec![op], expected_revision.as_deref())
         }
         Request::BoardDocumentCreate {

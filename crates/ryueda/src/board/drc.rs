@@ -9697,7 +9697,8 @@ mod tests {
     fn a_drawing_past_the_outline_is_a_warning_and_footprint_art_is_not() {
         let mut s = board(20 * MM, 10 * MM);
         let text =
-            crate::board::text::centred("EDGE", [19 * MM, 9 * MM], 0, [MM, MM], 150 * UM).unwrap();
+            crate::board::text::centred("EDGE", [19 * MM, 9 * MM], 0, [MM, MM], 150 * UM, false)
+                .unwrap();
         let silk = s.layers.entry("silk.top".into()).or_default();
         silk.push(("b:drawing/t1".into(), std::sync::Arc::new(text.clone())));
         // A part's own art across the edge: an edge connector's, on purpose.

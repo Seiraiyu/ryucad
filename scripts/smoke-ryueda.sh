@@ -342,14 +342,15 @@ has '"kind":"ryueda.fab-preset"' "a built-in preset as a document"
 # legaliser near R1's pad and grouped; back where its tracks are, the
 # constraint kept and met; a keepout and a text drawn, DRC clean.
 run board unplace main R3
-# The legaliser keeps courtyards apart but lands R3's designator on R1's
-# pads, which the guard refuses (#1813), so this interim write is allowed
-# its errors; R3 goes back to 4.5,6 below, clean.
-run board place main R3 --near R1/1 --within 3mm --group pair --allow-errors
+# The legaliser keeps courtyards apart and R3's designator clear of R1's
+# pads (#1813), so the guard takes the write; R3 goes back to 4.5,6 below.
+run board place main R3 --near R1/1 --within 3mm --group pair
 has '"legalised"' "the legaliser placed R3"
 run board group list main
 has '"group":"pair"' "R3 is in its group"
-run board place main R3 --at 4.5,6
+# Back at 4.5,6 with its designator where the footprint puts it (R_0402's
+# 0,1.17): the legaliser wrote the one it moved clear above.
+run board place main R3 --at 4.5,6 --ref-at 0,1.17
 run board show main
 has '"near":"R1/1"' "re-placing kept the constraint"
 run board keepout add main --rect 0,0,1,1 --keep vias --id k1

@@ -1331,9 +1331,12 @@ pub enum Request {
         ref_hide: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ref_show: bool,
+        /// The designator drawn mirrored in the part's frame (#1814).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ref_mirror: Option<bool>,
         /// `[{ref, at?, rotation?, side?, near?, edge?, within?, hold_side?,
         /// unconstrain?, group?, ungroup?, ref_at?, ref_at_board?, ref_rotation?,
-        /// ref_hide?, ref_show?, constraints?, fields?}]`, or one alone.
+        /// ref_hide?, ref_show?, ref_mirror?, constraints?, fields?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::PlaceAsk>>,
         /// The board's revision.
@@ -1896,6 +1899,10 @@ pub enum Request {
         thickness: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rotation: Option<String>,
+        /// Reads mirrored (true) or not (false); absent, a bottom layer's
+        /// text reads mirrored (#1814).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

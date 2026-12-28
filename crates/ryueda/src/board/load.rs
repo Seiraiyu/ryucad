@@ -503,7 +503,7 @@ pub fn revision_of(digest: &[u8; 32], files: usize) -> String {
 
 /// A placement file as read, with its own checks' faults.
 fn read_placement(bytes: &std::sync::Arc<[u8]>, at: &str) -> Loaded<Placement> {
-    match parse::<Placement>(bytes, at, PLACEMENT_KIND, NEWEST) {
+    match parse::<Placement>(bytes, at, PLACEMENT_KIND, super::file::PLACEMENT_NEWEST) {
         Ok(p) => Loaded {
             faults: placement_faults(&p)
                 .into_iter()
@@ -526,10 +526,11 @@ fn read_route<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(
     kind: &'static str,
     check: fn(&T) -> Vec<Fault>,
 ) -> Loaded<T> {
-    // Drawings and pours have no format 2; holes and keepouts an
+    // Pours have no format 2 (drawings do with a mirror, #1814); holes and keepouts an
     // envelope wrote do (ryueda 9.C).
-    let newest = if [
-        DRAWING_KIND,
+    let newest = if kind == DRAWING_KIND {
+        super::file::DRAWING_NEWEST
+    } else if [
         POUR_KIND,
         ROOM_KIND,
         crate::si::channel::KIND,

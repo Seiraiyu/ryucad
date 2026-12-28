@@ -207,7 +207,19 @@ pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
         size_nm: size,
         thickness_nm: thickness,
         hidden: hidden(node),
+        // In the footprint's frame text reads unmirrored unless KiCad's
+        // `(justify … mirror)` says otherwise (#1814); a board's text and
+        // a bottom part's are judged against their own defaults where
+        // they are read.
+        mirrored: mirror_word(node).then_some(true),
     }))
+}
+
+/// Whether a text's `(effects (justify …))` holds `mirror`.
+pub(crate) fn mirror_word(node: &Sexpr) -> bool {
+    node.child("effects")
+        .and_then(|e| e.child("justify"))
+        .is_some_and(|j| j.items().iter().any(|x| x.text() == Some("mirror")))
 }
 
 /// The one layer `(layer "L")` names: `None` (noted) when it has no
@@ -637,6 +649,7 @@ pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphi
             size_nm: fl.size_nm,
             thickness_nm: fl.thickness_nm,
             hidden: fl.hidden,
+            mirrored: fl.mirrored,
         },
     }))
 }

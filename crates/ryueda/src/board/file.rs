@@ -20,6 +20,12 @@ pub const FORMAT: u64 = 1;
 /// what format 1 can't (a stackup, a bottom placement, an inner track, a
 /// via's span).
 pub const NEWEST: u64 = 2;
+/// The newest placement format read: 3 when a field override says
+/// whether it reads mirrored (ryueda 26.B, #1814), else as `NEWEST` says.
+pub const PLACEMENT_NEWEST: u64 = 3;
+/// The newest drawing format read: 2 when a text says whether it reads
+/// mirrored (ryueda 26.B, #1814), else 1.
+pub const DRAWING_NEWEST: u64 = 2;
 /// The newest board format read: 4 when its stackup holds loss data
 /// (`roughness_nm`, `er_at_hz`, ryueda 12.D), 3 when an envelope set its
 /// shape (`mcad`, ryueda 9.C), else as `NEWEST` says; 5 when its envelope
@@ -561,6 +567,9 @@ pub struct FieldPlace {
     pub hidden: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_nm: Option<[i64; 2]>,
+    /// Over the footprint's `mirrored` (#1814).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<bool>,
 }
 
 /// The side of the board a part sits on.
@@ -921,6 +930,55 @@ mod tests {
         )
         .unwrap();
         assert_eq!(old.side, PlacementSide::Top);
+    }
+
+    /// #1814: a field override's own mirror is format 3 and round-trips
+    /// byte for byte; a newer reader's format 3 is refused below it.
+    #[test]
+    fn a_fields_mirror_is_format_3_and_round_trips() {
+        let v = json!({"kind": PLACEMENT_KIND, "format": 3, "at": [1, 2], "rotation_mdeg": 0,
+            "fields": {"reference": {"mirrored": false}, "value": {"hidden": true}}});
+        let p: Placement =
+            doc::from_value(v.clone(), "p.json", PLACEMENT_KIND, PLACEMENT_NEWEST).unwrap();
+        assert_eq!(p.fields.reference.as_ref().unwrap().mirrored, Some(false));
+        assert_eq!(value(&p, PLACEMENT_KIND), v);
+        let text = doc::to_string(&p, PLACEMENT_KIND, 3);
+        let back: Placement =
+            doc::read(text.as_bytes(), "p.json", PLACEMENT_KIND, PLACEMENT_NEWEST).unwrap();
+        assert_eq!(doc::to_string(&back, PLACEMENT_KIND, 3), text);
+        // A reader of format 2 says it's too new, not that a key is unknown.
+        let e =
+            doc::read::<Placement>(text.as_bytes(), "p.json", PLACEMENT_KIND, NEWEST).unwrap_err();
+        assert_eq!(e.code, crate::error::Code::FormatTooNew);
+        // Without the flag the same placement is format 2, byte for byte.
+        let mut plain = p.clone();
+        plain.fields.reference.as_mut().unwrap().mirrored = None;
+        let v2 = value(&plain, PLACEMENT_KIND);
+        assert_eq!(v2["format"], json!(2));
+        let text2 = doc::to_string(&plain, PLACEMENT_KIND, 2);
+        let back2: Placement =
+            doc::read(text2.as_bytes(), "p.json", PLACEMENT_KIND, NEWEST).unwrap();
+        assert_eq!(doc::to_string(&back2, PLACEMENT_KIND, 2), text2);
+        let g = json!({"kind": DRAWING_KIND, "format": 2, "layer": "silk.bottom", "type": "text",
+            "text": "GND", "at": [0, 0], "rotation_mdeg": 90_000, "size_nm": [1, 1],
+            "thickness_nm": 1, "mirrored": false});
+        let d: crate::footprint::Graphic =
+            doc::from_value(g.clone(), "d.json", DRAWING_KIND, DRAWING_NEWEST).unwrap();
+        assert_eq!(value(&d, DRAWING_KIND), g);
+        let text = doc::to_string(&d, DRAWING_KIND, 2);
+        let e = doc::read::<crate::footprint::Graphic>(text.as_bytes(), "d.json", DRAWING_KIND, 1)
+            .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::FormatTooNew);
+        let mut plain = g.clone();
+        plain.as_object_mut().unwrap().remove("mirrored");
+        plain["format"] = json!(1);
+        let d: crate::footprint::Graphic =
+            doc::from_value(plain.clone(), "d.json", DRAWING_KIND, DRAWING_NEWEST).unwrap();
+        assert_eq!(
+            value(&d, DRAWING_KIND),
+            plain,
+            "absent, a drawing stays format 1"
+        );
     }
 
     #[test]

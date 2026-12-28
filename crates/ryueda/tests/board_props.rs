@@ -1259,6 +1259,115 @@ fn constraints_and_keepouts_give_exactly_their_findings() {
     }
 }
 
+/// The legaliser keeps the part's own designator clear (ryueda 26.B,
+/// #1813): over the seeded boards, each of the first parts legalised near
+/// its right-hand neighbour's first pad within 2 mm, where designators
+/// crowd, written where the answer says (its designator too, when it
+/// moved), adds no designator finding of its own.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: seeded boards checked")]
+fn legalised_places_keep_their_designators_clear() {
+    use board_gen::MM;
+    use ryueda::board::file::{Constraint, PlacementSide};
+    let (mut placed, mut no_room, mut moved) = (0, 0, 0);
+    for seed in 0..8u64 {
+        let spec = board_gen::seeded(seed);
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        // The resistor's designator is the footprint's own, above it, as
+        // a KiCad footprint's is: placements override nothing, so the
+        // legaliser may move it (the generated boards draw designators
+        // only from placements' --ref-at, which it never moves).
+        let fp = d.path().join("library/footprints/r_0402.json");
+        let mut f: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&fp).unwrap()).unwrap();
+        f["fields"]["reference"] = serde_json::json!({
+            "layer": "silk.top", "at": [0, board_gen::ABOVE],
+            "size_nm": [1_000_000, 1_000_000], "thickness_nm": 150_000
+        });
+        std::fs::write(&fp, serde_json::to_vec(&f).unwrap()).unwrap();
+        let p = ryueda::project::Project::load(d.path()).unwrap();
+        let id = ryueda::id::Id::parse("main", "board").unwrap();
+        let c = drc::check(&p, &p.boards[&id]).unwrap();
+        let design = ryueda::id::Id::parse("d", "design").unwrap();
+        let (_, occs) = ryueda::board::occ::occurrences(&p, &design).unwrap();
+        let mine = |found: &[drc::Finding], owner: &str| {
+            found
+                .iter()
+                .filter(|f| {
+                    f.details.get("designator") == Some(&serde_json::Value::Bool(true))
+                        && f.refs.iter().any(|r| r == owner)
+                })
+                .count()
+        };
+        for m in 0..4.min(spec.cols.saturating_sub(1)) {
+            let occurrence = spec.occurrence(m);
+            let o = occs.iter().find(|o| o.reference == occurrence).unwrap();
+            let owner = format!("main:{}", o.label());
+            let cs = [Constraint::Near {
+                near: pad_ref(&c, &spec.occurrence(m + 1), "1"),
+                within_nm: 2 * MM,
+            }];
+            let found = match ryueda::board::place::legalise(
+                "main",
+                &c.shapes,
+                &c.rules,
+                &c.preset,
+                &ryueda::board::place::Ask {
+                    occ: o,
+                    rotation_mdeg: 0,
+                    side: PlacementSide::Top,
+                    constraints: &cs,
+                    now: None,
+                    fields: &Default::default(),
+                    strict: true,
+                },
+            ) {
+                Ok(v) => v,
+                Err(e) if e.code == Code::PlacementNoRoom => {
+                    no_room += 1;
+                    continue;
+                }
+                Err(e) => panic!("seed {seed} {occurrence}: {e:?}"),
+            };
+            let path = d.path().join(format!(
+                "boards/main/placements/{}.json",
+                occurrence.replace('/', ".")
+            ));
+            let was = std::fs::read(&path).unwrap();
+            let mut pl: serde_json::Value = serde_json::from_slice(&was).unwrap();
+            pl["at"] = found["at"].clone();
+            pl["rotation_mdeg"] = 0.into();
+            if let Some(dsg) = found.get("designator") {
+                moved += 1;
+                pl["fields"]["reference"]["at"] = dsg["ref_at"].clone();
+                pl["fields"]["reference"]["rotation_mdeg"] = dsg["rotation_mdeg"].clone();
+            }
+            std::fs::write(&path, serde_json::to_vec(&pl).unwrap()).unwrap();
+            let q = ryueda::project::Project::load(d.path()).unwrap();
+            let after = drc::check(&q, &q.boards[&id]).unwrap();
+            assert_eq!(
+                mine(&after.findings, &owner),
+                0,
+                "seed {seed} {occurrence} at {found}: {:?}",
+                after
+                    .findings
+                    .iter()
+                    .filter(|f| f.refs.contains(&owner))
+                    .collect::<Vec<_>>()
+            );
+            std::fs::write(&path, was).unwrap();
+            placed += 1;
+        }
+    }
+    println!("{placed} placed ({moved} designators moved), {no_room} without room");
+    assert!(placed > no_room, "{placed} placed, {no_room} without room");
+    assert!(
+        moved > 0,
+        "no designator had to move: the property is vacuous"
+    );
+}
+
 /// The legaliser on generated boards (ryueda 7.C): a part asked to sit
 /// near its neighbour's pad finds a place where, moved there, it adds only
 /// opens; asked to touch a pad inside another courtyard, it says no room.
@@ -1299,6 +1408,8 @@ fn the_legaliser_finds_room_or_says_why() {
                     side: PlacementSide::Top,
                     constraints: &cs,
                     now: None,
+                    fields: &Default::default(),
+                    strict: true,
                 },
             )
         };

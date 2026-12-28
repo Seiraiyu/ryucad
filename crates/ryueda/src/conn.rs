@@ -72,6 +72,17 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
     if kind == COMPONENT_KIND && v.get("jumper_state").is_some() {
         return FORMAT_3;
     }
+    // A text's or field override's own mirror (ryueda 26.B, #1814).
+    if kind == crate::board::PLACEMENT_KIND
+        && ["reference", "value"]
+            .iter()
+            .any(|k| v["fields"][*k].get("mirrored").is_some())
+    {
+        return FORMAT_3;
+    }
+    if kind == crate::board::file::DRAWING_KIND && v.get("mirrored").is_some() {
+        return FORMAT_2;
+    }
     let newer = match kind {
         BLOCK_KIND => v.get("properties").is_some(),
         INSTANCE_KIND => v.get("properties").is_some() || v.get("refdes").is_some(),

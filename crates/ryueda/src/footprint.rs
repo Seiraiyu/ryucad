@@ -15,15 +15,37 @@ use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.footprint";
 /// The newest format read; a footprint is written in [`format_of`]'s.
-pub const FORMAT: u64 = 6;
+pub const FORMAT: u64 = 7;
 
-/// The format a footprint is written in: 6 with an assembly correction
+impl Footprint {
+    /// Whether a text or field carries its own `mirrored` (format 7).
+    pub fn mirrors(&self) -> bool {
+        self.graphics.values().any(|g| {
+            matches!(
+                g.shape,
+                Shape::Text {
+                    mirrored: Some(_),
+                    ..
+                }
+            )
+        }) || [&self.fields.reference, &self.fields.value]
+            .into_iter()
+            .flatten()
+            .any(|f| f.mirrored.is_some())
+    }
+}
+
+/// The format a footprint is written in: 7 when a text or field says
+/// whether it reads mirrored (ryueda 26.B, #1814), 6 with an assembly correction
 /// (ryueda 23.F), 5 when a pad says how it takes
 /// paste (ryueda 16.B), 4 when it has jumpered pads
 /// (ryueda 22.C), 3 when a pad has a stack or an unused rule (ryueda
 /// 22.B), 2 when a model is a ryucad part (ryueda 9.B), else 1, so an
 /// older ryueda reads every footprint written without them.
 pub fn format_of(f: &Footprint) -> u64 {
+    if f.mirrors() {
+        return 7;
+    }
     if !f.assembly.is_empty() {
         return 6;
     }
@@ -500,6 +522,11 @@ pub enum Shape {
         thickness_nm: i64,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         hidden: bool,
+        /// Drawn reflected about its own vertical axis (#1814): absent,
+        /// a board drawing on a bottom layer reads mirrored and any other
+        /// text doesn't; a part on the bottom mirrors it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirrored: Option<bool>,
     },
 }
 
@@ -616,6 +643,10 @@ pub struct Field {
     pub thickness_nm: i64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
+    /// Drawn reflected about its own vertical axis in the footprint's
+    /// frame (#1814); a part on the bottom mirrors it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<bool>,
 }
 
 /// A 3D model where the footprint puts it.
@@ -1279,6 +1310,55 @@ pub(crate) mod tests {
         assert_eq!(v["graphics"]["g1"]["layer"], json!("courtyard.top"));
         assert!(v["pads"]["p1"].get("drill").is_none());
         assert_eq!(f.numbers().into_iter().collect::<Vec<_>>(), ["1", "2"]);
+    }
+
+    /// #1814: a text's or a field's own mirror is format 7 and
+    /// round-trips; without it a footprint's bytes and format don't move.
+    #[test]
+    fn a_texts_mirror_is_format_7_and_round_trips() {
+        let plain = r0402();
+        let before = doc::to_string(&plain, KIND, format_of(&plain));
+        assert!(format_of(&plain) < 7);
+        for at_field in [false, true] {
+            let mut f = plain.clone();
+            if at_field {
+                f.fields.reference = Some(Field {
+                    layer: "silk.top".into(),
+                    at: [0, 1_000_000],
+                    rotation_mdeg: 0,
+                    size_nm: [1_000_000, 1_000_000],
+                    thickness_nm: 150_000,
+                    hidden: false,
+                    mirrored: Some(true),
+                });
+            } else {
+                f.graphics.insert(
+                    Id::parse("t1", "graphic").unwrap(),
+                    Graphic {
+                        layer: "silk.top".into(),
+                        shape: Shape::Text {
+                            text: "+".into(),
+                            at: [0, 0],
+                            rotation_mdeg: 0,
+                            size_nm: [1_000_000, 1_000_000],
+                            thickness_nm: 150_000,
+                            hidden: false,
+                            mirrored: Some(false),
+                        },
+                    },
+                );
+            }
+            assert_eq!(format_of(&f), 7, "field {at_field}");
+            let text = doc::to_string(&f, KIND, format_of(&f));
+            let back: Footprint = doc::read(text.as_bytes(), "f.json", KIND, FORMAT).unwrap();
+            assert_eq!(back, f);
+            assert_eq!(doc::to_string(&back, KIND, format_of(&back)), text);
+            // A reader of format 6 says it's too new, not that a key is unknown.
+            let e = doc::read::<Footprint>(text.as_bytes(), "f.json", KIND, 6).unwrap_err();
+            assert_eq!(e.code, crate::error::Code::FormatTooNew);
+        }
+        let back: Footprint = doc::read(before.as_bytes(), "f.json", KIND, FORMAT).unwrap();
+        assert_eq!(doc::to_string(&back, KIND, format_of(&back)), before);
     }
 
     #[test]

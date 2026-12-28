@@ -475,11 +475,13 @@ pub fn newest(kind: &str) -> Option<u64> {
         ryupdm::record::OBSOLETE_KIND => ryupdm::record::FORMAT,
         crate::project::LOCK_KIND => ryu_doc::lock::FORMAT,
         crate::board::BOARD_KIND => crate::board::file::BOARD_NEWEST,
-        crate::board::PLACEMENT_KIND | crate::board::TRACK_KIND => crate::board::file::NEWEST,
+        crate::board::PLACEMENT_KIND => crate::board::file::PLACEMENT_NEWEST,
+        crate::board::TRACK_KIND => crate::board::file::NEWEST,
         crate::board::VIA_KIND => crate::board::file::VIA_NEWEST,
         crate::board::HOLE_KIND => crate::board::file::HOLE_NEWEST,
         crate::board::file::KEEPOUT_KIND => crate::board::file::NEWEST_ITEM,
-        crate::board::file::DRAWING_KIND | crate::board::file::POUR_KIND => crate::board::FORMAT,
+        crate::board::file::DRAWING_KIND => crate::board::file::DRAWING_NEWEST,
+        crate::board::file::POUR_KIND => crate::board::FORMAT,
         crate::board::file::ROOM_KIND => crate::board::room::ROOM_FORMAT,
         crate::board::preset::KIND => crate::board::preset::FORMAT,
         crate::import::record::KIND => crate::import::record::FORMAT,
@@ -635,9 +637,19 @@ mod tests {
 
     #[test]
     fn a_newer_board_merges_as_text() {
-        for k in [crate::board::PLACEMENT_KIND, crate::board::TRACK_KIND] {
-            assert_eq!(newest(k), Some(crate::board::file::NEWEST), "{k}");
-        }
+        assert_eq!(
+            newest(crate::board::TRACK_KIND),
+            Some(crate::board::file::NEWEST)
+        );
+        // A field's or a drawing's own mirror (#1814).
+        assert_eq!(
+            newest(crate::board::PLACEMENT_KIND),
+            Some(crate::board::file::PLACEMENT_NEWEST)
+        );
+        assert_eq!(
+            newest(crate::board::file::DRAWING_KIND),
+            Some(crate::board::file::DRAWING_NEWEST)
+        );
         assert_eq!(
             newest(crate::board::VIA_KIND),
             Some(crate::board::file::VIA_NEWEST)

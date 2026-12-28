@@ -540,6 +540,10 @@ pub struct DrawnText {
     pub thickness_nm: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// Reads mirrored (true) or not (false) in the board's frame; absent,
+    /// a bottom layer's text reads mirrored (#1814).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<bool>,
 }
 
 /// A drawing's shape kind, as `drawing edit` may change it.
@@ -720,6 +724,14 @@ pub struct FieldPlace {
     pub size: Option<Point>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// Drawn reflected about its own vertical axis, over the footprint's;
+    /// null goes back to the footprint's (#1814).
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mirrored: Option<Option<bool>>,
 }
 
 /// The designator's and value's places.
@@ -774,6 +786,14 @@ pub struct PlaceAsk {
     pub ref_hide: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ref_show: Option<bool>,
+    /// The designator drawn mirrored in the part's frame (true), not
+    /// (false), or as the footprint says (null) (#1814).
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub ref_mirror: Option<Option<bool>>,
     /// Any given replace the part's list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub constraints: Option<Vec<PlaceConstraint>>,

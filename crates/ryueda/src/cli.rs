@@ -2830,7 +2830,10 @@ enum BoardCmd {
         side: Option<String>,
         /// Place near a pad or part (U1/7, U1): the legaliser finds the
         /// nearest free point of the placement grid when --at is absent,
-        /// and the constraint is kept and checked on every write.
+        /// and the constraint is kept and checked on every write. The
+        /// part's designator must stand clear there too: if it doesn't,
+        /// it moves to the first clear site (legalised.designator), unless
+        /// --ref-at placed it, when the spot is skipped.
         #[arg(long, value_name = "REF")]
         near: Option<String>,
         /// Place against a side of the board: left, right, top, bottom, any.
@@ -2876,10 +2879,15 @@ enum BoardCmd {
         /// Show a hidden designator.
         #[arg(long, conflicts_with = "ref_hide")]
         ref_show: bool,
+        /// Draw the designator mirrored in the part's frame (true) or not
+        /// (false), over the footprint's; a bottom part's flip mirrors it
+        /// again, so `false` on a bottom part reads mirrored from above (#1814).
+        #[arg(long, value_name = "true|false")]
+        ref_mirror: Option<bool>,
         /// JSON: [{ref, at?: [x, y], rotation?, side?, near?, edge?, within?,
-        /// ref_at?: [dx, dy], ref_rotation?, ref_hide?, ref_show?,
+        /// ref_at?: [dx, dy], ref_rotation?, ref_hide?, ref_show?, ref_mirror?,
         /// constraints?: [{near, within} | {edge, within} | {side}], group?,
-        /// fields?: {reference?: {at?, rotation?, hidden?, size?}, value?: …}}],
+        /// fields?: {reference?: {at?, rotation?, hidden?, size?, mirrored?}, value?: …}}],
         /// a field's at and rotation in the part's frame, turned and mirrored with it;
         /// fields.reference and fields.value merge key by key (at, rotation, size,
         /// hidden) over the placement's;
@@ -2888,7 +2896,7 @@ enum BoardCmd {
         /// ("1.5mm", "90 deg", or "90" in the project's unit and degrees),
         /// as find-site's ops write them.
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_at_board", "ref_rotation", "ref_hide", "ref_show"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_at_board", "ref_rotation", "ref_hide", "ref_show", "ref_mirror"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -4013,6 +4021,10 @@ enum TextCmd {
         /// Degrees counterclockwise.
         #[arg(long, allow_hyphen_values = true)]
         rotation: Option<String>,
+        /// Read mirrored (true) or not (false), whatever its layer; left
+        /// out, a bottom layer's text reads mirrored, from below (#1814).
+        #[arg(long, value_name = "true|false")]
+        mirror: Option<bool>,
         #[arg(long)]
         id: Option<String>,
         #[command(flatten)]
@@ -8748,6 +8760,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_rotation,
             ref_hide,
             ref_show,
+            ref_mirror,
             ops,
             expect,
         }) => Request::BoardPlace {
@@ -8774,6 +8787,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_rotation: ref_rotation.clone(),
             ref_hide: *ref_hide,
             ref_show: *ref_show,
+            ref_mirror: *ref_mirror,
             ops: ops
                 .as_deref()
                 .map(|o| json_typed("--ops", "/ops", o))
@@ -9274,6 +9288,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             size,
             thickness,
             rotation,
+            mirror,
             id,
             expect,
         })) => Request::BoardTextAdd {
@@ -9284,6 +9299,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             size: size.clone(),
             thickness: thickness.clone(),
             rotation: rotation.clone(),
+            mirror: *mirror,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
         },

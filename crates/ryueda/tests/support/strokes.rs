@@ -83,3 +83,97 @@ pub fn within(segs: &[Seg], at: [f64; 2], deg: f64, half: [f64; 2]) -> Option<[f
     }
     b
 }
+
+/// How much ink lies in each of `bins` slices along a string's reading
+/// axis: the strokes wholly within the rectangle `half` about `at`, in a
+/// frame turned by `deg`, sampled at 16 points each (ryueda 26.B, #1814).
+/// A string drawn the other way round has this profile reversed.
+pub fn profile(segs: &[Seg], at: [f64; 2], deg: f64, half: [f64; 2], bins: usize) -> Vec<f64> {
+    let t = deg.to_radians();
+    let (s, c) = (ryu_math::sin(t), ryu_math::cos(t));
+    let local = |px: f64, py: f64| {
+        let (dx, dy) = (px - at[0], py - at[1]);
+        (dx * c + dy * s, -dx * s + dy * c)
+    };
+    let mut out = vec![0.0; bins];
+    for g in segs {
+        let (a, b) = (local(g[0], g[1]), local(g[2], g[3]));
+        let ok = |p: (f64, f64)| p.0.abs() <= half[0] && p.1.abs() <= half[1];
+        if !ok(a) || !ok(b) {
+            continue;
+        }
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-6);
+        for k in 0..16 {
+            let f = (f64::from(k) + 0.5) / 16.0;
+            let u = a.0 + (b.0 - a.0) * f;
+            let i = (((u + half[0]) / (2.0 * half[0])) * bins as f64) as usize;
+            out[i.min(bins - 1)] += len / 16.0;
+        }
+    }
+    out
+}
+
+/// Pearson's correlation of two profiles of one length.
+pub fn correlation(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len() as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+    for (x, y) in a.iter().zip(b) {
+        ab += (x - ma) * (y - mb);
+        aa += (x - ma) * (x - ma);
+        bb += (y - mb) * (y - mb);
+    }
+    ab / (aa * bb).sqrt().max(1e-12)
+}
+
+/// The strokes wholly within the rectangle `half` about `at` (a frame
+/// turned by `deg`) inked on a `cols` by `rows` grid over it, in the
+/// string's own frame (ryueda 26.B, #1814).
+pub fn raster(
+    segs: &[Seg],
+    at: [f64; 2],
+    deg: f64,
+    half: [f64; 2],
+    cols: usize,
+    rows: usize,
+) -> Vec<f64> {
+    let t = deg.to_radians();
+    let (s, c) = (ryu_math::sin(t), ryu_math::cos(t));
+    let local = |px: f64, py: f64| {
+        let (dx, dy) = (px - at[0], py - at[1]);
+        (dx * c + dy * s, -dx * s + dy * c)
+    };
+    let mut out = vec![0.0; cols * rows];
+    for g in segs {
+        let (a, b) = (local(g[0], g[1]), local(g[2], g[3]));
+        let ok = |p: (f64, f64)| p.0.abs() <= half[0] && p.1.abs() <= half[1];
+        if !ok(a) || !ok(b) {
+            continue;
+        }
+        for k in 0..32 {
+            let f = (f64::from(k) + 0.5) / 32.0;
+            let (u, v) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
+            let i = (((u + half[0]) / (2.0 * half[0])) * cols as f64) as usize;
+            let j = (((v + half[1]) / (2.0 * half[1])) * rows as f64) as usize;
+            out[j.min(rows - 1) * cols + i.min(cols - 1)] += 1.0;
+        }
+    }
+    out
+}
+
+/// `r` (a `cols` by `rows` raster) mirrored along, across, or both (a
+/// half turn).
+pub fn flipped(r: &[f64], cols: usize, rows: usize, along: bool, across: bool) -> Vec<f64> {
+    let mut out = vec![0.0; r.len()];
+    for j in 0..rows {
+        for i in 0..cols {
+            let (si, sj) = (
+                if along { cols - 1 - i } else { i },
+                if across { rows - 1 - j } else { j },
+            );
+            out[j * cols + i] = r[sj * cols + si];
+        }
+    }
+    out
+}
