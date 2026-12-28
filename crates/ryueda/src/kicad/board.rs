@@ -439,6 +439,7 @@ pub fn map(
                                 at: [at.x, at.y],
                                 drill_nm: d,
                                 plated: ring.is_some(),
+                                tented: false,
                                 pad_nm: ring,
                                 net: None,
                                 // KiCad's remove_unused_layers on the pad

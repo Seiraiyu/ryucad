@@ -989,6 +989,13 @@ pub fn hole_add(
                 "unused",
             ));
         }
+        let tented = field(a, "tented").and_then(Value::as_bool).unwrap_or(false);
+        if tented && !plated {
+            return Err(invalid(
+                format!("hole {i}: --tented is a plated hole's (add --plated)"),
+                "tented",
+            ));
+        }
         let hid = new_id(field(a, "id").and_then(Value::as_str), "hole", |s| {
             taken.contains(s)
         })?;
@@ -1001,6 +1008,7 @@ pub fn hole_add(
             pad_nm: pad,
             net,
             unused,
+            tented,
         };
         w.put(route_path(&id, HOLES, &hid), &h, HOLE_KIND);
         made.push(json!({"id": hid, "reference": format!("{id}:hole/{hid}"), "hole": super::file::value(&h, HOLE_KIND)}));

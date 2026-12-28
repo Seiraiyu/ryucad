@@ -8144,6 +8144,35 @@ mod tests {
         );
     }
 
+    /// ryueda 25.B: a track 50 µm off a plated hole's opening is judged,
+    /// and off a tented one's ring isn't: it has no opening.
+    #[test]
+    fn a_tented_holes_ring_has_no_opening_to_clear() {
+        let found = |tented: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            let at = (12 * MM, 5 * MM);
+            if tented {
+                s.tented_hole("h", at, 300 * UM, 600 * UM);
+            } else {
+                s.plated_hole("h", at, 300 * UM, 600 * UM, None);
+            }
+            let x = 12 * MM + 300 * UM + 150 * UM;
+            s.track(
+                "by",
+                "other",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x, 3 * MM), (x, 7 * MM)],
+            );
+            let c = connect::connect("b", &s);
+            mask_clearance(&c, &s, &preset::JLC_2L, Scope::All)
+        };
+        let f = found(false);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:hole/h", "b:track/by"]);
+        assert!(found(true).is_empty());
+    }
+
     /// ryueda 16.D: a regional finding (an antenna, a sliver) stands
     /// while nothing it names is dirty and its place lies beyond every
     /// mark of the edit, grown by its reach.
@@ -11931,6 +11960,7 @@ mod tests {
                 pad_nm: None,
                 net: None,
                 unused: Default::default(),
+                tented: false,
                 mcad: None,
             };
             std::fs::write(

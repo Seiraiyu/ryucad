@@ -488,7 +488,8 @@ pub type LayerEntry = (String, String, Arc<Shape>);
 
 /// A board hole as drawn (#1383): its drill and, when plated with a
 /// ring, the ring as a pad of no part on every copper layer, its mask
-/// opening the ring grown by `mask` on both sides, and the layers'
+/// opening the ring grown by `mask` on both sides (none when tented,
+/// ryueda 25.B), and the layers'
 /// entries that draw them (owner `<board>:hole/<id>`).
 pub fn board_hole(
     board: &str,
@@ -510,15 +511,20 @@ pub fn board_hole(
     let Some(d) = h.pad_nm.filter(|_| h.plated) else {
         return (hole, None, Vec::new());
     };
-    let change = mask.clone();
+    let change = (!h.tented).then(|| mask.clone());
     let copper = Arc::new(disc(at, d));
-    let mask = Arc::new(disc(at, d + 2 * change.change_nm));
+    let mask = change
+        .as_ref()
+        .map(|c| Arc::new(disc(at, d + 2 * c.change_nm)));
     let mut layers: Vec<LayerEntry> = super::stackup::names(n)
         .into_iter()
         .map(|l| (l, owner.clone(), copper.clone()))
         .collect();
     for side in ["mask.top", "mask.bottom"] {
-        layers.push((side.to_owned(), owner.clone(), mask.clone()));
+        layers.extend(
+            mask.iter()
+                .map(|m| (side.to_owned(), owner.clone(), m.clone())),
+        );
     }
     let per_layer = vec![Some(copper.clone()); n];
     let pad = PadInfo {
@@ -534,9 +540,9 @@ pub fn board_hole(
         inner: true,
         net: h.net.clone(),
         copper,
-        mask: [Some(mask.clone()), Some(mask)],
+        mask: [mask.clone(), mask],
         openings: PadOpenings {
-            mask: [Some(change.clone()), Some(change)],
+            mask: [change.clone(), change],
             ..PadOpenings::default()
         },
         connect: None,
@@ -4141,6 +4147,7 @@ pub(crate) mod tests {
             pad_nm: Some(6_000_000),
             net: Some("n".into()),
             unused: Default::default(),
+            tented: false,
             mcad: None,
         };
         let id = crate::id::Id::parse("m1", "hole").unwrap();
@@ -4174,6 +4181,19 @@ pub(crate) mod tests {
                 "mask.bottom"
             ]
         );
+        // ryueda 25.B: tented, the same ring under the mask.
+        let tented = crate::board::file::Hole {
+            tented: true,
+            ..h.clone()
+        };
+        let (_, ring, layers) = board_hole("b", &id, &tented, &mask, 4);
+        let ring = ring.expect("a ring");
+        assert!((0..4).all(|l| ring.on(l, 4)));
+        assert_eq!(
+            (ring.mask, ring.openings.mask),
+            ([None, None], [None, None])
+        );
+        assert!(layers.len() == 4 && layers.iter().all(|(l, _, _)| l.starts_with("copper.")));
         let plain = crate::board::file::Hole {
             plated: false,
             pad_nm: None,

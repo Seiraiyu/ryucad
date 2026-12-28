@@ -27851,6 +27851,67 @@ fn a_write_removing_findings_past_the_cap_adds_none() {
     );
 }
 
+/// ryueda 25.B (Q2526): a tented hole's ring is copper on every layer
+/// under the mask, at format 4; the other holes' files keep every byte
+/// while one is added and deleted.
+#[test]
+fn a_tented_hole_opens_no_mask_and_leaves_the_other_holes_files() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "25,5", "--drill", "3.2", "--id", "plain",
+    ]);
+    p.ok(&[
+        "board", "hole", "add", "main", "--at", "25,15", "--drill", "0.3", "--plated", "--pad",
+        "0.8", "--id", "ring",
+    ]);
+    let files = || {
+        [&p.direct, &p.daemon].map(|top| {
+            ["plain", "ring"].map(|h| {
+                fs::read_to_string(top.join(format!("board/boards/main/holes/{h}.json"))).unwrap()
+            })
+        })
+    };
+    let was = files();
+    assert!(was[0][0].contains("\"format\": 1") && was[0][1].contains("\"format\": 3"));
+    let h = p.ok(&[
+        "board", "hole", "add", "main", "--at", "5,15", "--drill", "0.3", "--plated", "--pad",
+        "0.8", "--tented", "--id", "tent",
+    ]);
+    let hole = &h["holes"][0]["hole"];
+    assert_eq!(
+        (&hole["tented"], &hole["format"]),
+        (&json!(true), &json!(4))
+    );
+    assert_eq!(files(), was);
+    p.ok(&["board", "export", "main", "--out", "fab", "--allow-errors"]);
+    for top in [&p.direct, &p.daemon] {
+        let read = |f: &str| fs::read_to_string(top.join("board/fab").join(f)).unwrap();
+        let (copper, mask) = (read("main-copper-top.gtl"), read("main-mask-top.gts"));
+        let (ring, tent) = ("X25000000Y15000000D03", "X5000000Y15000000D03");
+        assert!(copper.contains(ring) && copper.contains(tent), "{copper}");
+        assert!(mask.contains(ring) && !mask.contains(tent), "{mask}");
+    }
+    p.ok(&["board", "hole", "delete", "main", "tent"]);
+    assert_eq!(files(), was);
+    let e = p.fails(
+        &[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            r#"[{"at":["5","5"],"drill":"3.2","tented":true}]"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "tented", "{e}");
+}
+
 /// #1383: a plated hole of no part: its ring on every layer, its net,
 /// its drill in the plated file, refused without a ring.
 #[test]

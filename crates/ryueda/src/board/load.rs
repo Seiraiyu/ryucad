@@ -831,6 +831,9 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
     if h.net.is_some() && !h.plated {
         out.push(invalid("only a plated hole has a net", "/net"));
     }
+    if h.tented && !h.plated {
+        out.push(invalid("only a plated hole's ring is tented", "/tented"));
+    }
     if out_of_range(&h.at) {
         out.push(range("/at"));
     }
@@ -974,6 +977,7 @@ mod tests {
             pad_nm: pad,
             net: net.map(Into::into),
             unused: Default::default(),
+            tented: false,
             mcad: None,
         };
         let pointers = |x: Hole| -> Vec<String> {
@@ -988,6 +992,9 @@ mod tests {
         assert_eq!(pointers(h(true, Some(3_200_000), None)), ["/pad_nm"]);
         assert_eq!(pointers(h(false, Some(6_000_000), None)), ["/pad_nm"]);
         assert_eq!(pointers(h(false, None, Some("rail:gnd"))), ["/net"]);
+        let tented = |x: Hole| Hole { tented: true, ..x };
+        assert!(pointers(tented(h(true, Some(6_000_000), None))).is_empty());
+        assert_eq!(pointers(tented(h(false, None, None))), ["/tented"]);
     }
 
     #[test]

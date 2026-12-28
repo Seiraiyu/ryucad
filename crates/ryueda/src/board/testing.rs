@@ -392,6 +392,24 @@ impl BoardShapes {
         pad: i64,
         net: Option<&str>,
     ) -> &mut Self {
+        self.ringed(hid, at, drill, pad, net, false)
+    }
+
+    /// [`Self::plated_hole`] of no net, its ring under the mask
+    /// (ryueda 25.B).
+    pub fn tented_hole(&mut self, hid: &str, at: (i64, i64), drill: i64, pad: i64) -> &mut Self {
+        self.ringed(hid, at, drill, pad, None, true)
+    }
+
+    fn ringed(
+        &mut self,
+        hid: &str,
+        at: (i64, i64),
+        drill: i64,
+        pad: i64,
+        net: Option<&str>,
+        tented: bool,
+    ) -> &mut Self {
         let h = super::file::Hole {
             at: [at.0, at.1],
             drill_nm: drill,
@@ -399,6 +417,7 @@ impl BoardShapes {
             pad_nm: Some(pad),
             net: net.map(Into::into),
             unused: Default::default(),
+            tented,
             mcad: None,
         };
         let n = self.n();
