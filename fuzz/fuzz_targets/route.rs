@@ -319,11 +319,36 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(measure::closer(&s(k - 1), &s(k), 150_000), Verdict::No);
                 }
             }
-            let nets: Vec<u32> = (40..40 + n as u32).collect();
+            // From 3, so the world's tracks from its second are the lanes'
+            // own, and where the ends lie on them they must stay.
+            let nets: Vec<u32> = (3..3 + n as u32).collect();
+            let holds: Vec<lanes::Hold> = from
+                .iter()
+                .chain(&to)
+                .zip(nets.iter().chain(&nets))
+                .map(|(&at, &net)| lanes::Hold { net, at, layers: vec![0, 1] })
+                .collect();
+            let under = |all: &[Movable<u32>], h: &lanes::Hold, l: usize| {
+                all.iter().any(|m| {
+                    m.net() == h.net
+                        && m.body(l).is_some_and(|b| {
+                            measure::within(&Body::point(h.at), &b, 0) != Verdict::No
+                        })
+                })
+            };
             if let Ok(got) =
-                lanes::lay(&paths, &nets, &widths, 0, mode, Caps::DEFAULT, &w, &F)
+                lanes::lay(&paths, &nets, &widths, 0, mode, Caps::DEFAULT, &holds, &w, &F)
             {
                 assert!(mode == Mode::Shove || got.shoved.is_empty());
+                let mut now = w.movable.clone();
+                for (was, m) in &got.shoved {
+                    *now.iter_mut().find(|x| x.key() == was.key()).unwrap() = m.clone();
+                }
+                for h in &holds {
+                    for l in 0..2 {
+                        assert!(!under(&w.movable, h, l) || under(&now, h, l), "{h:?}");
+                    }
+                }
                 for (k, l) in paths.iter().enumerate() {
                     for s in l.windows(2) {
                         let body = Body::stroke(s[0], s[1], widths[k]);

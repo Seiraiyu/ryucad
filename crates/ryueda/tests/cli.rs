@@ -16415,6 +16415,96 @@ fn board_lanes_says_which_part_was_refused() {
     assert_eq!(s["unplaced"], 0, "{s}");
 }
 
+/// #2169's review: a lane never pushes the track or via another lane's
+/// entry or exit joins (the entry was laid to where it had been, and
+/// answered ok). The band is refused, naming it; clear of it, the band
+/// lands and every end meets its anchor; and copper that is no lane's end
+/// is still pushed.
+#[test]
+fn board_lanes_never_pushes_a_lanes_own_end() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    p.ok(&[
+        "board", "track", "add", id, "--net", "gpio24", "--layer", "top", "--path", "25.6,16",
+        "26.6,17", "30,17", "31,16", "--id", "t24",
+    ]);
+    let ask = |from: &'static str, y: [&'static str; 2]| {
+        lanes_args(
+            &["gpio23", "gpio24"],
+            &[
+                "--from",
+                "31.2,17.2",
+                "--to",
+                "26,17.2",
+                "--from",
+                from,
+                "--to",
+                "26,17.8",
+                "--order",
+                "given",
+                "--pitch",
+                "0.6",
+                "--through",
+                y[0],
+                "--through",
+                y[1],
+                "--id",
+                "b",
+                "--dry-run",
+            ],
+        )
+    };
+    let near = ["30.9,17.5", "27,17.5"];
+    let e = p.fails(&ask("track/t24@30.4,16.6", near), "route_blocked", 1);
+    let d = &e["details"];
+    assert_eq!(d["by"], format!("{id}:track/t24"), "{e}");
+    assert_eq!(d["part"], "band", "{e}");
+    assert_eq!(d["net"], "gpio23", "{e}");
+    assert!(
+        d["fix"].as_str().unwrap().contains("own lanes end on"),
+        "{e}"
+    );
+    // An end elsewhere: the track is in the way, and is pushed.
+    let v = p.ok(&ask("31.2,17.8", near));
+    assert_eq!(
+        v["shoved"][0]["reference"],
+        format!("{id}:track/t24"),
+        "{v}"
+    );
+    // The band 0.3 mm higher clears it: the entry starts on it.
+    let v = p.ok(&ask("track/t24@30.4,16.6", ["30.9,17.8", "27,17.8"]));
+    assert!(v.get("shoved").is_none(), "{v}");
+    let entry = &v["lanes"][1]["entry"]["tracks"][0]["track"];
+    assert_eq!(
+        entry["points"][0],
+        json!([30_400_000, 16_600_000]),
+        "{entry}"
+    );
+    for f in v["drc"]["added"].as_array().unwrap() {
+        let at_t24 = f["refs"].to_string().contains("b-gpio24-in-0#start");
+        assert!(!at_t24, "the entry touches nothing: {f}");
+    }
+    // The same of a via, between the lanes, which would push it.
+    p.ok(&["board", "track", "delete", id, "t24"]);
+    p.ok(&[
+        "board",
+        "via",
+        "add",
+        id,
+        "--net",
+        "gpio24",
+        "--at",
+        "29,17.5",
+        "--id",
+        "v24",
+        "--allow-errors",
+    ]);
+    let e = p.fails(&ask("via/v24", near), "route_blocked", 1);
+    assert_eq!(e["details"]["by"], format!("{id}:via/v24"), "{e}");
+    let v = p.ok(&ask("31.2,17.8", near));
+    assert_eq!(v["shoved"][0]["reference"], format!("{id}:via/v24"), "{v}");
+}
+
 /// ryueda 24.B: a net with several open connections is asked which its
 /// lane joins, each listed as --from and --to read them.
 #[test]

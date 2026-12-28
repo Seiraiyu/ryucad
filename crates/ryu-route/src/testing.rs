@@ -59,6 +59,32 @@ impl Obstacles<u32> for Tracks {
     }
 }
 
+/// Movable tracks and vias, joined at their ends.
+pub struct Joined(pub Vec<Movable<u32>>);
+
+impl Obstacles<u32> for Joined {
+    fn near(&self, layer: usize, b: &Body, d: i64) -> Vec<Item<u32>> {
+        let mut out: Vec<Item<u32>> = self.0.iter().flat_map(|m| self.items_of(m)).collect();
+        out.retain(|i| i.layer == layer && measure::within(b, &i.body, d) != Verdict::No);
+        out.sort_by_key(|i| i.key);
+        out
+    }
+    fn movable(&self, key: &u32) -> Option<Movable<u32>> {
+        self.0.iter().find(|m| m.key() == key).cloned()
+    }
+    fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<u32>> {
+        self.0
+            .iter()
+            .filter(|m| {
+                matches!(m, Movable::Track { net: n, layer, .. }
+                    if *n == net && (span.0..=span.1).contains(layer))
+            })
+            .filter(|m| m.ends().contains(&at))
+            .cloned()
+            .collect()
+    }
+}
+
 /// A 0.2 mm track of `net` on layer 0 from x = 0 to 10 mm at `y`.
 pub fn flat_track(key: u32, net: u32, y: i64) -> Movable<u32> {
     Movable::Track {

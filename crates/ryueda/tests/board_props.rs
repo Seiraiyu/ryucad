@@ -3152,6 +3152,13 @@ fn lanes_add_no_drc_error() {
                         .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
                         .collect();
                     assert!(added.is_empty(), "seed {seed} {ask}: {added:?}");
+                    // Each lane joins its net's one open connection.
+                    if !free {
+                        for (net, _, _) in some {
+                            let open = c.conn.report.opens.iter().any(|o| &o.net == net);
+                            assert!(!open, "seed {seed} {ask}: {net} is still open");
+                        }
+                    }
                     let disk = ryueda::project::Project::load(d.path()).unwrap();
                     let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
                     assert_eq!(

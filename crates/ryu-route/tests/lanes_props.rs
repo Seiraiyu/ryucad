@@ -6,7 +6,7 @@
 
 use ryu_board::geom::{Point as P, orient};
 use ryu_copper::measure::{self, Body, Verdict};
-use ryu_route::lanes::{band, centreline, lay, order};
+use ryu_route::lanes::{Hold, ROW, band, centreline, lay, order};
 use ryu_route::leg::{Corners, Posture};
 use ryu_route::route::Mode;
 use ryu_route::shove::Caps;
@@ -37,6 +37,17 @@ impl Obstacles<u32> for W {
     }
     fn movable(&self, key: &u32) -> Option<Movable<u32>> {
         self.tracks.iter().find(|m| m.key() == key).cloned()
+    }
+    fn attached(&self, net: u32, at: P, span: (usize, usize)) -> Vec<Movable<u32>> {
+        self.tracks
+            .iter()
+            .filter(|m| {
+                matches!(m, Movable::Track { net: n, layer, .. }
+                    if *n == net && (span.0..=span.1).contains(layer))
+            })
+            .filter(|m| m.ends().contains(&at))
+            .cloned()
+            .collect()
     }
 }
 
@@ -136,7 +147,17 @@ fn run(seed: u64) -> String {
         Ok(o) => {
             for (i, &a) in o.iter().enumerate() {
                 for &b in &o[i + 1..] {
-                    assert!(s[a] >= s[b] && (e[a] >= e[b]), "seed {seed}: {o:?}");
+                    // Within the rows' tolerance, chained over the lanes.
+                    let row = |v: &[i128], x: P, y: P| {
+                        let d = y.minus(x);
+                        let r = i128::from(ROW) * n as i128;
+                        let off = v[b] - v[a];
+                        off <= 0 || off * off <= r * r * (d.0 * d.0 + d.1 * d.1)
+                    };
+                    assert!(
+                        row(&s, centre[0], centre[1]) && row(&e, centre[m - 2], centre[m - 1]),
+                        "seed {seed}: {o:?}"
+                    );
                 }
             }
         }
@@ -155,7 +176,7 @@ fn run(seed: u64) -> String {
         }
     };
     let nets: Vec<u32> = (1..=n as u32).collect();
-    let got = match lay(&lanes, &nets, &widths, 0, mode, Caps::DEFAULT, &w, &F) {
+    let got = match lay(&lanes, &nets, &widths, 0, mode, Caps::DEFAULT, &[], &w, &F) {
         Ok(g) => g,
         Err((k, why)) => {
             assert!(k < n);
@@ -238,4 +259,150 @@ fn lanes_hold_their_pitch_and_clear_and_are_alike_on_any_thread_count() {
     // Self-crossing centrelines fold; most don't cross.
     assert!(laid("Folded") * 2 < laid("Laid"), "{kinds:?}");
     assert!(laid("Shoved") >= 4, "{kinds:?}");
+}
+
+/// A band whose lanes end on copper of their own nets just beside it: a
+/// via, a track's end on a via, or a point along a track.
+fn ended(seed: u64) -> (&'static str, String) {
+    let mut r = rng(seed ^ 0xE17D);
+    let mut pick = |n: u64| (r() % n) as i64;
+    let n = 2 + pick(5) as usize;
+    let widths = vec![150_000; n];
+    let x = 3_000_000 + pick(6_000_000);
+    let points = [
+        P::new(0, 0),
+        P::new(x, pick(3) * 1_000_000 - 1_000_000),
+        P::new(x + 6_000_000, 0),
+    ];
+    let mode = [Mode::Shove, Mode::Walkaround, Mode::Strict][seed as usize % 3];
+    let centre = centreline(&points, Posture::Straight, Corners::Deg45);
+    let Ok(lanes) = band(&centre, &widths, 300_000, &|_, _| NEED) else {
+        return ("TooTight", String::new());
+    };
+    let nets: Vec<u32> = (1..=n as u32).collect();
+    // One to three pieces beside an outer lane, each of another lane's net,
+    // some of them where that net's entry or exit will join it.
+    let (mut copper, mut holds) = (Vec::new(), Vec::new());
+    for i in 0..1 + pick(3) as u32 {
+        let up = pick(2) == 0;
+        let l = if up { &lanes[0] } else { &lanes[n - 1] };
+        let out = if up { 1 } else { -1 };
+        let s = &l[pick(l.len() as u64 - 1) as usize..][..2];
+        let t = pick(1_000);
+        let on = |a: i64, b: i64| a + (b - a) / 1_000 * t;
+        let off = 250_000 + pick(500_000);
+        let at = P::new(on(s[0].x, s[1].x), on(s[0].y, s[1].y) + out * off);
+        let far = P::new(at.x + pick(2_000_000) - 1_000_000, at.y + out * 2_000_000);
+        // Never the outer lane's own net, which it wouldn't push.
+        let k = if up {
+            1 + pick(n as u64 - 1)
+        } else {
+            pick(n as u64 - 1)
+        };
+        let net = nets[k as usize];
+        let key = 10 * i;
+        copper.push(Movable::Track {
+            key,
+            net,
+            layer: 0,
+            pts: vec![at, far],
+            width: 150_000,
+            radius: 0,
+        });
+        copper.push(Movable::Via {
+            key: key + 1,
+            net,
+            at,
+            diameter: 500_000,
+            drill: 250_000,
+            span: (0, 1),
+            diameters: Vec::new(),
+        });
+        let mid = P::new((at.x + far.x) / 2, (at.y + far.y) / 2);
+        match pick(4) {
+            0 => {}
+            1 => holds.push(Hold {
+                net,
+                at: mid,
+                layers: vec![0],
+            }),
+            _ => holds.push(Hold {
+                net,
+                at,
+                layers: vec![0, 1],
+            }),
+        }
+    }
+    let w = W {
+        pads: Vec::new(),
+        tracks: copper,
+    };
+    let got = match lay(
+        &lanes,
+        &nets,
+        &widths,
+        0,
+        mode,
+        Caps::DEFAULT,
+        &holds,
+        &w,
+        &F,
+    ) {
+        Ok(g) => g,
+        Err((k, why)) => return ("Refused", format!("{k} {why:?}")),
+    };
+    // Every lane is joined end to end: its copper runs where it was asked,
+    // what its entry and exit go to is still there, and every track that
+    // ended on a via still does.
+    let mut now = w.tracks.clone();
+    for (was, m) in &got.shoved {
+        *now.iter_mut().find(|x| x.key() == was.key()).unwrap() = m.clone();
+    }
+    for (run, l) in got.runs.iter().zip(&lanes) {
+        assert_eq!(&run.pts, l, "seed {seed}");
+    }
+    for h in &holds {
+        for &l in &h.layers {
+            let under = |all: &[Movable<u32>]| {
+                all.iter().filter(|m| m.net() == h.net).any(|m| {
+                    m.body(l)
+                        .is_some_and(|b| measure::within(&Body::point(h.at), &b, 0) != Verdict::No)
+                })
+            };
+            assert!(under(&w.tracks), "seed {seed}: the seed's own ends");
+            assert!(under(&now), "seed {seed}: net {} left {:?}", h.net, h.at);
+        }
+    }
+    for pair in now.chunks(2) {
+        assert!(
+            pair[0].ends().contains(&pair[1].ends()[0]),
+            "seed {seed}: {pair:?}"
+        );
+    }
+    let how = match (holds.is_empty(), got.shoved.is_empty()) {
+        (true, _) => "Free",
+        (false, true) => "Ended",
+        (false, false) => "EndedShoved",
+    };
+    (how, format!("{:?}", got.shoved))
+}
+
+/// Whatever the mode, a band laid leaves every lane's ends where its entry
+/// and exit will be laid to (#2169's review: a lane once pushed another's
+/// own via or track from under its entry).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryu-route --release"
+)]
+fn a_band_laid_leaves_every_lane_joined_end_to_end() {
+    let mut kinds: std::collections::BTreeMap<&str, usize> = Default::default();
+    for seed in 0..3_072 {
+        *kinds.entry(ended(seed).0).or_default() += 1;
+    }
+    println!("ended bands: {kinds:?}");
+    let laid = |k: &str| kinds.get(k).copied().unwrap_or(0);
+    assert!(laid("Ended") >= 64, "{kinds:?}");
+    // Other copper is still pushed while the ends are held.
+    assert!(laid("EndedShoved") >= 32, "{kinds:?}");
 }

@@ -5,6 +5,8 @@
 //! would break it): it is laid where it lies, or pushes other nets'
 //! movable copper as one placed set, or is refused.
 
+use std::collections::BTreeSet;
+
 use ryu_board::geom::{Nm, Point, orient};
 use ryu_copper::measure::{self, Body, Verdict};
 
@@ -12,7 +14,7 @@ use crate::leg::{Corners, Posture, leg};
 use crate::route::{FixedOnly, Mode, Run};
 use crate::shove::{Caps, Pusher};
 use crate::walk::{Refusal, collisions};
-use crate::world::{Clearances, Movable, Obstacles, Placing, stroke_body};
+use crate::world::{Clearances, Item, Movable, Obstacles, Placing, stroke_body};
 
 /// The most lanes one band may have.
 pub const LANES_MAX: usize = 32;
@@ -99,6 +101,10 @@ pub fn band(
     Ok(lanes)
 }
 
+/// How far apart across a band two ends of one row may lie: the pads of a
+/// part turned off the axes are rounded to the nanometre each.
+pub const ROW: Nm = 1_000;
+
 /// The nets' order in a band along `centre`, left to right as their
 /// starts lie across its first segment, or alike there as their ends lie
 /// across the last; or every pair whose starts and ends lie in opposite
@@ -106,50 +112,58 @@ pub fn band(
 ///
 /// Pads in a row along the band lie alike across it: the start furthest
 /// back takes the lane furthest from the row, so the others come up
-/// inside it, and so the end furthest on. Still alike, as given.
+/// inside it, and so the end furthest on. Still alike, as given. Ends
+/// within [`ROW`] of the next across the band are one row.
 pub fn order(
     centre: &[Point],
     from: &[Point],
     to: &[Point],
 ) -> Result<Vec<usize>, Vec<(usize, usize)>> {
     let m = centre.len();
-    let left = |a: Point, b: Point, pts: &[Point]| -> Vec<i128> {
-        pts.iter().map(|&p| orient(a, b, p)).collect()
+    // Each end's row across its segment, 0 leftmost, and how far along the
+    // row it lies, signed so that the least goes leftmost.
+    let ranked = |a: Point, b: Point, pts: &[Point], sign: i128| -> Vec<(usize, i128)> {
+        let d = b.minus(a);
+        let len2 = d.0 * d.0 + d.1 * d.1;
+        // Whether an offset (times the segment's length) is within `n` rows'
+        // width.
+        let near = |off: i128, n: i128| {
+            let r = i128::from(ROW) * n;
+            off.checked_mul(off).is_some_and(|o| o <= r * r * len2)
+        };
+        let off: Vec<i128> = pts.iter().map(|&p| orient(a, b, p)).collect();
+        let mut by: Vec<usize> = (0..pts.len()).collect();
+        by.sort_by_key(|&i| (-off[i], i));
+        let mut out = vec![(0, 0); pts.len()];
+        let rows = by.chunk_by(|&i, &j| near(off[i] - off[j], 1));
+        for (rank, row) in rows.enumerate() {
+            // The side of the segment the row is on; none when along it.
+            let sum: i128 = row.iter().map(|&i| off[i]).sum();
+            let side = if near(sum, row.len() as i128) {
+                0
+            } else {
+                sum.signum()
+            };
+            for &i in row {
+                let v = pts[i].minus(a);
+                out[i] = (rank, -side * sign * (v.0 * d.0 + v.1 * d.1));
+            }
+        }
+        out
     };
-    let starts = left(centre[0], centre[1], from);
-    let ends = left(centre[m - 2], centre[m - 1], to);
+    let starts = ranked(centre[0], centre[1], from, 1);
+    let ends = ranked(centre[m - 2], centre[m - 1], to, -1);
     let n = from.len();
     let crossed: Vec<(usize, usize)> = (0..n)
         .flat_map(|i| (i + 1..n).map(move |j| (i, j)))
-        .filter(|&(i, j)| (starts[i] - starts[j]).signum() * (ends[i] - ends[j]).signum() < 0)
+        .filter(|&(i, j)| starts[i].0.cmp(&starts[j].0) == ends[j].0.cmp(&ends[i].0))
+        .filter(|&(i, j)| starts[i].0 != starts[j].0)
         .collect();
     if !crossed.is_empty() {
         return Err(crossed);
     }
-    // How far along the segment each lies, signed so that the least goes
-    // leftmost: `side` is which side of it the row is on.
-    let row = |a: Point, b: Point, pts: &[Point], side: &[i128], sign: i128| -> Vec<i128> {
-        let d = b.minus(a);
-        pts.iter()
-            .zip(side)
-            .map(|(p, s)| {
-                let v = p.minus(a);
-                let along = v.0 * d.0 + v.1 * d.1;
-                -s.signum() * sign * along
-            })
-            .collect()
-    };
-    let start_row = row(centre[0], centre[1], from, &starts, 1);
-    let end_row = row(centre[m - 2], centre[m - 1], to, &ends, -1);
     let mut out: Vec<usize> = (0..n).collect();
-    out.sort_by(|&i, &j| {
-        starts[j]
-            .cmp(&starts[i])
-            .then(ends[j].cmp(&ends[i]))
-            .then(start_row[i].cmp(&start_row[j]))
-            .then(end_row[i].cmp(&end_row[j]))
-            .then(i.cmp(&j))
-    });
+    out.sort_by_key(|&i| (starts[i].0, ends[i].0, starts[i].1, ends[i].1, i));
     Ok(out)
 }
 
@@ -162,9 +176,92 @@ pub struct Laid<K> {
     pub shoved: Vec<(Movable<K>, Movable<K>)>,
 }
 
+/// Where a lane's entry or exit will join its net: the band holds the
+/// net's copper there where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hold {
+    pub net: u32,
+    pub at: Point,
+    pub layers: Vec<usize>,
+}
+
+/// A world whose objects of `keys` don't move.
+struct Held<'a, K, O> {
+    base: &'a O,
+    keys: BTreeSet<K>,
+}
+
+impl<'a, K: Clone + Ord, O: Obstacles<K>> Held<'a, K, O> {
+    /// `base` with what lies at each of `holds` held: its net's movable
+    /// tracks and vias there, unless something of the net that never moves
+    /// is there on that layer too; and the vias a held track ends on, which would take
+    /// its end with them.
+    fn new(base: &'a O, holds: &[Hold]) -> Self {
+        let at = |net: u32, p: Point, layer: usize| -> Vec<Item<K>> {
+            let mut on = base.near(layer, &Body::point(p), 0);
+            on.retain(|it| it.net == Some(net));
+            on
+        };
+        let mut keys = BTreeSet::new();
+        for (h, layer) in holds
+            .iter()
+            .flat_map(|h| h.layers.iter().map(move |&l| (h, l)))
+        {
+            let movable: Option<Vec<Movable<K>>> = at(h.net, h.at, layer)
+                .iter()
+                .map(|it| base.movable(&it.key))
+                .collect();
+            // `None`: a pad, or a locked track or via.
+            for m in movable.into_iter().flatten() {
+                if let Movable::Track { net, layer, .. } = &m {
+                    for end in m.ends() {
+                        keys.extend(
+                            at(*net, end, *layer)
+                                .iter()
+                                .filter_map(|it| base.movable(&it.key))
+                                .filter(|v| matches!(v, Movable::Via { at, .. } if *at == end))
+                                .map(|v| v.key().clone()),
+                        );
+                    }
+                }
+                keys.insert(m.key().clone());
+            }
+        }
+        Held { base, keys }
+    }
+}
+
+impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Held<'_, K, O> {
+    fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>> {
+        let mut out = self.base.near(layer, body, d);
+        if !self.keys.is_empty() {
+            for it in out.iter_mut().filter(|it| !it.fixed) {
+                it.fixed = self.movable(&it.key).is_none();
+            }
+        }
+        out
+    }
+
+    fn movable(&self, key: &K) -> Option<Movable<K>> {
+        self.base
+            .movable(key)
+            .filter(|m| !self.keys.contains(m.key()))
+    }
+
+    fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<K>> {
+        self.base.attached(net, at, span)
+    }
+
+    fn items_of(&self, m: &Movable<K>) -> Vec<Item<K>> {
+        self.base.items_of(m)
+    }
+}
+
 /// `lanes` laid on `layer` as they lie, or the first lane that can't be
 /// and why. In shove mode other nets' movable copper is pushed out of the
-/// way by the whole band at once; otherwise the first obstacle refuses.
+/// way by the whole band at once, but for what lies at `holds` (the lanes'
+/// own ends, which their entries and exits are laid to afterwards);
+/// otherwise the first obstacle refuses.
 #[allow(clippy::too_many_arguments)]
 pub fn lay<K: Clone + Ord>(
     lanes: &[Vec<Point>],
@@ -173,10 +270,12 @@ pub fn lay<K: Clone + Ord>(
     layer: usize,
     mode: Mode,
     caps: Caps,
+    holds: &[Hold],
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> Result<Laid<K>, (usize, Refusal<K>)> {
     let shoving = mode == Mode::Shove;
+    let obstacles = &Held::new(obstacles, if shoving { holds } else { &[] });
     for (k, l) in lanes.iter().enumerate() {
         for s in l.windows(2) {
             let hit = if shoving {
@@ -252,7 +351,7 @@ pub fn lay<K: Clone + Ord>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{Flat, Pads, Tracks, flat_track, pad};
+    use crate::testing::{Flat, Joined, Pads, Tracks, flat_track, pad};
     use ryu_board::geom::Point as P;
 
     const W: Nm = 200_000;
@@ -348,6 +447,90 @@ mod tests {
     }
 
     #[test]
+    fn a_row_rounded_off_axis_is_one_row() {
+        // 1 nm across the band, against the ends' order: no crossing, and
+        // the row still nests; 2 µm is two rows.
+        let c = [mm(0.0, 0.0), mm(5.0, 0.0)];
+        let to = [mm(9.0, 3.0), mm(7.0, 3.0)];
+        let from = |dy: i64| [P::new(-1_000_000, -3_000_000 + dy), mm(-2.0, -3.0)];
+        for dy in [-1, 0, 1] {
+            assert_eq!(order(&c, &from(dy), &to), Ok(vec![1, 0]), "{dy}");
+            assert_eq!(order(&c, &to, &from(dy)), Ok(vec![0, 1]), "{dy}");
+        }
+        let apart = [mm(9.0, 3.0), P::new(7_000_000, 3_002_000)];
+        assert_eq!(order(&c, &from(2_000), &apart), Err(vec![(0, 1)]));
+        // A row along the band's own line has no side: as given.
+        let on = [P::new(-1_000_000, 1), P::new(-2_000_000, -1)];
+        assert_eq!(order(&c, &on, &on), Ok(vec![0, 1]));
+    }
+
+    /// Net 2's via at (5, 0.45) mm (key 100) with a track ending on it, and
+    /// a lane of net 1 at y = 0 pushing them down out of its way.
+    fn lane_past_a_via(holds: &[Hold]) -> Result<Laid<u32>, (usize, Refusal<u32>)> {
+        let at = mm(5.0, 0.45);
+        let w = Joined(vec![
+            Movable::Track {
+                key: 1,
+                net: 2,
+                layer: 0,
+                pts: vec![at, mm(5.0, 3.0)],
+                width: W,
+                radius: 0,
+            },
+            Movable::Via {
+                key: 100,
+                net: 2,
+                at,
+                diameter: 600_000,
+                drill: 300_000,
+                span: (0, 1),
+                diameters: Vec::new(),
+            },
+        ]);
+        let lanes = vec![
+            vec![mm(0.0, 0.0), mm(10.0, 0.0)],
+            vec![mm(0.0, -1.0), mm(10.0, -1.0)],
+        ];
+        lay(
+            &lanes,
+            &[1, 2],
+            &[W; 2],
+            0,
+            Mode::Shove,
+            Caps::DEFAULT,
+            holds,
+            &w,
+            &Flat(150_000),
+        )
+    }
+
+    #[test]
+    fn a_band_never_pushes_what_a_lane_ends_on() {
+        let at = mm(5.0, 0.45);
+        assert_eq!(lane_past_a_via(&[]).unwrap().shoved.len(), 2);
+        let hold = |at: P, layer: usize| {
+            [Hold {
+                net: 2,
+                at,
+                layers: vec![layer],
+            }]
+        };
+        // On the via; on the track, whose via would take its end along; and
+        // on the via's other layer.
+        for h in [hold(at, 0), hold(mm(5.0, 2.0), 0), hold(at, 1)] {
+            let (lane, e) = lane_past_a_via(&h).unwrap_err();
+            assert_eq!(lane, 0);
+            assert!(matches!(e, Refusal::Blocked { by: 100, .. }), "{e:?}");
+        }
+        // Another net's end, or one off the copper, holds nothing.
+        let mut other = hold(at, 0);
+        other[0].net = 1;
+        for h in [other, hold(mm(8.0, 3.0), 0)] {
+            assert_eq!(lane_past_a_via(&h).unwrap().shoved.len(), 2);
+        }
+    }
+
+    #[test]
     fn a_band_that_turns_back_ranks_by_each_ends_own_segment() {
         // Out along +x and back along -x: left is up, then down.
         let c = [mm(0.0, 0.0), mm(5.0, 0.0), mm(5.0, 5.0), mm(0.0, 5.0)];
@@ -374,6 +557,7 @@ mod tests {
                 0,
                 mode,
                 Caps::DEFAULT,
+                &[],
                 &w,
                 &Flat(150_000),
             )
@@ -402,6 +586,7 @@ mod tests {
             0,
             Mode::Shove,
             Caps::DEFAULT,
+            &[],
             &w,
             &Flat(150_000),
         )
@@ -424,6 +609,7 @@ mod tests {
             0,
             Mode::Walkaround,
             Caps::DEFAULT,
+            &[],
             &w,
             &Flat(150_000),
         )

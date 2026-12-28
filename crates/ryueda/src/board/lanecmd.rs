@@ -555,6 +555,24 @@ impl Band<'_> {
             .iter()
             .map(|l| world.net_or_new(&l.net))
             .collect();
+        // What the entries and exits will be laid to stays where it is.
+        let holds: Vec<lanes::Hold> = self
+            .lanes
+            .iter()
+            .zip(&rnets)
+            .filter_map(|(l, &net)| l.ends.as_ref().map(|(f, t)| (net, [f, t])))
+            .flat_map(|(net, ends)| {
+                ends.map(|a| lanes::Hold {
+                    net,
+                    at: a.at,
+                    layers: if a.layers.is_empty() {
+                        vec![self.layer]
+                    } else {
+                        a.layers.clone()
+                    },
+                })
+            })
+            .collect();
         let route_stage = crate::profile::stage("lanes.band");
         let laid = lanes::lay(
             self.paths,
@@ -563,6 +581,7 @@ impl Band<'_> {
             self.layer,
             self.mode,
             Caps::DEFAULT,
+            &holds,
             &world,
             &world,
         )
@@ -647,7 +666,7 @@ impl Band<'_> {
     fn band_refused(&self, e: Error, k: usize) -> Error {
         part(e, &self.lanes[k].net, "band").with(
             "fix",
-            "a band never goes round anything: move its waypoints, lay it on another --layer, or let it push (--mode shove)",
+            "a band never goes round anything, and never pushes what its own lanes end on: move its waypoints, lay it on another --layer, or let it push the rest (--mode shove)",
         )
     }
 
