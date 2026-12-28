@@ -2026,32 +2026,130 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
     (opens, shorts)
 }
 
-/// The texts drawn on copper layer `layer` of an imported board: each
-/// one's string, centre and character size, in its file's order by name.
-fn copper_texts(root: &Path, board: &str, layer: &str) -> Vec<(String, [i64; 2], [i64; 2])> {
-    let mut files: Vec<PathBuf> =
+type Rect = ryu_board::geom::Rect;
+
+fn grown(r: Rect, by: i64) -> Rect {
+    Rect {
+        min: r.min.offset(-by, -by),
+        max: r.max.offset(by, by),
+    }
+}
+
+fn meet(a: Rect, b: Rect) -> bool {
+    a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
+}
+
+/// Whether a zone's outline has any of `r` inside it: a corner in it, or
+/// an edge of it whose box meets `r`'s (at most too many).
+fn zone_meets(zone: &[[i64; 2]], r: Rect) -> bool {
+    inside(zone, r.min.x as f64, r.min.y as f64)
+        || zone.iter().zip(zone.iter().cycle().skip(1)).any(|(a, b)| {
+            let edge = Rect {
+                min: ryu_board::geom::Point::new(a[0].min(b[0]), a[1].min(b[1])),
+                max: ryu_board::geom::Point::new(a[0].max(b[0]), a[1].max(b[1])),
+            };
+            meet(edge, r)
+        })
+}
+
+/// Copper texts an import drew, one or several that run into each other.
+#[derive(Clone)]
+struct CopperText {
+    string: String,
+    char_h: i64,
+    /// Its ink's bounds as ryueda draws it.
+    drawn: Rect,
+    /// The layer's copper that is no board text: whose, and its pieces'
+    /// bounds.
+    beside: std::rc::Rc<Vec<(String, Vec<Rect>)>>,
+}
+
+impl CopperText {
+    /// The other copper with a piece whose bounds meet `r`.
+    fn others(&self, r: Rect) -> Vec<String> {
+        self.beside
+            .iter()
+            .filter(|(_, bs)| bs.iter().any(|b| meet(*b, r)))
+            .map(|(o, _)| o.clone())
+            .collect()
+    }
+}
+
+/// `texts` with those that lie within a third of a character of each other
+/// as one.
+fn joined(texts: &[CopperText]) -> Vec<CopperText> {
+    let mut out: Vec<CopperText> = Vec::new();
+    for t in texts {
+        let mut t = t.clone();
+        while let Some(k) = out
+            .iter()
+            .position(|o| meet(grown(o.drawn, o.char_h.min(t.char_h) / 3), t.drawn))
+        {
+            let o = out.remove(k);
+            t.string = format!("{} + {}", o.string, t.string);
+            t.char_h = t.char_h.min(o.char_h);
+            t.drawn = t.drawn.union(o.drawn);
+        }
+        out.push(t);
+    }
+    out
+}
+
+/// The texts an import drew on copper layer `layer` (`top`, `in1` …), by
+/// their files' names.
+fn copper_texts(root: &Path, board: &str, layer: &str) -> Vec<CopperText> {
+    let p = ryueda::project::Project::load(root).unwrap();
+    let files = &p.boards[&ryueda::id::Id::parse(board, "board").unwrap()];
+    let shapes = ryueda::board::shapes::build(&p, files).unwrap();
+    let layer = format!("copper.{layer}");
+    let none = Vec::new();
+    let list = shapes.layers.get(&layer).unwrap_or(&none);
+    let mut paths: Vec<PathBuf> =
         std::fs::read_dir(root.join("boards").join(board).join("drawings"))
             .into_iter()
             .flatten()
             .flatten()
             .map(|e| e.path())
             .collect();
-    files.sort();
-    files
-        .iter()
-        .map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap())
-        .filter(|d| d["type"] == "text" && d["layer"] == format!("copper.{layer}"))
-        .map(|d| {
-            let two = |k: &str| serde_json::from_value::<[i64; 2]>(d[k].clone()).unwrap();
-            assert_eq!(
-                d["rotation_mdeg"], 0,
-                "a turned copper text has no box here"
-            );
-            (
-                d["text"].as_str().unwrap().to_owned(),
-                two("at"),
-                two("size_nm"),
-            )
+    paths.sort();
+    let mut found = Vec::new();
+    for path in paths {
+        let d: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if d["type"] != "text" || d["layer"] != layer {
+            continue;
+        }
+        let id = path.file_stem().unwrap().to_str().unwrap();
+        let owner = format!("{board}:drawing/{id}");
+        let (_, s) = list.iter().find(|(o, _)| *o == owner).unwrap();
+        found.push((
+            owner,
+            d["text"].as_str().unwrap().to_owned(),
+            d["size_nm"][1].as_i64().unwrap(),
+            s.bounds().unwrap(),
+        ));
+    }
+    let beside = std::rc::Rc::new(
+        list.iter()
+            .filter(|(o, _)| found.iter().all(|(t, ..)| t != o))
+            .map(|(o, s)| {
+                let piece = |p: &ryu_board::shape::Part| {
+                    let one = ryu_board::shape::Shape {
+                        parts: vec![p.clone()],
+                        ..Default::default()
+                    };
+                    one.bounds().unwrap()
+                };
+                (o.clone(), s.parts.iter().map(piece).collect())
+            })
+            .collect::<Vec<_>>(),
+    );
+    found
+        .into_iter()
+        .map(|(_, string, char_h, drawn)| CopperText {
+            string,
+            char_h,
+            drawn,
+            beside: beside.clone(),
         })
         .collect()
 }
@@ -2441,44 +2539,85 @@ fn pinned_projects_against_kicad() {
                 }
             }
             // A copper text (#2052) is judged by its place, not its strokes:
-            // ryueda's stroke font isn't KiCad's. Its box, where ours is
-            // drawn, must hold ink of both, starting, topping and ending
-            // within a third of a character of each other; then the box is
-            // left out, so ink of a text outside it still fails below.
-            for (text, at, size) in copper_texts(&root, &board, &our_layer(layer)) {
-                let [tw, th] = ryueda::board::text::drawn_size(&text, size);
-                let (hw, hh) = ((tw + size[0]) / 2, (th + size[1]) / 2);
+            // ryueda's stroke font isn't KiCad's. Within ours as drawn,
+            // grown by a third of a character, no other copper of the
+            // board may lie, so all the ink there is the text's; ours and
+            // KiCad's must start, top and end within that third of each
+            // other. Only the box round both inks is then left out: ink of
+            // a text outside it still fails below. Texts ryueda draws into
+            // each other (its font is the wider) are judged as one.
+            let texts = copper_texts(&root, &board, &our_layer(layer));
+            let in_kicad = pcb
+                .graphics
+                .iter()
+                .filter(|(l, g)| l == layer && g.head() == Some("gr_text"))
+                .count();
+            if texts.len() != in_kicad {
+                failed.push(format!(
+                    "{name}: {layer}: {} copper texts of KiCad's {in_kicad}",
+                    texts.len()
+                ));
+            }
+            for t in joined(&texts) {
+                let third = t.char_h / 3;
+                let near = grown(t.drawn, third);
+                let mut others: Vec<String> = t.others(near);
+                others.extend(
+                    zones
+                        .iter()
+                        .filter(|z| zone_meets(z, near))
+                        .map(|_| "a zone".to_owned()),
+                );
                 let px = |x: i64| ((x - minx) as f64 / npp).max(0.0) as usize;
                 let py = |y: i64| ((maxy - y) as f64 / npp).max(0.0) as usize;
-                let cols = px(at[0] - hw)..px(at[0] + hw).min(w);
-                let rows = py(at[1] + hh)..py(at[1] - hh).min(h);
-                // Its ink's left, right, top and bottom, in mm of the board.
-                let mut ink = [None::<[f64; 4]>; 2];
-                for (r, ink) in [&mut ours, &mut theirs].into_iter().zip(&mut ink) {
-                    for y in rows.clone().filter(|y| *y < r.h) {
-                        for x in cols.clone().filter(|x| *x < r.w) {
-                            if !std::mem::take(&mut r.ink[y * r.w + x]) {
-                                continue;
+                // Each one's ink: its columns' and rows' least and most.
+                let ink = [&ours, &theirs].map(|r| {
+                    let mut b: Option<[usize; 4]> = None;
+                    for y in py(near.max.y)..=py(near.min.y).min(r.h - 1) {
+                        for x in px(near.min.x)..=px(near.max.x).min(r.w - 1) {
+                            if r.ink[y * r.w + x] {
+                                let b = b.get_or_insert([x, x, y, y]);
+                                *b = [b[0].min(x), b[1].max(x), b[2].min(y), b[3].max(y)];
                             }
-                            let (mx, my) = (
-                                (minx as f64 + (x as f64 + 0.5) * npp) / 1e6,
-                                (maxy as f64 - (y as f64 + 0.5) * npp) / 1e6,
-                            );
-                            let b = ink.get_or_insert([mx, mx, my, my]);
-                            *b = [b[0].min(mx), b[1].max(mx), b[2].max(my), b[3].min(my)];
                         }
                     }
-                }
-                println!("{name}: {layer}: text {text:?} left, right, top, bottom: {ink:.2?}");
-                let third = size[1] as f64 / 3e6;
-                let placed = matches!(ink, [Some(a), Some(b)]
-                    if [0, 2, 3].iter().all(|k| (a[*k] - b[*k]).abs() <= third));
-                if !placed {
+                    b
+                });
+                let mm = |n: usize| n as f64 * npp / 1e6;
+                println!(
+                    "{name}: {layer}: text {:?} judged by place: ours and KiCad's left, right, top, bottom in mm from the raster's corner: {:.2?}, allowed {:.2}",
+                    t.string,
+                    ink.map(|b| b.map(|b| b.map(mm))),
+                    third as f64 / 1e6
+                );
+                let ([Some(a), Some(b)], true) = (ink, others.is_empty()) else {
                     failed.push(format!(
-                        "{name}: {layer}: text {text:?} isn't where KiCad draws it: {ink:.2?}"
+                        "{name}: {layer}: text {:?}: ink {ink:?}, beside {others:?}",
+                        t.string
                     ));
+                    continue;
+                };
+                if [0, 2, 3]
+                    .iter()
+                    .any(|k| a[*k].abs_diff(b[*k]) as f64 * npp > third as f64)
+                {
+                    failed.push(format!(
+                        "{name}: {layer}: text {:?} isn't where KiCad draws it",
+                        t.string
+                    ));
+                    continue;
+                }
+                for r in [&mut ours, &mut theirs] {
+                    for y in a[2].min(b[2])..=a[3].max(b[3]) {
+                        let row = y * r.w;
+                        r.ink[row + a[0].min(b[0])..=row + a[1].max(b[1])].fill(false);
+                    }
                 }
             }
+            println!(
+                "{name}: {layer}: {} copper texts judged by place",
+                texts.len()
+            );
             let c = compare(&ours, &theirs);
             // Where they differ: ink only ours has and only KiCad's has,
             // each with its box in board millimetres.

@@ -283,5 +283,7 @@ Plan 1786, #2052.
 - **It is drilled as a mechanical hole**, not a `ViaDrill`, in the drill files: ryueda holds it as a hole.
 - **Its tenting is kept** (`tented`). A hole has one flag for both sides, so a via tented on one side only is tented on both and noted (`via.tenting`). KiCad's comes from the via's `(tenting …)`, else the board's. Altium's are the primitive's flag bits 0x20 (top) and 0x40 (bottom), checked against gbpp's and limesdr-usb's own mask Gerbers.
 - **KiCad's copper graphics are board drawings** on their own copper layer (`gr_text`, `gr_line`, `gr_arc`, `gr_circle`, `gr_rect`, `gr_poly`, `gr_curve`). One with a net of its own is kept without it and noted (`graphic.net`). A knocked-out text, a layer the board lacks and a shape ryueda doesn't draw are left out and said (`import_dropped`, reason `copper_graphic`).
-- **`KNOWN_GERBER` is empty**: every pinned KiCad board's copper is held to KiCad's own Gerbers.
+- **A KiCad text's last line break starts no line** (`kicad::footprint::drawn_text`): "LPDDR4 Test Board\n" laid out as two lines sat 0.71 mm above KiCad's.
+- **`KNOWN_GERBER` is empty**: every pinned KiCad board's copper is held to KiCad's own Gerbers, a copper text by its place only: its ink starts, tops and ends within a third of a character of KiCad's, no other copper may lie there, and the box round the two inks alone is left out.
+- **An imported copper text is drawn wider than in KiCad**, in ryueda's stroke font. Pours, DRC and the Gerbers all judge the ink ryueda draws, so a long text can reach copper, or another text, that it clears in KiCad (lpddr4-test-board's "Rev. 1.1.5" runs into "02/2024").
 - Altium's copper text is still skipped (#2175).
