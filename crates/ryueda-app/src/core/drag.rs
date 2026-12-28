@@ -15,7 +15,9 @@ pub const SNAP: f64 = 8.0;
 /// The most steps one `shift` takes.
 const MOST: u64 = 40;
 
-const GRID: i64 = ryusch::geom::GRID;
+/// The sheets' grid, nanometres: `ryusch`'s `GRID`, which the app's
+/// library doesn't depend on.
+const GRID: i64 = 1_270_000;
 
 /// Whether an owner of `kind` can be dragged: a part, a block's symbol or
 /// a port's flag. Wires, labels, rails, regions and notes can't.
@@ -224,6 +226,90 @@ impl Drag {
     }
 }
 
+/// How far a drag is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    /// The button is down.
+    Moving,
+    /// Dropped, these steps away; the daemon hasn't answered. With the
+    /// lasting instructions that held before.
+    Sent { steps: [i64; 2], held: Vec<String> },
+    /// Written as this block revision, whose sheet hasn't come yet.
+    Written { steps: [i64; 2], revision: Value },
+}
+
+/// The drag a window holds, from the press until the sheet drawn after its
+/// drop arrives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub drag: Drag,
+    pub phase: Phase,
+    /// Whether the parts are drawn where the drag has them. Not once a
+    /// newer sheet came before the drop's answer.
+    pub preview: bool,
+}
+
+/// What a scene's arrival does to a drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrived {
+    /// It goes on, over the new scene.
+    Goes,
+    /// It is over: its drop is drawn, or another sheet is.
+    Over,
+    /// It is over, since someone changed the sheet: said in a note.
+    Changed,
+}
+
+impl Held {
+    pub fn new(drag: Drag) -> Held {
+        Held {
+            drag,
+            phase: Phase::Moving,
+            preview: true,
+        }
+    }
+
+    /// The offset of a dropped drag; `None` while it moves.
+    pub fn dropped(&self) -> Option<[i64; 2]> {
+        match self.phase {
+            Phase::Moving => None,
+            Phase::Sent { steps, .. } | Phase::Written { steps, .. } => Some(steps),
+        }
+    }
+
+    /// The scene `sc` is about to replace the one the drag is drawn over.
+    pub fn arrived(&mut self, sc: &Scene) -> Arrived {
+        let same = Drag::of(sc, &self.drag.parts, self.drag.press).filter(|d| {
+            d.sheet == self.drag.sheet
+                && d.block == self.drag.block
+                && d.revision == self.drag.revision
+                && d.parts == self.drag.parts
+                && !sc.read_only()
+        });
+        match (same, &self.phase) {
+            // The same sheet asked again (its theme, a compare): its
+            // owners may be in another order.
+            (Some(d), _) => {
+                self.drag = d;
+                Arrived::Goes
+            }
+            (None, Phase::Moving)
+                if sc.block == self.drag.block
+                    && sc.sheet == self.drag.sheet
+                    && !sc.read_only() =>
+            {
+                Arrived::Changed
+            }
+            // The answer is still to come, and may be a refusal to say.
+            (None, Phase::Sent { .. }) => {
+                self.preview = false;
+                Arrived::Goes
+            }
+            (None, _) => Arrived::Over,
+        }
+    }
+}
+
 /// Whether a net's reference is a power rail's.
 fn rail(net: &str) -> bool {
     net.rsplit('/')
@@ -238,6 +324,11 @@ mod tests {
     use serde_json::json;
 
     const STEP: f64 = 1.27;
+
+    #[test]
+    fn the_grid_is_the_layout_engines() {
+        assert_eq!(GRID, ryusch::geom::GRID);
+    }
 
     /// A scene of parts, each `(owner reference, kind, pins)`, a pin `(x,
     /// y, net)` in grid steps.

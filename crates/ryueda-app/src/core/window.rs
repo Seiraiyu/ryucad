@@ -313,6 +313,8 @@ enum Why {
     LibFootprint(String),
     /// `release.list --part` of this project's own component.
     LibRelease(String),
+    /// `layout.place` of a drag's drop (ryueda 25.D).
+    Drop,
     Quiet,
 }
 
@@ -366,6 +368,9 @@ pub struct Window {
     pub frame_ref: Option<String>,
     pub selection: Vec<String>,
     pub hover: Option<String>,
+    /// Parts being dragged, or dropped and not drawn again yet (ryueda
+    /// 25.D).
+    pub drag: Option<crate::core::drag::Held>,
     select: Throttle,
     view: Throttle,
     /// The views this window sent with `view.set`.
@@ -587,6 +592,7 @@ impl Window {
             frame_ref: None,
             selection: Vec::new(),
             hover: None,
+            drag: None,
             select: Throttle::default(),
             view: Throttle::default(),
             sent: Sent::default(),
@@ -2369,6 +2375,132 @@ impl Window {
         self.ask_props();
     }
 
+    /// The person began to drag `part` from `press` (sheet millimetres):
+    /// it moves with every selected part, or alone, selected, when it
+    /// isn't one of them. A sheet that can't be written says why in a
+    /// note. Nothing starts while a drop waits for its sheet.
+    pub fn start_drag(&mut self, part: &str, press: P) {
+        use crate::core::drag::{Drag, Held, part_under};
+        if self.drag.is_some() {
+            return;
+        }
+        let Some(sc) = &self.scene else { return };
+        let why = if sc.read_only() || self.blink.read_only() || self.peek.is_some() {
+            Some("This sheet is read only: parts move on the working sheet")
+        } else if self.lost {
+            Some("Lost the daemon: parts move once it is found again")
+        } else if sc.stale || sc.invalid.is_some() || self.scene_error.is_some() {
+            Some("This sheet isn't current: lay it out first (ryueda layout), then drag")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            self.toasts.note(why, false, Instant::now());
+            return;
+        }
+        // A selected pin counts as its part.
+        let chosen: Vec<String> = self
+            .selection
+            .iter()
+            .filter_map(|r| part_under(sc, r).map(str::to_owned))
+            .collect();
+        let among = chosen.iter().any(|r| r == part);
+        let refs = if among { chosen } else { vec![part.to_owned()] };
+        let drag = Drag::of(sc, &refs, press);
+        if !among && drag.is_some() {
+            self.pick(Some(part.to_owned()), false);
+        }
+        self.drag = drag.map(Held::new);
+    }
+
+    /// The person let go, `steps` grid steps from the start: one write,
+    /// refused by the daemon when the sheet changed since the drag began.
+    /// Nothing is written at no offset.
+    pub fn drop_drag(&mut self, steps: [i64; 2]) {
+        use crate::core::drag::Phase;
+        let Some(h) = self.drag.as_mut().filter(|h| h.phase == Phase::Moving) else {
+            return;
+        };
+        let moves = h.drag.moves(steps);
+        if moves.is_empty() {
+            self.drag = None;
+            return;
+        }
+        let held = self
+            .instructions
+            .iter()
+            .filter(|i| i.state == "held")
+            .map(|i| i.id.clone())
+            .collect();
+        h.phase = Phase::Sent { steps, held };
+        let p = json!({
+            "block": h.drag.block,
+            "moves": moves,
+            "expected_revision": h.drag.revision,
+        });
+        self.send(req("layout.place", p), Why::Drop);
+    }
+
+    /// Esc, or the sheet left: the parts go back, the selection stays. A
+    /// drop already sent isn't taken back.
+    pub fn cancel_drag(&mut self) {
+        if self
+            .drag
+            .as_ref()
+            .is_some_and(|h| h.phase == crate::core::drag::Phase::Moving)
+        {
+            self.drag = None;
+        }
+    }
+
+    /// The daemon took a drop: the preview stays until its sheet comes,
+    /// and each lasting instruction the drop broke is named.
+    fn dropped(&mut self, v: &Value) {
+        use crate::core::drag::Phase;
+        let Some(h) = self.drag.as_mut() else { return };
+        let Phase::Sent { steps, held } = &h.phase else {
+            return;
+        };
+        let broken: Vec<String> = lists::instructions(v)
+            .into_iter()
+            .filter(|i| i.state == "not_held" && held.contains(&i.id))
+            .map(|i| i.text)
+            .collect();
+        if h.preview {
+            h.phase = Phase::Written {
+                steps: *steps,
+                revision: v["revision"].clone(),
+            };
+        } else {
+            // Its sheet, or a newer one, is drawn already.
+            self.drag = None;
+        }
+        if !broken.is_empty() {
+            self.toasts.note(
+                &format!("Moved; no longer held: {}", broken.join("; ")),
+                false,
+                Instant::now(),
+            );
+        }
+    }
+
+    /// `sc` is about to be shown: a drag goes on over it, or ends.
+    fn drag_over(&mut self, sc: &Scene) {
+        use crate::core::drag::Arrived;
+        match self.drag.as_mut().map(|h| h.arrived(sc)) {
+            None | Some(Arrived::Goes) => {}
+            Some(Arrived::Over) => self.drag = None,
+            Some(Arrived::Changed) => {
+                self.drag = None;
+                self.toasts.note(
+                    "This sheet was changed meanwhile: nothing was moved",
+                    false,
+                    Instant::now(),
+                );
+            }
+        }
+    }
+
     /// The person's filter, kept in their preferences; a failure to keep
     /// it is a toast, and the filter holds for this window anyway.
     pub fn set_filter(&mut self, f: crate::core::filter::Filter) {
@@ -2739,6 +2871,7 @@ impl Window {
             Event::Lost if !self.lost => {
                 self.lost = true;
                 self.pending.clear();
+                self.drag = None;
                 // What was asked is gone with the link.
                 self.changes_asked = false;
                 self.toasts.lost(Instant::now());
@@ -2780,6 +2913,11 @@ impl Window {
                         }
                         self.unloaded = crate::core::merge::manifest_record(&e);
                         self.scene_error = Some(e);
+                        self.drag = None;
+                    }
+                    Why::Drop => {
+                        self.drag = None;
+                        self.toasts.error("Move", &e, 0, now);
                     }
                     Why::Write(title) | Why::Comment(title) => self.toasts.error(title, &e, 0, now),
                     Why::BoardRules => self.rules.error = Some(e),
@@ -2916,6 +3054,7 @@ impl Window {
                 {
                     self.blink.commit = Some(c);
                 }
+                self.drag_over(&sc);
                 self.scene = Some(sc);
                 self.view.due();
                 self.ask_other_sheets();
@@ -2974,6 +3113,7 @@ impl Window {
                     self.instructions = lists::instructions(&v);
                 }
             }
+            Why::Drop => self.dropped(&v),
             Why::Activity => self.activity = lists::activity(&v),
             Why::Comments => self.comments.read(&v),
             Why::BoardRules => {
@@ -4328,6 +4468,221 @@ pub(crate) mod tests {
         assert_eq!(w.documents.selected.as_deref(), Some("t1"));
     }
 
+    /// ryueda 25.D: a window showing [`small`]'s sheet, r1 on it.
+    fn on_a_sheet() -> Window {
+        let mut w = Window::for_test();
+        w.answer_for_test("scene", crate::core::scene::tests::small());
+        w.sent_for_test();
+        w
+    }
+
+    fn placed(w: &mut Window) -> Vec<Value> {
+        w.sent_for_test()
+            .into_iter()
+            .filter(|a| a.method == "layout.place")
+            .map(|a| a.params)
+            .collect()
+    }
+
+    fn said(w: &Window) -> Vec<String> {
+        w.toasts
+            .shown()
+            .iter()
+            .map(|t| match &t.detail {
+                Some(d) => format!("{}: {d}", t.text),
+                None => t.text.clone(),
+            })
+            .collect()
+    }
+
+    /// [`small`] at another block revision.
+    fn small_at(revision: &str) -> Value {
+        let mut v = crate::core::scene::tests::small();
+        v["revisions"]["block/top"] = json!(revision);
+        v
+    }
+
+    #[test]
+    fn a_drop_is_one_place_at_the_revision_the_drag_began_on() {
+        use crate::core::drag::Phase;
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        assert_eq!(w.selection, ["top/r1"], "what moves is selected");
+        assert!(w.drag.is_some());
+        w.drop_drag([2, -3]);
+        let sent = w.sent_for_test();
+        let writes: Vec<&Asked> = sent
+            .iter()
+            .filter(|a| !["component.show", "layout.instructions"].contains(&a.method.as_str()))
+            .collect();
+        assert_eq!(writes.len(), 1, "one request: {sent:?}");
+        assert_eq!(writes[0].method, "layout.place");
+        assert_eq!(
+            writes[0].params,
+            json!({"block": "top", "moves": ["shift r1 right 2 alone", "shift r1 down 3 alone"],
+                   "expected_revision": "a"})
+        );
+        // Held in place till its sheet comes, and nothing else starts.
+        w.answer_for_test("layout.place", json!({"instructions": [], "revision": "b"}));
+        let h = w.drag.as_ref().expect("the preview stays");
+        assert!(
+            h.preview && matches!(&h.phase, Phase::Written { revision, .. } if revision == "b")
+        );
+        assert_eq!(h.dropped(), Some([2, -3]));
+        w.start_drag("top/r1", [5.0, 0.0]);
+        assert_eq!(w.drag.as_ref().unwrap().dropped(), Some([2, -3]));
+        // The old sheet asked again earlier doesn't end it; its own does.
+        w.ask_scene();
+        w.answer_for_test("scene", small_at("a"));
+        assert!(w.drag.is_some());
+        w.ask_scene();
+        w.answer_for_test("scene", small_at("b"));
+        assert!(w.drag.is_none());
+        assert!(said(&w).is_empty(), "{:?}", said(&w));
+    }
+
+    #[test]
+    fn a_drop_nowhere_and_esc_write_nothing_and_keep_the_selection() {
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.drop_drag([0, 0]);
+        assert!(w.drag.is_none());
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.cancel_drag();
+        assert!(w.drag.is_none());
+        w.drop_drag([1, 0]);
+        assert_eq!(placed(&mut w), Vec::<Value>::new());
+        assert_eq!(w.selection, ["top/r1"]);
+        // A drop already sent isn't taken back by Esc.
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.drop_drag([1, 0]);
+        w.cancel_drag();
+        assert!(w.drag.is_some());
+    }
+
+    #[test]
+    fn a_selected_pin_moves_its_part_and_the_selection_stays() {
+        let mut w = on_a_sheet();
+        w.pick(Some("top/r1/1".into()), false);
+        w.start_drag("top/r1", [0.0, 0.0]);
+        assert_eq!(w.drag.as_ref().unwrap().drag.parts, ["top/r1"]);
+        assert_eq!(w.selection, ["top/r1/1"]);
+    }
+
+    #[test]
+    fn a_refused_drop_goes_back_and_says_why() {
+        for (code, message) in [
+            (Code::LayoutRule, "r1 would overlap u1"),
+            (Code::Conflict, "block top changed since revision a"),
+        ] {
+            let mut w = on_a_sheet();
+            w.start_drag("top/r1", [5.0, 0.0]);
+            w.drop_drag([1, 0]);
+            w.refuse_for_test("layout.place", Error::new(code, message));
+            assert!(w.drag.is_none());
+            assert_eq!(said(&w), [format!("Move: {message}")]);
+            assert_eq!(w.selection, ["top/r1"]);
+        }
+    }
+
+    #[test]
+    fn a_sheet_changed_under_a_drag_ends_it() {
+        // While moving: with a note, nothing sent.
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.ask_scene();
+        w.answer_for_test("scene", small_at("z"));
+        assert!(w.drag.is_none());
+        assert_eq!(
+            said(&w),
+            ["This sheet was changed meanwhile: nothing was moved"]
+        );
+        w.drop_drag([1, 0]);
+        assert_eq!(placed(&mut w), Vec::<Value>::new());
+        // The same revision drawn again (its theme): it goes on.
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.ask_scene();
+        w.answer_for_test("scene", small_at("a"));
+        assert!(w.drag.is_some());
+        // Another sheet: over, nothing to say.
+        let mut other = small_at("a");
+        other["sheet"] = json!("s2");
+        w.ask_scene();
+        w.answer_for_test("scene", other);
+        assert!(w.drag.is_none());
+        assert!(said(&w).is_empty());
+        // Between the drop and its answer: the new sheet is shown as it
+        // is, and the refusal still said.
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.drop_drag([1, 0]);
+        w.ask_scene();
+        w.answer_for_test("scene", small_at("z"));
+        assert!(!w.drag.as_ref().unwrap().preview);
+        w.refuse_for_test("layout.place", Error::new(Code::Conflict, "changed"));
+        assert_eq!(said(&w), ["Move: changed"]);
+        assert!(w.drag.is_none());
+        // Or accepted, its sheet having come first.
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.drop_drag([1, 0]);
+        w.ask_scene();
+        w.answer_for_test("scene", small_at("y"));
+        w.answer_for_test("layout.place", json!({"instructions": [], "revision": "y"}));
+        assert!(w.drag.is_none());
+    }
+
+    #[test]
+    fn a_sheet_that_cannot_be_written_starts_no_drag_and_says_why() {
+        let starts = |w: &mut Window| {
+            w.start_drag("top/r1", [5.0, 0.0]);
+            assert_eq!(w.selection, Vec::<String>::new());
+            (w.drag.is_some(), said(w).join("|"))
+        };
+        for (key, value, says) in [
+            ("stale", json!(true), "isn't current"),
+            ("invalid", json!({"message": "m"}), "isn't current"),
+            ("commit", json!("c0ffee"), "read only"),
+        ] {
+            let mut v = small_at("a");
+            v[key] = value;
+            let mut w = Window::for_test();
+            w.answer_for_test("scene", v);
+            let (on, why) = starts(&mut w);
+            assert!(!on && why.contains(says), "{key}: {why}");
+        }
+        let mut w = on_a_sheet();
+        w.handle(Event::Lost);
+        assert!(!starts(&mut w).0);
+        // Lost under a drag, or its sheet not drawn: the parts go back.
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.handle(Event::Lost);
+        assert!(w.drag.is_none());
+        let mut w = on_a_sheet();
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.ask_scene();
+        w.refuse_for_test("scene", Error::new(Code::NotFound, "gone"));
+        assert!(w.drag.is_none());
+    }
+
+    #[test]
+    fn a_drop_names_the_lasting_instructions_it_broke() {
+        let list = |beside: &str| {
+            json!({"instructions": [
+                {"id": "i1", "text": "beside R1 U1 left", "state": beside, "refs": []},
+                {"id": "i2", "text": "align R1 R2", "state": "held", "refs": []},
+                {"id": "i3", "text": "near C1 U1", "state": "not_held", "refs": []}
+            ], "revision": "b"})
+        };
+        let mut w = on_a_sheet();
+        w.instructions = lists::instructions(&list("held"));
+        w.start_drag("top/r1", [5.0, 0.0]);
+        w.drop_drag([4, 0]);
+        w.answer_for_test("layout.place", list("not_held"));
+        assert_eq!(said(&w), ["Moved; no longer held: beside R1 U1 left"]);
+    }
+
     #[test]
     fn every_request_the_window_sends_parses() {
         for (m, p) in [
@@ -4346,6 +4701,11 @@ pub(crate) mod tests {
             ("check", json!({"offline": true})),
             ("activity.log", json!({"limit": ACTIVITY})),
             ("layout.instructions", json!({"block": "top"})),
+            // ryueda 25.D: a drag's drop.
+            (
+                "layout.place",
+                json!({"block": "top", "moves": ["shift r1 right 2 alone"], "expected_revision": "a"}),
+            ),
             ("block.show", json!({"block": "top"})),
             ("component.show", json!({"component": "top/r1"})),
             ("libcomp.show", json!({"libcomp": "r_100k"})),
