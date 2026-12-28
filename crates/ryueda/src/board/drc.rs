@@ -1087,8 +1087,9 @@ pub(crate) fn subject_of<'a>(
             Key::Via(id, _) | Key::ViaDrill(id) => Some(format!("{board}:via/{id}")),
             Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
             Key::Drawing { id, .. } => Some(format!("{board}:drawing/{id}")),
+            // Every piece of a fill is its pour (ryueda 27.A).
+            Key::Pour { id, .. } => Some(format!("{board}:pour/{id}")),
             Key::Hole(id) => Some(format!("{board}:hole/{id}")),
-            Key::Pour { .. } => None,
         }
     };
     let name = c.built.layer_name(l);

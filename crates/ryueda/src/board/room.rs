@@ -68,7 +68,8 @@ pub struct Rooms {
 
 /// The rooms each item of a board lies in, by the item's reference: a
 /// part by its owner (`<board>:<label>`), a pad, track or via by its own
-/// (`<board>:track/<id>`). Built once a check; empty on a board with no
+/// (`<board>:track/<id>`), and a pour by its (`<board>:pour/<id>`), every
+/// piece of its fill together. Built once a check; empty on a board with no
 /// rooms.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Membership {
@@ -217,6 +218,47 @@ pub fn membership(s: &BoardShapes) -> Membership {
                 _ => [true, true],
             };
             judge(g.reference.clone(), &g.shape, sides);
+        }
+    }
+    // A pour's fill (ryueda 27.A): in a room when every piece of it is,
+    // touching when any is.
+    for f in &s.pours {
+        let sides = match f.layer {
+            0 => [true, false],
+            l if l + 1 >= n => [false, true],
+            _ => [true, true],
+        };
+        let mut got = Rooms::default();
+        for (r, a) in &areas {
+            if f.regions.is_empty() || !holds_sides(r, sides) {
+                continue;
+            }
+            let (mut inside, mut touching) = (true, false);
+            for p in &f.regions {
+                if !inside && touching {
+                    break;
+                }
+                if !a.near(p) {
+                    inside = false;
+                    continue;
+                }
+                let b = Body::of_shape(p, &opts);
+                if inside && a.holds(&b) {
+                    touching = true;
+                } else {
+                    inside = false;
+                    touching = touching || a.touches(&b);
+                }
+            }
+            if inside {
+                got.inside.push(r.id.clone());
+            }
+            if touching {
+                got.touching.push(r.id.clone());
+            }
+        }
+        if !got.touching.is_empty() {
+            out.by.insert(format!("{board}:pour/{}", f.id), got);
         }
     }
     out
@@ -520,6 +562,122 @@ mod tests {
         let f = crate::board::drc::clearance(&conn, &rules, Scope::All);
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!(f[0].details["rule"], "rule:hv");
+    }
+
+    /// ryueda 27.A: a pour is in the rooms its fill is in, and its
+    /// clearances follow them. The gap it is filled with doesn't yet
+    /// (#2216), so a wider rule finds its neighbours too close.
+    #[test]
+    fn a_pour_is_in_the_rooms_its_fill_is_in() {
+        use crate::board::file::{Contour, Op};
+        use crate::board::pour::{Pour, fill_all};
+        let mut s = board(40 * MM, 20 * MM);
+        s.room(
+            "hv",
+            (0, 0, 20 * MM, 20 * MM),
+            json!({"everything": true}),
+            false,
+        );
+        // Filled in several tiles each: wholly in the room, across its
+        // edge, and outside it, each with a track of another net beside.
+        let pour = |x0: i64, x1: i64| Pour {
+            whole: false,
+            contour: Some(Contour {
+                start: [x0, 2 * MM],
+                edges: [[x1, 2 * MM], [x1, 14 * MM], [x0, 14 * MM], [x0, 2 * MM]]
+                    .map(|to| Op::Line { to })
+                    .to_vec(),
+            }),
+            islands: crate::board::pour::Islands::Keep,
+            ..Pour::whole("gnd", CopperLayer::Top)
+        };
+        for (id, x) in [("tin", 2 * MM), ("tacross", 17 * MM), ("tout", 30 * MM)] {
+            let y = 8 * MM;
+            s.track(
+                id,
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x + MM, y), (x + 5 * MM, y)],
+            );
+        }
+        let id = |x: &str| crate::id::Id::parse(x, "pour").unwrap();
+        s.pours = fill_all(
+            &[
+                (id("in"), pour(MM, 14 * MM)),
+                (id("across"), pour(16 * MM, 26 * MM)),
+                (id("out"), pour(28 * MM, 38 * MM)),
+            ],
+            &s,
+            &rules_for(json!({}), &[]),
+            &crate::board::preset::JLC_2L,
+            &[],
+        );
+        assert!(s.pours.iter().all(|p| p.regions.len() > 1), "in tiles");
+        let m = membership(&s);
+        let rooms = |r: &str| m.by.get(r).cloned().unwrap_or_default();
+        assert_eq!(rooms("b:pour/in").inside, ["hv"]);
+        assert_eq!(rooms("b:pour/in").touching, ["hv"]);
+        assert!(rooms("b:pour/across").inside.is_empty());
+        assert_eq!(rooms("b:pour/across").touching, ["hv"]);
+        assert_eq!(rooms("b:pour/out"), Rooms::default());
+
+        // Both rules, by what a plane or a pour is: the whole pour's is
+        // asked against a pad or a via.
+        let found = |s: &BoardShapes, scope: &serde_json::Value, set: &str| -> Vec<String> {
+            let mut rules = rules_for(
+                json!({"scoped": {"x": {"priority": 1,
+                    "scope": {"all": [{"kind": "pour"}, scope]}, "set": {set: MM}}}}),
+                &[],
+            );
+            rules.rooms = std::sync::Arc::new(membership(s));
+            let conn = crate::board::connect::connect("b", s);
+            let mut v: Vec<String> = crate::board::drc::clearance(&conn, &rules, Scope::All)
+                .into_iter()
+                .flat_map(|f| f.refs)
+                .filter_map(|r| r.strip_prefix("b:pour/").map(str::to_owned))
+                .collect();
+            v.sort();
+            v
+        };
+        for (scope, want) in [
+            (json!({"region": "hv"}), &["in"][..]),
+            (json!({"not": {"region": "hv"}}), &["across", "out"]),
+            (json!({"touching": "hv"}), &["across", "in"]),
+            (json!({"not": {"touching": "hv"}}), &["out"]),
+        ] {
+            assert_eq!(found(&s, &scope, "clearance_nm"), want, "{scope}");
+        }
+
+        // A plane inside one room and across the edge of another.
+        let mut s = board(40 * MM, 20 * MM);
+        let all = json!({"everything": true});
+        s.room("half", (0, 0, 20 * MM, 20 * MM), all.clone(), false)
+            .room("wide", (-MM, -MM, 41 * MM, 21 * MM), all, false)
+            .via("v", "sig", (9 * MM, 9 * MM), 300 * UM, 600 * UM);
+        s.pours = fill_all(
+            &[(
+                id("plane"),
+                Pour {
+                    islands: crate::board::pour::Islands::Keep,
+                    ..Pour::whole("gnd", CopperLayer::Top)
+                },
+            )],
+            &s,
+            &rules_for(json!({}), &[]),
+            &crate::board::preset::JLC_2L,
+            &[],
+        );
+        for (scope, holds) in [
+            (json!({"region": "wide"}), true),
+            (json!({"not": {"region": "wide"}}), false),
+            (json!({"region": "half"}), false),
+            (json!({"touching": "half"}), true),
+            (json!({"not": {"touching": "half"}}), false),
+        ] {
+            let got = found(&s, &scope, "plane_clearance_nm");
+            assert_eq!(got.len(), usize::from(holds), "{scope}: {got:?}");
+        }
     }
 
     #[test]
