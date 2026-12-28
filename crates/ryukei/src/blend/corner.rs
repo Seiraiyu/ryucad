@@ -195,7 +195,7 @@ fn centre(offsets: &[Surface], start: Point3, scale: f64) -> Option<Point3> {
 
 /// The sphere about `centre` through the feet, with its seam opposite
 /// them and its poles square to the direction they lie in.
-fn sphere(centre: Point3, radius: f64, feet: &[Point3; 3]) -> Option<Surface> {
+pub(super) fn sphere(centre: Point3, radius: f64, feet: &[Point3; 3]) -> Option<Surface> {
     let m = feet
         .iter()
         .fold(Vector3::ZERO, |acc, &f| acc + (f - centre))
