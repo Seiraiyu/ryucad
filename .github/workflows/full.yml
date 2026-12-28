@@ -77,7 +77,7 @@ jobs:
           save-if: false
       - if: runner.os == 'Linux'
         name: a software graphics adapter (lavapipe) for ryucad-app's tests, and Xvfb for its window
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
       - if: matrix.part == 1
         run: cargo fmt --all --check
       - if: matrix.part == 1
@@ -978,7 +978,7 @@ jobs:
       - if: runner.os == 'Linux'
         name: the desktop entry and MIME type the installer registers
         run: |
-          sudo apt-get update && sudo apt-get install -y desktop-file-utils libxml2-utils
+          sh scripts/apt-install.sh desktop-file-utils libxml2-utils
           desktop-file-validate packaging/linux/ryucad.desktop
           xmllint --noout packaging/linux/ryucad.xml
           desktop-file-validate packaging/linux/ryueda.desktop
@@ -993,7 +993,7 @@ jobs:
           osacompile -o "$RUNNER_TEMP/ryuplm.app" packaging/macos/ryuplm.applescript
       - if: runner.os == 'Linux'
         name: a software graphics adapter for the app's smoke run
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - name: ryueda's smoke test
         shell: bash
         run: |
