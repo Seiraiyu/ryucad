@@ -140,6 +140,9 @@ invalid_param exit 1 "Invalid param"
   allowed arr The values the parameter takes.
   findings arr The symbol lint findings a part made in one call would add (`libcomp create --from`, #1593).
   needs_review arr What a part made in one call leaves for a person to check, each with its `reason`.
+  net str The net at fault (`board lanes`, ryueda 24.B).
+  nets arr The two neighbouring lanes' nets that need more pitch (ryueda 24.B).
+  at arr The corner a band can't turn, [x, y] nm (ryueda 24.B).
 
 duplicate_id exit 1 "Duplicate ID"
   id str The ID already taken.
@@ -1747,18 +1750,24 @@ route_blocked exit 1 "Route blocked"
   searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A).
   shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`.
   vias arr The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference.
+  net str The lane's net, when `board lanes` was refused (ryueda 24.B).
+  part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
   sides arr The two equally short ways round it, as point lists.
   at arr Where the choice is, [x, y] nm.
   fix str What settles it.
+  net str The lane's net, when `board lanes` was refused (ryueda 24.B).
+  part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
 
 route_no_room exit 1 "Route no room"
   blocked_by str What blocked the nearest candidate.
   searched_nm num How far from the target was searched, in nanometres.
   rule str The routing-layers rule that leaves the end out, by its source (ryueda 16.F).
   allowed arr The layers that rule routes the net on (ryueda 16.F).
+  net str The lane's net, when `board lanes` was refused (ryueda 24.B).
+  part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
 
 route_net_mismatch exit 1 "Route net mismatch"
   anchor str The anchor.
@@ -1768,6 +1777,9 @@ route_net_mismatch exit 1 "Route net mismatch"
 route_crosses exit 1 "Route crosses"
   by str The track the new copper crosses, by its board reference.
   fix str What would resolve it.
+  net str The lane's net, when `board lanes` was refused (ryueda 24.B).
+  part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  pairs arr The nets whose lanes would cross, two by two (`board lanes`, ryueda 24.B).
 
 board_layer_empty exit 1 "Board layer empty"
   layer str The empty copper layer.

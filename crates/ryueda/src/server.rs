@@ -3117,6 +3117,17 @@ fn dispatch(
             expected_revision,
             ..
         } => crate::board::tunecmd::tune(session, &board, &ask, expected_revision.as_deref()),
+        Request::BoardLanes {
+            board,
+            ask,
+            expected_revision,
+            ..
+        } => crate::board::lanecmd::lanes(
+            session,
+            &board,
+            &serde_json::to_value(&ask.0).expect("inputs serialize"),
+            expected_revision.as_deref(),
+        ),
         Request::BoardPair {
             board,
             ask,
