@@ -1810,6 +1810,9 @@ pub fn severable() -> Vec<String> {
         .collect()
 }
 
+/// The `smd_to_corner` of a board whose rules say none.
+pub const SMD_TO_CORNER_NM: i64 = 200_000;
+
 /// How far a setting honours a scope (#2214).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Honours {
@@ -3487,7 +3490,7 @@ impl Rules {
     }
 
     /// Sets a subject's rooms from the check's membership, by the item's
-    /// reference (ryueda 16.E); none on a board with no rooms.
+    /// reference (ryueda 16.E), once a check has worked it out.
     pub fn in_rooms<'a>(&'a self, s: &mut crate::query::Subject<'a>, reference: &str) {
         let f = &*self.facts;
         if f.asks_in_pour {
@@ -3503,7 +3506,7 @@ impl Rules {
         {
             s.via_styles = Some(f.via_styles.get(reference).map_or(&[][..], Vec::as_slice));
         }
-        if self.rooms.is_empty() {
+        if !self.rooms.known {
             return;
         }
         let r = self.rooms.by.get(reference);
@@ -4136,7 +4139,7 @@ impl Rules {
     pub fn smd_to_corner_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
         let (value, source) = self
             .level_of(s, |x| x.smd_to_corner_nm)
-            .unwrap_or((200_000, "ryueda".into()));
+            .unwrap_or((SMD_TO_CORNER_NM, "ryueda".into()));
         (value > 0).then_some(Resolved { value, source })
     }
 

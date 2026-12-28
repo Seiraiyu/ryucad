@@ -4162,3 +4162,789 @@ fn carry(
     p.with_writes(&src, &paths, &Default::default(), &ryueda::pin::NoPins)
         .unwrap()
 }
+
+/// A file of the buck's board, as JSON without what every file starts with.
+fn bare(files: &std::collections::BTreeMap<String, Vec<u8>>, k: &str) -> serde_json::Value {
+    let mut v: serde_json::Value = serde_json::from_slice(&files[k]).unwrap();
+    let o = v.as_object_mut().unwrap();
+    o.remove("format");
+    o.remove("kind");
+    v
+}
+
+fn put(
+    files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    path: String,
+    kind: &str,
+    mut v: serde_json::Value,
+) {
+    v["format"] = serde_json::json!(ryueda::conn::format_of(kind, &v));
+    v["kind"] = serde_json::json!(kind);
+    files.insert(path, ryueda::canonical::to_string(&v).into_bytes());
+}
+
+/// Rules strict enough that the buck breaks most of what an edit keeps,
+/// some of them scoped by a room or a pour (ryueda 27.A). No creepage:
+/// every check judges it whole, so nothing of it is kept, and it takes most
+/// of a second here.
+fn strict_rules(r: &mut u64) -> serde_json::Value {
+    use serde_json::json;
+    const MM: i64 = 1_000_000;
+    let settings = [
+        ("clearance_nm", json!(400_000)),
+        ("track_width_nm", json!(MM)),
+        ("hole_clearance_nm", json!(MM)),
+        ("edge_clearance_nm", json!(2 * MM)),
+        (
+            "clearance_by",
+            json!({"track/track": MM, "smd_pad/track": MM, "track/via": MM}),
+        ),
+        (
+            "same_net",
+            json!({"smd_pad/smd_pad": 3 * MM, "smd_pad/via": MM, "via/via": MM}),
+        ),
+        ("via_in_pad", json!("forbidden")),
+        ("mask", json!({"expansion_nm": 200_000})),
+        ("mask", json!({"expansion_nm": -50_000})),
+        ("paste", json!({"margin_nm": 50_000})),
+        ("mask_sliver_min_nm", json!(MM)),
+        ("silk_to_mask_nm", json!(MM)),
+        ("connect", json!({"spokes": 2, "gap_nm": 300_000})),
+        ("plane_clearance_nm", json!(400_000)),
+        ("plane_neck_min_nm", json!(500_000)),
+        ("via_mask", json!("tented")),
+        ("vias_max", json!(1)),
+        ("stub_max_nm", json!(1)),
+        ("orientations", json!([0, 90_000])),
+        ("sides", json!(["top"])),
+        ("smd_to_plane_max_nm", json!(500_000)),
+        ("silk_to_via_nm", json!(2 * MM)),
+        ("silk_to_silk_nm", json!(2 * MM)),
+        ("silk_to_edge_nm", json!(3 * MM)),
+        (
+            "silk_text",
+            json!({"height_min_nm": 5 * MM, "stroke_min_nm": MM}),
+        ),
+        ("designator_orientation", json!("two")),
+        ("return_path", json!("error")),
+        ("return_stitch_max_nm", json!(MM)),
+        ("acute_angle_min_mdeg", json!(100_000)),
+        ("copper_sliver_min_nm", json!(MM / 2)),
+        ("layer_pairs", json!([["top", "in1"]])),
+        ("smd_to_corner_nm", json!(2 * MM)),
+        ("smd_neck", json!({"width_max_ppm": 200_000})),
+        (
+            "smd_entry",
+            json!({"sides": "ends", "corners": "forbid", "angle": "axis"}),
+        ),
+        (
+            "smd_entry",
+            json!({"sides": "any", "corners": "allow", "angle": "any"}),
+        ),
+        (
+            "component_spacing",
+            json!({"side_nm": 2 * MM, "end_nm": 2 * MM, "side_end_nm": 2 * MM}),
+        ),
+        ("under_parts", json!("forbid")),
+        (
+            "via_styles",
+            json!([{"id": "a", "drill_nm": 900_000, "diameter_nm": 1_500_000}]),
+        ),
+        ("layers_allowed", json!(["bottom"])),
+        ("corners", json!({"style": "90"})),
+        ("via_stub_max_nm", json!(100_000)),
+        ("testpoint_pads", json!({"kind": "via"})),
+        ("testpoint", json!({"size_min_nm": 2 * MM})),
+        ("impedance_tolerance_ppm", json!(1000)),
+    ];
+    let scopes = [
+        json!({"region": "a"}),
+        json!({"touching": "a"}),
+        json!({"in_pour": true}),
+        json!({"not": {"region": "a"}}),
+        json!({"not": {"in_pour": true}}),
+        json!({"net": "*GND*"}),
+        json!({"everything": true}),
+    ];
+    let mut v = json!({"defaults": {}, "scoped": {}, "classes": {"power": {
+        "clearance_nm": 200_000, "track_width_nm": 1_000_000}}});
+    for (k, x) in &settings {
+        match board_gen::next(r) % 6 {
+            0 => v["defaults"][*k] = x.clone(),
+            n @ 1..=3 => {
+                let scope = &scopes[(board_gen::next(r) % scopes.len() as u64) as usize];
+                v["scoped"][format!("{}{n}", k.replace('_', "-"))] =
+                    json!({"priority": n, "scope": scope, "set": {*k: x}});
+            }
+            _ => {}
+        }
+    }
+    // Splits are judged where a return path is asked for and nothing near
+    // stitches it.
+    if board_gen::next(r).is_multiple_of(3) {
+        v["defaults"]["return_path"] = json!("error");
+        v["defaults"]["return_stitch_max_nm"] = json!(1_000);
+    }
+    v
+}
+
+/// What the buck's session property does in one step (ryueda 27.A).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    /// Its copper or a part moved, or copper of no net.
+    Board,
+    /// A pin, a part or a value.
+    Design,
+    Room,
+    Rules,
+    /// A footprint's courtyard, silk or pads.
+    Footprint,
+    /// Tracks of a net that meet at a point, one more or one less.
+    Joint,
+    /// A pour's outline, reaching or leaving what is in it.
+    Pour,
+    /// A part turned or put on the other side.
+    Turned,
+    /// A part not fitted, a net renamed, put in another class or given an
+    /// impedance.
+    Named,
+    /// A via's drill, ring or span.
+    Via,
+    Keepout,
+    /// A track that enters a pad askew or takes the long way round.
+    Track,
+    /// The stackup's core, thicker or of a material nobody states.
+    Stackup,
+    Lint,
+    Undo,
+    Redo,
+    /// A request that writes nothing.
+    Dry,
+    /// The same request, writing.
+    Written,
+    /// A file gone, the board read without it, and put back.
+    Missing,
+}
+
+/// One step's edit of the files; the steps that aren't one do nothing.
+fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mut u64) {
+    use serde_json::{Value, json};
+    const MM: i64 = 1_000_000;
+    let b = format!("boards/{}", buck_board::BOARD);
+    let at = |n: usize, r: &mut u64| (board_gen::next(r) % n.max(1) as u64) as usize;
+    let of = |files: &std::collections::BTreeMap<String, Vec<u8>>, dir: &str| -> Vec<String> {
+        files
+            .keys()
+            .filter(|k| k.starts_with(dir))
+            .cloned()
+            .collect()
+    };
+    let rect = |(x0, y0): (i64, i64), (x1, y1): (i64, i64)| {
+        let edges: Vec<Value> = [[x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+            .iter()
+            .map(|to| json!({"type": "line", "to": to}))
+            .collect();
+        json!({"start": [x0, y0], "edges": edges})
+    };
+    let some = |r: &mut u64| {
+        let (x, y) = (at(28, r) as i64 * MM, at(12, r) as i64 * MM);
+        let (w, h) = (2 + at(14, r) as i64, 2 + at(8, r) as i64);
+        ((x, y), (x + w * MM, y + h * MM))
+    };
+    match t {
+        Turn::Board => rearrange(files, r),
+        Turn::Design => rewire(files, r),
+        Turn::Room => {
+            let path = format!("{b}/rooms/{}.json", ["a", "a", "b"][at(3, r)]);
+            if files.contains_key(&path) && at(4, r) == 0 {
+                files.remove(&path);
+                return;
+            }
+            let (p, q) = some(r);
+            let of = ["C*", "R*", "none"][at(3, r)];
+            let v = json!({"contour": rect(p, q), "strict": at(2, r) == 0,
+                "parts": {"part": of}});
+            put(files, path, ryueda::board::file::ROOM_KIND, v);
+        }
+        Turn::Rules => {
+            let v = strict_rules(r);
+            put(files, format!("{b}/rules.json"), "ryueda.board-rules", v);
+        }
+        Turn::Footprint => {
+            let all = of(files, "library/footprints/");
+            let path = all[at(all.len(), r)].clone();
+            let mut v = bare(files, &path);
+            match at(6, r) {
+                // No courtyard at all, then one that isn't closed.
+                0 => {
+                    v["graphics"]
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|_, g| !g["layer"].as_str().unwrap_or("").starts_with("courtyard"));
+                }
+                1 => {
+                    v["graphics"]["g1"] = json!({"layer": "courtyard.top", "type": "line",
+                        "start": [-MM, MM], "end": [MM, -MM], "width_nm": 50_000});
+                }
+                2 => {
+                    let use_ = ["forbidden", "none"][at(2, r)];
+                    for pad in v["pads"].as_object_mut().unwrap().values_mut() {
+                        pad["paste"] = json!(use_);
+                    }
+                }
+                3 => {
+                    let w = (1 + at(3, r) as i64) * MM;
+                    v["graphics"]["g1"] = json!({"layer": "courtyard.top", "type": "rect",
+                        "start": [-w, w], "end": [w, -w], "width_nm": 50_000});
+                }
+                4 => {
+                    let w = (1 + at(3, r) as i64) * MM;
+                    v["graphics"]["sk"] = json!({"layer": "silk.top", "type": "line",
+                        "start": [-w, 0], "end": [w, 0], "width_nm": 150_000});
+                }
+                _ => {
+                    for pad in v["pads"].as_object_mut().unwrap().values_mut() {
+                        if let Some(x) = pad["size"][0].as_i64() {
+                            pad["size"][0] =
+                                json!((x + 100_000 * (at(3, r) as i64 - 1)).max(700_000));
+                        }
+                    }
+                }
+            }
+            put(files, path, "ryueda.footprint", v);
+        }
+        Turn::Joint => {
+            // Up to four tracks from one of two points, so the one between
+            // two others comes and goes.
+            let n = at(8, r);
+            let path = format!("{b}/tracks/fan{n}.json");
+            if files.contains_key(&path) && at(2, r) == 0 {
+                files.remove(&path);
+                return;
+            }
+            let from = [[26 * MM, 13 * MM], [6 * MM, 3 * MM]][n / 4];
+            let (dx, dy) = [(4, 0), (4, 1), (3, 3), (0, 2)][n % 4];
+            let v = json!({"layer": "bottom", "net": "comp", "width_nm": 200_000,
+                "points": [from, [from[0] + dx * MM, from[1] + dy * MM / 2]]});
+            put(files, path, "ryueda.track", v);
+        }
+        Turn::Pour => {
+            let path = format!(
+                "{b}/pours/{}.json",
+                ["extra", "half", "v3v3_top", "gnd_top"][at(4, r)]
+            );
+            if files.contains_key(&path) && at(4, r) == 0 {
+                files.remove(&path);
+                return;
+            }
+            let (p, q) = some(r);
+            // `half` splits the ground plane the tracks on top return by.
+            let (net, layer) = match path.rsplit('/').next().unwrap() {
+                "extra.json" => ("rail:gnd", "bottom"),
+                "half.json" => ("rail:v3v3", "in1"),
+                "v3v3_top.json" => ("rail:v3v3", "top"),
+                _ => ("rail:gnd", "top"),
+            };
+            let v = json!({"layer": layer, "net": net, "contour": rect(p, q), "priority": 1 + at(3, r)});
+            let mut v = v;
+            if layer == "in1" {
+                // It joins no pad, and splits the plane all the same.
+                v["islands"] = json!("keep");
+            }
+            put(files, path, "ryueda.pour", v);
+        }
+        Turn::Turned => {
+            let all = of(files, &format!("{b}/placements/"));
+            if all.is_empty() {
+                return;
+            }
+            let path = all[at(all.len(), r)].clone();
+            let mut v = bare(files, &path);
+            if at(2, r) == 0 {
+                v["rotation_mdeg"] = json!([90_000, 180_000, 270_000, 45_000][at(4, r)]);
+            } else if v["side"] == "bottom" {
+                v.as_object_mut().unwrap().remove("side");
+            } else {
+                v["side"] = json!("bottom");
+            }
+            put(files, path, "ryueda.placement", v);
+        }
+        Turn::Named => match at(5, r) {
+            0 => {
+                let all = of(files, "blocks/buck/components/");
+                let path = all[at(all.len(), r)].clone();
+                let mut v = bare(files, &path);
+                v["dnp"] = json!(v["dnp"] != json!(true));
+                put(files, path, "ryueda.component", v);
+            }
+            1 => {
+                let all = of(files, "blocks/buck/nets/");
+                let path = all[at(all.len(), r)].clone();
+                let mut v = bare(files, &path);
+                v["name"] = json!(format!("NET{}", at(40, r)));
+                put(files, path, "ryueda.net", v);
+            }
+            2 | 3 => {
+                let id = ["comp", "vsns", "buck_en", "boot"][at(4, r)];
+                let path = format!("blocks/buck/nets/{id}.json");
+                let mut v = bare(files, &path);
+                v["impedance"] = json!(["50 Ohm", "5 Ohm", "400 Ohm", "80 Ohm"][at(4, r)]);
+                put(files, path, "ryueda.net", v);
+            }
+            _ => {
+                let mut all = of(files, "blocks/buck/nets/");
+                all.extend(of(files, "rails/"));
+                let path = all[at(all.len(), r)].clone();
+                let kind = if path.starts_with("rails/") {
+                    "ryueda.rail"
+                } else {
+                    "ryueda.net"
+                };
+                let mut v = bare(files, &path);
+                if v.as_object_mut().unwrap().remove("class").is_none() {
+                    v["class"] = json!("power");
+                }
+                put(files, path, kind, v);
+            }
+        },
+        Turn::Via => {
+            let all = of(files, &format!("{b}/vias/"));
+            if all.is_empty() {
+                return;
+            }
+            let path = all[at(all.len(), r)].clone();
+            let mut v = bare(files, &path);
+            let drill = [100_000, 200_000, 300_000][at(3, r)];
+            v["drill_nm"] = json!(drill);
+            v["diameter_nm"] = json!(drill + [50_000, 200_000, 400_000][at(3, r)]);
+            if at(3, r) == 0 {
+                v["from"] = json!("top");
+                v["to"] = json!("in1");
+            }
+            put(files, path, "ryueda.via", v);
+        }
+        Turn::Keepout => {
+            let path = format!("{b}/keepouts/k{}.json", at(2, r));
+            if files.contains_key(&path) && at(3, r) == 0 {
+                files.remove(&path);
+                return;
+            }
+            let (p, q) = some(r);
+            let keeps = [
+                json!(["copper"]),
+                json!(["vias", "holes"]),
+                json!(["tracks", "pads"]),
+                json!(["placements"]),
+                json!(["pours"]),
+            ];
+            let layers = [json!(["all"]), json!(["top"])][at(2, r)].clone();
+            let v = json!({"contour": rect(p, q), "layers": layers, "keeps": keeps[at(5, r)]});
+            put(files, path, "ryueda.keepout", v);
+        }
+        Turn::Track => {
+            let askew = at(2, r) == 0;
+            let path = format!("{b}/tracks/{}.json", if askew { "askew" } else { "long" });
+            if files.remove(&path).is_some() {
+                return;
+            }
+            let v = if askew {
+                json!({"layer": "top", "net": "ph", "width_nm": 250_000,
+                    "points": [[14_775_000, 12_300_000], [16_500_000, 12_800_000]]})
+            } else {
+                // From C5's pad to C6's, the long way.
+                let wide = [250_000, 6 * MM][at(2, r)];
+                let mut points = vec![[21_625_000, 7_300_000], [21_625_000, MM]];
+                // In teeth, sometimes.
+                if at(2, r) == 0 {
+                    for k in 1..8 {
+                        let y = MM + 400_000 * (k % 2);
+                        let x = 21_625_000 - 160_000 * k;
+                        points.extend([[x, points[points.len() - 1][1]], [x, y]]);
+                    }
+                }
+                points.extend([
+                    [20_175_000, points[points.len() - 1][1]],
+                    [20_175_000, 7_300_000],
+                ]);
+                files.remove(&format!("{b}/tracks/5d5zfq2aya.json"));
+                if wide > MM {
+                    // Wider than any model of a line's impedance holds for.
+                    let net = "blocks/buck/nets/comp.json".to_owned();
+                    let mut v = bare(files, &net);
+                    v["impedance"] = json!("50 Ohm");
+                    put(files, net, "ryueda.net", v);
+                }
+                json!({"layer": "top", "net": "comp",
+                    "width_nm": wide,
+                    "points": points})
+            };
+            put(files, path, "ryueda.track", v);
+        }
+        Turn::Stackup => {
+            let path = format!("{b}/board.json");
+            let mut v = bare(files, &path);
+            if !v["stackup"].is_object() {
+                let st = ryueda::board::stackup::even(&ryueda::board::preset::JLC_2L, 4);
+                v["stackup"] = serde_json::to_value(st.unwrap()).unwrap();
+            }
+            let l = (v["stackup"]["layers"].as_array_mut().unwrap().iter_mut())
+                .find(|l| l["kind"] == "dielectric")
+                .unwrap();
+            if at(2, r) == 0 {
+                l["thickness_nm"] = json!(l["thickness_nm"].as_i64().unwrap() + 50_000);
+            } else if l.as_object_mut().unwrap().remove("er_ppm").is_none() {
+                l["er_ppm"] = json!(4_400_000);
+            } else {
+                // A material the presets don't know either.
+                l["material"] = json!("something");
+            }
+            put(files, path, "ryueda.board", v);
+        }
+        Turn::Lint => {
+            let v = json!({"params": {
+                "pcb_idiom_apart": {"reach_nm": (1 + at(4, r) as i64) * MM / 2, "crystal_reach_nm": MM / 2},
+                "pcb_decap_far": {"loop_max_nm": (1 + at(4, r) as i64) * MM},
+                "pcb_offaxis_entry": {"off_max_mdeg": 1_000 * (1 + at(5, r))},
+                "pcb_designator_far": {"reach_nm": at(3, r) as i64 * MM},
+            }});
+            let mut v = v;
+            v["format"] = json!(ryueda::board::lint::FORMAT);
+            v["kind"] = json!(ryueda::board::lint::KIND);
+            files.insert(
+                format!("{b}/lint.json"),
+                ryueda::canonical::to_string(&v).into_bytes(),
+            );
+        }
+        Turn::Undo | Turn::Redo | Turn::Dry | Turn::Written | Turn::Missing => {}
+    }
+}
+
+/// A request that edits the buck: a part moved, a track or a via deleted.
+fn asked(files: &std::collections::BTreeMap<String, Vec<u8>>, r: &mut u64) -> serde_json::Value {
+    use serde_json::json;
+    let b = buck_board::BOARD;
+    let kind = ["placements", "tracks", "vias"][(board_gen::next(r) % 3) as usize];
+    let dir = format!("boards/{b}/{kind}/");
+    let ids: Vec<&str> = files
+        .keys()
+        .filter_map(|k| k.strip_prefix(&dir)?.strip_suffix(".json"))
+        .collect();
+    let id = ids
+        .get((board_gen::next(r) % ids.len().max(1) as u64) as usize)
+        .copied()
+        .unwrap_or("none");
+    match kind {
+        "placements" => json!({"method": "board.place", "params": {"board": b,
+            "ref": format!("supply:{id}"),
+            "at": [format!("{}mm", 2 + board_gen::next(r) % 28), format!("{}mm", 2 + board_gen::next(r) % 12)]}}),
+        "tracks" => json!({"method": "board.track.delete", "params": {"board": b, "tracks": [id]}}),
+        _ => json!({"method": "board.via.delete", "params": {"board": b, "vias": [id]}}),
+    }
+}
+
+/// A session kept through any sequence of steps says of its board what a
+/// new session says, finding by finding (ryueda 27.A): the buck on disk
+/// under strict rules, some scoped by room and by pour, its board, rooms,
+/// rules, footprints and design edited, by hand and by request, undone and
+/// redone, dry runs between, and files that go missing and come back.
+#[test]
+fn a_session_says_what_a_fresh_one_says() {
+    let (seeds, steps) = if let Ok(n) = std::env::var("RYUEDA_SEEDS") {
+        (n.parse().unwrap(), 40)
+    } else if cfg!(debug_assertions) {
+        (2, 8)
+    } else {
+        (20, 40)
+    };
+    let first: u64 = std::env::var("RYUEDA_SEED").map_or(0, |s| s.parse().unwrap());
+    // A thread a seed, each run on that one: seeds share nothing, and a
+    // check spread over a shared pool waits on the others' work.
+    let next = std::sync::atomic::AtomicU64::new(first);
+    let ran = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
+            scope.spawn(|| {
+                let one = rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .unwrap();
+                loop {
+                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if seed >= first + seeds {
+                        return;
+                    }
+                    let got = one.install(|| session_run(seed, steps));
+                    ran.lock().unwrap().push((seed, got));
+                }
+            });
+        }
+    });
+    let mut ran = ran.into_inner().unwrap();
+    ran.sort_by_key(|(seed, _)| *seed);
+    let ran: Vec<Ran> = ran.into_iter().map(|(_, r)| r).collect();
+    let stale: Vec<&str> = ran.iter().filter_map(|r| r.stale.as_deref()).collect();
+    let mut turns: std::collections::BTreeMap<Turn, usize> = Default::default();
+    let mut seen: std::collections::BTreeMap<String, [usize; 3]> = Default::default();
+    for r in &ran {
+        for (t, n) in &r.turns {
+            *turns.entry(*t).or_default() += n;
+        }
+        for (c, n) in &r.seen {
+            let s = seen.entry(c.clone()).or_default();
+            (0..3).for_each(|i| s[i] += n[i]);
+        }
+    }
+    println!("steps that changed the board's files or answer: {turns:?}");
+    for (c, n) in &seen {
+        println!("{c} came, went, stayed: {n:?}");
+    }
+    assert!(
+        stale.is_empty(),
+        "{} of {seeds}:\n{}",
+        stale.len(),
+        stale.join("\n")
+    );
+    if (seeds, steps, first) != (32, 40, 0) {
+        return;
+    }
+    // A property that never reaches a rule says nothing of it: over these
+    // seeds a finding of every rule an edit keeps comes, goes, and stands
+    // across a step that changed others.
+    let unreached: Vec<String> = (drc::kept_codes().iter())
+        .map(|c| format!("{c:?}"))
+        .filter(|c| seen.get(c).is_none_or(|n| n.contains(&0)))
+        .collect();
+    assert!(unreached.is_empty(), "not reached: {unreached:?}");
+    // And everything those rules read is changed, by the steps that move it:
+    // an input added to the table is added here.
+    use Turn::*;
+    let moves = |input: &str| -> &[Turn] {
+        match input {
+            "OwnCopper" => &[Board, Via, Track],
+            "OwnArt" => &[Footprint, Turned],
+            "Joints" => &[Joint],
+            "Chain" => &[Board, Track, Joint],
+            "Nearby" => &[Board, Keepout, Turned],
+            "Pours" | "Islands" | "InPour" => &[Pour],
+            "NetCopper" => &[Board, Track, Design],
+            "Rooms" => &[Room],
+            "Rules" => &[Rules, Lint, Stackup, Named],
+            "Served" => &[Design],
+            other => panic!("which steps change {other}?"),
+        }
+    };
+    for input in drc::kept_reads() {
+        for t in moves(&input) {
+            let n = turns.get(t).copied().unwrap_or(0);
+            assert!(n >= 5, "{input} by {t:?} only {n} times");
+        }
+    }
+    for t in [Undo, Dry, Written, Missing] {
+        assert!(turns.get(&t).is_some_and(|n| *n >= 5), "{t:?}: {turns:?}");
+    }
+}
+
+/// What a seed's run did.
+#[derive(Default)]
+struct Ran {
+    /// Where the kept session first differed from a new one.
+    stale: Option<String>,
+    /// The steps that did something.
+    turns: std::collections::BTreeMap<Turn, usize>,
+    /// How often findings of each code came, went, and stayed across a
+    /// step that changed another finding.
+    seen: std::collections::BTreeMap<String, [usize; 3]>,
+}
+
+fn session_run(seed: u64, steps: u32) -> Ran {
+    use ryueda::board::live::said;
+    use ryueda::session::Session;
+    use std::collections::{BTreeMap, BTreeSet};
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/buck-board");
+    let id = ryueda::id::Id::parse(buck_board::BOARD, "board").unwrap();
+    let d = tempfile::tempdir().unwrap();
+    copy_tree(&fixture, d.path());
+    let root = d.path().join("board");
+    let sync = |old: &BTreeMap<String, Vec<u8>>, new: &BTreeMap<String, Vec<u8>>| {
+        for rel in old.keys().filter(|k| !new.contains_key(*k)) {
+            std::fs::remove_file(root.join(rel)).unwrap();
+        }
+        for (rel, bytes) in new.iter().filter(|(k, v)| old.get(*k) != Some(*v)) {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    };
+    // What a session says of the board, or the error it can't be checked
+    // for; and its findings by ID.
+    type Told = (String, BTreeMap<String, String>);
+    let told = |s: &mut Session| -> Told {
+        if !s.project().boards.contains_key(&id) {
+            return ("no board".to_owned(), Default::default());
+        }
+        match s.board_check(&id) {
+            Ok(c) => {
+                let all = c.findings.iter().chain(c.lint.iter().map(|f| &**f));
+                (
+                    said(&c),
+                    all.map(|f| (f.id.clone(), format!("{:?}", f.code)))
+                        .collect(),
+                )
+            }
+            Err(e) => (format!("{:?}: {}", e.code, e.message), Default::default()),
+        }
+    };
+    let mut r = seed ^ 0x7365_7373;
+    let mut files = board_gen::files(&root);
+    let was = files.clone();
+    turn(&mut files, Turn::Rules, &mut r);
+    turn(&mut files, Turn::Room, &mut r);
+    turn(&mut files, Turn::Lint, &mut r);
+    sync(&was, &files);
+    let mut kept = Session::open(&root).unwrap();
+    let mut ran = Ran::default();
+    let (_, mut before) = told(&mut kept);
+    let (mut undo, mut redo) = (Vec::new(), Vec::new());
+    let mut log = Vec::new();
+    for step in 0..steps {
+        use Turn::*;
+        const TURNS: [Turn; 36] = [
+            Board, Board, Board, Board, Design, Design, Room, Room, Rules, Rules, Footprint,
+            Footprint, Joint, Joint, Joint, Pour, Pour, Pour, Turned, Turned, Named, Named, Named,
+            Lint, Undo, Undo, Redo, Dry, Dry, Written, Missing, Via, Via, Keepout, Track, Stackup,
+        ];
+        let t = TURNS[(board_gen::next(&mut r) % 36) as usize];
+        log.push(t);
+        let old = files.clone();
+        let ask = |s: &mut Session, r: &mut u64, dry: bool| {
+            let mut call = asked(&old, r);
+            call["params"]["dry_run"] = serde_json::json!(dry);
+            call["params"]["allow_errors"] = serde_json::json!(true);
+            let method = call["method"].as_str().unwrap();
+            let call = ryueda::proto::Call::from_rpc(method, Some(call["params"].clone())).unwrap();
+            ryueda::server::answer(s, None, None, call, &Default::default())
+        };
+        let mut did = false;
+        match t {
+            Undo => {
+                if let Some(f) = undo.pop() {
+                    redo.push(std::mem::replace(&mut files, f));
+                }
+            }
+            Redo => {
+                if let Some(f) = redo.pop() {
+                    undo.push(std::mem::replace(&mut files, f));
+                }
+            }
+            Dry => {
+                did = ask(&mut kept, &mut r, true).is_ok();
+                assert_eq!(board_gen::files(&root), files, "a dry run wrote");
+            }
+            Written => {
+                did = ask(&mut kept, &mut r, false).is_ok();
+                files = board_gen::files(&root);
+                if files != old {
+                    undo.push(old.clone());
+                    redo.clear();
+                }
+            }
+            Missing => {
+                let all: Vec<&String> = (files.keys())
+                    .filter(|k| k.ends_with(".json") && k.contains('/'))
+                    .collect();
+                let gone = all[(board_gen::next(&mut r) % all.len() as u64) as usize].clone();
+                let mut without = files.clone();
+                without.remove(&gone);
+                sync(&files, &without);
+                kept.refresh_changes().unwrap();
+                let (a, b) = (told(&mut kept), told(&mut Session::open(&root).unwrap()));
+                sync(&without, &files);
+                did = true;
+                if a.0 != b.0 {
+                    ran.stale = Some(differ(seed, step, &log, &a.0, &b.0) + ", without " + &gone);
+                    return ran;
+                }
+            }
+            _ => {
+                turn(&mut files, t, &mut r);
+                if files != old {
+                    undo.push(old.clone());
+                    redo.clear();
+                }
+            }
+        }
+        if t != Written {
+            sync(&old, &files);
+        }
+        kept.refresh_changes().unwrap();
+        let (a, now) = told(&mut kept);
+        let (b, _) = told(&mut Session::open(&root).unwrap());
+        if a != b {
+            let mut moved: Vec<&String> = (old.iter())
+                .filter(|(k, v)| files.get(*k) != Some(*v))
+                .map(|(k, _)| k)
+                .collect();
+            moved.extend(files.keys().filter(|k| !old.contains_key(*k)));
+            ran.stale = Some(format!(
+                "{}\n  after {moved:?}",
+                differ(seed, step, &log, &a, &b)
+            ));
+            if let Ok(keep) = std::env::var("RYUEDA_KEEP") {
+                for (side, f) in [("before", &old), ("after", &files)] {
+                    for (rel, bytes) in f {
+                        let path = std::path::Path::new(&keep).join(format!("{seed}/{side}/{rel}"));
+                        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                        std::fs::write(path, bytes).unwrap();
+                    }
+                }
+            }
+            return ran;
+        }
+        if did || files != old {
+            *ran.turns.entry(t).or_default() += 1;
+        }
+        let of =
+            |m: &BTreeMap<String, String>| -> BTreeSet<String> { m.values().cloned().collect() };
+        let moved = now.keys().ne(before.keys());
+        for c in of(&now).union(&of(&before)).cloned() {
+            let ids = |m: &BTreeMap<String, String>| -> BTreeSet<String> {
+                (m.iter().filter(|(_, x)| **x == c).map(|(i, _)| i.clone())).collect()
+            };
+            let (x, y) = (ids(&before), ids(&now));
+            let n = ran.seen.entry(c).or_default();
+            n[0] += usize::from(y.difference(&x).next().is_some());
+            n[1] += usize::from(x.difference(&y).next().is_some());
+            n[2] += usize::from(moved && x.intersection(&y).next().is_some());
+        }
+        before = now;
+    }
+    ran
+}
+
+/// The first line two answers differ at, by finding where they are findings.
+fn differ(seed: u64, step: u32, log: &[Turn], kept: &str, fresh: &str) -> String {
+    let (a, b) = kept
+        .split('\n')
+        .zip(fresh.split('\n'))
+        .find(|(a, b)| a != b)
+        .unwrap_or((kept, fresh));
+    let of = |t: &str| -> Vec<String> {
+        serde_json::from_str::<Vec<serde_json::Value>>(t)
+            .map(|v| v.iter().map(|f| f.to_string()).collect())
+            .unwrap_or_else(|_| vec![t.chars().take(600).collect()])
+    };
+    let (a, b) = (of(a), of(b));
+    let only = |x: &[String], y: &[String]| -> Vec<String> {
+        x.iter()
+            .filter(|f| !y.contains(f))
+            .take(3)
+            .cloned()
+            .collect()
+    };
+    format!(
+        "seed {seed} step {step} {log:?}:\n  kept only {:#?}\n  fresh only {:#?}",
+        only(&a, &b),
+        only(&b, &a)
+    )
+}

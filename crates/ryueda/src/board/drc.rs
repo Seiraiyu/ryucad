@@ -3555,14 +3555,15 @@ pub struct Dirty {
 impl Dirty {
     /// Takes in what the edit changed for a rule without changing it
     /// (ryueda 27.A): each input of [`Reads`] an edit can move from beyond
-    /// the objects it wrote. `rooms` are the last check's and this one's,
-    /// and `poured` whose `in_pour` answer changed.
+    /// the objects it wrote. `rooms` are the last check's, `rules` this
+    /// one's, and `poured` names those whose `in_pour` answer changed.
     pub(crate) fn widen(
         &mut self,
         built: &super::layout::Built,
         s: &BoardShapes,
         board: &str,
-        rooms: [&super::room::Membership; 2],
+        rules: &Rules,
+        rooms: &super::room::Membership,
         poured: &BTreeSet<String>,
     ) {
         let mut more = BTreeSet::new();
@@ -3587,7 +3588,8 @@ impl Dirty {
                 // Compared with the last check's (`lint::read`).
                 Reads::Served => {}
                 Reads::Joints => more.extend(self.joined(s, board)),
-                Reads::Rooms => more.extend(rooms[0].changed(rooms[1])),
+                Reads::Chain => more.extend(self.chained(s, rules)),
+                Reads::Rooms => more.extend(rooms.changed(&rules.rooms)),
                 Reads::InPour => more.extend(poured.iter().cloned()),
             }
         }
@@ -3621,6 +3623,26 @@ impl Dirty {
         self.keys
             .extend(more.iter().flat_map(|r| built.keys_named(r)).cloned());
         self.refs.extend(more);
+    }
+
+    /// The SMD pads whose tracks' first bends a change may have moved,
+    /// covered or bared: those of a net the edit touched with a mark within
+    /// the longest `smd_to_corner`, which is as far as a bend is looked for.
+    fn chained(&self, s: &BoardShapes, rules: &Rules) -> Vec<String> {
+        // What stands where no level says (`Rules::smd_to_corner_of`).
+        let reach = (rules.widest_of(|x| x.smd_to_corner_nm))
+            .unwrap_or(0)
+            .max(super::rules::SMD_TO_CORNER_NM);
+        s.pads
+            .iter()
+            .filter(|p| !(p.top && p.bottom || p.inner))
+            .filter(|p| p.net.as_ref().is_some_and(|n| self.nets.contains(n)))
+            .filter(|p| {
+                // From where a track leaves its pad: within its half sides.
+                self.near(p.at, reach + p.size[0] / 2 + p.size[1] / 2 + 2)
+            })
+            .map(|p| p.reference.clone())
+            .collect()
     }
 
     /// The tracks with a corner or an end where a changed track has or had
@@ -5084,6 +5106,9 @@ pub(crate) enum Reads {
     OwnArt,
     /// The other tracks at its joints: who is whose neighbour there.
     Joints,
+    /// The tracks its track goes on into, and the vias and other pads that
+    /// hold their bends, as far along as `smd_to_corner` asks.
+    Chain,
     /// Copper near it, the finding naming both or marking the place.
     Nearby,
     /// The fills of pours.
@@ -5185,7 +5210,7 @@ pub(crate) const KEPT: &[KeptRule] = {
         kept_rule(
             Code::SmdToCorner,
             Scoped,
-            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+            &[OwnCopper, Chain, Nearby, Rooms, InPour, Rules],
         ),
         kept_rule(
             Code::SmdNeck,
@@ -5283,6 +5308,21 @@ pub(crate) const KEPT: &[KeptRule] = {
         ),
     ]
 };
+
+/// [`KEPT`]'s codes, for the property that reaches each of them.
+#[doc(hidden)]
+pub fn kept_codes() -> Vec<Code> {
+    KEPT.iter().map(|k| k.code).collect()
+}
+
+/// What [`KEPT`]'s rules read, by name, for the property that changes each.
+#[doc(hidden)]
+pub fn kept_reads() -> BTreeSet<String> {
+    KEPT.iter()
+        .flat_map(|k| k.reads)
+        .map(|r| format!("{r:?}"))
+        .collect()
+}
 
 /// Every other code a board's rules give: judged whole by every check.
 #[cfg(test)]
@@ -7894,8 +7934,7 @@ pub(crate) fn check_edit(
     );
     if let Some(d) = dirty_set.as_deref_mut() {
         let _s = crate::profile::stage("check.widen");
-        let rooms = [&*last_rooms, &*rules.rooms];
-        d.widen(&conn.built, &shapes, &board, rooms, &poured);
+        d.widen(&conn.built, &shapes, &board, &rules, &last_rooms, &poured);
     }
     let dirty_set = dirty_set.map(|d| &*d);
     // Topology's drivers and terminators (ryueda 16.F), from the netlist.

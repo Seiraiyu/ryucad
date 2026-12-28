@@ -97,6 +97,15 @@ fn half_diagonal(b: &Rect) -> i64 {
     ryu_math::sqrt(w * w + h * h).ceil() as i64 / 2 + 1
 }
 
+/// How far the farthest corner of `b` is from `at`.
+fn farthest(b: &Rect, at: Point) -> i64 {
+    let (w, h) = (
+        (at.x - b.min.x).max(b.max.x - at.x) as f64,
+        (at.y - b.min.y).max(b.max.y - at.y) as f64,
+    );
+    ryu_math::sqrt(w * w + h * h).ceil() as i64
+}
+
 /// The board's slivers: copper of a net on a layer narrower than its
 /// `copper_sliver_min` (ryueda 16.D, Q2184: the preset's least track
 /// width by default; 0 is off). Warnings, judged where `scope`'s edit
@@ -326,7 +335,9 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
                 }
                 refs.sort();
                 refs.dedup();
-                let reach = half_diagonal(&piece.bounds) + r + 1;
+                // `at` is the narrowest place, which may be at an end: from
+                // there to the piece's farthest corner.
+                let reach = farthest(&piece.bounds, at) + r + 1;
                 if !scope.judges(&refs, at, reach) {
                     continue;
                 }

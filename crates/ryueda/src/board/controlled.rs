@@ -908,7 +908,9 @@ pub fn judge_nets(
 }
 
 /// The controlled nets an edit may have changed the findings of (ryueda
-/// 21.C): those with a dirty track, or a dirty partner's, and those whose
+/// 21.C): those the edit touched, or whose partner it did (some findings
+/// are said once a net, by the first track they hold for, so one track gone
+/// makes another's), and those whose
 /// tracks' box, grown by the furthest reference plane and [`MARGIN`],
 /// meets a box the copper edit marked (any item's body or hole before or
 /// after, on any layer: a reference plane's refill, a via's move).
@@ -945,9 +947,12 @@ pub fn dirty_nets(
             .flatten()
             .flat_map(|x| by_net.get(x).into_iter().flatten().copied())
             .collect();
-        let dirty = ts
-            .iter()
-            .any(|t| scope.reference(&format!("{board}:track/{}", t.id)))
+        let touched = |x: &str| d.nets.contains(x);
+        let dirty = touched(net)
+            || partner.is_some_and(touched)
+            || ts
+                .iter()
+                .any(|t| scope.reference(&format!("{board}:track/{}", t.id)))
             || ts.iter().filter_map(|t| t.shape.bounds()).any(|b| {
                 let bx = Rect::new(
                     Point::new(b.min.x - reach, b.min.y - reach),

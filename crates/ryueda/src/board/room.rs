@@ -69,10 +69,14 @@ pub struct Rooms {
 /// The rooms each item of a board lies in, by the item's reference: a
 /// part by its owner (`<board>:<label>`), a pad, track or via by its own
 /// (`<board>:track/<id>`), and a pour by its (`<board>:pour/<id>`), every
-/// piece of its fill together. Built once a check; empty on a board with no
-/// rooms.
+/// piece of its fill together. Built once a check; empty where no room
+/// holds or touches anything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Membership {
+    /// Whether it was worked out: an item it doesn't name is then in no
+    /// room, not in rooms nobody knows (ryueda 27.A), so a rule scoped by
+    /// `not` a room judges it even where no room holds anything.
+    pub known: bool,
     pub by: BTreeMap<String, Rooms>,
 }
 
@@ -165,7 +169,10 @@ fn holds_sides(r: &RoomInfo, sides: [bool; 2]) -> bool {
 /// pad's, track's, via's or drawing's copper, on the sides it is on (an inner
 /// layer's copper is on both).
 pub fn membership(s: &BoardShapes) -> Membership {
-    let mut out = Membership::default();
+    let mut out = Membership {
+        known: true,
+        ..Membership::default()
+    };
     if s.rooms.is_empty() {
         return out;
     }
@@ -490,6 +497,29 @@ mod tests {
             "a top part isn't in a bottom room"
         );
         assert!(membership(&board(10 * MM, 10 * MM)).is_empty());
+    }
+
+    /// ryueda 27.A: where no room holds anything, or there is none, an item
+    /// is in no room; before rooms are worked out, nobody knows.
+    #[test]
+    fn an_item_is_in_no_room_once_rooms_are_known() {
+        let q: crate::query::Query =
+            serde_json::from_value(json!({"not": {"region": "hv"}})).unwrap();
+        let mut rules = Rules::plain(&crate::board::preset::JLC_2L);
+        let ask = |rules: &Rules| {
+            let mut s = crate::query::Subject::default();
+            rules.in_rooms(&mut s, "b:track/t");
+            q.eval(&s)
+        };
+        assert_eq!(ask(&rules), None);
+        let mut s = board(30 * MM, 20 * MM);
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        assert_eq!(ask(&rules), Some(true));
+        let all = json!({"everything": true});
+        s.room("hv", (0, 0, 10 * MM, 10 * MM), all, false);
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        assert!(rules.rooms.is_empty());
+        assert_eq!(ask(&rules), Some(true));
     }
 
     #[test]
