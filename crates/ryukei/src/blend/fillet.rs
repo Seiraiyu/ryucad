@@ -11,7 +11,10 @@
 
 use super::spine::Spine;
 use crate::geom::jet::JVec;
-use crate::geom::{Circle, Curve, Cylinder, Frame, Pipe, Point3, Revolution, Surface, Torus};
+use crate::geom::pipe::least_span;
+use crate::geom::{
+    Circle, Curve, Cylinder, Frame, NurbsCurve, Pipe, Point3, Revolution, Surface, Torus,
+};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::Sense;
 use std::sync::Arc;
@@ -24,6 +27,9 @@ pub(crate) enum SurfaceFail {
     TooLarge,
     /// A closed fitted spine that can't be made periodic.
     Unsupported,
+    /// A spine whose pipe is certified but for spans too short for its
+    /// rounding ([`least_span`]).
+    ShortSpan,
 }
 
 /// The fillet surface of `spine` over its parameters `range`, anchored
@@ -117,17 +123,90 @@ pub(crate) fn fillet_surface(
         Curve::Nurbs(n) => {
             let [d0, d1] = n.domain();
             let whole = range[0] <= d0 && range[1] >= d1;
+            let least = least_span(r);
+            let [a, b] = clear_ends(n, [range[0].max(d0), range[1].min(d1)], least);
             let curve = if whole && spine.curve.is_closed() {
                 n.bezier_periodic().ok_or(SurfaceFail::Unsupported)?
             } else {
-                n.part([range[0].max(d0), range[1].min(d1)])
-                    .map_err(|_| SurfaceFail::Unsupported)?
+                n.part([a, b]).map_err(|_| SurfaceFail::Unsupported)?
             };
-            pipe(Curve::Nurbs(Arc::new(curve)))?
+            pipe(Curve::Nurbs(Arc::new(curve))).map_err(|fail| {
+                // Refused only for spans too short for the radius, the
+                // radius isn't what is wrong (ryukei 38.B, #1952).
+                // Nor is a span short that its feet, which don't slow as
+                // the radius nears what they roll on, cross at length.
+                let apart = long_runs(n, [a, b], |s| {
+                    let feet = (0..2).map(|k| spine.foot(k, s[0]).distance(spine.foot(k, s[1])));
+                    feet.fold(along(n, s), f64::max) < least
+                });
+                let builds = |&run: &[f64; 2]| {
+                    n.part(run)
+                        .is_ok_and(|c| pipe(Curve::Nurbs(Arc::new(c))).is_ok())
+                };
+                match apart {
+                    Some(runs) if runs.iter().all(builds) => SurfaceFail::ShortSpan,
+                    _ => fail,
+                }
+            })?
         }
         other => pipe(other.clone())?,
     };
     Ok((surface, sense))
+}
+
+/// The length along `n` between two of its parameters, by the speed
+/// midway: enough to tell a sliver from a span.
+fn along(n: &NurbsCurve, [a, b]: [f64; 2]) -> f64 {
+    (b - a) * n.eval(0.5 * (a + b)).d1.length()
+}
+
+/// `range` with an end that lies less than `least` past an inner knot of
+/// `n` moved out to the next knot (or `n`'s end), so a cut there keeps
+/// that whole span rather than a sliver of it (ryukei 38.B, #1952). An
+/// open fillet's ends are free: the blend's trims cut the face.
+fn clear_ends(n: &NurbsCurve, [a, b]: [f64; 2], least: f64) -> [f64; 2] {
+    let ks = n.knots().knots();
+    let (mut lo, mut hi) = (a, b);
+    if let Some(i) = ks.iter().position(|&k| k > a)
+        && i > 0
+        && ks[i] < b
+        && along(n, [a, ks[i]]) < least
+    {
+        lo = ks[i - 1];
+    }
+    if let Some(i) = ks.iter().rposition(|&k| k < b)
+        && i + 1 < ks.len()
+        && ks[i] > a
+        && along(n, [ks[i], b]) < least
+    {
+        hi = ks[i + 1];
+    }
+    [lo, hi]
+}
+
+/// The runs of `n`'s spans over `range` between those `short` says are:
+/// `None` where none is, or all are.
+fn long_runs(
+    n: &NurbsCurve,
+    [a, b]: [f64; 2],
+    short: impl Fn([f64; 2]) -> bool,
+) -> Option<Vec<[f64; 2]>> {
+    let mut at = vec![a];
+    at.extend(n.knots().knots().iter().filter(|&&k| a < k && k < b));
+    at.push(b);
+    let mut runs: Vec<[f64; 2]> = Vec::new();
+    let mut any = false;
+    for w in at.windows(2) {
+        if short([w[0], w[1]]) {
+            any = true;
+        } else {
+            match runs.last_mut() {
+                Some(r) if r[1] == w[0] => r[1] = w[1],
+                _ => runs.push([w[0], w[1]]),
+            }
+        }
+    }
+    (any && !runs.is_empty()).then_some(runs)
 }
 
 /// The band a ball of radius `r` sweeps along the circle `c` where `c`
@@ -561,5 +640,41 @@ mod tests {
             }
             assert!(!feet_carried(&bumped, [d0, d1]), "seed {seed}");
         }
+    }
+
+    #[test]
+    fn an_open_spine_cut_beside_a_knot() {
+        let circle = Curve::Circle(Circle::new(Frame::WORLD, 1.0).unwrap());
+        let n = circle
+            .to_nurbs([0.0, core::f64::consts::TAU])
+            .unwrap()
+            .0
+            .to_clamped();
+        let ks = n.knots().knots().to_vec();
+        assert!(ks.len() >= 5, "{ks:?}");
+        let least = 1e-4;
+        let speed = |t: f64| n.eval(t).d1.length();
+        let (i, j) = (1, ks.len() - 2);
+        let (e0, e1) = (0.1 * least / speed(ks[i]), 0.1 * least / speed(ks[j]));
+        // A tenth of the least span past a knot, the cut takes in the
+        // whole span; well clear of it, or on it, it stays.
+        let wide = [ks[i - 1], ks[j + 1]];
+        assert_eq!(clear_ends(&n, [ks[i] - e0, ks[j] + e1], least), wide);
+        let far = [ks[i] - 100.0 * e0, ks[j] + 100.0 * e1];
+        assert_eq!(clear_ends(&n, far, least), far);
+        assert_eq!(clear_ends(&n, [ks[i], ks[j]], least), [ks[i], ks[j]]);
+        // Within one span no knot is near.
+        let within = [ks[1] + 1e-7, ks[1] + 2e-7];
+        assert_eq!(clear_ends(&n, within, least), within);
+        // The runs between a refined sliver's ends.
+        let m = 0.5 * (ks[1] + ks[2]);
+        let g = m + 0.1 * least / speed(m);
+        let s = n.refine(&[m, g]).unwrap();
+        let [d0, d1] = s.domain();
+        assert_eq!(long_runs(&n, [d0, d1], |w| along(&n, w) < least), None);
+        assert_eq!(
+            long_runs(&s, [d0, d1], |w| along(&s, w) < least),
+            Some(vec![[d0, m], [g, d1]])
+        );
     }
 }

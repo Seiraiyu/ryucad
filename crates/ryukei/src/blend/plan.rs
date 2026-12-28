@@ -829,6 +829,16 @@ pub(crate) fn fillet_face(
         match f {
             SurfaceFail::TooLarge => BlendError::RadiusTooLarge { edge: name },
             SurfaceFail::Unsupported => BlendError::Unsupported { at: name },
+            // The edge's own sliver, which another radius won't mend; one
+            // the spine's fit made, it may.
+            SurfaceFail::ShortSpan => match body.by_name(name) {
+                Some(crate::topo::EntityId::Edge(e))
+                    if super::short_span(body, e, spine.radius).is_some() =>
+                {
+                    BlendError::Unsupported { at: name }
+                }
+                _ => BlendError::RadiusTooLarge { edge: name },
+            },
         }
         .into()
     })

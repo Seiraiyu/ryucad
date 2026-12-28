@@ -1609,3 +1609,78 @@ fn a_squircles_rim_written_short_refuses_within_a_budget() {
         w.spent()
     );
 }
+
+/// 100 m off the origin and turned: a coordinate is rounded to 1.4e-14 m.
+fn far_away() -> Rigid {
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    Rigid::translation(Vector3::new(12.5, -3.25, 100.0)).then_after(&Rigid::rotation(z, 2.5))
+}
+
+fn fillet_at(b: &Body, edge: Name, radius: f64) -> Result<Body, Error> {
+    let kind = BlendKind::Fillet { radius };
+    blend(OpKey(0x33), b, &[EdgeBlend { edge, kind }]).map(|(o, _)| o)
+}
+
+/// #1952: a sliver in the rim's own curve can't be moved out of the
+/// fillet's way. At home it builds; where the coordinates' rounding is
+/// larger than the sliver can bear it is refused as something the kernel
+/// can't round yet, with the sliver's length, not as a radius too large.
+/// Without the sliver the same fillet builds there, and with the rim left
+/// out the rest of the part's edges do: what ryucad's hint advises.
+#[test]
+fn a_rim_whose_own_spline_has_a_sliver() {
+    use ryukei::blend::short_span;
+    let sliver_prism = |gap, place: &Rigid| {
+        ryukei_testkit::prisms::sliver_prism(K, 20.0 * MM, gap, place).unwrap()
+    };
+    // The rim's least curvature radius is 6.3 mm.
+    let r = 2.0 * MM;
+    let edge = |b: &Body, n: Name| match b.by_name(n) {
+        Some(ryukei::topo::EntityId::Edge(e)) => e,
+        x => panic!("{n}: {x:?}"),
+    };
+    let (home, rim) = sliver_prism(Some(1e-6), &Rigid::IDENTITY);
+    let o = fillet_at(&home, rim, r).unwrap();
+    assert!(check(&o).is_empty());
+    let (far, rim) = sliver_prism(Some(1e-6), &far_away());
+    let refused = fillet_at(&far, rim, r).unwrap_err();
+    assert_eq!(refused, BlendError::Unsupported { at: rim }.into());
+    let short = short_span(&far, edge(&far, rim), r).expect("a short span");
+    assert!((1e-9..1e-7).contains(&short), "{short}");
+    // One truly too large says so, sliver or none.
+    for (gap, k) in [
+        (None, 6.0),
+        (None, 7.0),
+        (Some(1e-6), 6.0),
+        (Some(1e-6), 7.0),
+    ] {
+        let (b, rim) = sliver_prism(gap, &far_away());
+        let e = fillet_at(&b, rim, k * MM).unwrap_err();
+        assert_eq!(
+            e,
+            BlendError::RadiusTooLarge { edge: rim }.into(),
+            "{gap:?} at {k}"
+        );
+        assert!(
+            k < 6.3 || short_span(&b, edge(&b, rim), k * MM).is_none(),
+            "{gap:?} at {k}"
+        );
+    }
+    // The advice.
+    let (clean, rim) = sliver_prism(None, &far_away());
+    assert_eq!(short_span(&clean, edge(&clean, rim), r), None);
+    let o = fillet_at(&clean, rim, r).unwrap();
+    assert!(check(&o).is_empty());
+    let upright = far
+        .edges()
+        .map(|e| far.edge(e).unwrap())
+        .find(|x| {
+            let c = far.curve(x.curve).unwrap();
+            let [p, q] = x.interval.map(|t| c.point(t));
+            (p.z - q.z).abs() > 9.0 * MM
+        })
+        .unwrap()
+        .name;
+    let o = fillet_at(&far, upright, r).unwrap();
+    assert!(check(&o).is_empty());
+}
