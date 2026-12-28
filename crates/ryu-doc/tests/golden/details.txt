@@ -1491,6 +1491,11 @@ rule_scope_unreliable exit 1 "Rule scope unreliable"
   settings arr Its settings that may not be applied where it says, as `board rules add` names them.
   scopes arr The scope keys they don't honour yet: region, touching, in_pour.
 
+kept_check_differed exit 1 "Kept check differed"
+  board str The board, by its ID.
+  codes arr The codes whose findings differed.
+  refs arr What those findings name, the first twenty.
+
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
   max_nm num The preset's greatest drill, in nanometres.

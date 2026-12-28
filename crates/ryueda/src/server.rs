@@ -512,6 +512,18 @@ pub fn answer(
             }
         }
     };
+    // An export's check from scratch that said otherwise than the kept one
+    // (ryueda 27.A): said beside whatever else its answer warns of.
+    let differed = std::mem::take(&mut session.differed);
+    let result = result.map(|mut a| {
+        if !differed.is_empty()
+            && let Some(o) = a.result.as_object_mut()
+            && let Some(list) = (o.entry("warnings").or_insert_with(|| json!([]))).as_array_mut()
+        {
+            list.extend(differed);
+        }
+        a
+    });
     // A write's phases (#1050), in the daemon's timings beside the method.
     let phases = session.take_phases();
     if let Some(l) = live.as_deref_mut() {

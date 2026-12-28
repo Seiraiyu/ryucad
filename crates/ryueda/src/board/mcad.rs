@@ -230,7 +230,8 @@ pub fn run(
     use crate::error::{Code, Error};
     use serde_json::json;
     let id = super::cmd::find(session.project(), board)?.id.clone();
-    let checked = session.board_check(&id)?;
+    // From scratch, as what writes files is (#2170).
+    let checked = session.board_check_whole(&id)?;
     let p = session.project();
     let b = &p.boards[&id];
     let file = super::cmd::board_of(b)?;

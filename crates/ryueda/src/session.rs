@@ -10,6 +10,11 @@ use crate::project::{MANIFEST, Manifest, Project, resolve};
 use ryu_session::fresh::{Files, Fresh, Stamps};
 use std::path::{Path, PathBuf};
 
+/// Set to `1`, a session holds every board check it answers from a kept
+/// state to a fresh one, once a state, and panics with what differs (ryueda
+/// 27.A). For ryueda's own tests: it makes each check a whole one.
+pub const CHECK_KEPT: &str = "RYUEDA_CHECK_KEPT";
+
 /// How many revisions a session keeps read, most recently used first.
 pub const REVISIONS: usize = 4;
 
@@ -69,6 +74,14 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// Whether every board check answered is held to a fresh one
+    /// ([`CHECK_KEPT`]).
+    pub(crate) check_kept: bool,
+    /// The last kept state so held, by its board and key: once a state.
+    held_to_fresh: Option<(crate::id::Id, String)>,
+    /// `kept_check_differed` warnings ([`Session::board_check_whole`]) for
+    /// the request's answer, taken by it.
+    pub(crate) differed: Vec<serde_json::Value>,
     /// How many times a board's check was asked for: a test's count of
     /// the per-op checks a batch skips (ryueda 15.B).
     #[cfg(test)]
@@ -361,6 +374,9 @@ impl Session {
             pins_key,
             fetched: None,
             lives: Vec::new(),
+            check_kept: std::env::var_os(CHECK_KEPT).is_some_and(|v| v == "1"),
+            held_to_fresh: None,
+            differed: Vec::new(),
             #[cfg(test)]
             board_checks: 0,
             flattened: Vec::new(),
@@ -393,6 +409,45 @@ impl Session {
     /// carried to the board's, the project's, its libraries' and its
     /// blocks' revisions, or built when the session keeps none.
     pub fn board_check(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
+        let c = self.board_check_kept(board)?;
+        if self.check_kept {
+            self.hold_to_fresh(board, &c)?;
+        }
+        Ok(c)
+    }
+
+    /// Panics where `board`'s kept check isn't what a fresh one says
+    /// ([`CHECK_KEPT`]).
+    fn hold_to_fresh(
+        &mut self,
+        board: &crate::id::Id,
+        kept: &crate::board::drc::BoardCheck,
+    ) -> Result<()> {
+        // `board_check_kept` leaves the board's state first.
+        let (id, key, live) = &self.lives[0];
+        let state = Some((id.clone(), key.clone()));
+        if live.whole() || self.held_to_fresh == state {
+            return Ok(());
+        }
+        let p = &self.project;
+        let fresh = crate::board::drc::check(p, &p.boards[board])?;
+        let (codes, refs) = differing(kept, &fresh);
+        assert!(
+            codes.is_empty() && crate::board::live::said(kept) == crate::board::live::said(&fresh),
+            "{CHECK_KEPT}: board {board}'s kept check isn't a fresh one's: {codes:?} of {refs:?}\n\
+             kept: {}\nfresh: {}",
+            serde_json::to_string(&kept.findings).unwrap_or_default(),
+            serde_json::to_string(&fresh.findings).unwrap_or_default(),
+        );
+        self.held_to_fresh = state;
+        Ok(())
+    }
+
+    /// [`Session::board_check`] itself.
+    fn board_check_kept(
         &mut self,
         board: &crate::id::Id,
     ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
@@ -446,15 +501,36 @@ impl Session {
     /// The board's check from scratch, for what writes fabrication files
     /// (#2170): a kept state that was ever edited is dropped and built
     /// again, whatever it says, so a finding an edit lost can't let a
-    /// board through. One built whole and not edited since is kept.
+    /// board through. One built whole and not edited since is kept. Where
+    /// the dropped one was of this same board and said otherwise, the
+    /// request's answer warns so (`kept_check_differed`).
     pub fn board_check_whole(
         &mut self,
         board: &crate::id::Id,
     ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
         let key = self.board_key(board)?;
-        self.lives
-            .retain(|(id, k, live)| id != board || (*k == key && live.whole()));
-        self.board_check(board)
+        let i = (self.lives.iter())
+            .position(|(id, k, live)| id == board && !(*k == key && live.whole()));
+        let dropped = i.map(|i| self.lives.remove(i));
+        let fresh = self.board_check(board)?;
+        if let Some((_, k, live)) = dropped
+            && k == key
+        {
+            let (codes, refs) = differing(live.check(), &fresh);
+            if !codes.is_empty() {
+                self.differed.push(serde_json::json!({
+                    "code": Code::KeptCheckDiffered,
+                    "message": format!(
+                        "the check kept of board {board} while it was edited said otherwise than one from scratch, for {}: this answer is from the one from scratch, and right; please report it, with the board if you can (https://github.com/Seiraiyu/ryucad/issues)",
+                        codes.join(", ")
+                    ),
+                    "board": board,
+                    "codes": codes,
+                    "refs": refs,
+                }));
+            }
+        }
+        Ok(fresh)
     }
 
     /// A fork of the board's kept check ([`Session::board_check`], brought
@@ -1337,8 +1413,96 @@ pub fn current(root: &Path) -> Result<Files> {
         .collect()
 }
 
+/// The codes of the findings only one of two checks has, and what those
+/// findings name: the first twenty.
+fn differing(
+    a: &crate::board::drc::BoardCheck,
+    b: &crate::board::drc::BoardCheck,
+) -> (Vec<String>, Vec<String>) {
+    use std::collections::BTreeSet;
+    let all = |c: &crate::board::drc::BoardCheck| -> BTreeSet<String> {
+        (c.findings.iter().chain(c.lint.iter().map(|f| &**f)))
+            .map(|f| serde_json::to_string(f).unwrap_or_default())
+            .collect()
+    };
+    let (a, b) = (all(a), all(b));
+    let (mut codes, mut refs) = (BTreeSet::new(), BTreeSet::new());
+    for f in a.symmetric_difference(&b) {
+        let v: serde_json::Value = serde_json::from_str(f).unwrap_or_default();
+        codes.extend(v["code"].as_str().map(str::to_owned));
+        let named = v["refs"].as_array().into_iter().flatten();
+        refs.extend(named.filter_map(|r| r.as_str().map(str::to_owned)));
+    }
+    (
+        codes.into_iter().collect(),
+        refs.into_iter().take(20).collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    /// ryueda 27.A: what writes files checks from scratch: with a kept
+    /// check that lost its findings, each says what a new session says, and
+    /// warns once that the kept one was wrong. An ordinary export doesn't.
+    #[test]
+    fn exports_check_from_scratch_and_say_when_the_kept_check_was_wrong() {
+        use serde_json::json;
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let ask = |s: &mut super::Session, method: &str, params: serde_json::Value| {
+            let call = crate::proto::Call::from_rpc(method, Some(params)).unwrap();
+            crate::server::answer(s, None, None, call, &Default::default())
+                .map(|a| (a.result, a.binary))
+                .unwrap()
+        };
+        let made = ask(
+            &mut s,
+            "board.document.create",
+            json!({"board": "b", "type": "fabrication", "id": "fab"}),
+        );
+        assert!(made.0["document"].is_string(), "{}", made.0);
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        for (method, params) in [
+            ("board.export", json!({"board": "b", "allow_errors": true})),
+            ("board.mcad", json!({"board": "b"})),
+            (
+                "board.document.export",
+                json!({"board": "b", "document": "fab", "format": "svg"}),
+            ),
+        ] {
+            let mut new = super::Session::open(s.root()).unwrap();
+            let want = ask(&mut new, method, params.clone());
+            assert!(want.0.get("warnings").is_none(), "{method}: {}", want.0);
+            assert_eq!(ask(&mut s, method, params.clone()), want, "{method}");
+            s.board_check(&b).unwrap();
+            s.lives[0].2.lose_findings();
+            let mut got = ask(&mut s, method, params.clone());
+            let said = got.0.as_object_mut().unwrap().remove("warnings").unwrap();
+            assert_eq!(said.as_array().unwrap().len(), 1, "{method}: {said}");
+            assert_eq!(said[0]["code"], "kept_check_differed");
+            assert!(!said[0]["codes"].as_array().unwrap().is_empty(), "{said}");
+            assert_eq!(got, want, "{method}");
+            // The one from scratch is kept now.
+            assert_eq!(ask(&mut s, method, params), want, "{method} again");
+        }
+    }
+
+    /// ryueda 27.A: with `RYUEDA_CHECK_KEPT` a kept check that lost its
+    /// findings panics; without it, it answers.
+    #[test]
+    fn a_kept_check_can_be_held_to_a_fresh_one() {
+        let (_d, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        s.check_kept = false;
+        assert!(!s.board_check(&b).unwrap().findings.is_empty());
+        s.lives[0].2.lose_findings();
+        assert!(s.board_check(&b).unwrap().findings.is_empty());
+        s.check_kept = true;
+        let held =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.board_check(&b).map(drop)));
+        let said = *held.unwrap_err().downcast::<String>().unwrap();
+        assert!(said.contains(super::CHECK_KEPT), "{said}");
+    }
+
     /// ryueda 20.E: a dry write under `boards/<b>/documents/` leaves the
     /// board's state where it is, named for `checks` but not touched; one
     /// anywhere else under `boards/<b>/` still touches it: its findings
