@@ -5,17 +5,20 @@ name: Full
 # CPU levels and under a stamped version, the devcontainer with OCCT and
 # SMLib, and the installers. Hours on Windows and macOS, so pull requests
 # run ci.yml's fast checks instead, and this runs before every release and
-# nightly on main: every release workflow calls it and refuses to publish
-# unless it passes (release.yml, ryueda-release.yml, ryudfm-release.yml
-# and ryuplm-release.yml), and nightly.yml calls it at 01:07 UTC, filing
-# an issue for each red job (ryucad 51.D). It has no workflow_dispatch of
-# its own: nightly.yml's is the way to run it outside a release (a release
-# workflow's dispatched dry run aside).
+# by hand: every release workflow calls it and refuses to publish unless
+# it passes (release.yml, ryueda-release.yml, ryudfm-release.yml and
+# ryuplm-release.yml), and nightly.yml, started by hand, calls it and
+# files an issue for each red job on main (ryucad 51.D). It runs on no
+# schedule: it ran every night until 2026-12-28, when the owner stopped
+# that. It has no workflow_dispatch of its own: nightly.yml's is the way
+# to run it outside a release (a release workflow's dispatched dry run
+# aside).
 #
 # It is also macOS's only CI: ci.yml runs no macOS (the owner's choice on
 # 2026-12-23, for pull requests' wall time), so the native job's macOS
-# leg is where macOS's clippy, unit tests and golden hashes run, before
-# every release and every night.
+# leg is where macOS's clippy, unit tests and golden hashes run. So a
+# change is first tested on macOS by the next release's gate, or by a run
+# started by hand, not when it merges.
 on:
   workflow_call:
 
@@ -71,7 +74,7 @@ jobs:
       # it; here for macOS above all, which ci.yml doesn't run.
       - if: matrix.part != 2
         run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
-      # Every failing test binary, not only the first: a red night names
+      # Every failing test binary, not only the first: a red run names
       # every red test (ryucad 51.D).
       # Timing bars out of this gate (release 13, the owner's choice A):
       # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
