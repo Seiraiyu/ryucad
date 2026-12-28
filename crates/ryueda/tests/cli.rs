@@ -32734,6 +32734,100 @@ fn board_export_names_the_corrected_footprints() {
     assert!(line.ends_with(",0,top"), "{line}");
 }
 
+/// #2214: a rule scoped by a room or a pour, for a setting that doesn't
+/// honour one yet, is said to be unreliable wherever its board is judged:
+/// as it is added, by `board drc`, by `check` and by `board export`. It
+/// blocks none of them, even where it is waived.
+#[test]
+fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_unreliable";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    // One it honours says nothing.
+    let quiet = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "fine",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"region":"all"}"#,
+        "layers_allowed=top,bottom",
+    ]);
+    assert!(of(&quiet["drc"]["added"]).is_empty(), "{quiet}");
+    let r = ok(&["board", "export", board, "--out", "fab0"]);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let added = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "2",
+        "--scope",
+        r#"{"all":[{"kind":"track"},{"not":{"region":"all"}}]}"#,
+        "track_width=0.2mm",
+        "layers_allowed=top,bottom",
+    ]);
+    let w = of(&added["drc"]["added"]);
+    assert_eq!(w.len(), 1, "{added}");
+    assert_eq!(w[0]["severity"], "warning");
+    assert_eq!(w[0]["details"]["rule"], "wide");
+    assert_eq!(w[0]["details"]["settings"], json!(["track_width"]));
+    assert_eq!(w[0]["details"]["scopes"], json!(["region"]));
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    let exported = ok(&["board", "export", board, "--out", "fab"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+    // Its severity isn't the board's to change, and a waiver doesn't
+    // keep it from the export's answer.
+    let (exit, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "rules",
+            "severity",
+            board,
+            "rule_scope_unreliable=off",
+        ],
+    );
+    assert_ne!(exit, 0, "{v}");
+    let id = w[0]["id"].as_str().unwrap();
+    ok(&["board", "waive", board, id, "--reason", "read by hand"]);
+    let exported = ok(&["board", "export", board, "--out", "fab2"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+}
+
 /// #1913: a part whose footprint draws no courtyard is judged again when
 /// its designator, then the part, moves: a daemon that holds the board
 /// finds what a fresh check finds, and exports only what one exports. It

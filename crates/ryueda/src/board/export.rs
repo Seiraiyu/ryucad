@@ -508,6 +508,15 @@ pub fn package(
         "drc": drc,
         "allow_errors": allow_errors,
     });
+    // #2214: rules that may not have been applied to these files, said
+    // even where the finding is waived.
+    let unsure: Vec<Value> = super::rules::unreliable(&check.rules.file)
+        .iter()
+        .map(|u| json!({"code": Code::RuleScopeUnreliable, "message": u.message(), "rule": u.rule, "settings": u.names(), "scopes": u.scopes}))
+        .collect();
+    if !unsure.is_empty() {
+        v["warnings"] = json!(unsure);
+    }
     // ryueda 20.A (#999): how the form wrote bottom parts' rotations, and
     // when that was checked, only for boards with parts on the bottom.
     if let Some(form) = preset.assembly.as_ref().filter(|_| gerber)
