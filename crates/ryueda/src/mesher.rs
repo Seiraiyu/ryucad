@@ -23,6 +23,10 @@ pub const EXE_VAR: &str = "RYUCAD_EXE";
 /// How long one model may take before its mesher is killed.
 pub const CAP: Duration = Duration::from_secs(60);
 
+/// The first ryucad release that meshes a STEP model (`mesh --step`): what
+/// an older one is told to update to (#2153).
+pub const RYUCAD_NEEDED: &str = "0.14.0";
+
 /// The ryucad to mesh with: `RYUCAD_EXE` when it names a file (and
 /// none when it names nothing there, so a test can turn meshing off),
 /// else beside this executable, else on `PATH`.
@@ -108,7 +112,15 @@ pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Resul
     let mut looks = Value::Null;
     let mut answers = Vec::new();
     for args in &runs {
-        answers.push(run(exe, args, source, cap)?);
+        answers.push(run(exe, args, source, cap).map_err(|e| {
+            // ryucad refuses the command line itself: it is from before the
+            // command ryueda runs.
+            if e.details["error"]["code"] == "usage" {
+                too_old(version(exe).as_deref())
+            } else {
+                e
+            }
+        })?);
     }
     let bytes = std::fs::read(&out).map_err(|_| failed(source, None, "output"));
     let _ = std::fs::remove_file(&out);
@@ -146,6 +158,39 @@ fn failed(source: &Source, error: Option<Value>, reason: &str) -> Error {
         Some(v) => e.with("error", v),
         None => e.with("reason", reason),
     }
+}
+
+/// The release `exe` says it is.
+fn version(exe: &Path) -> Option<String> {
+    let v = call(exe, &[std::ffi::OsStr::new("--version")]).ok()?;
+    v["ryucad"].as_str().map(str::to_owned)
+}
+
+/// `mesher_failed` because the ryucad found, `version`, is too old: no
+/// model's fault, so it names none.
+fn too_old(version: Option<&str>) -> Error {
+    let found = version.map_or_else(String::new, |v| format!(" ({v})"));
+    let e = Error::new(
+        Code::MesherFailed,
+        format!(
+            "The ryucad found{found} is too old to show the parts' models: \
+             update ryucad to {RYUCAD_NEEDED} or later"
+        ),
+    )
+    .with("reason", TOO_OLD)
+    .with("needed", RYUCAD_NEEDED);
+    match version {
+        Some(v) => e.with("version", v),
+        None => e,
+    }
+}
+
+/// The `reason` of a ryucad too old to mesh with.
+const TOO_OLD: &str = "too_old";
+
+/// Whether `e` says the ryucad found is too old.
+pub fn is_too_old(e: &Error) -> bool {
+    e.code == Code::MesherFailed && e.details["reason"] == TOO_OLD
 }
 
 /// Runs `exe args`, killed past `cap`; its answer's `result`, or

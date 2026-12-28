@@ -157,6 +157,52 @@ fn without_ryucad_the_banner_shows_and_every_model_is_a_placeholder() {
     assert!(h.query_by_label("Open in ryucad").is_none());
 }
 
+/// #2153: a ryucad from before `mesh --step` (v0.13.2 and older) is said
+/// once above the board, with its version and the one needed; updated in
+/// its place, Try again draws every model.
+#[cfg(unix)]
+#[test]
+fn a_ryucad_too_old_says_so_and_an_updated_one_draws_the_models() {
+    use std::os::unix::fs::PermissionsExt;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let exe = shared().join("old-ryucad");
+    let write = |body: &str| {
+        let new = exe.with_extension("new");
+        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, &exe).unwrap();
+    };
+    write(
+        r#"if [ "$1" = --version ]; then echo '{"ok":true,"result":{"ryucad":"0.13.2"}}'; exit; fi
+echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step found"}}'; exit 2"#,
+    );
+    let root = project("view3d-old", &exe);
+    let mut h = opened(&root);
+    frames_to(&mut h, "the ryucad too old", |a| {
+        a.opened().is_some_and(|w| w.view3d.no_models().is_some())
+    });
+    let w = h.state().opened().unwrap();
+    let why = w.view3d.no_models().unwrap().to_owned();
+    assert!(
+        why.contains("(0.13.2) is too old") && why.contains(ryueda::mesher::RYUCAD_NEEDED),
+        "{why}"
+    );
+    let m = w.view3d.model.as_ref().unwrap();
+    for p in m.parts.iter().filter(|p| !p.models.is_empty()) {
+        let x = p.placeholder.as_ref().unwrap();
+        assert_eq!((x.reason.as_str(), &x.error), ("mesher_too_old", &None));
+    }
+    assert_eq!(h.query_all_by_label(&why).count(), 1);
+    write(&format!("exec '{}' \"$@\"", ryucad_exe().display()));
+    h.get_by_label("Try again").click();
+    frames_to(&mut h, "every model meshed", all_meshed);
+    assert_eq!(h.state().opened().unwrap().view3d.no_models(), None);
+    assert!(h.query_by_label("Try again").is_none());
+}
+
 /// The part designated `d` in the 3D board.
 fn designated<'a>(
     m: &'a ryueda_app::core::view3d::Board3d,

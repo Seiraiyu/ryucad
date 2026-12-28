@@ -1718,6 +1718,15 @@ impl Window {
         self.send(req("board.model3d", p), Why::Model3d(id));
     }
 
+    /// The 3D board asked whole again: ryucad was installed or updated.
+    pub fn retry_3d(&mut self) {
+        self.view3d.mesh_errors.clear();
+        if let Some(m) = self.view3d.model.as_mut() {
+            m.token = None;
+        }
+        self.ask_model3d();
+    }
+
     /// Asks each cached mesh the window lacks, once.
     fn ask_meshes(&mut self) {
         for key in self.view3d.wanted() {
@@ -1743,11 +1752,21 @@ impl Window {
             return;
         }
         match a.and_then(Answer::into_json) {
-            Ok(a) if a.result.get("parts").is_none() => match v.model.as_mut() {
-                Some(m) => m.with_meshes(&a.result),
-                // A since answer with nothing held: ask whole.
-                None => v.due = true,
-            },
+            Ok(a) if a.result.get("parts").is_none() => {
+                let was = v.no_models().map(str::to_owned);
+                match v.model.as_mut() {
+                    Some(m) => m.with_meshes(&a.result),
+                    // A since answer with nothing held: ask whole.
+                    None => v.due = true,
+                }
+                // Another ryucad since: the placeholders' reasons with it.
+                if v.no_models() != was.as_deref() {
+                    if let Some(m) = v.model.as_mut() {
+                        m.token = None;
+                    }
+                    v.due = true;
+                }
+            }
             Ok(a) => match crate::core::view3d::Board3d::build(&a.result) {
                 Ok(m) => {
                     v.model = Some(m);
@@ -5593,6 +5612,32 @@ pub(crate) mod tests {
             let shown = w.view3d.controls.shown(m, &w.selection, None);
             assert_eq!(shown[0].marked, Some(crate::core::view3d::SELECTED));
             assert_eq!(shown[1].marked, None);
+        }
+
+        #[test]
+        fn a_ryucad_too_old_is_said_once_until_another_is_found() {
+            let mut w = shown();
+            let mut a = answer("t1", &[("k1", "mesher_too_old")]);
+            a["mesher_error"] = json!({"code": "mesher_failed", "message": "update ryucad"});
+            w.answer_for_test("board.model3d", a);
+            assert_eq!(w.view3d.no_models(), Some("update ryucad"));
+            assert!(sent(&mut w, "board.model_mesh").is_empty());
+            // Asked since its token with another ryucad: asked whole, for
+            // the placeholders.
+            w.note_for_test(
+                "board.checked",
+                json!({"board": "board/b", "revision": "r1", "delta": {}}),
+            );
+            sent(&mut w, "board.model3d");
+            w.answer_for_test(
+                "board.model3d",
+                json!({"board": "board/b", "token": "t1", "since": "t1",
+                       "meshes": [{"key": "k1", "state": "pending"}]}),
+            );
+            assert_eq!(w.view3d.no_models(), None);
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1);
+            assert!(r[0].params.get("since").is_none());
         }
 
         #[test]
