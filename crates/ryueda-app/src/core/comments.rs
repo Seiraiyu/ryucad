@@ -327,6 +327,8 @@ pub struct Comments {
     pub chosen: Option<String>,
     /// A comment being written.
     pub draft: Option<Draft>,
+    /// The draft was just begun: its box takes the keyboard.
+    pub typing: bool,
     /// Each comment's reply being written, by ID.
     pub replying: std::collections::BTreeMap<String, String>,
     /// Each comment's settling note being written, by ID.

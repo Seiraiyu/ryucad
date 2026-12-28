@@ -1312,6 +1312,10 @@ fn constraint_of(v: &Value, unit: Unit) -> Result<Constraint> {
     }
 }
 
+/// The least character size a field takes (#2142): far below any silk that
+/// prints, so only a number missing its unit falls under it.
+const MIN_CHAR_NM: i64 = 10_000;
+
 /// A field's place from a request, merged key by key over `was` (ryueda
 /// 16.B, #1175): `{at?, rotation?, hidden?, size?}`, and nothing else.
 fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlace> {
@@ -1337,7 +1341,19 @@ fn field_of(v: &Value, was: Option<&FieldPlace>, unit: Unit) -> Result<FieldPlac
         out.hidden = Some(h);
     }
     if let Some(x) = given(v, "size") {
-        out.size_nm = Some(coord::point(x, unit)?);
+        let size = coord::point(x, unit)?;
+        if let Some(small) = size.iter().find(|&&n| n < MIN_CHAR_NM) {
+            return Err(Error::new(
+                Code::InvalidParam,
+                format!("a field's character can't be {small} nm: the least is {MIN_CHAR_NM} nm"),
+            )
+            .with("param", "size")
+            .with(
+                "hint",
+                "a bare number is nanometres; write a unit, as in \"size\":[\"1 mm\",\"1 mm\"]",
+            ));
+        }
+        out.size_nm = Some(size);
     }
     Ok(out)
 }

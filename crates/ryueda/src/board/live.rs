@@ -436,6 +436,7 @@ fn dirty_of(
         for p in &new.pads {
             if was_p.get(&p.reference).is_none_or(|l| **l != p.layers) {
                 d.refs.insert(p.reference.clone());
+                d.pads.insert((p.occurrence.clone(), p.pad.clone()));
             }
         }
     }
@@ -683,6 +684,73 @@ mod tests {
             said(live.check()),
             said(&crate::board::drc::check(&p, &p.boards[&id]).unwrap())
         );
+    }
+
+    /// The nets of the fixture's design, each once.
+    fn nets_of(p: &Project) -> Vec<String> {
+        let design = crate::netlist::one_design(p, None).unwrap();
+        let nets: std::collections::BTreeSet<String> = crate::board::occ::occurrences(p, &design)
+            .unwrap()
+            .1
+            .iter()
+            .flat_map(|o| o.nets.values().cloned())
+            .collect();
+        nets.into_iter().collect()
+    }
+
+    /// #2166: a hole through a track's end hides that the whole track is
+    /// too close to its neighbour. The hole filled in, a live check has
+    /// the clearance error a rebuild has, though no edit named the track;
+    /// drilled again, it has it no more.
+    #[test]
+    fn a_hole_filled_in_gives_back_the_clearance_error_it_hid() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        let track = |net: &str, from: i64, to: i64, w: i64| {
+            format!(
+                r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{from},45000000],[{to},45000000]],"width_nm":{w}}}"#
+            )
+        };
+        // The wide track's end is 50 um from the stub's, under 100 um; the
+        // hole takes the whole end off.
+        let tracks = [
+            (
+                "boards/b/tracks/wide.json".to_owned(),
+                track(&nets[0], 40_000_000, 44_500_000, 1_000_000),
+            ),
+            (
+                "boards/b/tracks/stub.json".to_owned(),
+                track(&nets[1], 45_150_000, 47_000_000, 200_000),
+            ),
+        ];
+        let mut drilled = tracks.to_vec();
+        drilled.push((
+            "boards/b/holes/h1.json".to_owned(),
+            r#"{"at":[44450000,45000000],"drill_nm":1160000,"format":1,"kind":"ryueda.hole"}"#
+                .to_owned(),
+        ));
+        let close = |c: &BoardCheck| {
+            c.findings.iter().any(|f| {
+                f.code == Code::DrcClearance
+                    && f.refs == ["b:track/stub".to_owned(), "b:track/wide".to_owned()]
+            })
+        };
+        let (_d1, with, _) = placed_on(4, &drilled);
+        let (_d2, without, _) = placed_on(4, &tracks);
+        let mut live = Live::build(&with, &with.boards[&id]).unwrap();
+        assert!(!close(live.check()), "the hole hides the error");
+        for (p, there, what) in [
+            (&without, true, "filled in"),
+            (&with, false, "drilled again"),
+        ] {
+            let how = live.update(p, &p.boards[&id]).unwrap();
+            assert_eq!(how, Update::Edited, "{what}");
+            assert_eq!(close(live.check()), there, "{what}");
+            let fresh = crate::board::drc::check(p, &p.boards[&id]).unwrap();
+            assert!(said(live.check()) == said(&fresh), "{what}");
+        }
     }
 
     /// #1383 under 21.C: a plated hole's ring is found in its hole's

@@ -199,13 +199,29 @@ fn plan_layouts(
                 .unwrap_or_default();
             let drawing = b.drawing.as_ref().expect("drawn");
             let (seed, left, _snapped) = super::seed::layout(&built.input, drawing, &keys);
-            for (key, rule, why) in left {
-                let refdes = built
-                    .input
-                    .parts
+            // The parts by designator: their keys are IDs the import has
+            // just made up (#2150).
+            let named: BTreeMap<&str, &str> = built
+                .input
+                .parts
+                .iter()
+                .map(|p| (p.key.as_str(), p.refdes.as_str()))
+                .collect();
+            for x in left {
+                let rule = x.rule;
+                let refdes = |w: &str| {
+                    // `<key>`, `<key>.<field>` or `<key>'s`.
+                    let (k, end) = w.split_at(w.find(['.', '\'']).unwrap_or(w.len()));
+                    named.get(k).map_or(w.to_owned(), |r| format!("{r}{end}"))
+                };
+                let why = x.why.split(' ').map(refdes).collect::<Vec<_>>().join(" ");
+                let parts: Vec<String> = x
+                    .refs
                     .iter()
-                    .find(|p| p.key == key)
-                    .map_or(key.clone(), |p| p.refdes.clone());
+                    .filter(|r| named.contains_key(r.as_str()))
+                    .map(|r| refdes(r))
+                    .collect();
+                let refdes = refdes(&x.part);
                 out.notes.push(
                     Note::warning(
                         Code::ImportPartMoved,
@@ -216,7 +232,8 @@ fn plan_layouts(
                         ),
                     )
                     .with("block", bid.as_str())
-                    .with("rule", rule),
+                    .with("rule", rule)
+                    .with("parts", parts),
                 );
             }
             out.writes

@@ -2022,16 +2022,21 @@ fn via_openings<'a>(
 
 /// The pads a dirty scope names, for the rules that read their openings
 /// (plan 1478 addendum 8): those whose keys are dirty, and every pad of
-/// a dirty placement. A pad with no copper, a mask opening alone (a
+/// a dirty placement, and every pad flash moved. A pad with no copper, a mask opening alone (a
 /// Tag-Connect's), has no layout key, so its placement names it.
 fn dirty_pads(find: &Find, s: &BoardShapes, d: &Dirty) -> BTreeSet<super::kept::PadKey> {
     let mut v: BTreeSet<super::kept::PadKey> = d
         .keys
         .iter()
         .filter_map(|k| match k {
-            Key::Pad { occ, pad, .. } => Some((occ.clone(), pad.clone())),
+            // Its drill's key too: all a pad has whose copper flash left out of
+            // every layer (#2144's review).
+            Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
+                Some((occ.clone(), pad.clone()))
+            }
             _ => None,
         })
+        .chain(d.pads.iter().cloned())
         .collect();
     for o in &d.objs {
         let super::shapes::Obj::Placement(occ) = o else {
@@ -2304,19 +2309,42 @@ fn copper_by<'a>(
             .chain(find.vias().into_iter().filter(on_via).map(via))
             .collect(),
         Scope::Dirty(d) => {
-            let near = |b: &Body, r: Nm| -> Vec<Key> {
-                c.copper
-                    .bodies()
-                    .near_body(layer, b, r)
-                    .into_iter()
-                    .map(|x| x.key)
-                    .collect()
+            // The vias whose copper flash left out here (#2144's review):
+            // a whole check judges them by their span, but the copper has
+            // no key of theirs on this layer to be found by.
+            let bare: std::cell::OnceCell<Vec<(&str, Body)>> = Default::default();
+            let bare_here = || -> &[(&str, Body)] {
+                bare.get_or_init(|| {
+                    find.s
+                        .vias
+                        .iter()
+                        .filter(|v| v.unused != crate::footprint::Unused::Keep)
+                        .filter(|v| on_via(v) && v.copper_on(layer, n).is_none())
+                        .map(|v| {
+                            let b = Body::of_shape(&v.shape, &BodyOptions::default());
+                            (v.id.as_str(), b)
+                        })
+                        .collect()
+                })
             };
+            let near = |b: &Body, r: Nm| -> Vec<Key> {
+                let copper = c.copper.bodies().near_body(layer, b, r);
+                let bare = bare_here()
+                    .iter()
+                    .filter(|(_, v)| measure::closer(v, b, r + 1) != Verdict::No)
+                    .map(|(id, _)| Key::Via((*id).to_owned(), layer as u8));
+                copper.into_iter().map(|x| x.key).chain(bare).collect()
+            };
+            // A via by its drill too: all it has where its copper is left
+            // out of every layer.
             let mut ks: BTreeSet<Key> = d
                 .keys
                 .iter()
-                .filter(|k| matches!(k, Key::Track(_) | Key::Via(..)))
-                .cloned()
+                .filter_map(|k| match k {
+                    Key::Track(_) | Key::Via(..) => Some(k.clone()),
+                    Key::ViaDrill(id) => Some(Key::Via(id.clone(), layer as u8)),
+                    _ => None,
+                })
                 .collect();
             ks.extend(near_pads(&near));
             ks.into_iter()
@@ -3404,6 +3432,10 @@ pub fn courtyards(
 /// either names, before and after.
 #[derive(Debug, Default)]
 pub struct Dirty {
+    /// The pads, by occurrence and name, whose flashed copper the edit
+    /// moved (#2144's review): one that lost its last copper has no layout
+    /// key left to name it, yet its openings are judged as before.
+    pub pads: BTreeSet<(String, String)>,
     pub keys: std::collections::BTreeSet<Key>,
     pub objs: std::collections::BTreeSet<super::shapes::Obj>,
     pub refs: std::collections::BTreeSet<String>,
@@ -3447,6 +3479,7 @@ impl Clone for Dirty {
             judged: std::sync::atomic::AtomicUsize::new(
                 self.judged.load(std::sync::atomic::Ordering::Relaxed),
             ),
+            pads: self.pads.clone(),
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
         }
@@ -4243,6 +4276,48 @@ type CourtsNear<'c> = dyn Fn(usize, &ryu_board::geom::Rect) -> Vec<(&'c super::s
     + Sync
     + 'c;
 
+/// What clears a `silk_text_small`, as commands that run as printed
+/// (#2142): a low height by the placement's own size, a thin stroke by the
+/// footprint, which alone holds it.
+fn small_text_fix(
+    board: &str,
+    refdes: &str,
+    footprint: Option<&str>,
+    height_nm: Option<i64>,
+    stroke_nm: Option<i64>,
+) -> String {
+    let mm = crate::textconv::mm;
+    let height = height_nm.map(|h| {
+        let ops = json!([{"ref": refdes, "fields": {"reference": {"size": [mm(h), mm(h)]}}}]);
+        format!("set its size with `ryueda board place {board} --ops '{ops}'`")
+    });
+    let stroke = stroke_nm.map(|w| {
+        let ops = json!([{"op": "set", "field": "reference", "thickness": mm(w)}]);
+        let edit = |id: &str| format!("`ryueda footprint edit {id} --ops '{ops}'`");
+        // As a command takes it: `lib/<alias>/footprint/<id>`. Only a
+        // library's own project edits its footprints.
+        let at = footprint.map(|f| {
+            (
+                f,
+                crate::libcmd::target(f, crate::library::ObjKind::Footprint),
+            )
+        });
+        match at {
+            Some((_, Ok((alias, id)))) if alias != crate::project::SELF => format!(
+                "set its footprint's stroke in the library `{alias}`'s own project with {}",
+                edit(id.as_str())
+            ),
+            Some((f, _)) => format!("set its footprint's stroke with {}", edit(f)),
+            None => format!("set its footprint's reference thickness to {}", mm(w)),
+        }
+    });
+    [height, stroke]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(", and ")
+}
+
 /// One designator judged as [`designator_faults`] judges it, against the
 /// courtyards `near` finds on its side about its box.
 fn designator_judged<'c>(
@@ -4269,17 +4344,25 @@ fn designator_judged<'c>(
             board,
             vec![d.owner.clone()],
             format!(
-                "{}'s designator is {} nm high with a {} nm stroke, under {}; set its size with `ryueda board place {board} {} --ops '[{{\"ref\":\"{}\",\"fields\":{{\"reference\":{{\"size\":[1,1]}}}}}}]'`",
+                "{}'s designator is {} nm high with a {} nm stroke, under {}; {}",
                 d.refdes,
                 d.height_nm,
                 d.stroke_nm,
-                [low.map(|h| format!("{} nm high ({})", h.value, h.source)), thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source))]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" and "),
-                d.refdes,
-                d.refdes,
+                [
+                    low.map(|h| format!("{} nm high ({})", h.value, h.source)),
+                    thin.map(|w| format!("a {} nm stroke ({})", w.value, w.source)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" and "),
+                small_text_fix(
+                    board,
+                    &d.refdes,
+                    me.footprint,
+                    low.map(|h| h.value),
+                    thin.map(|w| w.value),
+                ),
             ),
             json!({
                 "layer": d.layer,
@@ -9406,6 +9489,13 @@ mod tests {
         assert_eq!(small.severity, Severity::Error);
         assert_eq!(small.details["height_nm"], 800_000);
         assert_eq!(small.details["height_min_nm"], 1_000_000);
+        assert!(
+            small.message.ends_with(
+                r#"set its size with `ryueda board place b --ops '[{"fields":{"reference":{"size":["1 mm","1 mm"]}},"ref":"R1"}]'`"#
+            ),
+            "{}",
+            small.message
+        );
         let r2 = f
             .iter()
             .find(|x| x.code == Code::DesignatorUnreadable)
@@ -9419,6 +9509,27 @@ mod tests {
         assert!(
             !f.iter().any(|x| x.code == Code::DesignatorUnreadable),
             "{f:#?}"
+        );
+    }
+
+    #[test]
+    fn a_thin_strokes_fix_names_the_footprints_own_project() {
+        let fix = |f| small_text_fix("b", "R1", f, None, Some(150 * UM));
+        let edit = r#"`ryueda footprint edit r_0402 --ops '[{"field":"reference","op":"set","thickness":"0.15 mm"}]'`"#;
+        assert_eq!(
+            fix(Some("lib/self/footprint/r_0402")),
+            format!(
+                "set its footprint's stroke with {}",
+                edit.replace("r_0402", "lib/self/footprint/r_0402")
+            )
+        );
+        assert_eq!(
+            fix(Some("lib/parts/footprint/r_0402")),
+            format!("set its footprint's stroke in the library `parts`'s own project with {edit}")
+        );
+        assert_eq!(
+            fix(None),
+            "set its footprint's reference thickness to 0.15 mm"
         );
     }
 

@@ -111,6 +111,88 @@ fn a_rule_is_edited_previewed_applied_and_undone() {
     frames_to(&mut h, "the rule undone", |a| written(a) != Some(300_000));
 }
 
+/// #2152: a value typed a key at a time, as a person types, its first
+/// keys under the preset's floor: the field keeps the keyboard, the rows
+/// stay where they are, what is wrong is said on the tile, and the whole
+/// value is previewed.
+#[test]
+fn a_clearance_is_typed_key_by_key() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("rules-keys");
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_rules();
+    frames_to(&mut h, "the rules", |a| {
+        a.opened()
+            .is_some_and(|w| w.rules.show.is_some() && !w.rules.labels.is_empty())
+    });
+    h.step();
+    h.get_by_label("Board defaults").click();
+    for _ in 0..3 {
+        h.step();
+    }
+    let role = egui::accesskit::Role::TextInput;
+    let place =
+        |h: &Harness<'static, App>, label: &str| h.get_by_role_and_label(role, label).rect();
+    // Emptied first, through the model: the buck writes a clearance.
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .rules
+        .edits
+        .insert("clearance".into(), String::new());
+    for _ in 0..3 {
+        h.step();
+    }
+    let (first, next) = ("Clearance between nets", "Track width");
+    let was = (place(&h, first), place(&h, next));
+    h.get_by_role_and_label(role, first).click();
+    h.step();
+    let mut typed = String::new();
+    for key in "0.3mm".chars() {
+        h.event(egui::Event::Text(key.to_string()));
+        typed.push(key);
+        for _ in 0..3 {
+            h.step();
+        }
+        let w = h.state().opened().unwrap();
+        assert_eq!(
+            w.rules.edits.get("clearance"),
+            Some(&typed),
+            "after {key:?}"
+        );
+        assert!(
+            h.get_by_role_and_label(role, first).is_focused(),
+            "the field lost the keyboard after {key:?}"
+        );
+        let now = (place(&h, first), place(&h, next));
+        assert_eq!(
+            now.1.top() - now.0.top(),
+            was.1.top() - was.0.top(),
+            "the row grew after {key:?}"
+        );
+        // A dry run's findings are listed above the rows when it answers.
+        if h.state().opened().unwrap().rules.preview.is_none() {
+            assert_eq!(now, was, "the rows moved after {key:?}");
+        }
+        if typed == "0" {
+            assert!(
+                h.query_by_label_contains("under the preset's floor")
+                    .is_some(),
+                "what is wrong isn't said"
+            );
+            assert!(h.query_by_label_contains("Checking").is_none());
+        }
+    }
+    frames_to(&mut h, "a preview", |a| {
+        a.opened().is_some_and(|w| w.rules.preview.is_some())
+    });
+    h.get_by_label("Apply").click();
+    frames_to(&mut h, "the rule written", |a| written(a) == Some(300_000));
+}
+
 /// Types `text` into the Board defaults' field labelled `label` (its
 /// key `key`), waits for the dry run, applies it and checks the file
 /// holds `want` at `pointer`; then undoes it (ryueda 23.F).
