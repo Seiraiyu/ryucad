@@ -1,6 +1,6 @@
 //! The Find box over the canvas (ryueda 19.C): the query, its parsed
 //! text and count as it is typed, Enter selecting every match, Escape
-//! closing, the recent queries a click away.
+//! closing (the app's keys take it), the recent queries a click away.
 
 use crate::core::window::Window;
 use eframe::egui;
@@ -21,7 +21,7 @@ pub fn show(ctx: &egui::Context, w: &mut Window, over: egui::Rect) {
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut text)
-                            .hint_text("kind=via net=GND layer=in1")
+                            .hint_text("kind=via net=rail:gnd layer=in1")
                             .desired_width(330.0),
                     );
                     r.widget_info(|| {
@@ -33,9 +33,6 @@ pub fn show(ctx: &egui::Context, w: &mut Window, over: egui::Rect) {
                         enter = true;
                     } else if w.find.take_focus() {
                         r.request_focus();
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        close = true;
                     }
                     ui.menu_button("Recent", |ui| {
                         for q in w.recent_queries.clone() {
@@ -55,6 +52,9 @@ pub fn show(ctx: &egui::Context, w: &mut Window, over: egui::Rect) {
                     ui.visuals().text_color()
                 };
                 ui.colored_label(colour, w.find.summary());
+                for x in w.find.shown().iter().flat_map(|a| &a.warnings) {
+                    ui.colored_label(ui.visuals().warn_fg_color, x);
+                }
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled(w.find.shown().is_some(), egui::Button::new("Select"))

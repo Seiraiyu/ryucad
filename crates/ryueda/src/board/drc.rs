@@ -5802,12 +5802,14 @@ fn hole_clearance_by(
         // its own distance, as 7.A.
         let ruled = rules.has_hole_rules();
         let widest = if ruled {
-            let board_max = std::iter::once(&rules.file.defaults)
-                .chain(rules.file.classes.values())
-                .filter_map(|x| x.hole_clearance_nm)
-                .max()
-                .unwrap_or(0);
-            vec![floors.iter().copied().max().unwrap_or(0).max(board_max)]
+            vec![
+                floors
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0)
+                    .max(rules.widest_hole_clearance()),
+            ]
         } else {
             floors.clone()
         };
@@ -6130,6 +6132,29 @@ pub fn unoffered(board: &str, preset: &Preset, stackup: &super::stackup::Stackup
         ),
         json!({"preset": preset.name, "offered": offered}),
     )]
+}
+
+/// The scoped rules that name a room or a pour for a setting that may not
+/// honour one yet (#2214, [`super::rules::ROOM_POUR`]): one warning per
+/// rule, whole-board. No rule's behaviour depends on it.
+pub fn unreliable_scopes(board: &str, file: &super::rules::RulesFile) -> Vec<Finding> {
+    super::rules::unreliable(file)
+        .into_iter()
+        .map(|u| {
+            finding(
+                Code::RuleScopeUnreliable,
+                Severity::Warning,
+                board,
+                vec![format!("{board}:rule/{}", u.rule)],
+                u.message(),
+                json!({
+                    "rule": u.rule,
+                    "settings": u.names(),
+                    "scopes": u.scopes,
+                }),
+            )
+        })
+        .collect()
 }
 
 /// Plane layers against their roles (ryueda 19.D): a `plane` layer's
@@ -6953,7 +6978,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 56] = [
+const RULES: [Rule; 57] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -6984,6 +7009,7 @@ const RULES: [Rule; 56] = [
     },
     |c| planes(c.shapes, c.board, &c.stackup),
     |c| unoffered(c.board, c.preset, &c.stackup),
+    |c| unreliable_scopes(c.board, &c.rules.file),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         layer_pairs_in(&f, c.shapes.n(), c.board, c.preset, c.rules, c.scope)
@@ -7107,6 +7133,7 @@ const RULES: [Rule; 56] = [
 /// are held to this list. `silk_ref_overlap` is `silk_overlap`'s old name,
 /// which severities still take (16.B).
 pub const RAISES: &[Code] = &[
+    Code::RuleScopeUnreliable,
     Code::TestpointStyle,
     Code::TestpointMissing,
     Code::TestpointExtra,
@@ -7478,6 +7505,7 @@ pub(crate) fn check_edit(
         "rule.via_spans",
         "rule.planes",
         "rule.unoffered",
+        "rule.unreliable_scopes",
         "rule.layer_pairs",
         "rule.rings",
         "rule.hole_spacing",
@@ -10457,6 +10485,64 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// A scoped rule's hole clearance is looked for as far as it asks, as
+    /// the board's own is: past the preset's, the board's and the classes'
+    /// it was silently not found.
+    #[test]
+    fn a_scoped_hole_clearance_is_looked_for_past_the_boards() {
+        // A via of gnd and a track of b 700 µm from its wall on in1.
+        let mut s = board(20 * MM, 10 * MM);
+        s.layers(4);
+        s.via("v1", "gnd", (10 * MM, 5 * MM), 300 * UM, 320 * UM);
+        let y = 5 * MM + 150 * UM + 700 * UM + 125 * UM;
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Inner(1),
+            250 * UM,
+            &[(2 * MM, y), (18 * MM, y)],
+        );
+        let conn = connect::connect("b", &s);
+        let found = |f: super::super::rules::RulesFile| {
+            let got = hole_clearance(
+                &conn,
+                &s,
+                &rules_with(f, &[]),
+                crate::board::drc::Scope::All,
+            );
+            got.iter()
+                .map(|x| {
+                    (
+                        x.details["rule_nm"].clone(),
+                        x.details["rule"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let scoped = |scope: Value, nm: i64| -> super::super::rules::RulesFile {
+            serde_json::from_value(json!({
+                "defaults": {"hole_clearance_nm": 300 * UM},
+                "scoped": {"wide": {
+                    "priority": 1,
+                    "scope": scope,
+                    "set": {"hole_clearance_nm": nm},
+                }},
+            }))
+            .unwrap()
+        };
+        let want = vec![(json!(800 * UM), "rule:wide".to_owned())];
+        // Everything, the hole's net and the copper's.
+        for scope in [
+            json!({"everything": true}),
+            json!({"net": "*gnd*"}),
+            json!({"net": "b"}),
+        ] {
+            assert_eq!(found(scoped(scope.clone(), 800 * UM)), want, "{scope}");
+            assert!(found(scoped(scope, 700 * UM)).is_empty());
+        }
+        assert!(found(scoped(json!({"net": "other"}), 800 * UM)).is_empty());
     }
 
     #[test]

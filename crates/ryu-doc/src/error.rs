@@ -1623,6 +1623,10 @@ pub enum Code {
     StackupRole,
     /// A plane net has no pour on its plane layer (ryueda 19.D): a warning.
     StackupPlaneEmpty,
+    /// A scoped rule names a room or a pour for a setting that doesn't
+    /// honour one yet (#2214): a warning, as the rule may not apply where
+    /// it says.
+    RuleScopeUnreliable,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -2971,6 +2975,7 @@ impl Code {
         Code::BoardStackupUnoffered,
         Code::StackupRole,
         Code::StackupPlaneEmpty,
+        Code::RuleScopeUnreliable,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -3924,6 +3929,7 @@ mod tests {
             (Code::BoardStackupUnoffered, "board_stackup_unoffered"),
             (Code::StackupRole, "stackup_role"),
             (Code::StackupPlaneEmpty, "stackup_plane_empty"),
+            (Code::RuleScopeUnreliable, "rule_scope_unreliable"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

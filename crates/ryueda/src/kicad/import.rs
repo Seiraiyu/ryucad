@@ -775,7 +775,7 @@ pub fn plan_with(
                 Fault::warning(
                     Code::ImportUnresolved,
                     format!(
-                        "{p_str}: models {} aren't anywhere {} points ({} places tried); give their folder with --models, or set the variable",
+                        "{p_str}: models {} aren't anywhere {} points ({} places tried); give their .3dshapes folder as a path of its own, or the folder that holds it with --models, or set the variable",
                         unresolved.join(", "),
                         if vars_missing.is_empty() {
                             "their paths".to_owned()

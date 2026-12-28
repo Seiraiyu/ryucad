@@ -188,6 +188,16 @@ fn find_selects_every_match_and_delete_is_undone() {
         a.opened().unwrap().selection.len() == n
     });
     assert_eq!(wait_agent(&mut h, &root, |s| s.len() == n).len(), n);
+    // Escape closes the box, typed in, and keeps the selection (#2205).
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::F);
+    h.run_steps(2);
+    h.get_by_label("Find").type_text(" net=rail:gnd");
+    h.run_steps(2);
+    assert!(h.state().opened().unwrap().find.is_open());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().opened().unwrap().find.is_open());
+    assert_eq!(h.state().opened().unwrap().selection.len(), n);
     // Delete: one write (all vias of one board), undone by the agent.
     h.key_press(egui::Key::Delete);
     let end = Instant::now() + Duration::from_secs(20);
@@ -220,6 +230,56 @@ fn find_selects_every_match_and_delete_is_undone() {
         assert!(Instant::now() < end, "undo didn't bring them back: {back}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Escape closes the palette and Compare with, typed in as they open, and
+/// keeps the selection; with no box open it clears it (#2205).
+#[test]
+fn escape_closes_the_box_in_front_then_clears_the_selection() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("select-escape");
+    let mut h = opened(&root);
+    let vias = agent(
+        &root,
+        "query",
+        json!({"query": "kind=via", "board": "buck"}),
+    );
+    let via = vias["refs"][0].as_str().unwrap().to_owned();
+    h.state_mut().opened_mut().unwrap().pick(Some(via), false);
+    let selected = |h: &Harness<'static, App>| h.state().opened().unwrap().selection.len();
+    assert_eq!(selected(&h), 1);
+    // A window's title is two nodes: the window's and its label's.
+    let shown =
+        |h: &Harness<'static, App>, title: &'static str| h.query_all_by_label(title).count();
+    type Open = fn(&mut Harness<'static, App>);
+    let open: [(&'static str, Open); 2] = [
+        ("Command palette", |h| {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+        }),
+        ("Compare with", |h| {
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+            h.run_steps(3);
+            h.event(egui::Event::Text("compare with".into()));
+            h.run_steps(3);
+            h.get_by_label("Compare with…").click();
+        }),
+    ];
+    for (title, open) in open {
+        assert!(shown(&h, title) == 0, "{title}");
+        open(&mut h);
+        h.run_steps(4);
+        assert!(shown(&h, title) > 0, "{title} opens");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        assert!(shown(&h, title) == 0, "{title} stays");
+        assert_eq!(selected(&h), 1, "{title}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(selected(&h), 0);
 }
 
 /// The Board tile, once drawn.

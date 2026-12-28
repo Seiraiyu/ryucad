@@ -33,7 +33,7 @@ This assumes a KiCad library in `kicad/` (a `.kicad_sym` symbol file and a `.pre
 
 ```sh run=kicad-files
 ryueda init
-ryueda import kicad kicad/MyParts.kicad_sym kicad/MyParts.pretty --models kicad/MyParts.3dshapes
+ryueda import kicad kicad/MyParts.kicad_sym kicad/MyParts.pretty kicad/MyParts.3dshapes
 ryueda libcomp list
 ryueda rail add VIN --id vin --voltage "5 V"
 ryueda rail add GND --id gnd
