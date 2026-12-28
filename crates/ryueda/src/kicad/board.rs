@@ -887,23 +887,39 @@ pub fn map(
     for z in &b.zones {
         zone(z, n, src, &net_ref, b, &mut board, &mut written, notes);
     }
-    // Drawings: graphics on drawing layers.
+    // Drawings: graphics on drawing layers and on copper, where one is
+    // copper of no net (ryueda 25.B).
     for (layer, g) in &b.graphics {
-        if layer == "Edge.Cuts" || layer.ends_with(".Cu") {
-            if layer.ends_with(".Cu") {
-                notes.push(
-                    Note::warning(
-                        Code::ImportDropped,
-                        src,
-                        g.head().unwrap_or(""),
-                        "copper drawn as a graphic carries no net in ryueda",
-                    )
-                    .with("reason", "copper_graphic"),
-                );
-            }
+        if layer == "Edge.Cuts" {
             continue;
         }
         let head = g.head().unwrap_or("");
+        let on_copper = layer.ends_with(".Cu");
+        let item = g
+            .child("uuid")
+            .and_then(|u| u.arg(0, "").ok())
+            .filter(|u| !u.is_empty())
+            .unwrap_or(head);
+        // Copper left out is always said.
+        let left = |why: &str| {
+            Note::warning(Code::ImportDropped, src, item, why).with("reason", "copper_graphic")
+        };
+        let knocked_out = g
+            .child("layer")
+            .is_some_and(|l| l.items().iter().any(|x| x.text() == Some("knockout")));
+        if on_copper && knocked_out {
+            notes.push(left(
+                "a knocked-out copper text, whose copper is what lies around its characters",
+            ));
+            continue;
+        }
+        let on = copper(layer, n).filter(|l| l.index(n).is_some());
+        if on_copper && on.is_none() {
+            notes.push(left(&format!(
+                "copper drawn on {layer}, which isn't one of the board's copper layers"
+            )));
+            continue;
+        }
         let empty = head == "gr_text" && g.arg(0, "the text").unwrap_or("").trim().is_empty();
         if empty {
             notes.push(
@@ -946,6 +962,36 @@ pub fn map(
                 _ => None,
             }
         };
+        let drawn = match (drawn, on) {
+            // `In2.Cu` alone reads as a footprint's `copper.inner`.
+            (Some(d), Some(l)) => Some(crate::footprint::Graphic {
+                layer: l.name(),
+                ..d
+            }),
+            (d, _) => d,
+        };
+        if on_copper {
+            let why = match &drawn {
+                None => Some("a shape ryueda doesn't draw"),
+                Some(d) => crate::footprint::undrawable(&d.shape),
+            };
+            if let Some(why) = why {
+                notes.push(left(&format!("copper drawn as {head}: {why}")));
+                continue;
+            }
+            if let Some(net) = b.net_name(&super::pcb::net_of(g)) {
+                notes.push(
+                    Note::warning(
+                        Code::ImportIgnored,
+                        src,
+                        item,
+                        &format!("copper drawn as {head} on net {net} is of no net in ryueda: it joins that net where it touches it"),
+                    )
+                    .with("fields", ["graphic.net"])
+                    .with("net", net),
+                );
+            }
+        }
         match drawn {
             Some(d) if crate::board::drawing::layer_ok(&d.layer) => {
                 let k = Key::new(
@@ -1859,28 +1905,92 @@ mod tests {
         assert_eq!(left, ["a", "b", "c", "d", "e", "f"], "{notes:?}");
     }
 
+    /// ryueda 25.B (#2052): every kind of graphic on copper is a drawing
+    /// on its layer; what can't be is said, as dimensions are.
     #[test]
-    fn copper_graphics_and_dimensions_are_left_out_and_said() {
-        let items = r#"
-            (gr_text "HI" (at 5 5 0) (layer "F.Cu") (uuid "gt") (effects (font (size 1 1) (thickness 0.15))))
-            (gr_line (start 1 1) (end 3 3) (layer "B.Cu") (stroke (width 0.2) (type solid)) (uuid "gl"))
-            (gr_text "OK" (at 5 15 0) (layer "F.SilkS") (uuid "st") (effects (font (size 1 1) (thickness 0.15))))
+    fn copper_graphics_import_as_drawings_and_dimensions_are_said() {
+        let on = |layer: &str, k: usize| {
+            let s = format!(r#"(stroke (width 0.2) (type solid)) (layer "{layer}")"#);
+            format!(
+                r#"
+            (gr_text "HI" (at 5 5 0) (layer "{layer}") (uuid "text{k}") (effects (font (size 1 1) (thickness 0.15))))
+            (gr_line (start 1 1) (end 3 3) {s} (uuid "line{k}"))
+            (gr_arc (start 1 5) (mid 2 6) (end 3 5) {s} (uuid "arc{k}"))
+            (gr_circle (center 9 9) (end 10 9) {s} (fill yes) (uuid "circle{k}"))
+            (gr_rect (start 11 1) (end 13 3) {s} (fill yes) (uuid "rect{k}"))
+            (gr_poly (pts (xy 15 1) (xy 17 1) (xy 16 3)) {s} (fill yes) (uuid "polygon{k}"))"#
+            )
+        };
+        let dims = r#"
             (dimension (type aligned) (layer "F.SilkS"))
             (dimension (type aligned) (layer "F.SilkS"))"#;
-        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
-        assert_eq!(b.drawings.len(), 1, "the silk text alone: {:?}", b.drawings);
-        let copper = notes
+        let items = ["F.Cu", "In1.Cu", "B.Cu"]
             .iter()
-            .filter(|n| n.0.error.details["reason"] == "copper_graphic")
-            .count();
-        assert_eq!(copper, 2, "{notes:?}");
-        let dims: Vec<_> = notes
+            .enumerate()
+            .map(|(k, l)| on(l, k))
+            .collect::<String>()
+            + dims;
+        let four = r#"(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)"#;
+        let edge = r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#;
+        let (b, _, _, notes) = map_on(&one_sheet(), four, edge, &items, None).unwrap();
+        assert_eq!(b.drawings.len(), 18, "{:?}", b.drawings.keys());
+        for (k, layer) in ["copper.top", "copper.in1", "copper.bottom"]
             .iter()
-            .filter(|n| n.0.error.details["item"] == "dimension")
+            .enumerate()
+        {
+            for kind in ["text", "line", "arc", "circle", "rect", "polygon"] {
+                let (_, d) = b
+                    .drawings
+                    .iter()
+                    .find(|(key, _)| key.key.ends_with(&format!(":{kind}{k}")))
+                    .unwrap_or_else(|| panic!("{kind} on {layer}"));
+                assert_eq!(d.layer, *layer);
+                assert_eq!(serde_json::to_value(d).unwrap()["type"], kind);
+            }
+        }
+        let said = |notes: &[Note], reason: &str| -> Vec<String> {
+            notes
+                .iter()
+                .filter(|n| n.0.error.details["reason"] == reason)
+                .map(|n| n.0.error.details["item"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(said(&notes, "copper_graphic").is_empty(), "{notes:?}");
+        // A dimension is still left out: one note for both.
+        assert_eq!(said(&notes, "not_held"), ["dimension"], "{notes:?}");
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.message.contains("2 left out")),
+            "{notes:?}"
+        );
+        // A knockout, a layer the board lacks, several layers at once and a
+        // shape that can't be drawn are left out and said; one with a net
+        // of its own is kept without it.
+        let (b, _, _, notes) = map_items(
+            &one_sheet(),
+            r#"
+            (gr_text "KO" (at 5 5 0) (layer "F.Cu" knockout) (uuid "ko") (effects (font (size 1 1) (thickness 0.15))))
+            (gr_line (start 1 1) (end 3 3) (layer "In1.Cu") (stroke (width 0.2) (type solid)) (uuid "in"))
+            (gr_line (start 1 1) (end 3 3) (layer "*.Cu") (stroke (width 0.2) (type solid)) (uuid "all"))
+            (gr_text_box "B" (start 1 1) (end 3 3) (layer "F.Cu") (uuid "box"))
+            (gr_circle (center 9 9) (end 9 9) (layer "F.Cu") (stroke (width 0.2) (type solid)) (uuid "dot"))
+            (gr_line (start 1 1) (end 3 3) (layer "F.Cu") (stroke (width 0.2) (type solid)) (net 1) (uuid "net"))"#,
+        )
+        .unwrap();
+        assert_eq!(b.drawings.len(), 1);
+        assert_eq!(
+            said(&notes, "copper_graphic"),
+            ["ko", "in", "all", "box", "dot"]
+        );
+        let net: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["fields"][0] == "graphic.net")
             .collect();
-        assert_eq!(dims.len(), 1, "one note for both: {notes:?}");
-        assert_eq!(dims[0].0.error.details["reason"], "not_held");
-        assert!(dims[0].0.error.message.contains("2 left out"), "{dims:?}");
+        assert_eq!(net.len(), 1, "{notes:?}");
+        assert_eq!(net[0].0.error.code, Code::ImportIgnored);
+        assert_eq!(net[0].0.error.details["item"], "net");
+        assert_eq!(net[0].0.error.details["net"], "A");
     }
 
     #[test]
