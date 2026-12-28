@@ -188,8 +188,10 @@ pub struct Board3d {
     pub bottom: Option<Face>,
     pub parts: Vec<Part3d>,
     /// Each mesh's key and its state's word (`cached`, `pending`,
-    /// `failed`, `no_mesher`).
+    /// `failed`, `no_mesher`, `mesher_too_old`).
     pub meshes: Vec<(String, String)>,
+    /// Why the ryucad found can mesh nothing: it is too old (#2153).
+    pub mesher_error: Option<String>,
     pub finish: Option<String>,
     pub mask_colour: Option<String>,
     pub silk_colour: Option<String>,
@@ -324,6 +326,7 @@ impl Board3d {
             bottom: Some(bottom),
             parts,
             meshes: meshes(v),
+            mesher_error: mesher_error(v),
             finish: text("finish"),
             mask_colour: text("mask_colour"),
             silk_colour: text("silk_colour"),
@@ -334,12 +337,18 @@ impl Board3d {
     /// moved.
     pub fn with_meshes(&mut self, v: &Value) {
         self.meshes = meshes(v);
+        self.mesher_error = mesher_error(v);
     }
 
     /// The part `reference`.
     pub fn part(&self, reference: &str) -> Option<&Part3d> {
         self.parts.iter().find(|p| p.reference == reference)
     }
+}
+
+/// `mesher_error`'s message.
+fn mesher_error(v: &Value) -> Option<String> {
+    v["mesher_error"]["message"].as_str().map(str::to_owned)
 }
 
 /// `meshes[]`: each key and its state.
@@ -932,6 +941,8 @@ pub struct View3d {
     pub error: Option<ryu_doc::error::Error>,
     /// Asked again when the ask in flight is answered.
     pub due: bool,
+    /// The next ask is for the whole board, not since its token.
+    pub whole: bool,
     pub meshes: BTreeMap<String, std::sync::Arc<MeshDraw>>,
     /// A mesh's error: its `model3d.meshed`'s, or why its bytes were
     /// refused.
@@ -951,6 +962,15 @@ impl View3d {
             .filter(|(k, s)| s == "cached" && !self.meshes.contains_key(k))
             .map(|(k, _)| k.clone())
             .collect()
+    }
+
+    /// Why no part's model can be drawn, said once for the board: no
+    /// ryucad, or one too old.
+    pub fn no_models(&self) -> Option<&str> {
+        if self.no_mesher() {
+            return Some("Install ryucad to see the parts' models");
+        }
+        self.model.as_ref()?.mesher_error.as_deref()
     }
 
     /// Whether ryueda found no mesher: every mesh says `no_mesher`.

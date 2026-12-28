@@ -283,8 +283,9 @@ pub fn render(
     };
     let none = Marks::default();
     let to_ref = |k: &str| schem::ref_path(&b.id, k);
+    let look_of = |sid: &str| looks.get(sid).cloned().unwrap_or_default();
     let view = if frames.is_empty() {
-        fit.then(|| ryusch::svg::drawn(&laid.built.input, layout, &refs))
+        fit.then(|| ryusch::svg::drawn(&laid.built.input, layout, &refs, &look_of))
             .flatten()
     } else {
         let sid = which.first().ok_or_else(|| {
@@ -301,7 +302,7 @@ pub fn render(
         layout,
         &refs,
         view,
-        &|sid| looks.get(sid).cloned().unwrap_or_default(),
+        &look_of,
         &|sid, look| {
             let now = ryusch::paint::sheet_in(&laid.built.input, layout, sid, look);
             let was = old

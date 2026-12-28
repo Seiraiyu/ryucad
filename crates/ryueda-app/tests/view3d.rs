@@ -106,6 +106,23 @@ fn all_meshed(a: &App) -> bool {
     })
 }
 
+/// Whether the board says no model can be drawn, and each part with one
+/// has its placeholder for `reason`. Both, as the first can come a round
+/// trip before the second: an answer since the token brings the meshes'
+/// states without the parts, and the window then asks for the whole.
+fn none_drawn(a: &App, reason: &str) -> bool {
+    a.opened().is_some_and(|w| {
+        let v = &w.view3d;
+        v.no_models().is_some()
+            && v.model.as_ref().is_some_and(|m| {
+                m.parts
+                    .iter()
+                    .filter(|p| !p.models.is_empty())
+                    .all(|p| p.placeholder.as_ref().is_some_and(|x| x.reason == reason))
+            })
+    })
+}
+
 #[test]
 fn the_buck_in_3d_with_every_model_meshed_by_ryucad() {
     let _one = one_at_a_time();
@@ -141,9 +158,7 @@ fn without_ryucad_the_banner_shows_and_every_model_is_a_placeholder() {
     }
     let root = project("view3d-none", Path::new("/no/such/ryucad"));
     let mut h = opened(&root);
-    frames_to(&mut h, "no mesher", |a| {
-        a.opened().is_some_and(|w| w.view3d.no_mesher())
-    });
+    frames_to(&mut h, "no mesher", |a| none_drawn(a, "no_mesher"));
     let w = h.state().opened().unwrap();
     let m = w.view3d.model.as_ref().unwrap();
     assert!(m.parts.iter().filter(|p| !p.models.is_empty()).all(|p| {
@@ -155,6 +170,82 @@ fn without_ryucad_the_banner_shows_and_every_model_is_a_placeholder() {
     h.get_by_label("Install ryucad to see the parts' models");
     // No ryucad: no Open in ryucad.
     assert!(h.query_by_label("Open in ryucad").is_none());
+}
+
+/// #2157: the 3D tile opened first, with no board in the Board tile yet:
+/// it asks for the board's scene its faces are drawn from.
+#[test]
+fn the_3d_tile_alone_draws_the_boards_faces() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = project("view3d-alone", Path::new("/no/such/ryucad"));
+    let mut h = window_in(&root, false);
+    frames_to(&mut h, "the navigator", |a| {
+        a.opened()
+            .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
+    });
+    h.state_mut().opened_mut().unwrap().open_3d();
+    let end = Instant::now() + Duration::from_secs(60);
+    while h
+        .state()
+        .opened()
+        .and_then(|w| w.board.as_ref())
+        .is_none_or(|b| b.scene.is_none())
+    {
+        assert!(Instant::now() < end, "no scene asked for the 3D board");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.run_steps(4);
+    assert!(h.query_by_label("Board in 3D").is_some(), "3D in front");
+}
+
+/// #2153: a ryucad from before `mesh --step` (v0.13.2 and older) is said
+/// once above the board, with its version and the one needed; updated in
+/// its place, Try again draws every model.
+#[cfg(unix)]
+#[test]
+fn a_ryucad_too_old_says_so_and_an_updated_one_draws_the_models() {
+    use std::os::unix::fs::PermissionsExt;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let exe = shared().join("old-ryucad");
+    let write = |body: &str| {
+        let new = exe.with_extension("new");
+        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&new, &exe).unwrap();
+    };
+    write(
+        r#"if [ "$1" = --version ]; then echo '{"ok":true,"result":{"ryucad":"0.13.2"}}'; exit; fi
+echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step found"}}'; exit 2"#,
+    );
+    let root = project("view3d-old", &exe);
+    let mut h = opened(&root);
+    frames_to(&mut h, "the ryucad too old", |a| {
+        none_drawn(a, "mesher_too_old")
+    });
+    let w = h.state().opened().unwrap();
+    let why = w.view3d.no_models().unwrap().to_owned();
+    assert!(
+        why.contains("(0.13.2) is too old") && why.contains(ryueda::mesher::RYUCAD_NEEDED),
+        "{why}"
+    );
+    let m = w.view3d.model.as_ref().unwrap();
+    for p in m.parts.iter().filter(|p| !p.models.is_empty()) {
+        let x = p.placeholder.as_ref().unwrap();
+        assert_eq!((x.reason.as_str(), &x.error), ("mesher_too_old", &None));
+    }
+    assert_eq!(h.query_all_by_label(&why).count(), 1);
+    write(&format!("exec '{}' \"$@\"", ryucad_exe().display()));
+    h.get_by_label("Try again").click();
+    frames_to(&mut h, "every model meshed", all_meshed);
+    assert_eq!(h.state().opened().unwrap().view3d.no_models(), None);
+    assert!(h.query_by_label("Try again").is_none());
 }
 
 /// The part designated `d` in the 3D board.
@@ -363,9 +454,7 @@ fn every_board3d_control_is_named() {
     }
     let root = project("names-board3d", Path::new("/no/such/ryucad"));
     let mut h = opened(&root);
-    frames_to(&mut h, "no mesher", |a| {
-        a.opened().is_some_and(|w| w.view3d.no_mesher())
-    });
+    frames_to(&mut h, "no mesher", |a| none_drawn(a, "no_mesher"));
     for label in [
         "Top",
         "Bottom",

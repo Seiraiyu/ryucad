@@ -871,8 +871,13 @@ pub fn connections_in(c: &Connectivity, open: &Open<Key>, m: &Measured) -> Vec<C
             break;
         };
         let (d, a, b) = (*f).clone();
-        let (a, b) = if inside[lo] { (a, b) } else { (b, a) };
-        out.push(Connection { a, b, distance: d });
+        // The tree's end first, the points with their pieces (#2146).
+        let (a, b, distance) = if inside[lo] {
+            (a, b, d)
+        } else {
+            (b, a, d.turned())
+        };
+        out.push(Connection { a, b, distance });
         inside[j] = true;
         joined = j;
     }
@@ -1070,12 +1075,12 @@ mod tests {
                 break;
             };
             let (i, j) = (*i, *j);
-            let (a, b) = if inside[i] {
-                (a.clone(), b.clone())
+            let (a, b, distance) = if inside[i] {
+                (a.clone(), b.clone(), *d)
             } else {
-                (b.clone(), a.clone())
+                (b.clone(), a.clone(), d.turned())
             };
-            out.push(Connection { a, b, distance: *d });
+            out.push(Connection { a, b, distance });
             inside[i] = true;
             inside[j] = true;
         }
@@ -1131,6 +1136,55 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #2146: each end's point lies on the piece it is given for, whichever
+    /// of the pair's islands the tree reached first.
+    #[test]
+    fn a_connections_points_lie_on_their_own_pieces() {
+        let mut next = seeded(0x2146);
+        let mut turned = 0;
+        for case in 0..12 {
+            let mut s = board(40 * MM, 30 * MM);
+            for i in 0..(3 + case % 10) {
+                let at = (MM + next(38 * MM), MM + next(28 * MM));
+                s.smd(&format!("r{i}"), "1", at, (600 * UM, 600 * UM), Some("a"));
+            }
+            let c = connect("b", &s);
+            for o in &c.report.opens {
+                let order: Vec<&IslandId<Key>> = o.islands.iter().map(|(id, _)| id).collect();
+                for x in connections(&c, o) {
+                    let island = |k: &Key| {
+                        order
+                            .iter()
+                            .position(|id| c.island_bodies(id).iter().any(|((own, _), _)| own == k))
+                    };
+                    turned += usize::from(island(&x.a.0) > island(&x.b.0));
+                    for (end, at) in [(&x.a, x.distance.a), (&x.b, x.distance.b)] {
+                        let bodies: Vec<Body> = order
+                            .iter()
+                            .flat_map(|id| c.island_bodies(id))
+                            .filter(|(own, _)| own == end)
+                            .map(|(_, b)| b)
+                            .collect();
+                        assert!(
+                            bodies.iter().flat_map(|b| b.boxes.iter()).any(|r| {
+                                // Within the nanometre a point is rounded by.
+                                r.min.x - 1 <= at.x
+                                    && at.x <= r.max.x + 1
+                                    && r.min.y - 1 <= at.y
+                                    && at.y <= r.max.y + 1
+                            }),
+                            "case {case}: {at:?} isn't on {end:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert!(
+            turned > 0,
+            "no connection grown from the pair's later island"
+        );
     }
 
     /// #1451: copper reaching none of its pads grows a tree over itself

@@ -131,10 +131,29 @@ impl Cache {
     }
 }
 
+/// Which program a path holds: another once ryucad is upgraded.
+type Stamp = (PathBuf, u64, Option<std::time::SystemTime>);
+
+fn stamp(exe: Option<&PathBuf>) -> Option<Stamp> {
+    let exe = exe?;
+    let m = std::fs::metadata(exe).ok();
+    Some((
+        exe.clone(),
+        m.as_ref().map_or(0, std::fs::Metadata::len),
+        m.and_then(|m| m.modified().ok()),
+    ))
+}
+
 /// What a session's models are.
 struct Inner {
     cache: Cache,
     exe: Option<PathBuf>,
+    /// `exe` is looked for again when a board is asked.
+    find: bool,
+    /// The program `exe` was when last looked at.
+    stamp: Option<Stamp>,
+    /// Why `exe` can mesh no model: it is too old (#2153).
+    too_old: Option<Value>,
     /// Meshes made or failed this session, and those queued or meshing.
     states: BTreeMap<String, MeshState>,
     queue: VecDeque<Wanted>,
@@ -165,7 +184,10 @@ impl Models {
         Models {
             inner: Arc::new(Mutex::new(Inner {
                 cache,
+                stamp: stamp(exe.as_ref()),
                 exe,
+                find: false,
+                too_old: None,
                 states: BTreeMap::new(),
                 queue: VecDeque::new(),
                 busy: 0,
@@ -177,7 +199,24 @@ impl Models {
 
     /// The user's cache and the ryucad [`crate::mesher::find`] finds.
     pub fn for_user() -> Models {
-        Models::new(Cache::for_user(), crate::mesher::find())
+        let m = Models::new(Cache::for_user(), crate::mesher::find());
+        lock(&m.inner).find = true;
+        m
+    }
+
+    /// Looks at ryucad again: installed or upgraded since, the models it
+    /// couldn't mesh are meshed when next asked.
+    pub fn refresh(&self) {
+        let mut i = lock(&self.inner);
+        if i.find {
+            i.exe = crate::mesher::find();
+        }
+        let now = stamp(i.exe.as_ref());
+        if i.stamp != now {
+            i.stamp = now;
+            i.too_old = None;
+            i.states.retain(|_, s| !matches!(s, MeshState::Failed(_)));
+        }
     }
 
     /// Whether there is a ryucad to mesh with.
@@ -199,6 +238,9 @@ impl Models {
         if i.exe.is_none() {
             return MeshState::NoMesher;
         }
+        if let Some(e) = &i.too_old {
+            return MeshState::MesherTooOld(e.clone());
+        }
         MeshState::Pending
     }
 
@@ -207,7 +249,7 @@ impl Models {
     pub fn queue(&self, wanted: &[Wanted]) {
         let start = {
             let mut i = lock(&self.inner);
-            if i.exe.is_none() {
+            if i.exe.is_none() || i.too_old.is_some() {
                 return;
             }
             let mut seen = BTreeSet::new();
@@ -231,13 +273,13 @@ impl Models {
     /// A mesher's loop: takes queued models until none is left.
     fn work(&self) {
         loop {
-            let (w, exe, cache) = {
+            let (w, exe, cache, stamp) = {
                 let mut i = lock(&self.inner);
                 let Some(w) = i.queue.pop_front() else {
                     i.busy -= 1;
                     return;
                 };
-                (w, i.exe.clone(), i.cache.clone())
+                (w, i.exe.clone(), i.cache.clone(), i.stamp.clone())
             };
             let Some(exe) = exe else { continue };
             let made = crate::mesher::mesh(&exe, &w.source, &self.scratch, crate::mesher::CAP)
@@ -247,6 +289,23 @@ impl Models {
                 Ok(()) => {
                     i.states.insert(w.key.clone(), MeshState::Cached);
                     i.told.push(json!({"key": w.key, "ok": true}));
+                }
+                // Another ryucad since: meshed again when next asked.
+                Err(e) if i.stamp != stamp => {
+                    i.states.remove(&w.key);
+                    i.told.push(json!({"key": w.key, "ok": false, "error": e}));
+                }
+                // No model will do: the queue is dropped, and one told.
+                Err(e) if crate::mesher::is_too_old(&e) => {
+                    let e = json!(e);
+                    i.states.remove(&w.key);
+                    for q in std::mem::take(&mut i.queue) {
+                        i.states.remove(&q.key);
+                    }
+                    if i.too_old.is_none() {
+                        i.told.push(json!({"key": w.key, "ok": false, "error": e}));
+                        i.too_old = Some(e);
+                    }
                 }
                 Err(e) => {
                     let e = json!(e);
@@ -275,6 +334,9 @@ impl Models {
         }
         if i.exe.is_none() && !i.states.contains_key(key) {
             return Err(Some(MeshState::NoMesher));
+        }
+        if let Some(e) = &i.too_old {
+            return Err(Some(MeshState::MesherTooOld(e.clone())));
         }
         if i.states.get(key) == Some(&MeshState::Cached) {
             // Dropped from the disk since: meshed again when next asked.
@@ -364,6 +426,59 @@ mod tests {
         m.queue(&[wanted("k")]);
         assert!(m.wait(std::time::Duration::from_secs(1)));
         assert!(m.take_told().is_empty());
+    }
+
+    /// #2153: a ryucad from before `mesh --step` is said once, with its
+    /// version and the one needed, whatever the models; upgraded in its
+    /// place, it meshes them.
+    #[cfg(unix)]
+    #[test]
+    fn a_ryucad_too_old_is_said_once_and_an_upgraded_one_meshes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("ryucad");
+        let write = |body: &str| {
+            std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        write(
+            r#"if [ "$1" = --version ]; then echo '{"ok":true,"result":{"ryucad":"0.13.2"}}'; exit; fi
+echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"}}'; exit 2"#,
+        );
+        let m = Models::new(
+            Cache::at(dir.path().join("cache"), MAX_BYTES),
+            Some(exe.clone()),
+        );
+        let all: Vec<Wanted> = ["a", "b", "c", "d", "e", "f"].map(wanted).into();
+        m.queue(&all);
+        assert!(m.wait(std::time::Duration::from_secs(20)));
+        let told = m.take_told();
+        assert_eq!(told.len(), 1, "once, not per model: {told:?}");
+        for w in &all {
+            let MeshState::MesherTooOld(e) = m.state(w) else {
+                panic!("{:?}", m.state(w));
+            };
+            assert_eq!(e["code"], "mesher_failed");
+            assert_eq!(e["details"]["reason"], "too_old");
+            assert_eq!(e["details"]["version"], "0.13.2");
+            assert_eq!(e["details"]["needed"], crate::mesher::RYUCAD_NEEDED);
+        }
+        // The same ryucad isn't run again.
+        m.refresh();
+        m.queue(&all);
+        assert!(m.take_told().is_empty());
+        assert!(matches!(m.state(&all[0]), MeshState::MesherTooOld(_)));
+        let fixture = dir.path().join("fixture.mesh");
+        std::fs::write(&fixture, mesh_bytes()).unwrap();
+        write(&format!(
+            "while [ \"$1\" != \"--out\" ]; do shift; done\ncp {} \"$2\"\necho '{{\"ok\":true,\"result\":{{\"looks\":[]}}}}'",
+            fixture.display()
+        ));
+        m.refresh();
+        assert_eq!(m.state(&all[0]), MeshState::Pending);
+        m.queue(&all);
+        assert!(m.wait(std::time::Duration::from_secs(20)));
+        assert!(all.iter().all(|w| m.state(w) == MeshState::Cached));
     }
 
     #[cfg(unix)]

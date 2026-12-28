@@ -65,7 +65,7 @@ ryueda block edit filt --rename-port IN=SRC
 | To | Do |
 |---|---|
 | rename a net | `net rename <block>/<net> NEWNAME` |
-| merge two nets | `net join <block>/<net> INTO`: every pin of the first moves onto INTO (a net of the same block by ID or name, or `rail:<name>`), and the first is deleted |
+| merge two nets | `net join <block>/<net> INTO`: every pin of the first moves onto INTO (a net of the same block by ID or name, or `rail:<name>`), and the first is deleted. A net with copper on a board is joined in a batch that moves the copper first (`ryueda docs board/renetting`) |
 | move a pin | `disconnect <pin>`, then `connect <pin> NET` |
 | rename a block or a port | `block edit <block> --name NEW`, `--rename-port OLD=NEW`; a port can't share a rail's or a net's name (`net_name_duplicate`) |
 | delete a block | `block delete <block>`, once no instance places it and no design is rooted on it |
