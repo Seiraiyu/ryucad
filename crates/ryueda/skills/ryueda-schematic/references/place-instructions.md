@@ -21,14 +21,14 @@ net N wire|label|port|bus             how a net is drawn
 note REGION|SHEET TEXT                a text note
 idiom X... KIND|none                  draw parts as a known idiom (divider, pull_up, …) or not
 flow X... reversed                    signal flow right to left
-shift X... up|down|left|right STEPS   a move only, given with --move: STEPS grid steps of 1.27 mm, 1 to 40
+shift X... up|down|left|right STEPS [alone]   a move only, given with --move: STEPS grid steps of 1.27 mm, 1 to 40
 region TITLE X...                     a titled region round parts
 region none X...
 region REGION title TITLE
 release X...|ID|net:N                 drop instructions about X, instruction ID, or a net's
 ```
 
-**Lasting instructions and moves.** Every instruction but `shift` lasts until released. `--move "instruction"` applies one once and keeps the parts where it put them; `shift` is only ever a move. `place top --list` lists the lasting instructions and whether each holds.
+**Lasting instructions and moves.** Every instruction but `shift` lasts until released. `--move "instruction"` applies one once and keeps the parts where it put them; `shift` is only ever a move. A plain `shift` takes the parts a part leads along with it (an IC its capacitors). With `alone` last, exactly the parts named move, exactly that far, and nothing else does; where that can't be, it is refused (`layout_rule`). A lasting instruction on such a part is kept, and may then say `not_held`. `place top --list` lists the lasting instructions and whether each holds.
 
 `ryueda place --help` has the same list, and it is the one to trust if this page and the binary differ.
 
@@ -40,6 +40,7 @@ ryueda place top "orient R3 90" "text R3 value right"
 ryueda place top "group R1 R2" "edge R3 right"
 ryueda place top "net OUT label"
 ryueda place top --move "shift R3 down 2"
+ryueda place top --move "shift U1 left 3 alone"
 ryueda place top --list
 ryueda place top "release R3"
 ryueda describe
