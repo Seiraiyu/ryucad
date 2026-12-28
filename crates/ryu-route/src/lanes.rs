@@ -134,7 +134,7 @@ pub fn order(
             .zip(side)
             .map(|(p, s)| {
                 let v = p.minus(a);
-                let along = i128::from(v.0) * i128::from(d.0) + i128::from(v.1) * i128::from(d.1);
+                let along = v.0 * d.0 + v.1 * d.1;
                 -s.signum() * sign * along
             })
             .collect()
