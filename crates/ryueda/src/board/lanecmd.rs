@@ -166,7 +166,7 @@ fn lanes_by_id(
     let n = super::stackup::copper_count(&p.presets, file);
     let board_s = id.to_string();
     let rules = &check.rules;
-    let asked = asked_nets(ask, &nets(p, &file.design)?, &file.design)?;
+    let asked = asked_nets(ask, &*nets(p, &file.design)?, &file.design)?;
     let free = field(ask, "ends").and_then(Value::as_str) == Some("free");
     if free && asked.iter().any(|(_, f, t)| f.is_some() || t.is_some()) {
         return Err(invalid(

@@ -99,7 +99,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("give --net, or --calc", "net"))?;
     let net = super::route::net_of(
-        &super::route::nets(p, &file.design)?,
+        &*super::route::nets(p, &file.design)?,
         &file.design,
         net_text,
     )?;

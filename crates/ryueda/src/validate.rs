@@ -1696,7 +1696,7 @@ pub fn resolve(
     let (repo, state) = merging(&root)?;
     // The boards the batch's items concern, and each board's findings
     // before it (plan 14.C).
-    let mut befores: BTreeMap<Id, Option<Vec<crate::board::drc::Finding>>> = BTreeMap::new();
+    let mut befores: BTreeMap<Id, Option<crate::board::drc::Found>> = BTreeMap::new();
     let mut board_errors = BTreeMap::new();
     // Each item asked and its keep_both partners (#860).
     let mut asked: Vec<String> = Vec::new();
@@ -1726,7 +1726,7 @@ pub fn resolve(
         let found = crate::board::drc::now(session, &id);
         let errors: BTreeSet<String> = found
             .iter()
-            .flatten()
+            .flat_map(|x| x.iter())
             .filter(|f| f.is_error())
             .map(|f| f.id.clone())
             .collect();

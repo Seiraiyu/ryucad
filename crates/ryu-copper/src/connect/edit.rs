@@ -386,10 +386,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         let mut seeds = self.forget(&gone);
         for (&l, (r, hs)) in layers.iter().zip(&olds) {
             for k in r {
-                if let Some(e) = self.entries.get_mut(k) {
-                    e.resolved = None;
-                    note(&mut self.marks, &mut self.changed, &self.bodies, k);
-                }
+                self.set_resolved(k, None);
             }
             for h in hs {
                 if self.hard[l].remove(h) {
@@ -421,10 +418,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             let nodes: Vec<Node<K>> = extra.iter().flat_map(|k| self.nodes_of(k)).collect();
             seeds.extend(self.forget(&nodes));
             for k in &extra {
-                if let Some(e) = self.entries.get_mut(k) {
-                    e.resolved = None;
-                    note(&mut self.marks, &mut self.changed, &self.bodies, k);
-                }
+                self.set_resolved(k, None);
             }
             for h in &h_now {
                 if self.hard[l].remove(h) {
@@ -870,5 +864,39 @@ mod tests {
             before,
             "a resolved item's removal resolved again"
         );
+    }
+
+    /// #2166: an item a hole cuts, or stops cutting, has other copper with
+    /// no edit of its own, and `take_recut` names it: not one the hole
+    /// leaves alone, nor one cut and then given back.
+    #[test]
+    fn a_holes_edit_names_the_items_it_recut() {
+        let mut l = board(1);
+        l.items
+            .insert("near", trace(0, p(0, 0), p(4_000_000, 0), 200_000, None));
+        l.items.insert(
+            "far",
+            trace(0, p(0, 9_000_000), p(4_000_000, 9_000_000), 200_000, None),
+        );
+        let mut c = Copper::new(&l, BodyOptions::default());
+        let hole = || via(p(2_000_000, 0), 500_000, (0, 0));
+        assert!(c.take_recut(|_| true).is_empty(), "nothing was noted");
+        c.mark_changes();
+        c.insert_hole("h", hole());
+        assert!(c.is_resolved(&"near") && !c.is_resolved(&"far"));
+        assert_eq!(c.take_recut(|_| true), BTreeSet::from(["near"]));
+        // Resolved again to the same polygons: the hole put back.
+        c.mark_changes();
+        c.remove_hole(&"h");
+        c.insert_hole("h", hole());
+        assert!(c.take_recut(|_| true).is_empty());
+        c.mark_changes();
+        c.remove_hole(&"h");
+        assert!(c.take_recut(|k| *k != "near").is_empty(), "left out");
+        c.mark_changes();
+        c.insert_hole("h", hole());
+        c.remove_hole(&"h");
+        assert!(c.take_recut(|_| true).is_empty());
+        assert!(!c.is_resolved(&"near"));
     }
 }

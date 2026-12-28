@@ -508,7 +508,11 @@ pub fn swap(
     let q = crate::write::proposed(session, &w)?;
     let after = super::drc::check(&q, &q.boards[&id])?;
     let g = Graph::of(&after.conn);
-    let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
+    let old: BTreeSet<&str> = before
+        .iter()
+        .flat_map(|b| b.iter())
+        .map(|f| f.id.as_str())
+        .collect();
     let built = &after.conn.built;
     let (kept, lost): (BTreeSet<Thing>, BTreeSet<Thing>) = touched.into_iter().partition(|t| {
         let r = t.reference(built);
