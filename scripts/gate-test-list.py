@@ -76,17 +76,40 @@ def compare(whole, parts):
     return wrong
 
 
-LEG = re.compile(r"^\s*- \{ os: ([\w.-]+), part: (\d+), of: (\d+), tests: \"([^\"]*)\" \}")
+LEG = re.compile(r"- \{ os: ([\w.-]+), part: (\d+), of: (\d+), tests: \"([^\"]*)\" \}")
+
+
+def entries(workflow, job):
+    """The entries of `job`'s `include:` list, one a line."""
+    out, name, inside = [], None, False
+    for line in workflow.splitlines():
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if indent == 2:
+            name, inside = text.rstrip(":"), False
+        elif name == job and text == "include:":
+            inside, deep = True, indent
+        elif inside and indent <= deep:
+            inside = False
+        elif inside and text.startswith("- "):
+            out.append(text)
+    return out
 
 
 def legs(workflow):
-    """Each distinct selection of full.yml's debug-test parts, and where."""
-    out = {}
-    for line in workflow.splitlines():
-        m = LEG.match(line)
-        if m:
-            out.setdefault(m.group(4), []).append(f"{m.group(1)} ({m.group(2)}/{m.group(3)})")
-    return out
+    """Each distinct selection of full.yml's debug-test parts, and where;
+    and the entries this can't read, each a part that nothing would check."""
+    out, unread = {}, []
+    for job in ("native", "devcontainer"):
+        for text in entries(workflow, job):
+            m = LEG.fullmatch(text)
+            if m:
+                out.setdefault(m.group(4), []).append(f"{m.group(1)} ({m.group(2)}/{m.group(3)})")
+            else:
+                unread.append(f"{job}: can't read the part {text}")
+    return out, unread
 
 
 def selected(selection, crates):
@@ -121,9 +144,12 @@ def resolved(selection, crates):
 
 def features(path):
     crates = {p["name"] for p in json.loads(cargo(["metadata", "--no-deps", "--format-version", "1"]))["packages"]}
-    parts = legs(open(path, encoding="utf-8").read())
-    if not parts:
-        return [f"{path} names no part's crates"]
+    text = open(path, encoding="utf-8").read()
+    parts, unread = legs(text)
+    if unread:
+        return unread
+    if not (entries(text, "native") and entries(text, "devcontainer")):
+        return [f"{path} lists no parts for native or for devcontainer"]
     whole = resolved(["--workspace"], crates)
     if set(whole) != crates:
         return [f"cargo tree leaves out {sorted(crates - set(whole))}"]
@@ -144,7 +170,17 @@ def self_test():
     many = [f"x\tlib:x\tt{i}" for i in range(50)]
     assert len(compare(many, {"1": []})) == 50, "every loss is named, none cut off"
     text = '          - { os: ubuntu-latest, part: 1, of: 2, tests: "--workspace --exclude y" }\n'
-    assert legs(text) == {"--workspace --exclude y": ["ubuntu-latest (1/2)"]}
+    text = "jobs:\n  native:\n    strategy:\n      matrix:\n        include:\n          # y is part 2's\n" + text
+    end = "    runs-on: x\n    steps:\n      - uses: checkout\n  other:\n        include:\n          - os: x\n"
+    assert legs(text + end) == ({"--workspace --exclude y": ["ubuntu-latest (1/2)"]}, [])
+    # A line this can't read is a part nobody checks: it is named, never
+    # skipped.
+    for bad in (
+        '- { os: windows-latest, part: 2, of: 2, tests: "-p y", extra: 1 }',
+        "- { os: windows-latest, part: 2, of: 2 }",
+        "- os: windows-latest",
+    ):
+        assert legs(f"{text}          {bad}\n{end}")[1] == [f"native: can't read the part {bad}"], bad
     assert selected("--workspace --exclude y", {"x", "y"}) == {"x"}
     assert selected("-p y --features y/f", {"x", "y"}) == {"y"}
     assert lost({"x": {"f", "g"}, "y": {"h"}}, {"x": {"g"}}, {"x"}) == ["x is built without f"]

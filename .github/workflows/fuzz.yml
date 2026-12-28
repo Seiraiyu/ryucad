@@ -23,6 +23,11 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      # Half the account's 60 runners (ryucad 58.B): with every target at
+      # once, pull requests' CI and a release's gate waited for a runner,
+      # up to 65 minutes. Every target still runs in full; the run ends
+      # later.
+      max-parallel: 30
       matrix:
         # Every target the nightly runs; a dispatch may name fewer.
         target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]') }}
