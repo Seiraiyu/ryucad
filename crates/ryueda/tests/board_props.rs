@@ -3027,8 +3027,8 @@ fn pairs_and_tunes_add_no_drc_error() {
 )]
 fn lanes_add_no_drc_error() {
     use serde_json::{Value, json};
-    /// A net and its one open connection's two nearest points.
-    type Open = (String, [i64; 2], [i64; 2]);
+    /// A net, its one open connection's two nearest points and their layers.
+    type Open = (String, [i64; 2], [i64; 2], [usize; 2]);
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     let mut boards = 0;
     let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
@@ -3075,6 +3075,7 @@ fn lanes_add_no_drc_error() {
                         o.net.clone(),
                         [one.distance.a.x, one.distance.a.y],
                         [one.distance.b.x, one.distance.b.y],
+                        [c.conn.layer_of(&one.a.0), c.conn.layer_of(&one.b.0)],
                     ))
                 })
                 .collect();
@@ -3099,7 +3100,12 @@ fn lanes_add_no_drc_error() {
             let layer = ["top", "bottom"][r(2)];
             let corners = ["45", "90"][r(2)];
             let ask = json!({
-                "nets": some.iter().map(|o| json!({"net": o.0})).collect::<Vec<_>>(),
+                "nets": some.iter().map(|o| match round % 4 {
+                    // The ends given as the points they are by default: a bare
+                    // point is on the band's layer, so only where both are.
+                    2 if o.3 == [if layer == "top" { 0 } else { spec.layers - 1 }; 2] => json!({"net": o.0, "from": o.1, "to": o.2}),
+                    _ => json!({"net": o.0}),
+                }).collect::<Vec<_>>(),
                 "through": through,
                 "ends": if free { "free" } else { "anchors" },
                 "order": "given",
@@ -3154,7 +3160,7 @@ fn lanes_add_no_drc_error() {
                     assert!(added.is_empty(), "seed {seed} {ask}: {added:?}");
                     // Each lane joins its net's one open connection.
                     if !free {
-                        for (net, _, _) in some {
+                        for (net, ..) in some {
                             let open = c.conn.report.opens.iter().any(|o| &o.net == net);
                             assert!(!open, "seed {seed} {ask}: {net} is still open");
                         }

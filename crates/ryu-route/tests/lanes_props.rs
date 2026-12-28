@@ -6,7 +6,7 @@
 
 use ryu_board::geom::{Point as P, orient};
 use ryu_copper::measure::{self, Body, Verdict};
-use ryu_route::lanes::{Hold, ROW, band, centreline, lay, order};
+use ryu_route::lanes::{ROW, band, centreline, lay, order};
 use ryu_route::leg::{Corners, Posture};
 use ryu_route::route::Mode;
 use ryu_route::shove::Caps;
@@ -261,8 +261,15 @@ fn lanes_hold_their_pitch_and_clear_and_are_alike_on_any_thread_count() {
     assert!(laid("Shoved") >= 4, "{kinds:?}");
 }
 
+/// Where the other end of a default end's connection lies.
+fn pick2(seed: u64, i: u32) -> i64 {
+    (rng(seed ^ (u64::from(i) << 32) ^ 0xDEFA)() % 15_000_000) as i64
+}
+
 /// A band whose lanes end on copper of their own nets just beside it: a
-/// via, a track's end on a via, or a point along a track.
+/// via, a track's end on a via, a point along a track, or, as an end left to
+/// its default is, the copper's nearest point rounded to the nanometre, which
+/// may lie just off it.
 fn ended(seed: u64) -> (&'static str, String) {
     let mut r = rng(seed ^ 0xE17D);
     let mut pick = |n: u64| (r() % n) as i64;
@@ -282,7 +289,8 @@ fn ended(seed: u64) -> (&'static str, String) {
     let nets: Vec<u32> = (1..=n as u32).collect();
     // One to three pieces beside an outer lane, each of another lane's net,
     // some of them where that net's entry or exit will join it.
-    let (mut copper, mut holds) = (Vec::new(), Vec::new());
+    let (mut copper, mut holds, mut ends) = (Vec::new(), Vec::new(), Vec::new());
+    let mut off_copper = false;
     for i in 0..1 + pick(3) as u32 {
         let up = pick(2) == 0;
         let l = if up { &lanes[0] } else { &lanes[n - 1] };
@@ -319,19 +327,26 @@ fn ended(seed: u64) -> (&'static str, String) {
             diameters: Vec::new(),
         });
         let mid = P::new((at.x + far.x) / 2, (at.y + far.y) / 2);
-        match pick(4) {
-            0 => {}
-            1 => holds.push(Hold {
-                net,
-                at: mid,
-                layers: vec![0],
-            }),
-            _ => holds.push(Hold {
-                net,
-                at,
-                layers: vec![0, 1],
-            }),
-        }
+        // What the end names, and the point its tail is laid to.
+        let named = |k: usize, at: P| (copper[copper.len() - 2 + k].clone(), at);
+        let nearest = |k: usize| {
+            let m = &copper[copper.len() - 2 + k];
+            let from = Body::point(P::new(pick2(seed, i), 0));
+            (
+                m.clone(),
+                measure::distance(&from, &m.body(0).unwrap()).unwrap().b,
+            )
+        };
+        let end = match pick(6) {
+            0 => continue,
+            1 => named(0, mid),
+            2 | 3 => named(1, at),
+            4 => nearest(0),
+            _ => nearest(1),
+        };
+        off_copper |= measure::touches(&Body::point(end.1), &end.0.body(0).unwrap()) == Verdict::No;
+        holds.push(*end.0.key());
+        ends.push(end);
     }
     let w = W {
         pads: Vec::new(),
@@ -361,17 +376,13 @@ fn ended(seed: u64) -> (&'static str, String) {
     for (run, l) in got.runs.iter().zip(&lanes) {
         assert_eq!(&run.pts, l, "seed {seed}");
     }
-    for h in &holds {
-        for &l in &h.layers {
-            let under = |all: &[Movable<u32>]| {
-                all.iter().filter(|m| m.net() == h.net).any(|m| {
-                    m.body(l)
-                        .is_some_and(|b| measure::within(&Body::point(h.at), &b, 0) != Verdict::No)
-                })
-            };
-            assert!(under(&w.tracks), "seed {seed}: the seed's own ends");
-            assert!(under(&now), "seed {seed}: net {} left {:?}", h.net, h.at);
-        }
+    for (m, at) in &ends {
+        // A tail 0.15 mm wide ending at the point touches the object now.
+        let is = now.iter().find(|x| x.key() == m.key()).unwrap();
+        assert_eq!(is, m, "seed {seed}: an end moved");
+        let tail = Body::stroke(*at, *at, 150_000);
+        let touch = measure::touches(&tail, &is.body(0).unwrap());
+        assert_ne!(touch, Verdict::No, "seed {seed}: {m:?} left {at:?}");
     }
     for pair in now.chunks(2) {
         assert!(
@@ -381,8 +392,9 @@ fn ended(seed: u64) -> (&'static str, String) {
     }
     let how = match (holds.is_empty(), got.shoved.is_empty()) {
         (true, _) => "Free",
-        (false, true) => "Ended",
         (false, false) => "EndedShoved",
+        (false, true) if off_copper => "EndedOff",
+        (false, true) => "Ended",
     };
     (how, format!("{:?}", got.shoved))
 }
@@ -403,6 +415,8 @@ fn a_band_laid_leaves_every_lane_joined_end_to_end() {
     println!("ended bands: {kinds:?}");
     let laid = |k: &str| kinds.get(k).copied().unwrap_or(0);
     assert!(laid("Ended") >= 64, "{kinds:?}");
+    // Ends rounded off their copper, which a lookup at the point misses.
+    assert!(laid("EndedOff") >= 32, "{kinds:?}");
     // Other copper is still pushed while the ends are held.
     assert!(laid("EndedShoved") >= 32, "{kinds:?}");
 }

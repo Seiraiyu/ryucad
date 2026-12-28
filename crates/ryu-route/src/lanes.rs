@@ -176,15 +176,6 @@ pub struct Laid<K> {
     pub shoved: Vec<(Movable<K>, Movable<K>)>,
 }
 
-/// Where a lane's entry or exit will join its net: the band holds the
-/// net's copper there where it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Hold {
-    pub net: u32,
-    pub at: Point,
-    pub layers: Vec<usize>,
-}
-
 /// A world whose objects of `keys` don't move.
 struct Held<'a, K, O> {
     base: &'a O,
@@ -192,40 +183,27 @@ struct Held<'a, K, O> {
 }
 
 impl<'a, K: Clone + Ord, O: Obstacles<K>> Held<'a, K, O> {
-    /// `base` with what lies at each of `holds` held: its net's movable
-    /// tracks and vias there, unless something of the net that never moves
-    /// is there on that layer too; and the vias a held track ends on, which would take
-    /// its end with them.
-    fn new(base: &'a O, holds: &[Hold]) -> Self {
-        let at = |net: u32, p: Point, layer: usize| -> Vec<Item<K>> {
-            let mut on = base.near(layer, &Body::point(p), 0);
-            on.retain(|it| it.net == Some(net));
-            on
-        };
+    /// `base` with the objects of `holds` held, and the vias a held track
+    /// ends on, which would take its end with them.
+    fn new(base: &'a O, holds: &[K]) -> Self {
         let mut keys = BTreeSet::new();
-        for (h, layer) in holds
-            .iter()
-            .flat_map(|h| h.layers.iter().map(move |&l| (h, l)))
-        {
-            let movable: Option<Vec<Movable<K>>> = at(h.net, h.at, layer)
-                .iter()
-                .map(|it| base.movable(&it.key))
-                .collect();
-            // `None`: a pad, or a locked track or via.
-            for m in movable.into_iter().flatten() {
-                if let Movable::Track { net, layer, .. } = &m {
-                    for end in m.ends() {
-                        keys.extend(
-                            at(*net, end, *layer)
-                                .iter()
-                                .filter_map(|it| base.movable(&it.key))
-                                .filter(|v| matches!(v, Movable::Via { at, .. } if *at == end))
-                                .map(|v| v.key().clone()),
-                        );
-                    }
+        // One the world doesn't move anyway (a pad, or locked) needs none.
+        for m in holds.iter().filter_map(|k| base.movable(k)) {
+            if let Movable::Track { net, layer, .. } = &m {
+                for end in m.ends() {
+                    // Joined by their one point, exactly, as a via's move
+                    // finds the tracks it takes along.
+                    keys.extend(
+                        base.near(*layer, &Body::point(end), 0)
+                            .iter()
+                            .filter(|it| it.net == Some(*net))
+                            .filter_map(|it| base.movable(&it.key))
+                            .filter(|v| matches!(v, Movable::Via { at, .. } if *at == end))
+                            .map(|v| v.key().clone()),
+                    );
                 }
-                keys.insert(m.key().clone());
             }
+            keys.insert(m.key().clone());
         }
         Held { base, keys }
     }
@@ -259,8 +237,8 @@ impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Held<'_, K, O> {
 
 /// `lanes` laid on `layer` as they lie, or the first lane that can't be
 /// and why. In shove mode other nets' movable copper is pushed out of the
-/// way by the whole band at once, but for what lies at `holds` (the lanes'
-/// own ends, which their entries and exits are laid to afterwards);
+/// way by the whole band at once, but for the objects of `holds` (what the
+/// lanes' entries and exits are laid to afterwards), by their keys;
 /// otherwise the first obstacle refuses.
 #[allow(clippy::too_many_arguments)]
 pub fn lay<K: Clone + Ord>(
@@ -270,7 +248,7 @@ pub fn lay<K: Clone + Ord>(
     layer: usize,
     mode: Mode,
     caps: Caps,
-    holds: &[Hold],
+    holds: &[K],
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> Result<Laid<K>, (usize, Refusal<K>)> {
@@ -466,7 +444,7 @@ mod tests {
 
     /// Net 2's via at (5, 0.45) mm (key 100) with a track ending on it, and
     /// a lane of net 1 at y = 0 pushing them down out of its way.
-    fn lane_past_a_via(holds: &[Hold]) -> Result<Laid<u32>, (usize, Refusal<u32>)> {
+    fn lane_past_a_via(holds: &[u32]) -> Result<Laid<u32>, (usize, Refusal<u32>)> {
         let at = mm(5.0, 0.45);
         let w = Joined(vec![
             Movable::Track {
@@ -506,28 +484,15 @@ mod tests {
 
     #[test]
     fn a_band_never_pushes_what_a_lane_ends_on() {
-        let at = mm(5.0, 0.45);
         assert_eq!(lane_past_a_via(&[]).unwrap().shoved.len(), 2);
-        let hold = |at: P, layer: usize| {
-            [Hold {
-                net: 2,
-                at,
-                layers: vec![layer],
-            }]
-        };
-        // On the via; on the track, whose via would take its end along; and
-        // on the via's other layer.
-        for h in [hold(at, 0), hold(mm(5.0, 2.0), 0), hold(at, 1)] {
-            let (lane, e) = lane_past_a_via(&h).unwrap_err();
+        // The via; and the track, whose via would take its end along.
+        for h in [100, 1] {
+            let (lane, e) = lane_past_a_via(&[h]).unwrap_err();
             assert_eq!(lane, 0);
             assert!(matches!(e, Refusal::Blocked { by: 100, .. }), "{e:?}");
         }
-        // Another net's end, or one off the copper, holds nothing.
-        let mut other = hold(at, 0);
-        other[0].net = 1;
-        for h in [other, hold(mm(8.0, 3.0), 0)] {
-            assert_eq!(lane_past_a_via(&h).unwrap().shoved.len(), 2);
-        }
+        // One the world has none of holds nothing.
+        assert_eq!(lane_past_a_via(&[7]).unwrap().shoved.len(), 2);
     }
 
     #[test]

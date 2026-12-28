@@ -9,10 +9,12 @@
 use std::collections::BTreeSet;
 
 use ryu_board::geom::Point;
+use ryu_copper::measure::{self, Body, Verdict};
 use ryu_route::lanes::{self, LANES_MAX};
 use ryu_route::leg::Corners;
 use ryu_route::route::Mode;
 use ryu_route::shove::Caps;
+use ryu_route::world::Obstacles;
 use serde_json::{Value, json};
 
 use super::cmd::board_of;
@@ -24,7 +26,7 @@ use super::routecmd::{
     rule_layers, search_layers_of, searched, shoved_writes, track_file, via_style_of, void_refusal,
     voids_of,
 };
-use super::routeworld::{RouteWorld, track_need};
+use super::routeworld::{RouteKey, RouteWorld, track_need};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
@@ -478,6 +480,35 @@ struct Band<'a> {
     widths: &'a [i64],
 }
 
+/// What a lane's two ends are on before the band is laid, by board
+/// reference: the object the end names, or for a bare point all of the
+/// net's copper that a track ending there would touch (none, off copper).
+type EndsOn = [BTreeSet<String>; 2];
+
+/// A band staged: each lane's answer, every reference written, what was
+/// pushed, and what each lane's ends are on.
+type Staged = (Vec<Value>, BTreeSet<String>, Vec<Value>, Vec<EndsOn>);
+
+/// The first of `chain` that touches nothing of the one before it, each
+/// a set of board references: copper to copper on one layer, exactly.
+fn loose(check: &super::drc::BoardCheck, chain: &[BTreeSet<String>]) -> Option<usize> {
+    let bodies = check.conn.copper.bodies();
+    let of = |refs: &BTreeSet<String>| -> Vec<(usize, &Body)> {
+        refs.iter()
+            .flat_map(|r| check.conn.built.keys_named(r))
+            .filter_map(|k| Some((bodies.layer(k)?, bodies.body(k)?)))
+            .collect()
+    };
+    let all: Vec<_> = chain.iter().map(of).collect();
+    (1..all.len()).find(|&i| {
+        !all[i - 1].iter().any(|(la, a)| {
+            all[i]
+                .iter()
+                .any(|(lb, b)| la == lb && measure::touches(a, b) != Verdict::No)
+        })
+    })
+}
+
 /// What of a lane was refused, beside its net.
 fn part(e: Error, net: &str, part: &str) -> Error {
     e.with("net", net).with("part", part)
@@ -500,7 +531,7 @@ impl Band<'_> {
         tails: &[Option<[Ctx; 2]>],
         before: &Before,
     ) -> Result<Value> {
-        let (mut answers, mut ours, shoved) = self.stage(session, before)?;
+        let (mut answers, mut ours, shoved, ends) = self.stage(session, before)?;
         for ((l, t), a) in self.lanes.iter().zip(tails).zip(&mut answers) {
             let Some(t) = t else { continue };
             for (ctx, name) in t.iter().zip(["entry", "exit"]) {
@@ -532,6 +563,11 @@ impl Band<'_> {
             .with("by", by.unwrap_or_default())
             .with("findings", [first]));
         }
+        let joined_stage = crate::profile::stage("lanes.joined");
+        for ((l, a), on) in self.lanes.iter().zip(&answers).zip(&ends) {
+            self.joined(&check, l, a, on)?;
+        }
+        drop(joined_stage);
         drop(check);
         let mut made = json!({"lanes": answers});
         if !shoved.is_empty() {
@@ -540,13 +576,53 @@ impl Band<'_> {
         Ok(made)
     }
 
-    /// The band's tracks, and what they pushed, certified as one write:
-    /// each lane's answer, every reference written, the pushed.
-    fn stage(
+    /// Refuses a lane that isn't joined end to end: the last line behind
+    /// the holds, since an entry or exit that ends on nothing is only a
+    /// warning to DRC (#2169's reviews). What its start was on, its entry,
+    /// its track in the band, its exit and what its end was on must each
+    /// touch the next.
+    fn joined(
         &self,
-        session: &mut Session,
-        before: &Before,
-    ) -> Result<(Vec<Value>, BTreeSet<String>, Vec<Value>)> {
+        check: &super::drc::BoardCheck,
+        l: &Lane,
+        a: &Value,
+        [from, to]: &EndsOn,
+    ) -> Result<()> {
+        let own = |v: &Value| references(v).collect::<BTreeSet<String>>();
+        let (chain, names): (Vec<_>, Vec<_>) = [
+            (from.clone(), "entry"),
+            (own(&a["entry"]), "entry"),
+            (own(a), "band"),
+            (own(&a["exit"]), "exit"),
+            (to.clone(), "exit"),
+        ]
+        .into_iter()
+        .filter(|(refs, _)| !refs.is_empty())
+        .unzip();
+        let Some(i) = loose(check, &chain) else {
+            return Ok(());
+        };
+        let first = |refs: &BTreeSet<String>| refs.first().cloned().unwrap_or_default();
+        let (x, y) = (first(&chain[i - 1]), first(&chain[i]));
+        // The end's own object, where one is the loose side.
+        let by = if i + 1 == chain.len() { &y } else { &x };
+        Err(part(
+            Error::new(
+                Code::RouteBlocked,
+                format!("the lane of {} isn't joined: {x} and {y} don't touch", l.net),
+            )
+            .with("by", by.as_str())
+            .with(
+                "fix",
+                "name the ends as objects (--from and --to: a pad, via/<id> or track/<id>:end), or lay the band alone (--ends free) and route its ends yourself",
+            ),
+            &l.net,
+            names[i],
+        ))
+    }
+
+    /// The band's tracks, and what they pushed, certified as one write.
+    fn stage(&self, session: &mut Session, before: &Before) -> Result<Staged> {
         let id = self.id;
         let check = session.board_check(id)?;
         let world = RouteWorld::new(&check).shoving(self.mode == Mode::Shove);
@@ -555,24 +631,31 @@ impl Band<'_> {
             .iter()
             .map(|l| world.net_or_new(&l.net))
             .collect();
-        // What the entries and exits will be laid to stays where it is.
-        let holds: Vec<lanes::Hold> = self
-            .lanes
-            .iter()
-            .zip(&rnets)
-            .filter_map(|(l, &net)| l.ends.as_ref().map(|(f, t)| (net, [f, t])))
-            .flat_map(|(net, ends)| {
-                ends.map(|a| lanes::Hold {
-                    net,
-                    at: a.at,
-                    layers: if a.layers.is_empty() {
-                        vec![self.layer]
-                    } else {
-                        a.layers.clone()
-                    },
-                })
-            })
-            .collect();
+        // What the entries and exits will be laid to stays where it is:
+        // the object each end names, by its reference and never by its
+        // point, which may be rounded off it.
+        let mut ends: Vec<EndsOn> = Vec::new();
+        let mut holds: Vec<RouteKey> = Vec::new();
+        for (l, &net) in self.lanes.iter().zip(&rnets) {
+            let on = |a: &Anchor, holds: &mut Vec<RouteKey>| -> BTreeSet<String> {
+                if let Some(r) = &a.object {
+                    let keys = check.conn.built.keys_named(r);
+                    holds.extend(keys.cloned().map(RouteKey::Copper));
+                    return BTreeSet::from([r.clone()]);
+                }
+                let mut met = world.near(self.layer, &Body::stroke(a.at, a.at, l.width), 0);
+                met.retain(|it| it.net == Some(net));
+                // Beside copper that never moves the end stays joined.
+                if met.iter().all(|it| !it.fixed) {
+                    holds.extend(met.iter().map(|it| it.key.clone()));
+                }
+                met.iter().map(|it| world.reference(&it.key)).collect()
+            };
+            ends.push(match &l.ends {
+                Some((f, t)) => [on(f, &mut holds), on(t, &mut holds)],
+                None => EndsOn::default(),
+            });
+        }
         let route_stage = crate::profile::stage("lanes.band");
         let laid = lanes::lay(
             self.paths,
@@ -631,7 +714,7 @@ impl Band<'_> {
                     .unwrap_or(0);
                 self.band_refused(e, k)
             })?;
-        Ok((answers, ours, shoved))
+        Ok((answers, ours, shoved, ends))
     }
 
     /// One tail: as asked, else searched (never in strict mode); nothing
@@ -679,5 +762,78 @@ impl Band<'_> {
         let mut e = part(e, net, name).with("fix", fix);
         e.message = format!("the {name} of {net}: {}", e.message);
         e
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::board::shapes::tests::{a_net, placed, placed_with};
+
+    /// The holds keep every end where it is, so the command never gets
+    /// here; the check itself, on tracks that meet and one 1 nm short.
+    #[test]
+    fn a_lane_that_ends_on_nothing_is_found_and_named() {
+        let net = a_net(&placed().1);
+        // 0.25 mm wide: `b` overlaps `a`'s end, `c` is 1 nm off `b`'s.
+        let track = |id: &str, layer: &str, x: [i64; 2]| {
+            (
+                format!("boards/b/tracks/{id}.json"),
+                format!(
+                    r#"{{"format":2,"kind":"ryueda.track","layer":"{layer}","net":"{net}","points":[[{},9000000],[{},9000000]],"width_nm":250000}}"#,
+                    x[0], x[1]
+                ),
+            )
+        };
+        let (_d, p, id) = placed_with(&[
+            track("a", "top", [1_000_000, 2_000_000]),
+            track("b", "top", [2_249_999, 3_000_000]),
+            track("c", "top", [3_250_001, 4_000_000]),
+            track("d", "bottom", [2_249_999, 3_000_000]),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let of = |t: &str| BTreeSet::from([format!("{id}:track/{t}")]);
+        assert_eq!(loose(&check, &[of("a"), of("b")]), None);
+        assert_eq!(loose(&check, &[of("a"), of("b"), of("c")]), Some(2));
+        // Another layer's copper isn't touched, nor a thing that is gone.
+        assert_eq!(loose(&check, &[of("a"), of("d")]), Some(1));
+        assert_eq!(loose(&check, &[of("gone"), of("a")]), Some(1));
+
+        let lane = Lane {
+            net: net.clone(),
+            ends: None,
+            width: 250_000,
+        };
+        let lanes = [lane];
+        let band = Band {
+            id: &id,
+            layer: 0,
+            n: 2,
+            mode: Mode::Shove,
+            prefix: None,
+            lanes: &lanes,
+            paths: &[],
+            widths: &[],
+        };
+        let made = |t: &str| json!({"tracks": [{"reference": format!("{id}:track/{t}")}]});
+        let on = |from: &str, to: &str| [of(from), of(to)];
+        band.joined(&check, &lanes[0], &made("b"), &on("a", "a"))
+            .unwrap();
+        let e = band
+            .joined(&check, &lanes[0], &made("b"), &on("a", "c"))
+            .unwrap_err();
+        assert_eq!(e.code, Code::RouteBlocked);
+        assert_eq!(e.details["part"], "exit");
+        assert_eq!(e.details["by"], format!("{id}:track/c"));
+        let mut entered = made("b");
+        entered["entry"] = made("a");
+        let e = band
+            .joined(&check, &lanes[0], &entered, &on("c", "b"))
+            .unwrap_err();
+        assert_eq!(e.details["part"], "entry");
+        assert_eq!(e.details["by"], format!("{id}:track/c"));
+        // Ends on no copper, or none asked for: the lane alone.
+        band.joined(&check, &lanes[0], &made("b"), &EndsOn::default())
+            .unwrap();
     }
 }

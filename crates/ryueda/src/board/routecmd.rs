@@ -41,6 +41,10 @@ pub(crate) fn invalid(msg: impl Into<String>, param: &str) -> Error {
 /// An end of the route: where, which copper layers it is on (empty: any),
 /// and the net its copper carries, if it is copper.
 pub(crate) struct Anchor {
+    /// The board reference of the object it names, none for a bare point.
+    /// What asks for that object asks by this, never by `at`: a nearest
+    /// point is rounded, and may lie just off its object.
+    pub(crate) object: Option<String>,
     pub(crate) at: Point,
     pub(crate) layers: Vec<usize>,
     pub(crate) net: Option<String>,
@@ -64,6 +68,7 @@ pub(crate) fn anchor(
     let Some(text) = v.as_str() else {
         let p = coord::point(v, unit)?;
         return Ok(Anchor {
+            object: None,
             at: pt(p),
             layers: vec![],
             net: None,
@@ -88,6 +93,7 @@ pub(crate) fn anchor(
             layers.push(n - 1);
         }
         return Ok(Anchor {
+            object: Some(full),
             at: pd.at,
             layers,
             net: pd.net.clone(),
@@ -98,6 +104,7 @@ pub(crate) fn anchor(
         && let Some(v) = s.vias.iter().find(|x| x.id.as_str() == id)
     {
         return Ok(Anchor {
+            object: Some(full),
             at: v.at,
             layers: (v.from..=v.to).collect(),
             net: Some(v.net.clone()),
@@ -147,6 +154,7 @@ pub(crate) fn anchor(
         }
         .ok_or_else(|| invalid(format!("{text} isn't a track's end or point"), "anchor"))?;
         return Ok(Anchor {
+            object: Some(format!("{board}:track/{id}")),
             at,
             layers: vec![layer],
             net: Some(t.net.clone()),
@@ -165,6 +173,7 @@ pub(crate) fn anchor(
     });
     if let Ok(p) = bare {
         return Ok(Anchor {
+            object: None,
             at: pt(p),
             layers: vec![],
             net: None,
@@ -495,6 +504,7 @@ pub(crate) fn connection_ends(
                 layers.push(n - 1);
             }
             return Anchor {
+                object: Some(reference.clone()),
                 at: pd.at,
                 layers,
                 net: pd.net.clone(),
@@ -502,6 +512,7 @@ pub(crate) fn connection_ends(
             };
         }
         Anchor {
+            object: Some(reference.clone()),
             at,
             layers: vec![check.conn.layer_of(key)],
             net: Some(net.to_owned()),

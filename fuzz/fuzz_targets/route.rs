@@ -320,34 +320,29 @@ fuzz_target!(|data: &[u8]| {
                 }
             }
             // From 3, so the world's tracks from its second are the lanes'
-            // own, and where the ends lie on them they must stay.
+            // own: those an end lies on are held, and must stay.
             let nets: Vec<u32> = (3..3 + n as u32).collect();
-            let holds: Vec<lanes::Hold> = from
+            let holds: Vec<u32> = w
+                .movable
                 .iter()
-                .chain(&to)
-                .zip(nets.iter().chain(&nets))
-                .map(|(&at, &net)| lanes::Hold { net, at, layers: vec![0, 1] })
-                .collect();
-            let under = |all: &[Movable<u32>], h: &lanes::Hold, l: usize| {
-                all.iter().any(|m| {
-                    m.net() == h.net
-                        && m.body(l).is_some_and(|b| {
-                            measure::within(&Body::point(h.at), &b, 0) != Verdict::No
-                        })
+                .filter(|m| {
+                    from.iter().chain(&to).zip(nets.iter().chain(&nets)).any(|(&at, &net)| {
+                        m.net() == net
+                            && (0..2).any(|l| {
+                                m.body(l).is_some_and(|b| {
+                                    measure::within(&Body::point(at), &b, 0) != Verdict::No
+                                })
+                            })
+                    })
                 })
-            };
+                .map(|m| *m.key())
+                .collect();
             if let Ok(got) =
                 lanes::lay(&paths, &nets, &widths, 0, mode, Caps::DEFAULT, &holds, &w, &F)
             {
                 assert!(mode == Mode::Shove || got.shoved.is_empty());
-                let mut now = w.movable.clone();
-                for (was, m) in &got.shoved {
-                    *now.iter_mut().find(|x| x.key() == was.key()).unwrap() = m.clone();
-                }
-                for h in &holds {
-                    for l in 0..2 {
-                        assert!(!under(&w.movable, h, l) || under(&now, h, l), "{h:?}");
-                    }
+                for (was, _) in &got.shoved {
+                    assert!(!holds.contains(was.key()), "{was:?}");
                 }
                 for (k, l) in paths.iter().enumerate() {
                     for s in l.windows(2) {

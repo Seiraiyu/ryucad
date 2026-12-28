@@ -16415,6 +16415,49 @@ fn board_lanes_says_which_part_was_refused() {
     assert_eq!(s["unplaced"], 0, "{s}");
 }
 
+/// The default end is the open connection's nearest point, on the via's edge
+/// and rounded to the nanometre: outside the via at the first four of these
+/// places (#2169's second review), inside at the last two. The via is held
+/// as the object it is, so the band never pushes it from under its entry;
+/// nor when the agent gives that point itself.
+#[test]
+fn board_lanes_holds_a_default_end_rounded_off_its_via() {
+    let id = rp2040_board::BOARD;
+    for at in [
+        "26.6,17.6",
+        "26.8,17.75",
+        "26.83,17.79",
+        "26.75,17.65",
+        "26.7,17.55",
+        "26.65,17.63",
+    ] {
+        let p = Pair::fixture("rp2040-round");
+        p.ok(&[
+            "board", "via", "add", id, "--net", "gpio24", "--at", at, "--id", "v24",
+        ]);
+        p.ok(&[
+            "board", "route", id, "--from", "U3/36", "--to", "via/v24", "--id", "s",
+        ]);
+        let ask = lanes_args(
+            &["gpio24", "gpio23"],
+            &[
+                "--order",
+                "given",
+                "--through",
+                "27,17.5",
+                "--through",
+                "32,17.5",
+                "--id",
+                "b",
+                "--dry-run",
+            ],
+        );
+        let e = p.fails(&ask, "route_blocked", 1);
+        assert_eq!(e["details"]["by"], format!("{id}:via/v24"), "{at}: {e}");
+        assert_eq!(e["details"]["part"], "band", "{at}: {e}");
+    }
+}
+
 /// #2169's review: a lane never pushes the track or via another lane's
 /// entry or exit joins (the entry was laid to where it had been, and
 /// answered ok). The band is refused, naming it; clear of it, the band
