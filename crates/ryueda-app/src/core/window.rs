@@ -1813,9 +1813,15 @@ impl Window {
                         Code::Daemon,
                         format!("a 3D board that can't be read: {m}"),
                     ));
+                    v.whole = true;
                 }
             },
-            Err(e) => v.error = Some(e),
+            // Still owed whole if it was; and only a whole answer takes
+            // the refusal back.
+            Err(e) => {
+                v.error = Some(e);
+                v.whole = true;
+            }
         }
         if std::mem::take(&mut self.view3d.due) {
             self.ask_model3d();
@@ -3658,6 +3664,11 @@ impl Window {
         self.select.reset();
         self.view.due();
         self.view.reset();
+        // Another daemon's meshes are its own, and what was asked whole or
+        // told meanwhile went with the link.
+        self.view3d.whole = true;
+        // Nothing asked while there was no link is ever answered.
+        self.pending.clear();
         self.ask_all();
         // A new session doesn't know this window's compare: tell it again.
         if let Some(r) = self.blink.of.clone() {
@@ -3766,6 +3777,17 @@ pub(crate) mod tests {
             });
             w.ask_all();
             w
+        }
+
+        /// The link found again after [`Event::Lost`], to another daemon.
+        pub fn reconnected_for_test(&mut self) {
+            let (link, jobs, aside) = Link::detached("me");
+            self.test = Some(Line {
+                queues: [jobs, aside],
+                all: Vec::new(),
+                read: 0,
+            });
+            self.reconnected(link);
         }
 
         /// What the window sent since the last call, oldest first.
@@ -5698,6 +5720,131 @@ pub(crate) mod tests {
                     assert!(r.iter().all(|r| r.method != "board.model3d"), "settled");
                 }
             }
+        }
+
+        /// However many notes come while the board is asked, it is asked
+        /// once more after each answer and no more; a mesh that always
+        /// fails is told once, so it asks once.
+        #[test]
+        fn many_notes_ask_the_board_once_more_and_a_failing_mesh_doesnt_loop() {
+            let mut w = shown();
+            w.sent_for_test();
+            let e = json!({"code": "mesher_failed", "message": "no"});
+            let failed = json!({"key": "k1", "ok": false, "error": e});
+            let states = [("k1", "pending"), ("k2", "pending")];
+            for round in 0..3 {
+                for _ in 0..5 {
+                    w.note_for_test("model3d.meshed", failed.clone());
+                    w.note_for_test("model3d.meshed", json!({"key": "k2", "ok": true}));
+                }
+                assert!(sent(&mut w, "board.model3d").is_empty(), "one in flight");
+                w.answer_for_test("board.model3d", answer("t1", &states));
+                let r = sent(&mut w, "board.model3d");
+                assert_eq!(r.len(), 1, "round {round}");
+                assert!(r[0].params.get("since").is_none(), "whole");
+            }
+            // No note since: the last answer, still failed, asks nothing.
+            let states = [("k1", "failed"), ("k2", "cached")];
+            w.answer_for_test("board.model3d", answer("t1", &states));
+            assert!(sent(&mut w, "board.model3d").is_empty());
+            for _ in 0..3 {
+                w.tick_for_test();
+                assert!(sent(&mut w, "board.model3d").is_empty(), "no loop");
+            }
+        }
+
+        /// The tile's board changed while the old one's ask and note are
+        /// in flight: the old answer is dropped, and the new board's own
+        /// ask is the only one.
+        #[test]
+        fn another_board_shown_mid_ask_isnt_mixed_with_the_first() {
+            let mut w = shown();
+            w.note_for_test("model3d.meshed", json!({"key": "k1", "ok": false}));
+            assert!(w.view3d.due && w.view3d.whole);
+            w.show_board("c");
+            w.sent_for_test();
+            w.show_3d();
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1);
+            assert_eq!(r[0].params, json!({"board": "c"}));
+            assert!(!w.view3d.due && !w.view3d.whole, "the first board's");
+            // The first board's answer, by name: the newest is c's.
+            let old = Ok(Answer::json(answer("t1", &[("k1", "pending")])));
+            w.model3d_answered("b", old);
+            assert!(w.view3d.model.is_none());
+            w.answer_for_test("board.model3d", answer("t9", &[("k9", "cached")]));
+            assert_eq!(w.view3d.model.as_ref().unwrap().meshes[0].0, "k9");
+            assert!(sent(&mut w, "board.model3d").is_empty());
+        }
+
+        /// A whole ask refused is still owed: the next is whole too, though
+        /// a token is held, and its answer takes the refusal back at the
+        /// same revision.
+        #[test]
+        fn a_refused_whole_ask_is_whole_again_and_its_refusal_goes() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "pending")]));
+            let e = json!({"code": "mesher_failed", "message": "no"});
+            w.note_for_test(
+                "model3d.meshed",
+                json!({"key": "k1", "ok": false, "error": e}),
+            );
+            let moved = json!({"changed": ["board/b"], "revisions": {"board/b": "r2"}});
+            // Refused, then answered with what can't be read.
+            for unread in [false, true] {
+                w.sent_for_test();
+                if unread {
+                    w.answer_for_test("board.model3d", json!({"token": "t1", "parts": 7}));
+                } else {
+                    w.refuse_for_test("board.model3d", Error::new(Code::BoardNotFound, "no board"));
+                }
+                assert!(w.view3d.error.is_some(), "unread {unread}");
+                assert!(sent(&mut w, "board.model3d").is_empty(), "no loop");
+                w.note_for_test("project.changed", moved.clone());
+                let r = sent(&mut w, "board.model3d");
+                assert_eq!(r.len(), 1);
+                assert!(r[0].params.get("since").is_none(), "whole: {r:?}");
+            }
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "failed")]));
+            assert!(w.view3d.error.is_none());
+            // Since the token again, refused, and put back as it was.
+            w.note_for_test("project.changed", moved.clone());
+            assert_eq!(sent(&mut w, "board.model3d")[0].params["since"], "t1");
+            w.refuse_for_test("board.model3d", Error::new(Code::BoardNotFound, "no board"));
+            assert!(w.view3d.error.is_some());
+            w.note_for_test("project.changed", moved);
+            assert!(
+                sent(&mut w, "board.model3d")[0]
+                    .params
+                    .get("since")
+                    .is_none()
+            );
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "failed")]));
+            assert!(w.view3d.error.is_none(), "drawn again");
+        }
+
+        /// The daemon went while the board was asked whole: another one's
+        /// models are its own, so it is asked whole, not since the token.
+        #[test]
+        fn a_daemon_restarted_mid_ask_is_asked_the_board_whole() {
+            let mut w = shown();
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "pending")]));
+            let e = json!({"code": "mesher_failed", "message": "no"});
+            w.note_for_test(
+                "model3d.meshed",
+                json!({"key": "k1", "ok": false, "error": e}),
+            );
+            let r = sent(&mut w, "board.model3d");
+            assert!(r.last().unwrap().params.get("since").is_none(), "in flight");
+            w.handle(Event::Lost);
+            // Asked while there is no link: nothing will answer it.
+            w.retry_3d();
+            w.reconnected_for_test();
+            let r = sent(&mut w, "board.model3d");
+            assert_eq!(r.len(), 1);
+            assert!(r[0].params.get("since").is_none(), "whole: {r:?}");
+            w.answer_for_test("board.model3d", answer("t1", &[("k1", "failed")]));
+            assert!(sent(&mut w, "board.model3d").is_empty());
         }
 
         /// The daemon can say a ryucad is too old in an answer since the
