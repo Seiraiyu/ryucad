@@ -280,6 +280,9 @@ pub struct Copper<K> {
     /// them, before or after, are the very islands they were (ryueda
     /// 21.C's carried compare, [`crate::netlist::Compare`]).
     changed: Option<BTreeSet<K>>,
+    /// While set (with `marks`), what each item an edit resolved again was
+    /// resolved to before the first such edit (`None`: plain).
+    was: Option<BTreeMap<K, Option<Vec<Polygons>>>>,
 }
 
 impl<K: Clone> Clone for Copper<K> {
@@ -299,6 +302,7 @@ impl<K: Clone> Clone for Copper<K> {
             resolves: AtomicU64::new(self.resolves.load(std::sync::atomic::Ordering::Relaxed)),
             marks: self.marks.clone(),
             changed: self.changed.clone(),
+            was: self.was.clone(),
         }
     }
 }
@@ -363,6 +367,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             resolves: AtomicU64::new(0),
             marks: None,
             changed: None,
+            was: None,
         };
         let modes: Vec<(usize, Modes<K>)> = (0..n)
             .into_par_iter()
@@ -417,6 +422,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     pub fn mark_changes(&mut self) {
         self.marks = Some(Vec::new());
         self.changed = Some(BTreeSet::new());
+        self.was = Some(BTreeMap::new());
     }
 
     /// The boxes noted since [`Self::mark_changes`], and noting stopped.
@@ -430,6 +436,38 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     /// each stops its own.
     pub fn take_changed(&mut self) -> BTreeSet<K> {
         self.changed.take().unwrap_or_default()
+    }
+
+    /// The items `of` takes, among those there before and after, whose
+    /// copper a hole or a negative has cut otherwise since
+    /// [`Self::mark_changes`]: resolved, plain again, or resolved to other
+    /// polygons (#2166). Noting them stops.
+    pub fn take_recut(&mut self, of: impl Fn(&K) -> bool) -> BTreeSet<K> {
+        let was = self.was.take().unwrap_or_default();
+        was.into_iter()
+            .filter(|(k, was)| {
+                of(k)
+                    && self
+                        .entries
+                        .get(k)
+                        .is_some_and(|e| e.resolved.as_ref() != was.as_ref())
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Puts an item's resolved copper, keeping what it was while noting.
+    fn set_resolved(&mut self, key: &K, to: Option<Vec<Polygons>>) {
+        let Some(e) = self.entries.get_mut(key) else {
+            return;
+        };
+        let old = std::mem::replace(&mut e.resolved, to);
+        if let Some(w) = &mut self.was
+            && !w.contains_key(key)
+        {
+            w.insert(key.clone(), old);
+        }
+        note(&mut self.marks, &mut self.changed, &self.bodies, key);
     }
 
     /// Notes a key while [`Self::mark_changes`] is in effect.
@@ -632,10 +670,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
 
     fn apply(&mut self, layer: usize, m: Modes<K>) {
         for (k, g) in m.resolved {
-            if let Some(e) = self.entries.get_mut(&k) {
-                e.resolved = Some(g);
-                note(&mut self.marks, &mut self.changed, &self.bodies, &k);
-            }
+            self.set_resolved(&k, Some(g));
         }
         for h in &m.hard {
             if !self.hard[layer].contains(h) {

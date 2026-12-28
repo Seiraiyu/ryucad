@@ -1320,8 +1320,9 @@ mod tests {
     fn seeded_edits_of_what_shapes_a_pour_fill_as_a_rebuild() {
         // The seeds that found a fault of their own first, whatever the
         // count: pads and vias with no copper left (16, 66, 68, 383, 391,
-        // 450), a pad's gap by its tile (14).
-        let pinned = [66, 68, 383, 391, 450];
+        // 450), a pad's gap by its tile (14), items a hole recut (29, 92,
+        // 618, 652).
+        let pinned = [66, 68, 383, 391, 450, 618, 652];
         let first = if cfg!(debug_assertions) { 17 } else { 120 };
         let seeds: Vec<u64> = (0..first)
             .chain(pinned.into_iter().filter(|s| *s >= first))
@@ -1638,27 +1639,6 @@ mod tests {
                     );
                 }
             }
-            // Clear of every part's pads: where a hole cuts a pad's copper
-            // a live clearance finding may name another of its nearest
-            // points than a rebuild's (#2166).
-            let at = |text: &str| -> [i64; 2] {
-                let v: serde_json::Value = serde_json::from_str(text).unwrap();
-                serde_json::from_value(v["at"].clone()).unwrap()
-            };
-            let parts: Vec<[i64; 2]> = st
-                .files
-                .iter()
-                .filter(|(k, _)| k.starts_with("boards/b/placements/"))
-                .map(|(_, v)| at(v))
-                .collect();
-            st.files.retain(|k, v| {
-                !k.starts_with("boards/b/holes/") || {
-                    let h = at(v);
-                    parts
-                        .iter()
-                        .all(|p| (p[0] - h[0]).abs().max((p[1] - h[1]).abs()) > 8 * MM)
-                }
-            });
             drilled += st
                 .files
                 .keys()
