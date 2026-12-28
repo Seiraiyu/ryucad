@@ -2029,24 +2029,11 @@ fn kicad_drc(report: &Value) -> (BTreeSet<String>, BTreeSet<String>) {
 /// Copper layers whose Gerber differs from KiCad's for a known reason,
 /// printed rather than asserted: (project, KiCad layer, the issues).
 const KNOWN_GERBER: &[(&str, &str, &str)] = &[
-    // osm-l-bmc-som's inner rings (#1382) are gone: ryueda 22.B reads
-    // its vias' remove_unused_layers, and In2/In4/In5/In7 differ by 28,
-    // 226, 384 and 2 pixels, under FEW_PX.
-    // lpddr4-test-board's plated mounting holes (#1383) have their rings:
-    // its board-only plated pads import as plated holes. But its seven
-    // net-0 through vias (x 216.34 mm, y 79.6 to 88.4) and its copper
-    // gr_text are dropped by the import (since 11.A), and KiCad draws
-    // them: the vias are far from an edge on F.Cu and B.Cu (#2052).
-    (
-        "lpddr4-test-board",
-        "F.Cu",
-        "#2052: net-0 through vias and copper text left out",
-    ),
-    (
-        "lpddr4-test-board",
-        "B.Cu",
-        "#2052: net-0 through vias left out",
-    ),
+    // None now. osm-l-bmc-som's inner rings (#1382) went with ryueda 22.B,
+    // which reads its vias' remove_unused_layers: In2/In4/In5/In7 differ
+    // by 28, 226, 384 and 2 pixels, under FEW_PX. lpddr4-test-board's
+    // plated mounting holes (#1383) are plated holes, and its seven net-0
+    // through vias and copper gr_text (#2052) import since ryueda 25.B.
 ];
 
 /// Differing pixels too few to judge a layer's share by (about a square
@@ -2313,6 +2300,26 @@ fn pinned_projects_against_kicad() {
             r["errors"],
             r["warnings"]
         );
+        // lpddr4-test-board's seven net-0 vias (#2052), tented both sides in
+        // KiCad, are plated holes under the mask. The exports hold copper
+        // only, so the flag is read, not a mask's Gerber.
+        if name == "lpddr4-test-board" {
+            let holes = root.join("boards").join(&board).join("holes");
+            let tented = std::fs::read_dir(holes)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    let v: Value =
+                        serde_json::from_slice(&std::fs::read(e.path()).unwrap()).unwrap();
+                    v["tented"] == true && v["plated"] == true && v.get("net").is_none()
+                })
+                .count();
+            if tented != 7 {
+                failed.push(format!(
+                    "{name}: {tented} tented holes, not its 7 net-0 vias"
+                ));
+            }
+        }
         // Gerbers: each copper layer alike outside the zones' outlines.
         if !have_gerbv() {
             continue;
