@@ -2513,6 +2513,30 @@ impl Window {
         self.send(req("undo", p), Why::Write("Undo"));
     }
 
+    /// Whether entry `seq` can still be undone, as far as the activity read
+    /// so far says: one it doesn't hold yet can (its toast came first).
+    fn can_undo(&self, seq: u64) -> bool {
+        self.activity
+            .iter()
+            .find(|e| e.seq == seq)
+            .is_none_or(|e| e.undo)
+    }
+
+    /// Whether a toast naming `entries` still has one to undo.
+    pub fn can_undo_any(&self, entries: &[u64]) -> bool {
+        entries.iter().any(|s| self.can_undo(*s))
+    }
+
+    /// Undoes the entries a toast names, newest first, and no other
+    /// (#2154): the daemon refuses one whose files changed since.
+    pub fn undo_entries(&mut self, entries: &[u64]) {
+        for s in entries {
+            if self.can_undo(*s) {
+                self.send(req("undo", json!({"entry": s})), Why::Write("Undo"));
+            }
+        }
+    }
+
     /// The entry Undo would take, when it is a resolve: the panel's Undo.
     pub fn last_resolve(&self) -> Option<&Entry> {
         self.activity

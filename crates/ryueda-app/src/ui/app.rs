@@ -407,9 +407,10 @@ impl App {
     }
 
     fn toasts(&mut self, ctx: &egui::Context) {
+        use ryu_app::toast::Action;
         let Some(w) = self.opened_mut() else { return };
         let shown = w.toasts.shown().to_vec();
-        let mut act: Option<ryu_app::toast::Action> = None;
+        let mut act: Option<Action> = None;
         egui::Area::new(egui::Id::unique("toasts"))
             .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -36.0))
             .show(ctx, |ui| {
@@ -421,8 +422,16 @@ impl App {
                             }
                             ui.label(&t.text);
                             for a in &t.actions {
+                                // Undo goes once what it names is undone
+                                // (#2154).
+                                if matches!(a, Action::Undo(e) if !w.can_undo_any(e)) {
+                                    continue;
+                                }
                                 if ui.small_button(a.title()).clicked() {
                                     act = Some(a.clone());
+                                    if matches!(a, Action::Undo(_)) {
+                                        w.toasts.close(t.id);
+                                    }
                                 }
                             }
                             if ryu_app::icon::button(
@@ -446,13 +455,13 @@ impl App {
                 }
             });
         match act {
-            Some(ryu_app::toast::Action::Show(refs)) => {
+            Some(Action::Show(refs)) => {
                 if let Some(r) = refs.first() {
                     w.go_to(r);
                 }
             }
-            Some(ryu_app::toast::Action::Undo(_)) => w.undo(),
-            Some(ryu_app::toast::Action::Annotation(id)) => w.show_comment(&id),
+            Some(Action::Undo(entries)) => w.undo_entries(&entries),
+            Some(Action::Annotation(id)) => w.show_comment(&id),
             _ => {}
         }
     }
