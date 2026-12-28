@@ -741,6 +741,24 @@ fn every_crate_runs_in_exactly_one_debug_part() {
     );
 }
 
+/// How many parts each platform's debug tests are in: three where one
+/// job was the longest, two on ARM, and on macOS, whose runners are the
+/// scarce ones (ryucad 58.B).
+#[test]
+fn the_longest_platforms_have_three_parts() {
+    let full = workflow("full.yml");
+    let count = |name: &str, os: &str| parts(&full, name).iter().filter(|p| p.os == os).count();
+    for (name, os, want) in [
+        ("native", "ubuntu-latest", 3),
+        ("native", "windows-latest", 3),
+        ("native", "ubuntu-24.04-arm", 2),
+        ("native", "macos-latest", 2),
+        ("devcontainer", "ubuntu-latest", 3),
+    ] {
+        assert_eq!(count(name, os), want, "{name} on {os}");
+    }
+}
+
 #[test]
 fn every_release_suite_step_runs_in_exactly_one_part() {
     let full = workflow("full.yml");

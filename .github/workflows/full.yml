@@ -40,7 +40,8 @@ jobs:
     # ubuntu-24.04-arm, and on Windows past GitHub's 360 (nightly
     # 51700048338). `tests` is what a part gives `cargo test`; part 1 is
     # everything but the other parts' crates, so a new crate lands there,
-    # and runs fmt and clippy too. macOS has two parts, not three: its
+    # and runs fmt and clippy too. Windows has three parts since 58.B: in
+    # two, its slower one took up to 212 minutes. macOS has two: its
     # runners are the scarce ones (five at once for the whole account).
     #
     # A part must build its crates with the features the whole workspace
@@ -61,8 +62,9 @@ jobs:
           - { os: ubuntu-24.04-arm, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
           - { os: macos-latest, part: 1, of: 2, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing" }
           - { os: macos-latest, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
-          - { os: windows-latest, part: 1, of: 2, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing" }
-          - { os: windows-latest, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
+          - { os: windows-latest, part: 1, of: 3, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad --exclude ryucad-app --features ryueda-parts/testing" }
+          - { os: windows-latest, part: 2, of: 3, tests: "-p ryueda -p ryueda-app" }
+          - { os: windows-latest, part: 3, of: 3, tests: "-p ryucad -p ryucad-app" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -619,20 +621,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Under the 6 h cap, so a slow run fails with its log (release 10.B).
     timeout-minutes: 345
-    # The workspace's debug tests in two parts, as the Windows job's
-    # (#2098): in one they took 182 to 340 min of the 345 over seven
+    # The workspace's debug tests in the three parts ubuntu-latest has
+    # (ryucad 58.B): in one they took 182 to 340 min of the 345 over seven
     # nightlies (51888371161: 340, every binary about 1.45 times
-    # 51840862796's, the runner's doing). Per crate in those two runs,
-    # ryueda, ryueda-app and ryucad-app took 100 and 149 min, the rest 103
-    # and 155. Part 1 runs the rest and ryudfm's pinned boards; part 2
-    # ryueda and the apps. Nothing runs twice.
+    # 51840862796's, the runner's doing), in two up to 185. Part 1 runs
+    # ryudfm's pinned boards too. Nothing runs twice.
     strategy:
       fail-fast: false
       matrix:
         # As `native`'s: `tests` is what the part gives `cargo test`.
         include:
-          - { os: ubuntu-latest, part: 1, of: 2, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing" }
-          - { os: ubuntu-latest, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
+          - { os: ubuntu-latest, part: 1, of: 3, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad --exclude ryucad-app --features ryueda-parts/testing" }
+          - { os: ubuntu-latest, part: 2, of: 3, tests: "-p ryueda -p ryueda-app" }
+          - { os: ubuntu-latest, part: 3, of: 3, tests: "-p ryucad -p ryucad-app" }
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
