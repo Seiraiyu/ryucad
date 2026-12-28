@@ -10482,6 +10482,7 @@ mod tests {
             grown: Default::default(),
             source: [0; 32],
             area: None,
+            after: Vec::new(),
         };
         let mut s = board(20 * MM, 10 * MM);
         s.layers(4)

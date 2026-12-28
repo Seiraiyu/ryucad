@@ -2322,11 +2322,12 @@ impl FlashReuse<'_> {
     fn standing(&self, key: &FlashKey, bounds: Option<ryu_board::geom::Rect>) -> Option<&[&str]> {
         let b = bounds?;
         let g = REACH_MARGIN_NM;
-        let near = self.reached.iter().any(|x| {
-            x.rect.min.x - g <= b.max.x
-                && x.rect.max.x + g >= b.min.x
-                && x.rect.min.y - g <= b.max.y
-                && x.rect.max.y + g >= b.min.y
+        // One with no box is a keepout: no verdict turns on those.
+        let near = self.reached.iter().filter_map(|x| x.rect).any(|r| {
+            r.min.x - g <= b.max.x
+                && r.max.x + g >= b.min.x
+                && r.min.y - g <= b.max.y
+                && r.max.y + g >= b.min.y
         });
         if near {
             return None;
@@ -3102,8 +3103,9 @@ pub fn assemble_edit_with(
             let again = reflashed(&out.id, &before, &out.flashed_off);
             for x in &again {
                 r.push(super::pour::Reached {
-                    rect: x.bounds?,
+                    rect: Some(x.bounds?),
                     layer: None,
+                    by: ryu_copper::fill::TILE,
                 });
             }
             Some(r)
@@ -3138,24 +3140,32 @@ type ReachOf<'a> = &'a dyn Fn(&BoardShapes) -> Option<Vec<super::pour::Reached>>
 fn reached_of(o: &ObjShapes, n: usize) -> Option<Vec<super::pour::Reached>> {
     use super::pour::Reached;
     let mut out = Vec::new();
-    let mut put = |b: Option<ryu_board::geom::Rect>, layer: Option<usize>| -> Option<()> {
-        out.push(Reached { rect: b?, layer });
+    let mut put = |b: Option<ryu_board::geom::Rect>, layer: Option<usize>, by| -> Option<()> {
+        out.push(Reached {
+            rect: Some(b?),
+            layer,
+            by,
+        });
         Some(())
     };
     for x in &o.pads {
-        put(x.copper.bounds(), None)?;
+        let own = x.thermal.map_or(0, |(gap, spoke)| {
+            super::pour::reach(gap.max(0)) + spoke.max(0)
+        });
+        let by = own + ryu_copper::fill::TILE;
+        put(x.copper.bounds(), None, by)?;
         for s in x.layers.iter().flatten() {
-            put(s.bounds(), None)?;
+            put(s.bounds(), None, by)?;
         }
     }
     for x in &o.vias {
-        put(x.shape.bounds(), None)?;
+        put(x.shape.bounds(), None, ryu_copper::fill::TILE)?;
         for s in x.layers.iter().flatten() {
-            put(s.bounds(), None)?;
+            put(s.bounds(), None, ryu_copper::fill::TILE)?;
         }
     }
     for x in &o.tracks {
-        put(x.shape.bounds(), x.layer.index(n))?;
+        put(x.shape.bounds(), x.layer.index(n), 0)?;
     }
     for x in &o.holes {
         let r = match x.shape {
@@ -3168,14 +3178,19 @@ fn reached_of(o: &ObjShapes, n: usize) -> Option<Vec<super::pour::Reached>> {
                 ryu_board::geom::Point::new(a.x.max(b.x) + d, a.y.max(b.y) + d),
             ),
         };
-        put(Some(r), None)?;
-    }
-    for x in &o.keepouts {
-        put(x.shape.bounds(), None)?;
+        put(Some(r), None, 0)?;
     }
     for x in &o.copper_graphics {
-        put(x.shape.bounds(), Some(x.layer))?;
+        put(x.shape.bounds(), Some(x.layer), 0)?;
     }
+    // A keepout cuts every pour of its layers, however far.
+    out.extend(o.keepouts.iter().flat_map(|x| {
+        x.layers.iter().map(|&l| Reached {
+            rect: None,
+            layer: Some(l),
+            by: 0,
+        })
+    }));
     Some(out)
 }
 

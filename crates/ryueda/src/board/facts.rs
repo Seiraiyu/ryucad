@@ -191,6 +191,7 @@ mod tests {
         s.pours.push(PourInfo {
             source: [0; 32],
             area: None,
+            after: Vec::new(),
             drawn: Default::default(),
             id: crate::id::Id::parse("p1", "pour").unwrap(),
             net: "gnd".into(),
