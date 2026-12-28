@@ -177,6 +177,9 @@ pub struct Owner {
     pub members: Vec<String>,
     /// The leaves a harness's line or connector carries.
     pub carries: Vec<String>,
+    /// The units of a component of several this sheet draws, as `place`
+    /// names them (`u2:1`; ryueda 25.D).
+    pub units: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -432,6 +435,7 @@ impl Scene {
                     unsettled: o["unsettled"].as_bool().unwrap_or(false),
                     members: ryu_app::people::strings(&o["members"]),
                     carries: ryu_app::people::strings(&o["carries"]),
+                    units: ryu_app::people::strings(&o["units"]),
                 })
             })
             .collect::<Option<_>>()?;
