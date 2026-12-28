@@ -1891,8 +1891,11 @@ pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
     ]
 };
 
-/// The scope keys that every setting honours, as the warning gives them.
-pub const RELIABLE_SCOPES: [&str; 5] = ["net", "class", "layer", "part", "footprint"];
+/// What the warning says to do instead. On the buck, `net` and `class`
+/// found what a rule over everything did for the copper, mask and via
+/// settings, but nothing for silk and placement ones; `part` and
+/// `footprint` the other way round, and `layer` neither (#2211).
+const INSTEAD: &str = "scope a copper, mask or via setting by net or class instead, and a silk or placement one by part or footprint, then check that the rule finds what it should";
 
 /// A scoped rule whose scope some of its settings don't honour yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1930,13 +1933,11 @@ impl Unreliable {
             (!of.is_empty()).then(|| format!("{} ({what})", of.join(", ")))
         })
         .collect();
-        let [first @ .., last] = RELIABLE_SCOPES;
         format!(
-            "rule {} is scoped by {}, which ryueda doesn't fully support yet for {}: neither `board drc` nor the fabrication files can be relied on to follow it; scope it by {} or {last} instead",
+            "rule {} is scoped by {}, which ryueda doesn't fully support yet for {}: neither `board drc` nor the fabrication files can be relied on to follow it; {INSTEAD}",
             self.rule,
             self.scopes.join(" and "),
             said.join("; "),
-            first.join(", "),
         )
     }
 }
@@ -5118,7 +5119,7 @@ mod tests {
             "track_width (no effect)",
             "clearance (applied only in part, or outside that scope too)",
             "neck (not reliably applied)",
-            "net, class, layer, part or footprint",
+            "by net or class instead, and a silk or placement one by part or footprint",
         ] {
             assert!(m.contains(part), "{part:?} isn't in {m:?}");
         }

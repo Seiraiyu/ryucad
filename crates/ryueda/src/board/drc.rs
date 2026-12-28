@@ -5962,7 +5962,6 @@ pub fn unreliable_scopes(board: &str, file: &super::rules::RulesFile) -> Vec<Fin
                     "rule": u.rule,
                     "settings": u.names(),
                     "scopes": u.scopes,
-                    "use": super::rules::RELIABLE_SCOPES,
                 }),
             )
         })
