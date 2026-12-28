@@ -230,6 +230,7 @@ pub fn build(
             built,
             &mut files,
             &mut failures,
+            &mut warnings,
         ),
         _ => design_files(
             &mut at,
@@ -482,6 +483,16 @@ pub fn verify(
     Ok(v)
 }
 
+/// What `board export` warned of in its answer `v`, naming the board: a
+/// rule its files may not follow (#2214).
+fn export_warnings(board: &Id, v: &Value) -> Vec<Value> {
+    let mut out = v["warnings"].as_array().cloned().unwrap_or_default();
+    for w in &mut out {
+        w["board"] = json!(board);
+    }
+    out
+}
+
 /// A board's files (design 1035): `fab/` (what `board export` writes,
 /// refused whole on a DRC error) and `render/top.png`, `render/bottom.png`.
 fn board_files(
@@ -491,6 +502,7 @@ fn board_files(
     built: &BuiltWith,
     files: &mut Vec<(String, Vec<u8>)>,
     failures: &mut Vec<Value>,
+    warnings: &mut Vec<Value>,
 ) {
     if formats.contains(&Format::Fab) {
         let gerber = ["gerber".to_owned()];
@@ -502,6 +514,7 @@ fn board_files(
         };
         match crate::board::export::package(s, part.as_str(), &ask, &built.version) {
             Ok((v, blob)) => {
+                warnings.extend(export_warnings(part, &v));
                 for (f, c) in crate::board::export::contents(&v, &blob) {
                     // ryueda 20.E: the fabrication drawings only.
                     if f["function"] == "drawing" && f["type"] != "fabrication" {
@@ -606,6 +619,7 @@ fn design_files(
         for b in &boards {
             match crate::board::export::package(at.session(), b.as_str(), &ask, &built.version) {
                 Ok((v, blob)) => {
+                    warnings.extend(export_warnings(b, &v));
                     let errors = v["drc"]["errors"].as_u64().unwrap_or(0);
                     if errors > 0 {
                         warnings.push(json!({"code": "package_board_drc", "board": b, "errors": errors,

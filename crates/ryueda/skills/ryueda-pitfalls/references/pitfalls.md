@@ -1,6 +1,7 @@
 # The traps, one line each
 
 - **A `board place` whose designator lands on a pad is refused** (`route_blocked`, `silk_over_pad`, 16.B): run the refusal's `details.fixes[0].command`, which places it clear in the part's frame, or move the part.
+- **`--ops` of `board route`, `board pair`, `board lanes`, `board track edit` and `drawing edit` takes one ask** (#1595): an object, or a list of exactly one, so `find-site`'s `ops` paste as they are; a second ask is refused at `/ops/1` (`ryueda batch` runs several); other commands' `--ops` take a list of any length.
 - **`--backdrill L` keeps layer `L`** (16.F): it drills from the far surface up to `L`, so on four layers a via joined on `top` and `in1` takes `--backdrill in1` (drilling out `bottom` and `in2`); naming a layer its net meets it on is refused `invalid_param` with that `details.layer`.
 - **`length.delay_*` are a class's, `match_groups.*` the board's** (16.F): give `--class` for delays and leave it out for match groups; a stackup layer without `er_ppm` makes a net's delay uncertain, and `drc_delay` says so rather than judging it.
 - **A creepage rule on the defaults judges every pair of nets** (16.F): give it as a pair rule (`--scope` and `--scope2`) on the nets that carry the voltage, or every nearby pair of signals is `drc_creepage`.

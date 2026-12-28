@@ -1569,7 +1569,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             }
         }
         let keep = |p: &crate::core::view3d::Part3d| v.controls.pickable(p);
-        let under = |q: egui::Pos2| model.pick(&orbit.ray(ndc(q), aspect), &meshes, &keep);
+        let under = |q: egui::Pos2| {
+            // Seen through a board made translucent, a part is picked so.
+            let solid = v.controls.substrate >= 1.0;
+            model.pick(&orbit.ray(ndc(q), aspect), &meshes, &keep, solid)
+        };
         let hovered = r.hover_pos().and_then(under);
         if let Some(h) = &hovered {
             let tip = crate::ui::view3d::tooltip(w, model, h);

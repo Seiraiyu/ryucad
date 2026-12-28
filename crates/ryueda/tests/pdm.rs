@@ -2315,6 +2315,40 @@ fn a_designs_package_holds_its_bom_assembly_schematic_and_board() {
     );
 }
 
+/// A rule its scope may not reach (#2214) is said by the board's package
+/// and its design's, naming the board: their files may not follow it.
+#[test]
+fn packages_say_a_rule_their_files_may_not_follow() {
+    let dir = tempfile::tempdir().unwrap();
+    let (top, board) = buck_board_project(dir.path());
+    let run = dir.path().join("run");
+    let b = buck_board::BOARD;
+    let room = ["board", "room", "add", b, "--id", "all"];
+    let area = ["--rect", "-100,-100,200,200", "--parts"];
+    let every = [r#"{"everything":true}"#];
+    ok(&board, &run, false, &[&room[..], &area, &every].concat());
+    let rule = ["board", "rules", "add", b, "masks", "--priority", "1"];
+    let scope = ["--scope", r#"{"region":"all"}"#, "track_width=0.2mm"];
+    ok(&board, &run, false, &[&rule[..], &scope].concat());
+    release_buck_board(&top, &board, &run);
+    release_buck_design(&top, &board, &run);
+    let mut s = ryueda::session::Session::open(&board).unwrap();
+    let this = ryueda::pdm::package::this_build();
+    for part in [b, "supply"] {
+        let id = ryueda::id::Id::parse(part, "part").unwrap();
+        let built = ryueda::pdm::package::build(&mut s, &id, None, None, &this, false).unwrap();
+        let said: Vec<_> = built
+            .manifest
+            .warnings
+            .iter()
+            .filter(|w| w["code"] == "rule_scope_unreliable")
+            .collect();
+        assert_eq!(said.len(), 1, "{part}: {:?}", built.manifest.warnings);
+        assert_eq!(said[0]["board"], b);
+        assert_eq!(said[0]["rule"], "masks");
+    }
+}
+
 /// A board's documents go into release packages by type (ryueda 20.E):
 /// fabrication drawings into the board's `fab/`, assembly drawings into
 /// its design's `assembly/<board>/`, custom ones into neither.
