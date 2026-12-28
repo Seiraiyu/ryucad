@@ -683,7 +683,9 @@ pub fn split(dir: &Path, uid: &str, r1_x: i64) -> PathBuf {
     );
     let (mut comps, mut pads, mut texts) = (Vec::new(), Vec::new(), Vec::new());
     let no = 0xFFFF;
-    let list: [(&str, &str, &str, i64, i64, &[u16]); 3] = [
+    // Its designator, ID, footprint, place in mil and pads' nets.
+    type Part<'a> = (&'a str, &'a str, &'a str, i64, i64, &'a [u16]);
+    let list: [Part; 3] = [
         ("U1", uid, "QFN4", 200, 300, &[no, 0, no, 1]),
         ("R1", "\\SMAIN\\R1U", "R0402", r1_x, 300, &[0, no]),
         ("R2", "\\SPWR\\R2U", "R0402", 700, 300, &[1, no]),
