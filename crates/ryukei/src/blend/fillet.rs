@@ -161,27 +161,16 @@ fn along(n: &NurbsCurve, [a, b]: [f64; 2]) -> f64 {
 }
 
 /// `range` with an end that lies less than `least` past an inner knot of
-/// `n` moved out to the next knot (or `n`'s end), so a cut there keeps
-/// that whole span rather than a sliver of it (ryukei 38.B, #1952). An
-/// open fillet's ends are free: the blend's trims cut the face.
+/// `n` moved in to that knot, so a cut there leaves no sliver (ryukei
+/// 38.B, #1952). An open fillet's ends are free: its range runs a quarter
+/// of the rails' span past them, and an end moves in by at most half of
+/// that (a twelfth of the range), so the rails stay on the surface.
 fn clear_ends(n: &NurbsCurve, [a, b]: [f64; 2], least: f64) -> [f64; 2] {
     let ks = n.knots().knots();
-    let (mut lo, mut hi) = (a, b);
-    if let Some(i) = ks.iter().position(|&k| k > a)
-        && i > 0
-        && ks[i] < b
-        && along(n, [a, ks[i]]) < least
-    {
-        lo = ks[i - 1];
-    }
-    if let Some(i) = ks.iter().rposition(|&k| k < b)
-        && i + 1 < ks.len()
-        && ks[i] > a
-        && along(n, [ks[i], b]) < least
-    {
-        hi = ks[i + 1];
-    }
-    [lo, hi]
+    let near = |s: [f64; 2]| s[1] - s[0] < (b - a) / 12.0 && along(n, s) < least;
+    let lo = ks.iter().find(|&&k| k > a).filter(|&&k| near([a, k]));
+    let hi = ks.iter().rfind(|&&k| k < b).filter(|&&k| near([k, b]));
+    [lo.copied().unwrap_or(a), hi.copied().unwrap_or(b)]
 }
 
 /// The runs of `n`'s spans over `range` between those `short` says are:
@@ -656,16 +645,19 @@ mod tests {
         let speed = |t: f64| n.eval(t).d1.length();
         let (i, j) = (1, ks.len() - 2);
         let (e0, e1) = (0.1 * least / speed(ks[i]), 0.1 * least / speed(ks[j]));
-        // A tenth of the least span past a knot, the cut takes in the
-        // whole span; well clear of it, or on it, it stays.
-        let wide = [ks[i - 1], ks[j + 1]];
-        assert_eq!(clear_ends(&n, [ks[i] - e0, ks[j] + e1], least), wide);
+        // A tenth of the least span past a knot, the cut moves in to it;
+        // well clear of it, or on it, it stays.
+        let at = [ks[i], ks[j]];
+        assert_eq!(clear_ends(&n, [ks[i] - e0, ks[j] + e1], least), at);
         let far = [ks[i] - 100.0 * e0, ks[j] + 100.0 * e1];
         assert_eq!(clear_ends(&n, far, least), far);
         assert_eq!(clear_ends(&n, [ks[i], ks[j]], least), [ks[i], ks[j]]);
         // Within one span no knot is near.
         let within = [ks[1] + 1e-7, ks[1] + 2e-7];
         assert_eq!(clear_ends(&n, within, least), within);
+        // Nor does an end give up more than its margin.
+        let short = [ks[1] - e0, ks[1] + 5.0 * e0];
+        assert_eq!(clear_ends(&n, short, least)[0], short[0]);
         // The runs between a refined sliver's ends.
         let m = 0.5 * (ks[1] + ks[2]);
         let g = m + 0.1 * least / speed(m);
