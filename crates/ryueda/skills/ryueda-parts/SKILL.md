@@ -51,8 +51,8 @@ ryueda libcomp datasheet buck/u1 --open
 ## Bring in a KiCad library
 
 ```sh
-ryueda import kicad MyLib.kicad_sym MyLib.pretty --models MyLib.3dshapes --dry-run
-ryueda import kicad MyLib.kicad_sym MyLib.pretty --models MyLib.3dshapes
+ryueda import kicad MyLib.kicad_sym MyLib.pretty MyLib.3dshapes --dry-run
+ryueda import kicad MyLib.kicad_sym MyLib.pretty MyLib.3dshapes
 ```
 
 Importing again updates what changed and deletes nothing. IDs are `<library>_<name>`, lowercase: `MyLib`'s `R_0402` becomes `mylib_r_0402`. A library shared between projects: [libraries](references/libraries.md).
