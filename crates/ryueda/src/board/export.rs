@@ -289,7 +289,8 @@ pub fn package(
     } else {
         None
     };
-    let check = session.board_check(&id)?;
+    // From scratch, whatever the session keeps (#2170).
+    let check = session.board_check_whole(&id)?;
     let errors = check.errors();
     let drc = json!({
         "errors": errors,
@@ -578,6 +579,37 @@ fn via_masks(s: &BoardShapes, board: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #2170: an export judges the board from scratch, so a kept check
+    /// that lost an error can't let it through; the session then keeps
+    /// the fresh one, and a state built whole is used as it is.
+    #[test]
+    fn an_export_never_trusts_an_edited_check() {
+        let (_dir, mut s) = crate::board::document::cmd::tests::session_with_board();
+        let b = crate::id::Id::parse("b", "board").unwrap();
+        let gerber = ["gerber".to_owned()];
+        let ask = Ask {
+            allow_errors: false,
+            formats: &gerber,
+            time_stamp: None,
+            no_documents: true,
+        };
+        let errors = s.board_check(&b).unwrap().errors();
+        assert!(errors > 0, "the fixture's board has errors");
+        s.lives[0].2.lose_findings();
+        assert_eq!(
+            s.board_check(&b).unwrap().errors(),
+            0,
+            "the kept check is stale"
+        );
+        let e = package(&mut s, "b", &ask, "0.0.0").unwrap_err();
+        assert_eq!(e.code, Code::DrcFailed);
+        let now = s.board_check(&b).unwrap();
+        assert_eq!(now.errors(), errors, "the session keeps the fresh check");
+        // Built whole, it is what the next export reads.
+        package(&mut s, "b", &ask, "0.0.0").unwrap_err();
+        assert!(std::sync::Arc::ptr_eq(&now, &s.board_check(&b).unwrap()));
+    }
 
     #[test]
     fn an_export_writes_each_documents_pdf_unless_asked_not_to() {
