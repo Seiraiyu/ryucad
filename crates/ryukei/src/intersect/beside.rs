@@ -101,6 +101,7 @@ pub(crate) fn beside_in(
             cell,
             (rails, &[]),
             strip,
+            Ball::NONE,
             &|_| true,
             true,
             CELLS,
@@ -115,9 +116,42 @@ pub(crate) fn beside_in(
     )
 }
 
+/// What a face search leaves out round the vertices it is given (#1697,
+/// design 1763). A tangent wedge's tip runs out to the strip, but a
+/// crossing inside both faces can lie there too, and the other face's
+/// surface alone can't tell the two apart (the twin of #1697 and the
+/// pedestal of ryucad's blends test look the same to it): so round a
+/// vertex a part is left out only where every point of it is within
+/// `reach` of the vertex (a touch, by the touch rule), or, within the
+/// strip, where `off` certifies that no point of the part's box lies in
+/// the other face itself ([`box_off_face`]), so none is a crossing.
+#[derive(Clone, Copy)]
+pub(crate) struct Ball<'a> {
+    /// Parts wholly within this of a vertex are left out.
+    pub(crate) reach: f64,
+    /// Whether no point of a box lies in the other face
+    /// ([`box_off_face`]); `None` leaves out only the touch reach.
+    pub(crate) off: Option<&'a dyn Fn(&Box3) -> bool>,
+    /// A part coming within this of a vertex is left out along a rail
+    /// only where `off` certifies it: there the other face may reach the
+    /// rail's strip, which nothing else keeps it out of. Zero asks
+    /// nothing of the rails.
+    pub(crate) rails: f64,
+}
+
+impl Ball<'_> {
+    /// Nothing left out round the vertices: for searches given none.
+    pub(crate) const NONE: Ball<'static> = Ball {
+        reach: 0.0,
+        off: None,
+        rails: 0.0,
+    };
+}
+
 /// [`beside`] for a face of a body, touching `other` along `edges` of
-/// its own and at `vertices` (the strip round a vertex is the ball of its
-/// radius): the box is the face's in its surface's parameter plane, the
+/// its own and at `vertices` (round a vertex only what `ball` allows is
+/// left out, [`Ball`]; #1697): the box is the
+/// face's in its surface's parameter plane, the
 /// rails are the edges' pcurves on it, and parts of the box certified
 /// outside the face are left out too. A part is outside when the face's
 /// boundary doesn't pass through it (each fin's pcurve, by the boxes of
@@ -138,17 +172,32 @@ pub(crate) fn face_beside(
     edges: &[EdgeId],
     vertices: &[VertexId],
     strip: f64,
+    ball: Ball<'_>,
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
-    face_beside_skipping(body, face, other, edges, vertices, &[], strip, cells, m)
+    face_beside_skipping(
+        body,
+        face,
+        other,
+        edges,
+        vertices,
+        &[],
+        strip,
+        ball,
+        false,
+        cells,
+        m,
+    )
 }
 
 /// [`face_beside`] leaving out, too, every part whose certified box lies
 /// inside one of `skip`: regions the caller has certified some other way
 /// (the crossing certificate's pieces, each grown by half its own strip,
 /// #303). `Ok` then certifies that the face meets `other` nowhere outside
-/// the strip and the boxes.
+/// the strip and the boxes. With `stop` the search ends once both signs
+/// are seen, `Ok([true, true])` then certifying nothing: for a caller to
+/// whom both signs are a failure like any other.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn face_beside_skipping(
     body: &Body,
@@ -158,6 +207,8 @@ pub(crate) fn face_beside_skipping(
     vertices: &[VertexId],
     skip: &[Box3],
     strip: f64,
+    ball: Ball<'_>,
+    stop: bool,
     cells: usize,
     m: &Meter,
 ) -> Result<[bool; 2], Failure> {
@@ -199,11 +250,12 @@ pub(crate) fn face_beside_skipping(
     run(
         surface,
         other,
-        parameter_box(body, face),
+        face_cell(body, face).ok_or(Failure::Uncertain)?,
         (&rails, &points),
         strip,
+        ball,
         &keep,
-        false,
+        stop,
         cells.min(CELLS),
         1,
         m,
@@ -237,9 +289,10 @@ pub(crate) fn face_keeps_off(
     run(
         surface,
         other,
-        parameter_box(body, face),
+        face_cell(body, face).ok_or(Failure::Uncertain)?,
         (&[], &[]),
         0.0,
+        Ball::NONE,
         &keep,
         true,
         cells.min(CELLS),
@@ -324,9 +377,10 @@ fn rails_in(
     run(
         surface,
         other,
-        parameter_box(body, face),
+        face_cell(body, face).ok_or(Failure::Uncertain)?,
         (rails, &[]),
         strip,
+        Ball::NONE,
         &keep,
         false,
         cells.min(CELLS),
@@ -432,9 +486,10 @@ pub(crate) fn face_off_ball(
     let [negative, _] = run(
         surface,
         &ball,
-        parameter_box(body, face),
+        face_cell(body, face).ok_or(Failure::Uncertain)?,
         (&[], &[]),
         0.0,
+        Ball::NONE,
         &keep,
         true,
         CELLS,
@@ -500,7 +555,7 @@ pub(crate) fn face_boxes(body: &Body, face: FaceId, m: &Meter) -> Option<Vec<Box
     let boundary = boundary_of(body, face)?;
     let periods = surface.periods();
     let sheet = Sheet::of(surface);
-    let [[u0, u1], [v0, v1]] = parameter_box(body, face);
+    let [[u0, u1], [v0, v1]] = face_cell(body, face)?;
     let n = f64::from(TIGHT_PARTS);
     let mut out = Vec::new();
     for i in 0..TIGHT_PARTS {
@@ -624,7 +679,8 @@ pub(crate) fn normal_cones(
     let mut unbounded = vec![false; nears.len()];
     let mut budget = parts;
     let all: Vec<usize> = (0..nears.len()).collect();
-    let mut queue = VecDeque::from([(parameter_box(body, face), 0u32, all)]);
+    let whole = face_cell(body, face).ok_or(Failure::Uncertain)?;
+    let mut queue = VecDeque::from([(whole, 0u32, all)]);
     while let Some((c, depth, near)) = queue.pop_front() {
         budget = budget.checked_sub(1).ok_or(Failure::Uncertain)?;
         m.charge(sheet.cost())?;
@@ -745,6 +801,97 @@ fn outside(
     let [[u0, u1], [v0, v1]] = c;
     let middle = Point2::new((u0 + u1) / 2.0, (v0 + v1) / 2.0);
     !crossed && matches!(point_in_face(body, face, middle), Ok(Place::Outside))
+}
+
+/// The most parts [`box_off_face`] examines over one search's calls: a
+/// crossing's parts, which never sign, each ask it again (#1697's twin
+/// asked 134,000 times without a cap).
+pub(crate) const OFF_PARTS: usize = 1 << 14;
+
+/// The deepest [`box_off_face`] quarters a part.
+const OFF_DEPTH: u32 = 24;
+
+/// Whether no point of `face` lies in `bx`: every part of the parameters
+/// the face lies over ([`face_cell`]) either has its surface's certified box missing `bx` or
+/// is certified outside the face ([`outside`]), each part quartered
+/// until one holds, [`OFF_DEPTH`] quarterings at most, each part taken
+/// from `parts`, which the calls of one search share ([`OFF_PARTS`]).
+/// Near a vertex two faces share, a tangent wedge's surfaces pass
+/// close together but each beside the other face, not over it; a
+/// crossing has points over both (#1697, design 1763: what a vertex's
+/// [`Ball`] asks of the other face within the strip). `false` where a
+/// fin has no pcurve, an enclosure fails, or the parts run out; each
+/// part is charged its sheet's cost.
+pub(crate) fn box_off_face(
+    body: &Body,
+    face: FaceId,
+    bx: &Box3,
+    parts: &core::cell::Cell<usize>,
+    m: &Meter,
+) -> bool {
+    let surface = &body.surfaces[body.faces[face].surface];
+    let (Some(boundary), Some(whole)) = (boundary_of(body, face), face_cell(body, face)) else {
+        return false;
+    };
+    // A point of the face in the box settles it: no part holding that
+    // point could ever be left out, and quartering towards it would only
+    // end at [`OFF_DEPTH`]. Its vertices first (parts beside the shared
+    // vertex hold it), then each part's middle.
+    let holds = |p: Point3| {
+        let (lo, hi) = (bx.min(), bx.max());
+        (lo.x..=hi.x).contains(&p.x) && (lo.y..=hi.y).contains(&p.y) && (lo.z..=hi.z).contains(&p.z)
+    };
+    let vertex_in = body.face_loops(face).any(|l| {
+        body.loop_fins(l).any(|fin| {
+            let e = &body.edges[body.fins[fin].edge];
+            holds(body.vertices[e.start].point) || holds(body.vertices[e.end].point)
+        })
+    });
+    if m.charge(1).is_err() || vertex_in {
+        return false;
+    }
+    let periods = surface.periods();
+    let sheet = Sheet::of(surface);
+    let mut stack = vec![(whole, 0u32)];
+    while let Some((c, depth)) = stack.pop() {
+        match parts.get().checked_sub(1) {
+            Some(left) => parts.set(left),
+            None => return false,
+        }
+        if m.charge(sheet.cost()).is_err() {
+            return false;
+        }
+        // A part whose enclosure fails (a pipe's over a long stretch of
+        // its spine) is quartered like one that meets the box.
+        let p = sheet.jet_box_in(c, m.enclosures());
+        if p.is_some_and(|p| !image_box(&p).intersects(bx))
+            || outside(body, face, &boundary, periods, c)
+        {
+            continue;
+        }
+        if depth == OFF_DEPTH {
+            return false;
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        let (um, vm) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+        if holds(surface.point(um, vm))
+            && matches!(
+                point_in_face(body, face, Point2::new(um, vm)),
+                Ok(Place::Inside)
+            )
+        {
+            return false;
+        }
+        for q in [
+            [[u0, um], [v0, vm]],
+            [[um, u1], [v0, vm]],
+            [[u0, um], [vm, v1]],
+            [[um, u1], [vm, v1]],
+        ] {
+            stack.push((q, depth + 1));
+        }
+    }
+    true
 }
 
 /// The boundary of a face for [`outside`]: each fin's pcurve over its
@@ -868,7 +1015,8 @@ fn rects_apart(sa: &Surface, ra: Cell, sb: &Surface, rb: Cell, slack: f64) -> bo
 /// surface's domain for a face with no loops. Along a periodic direction
 /// it is the shortest stretch holding every pcurve's range moved by whole
 /// periods, so a face across the seam (a quarter of a torus's tube about
-/// `v = 0`) isn't taken round the whole period.
+/// `v = 0`) isn't taken round the whole period. It holds the face's
+/// boundary, not always the face: a certificate searches [`face_cell`].
 pub(crate) fn parameter_box(body: &Body, f: FaceId) -> Cell {
     let surface = &body.surfaces[body.faces[f].surface];
     let mut ranges: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
@@ -894,6 +1042,57 @@ pub(crate) fn parameter_box(body: &Body, f: FaceId) -> Cell {
     }
     let (pu, pv) = surface.periods();
     [circular_hull(&ranges[0], pu), circular_hull(&ranges[1], pv)]
+}
+
+/// The parameters a certificate about a face has to search: a box holding
+/// every point of the face. The face can run past its boundary's hull
+/// ([`parameter_box`]), over a sphere's pole or round the back of a closed
+/// surface with a piece cut out, as far as [`super::face::face_rect`]
+/// says. No boundary passes through a stretch the hull leaves out, so the
+/// face holds the whole of it or none: a point in its middle tells which
+/// ([`point_in_face`]), and a stretch the face holds, or that can't be
+/// told, is searched too. Elsewhere this is the hull itself, a quarter of
+/// a tube a quarter and not the whole turn. `None` for a fin with no
+/// pcurve or a direction with no bound.
+pub(crate) fn face_cell(body: &Body, face: FaceId) -> Option<Cell> {
+    let hull = parameter_box(body, face);
+    if body.face_loops(face).next().is_none() {
+        return Some(hull); // the whole domain
+    }
+    let rect = super::face::face_rect(body, face)?;
+    let surface = &body.surfaces[body.faces[face].surface];
+    let (pu, pv) = surface.periods();
+    let mut out = hull;
+    for (k, period) in [pu, pv].into_iter().enumerate() {
+        let other = (hull[1 - k][0] + hull[1 - k][1]) / 2.0;
+        // Whether the face may hold the stretch between `a` and `b`.
+        let held = |a: f64, b: f64| {
+            let mid = (a + b) / 2.0;
+            let at = if k == 0 {
+                Point2::new(mid, other)
+            } else {
+                Point2::new(other, mid)
+            };
+            a < b && !matches!(point_in_face(body, face, at), Ok(Place::Outside))
+        };
+        let [lo, hi] = hull[k];
+        match period {
+            Some(p) => {
+                if held(hi, lo + p) {
+                    out[k] = rect[k];
+                }
+            }
+            None => {
+                if held(rect[k][0], lo) {
+                    out[k][0] = rect[k][0];
+                }
+                if held(hi, rect[k][1]) {
+                    out[k][1] = rect[k][1];
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The shortest stretch holding every range, each moved by whole periods
@@ -925,6 +1124,16 @@ fn circular_hull(ranges: &[[f64; 2]], period: Option<f64>) -> [f64; 2] {
         match merged.last_mut() {
             Some(m) if a[0] <= m[1] => m[1] = m[1].max(a[1]),
             _ => merged.push(a),
+        }
+    }
+    // The last may run on past the period over the first ones: they are
+    // one arc, or the widest gap found would hold part of a range.
+    while let [first, .., last] = merged[..]
+        && first[0] + p <= last[1]
+    {
+        merged.remove(0);
+        if let Some(l) = merged.last_mut() {
+            l[1] = l[1].max(first[1] + p);
         }
     }
     let n = merged.len();
@@ -1067,6 +1276,7 @@ fn run(
     cell: Cell,
     (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
     strip: f64,
+    ball: Ball<'_>,
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
@@ -1080,6 +1290,7 @@ fn run(
             cell,
             (rails, points),
             strip,
+            ball,
             keep,
             stop,
             cells,
@@ -1151,6 +1362,7 @@ fn signs(
     cell: Cell,
     (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
     strip: f64,
+    ball: Ball<'_>,
     keep: &dyn Fn(Cell) -> bool,
     stop: bool,
     cells: usize,
@@ -1172,27 +1384,69 @@ fn signs(
     let ends: Vec<Point3> = rails
         .iter()
         .flat_map(|&(c, [r0, r1])| [r0, r1].map(|t| surface.point_at(c, t)))
-        .chain(points.iter().copied())
         .collect();
-    let near_end = |c: Cell| {
+    // Whether every point of a part lies within `r` of one of `qs`.
+    let near = |qs: &[Point3], c: Cell, r: f64| {
+        if qs.is_empty() {
+            return false;
+        }
         let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
             return false;
         };
-        ends.iter().any(|q| {
+        qs.iter().any(|q| {
             let far = |k: usize, x: f64| (p[k].v.lo() - x).abs().max((p[k].v.hi() - x).abs());
             let q = q.to_array();
             let d2: f64 = (0..3).map(|k| far(k, q[k]) * far(k, q[k])).sum();
-            d2 <= strip * strip
+            d2 <= r * r
         })
     };
-    let within =
-        |c: Cell| covered(&pieces, c, 0, w[1]) || covered(&pieces, c, 1, w[0]) || near_end(c);
+    // Round a vertex, parts within the touch reach, and parts within the
+    // strip whose ball the other face keeps clear of ([`Ball`], #1697).
+    // The second costs a search of the other face, so it is asked only of
+    // parts that can't be signed.
+    let off_ball = |c: Cell| {
+        let Some(off) = ball.off else {
+            return false;
+        };
+        if !near(points, c, strip) {
+            return false;
+        }
+        let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
+            return false;
+        };
+        off(&image_box(&p))
+    };
+    // Along a rail, but by a vertex only where the other face keeps out.
+    let railed = |c: Cell| {
+        if ball.rails <= 0.0 || points.is_empty() {
+            return true;
+        }
+        let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
+            return false;
+        };
+        let clear = points.iter().all(|q| {
+            let q = q.to_array();
+            let d2: f64 = (0..3)
+                .map(|k| (p[k].v.lo() - q[k]).max(q[k] - p[k].v.hi()).max(0.0))
+                .map(|d| d * d)
+                .sum();
+            d2 > ball.rails * ball.rails
+        });
+        clear || ball.off.is_some_and(|off| off(&image_box(&p)))
+    };
+    let within = |c: Cell| {
+        near(points, c, ball.reach)
+            || ((covered(&pieces, c, 0, w[1])
+                || covered(&pieces, c, 1, w[0])
+                || near(&ends, c, strip))
+                && railed(c))
+    };
     // A surface with no implicit form has no side to be on: every part is
     // certified apart from it instead, under the same share of its own
     // budget as `cells` is of [`CELLS`] (a search ending within a smaller
     // budget gives what it gives under a larger one).
     if field.is_none() {
-        let skip = |c: Cell| within(c) || !keep(c);
+        let skip = |c: Cell| within(c) || !keep(c) || off_ball(c);
         let budget = APART_CELLS / (CELLS / cells.clamp(1, CELLS));
         return match super::general::apart(surface, cell, other, &skip, budget, m) {
             Some(true) => Ok([false, false]),
@@ -1222,6 +1476,9 @@ fn signs(
             if stop && signs == [true, true] {
                 return Ok(signs);
             }
+            continue;
+        }
+        if off_ball(c) {
             continue;
         }
         if depth == DEPTH {
@@ -1424,7 +1681,8 @@ pub(crate) fn face_cover(
     tubes.sort();
     tubes.dedup();
     let mut cover = Cover::default();
-    let mut queue = VecDeque::from([(parameter_box(body, a), 0u32)]);
+    let whole = face_cell(body, a).ok_or(Failure::Uncertain)?;
+    let mut queue = VecDeque::from([(whole, 0u32)]);
     while let Some((c, depth)) = queue.pop_front() {
         cover.parts += 1;
         if cover.parts > cells {
@@ -1745,6 +2003,268 @@ mod tests {
         assert_eq!(face_off_ball(&b, top, beside, 1.5, &m), Ok(true));
     }
 
+    /// `body` cut by a block 20 m wide whose face stands at `at` along its
+    /// own `z`, turned by `turn`: the side away from the block is kept.
+    fn cut(key: u128, body: &Body, turn: &crate::geom::Rigid, at: f64) -> Body {
+        use crate::boolean::{BooleanOp, Tool, boolean};
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        let place = turn.then_after(&Rigid::translation(Vector3::new(-10.0, -10.0, at)));
+        let (block, _) = crate::primitive::block(OpKey(key), 20.0, 20.0, 20.0, &place).unwrap();
+        let tool = Tool {
+            key: crate::name::ToolKey(0),
+            body: &block,
+            place: Rigid::IDENTITY,
+        };
+        boolean(OpKey(key + 1), BooleanOp::Subtract, body, &[tool])
+            .unwrap()
+            .0
+    }
+
+    /// The turn taking `z` to `d`.
+    fn towards(d: Vector3) -> crate::geom::Rigid {
+        use crate::geom::{Rigid, UnitVector3};
+        let z = Vector3::new(0.0, 0.0, 1.0);
+        let axis = z.cross(d);
+        let angle = crate::math::atan2(axis.length(), z.dot(d));
+        let axis = axis.normalize().unwrap_or(UnitVector3::X);
+        Rigid::rotation(axis, angle)
+    }
+
+    /// The one face of `body` that isn't a plane's.
+    fn curved(body: &Body) -> FaceId {
+        body.faces()
+            .find(|&f| !matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
+            .unwrap()
+    }
+
+    fn cube_about(p: Point3, half: f64) -> Box3 {
+        let d = Vector3::new(half, half, half);
+        Box3::new(p + d * -1.0, p + d)
+    }
+
+    /// No certificate says `face` keeps away from a point `p` inside it.
+    fn holds(body: &Body, face: FaceId, boxes: Option<&[Box3]>, p: Point3, half: f64, why: &str) {
+        let m = Meter::free(); // unmetered: a test
+        let bx = cube_about(p, half);
+        let parts = core::cell::Cell::new(OFF_PARTS);
+        assert!(
+            !box_off_face(body, face, &bx, &parts, &m),
+            "{why}: box {p:?}"
+        );
+        assert_ne!(
+            face_off_ball(body, face, p, half, &m),
+            Ok(true),
+            "{why}: ball {p:?}"
+        );
+        if let Some(boxes) = boxes {
+            assert!(
+                boxes.iter().any(|b| b.intersects(&bx)),
+                "{why}: boxes {p:?}"
+            );
+        }
+        if let Ok(cones) = normal_cones(body, face, &[bx], CONE_PARTS, &m) {
+            // `None` certifies nothing for a box the face meets.
+            if let Some(c) = &cones[0] {
+                let s = &body.surfaces[body.faces[face].surface];
+                let (u, v) = s.project(p).param;
+                if let Some(n) = s.normal(u, v) {
+                    let n = n.get().to_array();
+                    for (c, n) in c.n.iter().zip(n) {
+                        assert!(
+                            c.lo() - 1e-9 <= n && n <= c.hi() + 1e-9,
+                            "{why}: cone {p:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// PR #2134's second review: a face may run past its boundary's hull,
+    /// over a pole or round the back of a closed surface, and every
+    /// search must go there. A capped sphere (its pole), a sphere and a
+    /// torus with a piece cut off (most of each), and a cylinder's sector
+    /// across its seam.
+    #[test]
+    fn a_face_past_its_boundarys_hull_is_searched_whole() {
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        let p = Point3::new;
+        let (x, z) = (Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+        let ball = crate::primitive::sphere(OpKey(1), 1.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let ring = crate::primitive::torus(OpKey(1), 2.0, 0.5, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let rod = crate::primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        for (why, body, inside) in [
+            (
+                "capped sphere",
+                cut(2, &ball, &towards(z * -1.0), -0.5),
+                vec![p(0.0, 0.0, 1.0), p(0.6, 0.0, 0.8)],
+            ),
+            (
+                "sphere less its cap",
+                cut(2, &ball, &towards(z), 0.5),
+                vec![p(0.0, 0.0, -1.0), p(1.0, 0.0, 0.0)],
+            ),
+            (
+                "cut sphere",
+                cut(2, &ball, &towards(x), 0.8),
+                vec![p(-1.0, 0.0, 0.0), p(0.0, 0.0, 1.0), p(0.0, 1.0, 0.0)],
+            ),
+            (
+                "cut torus",
+                cut(2, &ring, &towards(x), 2.3),
+                vec![p(-2.5, 0.0, 0.0), p(1.5, 0.0, 0.0)],
+            ),
+            (
+                "sector over the seam",
+                cut(2, &rod, &towards(x * -1.0), -0.5),
+                vec![p(1.0, 0.0, 1.0), p(0.8, 0.6, 1.0), p(0.8, -0.6, 1.0)],
+            ),
+            (
+                "sector off the seam",
+                cut(2, &rod, &towards(x), 0.5),
+                vec![p(-1.0, 0.0, 1.0), p(0.0, 1.0, 1.0), p(0.0, -1.0, 1.0)],
+            ),
+        ] {
+            let f = curved(&body);
+            let s = &body.surfaces[body.faces[f].surface];
+            let boxes = face_boxes(&body, f, &Meter::free()); // unmetered: a test
+            for q in inside {
+                let (u, v) = s.project(q).param;
+                assert_eq!(
+                    point_in_face(&body, f, Point2::new(u, v)),
+                    Ok(Place::Inside),
+                    "{why} {q:?}"
+                );
+                holds(&body, f, boxes.as_deref(), q, 0.01, why);
+            }
+        }
+        // `face_keeps_off` and `face_cover` by a plane through the cap.
+        let cap = cut(2, &ball, &towards(z * -1.0), -0.5);
+        let plane = Surface::Plane(Plane::new(Frame::new(p(0.0, 0.0, 0.9), z, x).unwrap()));
+        let m = Meter::free(); // unmetered: a test
+        let signs = face_keeps_off(&cap, curved(&cap), &plane, CELLS, &m);
+        assert!(!matches!(signs, Ok(s) if s != [true, true]), "{signs:?}");
+    }
+
+    /// No point sampled inside a face lies in a box, a ball or a cone
+    /// certified without it: spheres, tori, cylinders and cones cut once
+    /// or twice by seeded planes (PR #2134's second review).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn no_point_inside_a_face_is_certified_off_it() {
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        let random = |mut seed: u64| {
+            move || {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (seed >> 11) as f64 / (1u64 << 53) as f64
+            }
+        };
+        let (mut cuts, mut r) = (random(0x9e37_79b9_7f4a_7c15), random(0x2545_f491_4f6c_dd1d));
+        let (mut checked, mut past) = (0, 0);
+        for i in 0..48 {
+            let key = OpKey(1);
+            let id = Rigid::IDENTITY;
+            let whole = match i % 4 {
+                0 => crate::primitive::sphere(key, 1.0, &id),
+                1 => crate::primitive::torus(key, 2.0, 0.5, &id),
+                2 => crate::primitive::cylinder(key, 1.0, 2.0, &id),
+                _ => crate::primitive::cone(key, 1.0, 2.0, &id),
+            }
+            .unwrap()
+            .0;
+            let mut body = whole;
+            for k in 0..1 + i / 4 % 2 {
+                let d = Vector3::new(cuts() - 0.5, cuts() - 0.5, cuts() - 0.5);
+                if d.length() < 0.1 {
+                    continue;
+                }
+                let key = 2 + 2 * k;
+                body = cut(
+                    key,
+                    &body,
+                    &towards(d * (1.0 / d.length())),
+                    0.2 + 0.6 * cuts(),
+                );
+            }
+            let faces: Vec<FaceId> = body
+                .faces()
+                .filter(|&f| !matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
+                .collect();
+            for f in faces {
+                let s = &body.surfaces[body.faces[f].surface];
+                let Some(rect) = crate::intersect::face_rect(&body, f) else {
+                    continue;
+                };
+                let hull = parameter_box(&body, f);
+                let boxes = face_boxes(&body, f, &Meter::free()); // unmetered: a test
+                let cell = face_cell(&body, f).unwrap();
+                let (pu, pv) = s.periods();
+                for k in 0..64 {
+                    let u = rect[0][0] + (rect[0][1] - rect[0][0]) * r();
+                    let v = rect[1][0] + (rect[1][1] - rect[1][0]) * r();
+                    if point_in_face(&body, f, Point2::new(u, v)) != Ok(Place::Inside) {
+                        continue;
+                    }
+                    for (x, c, p) in [(u, cell[0], pu), (v, cell[1], pv)] {
+                        let x = p.map_or(x, |p| x + ((c[0] - x) / p).ceil() * p);
+                        assert!(x <= c[1], "body {i}: {cell:?} misses ({u}, {v})");
+                    }
+                    past += usize::from(v < hull[1][0] || v > hull[1][1]);
+                    if k >= 6 {
+                        continue; // the searches themselves for a few
+                    }
+                    let half = crate::math::pow(10.0, -1.0 - 4.0 * r());
+                    holds(
+                        &body,
+                        f,
+                        boxes.as_deref(),
+                        s.point(u, v),
+                        half,
+                        &format!("body {i}"),
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 100 && past > 10, "{checked} checked, {past} past");
+    }
+
+    /// The hull of ranges on a circle holds each of them, one wrapping
+    /// past the period's end over the first included.
+    #[test]
+    fn a_circular_hull_holds_a_range_across_the_seam() {
+        for ranges in [
+            vec![[0.0, 0.1], [0.5, 0.6], [0.9, 1.3]],
+            vec![[0.9, 1.2], [0.05, 0.1], [0.15, 0.4]],
+            vec![[0.7, 1.05]],
+            vec![[0.2, 0.3], [0.9, 1.0]],
+            // KiCad's CP_Radial_D12.5mm's torus sector, 7/8 of a turn,
+            // its ends an ulp apart: its hull was the other eighth.
+            vec![[0.999_999, 1.875], [1e-9, 1e-9], [0.875, 0.875]],
+        ] {
+            let [lo, hi] = circular_hull(&ranges, Some(1.0));
+            assert!(hi - lo <= 1.0 + 1e-12);
+            for [a, b] in ranges.clone() {
+                let k = ((a - lo) + 1e-12).floor();
+                assert!(
+                    a - k >= lo - 1e-9 && b - k <= hi + 1e-9,
+                    "{ranges:?}: [{lo}, {hi}] misses [{a}, {b}]"
+                );
+            }
+        }
+    }
+
     /// Plan 26.B: only a rails search's part is charged `RAIL_COST`. The
     /// plain searches keep one unit a part: a face all on one side of a
     /// plane or all outside a ball is signed in one part, for one unit,
@@ -1957,14 +2477,48 @@ mod cone_tests {
             })
             .collect();
         let surface = &body.surfaces[body.faces[side].surface];
-        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, CELLS, &m).unwrap();
-        let none =
-            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, CELLS, &m).unwrap();
+        let plain = face_beside(
+            &body,
+            cap,
+            surface,
+            &edges,
+            &[],
+            0.01,
+            Ball::NONE,
+            CELLS,
+            &m,
+        )
+        .unwrap();
+        let none = face_beside_skipping(
+            &body,
+            cap,
+            surface,
+            &edges,
+            &[],
+            &[],
+            0.01,
+            Ball::NONE,
+            false,
+            CELLS,
+            &m,
+        )
+        .unwrap();
         assert_eq!(plain, none);
         let all = Box3::new(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 3.0));
-        let skipped =
-            face_beside_skipping(&body, cap, surface, &edges, &[], &[all], 0.01, CELLS, &m)
-                .unwrap();
+        let skipped = face_beside_skipping(
+            &body,
+            cap,
+            surface,
+            &edges,
+            &[],
+            &[all],
+            0.01,
+            Ball::NONE,
+            false,
+            CELLS,
+            &m,
+        )
+        .unwrap();
         assert_eq!(skipped, [false, false]);
     }
 

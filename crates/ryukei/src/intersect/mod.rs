@@ -41,8 +41,9 @@ mod winding;
 pub(crate) use beside::CELLS as BESIDE_CELLS;
 pub use beside::beside;
 pub(crate) use beside::{
-    CONE_PARTS, COVER_CELLS, Cone, face_beside, face_beside_skipping, face_cover, face_off_ball,
-    faces_apart, normal_cones, opposite_sides, parameter_box, section_plane, sine_apart, sine_most,
+    Ball, CONE_PARTS, COVER_CELLS, Cone, OFF_PARTS, box_off_face, face_beside,
+    face_beside_skipping, face_cover, face_off_ball, faces_apart, normal_cones, opposite_sides,
+    parameter_box, section_plane, sine_apart, sine_most,
 };
 #[cfg(test)]
 pub(crate) use beside::{Tangency, tangency};
