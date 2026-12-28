@@ -32828,6 +32828,62 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
     assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
 }
 
+/// A scoped rule's hole clearance finds what the same value found as the
+/// board's default, whole and after an edit, fresh and through a daemon.
+/// It was looked for only as far as the preset, the board and the classes
+/// asked, so a wider scoped one found nothing and said nothing.
+#[test]
+fn a_scoped_hole_clearance_finds_what_the_boards_does() {
+    let board = "mi637mewmf";
+    let found = |rule: &[&str]| -> Vec<Vec<Value>> {
+        let p = Pair::buck_board();
+        let run = |args: &[&str]| {
+            let (exit, v) = p.both_in("board", args);
+            assert_eq!(exit, 0, "{args:?}: {v}");
+        };
+        let refs = || -> Vec<Value> {
+            let (_, v) = p.both_in("board", &["board", "drc", board]);
+            let report = if v["ok"] == true {
+                &v["result"]
+            } else {
+                &v["error"]["details"]["report"]
+            };
+            let mut of: Vec<Value> = report["findings"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{v}"))
+                .iter()
+                .filter(|f| f["code"] == "drc_hole_clearance")
+                .map(|f| json!([f["refs"], f["details"]["distance_nm"]]))
+                .collect();
+            of.sort_by_key(Value::to_string);
+            of
+        };
+        run(&[rule, &["hole_clearance=0.5mm", "--allow-errors"]].concat());
+        let whole = refs();
+        // The via's hole made wider in its file, so its wall is nearer
+        // the track: the daemon judges what changed.
+        for top in [&p.direct, &p.daemon] {
+            let file = top
+                .join("board/boards")
+                .join(board)
+                .join("vias/2cakkkl6es.json");
+            let mut v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            v["drill_nm"] = json!(350_000);
+            fs::write(&file, ryueda::canonical::to_string(&v)).unwrap();
+        }
+        vec![whole, refs()]
+    };
+    let default = found(&["board", "rules", "set", board]);
+    let counts: Vec<usize> = default.iter().map(Vec::len).collect();
+    assert_eq!(counts, [3, 3], "{default:?}");
+    assert_ne!(default[0], default[1]);
+    for scope in [r#"{"everything":true}"#, r#"{"net":"*"}"#] {
+        let add = ["board", "rules", "add", board, "holes", "--priority", "1"];
+        let scoped = found(&[&add[..], &["--scope", scope]].concat());
+        assert_eq!(scoped, default, "{scope}");
+    }
+}
+
 /// #1913: a part whose footprint draws no courtyard is judged again when
 /// its designator, then the part, moves: a daemon that holds the board
 /// finds what a fresh check finds, and exports only what one exports. It
