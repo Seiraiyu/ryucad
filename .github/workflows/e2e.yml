@@ -141,7 +141,7 @@ jobs:
       - if: runner.os == 'Linux'
         # lavapipe, so the app's smoke frame can draw.
         name: lavapipe
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sh .e2e-tools/scripts/apt-install.sh mesa-vulkan-drivers
       - if: runner.os != 'Windows'
         id: install_unix
         name: the release's installer
