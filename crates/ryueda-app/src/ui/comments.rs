@@ -143,13 +143,17 @@ fn composer(ui: &mut egui::Ui, w: &mut Window) {
         );
         ui.add(egui::Label::new(egui::RichText::new(label).monospace().small()).wrap());
     }
-    ui.add(
+    let text = ui.add(
         egui::TextEdit::multiline(&mut d.text)
             .id(egui::Id::unique("comment draft"))
             .hint_text("What is it about?")
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
+    // A draft just begun is typed at once (#2161).
+    if std::mem::take(&mut w.comments.typing) {
+        text.request_focus();
+    }
     if d.kind == Some(Type::Assumption) {
         ui.add(
             egui::TextEdit::singleline(&mut d.confirm)
@@ -158,7 +162,7 @@ fn composer(ui: &mut egui::Ui, w: &mut Window) {
                 .desired_width(f32::INFINITY),
         );
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Post").clicked() {
             post = true;
         }

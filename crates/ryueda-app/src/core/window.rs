@@ -757,6 +757,7 @@ impl Window {
     /// (the Library tile's Request…, ryueda 19.E).
     pub fn comment_on(&mut self, kind: crate::core::comments::Type, refs: &[String]) {
         self.comments.draft = Some(crate::core::comments::Draft::on(kind, refs));
+        self.comments.typing = true;
         self.open_comments = true;
     }
 
