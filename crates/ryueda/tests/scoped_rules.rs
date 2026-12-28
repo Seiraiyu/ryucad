@@ -1,0 +1,573 @@
+//! Every setting a scoped rule can hold against every key its scope can
+//! ask (ryueda 27.A, #2214).
+//!
+//! No count is written down. A board is checked with a rule scoped to
+//! everything, to a scope, and to `not` that scope: what the last two
+//! find is what the first does. A setting that ignores the scope's key
+//! leaves findings out, and one that matches whatever the key says finds
+//! them twice. The table says what each setting judges; [`Judged::knows`]
+//! what such an object can be asked. A key nothing a setting judges can
+//! answer finds nothing, and is the scope warning's to say.
+
+use rayon::prelude::*;
+use ryueda::board::{
+    drc,
+    load::BoardFiles,
+    room::Room,
+    rules::{RuleSet, RulesFile},
+};
+use ryueda::error::Code;
+use ryueda::library::Loaded;
+use ryueda::project::Project;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+const MM: i64 = 1_000_000;
+
+/// What a setting's rule is asked of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Judged {
+    Track,
+    Via,
+    Pad,
+    /// A net's copper on a layer, whatever draws it: a finding of it may
+    /// name only the net.
+    Copper,
+    /// A drilled hole, which knows what the pad or via it is in does.
+    Hole,
+    /// A part's body.
+    Part,
+    /// A part's silk, its designator's too.
+    Silk,
+    /// A whole net.
+    Net,
+}
+use Judged::*;
+
+/// Whether an object can answer a key: always, or only some do (a pad of
+/// no net, a via's side, a hole in no part).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Knows {
+    Yes,
+    Some,
+    No,
+}
+
+impl Judged {
+    fn knows(self, key: &str) -> Knows {
+        let copper = matches!(self, Track | Via | Pad | Copper | Hole);
+        let yes = |b: bool| if b { Knows::Yes } else { Knows::No };
+        match key {
+            "net" | "class" | "diff_pair" => match self {
+                Pad | Hole => Knows::Some,
+                _ => yes(copper || self == Net),
+            },
+            "kind" => yes(copper || self == Silk),
+            "layer" => yes(self != Net),
+            "side" => match self {
+                // An inner layer has no side.
+                Track | Via | Copper | Hole => Knows::Some,
+                _ => yes(self != Net),
+            },
+            "part" | "footprint" | "category" | "part_class" => match self {
+                Copper | Hole => Knows::Some,
+                _ => yes(matches!(self, Pad | Part | Silk)),
+            },
+            "region" | "touching" => yes(self != Net),
+            "in_pour" => yes(copper),
+            "via_style" => yes(self == Via),
+            _ => unreachable!("a key of scopes()"),
+        }
+    }
+
+    /// Whether a finding's reference names such an object.
+    fn named(self, r: &str) -> bool {
+        let (_, own) = r.split_once(':').unwrap_or(("", r));
+        let board = [
+            "track/", "via/", "pour/", "hole/", "drawing/", "room/", "keepout/",
+        ];
+        match self {
+            Track => own.starts_with("track/"),
+            Via => own.starts_with("via/"),
+            Pad => own.contains('/') && !board.iter().any(|b| own.starts_with(b)),
+            Hole => Via.named(r) || Pad.named(r) || own.starts_with("hole/"),
+            Part | Silk => !own.contains('/'),
+            Copper | Net => true,
+        }
+    }
+}
+
+// A pour's own findings aren't in the table: its fill is made before a
+// scoped rule is asked (#2216).
+
+/// How a setting's rule meets a finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// One object's rule: a finding is found by a scope or by its `not`.
+    One,
+    /// Either of two objects' rule: where one is in the scope and one out
+    /// of it, both find the pair.
+    Two,
+}
+
+enum Row {
+    /// What it finds, a value a fixture breaks, what it judges
+    /// and how. Other codes that come and go with the value (a pour's fill
+    /// moves with the edge clearance) aren't this row's.
+    Judged(Code, Value, &'static [Judged], By),
+    /// No scoped rule may hold it: loading says so.
+    Refused(Value),
+    /// Not in this table, and why.
+    Not(&'static str),
+}
+
+/// Every setting: a [`RuleSet`] field not named here doesn't build.
+macro_rules! rows {
+    ($($name:ident: $row:expr),* $(,)?) => {
+        fn rows() -> Vec<(&'static str, Row)> {
+            let RuleSet { $($name: _),* } = RuleSet::default();
+            vec![$((stringify!($name), $row)),*]
+        }
+    };
+}
+
+/// Made before the rooms are known (#2216).
+const MADE_FIRST: &str = "used while copper and openings are made, before rooms are known: #2216";
+/// For a rule no board here breaks.
+const NO_BOARD: &str = "no fixture breaks it yet: ryueda 27.A, Task 9";
+const DRAWN: &str = "what the router or a command draws with, judged by no check";
+
+rows! {
+    clearance_nm: Row::Not(MADE_FIRST),
+    track_width_nm: Row::Judged(Code::DrcTrackWidth, json!(3 * MM), &[Track], By::One),
+    via: Row::Not(DRAWN),
+    hole_clearance_nm: Row::Judged(Code::DrcHoleClearance, json!(3 * MM), &[Hole], By::Two),
+    edge_clearance_nm: Row::Judged(Code::DrcEdgeClearance, json!(3 * MM), &[Track, Via, Pad, Hole], By::One),
+    courtyard_clearance_nm: Row::Refused(json!(2 * MM)),
+    pour: Row::Refused(json!({"clearance_nm": MM})),
+    placement_grid_nm: Row::Refused(json!(MM)),
+    pair: Row::Not(NO_BOARD),
+    length: Row::Refused(json!({"max_nm": MM})),
+    tune: Row::Not(DRAWN),
+    layers: Row::Refused(json!({"top": {"track_width_nm": 3 * MM}})),
+    impedance_tolerance_ppm: Row::Not(NO_BOARD),
+    pi: Row::Refused(json!({})),
+    fanout: Row::Refused(json!({})),
+    clearance_by: Row::Judged(Code::DrcClearance, json!({"track/track": MM, "smd_pad/track": MM, "track/via": MM}),
+        &[Track, Via, Pad],
+        By::Two
+    ),
+    same_net: Row::Judged(Code::DrcSameNetSpacing, json!({"smd_pad/smd_pad": 3 * MM, "smd_pad/via": MM, "via/via": MM}),
+        &[Pad, Via],
+        By::Two
+    ),
+    via_in_pad: Row::Judged(Code::DrcViaInPad, json!("forbidden"), &[Pad], By::One),
+    mask: Row::Not(MADE_FIRST),
+    via_mask: Row::Not(MADE_FIRST),
+    paste: Row::Not(MADE_FIRST),
+    mask_sliver_min_nm: Row::Judged(Code::DrcMaskSliver, json!(2 * MM), &[Pad], By::Two),
+    silk_to_mask_nm: Row::Judged(Code::SilkOverPad, json!(2 * MM), &[Silk], By::One),
+    silk_to_via_nm: Row::Judged(Code::SilkOverVia, json!(3 * MM), &[Silk], By::One),
+    silk_to_silk_nm: Row::Judged(Code::SilkOverlap, json!(3 * MM), &[Silk], By::Two),
+    silk_to_edge_nm: Row::Judged(Code::SilkOffBoard, json!(5 * MM), &[Silk], By::One),
+    silk_text: Row::Judged(Code::SilkTextSmall, json!({"height_min_nm": 5 * MM, "stroke_min_nm": MM}), &[Silk], By::One),
+    designator_orientation: Row::Not(NO_BOARD),
+    connect: Row::Not(MADE_FIRST),
+    plane_clearance_nm: Row::Not(MADE_FIRST),
+    plane_neck_min_nm: Row::Not(NO_BOARD),
+    return_path: Row::Not(NO_BOARD),
+    return_stitch_max_nm: Row::Not(NO_BOARD),
+    acute_angle_min_mdeg: Row::Judged(Code::CopperAcuteAngle, json!(170_000), &[Track], By::Two),
+    copper_sliver_min_nm: Row::Judged(Code::CopperSliver, json!(MM), &[Copper], By::Two),
+    layer_pairs: Row::Judged(Code::DrcLayerPair, json!([["top", "in1"]]), &[Via], By::One),
+    edge_clearance_by: Row::Judged(Code::DrcEdgeClearance, json!({"track": 4 * MM, "via": 4 * MM, "pad": 4 * MM, "hole": 4 * MM}),
+        &[Track, Via, Pad, Hole],
+        By::One
+    ),
+    smd_to_corner_nm: Row::Judged(Code::SmdToCorner, json!(5 * MM), &[Pad], By::One),
+    smd_neck: Row::Judged(Code::SmdNeck, json!({"width_max_ppm": 1000}), &[Pad], By::One),
+    smd_entry: Row::Judged(Code::SmdEntry, json!({"sides": "ends", "corners": "forbid", "angle": "axis"}),
+        &[Pad],
+        By::One
+    ),
+    smd_to_plane_max_nm: Row::Judged(Code::SmdToPlane, json!(10_000), &[Pad], By::One),
+    neck: Row::Not(DRAWN),
+    component_spacing: Row::Judged(Code::DrcComponentSpacing, json!({"side_nm": 3 * MM, "end_nm": 3 * MM, "side_end_nm": 3 * MM}),
+        &[Part],
+        By::Two
+    ),
+    orientations: Row::Judged(Code::PlacementOrientation, json!([45_000]), &[Part], By::One),
+    // The parts a scope takes are one group, so its `not` is another
+    // group, not the rest of the findings.
+    polarised_same: Row::Not("a scope makes the group it judges: rules.rs tests it"),
+    sides: Row::Judged(Code::PlacementSide, json!(["bottom"]), &[Part], By::One),
+    under_parts: Row::Not(NO_BOARD),
+    via_styles: Row::Judged(Code::DrcViaStyle, json!([{"id": "zz", "drill_nm": 900_000, "diameter_nm": 1_500_000}]),
+        &[Via],
+        By::One
+    ),
+    layers_allowed: Row::Judged(Code::RouteLayer, json!(["in1"]), &[Track], By::One),
+    vias_max: Row::Judged(Code::RouteViaCount, json!(0), &[Net], By::One),
+    corners: Row::Judged(Code::RouteCorner, json!({"style": "arc"}), &[Track], By::One),
+    topology: Row::Not(NO_BOARD),
+    stub_max_nm: Row::Not(NO_BOARD),
+    exposed_max_nm: Row::Judged(Code::RouteExposed, json!(1), &[Net], By::One),
+    parallel: Row::Judged(Code::RouteParallel, json!([{"gap_nm": 3 * MM, "length_max_nm": 1000}]), &[Net], By::Two),
+    via_stub_max_nm: Row::Judged(Code::ViaStub, json!(1), &[Via], By::One),
+    creepage_nm: Row::Judged(Code::DrcCreepage, json!(2 * MM), &[Copper], By::Two),
+    routing_priority: Row::Not(DRAWN),
+    testpoint_pads: Row::Not("says what a test point is; every testpoint setting's rows read it"),
+    testpoint: Row::Judged(Code::TestpointStyle, json!({"size_min_nm": 9 * MM}), &[Pad], By::One),
+    testpoint_required: Row::Judged(Code::TestpointMissing, json!("one"), &[Net], By::One),
+    testpoint_max: Row::Judged(Code::TestpointExtra, json!(0), &[Net], By::One),
+}
+
+/// A narrow scope by each key.
+fn scopes() -> Vec<(&'static str, Value)> {
+    vec![
+        ("net", json!({"net": "*GND*"})),
+        ("class", json!({"class": "power"})),
+        ("diff_pair", json!({"diff_pair": "*USB*"})),
+        ("layer", json!({"layer": ["top"]})),
+        ("side", json!({"side": "top"})),
+        ("kind", json!({"kind": "track"})),
+        ("part", json!({"part": "C*"})),
+        ("footprint", json!({"footprint": "*0*"})),
+        ("category", json!({"category": "capacitor"})),
+        ("part_class", json!({"part_class": "caps"})),
+        ("region", json!({"region": "left"})),
+        ("touching", json!({"touching": "left"})),
+        ("in_pour", json!({"in_pour": true})),
+        ("via_style", json!({"via_style": "std"})),
+    ]
+}
+
+/// The settings that ignore a key today, which Task 8 of ryueda 27.A
+/// makes follow it: this list must shrink to nothing, and a cell fixed or
+/// broken fails the test until it says so.
+const IGNORED_TODAY: &[(&str, &[&str])] = &[
+    ("track_width_nm", &["region", "touching", "in_pour"]),
+    (
+        "hole_clearance_nm",
+        &["layer", "kind", "region", "touching", "in_pour"],
+    ),
+    (
+        "edge_clearance_nm",
+        &[
+            "net",
+            "class",
+            "diff_pair",
+            "layer",
+            "side",
+            "part",
+            "footprint",
+            "category",
+            "part_class",
+            "region",
+            "touching",
+            "in_pour",
+        ],
+    ),
+    ("via_in_pad", &["region", "touching", "in_pour"]),
+    ("mask_sliver_min_nm", &["region", "touching", "in_pour"]),
+    ("acute_angle_min_mdeg", &["region", "touching", "in_pour"]),
+    ("copper_sliver_min_nm", &["region", "touching", "in_pour"]),
+    (
+        "layer_pairs",
+        &["layer", "region", "touching", "in_pour", "via_style"],
+    ),
+    (
+        "edge_clearance_by",
+        &[
+            "net",
+            "class",
+            "diff_pair",
+            "layer",
+            "side",
+            "part",
+            "footprint",
+            "category",
+            "part_class",
+            "region",
+            "touching",
+            "in_pour",
+        ],
+    ),
+    ("smd_to_corner_nm", &["region", "touching", "in_pour"]),
+    ("smd_neck", &["region", "touching", "in_pour"]),
+    ("smd_entry", &["region", "touching", "in_pour"]),
+    ("smd_to_plane_max_nm", &["region", "touching", "in_pour"]),
+    ("component_spacing", &["layer", "side"]),
+    ("orientations", &["layer", "side"]),
+    ("sides", &["layer", "side"]),
+    ("via_styles", &["layer"]),
+    (
+        "via_stub_max_nm",
+        &["layer", "region", "touching", "in_pour", "via_style"],
+    ),
+    (
+        "creepage_nm",
+        &["layer", "kind", "region", "touching", "in_pour"],
+    ),
+];
+
+struct Fixture {
+    project: Project,
+    board: BoardFiles,
+    rules: Value,
+}
+
+fn loaded<T>(item: T) -> Loaded<T> {
+    Loaded {
+        item: Ok(item),
+        faults: Vec::new(),
+    }
+}
+
+/// A committed board, with room `left` over its left half.
+fn fixture(name: &str) -> Fixture {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/data/cli-fixtures")
+        .join(name)
+        .join("board");
+    let project = Project::load(&dir).unwrap();
+    let mut board = project.boards.values().next().unwrap().clone();
+    let outline = serde_json::to_value(&board.board.item.as_ref().unwrap().outline).unwrap();
+    let xs: Vec<i64> = outline["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["to"][0].as_i64().unwrap())
+        .collect();
+    let (a, b) = (*xs.iter().min().unwrap(), *xs.iter().max().unwrap());
+    let (x0, x1, y0, y1) = (a - 5 * MM, (a + b) / 2, -200 * MM, 200 * MM);
+    let edges: Vec<Value> = [[x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+        .iter()
+        .map(|to| json!({"type": "line", "to": to}))
+        .collect();
+    let room: Room = serde_json::from_value(json!({
+        "parts": {"part": "none"},
+        "contour": {"start": [x0, y0], "edges": edges},
+    }))
+    .unwrap();
+    board
+        .rooms
+        .insert(ryueda::id::Id::parse("left", "room").unwrap(), loaded(room));
+    let file = dir.join(format!("boards/{}/rules.json", board.id));
+    let mut rules: Value =
+        std::fs::read_to_string(file).map_or(json!({}), |t| serde_json::from_str(&t).unwrap());
+    let r = rules.as_object_mut().unwrap();
+    r.remove("format");
+    r.remove("kind");
+    rules["part_classes"] = json!({"caps": {"part": "C*"}});
+    rules["defaults"]["via_styles"] =
+        json!([{"id": "std", "drill_nm": 300_000, "diameter_nm": 600_000}]);
+    Fixture {
+        project,
+        board,
+        rules,
+    }
+}
+
+/// A finding by its code and references.
+type Said = BTreeSet<(String, Vec<String>)>;
+
+impl Fixture {
+    fn said(&self, scoped: Option<(&Value, &Value)>) -> Said {
+        let mut r = self.rules.clone();
+        if let Some((scope, set)) = scoped {
+            r["scoped"] = json!({"p": {"priority": 9, "scope": scope, "set": set}});
+        }
+        let file: RulesFile = serde_json::from_value(r).unwrap();
+        let mut b = self.board.clone();
+        b.rules = Some(loaded(file));
+        let c = drc::check(&self.project, &b).unwrap();
+        assert!(c.truncated.is_empty(), "{:?}", c.truncated);
+        c.findings
+            .into_iter()
+            .map(|f| (format!("{:?}", f.code), f.refs))
+            .collect()
+    }
+}
+
+/// What is wrong with one setting under one key, if anything.
+fn wrong(
+    all: &Said,
+    on: &Said,
+    off: &Said,
+    key: &str,
+    judged: &[Judged],
+    by: By,
+) -> Option<String> {
+    let both: Said = on.union(off).cloned().collect();
+    if judged.iter().all(|j| j.knows(key) == Knows::No) {
+        // Nothing to find; the warning is Task 10's.
+        return (!on.is_empty()).then(|| format!("{} found where nothing knows {key}", on.len()));
+    }
+    // Every finding naming an object that surely knows the key.
+    let missed = all
+        .iter()
+        .filter(|f| {
+            f.1.iter().any(|r| {
+                judged
+                    .iter()
+                    .any(|j| j.named(r) && j.knows(key) == Knows::Yes)
+            })
+        })
+        .filter(|f| !both.contains(*f))
+        .count();
+    let more = both.difference(all).count();
+    let twice = if by == By::One {
+        on.intersection(off).count()
+    } else {
+        0
+    };
+    (missed + more + twice > 0).then(|| {
+        format!(
+            "of {} found, {missed} missed, {more} more, {twice} twice",
+            all.len()
+        )
+    })
+}
+
+/// A setting, how many findings it had, the objects it judges that none
+/// of them names, and each key it doesn't follow with what went wrong.
+type Got = (
+    &'static str,
+    usize,
+    Vec<Judged>,
+    Vec<(&'static str, String)>,
+);
+
+/// Each setting follows each key its objects can answer, but those
+/// [`IGNORED_TODAY`].
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: some 1,700 checks of two boards"
+)]
+fn every_setting_follows_every_scope_its_objects_know() {
+    let boards = ["buck-board", "rp2040-round"].map(fixture);
+    let base = boards.each_ref().map(|f| f.said(None));
+    let everything = json!({"everything": true});
+    let table = rows();
+    let got: Vec<Got> = table
+        .par_iter()
+        .filter_map(|(name, row)| {
+            let Row::Judged(code, value, judged, by) = row else {
+                return None;
+            };
+            let mut set = json!({ *name: value });
+            // Not for the one that asks for test points: every net has them.
+            if ["testpoint", "testpoint_max"].contains(name) {
+                set["testpoint_pads"] = json!({"kind": "smd_pad"});
+            }
+            let mut bad: Vec<(&str, String)> = Vec::new();
+            let mut found = 0;
+            let mut unnamed = judged.to_vec();
+            for (f, base) in boards.iter().zip(&base) {
+                let new = |scope: &Value| -> Said {
+                    f.said(Some((scope, &set)))
+                        .symmetric_difference(base)
+                        .filter(|f| f.0 == format!("{code:?}"))
+                        .filter(|f| f.1.iter().any(|r| judged.iter().any(|j| j.named(r))))
+                        .cloned()
+                        .collect()
+                };
+                let all = new(&everything);
+                found += all.len();
+                unnamed.retain(|j| !all.iter().any(|f| f.1.iter().any(|r| j.named(r))));
+                if all.is_empty() {
+                    continue;
+                }
+                for (key, scope) in scopes() {
+                    let (on, off) = (new(&scope), new(&json!({"not": scope})));
+                    if let Some(w) = wrong(&all, &on, &off, key, judged, *by)
+                        && !bad.iter().any(|(k, _)| *k == key)
+                    {
+                        bad.push((key, w));
+                    }
+                }
+            }
+            Some((*name, found, unnamed, bad))
+        })
+        .collect();
+    let mut faults = Vec::new();
+    for (name, found, unnamed, bad) in &got {
+        if *found == 0 {
+            faults.push(format!(
+                "{name} finds nothing on any board: it shows nothing"
+            ));
+        } else if !unnamed.is_empty() {
+            faults.push(format!("{name}: no finding names a {unnamed:?}"));
+        }
+        let known = IGNORED_TODAY
+            .iter()
+            .find(|(n, _)| n == name)
+            .map_or(&[][..], |(_, k)| k);
+        for (key, w) in bad.iter().filter(|(k, _)| !known.contains(k)) {
+            faults.push(format!("{name} by {key}: {w}"));
+        }
+        for key in known.iter().filter(|k| !bad.iter().any(|(b, _)| b == *k)) {
+            faults.push(format!("{name} follows {key}: take it off IGNORED_TODAY"));
+        }
+    }
+    if !faults.is_empty() {
+        for (name, _, _, bad) in got.iter().filter(|g| !g.3.is_empty()) {
+            let keys: Vec<&str> = bad.iter().map(|b| b.0).collect();
+            println!("(\"{name}\", &{keys:?}),");
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// A setting no scoped rule may hold is refused when the file loads, and
+/// what the table leaves out says why.
+#[test]
+fn a_setting_that_cant_be_scoped_is_refused() {
+    for (name, row) in rows() {
+        match row {
+            Row::Refused(value) => {
+                let d = tempfile::tempdir().unwrap();
+                let from = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/data/cli-fixtures/buck-board");
+                copy(&from, d.path());
+                let p = Project::load(&d.path().join("board")).unwrap();
+                let id = p.boards.keys().next().unwrap().clone();
+                let set = json!({ name: value });
+                let file = json!({"format": 3, "kind": "ryueda.board-rules", "scoped":
+                    {"p": {"priority": 1, "scope": {"everything": true}, "set": set}}});
+                std::fs::write(
+                    d.path().join(format!("board/boards/{id}/rules.json")),
+                    file.to_string(),
+                )
+                .unwrap();
+                let p = Project::load(&d.path().join("board")).unwrap();
+                let at = format!("/scoped/p/set/{name}");
+                assert!(
+                    p.faults()
+                        .iter()
+                        .any(|f| f.is_error() && format!("{f:?}").contains(&at)),
+                    "{name}: {:?}",
+                    p.faults()
+                );
+            }
+            Row::Not(why) => assert!(!why.is_empty(), "{name}"),
+            Row::Judged(..) => {}
+        }
+    }
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}

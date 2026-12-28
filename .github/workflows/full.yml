@@ -500,6 +500,10 @@ jobs:
         run: cargo test -p ryucad-app --release --test script_burst -- --nocapture --exact --skip a_window_costs_a_script_little
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --test board_props
+      # Every rule setting under every scope key (ryueda 27.A, #2214),
+      # release only.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test scoped_rules
       # The live check's seeded edits about pours and a large cached state
       # (ryueda 21.C), release only in the library.
       - if: ${{ !cancelled() }}
