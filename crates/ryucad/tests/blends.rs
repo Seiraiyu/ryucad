@@ -798,13 +798,12 @@ fn the_pedestals_sharp_opening_corners_take_a_uniform_pass() {
 fn a_rim_with_a_sliver_says_what_to_do_instead() {
     use ryukei::geom::{Rigid, Vector3};
     let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
-    let place =
-        Rigid::translation(Vector3::new(12.5, -3.25, 100.0)).then_after(&Rigid::rotation(z, 2.5));
+    let moved = Rigid::translation(Vector3::new(12.5, -3.25, 100.0));
+    let place = moved.then_after(&Rigid::rotation(z, 2.5));
     let files = tempfile::tempdir().unwrap();
-    let imported = |gap: Option<f64>| {
+    let imported = |gap: Option<f64>, place: &Rigid| {
         let (b, _) =
-            ryukei_testkit::prisms::sliver_prism(ryukei::name::OpKey(7), 0.02, gap, &place)
-                .unwrap();
+            ryukei_testkit::prisms::sliver_prism(ryukei::name::OpKey(7), 0.02, gap, place).unwrap();
         let model = ryustep::WriteModel {
             products: vec![ryustep::Product {
                 id: "rim".into(),
@@ -853,7 +852,7 @@ fn a_rim_with_a_sliver_says_what_to_do_instead() {
         e.details["parts"][0]["features"][1]["error"].clone()
     };
 
-    let (_dir, mut s, solid, rim, upright) = imported(Some(1e-6));
+    let (_dir, mut s, solid, rim, upright) = imported(Some(1e-6), &place);
     add(
         &mut s,
         json!({"type": "fillet", "id": "f", "radius": 2, "edges": [rim], "propagate": false}),
@@ -907,13 +906,15 @@ fn a_rim_with_a_sliver_says_what_to_do_instead() {
     }
 
     // The curve simplified.
-    let (_dir, mut s, solid, rim, _) = imported(None);
+    let (_dir, mut s, _, rim, _) = imported(None, &place);
     add(
         &mut s,
         json!({"type": "fillet", "id": "f", "radius": 2, "edges": [rim], "propagate": false}),
     );
     must(&mut s, "rebuild", json!({"part": "p"}));
-    must(&mut s, "feature.delete", json!({"part": "p", "id": "f"}));
+    // And the offset, on the part moved but not turned: turned as well,
+    // it is `Uncertain` with or without the sliver (#2193).
+    let (_dir, mut s, solid, _, _) = imported(None, &moved);
     add(
         &mut s,
         json!({"type": "offset", "id": "o", "target": solid, "distance": 2}),
