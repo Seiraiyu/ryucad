@@ -193,13 +193,94 @@ fn resolve(
     })
 }
 
-/// The schematic's decoupling idioms (`ryusch::idiom::find`, as its
-/// layout finds them, the layout's idiom choices taken): each capacitor's
-/// occurrence, and the occurrence and pin number it serves, in the same
-/// instance of its block.
-fn decouplers(p: &Project, nl: &Netlist) -> Vec<(usize, usize, String)> {
+/// The rails with everything PI solves one by: a voltage, a source pad,
+/// loads and their currents (ryueda 16.H). A rail with no source named
+/// costs nothing.
+pub(crate) fn resolved(
+    p: &Project,
+    s: &BoardShapes,
+    nl: &Netlist,
+    design: &Id,
+    rules: &super::rules::Rules,
+) -> Vec<Rail> {
+    if p.conn.rails.is_empty() {
+        return Vec::new();
+    }
+    rail_nets(p, design, nl)
+        .iter()
+        .filter(|r| !r.ground)
+        .filter_map(|r| {
+            let rule = rules.pi_of(&r.key);
+            if rule.sources.is_empty() {
+                return None;
+            }
+            resolve(p, s, nl, r, &rule.sources, &rule.loads).ok()
+        })
+        .collect()
+}
+
+/// An idiom's part placed beside the part it serves, in one instance of
+/// its block (ryueda 12.E's decoupling, 16.H's lint): the idiom's kind,
+/// the part's and the served part's occurrences (by their references,
+/// the design's prefix dropped) and the pin it serves, with that pin's
+/// pads; `None` for a crystal's load capacitor, which serves the crystal.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Served {
+    pub kind: ryusch::layout::IdiomKind,
+    pub part: String,
+    pub served: String,
+    pub pin: Option<(String, Vec<String>)>,
+}
+
+/// A design's [`Served`] pairs, kept in the project's memo while the
+/// project holds the design and its netlist (as the occurrences are):
+/// finding them builds each block's schematic.
+pub(crate) struct HeldServed {
+    token: crate::project::DesignToken,
+    netlist: std::sync::Arc<Netlist>,
+    pub(crate) pairs: std::sync::Arc<Vec<Served>>,
+}
+
+/// The idioms whose parts are judged at the pin they serve.
+const SERVED: [ryusch::layout::IdiomKind; 5] = [
+    ryusch::layout::IdiomKind::Decoupling,
+    ryusch::layout::IdiomKind::PullUp,
+    ryusch::layout::IdiomKind::PullDown,
+    ryusch::layout::IdiomKind::SeriesTermination,
+    ryusch::layout::IdiomKind::Crystal,
+];
+
+/// The schematic's idioms (`ryusch::idiom::find`, as its layout finds
+/// them, the layout's idiom choices taken) of [`SERVED`]'s kinds, each
+/// part with the occurrence and pin it serves in the same instance of its
+/// block: decoupling capacitors, pulls and terminations at their anchor
+/// pin, a crystal's load capacitors at the crystal. From the memo while
+/// `p` holds the design `nl` was flattened from.
+pub(crate) fn served(p: &Project, nl: &std::sync::Arc<Netlist>) -> std::sync::Arc<Vec<Served>> {
+    if let Some(h) = p.memo.served(&nl.design)
+        && h.token.holds(p)
+        && std::sync::Arc::ptr_eq(&h.netlist, nl)
+    {
+        return h.pairs.clone();
+    }
+    let _s = crate::profile::stage("served");
+    let pairs = std::sync::Arc::new(find_served(p, nl));
+    p.memo.put_served(
+        &nl.design,
+        std::sync::Arc::new(HeldServed {
+            token: crate::project::DesignToken::of(p),
+            netlist: nl.clone(),
+            pairs: pairs.clone(),
+        }),
+    );
+    pairs
+}
+
+fn find_served(p: &Project, nl: &Netlist) -> Vec<Served> {
+    use ryusch::layout::IdiomKind;
     let mut out = Vec::new();
     let blocks: std::collections::BTreeSet<&Id> = nl.occurrences.iter().map(|o| &o.block).collect();
+    let local = |o: &crate::netlist::Occurrence| super::occ::local(&nl.design, &o.reference);
     for bid in blocks {
         let Some(files) = p.conn.blocks.get(bid) else {
             continue;
@@ -215,33 +296,85 @@ fn decouplers(p: &Project, nl: &Netlist) -> Vec<(usize, usize, String)> {
             _ => None,
         };
         for i in ryusch::idiom::find(&built.input, &choices) {
-            if i.kind != ryusch::layout::IdiomKind::Decoupling {
+            if !SERVED.contains(&i.kind) {
                 continue;
             }
-            let (Some(&c), Some((q, k))) = (i.parts.first(), i.anchor) else {
-                continue;
-            };
-            let (Some(cap), Some(served)) = (component(c), component(q)) else {
-                continue;
-            };
-            let number = built.input.parts[q].pins[k].number.clone();
-            // Each instance of the block: the capacitor's occurrence and
-            // the served part's beside it.
-            for (a, o) in nl.occurrences.iter().enumerate() {
-                if &o.block != bid || &o.component != cap {
+            // Each part and what it serves: the anchor's part and pin, or
+            // for a crystal, its load capacitors and the crystal.
+            let mut each: Vec<(usize, usize, Option<String>)> = Vec::new();
+            if i.kind == IdiomKind::Crystal {
+                let Some(&y) = i.parts.first() else { continue };
+                each.extend(i.parts[1..].iter().map(|&c| (c, y, None)));
+            } else {
+                let Some((q, k)) = i.anchor else { continue };
+                let number = built.input.parts[q].pins[k].number.clone();
+                let parts = if i.kind == IdiomKind::Decoupling {
+                    &i.parts[..i.parts.len().min(1)]
+                } else {
+                    &i.parts[..]
+                };
+                each.extend(parts.iter().map(|&c| (c, q, Some(number.clone()))));
+            }
+            for (c, q, number) in each {
+                let (Some(part), Some(served)) = (component(c), component(q)) else {
                     continue;
-                }
-                let at = o.reference.rsplit_once('/').map_or("", |x| x.0);
-                if let Some(b) = nl.occurrences.iter().position(|x| {
-                    &x.block == bid
-                        && &x.component == served
-                        && x.reference.rsplit_once('/').map_or("", |y| y.0) == at
-                }) {
-                    out.push((a, b, number.clone()));
+                };
+                // Each instance of the block: the part's occurrence and
+                // the served part's beside it.
+                for o in nl.occurrences.iter() {
+                    if &o.block != bid || &o.component != part {
+                        continue;
+                    }
+                    let at = o.reference.rsplit_once('/').map_or("", |x| x.0);
+                    let Some(s) = nl.occurrences.iter().find(|x| {
+                        &x.block == bid
+                            && &x.component == served
+                            && x.reference.rsplit_once('/').map_or("", |y| y.0) == at
+                    }) else {
+                        continue;
+                    };
+                    let pin = match &number {
+                        Some(n) => {
+                            let Some(pin) = s.pins.iter().find(|x| &x.number == n) else {
+                                continue;
+                            };
+                            Some((n.clone(), pin.pads.clone()))
+                        }
+                        None => None,
+                    };
+                    out.push(Served {
+                        kind: i.kind,
+                        part: local(o),
+                        served: local(s),
+                        pin,
+                    });
                 }
             }
         }
     }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The schematic's decoupling idioms ([`served`]'s decoupling pairs):
+/// each capacitor's occurrence, and the occurrence and pin number it
+/// serves, in the same instance of its block.
+fn decouplers(p: &Project, nl: &std::sync::Arc<Netlist>) -> Vec<(usize, usize, String)> {
+    let at: std::collections::BTreeMap<String, usize> = nl
+        .occurrences
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (super::occ::local(&nl.design, &o.reference), i))
+        .collect();
+    let mut out: Vec<(usize, usize, String)> = served(p, nl)
+        .iter()
+        .filter(|s| s.kind == ryusch::layout::IdiomKind::Decoupling)
+        .filter_map(|s| {
+            let (n, _) = s.pin.as_ref()?;
+            Some((*at.get(&s.part)?, *at.get(&s.served)?, n.clone()))
+        })
+        .collect();
     out.sort();
     out
 }
@@ -253,12 +386,11 @@ fn decoupling(
     p: &Project,
     s: &BoardShapes,
     st: &Stackup,
-    nl: &Netlist,
+    nl: &std::sync::Arc<Netlist>,
     rails: &[RailNet],
     board: &str,
     limit: impl Fn(&str) -> (i64, i64),
 ) -> (Vec<Value>, Vec<Finding>) {
-    let n = s.n();
     let mut out = Vec::new();
     let mut findings = Vec::new();
     let mut graphs: std::collections::BTreeMap<String, Option<ryu_copper::pi::Paths>> =
@@ -329,18 +461,10 @@ fn decoupling(
         }
         let supply_nm = graphs[&skey]
             .as_ref()
-            .and_then(|g| g.distance(tap(pp, n), &[tap(cs, n)]));
-        let gtap = tap(cg, n);
-        let vias: Vec<Tap> = s
-            .vias
-            .iter()
-            .filter(|v| v.net == gkey)
-            .map(|v| Tap {
-                at: v.at,
-                layer: gtap.layer,
-            })
-            .collect();
-        let return_nm = graphs[&gkey].as_ref().and_then(|g| g.distance(gtap, &vias));
+            .and_then(|g| supply_half(g, s.n(), pp, cs, f64::INFINITY));
+        let return_nm = graphs[&gkey]
+            .as_ref()
+            .and_then(|g| return_half(g, s, cg, None, f64::INFINITY));
         let mut v = json!({"capacitor": refdes, "pin": pin, "rail": rail,
                            "supply_nm": supply_nm.map(|x| x.round() as i64),
                            "return_nm": return_nm.map(|x| x.round() as i64),
@@ -354,6 +478,48 @@ fn decoupling(
         out.push(v);
     }
     (out, findings)
+}
+
+/// A decoupling capacitor's loop in halves, nanometres, as PI measures
+/// it (ryueda 12.E) and board lint judges it (16.H): from the served pin
+/// `pin` through the supply's copper to the capacitor's pad on it `cs`
+/// ([`supply_half`]), and from its other pad `cg` through that net's
+/// copper to the nearest via on it ([`return_half`]). `None` for a half no
+/// copper joins, or longer than `most`.
+pub(crate) fn supply_half(
+    copper: &ryu_copper::pi::Paths,
+    n: usize,
+    pin: &PadInfo,
+    cs: &PadInfo,
+    most: f64,
+) -> Option<f64> {
+    copper.within(tap(pin, n), &[tap(cs, n)], most)
+}
+
+/// The other half ([`supply_half`]), to a via within `window` when given.
+pub(crate) fn return_half(
+    copper: &ryu_copper::pi::Paths,
+    s: &BoardShapes,
+    cg: &PadInfo,
+    window: Option<ryu_board::geom::Rect>,
+    most: f64,
+) -> Option<f64> {
+    let from = tap(cg, s.n());
+    let vias: Vec<Tap> = s
+        .vias
+        .iter()
+        .filter(|v| cg.net.as_deref() == Some(v.net.as_str()))
+        .filter(|v| {
+            window.is_none_or(|w| {
+                (w.min.x..=w.max.x).contains(&v.at.x) && (w.min.y..=w.max.y).contains(&v.at.y)
+            })
+        })
+        .map(|v| Tap {
+            at: v.at,
+            layer: from.layer,
+        })
+        .collect();
+    copper.within(from, &vias, most)
 }
 
 /// A run's rails, decoupling loops, findings (before waivers) and files.

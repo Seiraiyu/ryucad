@@ -30,6 +30,8 @@ pub const SKIPS: &[&str] = &[
     "board.rules.edit",
     "board.rules.remove",
     "board.rules.severity",
+    // Board lint's preferences (ryueda 16.H): they price findings.
+    "board.lint.configure",
     // ryueda 16.E's rooms: a room is a placement rule, its point the
     // judgement of the parts in and around it, as Q1920's rules.
     "board.room.add",

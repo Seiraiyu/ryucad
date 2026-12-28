@@ -621,6 +621,11 @@ struct MemoMaps {
     nets: BTreeMap<Id, Result<Arc<crate::netlist::Netlist>>>,
     /// Each design's occurrences as a board reads them (ryueda 21.C).
     occs: BTreeMap<Id, Arc<crate::board::occ::Held>>,
+    /// Each design's idiom parts and the pins they serve (ryueda 16.H):
+    /// finding them builds every block's schematic.
+    served: BTreeMap<Id, Arc<crate::board::picmd::HeldServed>>,
+    /// Each design's parts' marks (ryueda 16.H): pin 1, cathode or plus.
+    marks: BTreeMap<Id, Arc<crate::board::document::marks::Held>>,
     /// Each design's nets by every form that names them, from its
     /// netlist in `nets` (ryueda 25.A).
     index: BTreeMap<Id, Arc<crate::netref::Index>>,
@@ -645,6 +650,22 @@ impl Memo {
 
     pub(crate) fn put_occs(&self, design: &Id, h: Arc<crate::board::occ::Held>) {
         self.maps().occs.insert(design.clone(), h);
+    }
+
+    pub(crate) fn served(&self, design: &Id) -> Option<Arc<crate::board::picmd::HeldServed>> {
+        self.maps().served.get(design).cloned()
+    }
+
+    pub(crate) fn put_served(&self, design: &Id, h: Arc<crate::board::picmd::HeldServed>) {
+        self.maps().served.insert(design.clone(), h);
+    }
+
+    pub(crate) fn marks(&self, design: &Id) -> Option<Arc<crate::board::document::marks::Held>> {
+        self.maps().marks.get(design).cloned()
+    }
+
+    pub(crate) fn put_marks(&self, design: &Id, h: Arc<crate::board::document::marks::Held>) {
+        self.maps().marks.insert(design.clone(), h);
     }
 
     pub(crate) fn index(&self, design: &Id) -> Option<Arc<crate::netref::Index>> {

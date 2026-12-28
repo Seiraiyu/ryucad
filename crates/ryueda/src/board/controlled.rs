@@ -308,10 +308,14 @@ pub fn segments(
                 let (m, z0) = g.single(w);
                 return (k, Some((m, z::mohm(z0), g.in_range(w, None))));
             }
-            let this = TrackInfo {
-                shape: std::sync::Arc::new(stroke(vec![*e], t.width_nm)),
-                ..t.clone()
-            };
+            let this = TrackInfo::new(
+                t.id.clone(),
+                t.net.clone(),
+                t.layer,
+                t.width_nm,
+                std::sync::Arc::new(stroke(vec![*e], t.width_nm)),
+                t.locked,
+            );
             let gap = rules.pair_on(net, l).gap.value;
             let run = super::pairs::coupled(&[&this], partner, gap, n)
                 .into_iter()
