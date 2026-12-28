@@ -525,7 +525,7 @@ fn a_hole_the_ball_would_take_is_an_overflow() {
     };
     let (drilled, _) = boolean(OpKey(8), BooleanOp::Subtract, &b, &[tool]).unwrap();
     let top = edges_where(&drilled, &id, |p, q| {
-        let far = |p: [f64; 3]| (p[0] - 1.9 * MM).hypot(p[1] - 1.9 * MM) > MM;
+        let far = |p: [f64; 3]| math::hypot(p[0] - 1.9 * MM, p[1] - 1.9 * MM) > MM;
         at(p[2], 5.0 * MM) && at(q[2], 5.0 * MM) && far(p) && far(q)
     });
     assert_eq!(top.len(), 8);

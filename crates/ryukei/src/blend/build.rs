@@ -1605,12 +1605,15 @@ fn join_param(seg: &Segment, chain: &Chain, vi: usize) -> f64 {
     }
 }
 
+/// A path edge and the map from its parameter back to its rail's.
+type RailEdge = (EdgeId, [f64; 2]);
+
 /// The rail face's path: its edges (one per segment, with the map from
 /// the edge's parameter back to the rail's, and none for a ball that
 /// stands still) and the vertices at smooth joins, one for both of such a
 /// ball's.
 struct Path {
-    rails: Vec<Option<(EdgeId, [f64; 2])>>,
+    rails: Vec<Option<RailEdge>>,
     corners: Vec<Option<VertexId>>,
 }
 
@@ -1642,7 +1645,7 @@ fn runs_path(
     if !chain.closed && starts.first() != Some(&0) {
         starts.insert(0, 0);
     }
-    let mut rails: Vec<Option<(EdgeId, [f64; 2])>> = vec![None; nseg];
+    let mut rails: Vec<Option<RailEdge>> = vec![None; nseg];
     let mut corners = vec![None; chain.vertices.len()];
     for (r, &first) in starts.iter().enumerate() {
         let next = starts.get(r + 1).copied();
@@ -1684,7 +1687,7 @@ fn open_path(
     fins: &[[FinId; 2]],
     ends: [Option<VertexId>; 2],
     corners: &mut [Option<VertexId>],
-) -> Result<Vec<Option<(EdgeId, [f64; 2])>>, Error> {
+) -> Result<Vec<Option<RailEdge>>, Error> {
     let start = ends[0].ok_or_else(inconsistent)?;
     let stop = ends[1].ok_or_else(inconsistent)?;
     let strip = fins[plan.segments[segs[0]].edges[0]][0];
@@ -1859,7 +1862,7 @@ fn closed_path(
             corners[vi] = Some(vertices[j]);
         }
     }
-    let mut rails: Vec<Option<(EdgeId, [f64; 2])>> = vec![None; plan.segments.len()];
+    let mut rails: Vec<Option<RailEdge>> = vec![None; plan.segments.len()];
     for (s, e, map) in made_rails {
         rails[s] = Some((e, map));
     }

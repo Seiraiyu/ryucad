@@ -726,10 +726,11 @@ fn fillet_partial(
 ) -> Result<Partial, Error> {
     let (k, forward) = chain.edges[edges[0]];
     let spec = &specs[k];
-    if !closed && edges.len() == 1 {
-        if let Some(p) = still_ball(body, specs, chain, edges[0], radius) {
-            return Ok(p);
-        }
+    if !closed
+        && edges.len() == 1
+        && let Some(p) = still_ball(body, specs, chain, edges[0], radius)
+    {
+        return Ok(p);
     }
     let mut s = spine(body, spec, radius, meter)?;
     if !forward {
