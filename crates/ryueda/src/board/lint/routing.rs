@@ -618,14 +618,14 @@ pub(crate) mod tests {
                 "points": points.iter().map(|q| at(*q)).map(|q| [q.x, q.y]).collect::<Vec<_>>(),
             }))
             .unwrap();
-            s.tracks.push(TrackInfo {
-                id: serde_json::from_value(json!(format!("t{i}"))).unwrap(),
-                net: "n".into(),
-                layer: CopperLayer::Top,
-                width_nm: t.width_nm,
-                shape: Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
-                locked: false,
-            });
+            s.tracks.push(TrackInfo::new(
+                serde_json::from_value(json!(format!("t{i}"))).unwrap(),
+                "n".into(),
+                CopperLayer::Top,
+                t.width_nm,
+                Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
+                false,
+            ));
         }
         for (i, q) in l.vias.iter().enumerate() {
             let disc = Arc::new(crate::board::shapes::disc(at(*q), 600 * UM));

@@ -325,6 +325,77 @@ pub struct PourInfo {
     /// What the fill grew: the next fill reuses each obstacle whose shape
     /// and growth held. Derived; never compared.
     pub grown: std::sync::Arc<Grown>,
+    /// What lint sums over the fill ([`PourInfo::sums`]). Derived; never
+    /// compared.
+    pub summed: Summed,
+}
+
+/// A fill's sums, made when first asked and carried with the pour while no
+/// edit fills it again.
+#[derive(Clone, Debug, Default)]
+pub struct Summed(std::sync::OnceLock<Sums>);
+
+impl PartialEq for Summed {
+    fn eq(&self, _: &Summed) -> bool {
+        true
+    }
+}
+
+impl Eq for Summed {}
+
+/// See [`PourInfo::sums`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sums {
+    /// Twice the fill's area.
+    pub area2: i128,
+    /// How many pieces it is, its tiles' joined over their seams.
+    pub pieces: usize,
+}
+
+impl PourInfo {
+    /// Its area and pieces. Whole-board rules read every pour's on every
+    /// write, and a write fills few of them again: a new fill is a new
+    /// `PourInfo`, so the sums are never another fill's.
+    pub fn sums(&self) -> Sums {
+        let of = || Sums {
+            area2: self.polygons.area2(),
+            pieces: self.count(),
+        };
+        let s = *self.summed.0.get_or_init(of);
+        debug_assert_eq!(s, of(), "a fill changed under its sums");
+        s
+    }
+
+    fn count(&self) -> usize {
+        if self.tiled.tiles.is_empty() {
+            return self.polygons.polygons.len();
+        }
+        let mut at = std::collections::BTreeMap::<(Point, u32), usize>::new();
+        for (t, i, _) in self.tiled.pieces() {
+            let k = at.len();
+            at.insert((self.tiled.tiles[t].at, i as u32), k);
+        }
+        let mut of: Vec<usize> = (0..at.len()).collect();
+        fn root(of: &mut [usize], mut i: usize) -> usize {
+            while of[i] != i {
+                of[i] = of[of[i]];
+                i = of[i];
+            }
+            i
+        }
+        let mut n = at.len();
+        for (a, i, b, j) in &self.tiled.joins {
+            let (Some(&a), Some(&b)) = (at.get(&(*a, *i)), at.get(&(*b, *j))) else {
+                continue;
+            };
+            let (a, b) = (root(&mut of, a), root(&mut of, b));
+            if a != b {
+                of[a.max(b)] = a.min(b);
+                n -= 1;
+            }
+        }
+        n
+    }
 }
 
 /// What a fill grows into an obstacle: a shape, or a hole's wall, by how
@@ -878,6 +949,7 @@ fn fill_one(
         drawn,
         tiled: t,
         grown: std::sync::Arc::new(made.into_inner().unwrap()),
+        summed: Summed::default(),
     }
 }
 

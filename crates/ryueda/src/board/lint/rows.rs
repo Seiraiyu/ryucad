@@ -2,14 +2,13 @@
 //! 16.H): what the placement rules on alignment judge. Whole-board rules,
 //! made again on every check, so each is a sort or a bucketed pass.
 
-use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 /// A placed part as these rules read it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Part {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Part<'a> {
     /// Its label (its designator).
-    pub label: String,
+    pub label: &'a str,
     pub at: [i64; 2],
     pub rotation_mdeg: i64,
     pub bottom: bool,
@@ -49,7 +48,7 @@ pub(crate) struct Row {
 /// within `tolerance` across and `gap` along of another. Longest first,
 /// then by axis and first member, so a part in two rows is judged in its
 /// longer one.
-pub(crate) fn rows<P: Borrow<Part> + Sync>(parts: &[P], tolerance: i64, gap: i64) -> Vec<Row> {
+pub(crate) fn rows(parts: &[Part], tolerance: i64, gap: i64) -> Vec<Row> {
     let (mut out, columns) = rayon::join(
         || chains(parts, tolerance, gap, 1),
         || chains(parts, tolerance, gap, 0),
@@ -60,7 +59,7 @@ pub(crate) fn rows<P: Borrow<Part> + Sync>(parts: &[P], tolerance: i64, gap: i64
 }
 
 /// The rows along one axis, by first member.
-fn chains<P: Borrow<Part>>(parts: &[P], tolerance: i64, gap: i64, across: usize) -> Vec<Row> {
+fn chains(parts: &[Part], tolerance: i64, gap: i64, across: usize) -> Vec<Row> {
     let along = 1 - across;
     let (tc, ta) = (tolerance.max(1), gap.max(1));
     // Each part's cell, in order: a cell's parts are one stretch of it.
@@ -68,7 +67,6 @@ fn chains<P: Borrow<Part>>(parts: &[P], tolerance: i64, gap: i64, across: usize)
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            let p = p.borrow();
             let (c, a) = (p.at[across].div_euclid(tc), p.at[along].div_euclid(ta));
             ((p.bottom, c, a), i)
         })
@@ -97,9 +95,9 @@ fn chains<P: Borrow<Part>>(parts: &[P], tolerance: i64, gap: i64, across: usize)
             .iter()
             .take_while(|x| x.0 <= (b, c + 1, a + 1))
             .map(|x| x.1);
-        let p = parts[i].borrow();
+        let p = parts[i];
         for j in near.chain(beside) {
-            let q = parts[j].borrow();
+            let q = parts[j];
             if (p.at[across] - q.at[across]).abs() <= tolerance
                 && (p.at[along] - q.at[along]).abs() <= gap
             {
@@ -116,7 +114,7 @@ fn chains<P: Borrow<Part>>(parts: &[P], tolerance: i64, gap: i64, across: usize)
         .filter(|c| c.len() >= 3)
         .map(|mut c| {
             c.sort_by_key(|&i| {
-                let at = parts[i].borrow().at;
+                let at = parts[i].at;
                 (at[along], at[across], i)
             });
             Row { parts: c, across }
@@ -137,31 +135,36 @@ fn most<T: Ord + Clone>(of: impl IntoIterator<Item = T>) -> Option<T> {
 /// Each of `row`'s members turned unlike the row's most common rotation:
 /// its rotation and the row's, half a turn apart alike for a part without
 /// a mark.
-pub(crate) fn turned<P: Borrow<Part>>(parts: &[P], row: &Row) -> Vec<(usize, i64, i64)> {
+pub(crate) fn turned(parts: &[Part], row: &Row) -> Vec<(usize, i64, i64)> {
     let half = |r: i64| r.rem_euclid(180_000);
     let full = |r: i64| r.rem_euclid(360_000);
-    let Some(line) = most(
-        row.parts
-            .iter()
-            .map(|&i| half(parts[i].borrow().rotation_mdeg)),
-    ) else {
+    // Most rows are all one way: nothing to count.
+    let first = full(parts[row.parts[0]].rotation_mdeg);
+    if row
+        .parts
+        .iter()
+        .all(|&i| full(parts[i].rotation_mdeg) == first)
+    {
+        return Vec::new();
+    }
+    let Some(line) = most(row.parts.iter().map(|&i| half(parts[i].rotation_mdeg))) else {
         return Vec::new();
     };
     // Which way round the marked ones on the row's line are, most of them.
     let way = most(
         row.parts
             .iter()
-            .filter(|&&i| parts[i].borrow().marked && half(parts[i].borrow().rotation_mdeg) == line)
-            .map(|&i| full(parts[i].borrow().rotation_mdeg)),
+            .filter(|&&i| parts[i].marked && half(parts[i].rotation_mdeg) == line)
+            .map(|&i| full(parts[i].rotation_mdeg)),
     );
     row.parts
         .iter()
         .filter_map(|&i| {
-            let r = parts[i].borrow().rotation_mdeg;
+            let r = parts[i].rotation_mdeg;
             if half(r) != line {
                 Some((i, full(r), line))
             } else {
-                way.filter(|w| parts[i].borrow().marked && full(r) != *w)
+                way.filter(|w| parts[i].marked && full(r) != *w)
                     .map(|w| (i, full(r), w))
             }
         })
@@ -170,22 +173,19 @@ pub(crate) fn turned<P: Borrow<Part>>(parts: &[P], row: &Row) -> Vec<(usize, i64
 
 /// Each of `row`'s members off its median line by more than `grid` and
 /// no more than `tolerance`: how far.
-pub(crate) fn off_line<P: Borrow<Part>>(
-    parts: &[P],
-    row: &Row,
-    grid: i64,
-    tolerance: i64,
-) -> Vec<(usize, i64)> {
-    let mut c: Vec<i64> = row
-        .parts
-        .iter()
-        .map(|&i| parts[i].borrow().at[row.across])
-        .collect();
+pub(crate) fn off_line(parts: &[Part], row: &Row, grid: i64, tolerance: i64) -> Vec<(usize, i64)> {
+    let mut c: Vec<i64> = row.parts.iter().map(|&i| parts[i].at[row.across]).collect();
+    // Most rows lie within the grid of each other: none is off any line.
+    if let (Some(lo), Some(hi)) = (c.iter().min(), c.iter().max())
+        && hi - lo <= grid
+    {
+        return Vec::new();
+    }
     c.sort_unstable();
     let line = c[(c.len() - 1) / 2];
     row.parts
         .iter()
-        .map(|&i| (i, (parts[i].borrow().at[row.across] - line).abs()))
+        .map(|&i| (i, (parts[i].at[row.across] - line).abs()))
         .filter(|(_, off)| *off > grid && *off <= tolerance)
         .collect()
 }
@@ -238,9 +238,9 @@ mod tests {
 
     const UM: i64 = 1000;
 
-    fn part(label: &str, x: i64, y: i64, deg: i64) -> Part {
+    fn part(label: &str, x: i64, y: i64, deg: i64) -> Part<'_> {
         Part {
-            label: label.into(),
+            label,
             at: [x * UM, y * UM],
             rotation_mdeg: deg * 1000,
             bottom: false,
@@ -248,7 +248,7 @@ mod tests {
         }
     }
 
-    fn row3(y3: i64, deg3: i64) -> Vec<Part> {
+    fn row3(y3: i64, deg3: i64) -> Vec<Part<'static>> {
         vec![
             part("R1", 0, 0, 0),
             part("R2", 2000, 0, 0),

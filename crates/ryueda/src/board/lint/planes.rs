@@ -5,7 +5,6 @@
 
 use super::super::drc::{BoardCheck, Ctx, Finding};
 use super::super::pi;
-use super::super::pour::PourInfo;
 use super::Prefs;
 use super::routing::far;
 use crate::error::Code;
@@ -20,11 +19,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let ((mut out, b), (d, e)) = rayon::join(
         || {
             let fills: Vec<i128> = super::timed("pcb.fill_areas", || {
-                c.shapes
-                    .pours
-                    .par_iter()
-                    .map(|p| p.polygons.area2())
-                    .collect()
+                c.shapes.pours.par_iter().map(|p| p.sums().area2).collect()
             });
             rayon::join(
                 || super::timed("pcb.swiss_cheese", || cheese(c, &fills)),
@@ -48,38 +43,6 @@ fn layer(l: usize, n: usize) -> String {
     super::super::file::CopperLayer::at(l, n).short()
 }
 
-/// How many pieces a fill is, its tiles' joined over their seams.
-fn pieces(p: &PourInfo) -> usize {
-    if p.tiled.tiles.is_empty() {
-        return p.polygons.polygons.len();
-    }
-    let mut at: BTreeMap<(Point, u32), usize> = BTreeMap::new();
-    for (t, i, _) in p.tiled.pieces() {
-        let k = at.len();
-        at.insert((p.tiled.tiles[t].at, i as u32), k);
-    }
-    let mut of: Vec<usize> = (0..at.len()).collect();
-    fn root(of: &mut [usize], mut i: usize) -> usize {
-        while of[i] != i {
-            of[i] = of[of[i]];
-            i = of[i];
-        }
-        i
-    }
-    let mut n = at.len();
-    for (a, i, b, j) in &p.tiled.joins {
-        let (Some(&a), Some(&b)) = (at.get(&(*a, *i)), at.get(&(*b, *j))) else {
-            continue;
-        };
-        let (a, b) = (root(&mut of, a), root(&mut of, b));
-        if a != b {
-            of[a.max(b)] = a.min(b);
-            n -= 1;
-        }
-    }
-    n
-}
-
 /// `pcb_plane_fragmented`: a pour whose fill is in more than one piece,
 /// each past the first a unit. Its necks are added by [`necks`].
 fn fragmented(c: &Ctx) -> Vec<Finding> {
@@ -88,7 +51,7 @@ fn fragmented(c: &Ctx) -> Vec<Finding> {
         .pours
         .iter()
         .filter_map(|p| {
-            let more = pieces(p).saturating_sub(1) as i64;
+            let more = p.sums().pieces.saturating_sub(1) as i64;
             (more > 0).then(|| {
                 super::found(
                     c,
@@ -209,20 +172,11 @@ fn areas(c: &Ctx, fills: &[i128]) -> Vec<f64> {
             poured[p.layer].insert(&p.net);
         }
     }
-    // Measured beside each other, summed in order.
-    let tracks: Vec<Option<(usize, f64)>> = s
-        .tracks
-        .par_iter()
-        .map(|t| {
-            let l = t.layer.index(n)?;
-            (!poured[l].contains(t.net.as_str())).then(|| {
-                let len = ryu_route::length::edges_f(&super::super::pairs::edges(t));
-                (l, len * t.width_nm as f64)
-            })
-        })
-        .collect();
-    for (l, a) in tracks.into_iter().flatten() {
-        area[l] += a;
+    for t in &s.tracks {
+        let Some(l) = t.layer.index(n) else { continue };
+        if !poured[l].contains(t.net.as_str()) {
+            area[l] += t.length() * t.width_nm as f64;
+        }
     }
     for p in &s.pads {
         let a = p.size[0] as f64 * p.size[1] as f64;
@@ -482,6 +436,7 @@ pub(crate) fn grounds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::pour::PourInfo;
     use crate::board::rules::Rules;
     use crate::board::shapes::BoardShapes;
     use crate::board::shapes::tests::placed_on;
@@ -535,6 +490,7 @@ mod tests {
             thermals: vec![],
             tiled: Default::default(),
             grown: Default::default(),
+            summed: Default::default(),
         }
     }
 

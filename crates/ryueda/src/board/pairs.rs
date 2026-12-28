@@ -493,14 +493,14 @@ pub(crate) mod tests {
 
     pub(crate) fn track(id: &str, net: &str, layer: usize, pts: &[[i64; 2]], w: i64) -> TrackInfo {
         let t = Track::straight(net.into(), CopperLayer::at(layer, 4), w, pts.to_vec());
-        TrackInfo {
-            id: crate::id::Id::parse(id, "track").unwrap(),
-            net: net.into(),
-            layer: CopperLayer::at(layer, 4),
-            width_nm: w,
-            shape: std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
-            locked: false,
-        }
+        TrackInfo::new(
+            crate::id::Id::parse(id, "track").unwrap(),
+            net.into(),
+            CopperLayer::at(layer, 4),
+            w,
+            std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
+            false,
+        )
     }
 
     fn arc_track(id: &str, net: &str, r: i64, w: i64) -> TrackInfo {
@@ -516,7 +516,7 @@ pub(crate) mod tests {
         {
             s.path = vec![Edge::Arc(arc)];
         }
-        t
+        TrackInfo::new(t.id, t.net, t.layer, t.width_nm, t.shape, t.locked)
     }
 
     pub(crate) fn paired(defaults: RuleSet) -> Rules {

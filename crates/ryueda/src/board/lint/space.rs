@@ -13,7 +13,7 @@ use ryu_board::geom::{Point, Rect};
 use ryu_copper::measure::{self, Body, BodyOptions};
 use ryu_copper::poly;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let mut out = super::timed("pcb.connectors", || connectors(c));
@@ -183,7 +183,7 @@ type Cell<'a> = (Rect, bool, i64, Vec<&'a CourtyardInfo>);
 fn full_cells(s: &BoardShapes, cell: i64, share: i64) -> Vec<Cell<'_>> {
     let cell = cell.max(1);
     let whole = i128::from(cell) * i128::from(cell);
-    let mut by: BTreeMap<(bool, i64, i64), (i128, Vec<&CourtyardInfo>)> = BTreeMap::new();
+    let mut by: HashMap<(bool, i64, i64), (i128, Vec<&CourtyardInfo>)> = HashMap::new();
     for x in &s.courtyards {
         let Some(b) = x.shape.bounds() else { continue };
         for i in b.min.x.div_euclid(cell)..=b.max.x.div_euclid(cell) {
@@ -199,7 +199,8 @@ fn full_cells(s: &BoardShapes, cell: i64, share: i64) -> Vec<Cell<'_>> {
         }
     }
     let past = |area: i128| area * 1000 > whole * i128::from(share);
-    let maybe: Vec<_> = by.into_iter().filter(|(_, (a, _))| past(*a)).collect();
+    let mut maybe: Vec<_> = by.into_iter().filter(|(_, (a, _))| past(*a)).collect();
+    maybe.sort_unstable_by_key(|(k, _)| *k);
     let opts = ryu_copper::fill::opts();
     maybe
         .into_par_iter()

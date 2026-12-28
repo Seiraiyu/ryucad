@@ -6,6 +6,7 @@ use super::super::controlled::{VOID_SAMPLE_NM, reference_layers};
 use super::super::drc::{Ctx, Finding};
 use super::super::grid::{self, Grid};
 use super::super::length::NetItems;
+use super::super::shapes::TrackInfo;
 use super::routing::{Step, far, runs};
 use crate::error::Code;
 use rayon::prelude::*;
@@ -98,25 +99,13 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
         .param(&super::name(Code::PcbUnreferenced), "run_max_nm");
     // Each net's outer tracks: a signal's, not one DRC judges.
     let poured: BTreeSet<&str> = s.pours.iter().map(|p| p.net.as_str()).collect();
-    // Measured beside each other, summed in order; looked up by hash, and
-    // only the nets long enough put in order.
-    let lengths: Vec<Option<(usize, f64)>> = s
-        .tracks
-        .par_iter()
-        .map(|t| {
-            let l = t.layer.index(n).unwrap_or(0);
-            (l == 0 || l + 1 == n).then(|| {
-                (
-                    l,
-                    ryu_route::length::edges_f(&super::super::pairs::edges(t)),
-                )
-            })
-        })
-        .collect();
-    let mut total: HashMap<(&str, usize), f64> = HashMap::new();
-    for (t, x) in s.tracks.iter().zip(&lengths) {
-        if let Some((l, len)) = x {
-            *total.entry((t.net.as_str(), *l)).or_default() += len;
+    // Looked up by hash: only the nets long enough are put in order.
+    let outer =
+        |t: &TrackInfo| Some(t.layer.index(n).unwrap_or(0)).filter(|l| *l == 0 || l + 1 == n);
+    let mut total: HashMap<(&str, usize), f64> = HashMap::with_capacity(s.tracks.len() / 2);
+    for t in &s.tracks {
+        if let Some(l) = outer(t) {
+            *total.entry((t.net.as_str(), l)).or_default() += t.length();
         }
     }
     let mut by: BTreeMap<(&str, usize), (f64, NetItems)> = total
@@ -130,9 +119,9 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
         .map(|(k, len)| (k, (len, NetItems::default())))
         .collect();
     if !by.is_empty() {
-        for (t, x) in s.tracks.iter().zip(&lengths) {
-            if let Some((l, _)) = x
-                && let Some(e) = by.get_mut(&(t.net.as_str(), *l))
+        for t in &s.tracks {
+            if let Some(l) = outer(t)
+                && let Some(e) = by.get_mut(&(t.net.as_str(), l))
             {
                 e.1.tracks.push(t);
             }
@@ -295,14 +284,14 @@ mod tests {
                 "points": [[mm(*a), mm(20)], [mm(*b), mm(20)]],
             }))
             .unwrap();
-            s.tracks.push(crate::board::shapes::TrackInfo {
-                id: serde_json::from_value(json!(format!("t{i}"))).unwrap(),
-                net: sig.clone(),
-                layer: t.layer,
-                width_nm: t.width_nm,
-                shape: std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
-                locked: false,
-            });
+            s.tracks.push(crate::board::shapes::TrackInfo::new(
+                serde_json::from_value(json!(format!("t{i}"))).unwrap(),
+                sig.clone(),
+                t.layer,
+                t.width_nm,
+                std::sync::Arc::new(crate::board::shapes::track_shape(&t).unwrap()),
+                false,
+            ));
         }
         if let Some(x) = from {
             let polygons = ryu_copper::poly::merge_layer(
@@ -340,6 +329,7 @@ mod tests {
                 thermals: vec![],
                 tiled: Default::default(),
                 grown: Default::default(),
+                summed: Default::default(),
             });
         }
         let b = &base.boards[&id];

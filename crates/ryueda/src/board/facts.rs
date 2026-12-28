@@ -208,6 +208,7 @@ mod tests {
             thermals: vec![],
             tiled: Default::default(),
             grown: Default::default(),
+            summed: Default::default(),
         });
         let file: RulesFile = serde_json::from_value(json!({
             "scoped": {"p": {"priority": 1, "scope": {"in_pour": true}, "set": {"clearance_nm": 100000}}},

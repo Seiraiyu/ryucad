@@ -58,15 +58,20 @@ pub(crate) fn imported(p: &crate::project::Project, b: &BoardFiles) -> BTreeSet<
 }
 
 /// Every part placed on the board, with its occurrence and footprint.
-fn placed<'a>(c: &'a Ctx) -> Vec<(rows::Part, &'a Occ<'a>)> {
+fn placed<'a>(c: &'a Ctx) -> Vec<(rows::Part<'a>, &'a Occ<'a>)> {
+    // Both are in occurrences' order: walked beside each other.
+    debug_assert!(c.occs.is_sorted_by(|a, b| a.reference <= b.reference));
+    let mut placements = c.files.placements.iter().peekable();
     c.occs
         .iter()
-        .filter(|o| o.footprint.is_some())
         .filter_map(|o| {
-            let pl = c.files.placements.get(&o.reference)?.item.as_ref().ok()?;
+            while placements.next_if(|(k, _)| **k < o.reference).is_some() {}
+            let (_, l) = placements.peek().filter(|(k, _)| **k == o.reference)?;
+            o.footprint.is_some().then_some(())?;
+            let pl = l.item.as_ref().ok()?;
             Some((
                 rows::Part {
-                    label: o.label().to_owned(),
+                    label: o.label(),
                     at: pl.at,
                     rotation_mdeg: pl.rotation_mdeg,
                     bottom: !pl.side.is_top(),
@@ -82,10 +87,10 @@ fn placed<'a>(c: &'a Ctx) -> Vec<(rows::Part, &'a Occ<'a>)> {
 /// unlike its row, or off the row's median line by more than the placement
 /// grid. A part in a row and a column is judged in the longer.
 fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
-    let parts: Vec<&rows::Part> = placed
+    let parts: Vec<rows::Part> = placed
         .iter()
-        .map(|(p, _)| p)
-        .filter(|p| rows::passive(&p.label))
+        .map(|(p, _)| *p)
+        .filter(|p| rows::passive(p.label))
         .collect();
     let grid = c.rules.placement_grid().value;
     let mut out = Vec::new();
@@ -95,15 +100,25 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
     let (gap, _) = c.lint.param(&n, "row_gap_nm");
     let all = rows::rows(&parts, tolerance, gap);
     for code in [Code::PcbRotationMixed, Code::PcbOutOfLine] {
-        let mut judged = BTreeSet::new();
+        let mut judged = vec![false; parts.len()];
         for row in &all {
-            let fresh: BTreeSet<usize> = row
-                .parts
+            let (turned, off) = if code == Code::PcbRotationMixed {
+                (rows::turned(&parts, row), Vec::new())
+            } else {
+                (Vec::new(), rows::off_line(&parts, row, grid, tolerance))
+            };
+            let fresh: BTreeSet<usize> = turned
                 .iter()
-                .copied()
-                .filter(|i| judged.insert(*i))
+                .map(|x| x.0)
+                .chain(off.iter().map(|x| x.0))
+                .filter(|&i| !judged[i])
                 .collect();
-            let names: Vec<&str> = row.parts.iter().map(|&i| parts[i].label.as_str()).collect();
+            row.parts.iter().for_each(|&i| judged[i] = true);
+            // The row's words are made only for a finding.
+            if fresh.is_empty() {
+                continue;
+            }
+            let names: Vec<&str> = row.parts.iter().map(|&i| parts[i].label).collect();
             let listed = if names.len() > 6 {
                 format!("{} and {} more", names[..6].join(", "), names.len() - 6)
             } else {
@@ -111,7 +126,7 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
             };
             let refs = |i: usize| vec![format!("{}:{}", c.board, parts[i].label)];
             if code == Code::PcbRotationMixed {
-                for (i, r, most) in rows::turned(&parts, row) {
+                for (i, r, most) in turned {
                     if !fresh.contains(&i) {
                         continue;
                     }
@@ -134,7 +149,7 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
                     ));
                 }
             } else {
-                for (i, off) in rows::off_line(&parts, row, grid, tolerance) {
+                for (i, off) in off {
                     if !fresh.contains(&i) {
                         continue;
                     }

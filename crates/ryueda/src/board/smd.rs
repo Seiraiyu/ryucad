@@ -63,14 +63,16 @@ pub(crate) fn entries(
     let indexed: Vec<usize> = (0..s.tracks.len())
         .filter(|&k| all || dirty.contains(s.tracks[k].id.as_str()))
         .collect();
-    let index = super::grid::Grid::of(indexed.iter().flat_map(|&k| {
+    let boxes = indexed.iter().flat_map(|&k| {
         let path = super::pairs::edges(&s.tracks[k]);
         let (a, b) = match (path.first(), path.last()) {
             (Some(f), Some(l)) => (f.start(), l.end()),
             _ => (Point::new(0, 0), Point::new(0, 0)),
         };
         [Rect::of_point(a), Rect::of_point(b)]
-    }));
+    });
+    let ends = boxes.clone().reduce(Rect::union);
+    let index = super::grid::Grid::of(boxes);
     for pd in &s.pads {
         let Some(net) = pd.net.as_deref() else {
             continue;
@@ -78,16 +80,23 @@ pub(crate) fn entries(
         if pd.inner || (pd.top && pd.bottom) {
             continue;
         }
-        // The frame's every point lies within its half sides' sum of its
-        // centre (one more for `to_own`'s rounding).
-        let r = pd.size[0] / 2 + pd.size[1] / 2 + 2;
-        let near = index.near(&Rect::new(
-            Point::new(pd.at.x - r, pd.at.y - r),
-            Point::new(pd.at.x + r, pd.at.y + r),
-        ));
         let mut ks: Vec<usize> = if !all && scope.reference(&pd.reference) {
             (0..s.tracks.len()).collect()
         } else {
+            // The frame's every point lies within its half sides' sum of its
+            // centre (one more for `to_own`'s rounding).
+            let r = pd.size[0] / 2 + pd.size[1] / 2 + 2;
+            let b = Rect::new(
+                Point::new(pd.at.x - r, pd.at.y - r),
+                Point::new(pd.at.x + r, pd.at.y + r),
+            );
+            // An edit's few ends lie together: most pads are clear of all.
+            if ends.is_none_or(|e: Rect| {
+                b.max.x < e.min.x || e.max.x < b.min.x || b.max.y < e.min.y || e.max.y < b.min.y
+            }) {
+                continue;
+            }
+            let near = index.near(&b);
             near.into_iter().map(|i| indexed[i / 2]).collect()
         };
         ks.dedup();
@@ -792,6 +801,7 @@ mod tests {
                 thermals: vec![],
                 tiled: Default::default(),
                 grown: Default::default(),
+                summed: Default::default(),
             });
             s.id = "b".into();
             r.parts.insert(
