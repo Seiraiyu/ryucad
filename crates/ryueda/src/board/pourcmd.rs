@@ -189,7 +189,7 @@ pub fn edit(
             Error::new(Code::NotFound, format!("board {id} has no pour {pour}")).with("pour", pour)
         })?;
     if let Some(n) = field(a, "net").and_then(Value::as_str) {
-        x.net = net_of(&nets(p, &file.design)?, &file.design, n)?;
+        x.net = net_of(&*nets(p, &file.design)?, &file.design, n)?;
     }
     if let Some(l) = field(a, "layer").and_then(Value::as_str) {
         x.layer = named_layer(l, super::stackup::copper_count(&p.presets, file), "layer")?;

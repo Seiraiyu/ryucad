@@ -621,6 +621,9 @@ struct MemoMaps {
     nets: BTreeMap<Id, Result<Arc<crate::netlist::Netlist>>>,
     /// Each design's occurrences as a board reads them (ryueda 21.C).
     occs: BTreeMap<Id, Arc<crate::board::occ::Held>>,
+    /// Each design's nets by every form that names them, from its
+    /// netlist in `nets` (ryueda 25.A).
+    index: BTreeMap<Id, Arc<crate::netref::Index>>,
 }
 
 impl Memo {
@@ -642,6 +645,14 @@ impl Memo {
 
     pub(crate) fn put_occs(&self, design: &Id, h: Arc<crate::board::occ::Held>) {
         self.maps().occs.insert(design.clone(), h);
+    }
+
+    pub(crate) fn index(&self, design: &Id) -> Option<Arc<crate::netref::Index>> {
+        self.maps().index.get(design).cloned()
+    }
+
+    pub(crate) fn put_index(&self, design: &Id, x: Arc<crate::netref::Index>) {
+        self.maps().index.insert(design.clone(), x);
     }
 
     /// The same memo, shared: only for a project whose design is this

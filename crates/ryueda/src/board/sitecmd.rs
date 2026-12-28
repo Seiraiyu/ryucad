@@ -178,7 +178,7 @@ fn vias(
     let net_text = field(ask, "net")
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("a via site needs --net", "net"))?;
-    let net = net_of(&nets(p, &file.design)?, &file.design, net_text)?;
+    let net = net_of(&*nets(p, &file.design)?, &file.design, net_text)?;
     // The pad it serves, or a point.
     let pad = match field(ask, "for").and_then(Value::as_str) {
         Some(r) => {
@@ -443,7 +443,11 @@ fn designators(
     let (label, reference) = (o.label().to_owned(), o.reference.clone());
     drop(check);
     // Judged by DRC as it would be, in order: no silk finding names it.
-    let old: BTreeSet<String> = before.iter().flatten().map(|x| x.id.clone()).collect();
+    let old: BTreeSet<String> = before
+        .iter()
+        .flat_map(|b| b.iter())
+        .map(|x| x.id.clone())
+        .collect();
     let mut found: Vec<Value> = Vec::new();
     for (at, rot, gap, np) in geometric {
         let mut w = Writes::default();
@@ -510,11 +514,11 @@ fn part_judged(
             || r.strip_prefix(me.as_str())
                 .is_some_and(|t| t.starts_with('/') || t.starts_with('#'))
     };
-    let base: Vec<super::drc::Finding> = before
-        .clone()
-        .unwrap_or_default()
-        .into_iter()
+    let base: Vec<std::sync::Arc<super::drc::Finding>> = before
+        .iter()
+        .flat_map(|b| b.iter())
         .filter(|f| !f.refs.iter().any(|r| mine(r)))
+        .cloned()
         .collect();
     let pads = format!("{me}/");
     as_if(session, id, w, |after| {

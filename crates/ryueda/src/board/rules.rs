@@ -3425,6 +3425,29 @@ impl Rules {
             .max(self.preset.clearance_nm)
     }
 
+    /// These rules as [`of`] makes them, less what a check set on them
+    /// from its own shapes (rooms, facts, roles): what an edit's shapes
+    /// are assembled under while `live::rules_key` holds (ryueda 25.A).
+    pub(crate) fn resolved(&self) -> Rules {
+        Rules {
+            rooms: Default::default(),
+            facts: Default::default(),
+            roles: Default::default(),
+            ..self.clone()
+        }
+    }
+
+    /// The largest value `get` reads of any rule set (the board's, a
+    /// class's, a scoped rule's), if any sets one (ryueda 25.A: what a
+    /// kept pour's reach is bounded by).
+    pub fn widest_of(&self, get: impl Fn(&RuleSet) -> Option<i64>) -> Option<i64> {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(get)
+            .max()
+    }
+
     /// Whether any clearance is the board's own (else DRC runs exactly as
     /// stage 5's).
     pub fn has_clearance_rules(&self) -> bool {

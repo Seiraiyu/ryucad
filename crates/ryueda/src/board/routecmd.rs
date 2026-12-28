@@ -500,7 +500,7 @@ fn route_by_id(
     let n = super::stackup::copper_count(&p.presets, file);
     let board_s = id.to_string();
     let given = match field(ask, "net").and_then(Value::as_str) {
-        Some(t) => Some(net_of(&nets(p, &file.design)?, &file.design, t)?),
+        Some(t) => Some(net_of(&*nets(p, &file.design)?, &file.design, t)?),
         None => None,
     };
     let mode = mode(ask)?;
@@ -511,7 +511,7 @@ fn route_by_id(
             let rest = c.strip_prefix("ratsnest:").ok_or_else(bad)?;
             let (cnet, k) = rest.rsplit_once(':').ok_or_else(bad)?;
             let k: usize = k.parse().map_err(|_| bad())?;
-            let cnet = net_of(&nets(p, &file.design)?, &file.design, cnet)?;
+            let cnet = net_of(&*nets(p, &file.design)?, &file.design, cnet)?;
             let open = check
                 .conn
                 .report
@@ -2065,8 +2065,8 @@ const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
 /// earlier finding of its code joined: its ID hashes its references,
 /// which grow with any copper the shorted island gains (ryueda 11.F,
 /// round gate-altium-1: an existing net_short refused a route).
-pub(crate) fn added_errors(
-    before: &[super::drc::Finding],
+pub(crate) fn added_errors<B: std::borrow::Borrow<super::drc::Finding>>(
+    before: &[B],
     after: &[super::drc::Finding],
     ours: &BTreeSet<String>,
 ) -> Vec<super::drc::Finding> {
@@ -2122,7 +2122,11 @@ pub(crate) fn voids_of(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Vec<super::drc::Finding> {
-    let old: BTreeSet<&str> = before.iter().flatten().map(|f| f.id.as_str()).collect();
+    let old: BTreeSet<&str> = before
+        .iter()
+        .flat_map(|b| b.iter())
+        .map(|f| f.id.as_str())
+        .collect();
     after
         .iter()
         .filter(|f| {
@@ -2621,8 +2625,14 @@ mod added_tests {
                 json!({"part": "b:U1", "net": "clk", "length_nm": 1000, "rule": "board"}),
             )
         };
-        assert_eq!(added_errors(&[], &[under(Severity::Error)], &ours).len(), 1);
-        assert!(added_errors(&[], &[under(Severity::Warning)], &ours).is_empty());
+        assert_eq!(
+            added_errors::<super::super::drc::Finding>(&[], &[under(Severity::Error)], &ours).len(),
+            1
+        );
+        assert!(
+            added_errors::<super::super::drc::Finding>(&[], &[under(Severity::Warning)], &ours)
+                .is_empty()
+        );
         assert_eq!(
             new_errors::<crate::board::drc::Finding>(&[], &[under(Severity::Error)]).len(),
             1

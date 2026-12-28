@@ -2121,6 +2121,131 @@ fn stages_are_read_from_a_profile() {
     assert!(stages(&d.path().join("none")).is_empty());
 }
 
+/// ryueda 25.A's bar (#2055): the scale board with every via leaving
+/// unused copper out (`remove_keep_ends`), through a warm daemon. A hole
+/// written off the board reaches no copper, so it is edited in place, every
+/// pour kept and flash's verdicts reused: each within 150 ms (strict, the
+/// median of five loose, as the plain board's track writes). Then five top
+/// track writes, held as the plain board's. No write assembles the board
+/// whole: that holds loose too, so CI catches the regression every run.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn the_flashing_scale_boards_writes_are_within_their_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let board = dir.path().join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    let spec = board_gen::Spec::scale_flashing();
+    board_gen::write(&board, &spec);
+    board_gen::age(&board);
+    git(&board, &["init", "-q"]);
+    let run = dir.path().join("run");
+    let profile = dir.path().join("profile.txt");
+    let ryueda = warm_with(
+        &board,
+        &run,
+        dir.path(),
+        vec![(
+            "RYUEDA_PROFILE".to_owned(),
+            profile.to_string_lossy().into_owned(),
+        )],
+    );
+    ryueda(&["board", "drc", "main"]);
+    // Each round's stages: what the bar prints and the asserts read.
+    let shown = [
+        "live.assemble",
+        "live.assemble_whole",
+        "assemble.flash",
+        "assemble.pours",
+        "rule.splits",
+    ];
+    let round = |what: &str, i: usize| {
+        let st = stages(&profile);
+        assert!(
+            !st.contains_key("live.assemble_whole"),
+            "{what} {i} assembled the flashing board whole: {st:?}"
+        );
+        let kept = st.get("pour.kept").map_or(0, Vec::len);
+        let line: Vec<String> = shown
+            .iter()
+            .filter_map(|n| {
+                st.get(*n)
+                    .map(|v| format!("{n} {:?}", v.iter().max().unwrap()))
+            })
+            .collect();
+        println!(
+            "flashing scale board: {what} {i}: {}, pour.kept {kept}",
+            line.join(", ")
+        );
+        std::fs::write(&profile, "").unwrap();
+    };
+    std::fs::write(&profile, "").unwrap();
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let t = Instant::now();
+        ryueda(&[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--at",
+            &format!("-900,-90{i}"),
+            "--drill",
+            "1",
+            "--allow-errors",
+        ]);
+        each.push(t.elapsed());
+        round("off-board hole write", i);
+    }
+    println!(
+        "flashing scale board: an off-board hole write: median {:?}, rounds {each:?}",
+        judged(&each, false)
+    );
+    held_over(&each, Duration::from_millis(150), "#2055");
+    // Five top track writes, as the plain board's.
+    let pads = ryueda(&["board", "show", "main", "--pads"])["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}", v as f64 / 1e6);
+    let mut each = Vec::new();
+    for i in 0..5 {
+        let dy = (i + 1) * 60_000;
+        let t = Instant::now();
+        ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            &net,
+            "--layer",
+            "top",
+            "--path",
+            &format!("{},{}", mm(x), mm(y + dy)),
+            &format!("{},{}", mm(x + 300_000), mm(y + dy)),
+            "--id",
+            &format!("x{i}"),
+            "--allow-errors",
+        ]);
+        each.push(t.elapsed());
+        round("top track write", i as usize);
+    }
+    println!(
+        "flashing scale board: a top track write: median {:?}, rounds {each:?}",
+        judged(&each, false)
+    );
+    recorded_over(&each, Duration::from_millis(150), "#2055, #1200");
+}
+
 /// Design 924's continuous-DRC bars (ryueda 7.E) on `Spec::scale()`:
 /// 5,000 parts, 4 layers, two inner planes and two outer pours. From
 /// nothing, loaded and checked (fills included) in 3 s; through a warm

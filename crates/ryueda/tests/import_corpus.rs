@@ -637,6 +637,111 @@ fn altium_project_lines() -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// ryueda 25.A's bar on real boards (#2055): limesdr-usb (Altium, 1,395
+/// vias leaving unused copper out) and zuken-t4 (IPC-2581), imported, then
+/// four judged writes of a hole off the board through a warm daemon. Such
+/// a write reaches no copper, so each takes under 1 s with
+/// `RYUEDA_BARS=1` (Q2437), ten times that without, and none assembles
+/// the board whole. A miss prints the stages over 5 ms.
+///
+/// ```sh
+/// RYUEDA_BARS=1 RYUEDA_REQUIRE_ALTIUM=1 RYUEDA_REQUIRE_IPC2581=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_judged_writes --nocapture
+/// ```
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn pinned_judged_writes() {
+    let prj = altium_project_lines()
+        .into_iter()
+        .find(|l| l.0 == "limesdr-usb" && l.1.to_ascii_lowercase().ends_with(".prjpcb"))
+        .map(|l| corpus().join("altium-projects").join(l.0).join(l.1))
+        .expect("limesdr-usb is pinned");
+    let cvg = ipc2581_sets()
+        .into_iter()
+        .find(|x| x.0 == "zuken-t4")
+        .map(|x| x.1)
+        .expect("zuken-t4 is pinned");
+    let strict = std::env::var("RYUEDA_BARS").is_ok_and(|v| v == "1");
+    let bar = std::time::Duration::from_secs(if strict { 1 } else { 10 });
+    let mut missed = Vec::new();
+    for (set, file, require) in [
+        ("limesdr-usb", prj, "RYUEDA_REQUIRE_ALTIUM"),
+        ("zuken-t4", cvg, "RYUEDA_REQUIRE_IPC2581"),
+    ] {
+        if !file.is_file() {
+            if std::env::var(require).is_ok_and(|v| v == "1") {
+                panic!("no {}: run scripts/fetch-import-corpus.sh", file.display());
+            }
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let a = ok(&root, &["import", "design", file.to_str().unwrap()]);
+        let board = a["boards"][0].as_str().unwrap().to_owned();
+        let profile = tmp.path().join("profile.txt");
+        // Through the project's daemon, its stages in `profile`.
+        let warm = |args: &[&str]| -> Value {
+            let out = Command::cargo_bin("ryueda")
+                .unwrap()
+                .current_dir(&root)
+                .env_remove("RYUEDA_NO_DAEMON")
+                .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+                .env("RYUEDA_RUNTIME_DIR", tmp.path().join("run"))
+                .env("RYUEDA_CONFIG_DIR", tmp.path().join("config"))
+                .env("RYUEDA_IDLE_TIMEOUT", "120")
+                .env("RYUEDA_PROFILE", &profile)
+                .args(args)
+                .output()
+                .unwrap();
+            serde_json::from_slice(&out.stdout).unwrap()
+        };
+        // Its own findings fail the check: only the daemon's warmth is
+        // wanted here.
+        warm(&["board", "drc", &board, "--brief"]);
+        for i in 0..4 {
+            std::fs::write(&profile, "").unwrap();
+            let at = format!("-900,-90{i}");
+            let t = std::time::Instant::now();
+            let v = warm(&[
+                "board",
+                "hole",
+                "add",
+                &board,
+                "--at",
+                &at,
+                "--drill",
+                "1",
+                "--allow-errors",
+            ]);
+            let took = t.elapsed();
+            assert_eq!(v["ok"], true, "{set}: hole {i}: {v}");
+            println!("{set}: off-board hole write {i}: {took:?}");
+            let stages = std::fs::read_to_string(&profile).unwrap();
+            assert!(
+                stages.contains(" live.assemble "),
+                "{set}: write {i} wasn't judged by the daemon: {stages}"
+            );
+            assert!(
+                !stages.contains("live.assemble_whole"),
+                "{set}: write {i} assembled the board whole"
+            );
+            if took >= bar {
+                for l in stages.lines() {
+                    let ms = l.rsplit(' ').next().and_then(|x| x.parse::<f64>().ok());
+                    if ms.is_some_and(|x| x > 5.0) {
+                        println!("  {l}");
+                    }
+                }
+                missed.push(format!("{set}: write {i}: {took:?} against {bar:?}"));
+            }
+        }
+        warm(&["daemon", "stop"]);
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
 /// Each pinned Altium project set has one `.PrjPcb`, and (once fetched)
 /// every sheet and board it names is pinned too (ryueda 11.D).
 /// The Cadence lines (ryueda 11.E): kind, set, and the rest.
