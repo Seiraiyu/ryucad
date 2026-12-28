@@ -353,7 +353,7 @@ pub fn draw_with(
     data_ref: Option<&dyn Fn(&str) -> String>,
 ) -> String {
     let view = if fit {
-        drawn(block, layout, which)
+        drawn(block, layout, which, look_of)
     } else {
         None
     };
@@ -362,8 +362,14 @@ pub fn draw_with(
 
 /// Where the sheets `which` (all when empty) draw anything, on the
 /// canvas: parts, text, labels, wires, regions' frames with their titles
-/// and notes, a few steps round them.
-pub fn drawn(block: &Block, layout: &Layout, which: &[&str]) -> Option<Rect> {
+/// and notes, a few steps round them. A frame its sheet's look doesn't
+/// draw takes no room.
+pub fn drawn(
+    block: &Block,
+    layout: &Layout,
+    which: &[&str],
+    look_of: &dyn Fn(&str) -> Look,
+) -> Option<Rect> {
     let on = |s: &str| which.is_empty() || which.contains(&s);
     let at = |s: &str| layout.sheets.get(s).map_or([0, 0], |x| x.at);
     let mut boxes: Vec<Rect> = Vec::new();
@@ -397,8 +403,9 @@ pub fn drawn(block: &Block, layout: &Layout, which: &[&str]) -> Option<Rect> {
             }
         }
     }
-    for r in layout.regions.values().filter(|r| on(&r.sheet)) {
-        boxes.push(crate::paint::region_box(r).shift(at(&r.sheet)));
+    for (rid, r) in layout.regions.iter().filter(|(_, r)| on(&r.sheet)) {
+        let b = crate::paint::region_box(rid, r, &look_of(&r.sheet));
+        boxes.extend(b.map(|b| b.shift(at(&r.sheet))));
     }
     for (id, n) in layout.notes.iter().filter(|(_, n)| on(&n.sheet)) {
         if let Some(text) = block.note_text(id) {
@@ -414,10 +421,11 @@ pub fn drawn(block: &Block, layout: &Layout, which: &[&str]) -> Option<Rect> {
 /// Where sheet `sheet` draws anything, from the sheet's own corner (its
 /// place on the canvas taken off), as [`drawn`] grows it: so revisions
 /// whose canvases place the sheet apart can be framed together. `None`
-/// when the layout has no such sheet or it draws nothing.
+/// when the layout has no such sheet or it draws nothing. A region's frame
+/// counts whatever the sheet's look, so the revisions' boxes compare.
 pub fn drawn_on(block: &Block, layout: &Layout, sheet: &str) -> Option<Rect> {
     let at = layout.sheets.get(sheet)?.at;
-    drawn(block, layout, &[sheet]).map(|r| r.shift([-at[0], -at[1]]))
+    drawn(block, layout, &[sheet], &|_| Look::default()).map(|r| r.shift([-at[0], -at[1]]))
 }
 
 /// [`draw_with`] with its view given: `Some` a box on the canvas to crop
@@ -806,7 +814,7 @@ mod tests {
             for r in layout.regions.values_mut().filter(|_| long) {
                 r.title = "A title far longer than any frame of this block ".repeat(8);
             }
-            let view = drawn(&block, &layout, &[]).unwrap();
+            let view = drawn(&block, &layout, &[], &|_| Look::default()).unwrap();
             for (sid, s) in &layout.sheets {
                 let painted = crate::paint::sheet_in(&block, &layout, sid, &Look::default());
                 for i in &painted.items {
@@ -825,6 +833,37 @@ mod tests {
         }
     }
 
+    /// A look that draws no region frames keeps no room for them: an
+    /// untitled region adds nothing to the fitted view.
+    #[test]
+    fn a_frame_the_look_leaves_out_takes_no_room() {
+        let block = crate::testing::regions_block();
+        let mut layout = crate::engine::lay_out(&block).unwrap().layout;
+        for r in layout.regions.values_mut() {
+            r.title.clear();
+        }
+        let rids: Vec<_> = layout.regions.keys().cloned().collect();
+        let bare = |_: &str| {
+            let mut look = Look::default();
+            for rid in &rids {
+                let pen = crate::style::Pen {
+                    frame: false,
+                    ..Default::default()
+                };
+                look.pens.insert(format!("region:{rid}"), pen);
+            }
+            look
+        };
+        let view = drawn(&block, &layout, &[], &bare).unwrap();
+        let framed = drawn(&block, &layout, &[], &|_| Look::default()).unwrap();
+        assert!(
+            framed.contains(&view) && framed != view,
+            "{framed:?} {view:?}"
+        );
+        layout.regions.clear();
+        assert_eq!(drawn(&block, &layout, &[], &bare), Some(view));
+    }
+
     /// Over `testing::seeded(2, 12)` laid out, its last sheet (the
     /// second or later when the block needs more than one: its corner
     /// is off the canvas's origin), as `render --frame` takes it.
@@ -837,7 +876,7 @@ mod tests {
         let on = drawn_on(&block, &layout, &sheet).unwrap();
         assert_eq!(
             Some(on.shift(at)),
-            drawn(&block, &layout, &[sheet.as_str()])
+            drawn(&block, &layout, &[sheet.as_str()], &|_| Look::default())
         );
         // The fitted drawing is the drawing within its drawn box.
         let look = |_: &str| Look::default();

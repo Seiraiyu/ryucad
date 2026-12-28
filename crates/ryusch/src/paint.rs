@@ -434,11 +434,18 @@ fn title_of(r: &crate::layout::Region) -> (Point, Option<Rect>) {
     (base, (!r.title.is_empty()).then_some(tab))
 }
 
-/// Region `r` as drawn, from its sheet's corner: its frame and its title,
-/// which a narrow frame doesn't hold.
-pub(crate) fn region_box(r: &crate::layout::Region) -> Rect {
-    let rect = r.frame_on_sheet();
-    title_of(r).1.map_or(rect, |t| rect.union(t))
+/// Region `rid` as `look` draws it, from its sheet's corner: its frame
+/// unless the look has none (a symbol's picture), and its title, which a
+/// narrow frame doesn't hold.
+pub(crate) fn region_box(rid: &str, r: &crate::layout::Region, look: &Look) -> Option<Rect> {
+    let frame = look
+        .pen(&format!("region:{rid}"))
+        .frame
+        .then(|| r.frame_on_sheet());
+    [frame, title_of(r).1]
+        .into_iter()
+        .flatten()
+        .reduce(Rect::union)
 }
 
 /// The box a note's text takes from its lower left `at`: the text at the
