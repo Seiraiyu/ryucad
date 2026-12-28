@@ -1727,32 +1727,41 @@ impl Window {
     /// Asks the 3D tile's board: since its token when it is held, so an
     /// unmoved board answers its meshes alone. One in flight at a time.
     fn ask_model3d(&mut self) {
+        let asked = self.model3d_asked();
         let v = &mut self.view3d;
         let Some(id) = v.board.clone().filter(|_| v.open) else {
             return;
         };
-        if self
-            .pending
-            .values()
-            .any(|w| matches!(w, Why::Model3d(i) if *i == id))
-        {
+        if asked {
             v.due = true;
             return;
         }
         v.due = false;
         let mut p = json!({"board": id});
-        if let Some(t) = v.model.as_ref().and_then(|m| m.token.clone()) {
+        let whole = std::mem::take(&mut v.whole);
+        if let Some(t) = v
+            .model
+            .as_ref()
+            .filter(|_| !whole)
+            .and_then(|m| m.token.clone())
+        {
             p["since"] = json!(t);
         }
         self.send(req("board.model3d", p), Why::Model3d(id));
     }
 
+    /// Whether an ask of the 3D tile's board is in flight.
+    fn model3d_asked(&self) -> bool {
+        let id = self.view3d.board.as_ref();
+        self.pending
+            .values()
+            .any(|w| matches!(w, Why::Model3d(i) if Some(i) == id))
+    }
+
     /// The 3D board asked whole again: ryucad was installed or updated.
     pub fn retry_3d(&mut self) {
         self.view3d.mesh_errors.clear();
-        if let Some(m) = self.view3d.model.as_mut() {
-            m.token = None;
-        }
+        self.view3d.whole = true;
         self.ask_model3d();
     }
 
@@ -1790,9 +1799,7 @@ impl Window {
                 }
                 // Another ryucad since: the placeholders' reasons with it.
                 if v.no_models() != was.as_deref() {
-                    if let Some(m) = v.model.as_mut() {
-                        m.token = None;
-                    }
+                    v.whole = true;
                     v.due = true;
                 }
             }
@@ -1849,27 +1856,35 @@ impl Window {
 
     /// `model3d.meshed`: a mesh done is asked; one failed is kept as its
     /// error, and the board asked whole, its placeholders' reasons with it.
+    ///
+    /// Notes and answers come on connections of their own, so an answer in
+    /// flight may still say this mesh is pending, and nothing would tell
+    /// it again: the board is asked once more after it.
     fn model3d_meshed(&mut self, params: &Value) {
         let Some(key) = params["key"].as_str().map(str::to_owned) else {
             return;
         };
+        let ok = params["ok"].as_bool() == Some(true);
+        let asked = self.model3d_asked();
         let v = &mut self.view3d;
+        if v.open && asked {
+            v.due = true;
+            v.whole |= !ok;
+        }
         let Some(m) = v.model.as_mut().filter(|_| v.open) else {
             return;
         };
         let Some(state) = m.meshes.iter_mut().find(|(k, _)| *k == key) else {
             return;
         };
-        if params["ok"].as_bool() == Some(true) {
+        if ok {
             state.1 = "cached".to_owned();
             self.ask_meshes();
         } else {
             state.1 = "failed".to_owned();
             v.mesh_errors.insert(key, params["error"].clone());
-            // Whole: a since answer brings no placeholders.
-            if let Some(m) = v.model.as_mut() {
-                m.token = None;
-            }
+            // A since answer brings no placeholders.
+            v.whole = true;
             self.ask_model3d();
         }
     }
@@ -5645,6 +5660,44 @@ pub(crate) mod tests {
             let shown = w.view3d.controls.shown(m, &w.selection, None);
             assert_eq!(shown[0].marked, Some(crate::core::view3d::SELECTED));
             assert_eq!(shown[1].marked, None);
+        }
+
+        /// Notes and answers come on connections of their own, so a mesh's
+        /// note can overtake the answer that still says it is pending: the
+        /// board is asked again, or the model would never be drawn.
+        #[test]
+        fn a_meshed_note_before_the_answer_it_overtook_isnt_lost() {
+            let e = json!({"code": "mesher_failed", "message": "no"});
+            for ok in [true, false] {
+                // Before the first answer, then during a later ask.
+                for held in [false, true] {
+                    let mut w = shown();
+                    if held {
+                        w.answer_for_test("board.model3d", answer("t1", &[("k1", "pending")]));
+                        w.note_for_test(
+                            "project.changed",
+                            json!({"changed": ["board/b"], "revisions": {"board/b": "r2"}}),
+                        );
+                    }
+                    w.sent_for_test();
+                    let mut note = json!({"key": "k1", "ok": ok});
+                    if !ok {
+                        note["error"] = e.clone();
+                    }
+                    w.note_for_test("model3d.meshed", note);
+                    assert!(sent(&mut w, "board.model3d").is_empty(), "one in flight");
+                    w.answer_for_test("board.model3d", answer("t2", &[("k1", "pending")]));
+                    let r = sent(&mut w, "board.model3d");
+                    assert_eq!(r.len(), 1, "asked again: ok {ok}, held {held}");
+                    // A failure's placeholders come only with the whole.
+                    let since = r[0].params.get("since").and_then(Value::as_str);
+                    assert_eq!(since, ok.then_some("t2"), "held {held}");
+                    let state = if ok { "cached" } else { "failed" };
+                    w.answer_for_test("board.model3d", answer("t2", &[("k1", state)]));
+                    let r = w.sent_for_test();
+                    assert!(r.iter().all(|r| r.method != "board.model3d"), "settled");
+                }
+            }
         }
 
         /// The daemon can say a ryucad is too old in an answer since the

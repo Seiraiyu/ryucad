@@ -941,6 +941,8 @@ pub struct View3d {
     pub error: Option<ryu_doc::error::Error>,
     /// Asked again when the ask in flight is answered.
     pub due: bool,
+    /// The next ask is for the whole board, not since its token.
+    pub whole: bool,
     pub meshes: BTreeMap<String, std::sync::Arc<MeshDraw>>,
     /// A mesh's error: its `model3d.meshed`'s, or why its bytes were
     /// refused.
