@@ -122,13 +122,17 @@ pub(crate) fn copper(board: &str, s: &BoardShapes, l: usize) -> Vec<Item> {
             });
         }
     }
-    // Footprints' copper graphics (#1381): logos, antennas, net-tie copper,
-    // copper that claims no net, as KiCad writes them, with their part.
+    // Copper graphics (#1381): logos, antennas, net-tie copper, copper that
+    // claims no net, as KiCad writes them, with their part; a board
+    // drawing (ryueda 25.B) has none.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
         out.push(Item {
             shape: g.shape.clone(),
             function: Some("NonConductor".into()),
-            component: Some(g.refdes.clone()),
+            component: match &g.of {
+                super::shapes::GraphicOf::Part { refdes, .. } => Some(refdes.clone()),
+                super::shapes::GraphicOf::Drawing(_) => None,
+            },
             ..Item::default()
         });
     }

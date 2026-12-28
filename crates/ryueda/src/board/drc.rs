@@ -1037,7 +1037,7 @@ pub(crate) fn subject_of<'a>(
         }
         Key::Pour { id, .. } if c.built.planes.contains(id) => Kind::Plane,
         Key::Pour { .. } => Kind::Pour,
-        Key::Graphic { .. } => Kind::Graphic,
+        Key::Graphic { .. } | Key::Drawing { .. } => Kind::Graphic,
         Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
     });
     if let Key::Pad { occ, .. } | Key::Graphic { occ, .. } = k
@@ -1057,6 +1057,7 @@ pub(crate) fn subject_of<'a>(
             Key::Track(id) => Some(format!("{board}:track/{id}")),
             Key::Via(id, _) => Some(format!("{board}:via/{id}")),
             Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
+            Key::Drawing { id, .. } => Some(format!("{board}:drawing/{id}")),
             _ => None,
         };
         rules.in_rooms(&mut s, reference.as_deref().unwrap_or(""));
@@ -1106,6 +1107,17 @@ fn clearance_by(
             // the footprint's own drawing, not a board's gap (#1381).
             if let (Key::Graphic { occ: a, .. }, Key::Graphic { occ: b, .. }) = (&g.a.0, &g.b.0)
                 && a == b
+            {
+                continue;
+            }
+            // Two board drawings, or two pieces of one: a logo is often
+            // several (ryueda 25.B), and a gap to copper of no net is no
+            // hazard between them. Islands that each carry a net are held
+            // apart.
+            if let (Key::Drawing { .. }, Key::Drawing { .. }) = (&g.a.0, &g.b.0)
+                && [&g.islands.0, &g.islands.1]
+                    .iter()
+                    .any(|i| nets.get(i).is_none_or(|n| n.is_empty()))
             {
                 continue;
             }
@@ -1254,8 +1266,14 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
         };
         for (a, b) in pairs {
             if a == b
-                || matches!(a, Key::Pour { .. } | Key::Graphic { .. })
-                || matches!(b, Key::Pour { .. } | Key::Graphic { .. })
+                || matches!(
+                    a,
+                    Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
+                )
+                || matches!(
+                    b,
+                    Key::Pour { .. } | Key::Graphic { .. } | Key::Drawing { .. }
+                )
             {
                 continue;
             }
@@ -1948,7 +1966,12 @@ fn mask_judges(
     it.layer == layer
         && matches!(
             k,
-            Key::Track(_) | Key::Via(..) | Key::Pour { .. } | Key::Graphic { .. } | Key::Pad { .. }
+            Key::Track(_)
+                | Key::Via(..)
+                | Key::Pour { .. }
+                | Key::Graphic { .. }
+                | Key::Drawing { .. }
+                | Key::Pad { .. }
         )
         && !opened(k)
 }

@@ -430,7 +430,7 @@ fn dirty_of(
                     d.refs.extend(
                         x.copper_graphics
                             .iter()
-                            .filter(|x| &x.occurrence == r)
+                            .filter(|x| x.occurrence() == Some(r.as_str()))
                             .map(|x| x.reference.clone()),
                     );
                     d.refs.extend(x.holes.iter().filter(|x| matches!(&x.of, super::shapes::HoleOf::Pad { occ, .. } if occ == r)).map(|x| x.owner.clone()));

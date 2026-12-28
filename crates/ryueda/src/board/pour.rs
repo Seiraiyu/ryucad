@@ -922,7 +922,7 @@ fn fill_one(
             }
         }
     }
-    // Footprints' copper graphics (#1381) claim no net: another's copper.
+    // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
         others.push((&g.shape, need_of(None, Kind::Graphic, None)));
     }
@@ -1445,7 +1445,7 @@ fn warm(
             others.push((vc, Some(&v.net)));
         }
     }
-    // Footprints' copper graphics (#1381) claim no net: another's copper.
+    // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
         others.push((&g.shape, None));
     }
@@ -2400,6 +2400,18 @@ mod tests {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
             .copper_graphic("u1", "g1", 0, (15 * MM, 5 * MM), (MM, MM));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let fill = f[0].polygons.body();
+        let logo = Body::of_shape(&s.copper_graphics[0].shape, &BodyOptions::default());
+        assert_eq!(measure::closer(&fill, &logo, 100 * UM), Verdict::No);
+    }
+
+    #[test]
+    fn a_plane_clears_a_copper_drawing() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .copper_drawing("d1", 0, (15 * MM, 5 * MM), (MM, MM));
         let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
         let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
         let fill = f[0].polygons.body();
