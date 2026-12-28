@@ -886,6 +886,184 @@ fn a_bend_outside_tab_beside_a_bend_unfolds_and_refolds() {
     same_shape(&back, &out, 1e-9);
 }
 
+/// A 200 × 150 mm plate `t` thick with square `notch`es at its corners,
+/// its inner radii `r`: flanges on the walls `sides` marks (`+x`, `+y`,
+/// `-x`, `-y`: 20 mm long on the first and third, 17 mm on the others),
+/// with 16 mm returns, along the edges of their free ends facing the
+/// plate, on those `returns` marks.
+fn notched_tray(t: f64, r: f64, notch: f64, sides: [bool; 4], returns: [bool; 4]) -> Body {
+    let (px, py) = (0.2, 0.15);
+    let mut b = block(OpKey(1), px, py, t, &Rigid::IDENTITY).unwrap().0;
+    for (i, (x, y)) in [(0.0, 0.0), (px, 0.0), (px, py), (0.0, py)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = Rigid::translation(Vector3::new(x - notch, y - notch, -t));
+        let key = 20 + i as u128;
+        let cut = block(OpKey(key), 2.0 * notch, 2.0 * notch, 3.0 * t, &at)
+            .unwrap()
+            .0;
+        let tool = Tool {
+            key: ToolKey(key),
+            body: &cut,
+            place: Rigid::IDENTITY,
+        };
+        b = boolean(OpKey(key), BooleanOp::Subtract, &b, &[tool])
+            .unwrap()
+            .0;
+    }
+    // Each wall's middle, and the way into the plate from it.
+    let walls = [
+        (Point3::new(px, 0.5 * py, t), Vector3::new(-1.0, 0.0, 0.0)),
+        (Point3::new(0.5 * px, py, t), Vector3::new(0.0, -1.0, 0.0)),
+        (Point3::new(0.0, 0.5 * py, t), Vector3::new(1.0, 0.0, 0.0)),
+        (Point3::new(0.5 * px, 0.0, t), Vector3::new(0.0, 1.0, 0.0)),
+    ];
+    let lengths = [0.02, 0.017, 0.02, 0.017];
+    let spec = |edge, length| EdgeFlange {
+        length,
+        measured: Measure::OuterMould,
+        radius: r,
+        ..edge_flange(edge)
+    };
+    let first: Vec<EdgeFlange> = (0..4)
+        .filter(|&i| sides[i])
+        .map(|i| spec(edge_at(&b, walls[i].0), lengths[i]))
+        .collect();
+    b = flanged(&b, &first);
+    let second: Vec<EdgeFlange> = (0..4)
+        .filter(|&i| returns[i])
+        .map(|i| {
+            let (p, inward) = walls[i];
+            let tip = p + inward * t + Vector3::new(0.0, 0.0, lengths[i] - t);
+            spec(edge_at(&b, tip), 0.016)
+        })
+        .collect();
+    if !second.is_empty() {
+        b = flange(OpKey(12), &b, &second, &SheetOptions::default())
+            .unwrap()
+            .0;
+    }
+    assert!(ryukei::check::check(&b).is_empty());
+    b
+}
+
+/// #2237: a corner notch's inner edge, where the end walls of two
+/// flanges' bends meet, unfolds with the plate though one of those walls
+/// runs on across a return's bend. The pattern is the plate less its
+/// notches, each wall `reach` out from where its bend begins: `ba` and the
+/// flange's straight, and the same again for a return. Whichever flange
+/// is held still, the part refolds to itself.
+#[test]
+fn a_return_beside_a_flange_on_the_next_edge_unfolds_and_refolds() {
+    let (px, py) = (0.2, 0.15);
+    let all = [true; 4];
+    let none = [false; 4];
+    let ends = [true, false, true, false];
+    for (t, r, notch, sides, returns) in [
+        // The issue's own, and its table's rows.
+        (
+            0.002,
+            0.002,
+            0.005,
+            [true, false, false, true],
+            [true, false, false, false],
+        ),
+        (0.002, 0.002, 0.005, all, ends),
+        (0.002, 0.002, 0.008, all, ends),
+        (0.001, 0.001, 0.005, all, ends),
+        (0.002, 0.002, 0.005, all, none),
+        (0.002, 0.002, 0.005, ends, ends),
+        // Returns on all four, which clear each other in a notch that
+        // passes how far they reach in (16 mm).
+        (0.002, 0.002, 0.018, all, all),
+    ] {
+        let case = format!("t {t} r {r} notch {notch} {sides:?} {returns:?}");
+        let b = notched_tray(t, r, notch, sides, returns);
+        let m = model(&b);
+        let bends = sides.iter().chain(&returns).filter(|&&x| x).count();
+        assert_eq!(m.bends.len(), bends, "{case}");
+        let k = 0.35;
+        let u = unfold(K, &b, &m, &about_the_plate(&m, Allowance::KFactor(k)))
+            .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+        assert!(ryukei::check::check(&u.body).is_empty(), "{case}");
+
+        // Worked out by hand: how far each wall ends up from the plate's.
+        let ba = FRAC_PI_2 * (r + k * t);
+        let d = r + t;
+        let out: Vec<f64> = (0..4)
+            .map(|i| {
+                let length = [0.02, 0.017, 0.02, 0.017][i];
+                match (sides[i], returns[i]) {
+                    (false, _) => 0.0,
+                    (true, false) => -d + ba + (length - d),
+                    (true, true) => -d + ba + (length - 2.0 * d) + ba + (0.016 - d),
+                }
+            })
+            .collect();
+        let (x0, x1, y0, y1) = (-out[2], px + out[0], -out[3], py + out[1]);
+        let (nx, ny) = (px - notch, py - notch);
+        let corners = [
+            (notch, y0),
+            (nx, y0),
+            (nx, notch),
+            (x1, notch),
+            (x1, ny),
+            (nx, ny),
+            (nx, y1),
+            (notch, y1),
+            (notch, ny),
+            (x0, ny),
+            (x0, notch),
+            (notch, notch),
+        ];
+        let area = px * py - 4.0 * notch * notch
+            + (py - 2.0 * notch) * (out[0] + out[2])
+            + (px - 2.0 * notch) * (out[1] + out[3]);
+        assert_eq!(u.pattern.loops.len(), 1, "{case}");
+        assert_eq!(u.pattern.bend_lines.len(), bends, "{case}");
+        let outline = &u.pattern.loops[0];
+        assert!(
+            (outline.area() - area).abs() < 1e-12,
+            "{case}: {} against {area}",
+            outline.area()
+        );
+        let ends: Vec<Point3> = outline
+            .segments
+            .iter()
+            .map(|s| {
+                let q = s.curve.point(s.t0);
+                u.pattern.frame.to_world(q.x, q.y, 0.0)
+            })
+            .collect();
+        for (x, y) in corners {
+            assert!(
+                ends.iter()
+                    .any(|q| (q.x - x).abs() < 1e-12 && (q.y - y).abs() < 1e-12),
+                "{case}: no corner at {x}, {y} among {ends:?}"
+            );
+        }
+        for q in &ends {
+            assert!(
+                x0 - 1e-12 < q.x && q.x < x1 + 1e-12 && y0 - 1e-12 < q.y && q.y < y1 + 1e-12,
+                "{case}: {q:?}"
+            );
+        }
+
+        for f in &m.flanges {
+            let spec = UnfoldSpec {
+                fixed: Some(f.sides[0].faces[0]),
+                ..UnfoldSpec::all(Allowance::KFactor(k))
+            };
+            let u = unfold(K, &b, &m, &spec).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            assert!((u.pattern.loops[0].area() - area).abs() < 1e-12, "{case}");
+            let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default())
+                .unwrap_or_else(|e| panic!("{case}: refold {e:?}"));
+            same_shape(&b, &back, 1e-9);
+        }
+    }
+}
+
 use ryukei::sheet_metal::{Form, FormShape, FormSpec, form, recognize_with};
 
 fn form_at(key: u128, x: f64, y: f64, up: bool, shape: FormShape) -> FormSpec {

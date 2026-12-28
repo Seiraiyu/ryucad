@@ -364,25 +364,33 @@ impl Plan {
         self.beside_every(b, e, &walls).ok_or(at)
     }
 
-    /// The flange an edge between walls of different bends moves with:
-    /// one every such bend joins, the edge lying at or past each bend's
-    /// line on that flange's side, where the strip's map is the flange's
-    /// motion. A tab's bend end wall meeting another bend's end wall, at
-    /// the web they share, is such an edge (#1465).
+    /// The flange an edge between walls of different bends moves with.
+    /// Every such bend joining it has the edge at or past its line on that
+    /// flange's side, where the strip's map is the flange's motion: a
+    /// tab's bend end wall meeting another bend's end wall, at the web
+    /// they share, is such an edge (#1465). A wall may run on across bends
+    /// that don't join it (a flange's return, #2237); they say nothing
+    /// about the edge, which must then be the flange's by its ends
+    /// ([`shape::ends_meet`]).
     fn beside_every(&self, b: &Body, e: EdgeId, walls: &[&Vec<usize>]) -> Option<Map> {
         let ks: std::collections::BTreeSet<usize> =
             walls.iter().flat_map(|w| w.iter().copied()).collect();
         let ends = |k: usize| [self.bends[k].near, self.bends[k].far];
-        let first = *ks.iter().next()?;
         let eps = shape::edge_tolerance(b, e) + crate::tol::LINEAR_RESOLUTION;
         let [p0, p1] = shape::ends(b, e);
         let points = [p0, shape::middle(b, e), p1];
-        'flange: for f in ends(first) {
-            for &k in &ks {
+        let mut tried = std::collections::BTreeSet::new();
+        'flange: for f in ks.iter().flat_map(|&k| ends(k)) {
+            if !tried.insert(f) {
+                continue;
+            }
+            let joining = ks.iter().filter(|&&k| ends(k).contains(&f));
+            let owned = || shape::ends_meet(b, e, |g| self.region[&g] == Region::Flange(f));
+            if joining.clone().count() < ks.len() && !owned() {
+                continue;
+            }
+            for &k in joining {
                 let o = &self.bends[k];
-                if !ends(k).contains(&f) {
-                    continue 'flange;
-                }
                 for &p in &points {
                     let l = o.axis.to_local(p);
                     let rho = crate::math::hypot(l.x, l.y);
