@@ -181,6 +181,11 @@ jobs:
         run: cargo test -p ryukei --release --test blends
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test fillet_fixes
+      # Its seeded placements whole (#1952): 99 fillets, minutes, so on
+      # Linux x64 only; three cases of them run in the step above.
+      - if: matrix.os == 'ubuntu-latest' && matrix.part != 2
+        timeout-minutes: 30
+        run: cargo test -p ryukei --release --test fillet_fixes placed_rims_are_alike -- --ignored --nocapture
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test chamfers
       - if: matrix.part != 2
