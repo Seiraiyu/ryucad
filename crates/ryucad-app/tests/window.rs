@@ -5305,6 +5305,40 @@ fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
     h.get_by_label("arm").click();
     shown(&mut h, "Search commands");
 }
+/// The status line's branch takes a click though a request starts between
+/// the press and the release: its left's spinner must not move its id.
+#[test]
+fn the_status_lines_branch_takes_a_click_while_a_request_starts() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.branches.status_text().as_deref() == Some("main")
+    });
+    h.run_steps(2);
+    let pos = h.get_by_label("main").rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    assert!(h.state().opened().ws.idle(), "idle at the press");
+    h.event(button(true));
+    h.step();
+    h.state_mut().opened_mut().ws.load_branches();
+    assert!(!h.state().opened().ws.idle(), "busy at the release");
+    h.event(button(false));
+    h.step();
+    shown(&mut h, "Search commands");
+}
 #[test]
 fn view_show_scrolls_to_every_part() {
     let _one = one_at_a_time();
