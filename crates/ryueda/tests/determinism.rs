@@ -3562,6 +3562,100 @@ fn the_board_crossing_search_is_bit_exact() {
     golden.finish();
 }
 
+/// Bands of lanes on the RP2040 (ryueda 24.B): round 2's seven nets under
+/// the QFN with free ends, and VBUS with N_JP6_2 across the board with
+/// their entries and exits, each a dry run's whole answer alike on one
+/// thread and eight, in a golden file of its own, release builds only.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn the_lanes_are_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/lanes.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/rp2040-round");
+    let id = rp2040_board::BOARD;
+    let free = [
+        "--dry-run",
+        "board",
+        "lanes",
+        id,
+        "--net",
+        "usb_dp",
+        "--net",
+        "usb_dm",
+        "--net",
+        "rail:vbus",
+        "--net",
+        "n_jp6_2",
+        "--net",
+        "run",
+        "--net",
+        "swdio",
+        "--net",
+        "swclk",
+        "--through",
+        "19.6,16.08",
+        "--through",
+        "29.3,16.08",
+        "--layer",
+        "bottom",
+        "--ends",
+        "free",
+        "--id",
+        "b",
+    ];
+    let ends = [
+        "--dry-run",
+        "board",
+        "lanes",
+        id,
+        "--net",
+        "rail:vbus",
+        "--from",
+        "J2/A4",
+        "--to",
+        "J6/1",
+        "--net",
+        "n_jp6_2",
+        "--from",
+        "JP6/2",
+        "--to",
+        "SW2/1@p2",
+        "--order",
+        "given",
+        "--through",
+        "10.75,13.0",
+        "--through",
+        "10.75,15.63",
+        "--through",
+        "29.3,15.63",
+        "--layer",
+        "bottom",
+        "--id",
+        "b",
+    ];
+    for (key, args) in [("board.lanes.free", &free[..]), ("board.lanes.ends", &ends)] {
+        let mut first: Option<Value> = None;
+        for threads in [1, 8] {
+            let at = dir.path().join(format!("{key}-t{threads}"));
+            copy_dir(&fixture, &at);
+            let v = ryueda(&at.join("board"), threads, args);
+            match &first {
+                None => first = Some(v),
+                Some(f) => assert_eq!(f, &v, "{key}: one thread against eight"),
+            }
+        }
+        golden.json(key, &first.unwrap());
+    }
+    golden.finish();
+}
+
 /// `board fanout` on the RP2040 (ryueda 17.C), in a golden file of its
 /// own and in release builds only: the board placed (76 writes) at one
 /// thread and eight, without the 450 of its routed replay.
