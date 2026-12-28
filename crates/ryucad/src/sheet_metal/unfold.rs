@@ -239,6 +239,7 @@ pub fn unfold(
             solids,
             (id, "unfold"),
             (&u.target, r.built),
+            &r.model,
             before,
             e,
         )

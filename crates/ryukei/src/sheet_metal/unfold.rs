@@ -239,7 +239,7 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
     }
     for (o, bend) in bends.iter().zip(&model.bends) {
         if o.length.is_some()
-            && let Some(face) = beside_end(b, bend)?
+            && let Some(&face) = beside_end(b, bend)?.first()
         {
             return Err(SheetMetalError::BendBlocked { bend: o.name, face });
         }
@@ -253,15 +253,15 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
     })
 }
 
-/// The least-named wall square to a bend's axis that faces back into the
-/// bend: material past the bend's end, welded to it where the bend is
+/// The walls square to a bend's axis that face back into the bend, by
+/// name: material past the bend's end, welded to it where the bend is
 /// still inside the sheet (what a chamfer or a notch shallower than the
 /// bend leaves there, #2243). Unfolding would have to tear it. Along such
 /// a wall's edge on one of the bend's cylinders, the cylinder's face runs
 /// off on the side the wall faces; from a bend's own end it runs off
 /// behind. Both directions are along the axis, so their product is ±1.
-fn beside_end(b: &Body, bend: &super::Bend) -> Result<Option<Name>, SheetMetalError> {
-    let mut found: Option<Name> = None;
+fn beside_end(b: &Body, bend: &super::Bend) -> Result<Vec<Name>, SheetMetalError> {
+    let mut found = std::collections::BTreeSet::new();
     for &n in &bend.walls {
         let w = face_named(b, n)?;
         let Some(wall) = shape::flat(b, w) else {
@@ -278,11 +278,22 @@ fn beside_end(b: &Body, bend: &super::Bend) -> Result<Option<Name>, SheetMetalEr
                     && into_face(b, fin).is_some_and(|d| d.dot(wall.normal.get()) > 0.5)
             });
             if faces_it {
-                found = Some(found.map_or(n, |m| m.min(n)));
+                found.insert(n);
             }
         }
     }
-    Ok(found)
+    Ok(found.into_iter().collect())
+}
+
+/// Every bend end an unfold would refuse as
+/// [`SheetMetalError::BendBlocked`] for material beside it, which names
+/// only the first: the bend and the wall facing back into it.
+pub fn blocked_ends(body: &Body, model: &SheetModel) -> Result<Vec<(Name, Name)>, Error> {
+    let mut out = Vec::new();
+    for bend in &model.bends {
+        out.extend(beside_end(body, bend)?.into_iter().map(|w| (bend.name, w)));
+    }
+    Ok(out)
 }
 
 /// The way into a cylinder's face from the middle of one of its fins: a

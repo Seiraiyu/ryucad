@@ -297,7 +297,15 @@ pub fn of(
             let key = crate::rebuild::op_key(&pid, &solid);
             s.job().check()?;
             let u = ryukei::sheet_metal::unfold(key, &built.body, &model, &spec).map_err(|e| {
-                super::unfold_refusal(&p, &solids, (&solid, "flat"), (&solid, &built), &r, e)
+                super::unfold_refusal(
+                    &p,
+                    &solids,
+                    (&solid, "flat"),
+                    (&solid, &built),
+                    &model,
+                    &r,
+                    e,
+                )
             })?;
             s.job().check()?;
             let body = crate::rebuild::finish(

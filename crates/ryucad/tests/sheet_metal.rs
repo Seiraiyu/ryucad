@@ -1719,7 +1719,8 @@ fn blocked(s: &mut Session) -> Result<Value, (String, Option<f64>)> {
         assert!(h.contains(", at p/body/"), "{h}");
         assert!(h.contains("--end-setback, --end-relief"), "{h}");
         let after = |text: &str| h.split_once(text).map(|(_, rest)| rest);
-        let flange = after("the end of flange ").unwrap();
+        assert!(h.contains("all in one edit"), "{h}");
+        let flange = after(" of flange ").unwrap();
         let deep = after("bend line, ").and_then(|r| r.split_once("mm in"));
         assert_eq!(deep.is_none(), h.contains("in one cut"), "{h}");
         (
@@ -1805,6 +1806,91 @@ fn a_blocked_bend_ends_hint_unfolds_the_part() {
         let got = area(blocked(&mut s).unwrap());
         assert!((got - want).abs() < 1e-6, "{got} against {want}");
     }
+}
+
+/// #2243: with both ends of a flange blocked, the hint names both, and
+/// following it unfolds the part, to the area worked out by hand: both set
+/// back in one edit, one after the other with the ends it says are set
+/// already, or both corners cut back.
+#[test]
+fn a_flange_blocked_at_both_ends_unfolds_by_its_hint() {
+    let (t, r, chamfer) = (2.0, 2.0, 10.0);
+    let outline = |deep: Option<f64>| {
+        let (a, b) = (chamfer, 200.0 - chamfer);
+        let mut pts = vec![[a, 0.0], [b, 0.0]];
+        if let Some(d) = deep {
+            pts.extend([[b, d], [b + d, d]]);
+        }
+        pts.extend([[200.0, a], [200.0, 150.0], [0.0, 150.0], [0.0, a]]);
+        if let Some(d) = deep {
+            pts.extend([[a - d, d], [a, d]]);
+        }
+        pts
+    };
+    let long = 200.0 - 2.0 * chamfer;
+    let strip = Q * (r + 0.35 * t) + 20.0 - (r + t);
+    let plate = 200.0 * 150.0 - chamfer * chamfer;
+    let area = |v: Value| v["loops"][0]["area_mm2"].as_f64().unwrap();
+    let hint = |s: &mut Session| {
+        let e = call(s, "flat.get", json!({"part": "p"})).unwrap_err();
+        assert_eq!(e.details["reason"], "bend_blocked", "{e:?}");
+        e.details["hint"].as_str().unwrap().to_owned()
+    };
+    // The vertices named between two texts of a hint.
+    let named = |h: &str, from: &str, to: &str| -> Vec<String> {
+        let rest = h.split_once(from).unwrap_or_else(|| panic!("{h}")).1;
+        let list = rest.split_once(to).unwrap_or_else(|| panic!("{h}")).0;
+        list.split(" and ").map(str::to_owned).collect()
+    };
+    let end = |v: &String| {
+        json!({"vertex": v, "setback": "6 mm",
+               "relief": {"kind": "rectangular", "width": "3 mm", "depth": "1 mm"}})
+    };
+    let edit = |s: &mut Session, ends: Vec<Value>| {
+        must(
+            s,
+            "feature.edit",
+            json!({"part": "p", "id": "front", "ends": ends}),
+        );
+    };
+    let want = plate + (long - 12.0) * (strip - (r + t)) - 2.0 * 3.0 * (r + t + 1.0);
+
+    let (_dir, mut s) = cornered(&outline(None), 0.0, t, [r, 0.0]);
+    let h = hint(&mut s);
+    assert!(h.contains("the ends of flange front's bend"), "{h}");
+    let both = named(&h, "bend, at ", ", where");
+    assert_eq!(both.len(), 2, "{h}");
+    edit(&mut s, both.iter().map(end).collect());
+    let got = area(blocked(&mut s).unwrap());
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
+
+    // One end alone, whichever: the hint then names the other, and the
+    // one set as set.
+    for first in &both {
+        edit(&mut s, vec![end(first)]);
+        let h = hint(&mut s);
+        assert!(h.contains("the end of flange front's bend"), "{h}");
+        let mut ends = named(&h, "bend, at ", ", where");
+        let set = named(&h, "the ends it sets already, ", ", since");
+        assert_eq!(&set, std::slice::from_ref(first), "{h}");
+        ends.extend(set);
+        assert_eq!(ends.len(), 2, "{h}");
+        edit(&mut s, ends.iter().map(end).collect());
+        let got = area(blocked(&mut s).unwrap());
+        assert!((got - want).abs() < 1e-6, "{got} against {want}");
+    }
+
+    // Both corners cut back as deep as the hint says.
+    let (_, deep) = {
+        let (_dir, mut s) = cornered(&outline(None), 0.0, t, [r, 0.0]);
+        blocked(&mut s).unwrap_err()
+    };
+    let deep = deep.unwrap();
+    assert_eq!(deep, r + t);
+    let (_dir, mut s) = cornered(&outline(Some(deep)), 0.0, t, [r, 0.0]);
+    let want = plate - deep * deep + long * (strip - (r + t));
+    let got = area(blocked(&mut s).unwrap());
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
 }
 
 /// #2243: with the next edge flanged too, at the same radius, a larger or

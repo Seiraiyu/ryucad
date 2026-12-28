@@ -316,10 +316,11 @@ fn with_bend_ends(err: Error, part: &Id, solid: &Id, ends: &[Name]) -> Error {
 }
 
 /// An unfold's `bend_blocked` (`e`, of `solid` as `built`) with what
-/// clears it, where a flange feature of `part` made the bend: the end of
-/// the flanged edge the blocking face stands at, and how deep the corner
+/// clears it, where a flange feature of `part` made the bend: every end of
+/// that feature's edges with material beside it, and how deep a corner
 /// would have to be cut back there, unless a flange runs another way and
-/// may share it (#2243). It gives no setback or relief
+/// may share it (#2243). An edit replaces all of a flange's end settings,
+/// so it lists the ends already set too. It gives no setback or relief
 /// to use: one that suits every sheet, corner and neighbouring flange
 /// isn't known without building the part. Any other refusal, and a bend
 /// no flange made, as [`refusal`] leaves it.
@@ -328,12 +329,13 @@ pub(crate) fn unfold_refusal(
     solids: &Solids,
     (id, ty): (&Id, &str),
     (solid, built): (&Id, &Built),
+    model: &ryukei::sheet_metal::SheetModel,
     before: &dyn Results,
     e: ryukei::Error,
 ) -> Error {
     let hint = match &e {
-        ryukei::Error::InvalidSheetMetal(S::BendBlocked { bend, face }) => {
-            blocked_hint(part, solids, built, before, *bend, *face)
+        ryukei::Error::InvalidSheetMetal(S::BendBlocked { bend, .. }) => {
+            blocked_hint(part, solids, built, model, before, *bend)
         }
         _ => None,
     };
@@ -348,34 +350,47 @@ fn blocked_hint(
     part: &Part,
     solids: &Solids,
     built: &Built,
+    model: &ryukei::sheet_metal::SheetModel,
     before: &dyn Results,
     bend: Name,
-    face: Name,
 ) -> Option<String> {
     let o = built.origins.get(&bend.to_string())?;
     let id = Id::parse(o["feature"].as_str()?, "feature").ok()?;
     let f = part.features.get(&id)?.as_ref().ok()?.flange()?;
     let r = resolve(part, solids, &id, f, before).ok()?;
-    let x = r
-        .flanges
-        .iter()
-        .find(|x| o["flange_of"] == x.edge.to_string())?;
-    // The end of the flanged edge nearer the blocking face, a plane square
-    // to the edge at the bend's end.
-    let EntityId::Face(blocking) = built.body.by_name(face)? else {
-        return None;
+    // The flange of the feature that made a bend.
+    let of = |bend: Name| {
+        let o = built.origins.get(&bend.to_string())?;
+        r.flanges
+            .iter()
+            .find(|x| o["feature"] == id.as_str() && o["flange_of"] == x.edge.to_string())
     };
-    let plane = built.body.surface(built.body.face(blocking)?.surface)?;
-    let EntityId::Edge(edge) = r.built.body.by_name(x.edge)? else {
-        return None;
+    let x = of(bend)?;
+    // The end of a flanged edge nearer a blocking face, a plane square to
+    // the edge at the bend's end.
+    let vertex = |bend: Name, face: Name| {
+        let EntityId::Face(blocking) = built.body.by_name(face)? else {
+            return None;
+        };
+        let plane = built.body.surface(built.body.face(blocking)?.surface)?;
+        let EntityId::Edge(edge) = r.built.body.by_name(of(bend)?.edge)? else {
+            return None;
+        };
+        let edge = r.built.body.edge(edge)?;
+        let ends = [
+            r.built.body.vertex(edge.start)?,
+            r.built.body.vertex(edge.end)?,
+        ];
+        let [d0, d1] = ends.map(|v| plane.project(v.point).point.distance(v.point));
+        Some(ends[usize::from(d1 < d0)].name)
     };
-    let edge = r.built.body.edge(edge)?;
-    let ends = [
-        r.built.body.vertex(edge.start)?,
-        r.built.body.vertex(edge.end)?,
-    ];
-    let [d0, d1] = ends.map(|v| plane.project(v.point).point.distance(v.point));
-    let vertex = ends[usize::from(d1 < d0)].name;
+    let mut blocked: Vec<Name> = ryukei::sheet_metal::blocked_ends(&built.body, model)
+        .ok()?
+        .into_iter()
+        .filter_map(|(bend, face)| vertex(bend, face))
+        .collect();
+    blocked.sort();
+    blocked.dedup();
     let t = ryukei::sheet_metal::recognize_with(
         &r.built.body,
         &SheetOptions::default(),
@@ -414,9 +429,28 @@ fn blocked_hint(
             mm_up((deep * 1e9).round() as u64)
         )
     };
+    let list = |names: &[Name]| {
+        names
+            .iter()
+            .map(|v| format!("{}/{}/{v}", part.id, r.target))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let mut set: Vec<Name> = f.ends.iter().map(|e| e.vertex.name).collect();
+    set.retain(|v| !blocked.contains(v));
+    let set = if set.is_empty() {
+        String::new()
+    } else {
+        format!(" with the ends it sets already, {}", list(&set))
+    };
+    let (ends, those, corners) = match blocked.len() {
+        0 => return None,
+        1 => ("end", "that end with a relief", "that corner"),
+        _ => ("ends", "those ends with reliefs", "those corners"),
+    };
     Some(format!(
-        "the plate keeps material beside the end of flange {id}'s bend, at {}/{}/{vertex}, where the face named faces the bend: set the flange back at that end with a relief (--end-setback, --end-relief), or cut that corner back to the bend line{deep}",
-        part.id, r.target,
+        "the plate keeps material beside the {ends} of flange {id}'s bend, at {}, where it faces the bend: set the flange back at {those} (--end-setback, --end-relief), all in one edit{set}, since an edit replaces every end setting of the flange, or cut {corners} back to the bend line{deep}",
+        list(&blocked),
     ))
 }
 
