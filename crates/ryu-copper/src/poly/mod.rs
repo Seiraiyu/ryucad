@@ -293,6 +293,30 @@ fn bad_meeting(a: Point, b: Point, c: Point, d: Point) -> bool {
 /// Twice a ring's signed area, exactly: positive counterclockwise.
 pub fn area2(r: &[Point]) -> i128 {
     let n = r.len();
+    let Some(&o) = r.first() else { return 0 };
+    // From the first point, which moves nothing of a closed ring's sum and
+    // keeps a board's crosses in 64 bits; wide where a side doesn't fit.
+    let short = |p: Point| {
+        let (x, y) = (p.x.checked_sub(o.x)?, p.y.checked_sub(o.y)?);
+        let fits = |v: i64| i32::try_from(v).is_ok();
+        (fits(x) && fits(y)).then_some((x, y))
+    };
+    let mut sum = 0i128;
+    let mut a = (0, 0);
+    for p in &r[1..] {
+        let Some(b) = short(*p) else {
+            return area2_wide(r);
+        };
+        sum += i128::from(a.0 * b.1 - b.0 * a.1);
+        a = b;
+    }
+    debug_assert!(n > 64 || sum == area2_wide(r));
+    sum
+}
+
+/// [`area2`] of any coordinates.
+fn area2_wide(r: &[Point]) -> i128 {
+    let n = r.len();
     (0..n)
         .map(|k| {
             let (a, b) = (r[k], r[(k + 1) % n]);

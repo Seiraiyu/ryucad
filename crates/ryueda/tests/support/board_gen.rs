@@ -181,6 +181,23 @@ pub enum Fault {
     /// holds two, under a most of one a net (ryueda 16.G:
     /// testpoint_extra).
     TpExtra(usize),
+    /// Part `n` turned a further 90° in its row (ryueda 16.H:
+    /// pcb_rotation_mixed).
+    LintRotated(usize),
+    /// Part `n` moved 50 µm along its row, off the placement grid (ryueda
+    /// 16.H: pcb_off_grid).
+    LintOffGrid(usize),
+    /// Connection `n` (straight, in the first row) out, 1 mm off its row,
+    /// along and back by right angles (ryueda 16.H: pcb_right_angle).
+    LintRightAngle(usize),
+    /// Part `n`'s designator shown 3 mm further off than [`ABOVE`] (ryueda
+    /// 16.H: pcb_designator_far).
+    LintDesignatorFar(usize),
+    /// Connection `n` (straight, in the first row) 2.5 mm off its row and
+    /// back by blunt corners: twice as long as straight, where `lint.json`
+    /// allows 1.9 and the connections by vias take 1.8 (ryueda 16.H:
+    /// pcb_detour).
+    LintDetour(usize),
 }
 
 /// Where [`Fault::Neck`]'s slot crosses the board: half a pitch right of
@@ -345,7 +362,14 @@ impl Spec {
     /// Part `n`'s placement file: a bottom part is mirrored, and turned a
     /// further half turn so its pads stay where the top part's were.
     fn placement(&self, n: usize) -> Value {
-        let (at, rot) = self.place(n);
+        let (mut at, mut rot) = self.place(n);
+        // ryueda 16.H: the part alone, its routes left as they were.
+        if self.fault == Some(Fault::LintRotated(n)) {
+            rot = (rot + 90_000) % 360_000;
+        }
+        if self.fault == Some(Fault::LintOffGrid(n)) {
+            at.0 += 50 * UM;
+        }
         let mut v = if self.bottom(n) || self.fault == Some(Fault::Flip(n)) {
             json!({"at": [at.0, at.1], "rotation_mdeg": (rot + 180_000) % 360_000, "side": "bottom"})
         } else {
@@ -373,6 +397,9 @@ impl Spec {
             }
             Some(Fault::RefTurned(f)) if f == n => {
                 Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(180_000)}))
+            }
+            Some(Fault::LintDesignatorFar(f)) if f == n => {
+                Some(json!({"at": [0, ABOVE + 3 * MM], "rotation_mdeg": reading(0)}))
             }
             _ if self.designators => Some(json!({"at": [0, ABOVE], "rotation_mdeg": reading(0)})),
             _ => None,
@@ -1007,6 +1034,33 @@ pub fn write(dir: &Path, s: &Spec) {
                 );
                 legs.clear();
             }
+            Some(Fault::LintRightAngle(f) | Fault::LintDetour(f)) if f == n => {
+                let detour = s.fault == Some(Fault::LintDetour(n));
+                // Off the row's outer side, where nothing runs.
+                let (up, lean) = if detour {
+                    (-2_500 * UM, 400 * UM)
+                } else {
+                    (-MM, 0)
+                };
+                let out = 800 * UM;
+                let points = [
+                    along(0, 0),
+                    along(out, 0),
+                    along(out + lean, up),
+                    along(span - out - lean, up),
+                    along(span - out, 0),
+                    along(span, 0),
+                ];
+                legs = points.windows(2).map(|w| ("top", w[0], w[1])).collect();
+                if detour {
+                    put(
+                        dir,
+                        "boards/main/lint.json",
+                        ryueda::board::lint::KIND,
+                        json!({"params": {"pcb_detour": {"ratio_max": 1900}}}),
+                    );
+                }
+            }
             Some(Fault::CornerEntry(f)) if f == n => {
                 // Out through the pad's corner (280 µm by 310 µm from its
                 // centre), along, and back at 45°.
@@ -1246,6 +1300,71 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
         .collect()
 }
 
+/// Copper of no net and holes of ryueda 25.B on board `b`: a drawing on
+/// copper `layer` near `(x, y)` (a line, a filled box or a text), or a
+/// plated hole there with a ring, a tented ring or no ring; or one of
+/// either taken away. IDs are few, so a drawing is often another's edit.
+pub fn unnetted(
+    files: &mut BTreeMap<String, Vec<u8>>,
+    b: &str,
+    (x, y): (i64, i64),
+    layer: &str,
+    r: &mut u64,
+) {
+    let (x, y) = (
+        x + (next(r) % (2 * MM) as u64) as i64 - MM,
+        y + (next(r) % (2 * MM) as u64) as i64 - MM,
+    );
+    let kind = next(r) % 6;
+    let (dir, id) = if kind < 3 {
+        ("drawings", "art")
+    } else {
+        ("holes", "bore")
+    };
+    let path = format!("boards/{b}/{dir}/{id}{}.json", next(r) % 3);
+    if files.contains_key(&path) && next(r).is_multiple_of(3) {
+        files.remove(&path);
+        return;
+    }
+    let (kind_of, format, mut v) = match kind {
+        0 => (
+            "ryueda.board-drawing",
+            1,
+            json!({"type": "line", "start": [x, y],
+            "end": [x + 2 * MM, y + MM], "width_nm": 200 * UM}),
+        ),
+        1 => (
+            "ryueda.board-drawing",
+            1,
+            json!({"type": "rect", "start": [x, y],
+            "end": [x + 2 * MM, y + MM], "fill": true, "width_nm": 0}),
+        ),
+        2 => (
+            "ryueda.board-drawing",
+            1,
+            json!({"type": "text", "at": [x, y], "text": "HO",
+            "size_nm": [MM, MM], "thickness_nm": 150 * UM}),
+        ),
+        3 => ("ryueda.hole", 3, json!({"pad_nm": 900 * UM})),
+        4 => (
+            "ryueda.hole",
+            4,
+            json!({"pad_nm": 900 * UM, "tented": true}),
+        ),
+        _ => ("ryueda.hole", 4, json!({})),
+    };
+    if kind < 3 {
+        v["layer"] = json!(layer);
+    } else {
+        v["at"] = json!([x, y]);
+        v["drill_nm"] = json!(500 * UM);
+        v["plated"] = json!(true);
+    }
+    v["kind"] = json!(kind_of);
+    v["format"] = json!(format);
+    files.insert(path, ryueda::canonical::to_string(&v).into_bytes());
+}
+
 /// One seeded edit of a generated board's files (ryueda 7.E): `kind`
 /// picks a track added (0), moved (1) or removed (2), a part moved (3) or
 /// turned (4), a via added or removed (5), or a pour added or its least
@@ -1264,7 +1383,17 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// asked for by name): a part flipped to the other side where it is; a
 /// room added round a part (for `R*`, strict or not), moved, or deleted;
 /// or, where the parts are jumpers, a component's jumper state set or
-/// cleared (a design edit). Nothing to edit leaves the files as they are.
+/// cleared (a design edit). Or what board lint judges (ryueda 16.H; 16,
+/// drawn only when asked for by name): a track's middle drawn as square
+/// teeth 3 mm deep, or a designator shown 5 mm off its part. Or what a rule
+/// may read besides copper and parts (ryueda 16.H; 17, drawn only when
+/// asked for by name): a hole put on a track or a part, or taken away; a
+/// stackup's core made thicker; the board's rules or its lint settings
+/// changed; or a pour's, placement's, track's or the rules' file deleted by
+/// hand. Or ryueda 25.B's copper of no net (18, likewise by name): a
+/// drawing put on a copper layer over a track or a part, moved there or
+/// deleted; or a plated hole added with a ring, a tented ring or none, or
+/// deleted. Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -1494,6 +1623,178 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
                 json!({"net": v["net"], "layer": v["layer"], "width_nm": v["width_nm"],
                        "points": [[at.0, at.1], [end.0, end.1]]}),
             );
+        }
+        16 => {
+            let shown: Vec<String> = under(files, "placements")
+                .into_iter()
+                .filter(|p| json_of(files, p)["fields"]["reference"].is_object())
+                .collect();
+            if next(r).is_multiple_of(2)
+                && let Some(pl) = pick(&shown, r)
+            {
+                let mut v = json_of(files, &pl);
+                v["fields"]["reference"]["at"] = json!([0, ABOVE + 5 * MM]);
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                put_in(files, &pl, "ryueda.placement", v);
+                return;
+            }
+            let Some(t) = pick(&tracks, r) else { return };
+            let mut v = json_of(files, &t);
+            let Some(pts) = v["points"].as_array().cloned() else {
+                return;
+            };
+            if pts.len() < 2 {
+                return;
+            }
+            let at = |p: &Value| (p[0].as_i64().unwrap(), p[1].as_i64().unwrap());
+            let (a, b) = (at(&pts[0]), at(&pts[pts.len() - 1]));
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            // Along the axis it runs most on, so its corners are square.
+            let flat = dx.abs() >= dy.abs();
+            let len = if flat { dx } else { dy };
+            if len.abs() < 500 * UM {
+                return;
+            }
+            let deep = if next(r).is_multiple_of(2) {
+                3 * MM
+            } else {
+                -3 * MM
+            };
+            let q = |along: i64, off: i64| {
+                if flat {
+                    json!([a.0 + along, a.1 + off])
+                } else {
+                    json!([a.0 + off, a.1 + along])
+                }
+            };
+            let mut out = vec![pts[0].clone()];
+            for k in [0, 2] {
+                let (x, y) = (len * (k + 1) / 5, len * (k + 2) / 5);
+                out.extend([q(x, 0), q(x, deep), q(y, deep), q(y, 0)]);
+            }
+            out.push(pts[pts.len() - 1].clone());
+            v["points"] = json!(out);
+            v.as_object_mut().unwrap().remove("format");
+            v.as_object_mut().unwrap().remove("kind");
+            put_in(files, &t, "ryueda.track", v);
+        }
+        18 => {
+            let at = if next(r).is_multiple_of(2) {
+                pick(&tracks, r).map(|t| json_of(files, &t)["points"][0].clone())
+            } else {
+                pick(&under(files, "placements"), r).map(|p| json_of(files, &p)["at"].clone())
+            };
+            let Some(at) = at else { return };
+            let (x, y) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+            let layer = match next(r) % s.layers.max(2) as u64 {
+                0 => "copper.top".to_owned(),
+                l if l + 1 == s.layers.max(2) as u64 => "copper.bottom".to_owned(),
+                l => format!("copper.in{l}"),
+            };
+            unnetted(files, "main", (x, y), &layer, r);
+        }
+        17 => {
+            let bare = |mut v: Value| {
+                let o = v.as_object_mut().unwrap();
+                o.remove("format");
+                o.remove("kind");
+                v
+            };
+            match next(r) % 6 {
+                0 | 1 => {
+                    let holes = under(files, "holes");
+                    if next(r).is_multiple_of(3)
+                        && let Some(h) = pick(&holes, r)
+                    {
+                        files.remove(&h);
+                        return;
+                    }
+                    let at = if next(r).is_multiple_of(2) {
+                        pick(&tracks, r).map(|t| json_of(files, &t)["points"][0].clone())
+                    } else {
+                        pick(&under(files, "placements"), r)
+                            .map(|p| json_of(files, &p)["at"].clone())
+                    };
+                    let Some(at) = at else { return };
+                    let (x, y) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+                    let mut hole = json!({"at": [x + shift(r, MM / 2), y + shift(r, MM / 2)],
+                        "drill_nm": 600 * UM});
+                    if next(r).is_multiple_of(2) {
+                        hole["plated"] = json!(true);
+                        hole["pad_nm"] = json!(MM);
+                    }
+                    let id = format!("h{}", next(r) % 100_000);
+                    put_in(
+                        files,
+                        &format!("boards/main/holes/{id}.json"),
+                        "ryueda.hole",
+                        hole,
+                    );
+                }
+                2 => {
+                    let mut v = bare(json_of(files, "boards/main/board.json"));
+                    if !v["stackup"].is_object() {
+                        let st = ryueda::board::stackup::even(
+                            &ryueda::board::preset::JLC_2L,
+                            s.layers.max(2),
+                        );
+                        v["stackup"] = serde_json::to_value(st.unwrap()).unwrap();
+                    }
+                    let l = v["stackup"]["layers"]
+                        .as_array_mut()
+                        .unwrap()
+                        .iter_mut()
+                        .find(|l| l["kind"] == "dielectric")
+                        .unwrap();
+                    l["thickness_nm"] = json!(l["thickness_nm"].as_i64().unwrap() + 50 * UM);
+                    put_in(files, "boards/main/board.json", "ryueda.board", v);
+                }
+                3 => {
+                    let path = "boards/main/rules.json";
+                    let mut v = if files.contains_key(path) {
+                        bare(json_of(files, path))
+                    } else {
+                        json!({})
+                    };
+                    let um = 100 + 50 * (next(r) % 5) as i64;
+                    v["defaults"]["clearance_nm"] = json!(um * UM);
+                    put_in(files, path, "ryueda.board-rules", v);
+                }
+                4 => {
+                    let path = "boards/main/lint.json";
+                    if files.remove(path).is_none() {
+                        // The first length of each rule, halved.
+                        let mut params = serde_json::Map::new();
+                        for l in ryueda::board::lint::RULES {
+                            if let Some(p) = l.params.iter().find(|p| p.unit == "nm") {
+                                params.insert(
+                                    l.rule.code.to_owned(),
+                                    json!({p.name: (p.default / 2).max(p.min)}),
+                                );
+                            }
+                        }
+                        put_in(
+                            files,
+                            path,
+                            ryueda::board::lint::KIND,
+                            json!({"params": params}),
+                        );
+                    }
+                }
+                _ => {
+                    let from = match next(r) % 4 {
+                        0 => under(files, "pours"),
+                        1 => under(files, "placements"),
+                        2 => tracks,
+                        _ => vec!["boards/main/rules.json".to_owned()],
+                    };
+                    if let Some(f) = pick(&from, r) {
+                        files.remove(&f);
+                    }
+                }
+            }
         }
         15 => match next(r) % 3 {
             0 => {

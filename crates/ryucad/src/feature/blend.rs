@@ -589,7 +589,40 @@ fn blend_error(
     {
         err = err.with("hint", format!("{}/{solid}/{at}: {hint}", part.id));
     }
+    if let ryukei::Error::InvalidBlend(B::Unsupported { at }) = &e
+        && let Some((b, _)) = listed.iter().find(|(b, _)| b.edge == *at)
+        && let ryukei::blend::BlendKind::Fillet { radius } = b.kind
+        && let Some(hint) = short_span_hint(built, *at, radius, "radius")
+    {
+        err = err.with(
+            "hint",
+            format!(
+                "{}/{solid}/{at}: {hint}. Or leave this edge out of the fillet",
+                part.id
+            ),
+        );
+    }
     err
+}
+
+/// What to say of `edge` refused to a fillet or an offset of `size` (the
+/// `what` an agent might try to change) because its own curve has a piece
+/// too short to round along (ryukei 38.B, #1952), as an imported spline
+/// with two points almost together has. `None` for any other edge, and
+/// where the edge bends as tightly as `size` besides.
+pub(crate) fn short_span_hint(built: &Built, edge: Name, size: f64, what: &str) -> Option<String> {
+    let Some(EntityId::Edge(x)) = built.body.by_name(edge) else {
+        return None;
+    };
+    let short = ryukei::blend::short_span(&built.body, x, size)?;
+    Some(format!(
+        "this edge's curve has a piece only {} mm long, too short to round along at {} mm; \
+         changing the {what} is unlikely to help. If the part is imported, export it again \
+         with that curve simplified (no two of its points that close together); otherwise \
+         change the feature that makes the curve",
+        mm(short),
+        mm(size)
+    ))
 }
 
 /// The kink a blend takes as tangent, times its size: the kernel's touch

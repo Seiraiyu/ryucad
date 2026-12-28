@@ -68,7 +68,14 @@ pub struct Seen {
     pub pdm: Option<(String, BTreeMap<String, serde_json::Value>)>,
     /// Each board's revision and findings last told (ryueda 7.E): told
     /// again when its findings move.
-    pub boards: BTreeMap<String, (String, Vec<crate::board::drc::Finding>)>,
+    pub boards: BTreeMap<
+        String,
+        (
+            String,
+            Vec<crate::board::drc::Finding>,
+            Option<crate::board::lint::Sums>,
+        ),
+    >,
     /// Each comment's hash last told (ryueda 19.A), by ID; `None` until
     /// the first look.
     pub comments: Option<BTreeMap<String, String>>,

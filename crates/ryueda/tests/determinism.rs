@@ -601,6 +601,12 @@ fn boards(golden: &mut Golden, at: &Path) {
     golden.got.insert("board.breakout.top.png".into(), png);
     golden.got.insert("board.breakout.bottom.svg".into(), svg);
     golden.json("board.breakout.drc", &drc);
+    board_lint(
+        golden,
+        "breakout",
+        &at.join("t1/board"),
+        breakout_board::BOARD,
+    );
     golden.json("board.breakout.layout", &layout);
     golden.json("board.breakout.islands", &islands);
     for (name, hash) in exported {
@@ -1108,6 +1114,7 @@ fn buck_board(golden: &mut Golden, at: &Path) {
         golden.got.insert(format!("board.buck.{name}"), hash);
     }
     golden.json("board.buck.drc", &drc);
+    board_lint(golden, "buck", &at.join("t1/board"), buck_board::BOARD);
     golden.json("board.buck.layout", &layout);
     golden.json("board.buck.islands", &islands);
     for (name, hash) in exported {
@@ -1935,12 +1942,36 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         golden.got.insert(format!("{key}.{name}"), hash);
     }
     golden.json(&format!("{key}.drc"), &drc);
+    if !searched {
+        board_lint(golden, "rp2040", &at.join("t1/board"), id);
+    }
     golden.json(&format!("{key}.layout"), &layout);
     golden.json(&format!("{key}.islands"), &islands);
     golden.json(&format!("{key}.length"), &extra["length"]);
     golden.json(&format!("{key}.pairs"), &extra["pairs"]);
     for (name, hash) in exported {
         golden.got.insert(format!("{key}.export.{name}"), hash);
+    }
+}
+
+/// The board's lint (ryueda 16.H) as `board.lint.<key>`, one thread and
+/// eight alike: every finding, priced, and its score.
+fn board_lint(golden: &mut Golden, key: &str, board: &Path, id: &str) {
+    let [one, eight] = [1, 8].map(|t| ryueda(board, t, &["board", "lint", id]));
+    assert_eq!(one, eight, "one thread and eight");
+    let mut one = one;
+    if let Some(o) = one.as_object_mut() {
+        o.remove("revision");
+        o.remove("schema");
+    }
+    golden.json(&format!("board.lint.{key}"), &one);
+    if key == "buck" {
+        let why = ryueda(
+            board,
+            1,
+            &["board", "lint", id, "--explain", "pcb_decap_far"],
+        );
+        golden.json("board.lint.explain.pcb_decap_far", &why);
     }
 }
 

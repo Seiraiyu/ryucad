@@ -43,6 +43,10 @@ pub struct Sheet {
     pub copper: Polygons,
     /// Conductance per square, S (copper thickness over resistivity).
     pub g_square: f64,
+    /// A corner of the mesh's cells; the copper's own box's least without
+    /// one. A part of a layer's copper meshed from the whole's corner has
+    /// the whole's cells.
+    pub origin: Option<Point>,
 }
 
 /// A track: its centreline, width and its copper's conductance per square.
@@ -146,6 +150,8 @@ struct Grid {
     nx: usize,
     ny: usize,
     node: Vec<Option<u32>>,
+    /// Its first node: a grid's follow one another in its cells' order.
+    first: u32,
 }
 
 struct Net {
@@ -206,29 +212,29 @@ fn len(a: Point, b: Point) -> f64 {
 }
 
 /// Which of a row's `nx` cell centres (`x0 + i·h`, at `y`) the rings'
-/// `edges` hold, exactly, by their winding number: the edges crossing the
-/// row (half-open in y), each centre judged against each by the sign of
-/// an integer cross product.
+/// `edges` hold, exactly, by their winding number: each edge crossing the
+/// row (half-open in y) winds round the centres left of where it crosses,
+/// counted by integer division.
 fn row(edges: &[(Point, Point)], y: i64, x0: i64, h: i64, nx: usize) -> Vec<bool> {
-    let crossing: Vec<&(Point, Point)> = edges
+    // How the winding changes from one centre to the next.
+    let mut step = vec![0i32; nx + 1];
+    for (a, b) in edges.iter().filter(|(a, b)| (a.y <= y) != (b.y <= y)) {
+        // It crosses at `a.x + along / rise`, `rise` positive.
+        let s = if b.y > a.y { 1 } else { -1 };
+        let rise = i128::from((b.y - a.y).abs());
+        let along = i128::from(s) * i128::from(b.x - a.x) * i128::from(y - a.y);
+        let span = i128::from(h) * rise;
+        let past = along - i128::from(x0 - a.x) * rise;
+        // The least `i` whose centre isn't left of it.
+        let left = (past + span - 1).div_euclid(span).clamp(0, nx as i128) as usize;
+        step[0] += s;
+        step[left] -= s;
+    }
+    let mut w = 0;
+    step[..nx]
         .iter()
-        .filter(|(a, b)| (a.y <= y) != (b.y <= y))
-        .collect();
-    (0..nx)
-        .map(|i| {
-            let x = x0 + i as i64 * h;
-            let mut w = 0i32;
-            for (a, b) in &crossing {
-                // The crossing lies right of x when the point is left of
-                // an upward edge (right of a downward one).
-                let cross = i128::from(b.x - a.x) * i128::from(y - a.y)
-                    - i128::from(b.y - a.y) * i128::from(x - a.x);
-                if b.y > a.y && cross > 0 {
-                    w += 1;
-                } else if b.y < a.y && cross < 0 {
-                    w -= 1;
-                }
-            }
+        .map(|s| {
+            w += s;
             w != 0
         })
         .collect()
@@ -255,8 +261,14 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
     };
     for s in &p.sheets {
         let Some(b) = s.copper.bounds() else { continue };
-        let nx = ((b.max.x - b.min.x) / h + 1).max(1) as usize;
-        let ny = ((b.max.y - b.min.y) / h + 1).max(1) as usize;
+        let from =
+            |least: i64, o: Option<i64>| o.map_or(least, |o| least - (least - o).rem_euclid(h));
+        let at = Point::new(
+            from(b.min.x, s.origin.map(|o| o.x)),
+            from(b.min.y, s.origin.map(|o| o.y)),
+        );
+        let nx = ((b.max.x - at.x) / h + 1).max(1) as usize;
+        let ny = ((b.max.y - at.y) / h + 1).max(1) as usize;
         if nx.saturating_mul(ny) > p.max_nodes.saturating_mul(4) {
             return Err(PiError::CapExceeded {
                 nodes: nx * ny,
@@ -270,26 +282,28 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
             .flat_map(|p| p.rings())
             .flat_map(|r| (0..r.len()).map(move |k| (r[k], r[(k + 1) % r.len()])))
             .collect();
-        let rows: Vec<Vec<bool>> = (0..ny)
-            .into_par_iter()
-            .map(|j| {
-                row(
-                    &edges,
-                    b.min.y + j as i64 * h + h / 2,
-                    b.min.x + h / 2,
-                    h,
-                    nx,
-                )
-            })
+        // Each row's edges: those crossing it, half-open as `row` asks.
+        let mut on: Vec<Vec<(Point, Point)>> = vec![Vec::new(); ny];
+        let y0 = at.y + h / 2;
+        for e in &edges {
+            let (lo, hi) = (e.0.y.min(e.1.y), e.0.y.max(e.1.y));
+            // The least row at or over `y`.
+            let least = |y: i64| (y - y0 + h - 1).div_euclid(h).clamp(0, ny as i64) as usize;
+            for r in &mut on[least(lo)..least(hi)] {
+                r.push(*e);
+            }
+        }
+        let rows: Vec<Vec<bool>> = on
+            .par_iter()
+            .enumerate()
+            .map(|(j, edges)| row(edges, y0 + j as i64 * h, at.x + h / 2, h, nx))
             .collect();
         let mut node = vec![None; nx * ny];
+        let first = net.nodes.len() as u32;
         for (j, row) in rows.iter().enumerate() {
             for (i, inside) in row.iter().enumerate() {
                 if *inside {
-                    let c = Point::new(
-                        b.min.x + i as i64 * h + h / 2,
-                        b.min.y + j as i64 * h + h / 2,
-                    );
+                    let c = Point::new(at.x + i as i64 * h + h / 2, at.y + j as i64 * h + h / 2);
                     node[j * nx + i] = Some(net.add(s.layer, c));
                     if net.nodes.len() > p.max_nodes {
                         return Err(PiError::CapExceeded {
@@ -317,11 +331,12 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
         }
         net.grids.push(Grid {
             layer: s.layer,
-            x0: b.min.x,
-            y0: b.min.y,
+            x0: at.x,
+            y0: at.y,
             nx,
             ny,
             node,
+            first,
         });
     }
     let mut strip_edges = vec![Vec::new(); p.strips.len()];
@@ -388,7 +403,11 @@ fn build(p: &Problem) -> Result<(Net, Vec<Vec<usize>>, BarrelEdges), PiError> {
 /// distances ([`Paths::distance`]).
 pub struct Paths {
     net: Net,
-    adj: Vec<Vec<(u32, f64)>>,
+    /// Each grid node's cell in its grid.
+    cell: Vec<u32>,
+    /// The strips' and barrels' ways, by node. A grid's are its cells'
+    /// neighbours, looked up as a search comes to them.
+    ways: BTreeMap<u32, Vec<(u32, f64)>>,
     reach: i64,
 }
 
@@ -398,44 +417,11 @@ impl Paths {
     /// span (the caller's depths). `None` when the copper can't be meshed.
     pub fn new(p: &Problem, barrel_nm: &[Vec<f64>]) -> Option<Paths> {
         let (net, strip_edges, barrel_edges) = build(p).ok()?;
-        let n = net.nodes.len();
-        let mut adj: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+        let mut ways: BTreeMap<u32, Vec<(u32, f64)>> = BTreeMap::new();
         let mut push = |x: u32, y: u32, d: f64| {
-            adj[x as usize].push((y, d));
-            adj[y as usize].push((x, d));
+            ways.entry(x).or_default().push((y, d));
+            ways.entry(y).or_default().push((x, d));
         };
-        let h = net.cell as f64;
-        for g in &net.grids {
-            for j in 0..g.ny {
-                for i in 0..g.nx {
-                    let Some(c) = g.node[j * g.nx + i] else {
-                        continue;
-                    };
-                    let at = |di: usize, dj: usize| -> Option<u32> {
-                        let (ii, jj) = (i + di, j + dj);
-                        (ii < g.nx && jj < g.ny)
-                            .then(|| g.node[jj * g.nx + ii])
-                            .flatten()
-                    };
-                    if let Some(r) = at(1, 0) {
-                        push(c, r, h);
-                    }
-                    if let Some(u) = at(0, 1) {
-                        push(c, u, h);
-                    }
-                    if let Some(d) = at(1, 1) {
-                        push(c, d, h * std::f64::consts::SQRT_2);
-                    }
-                    if i > 0
-                        && let Some(d) = (j + 1 < g.ny)
-                            .then(|| g.node[(j + 1) * g.nx + i - 1])
-                            .flatten()
-                    {
-                        push(c, d, h * std::f64::consts::SQRT_2);
-                    }
-                }
-            }
-        }
         for es in &strip_edges {
             for e in es {
                 let (x, y, _) = net.edges[*e];
@@ -452,16 +438,64 @@ impl Paths {
                 push(x, y, d);
             }
         }
+        let cell = net
+            .grids
+            .iter()
+            .flat_map(|g| {
+                g.node
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, n)| n.is_some())
+                    .map(|(k, _)| k as u32)
+            })
+            .collect();
         Some(Paths {
             net,
-            adj,
+            cell,
+            ways,
             reach: p.reach_nm,
         })
+    }
+
+    /// Each node a step from `u`, and how long the step is.
+    fn next(&self, u: u32, mut each: impl FnMut(u32, f64)) {
+        if let Some(&k) = self.cell.get(u as usize) {
+            let g = &self.net.grids[self.net.grids.partition_point(|g| g.first <= u) - 1];
+            let (i, j) = (k as usize % g.nx, k as usize / g.nx);
+            let h = self.net.cell as f64;
+            for jj in j.saturating_sub(1)..=(j + 1).min(g.ny - 1) {
+                for ii in i.saturating_sub(1)..=(i + 1).min(g.nx - 1) {
+                    if (ii, jj) == (i, j) {
+                        continue;
+                    }
+                    if let Some(v) = g.node[jj * g.nx + ii] {
+                        let slant = ii != i && jj != j;
+                        each(
+                            v,
+                            if slant {
+                                h * std::f64::consts::SQRT_2
+                            } else {
+                                h
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        for &(v, w) in self.ways.get(&u).into_iter().flatten() {
+            each(v, w);
+        }
     }
 
     /// The shortest way from tap `a` to the nearest of `to`, nanometres;
     /// `None` when no way joins them.
     pub fn distance(&self, a: Tap, to: &[Tap]) -> Option<f64> {
+        self.within(a, to, f64::INFINITY)
+    }
+
+    /// [`Paths::distance`], `None` past `most` too: the search goes no
+    /// farther.
+    pub fn within(&self, a: Tap, to: &[Tap], most: f64) -> Option<f64> {
         let n = self.net.nodes.len();
         let start = self.net.find(a.layer, a.at, self.reach)?;
         let mut goal = vec![false; n];
@@ -477,6 +511,9 @@ impl Paths {
         dist[start as usize] = 0.0;
         heap.push(std::cmp::Reverse((Ordered(0.0), start)));
         while let Some(std::cmp::Reverse((Ordered(d), u))) = heap.pop() {
+            if d > most {
+                return None;
+            }
             if done[u as usize] {
                 continue;
             }
@@ -484,13 +521,13 @@ impl Paths {
                 return Some(d);
             }
             done[u as usize] = true;
-            for &(v, w) in &self.adj[u as usize] {
+            self.next(u, |v, w| {
                 let nd = d + w;
                 if nd < dist[v as usize] {
                     dist[v as usize] = nd;
                     heap.push(std::cmp::Reverse((Ordered(nd), v)));
                 }
-            }
+            });
         }
         None
     }
@@ -873,6 +910,56 @@ mod tests {
         }
     }
 
+    /// [`super::row`] against each centre judged by each edge's side.
+    #[test]
+    fn a_row_holds_what_each_centres_winding_says() {
+        fn plain(edges: &[(Point, Point)], y: i64, x0: i64, h: i64, nx: usize) -> Vec<bool> {
+            let crossing: Vec<&(Point, Point)> = edges
+                .iter()
+                .filter(|(a, b)| (a.y <= y) != (b.y <= y))
+                .collect();
+            (0..nx)
+                .map(|i| {
+                    let x = x0 + i as i64 * h;
+                    let mut w = 0i32;
+                    for (a, b) in &crossing {
+                        // The crossing lies right of x when the point is left of
+                        // an upward edge (right of a downward one).
+                        let cross = i128::from(b.x - a.x) * i128::from(y - a.y)
+                            - i128::from(b.y - a.y) * i128::from(x - a.x);
+                        if b.y > a.y && cross > 0 {
+                            w += 1;
+                        } else if b.y < a.y && cross < 0 {
+                            w -= 1;
+                        }
+                    }
+                    w != 0
+                })
+                .collect()
+        }
+        let mut s = 7u64;
+        let mut draw = |n: i64| {
+            s = s
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (s >> 33) as i64 % n
+        };
+        for _ in 0..4000 {
+            let pts: Vec<Point> = (0..3 + draw(6))
+                .map(|_| Point::new(draw(25) - 12, draw(25) - 12))
+                .collect();
+            let edges: Vec<_> = (0..pts.len())
+                .map(|k| (pts[k], pts[(k + 1) % pts.len()]))
+                .collect();
+            let (y, x0, h) = (draw(27) - 13, draw(30) - 20, 1 + draw(4));
+            assert_eq!(
+                row(&edges, y, x0, h, 20),
+                plain(&edges, y, x0, h, 20),
+                "{edges:?} {y} {x0} {h}"
+            );
+        }
+    }
+
     #[test]
     fn a_track_drops_its_resistance_times_its_current() {
         // 20 mm of 0.5 mm track: 40 squares, R = 40/G.
@@ -958,6 +1045,7 @@ mod tests {
                 layer: 0,
                 copper: rect(0, 0, 10 * MM, 2 * MM),
                 g_square: G,
+                origin: None,
             });
             for (a, b) in [(-MM, MM / 10), (10 * MM + MM, 10 * MM - MM / 10)] {
                 p.strips.push(Strip {
@@ -1021,6 +1109,7 @@ mod tests {
             layer: 0,
             copper: rect(0, 0, 10 * MM, 10 * MM),
             g_square: G,
+            origin: None,
         });
         let d = distance(
             &q,

@@ -1,0 +1,1518 @@
+//! Board lint (ryueda 16.H, design 1360 phase 13): soft findings about a
+//! board's quality, each with its points, and the board's score, as the
+//! schematic's lint (`ryusch::lint`) scores sheets. The rules run inside
+//! DRC's check (so a live edit keeps their findings as it keeps DRC's) and
+//! are set apart from DRC's findings there; [`lint`] prices them under the
+//! board's preferences, `boards/<b>/lint.json`. DRC holds the hard rules;
+//! lint never fails `check` unless a preference makes a rule an error.
+
+pub mod cmd;
+pub(crate) mod currents;
+pub(crate) mod placement;
+pub(crate) mod planes;
+pub(crate) mod read;
+pub(crate) mod reference;
+pub(crate) mod routing;
+pub(crate) mod rows;
+pub(crate) mod silk;
+pub(crate) mod space;
+
+use crate::error::{Code, Error, Result};
+use crate::fault::Fault;
+use ryusch::lint::{Rule, Severity};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The board's lint preferences: `boards/<b>/lint.json`.
+pub const FILE: &str = "lint.json";
+pub const KIND: &str = "ryueda.board-lint";
+pub const FORMAT: u64 = 1;
+
+/// Parts the score's points are spread over, at the least (question 1895).
+pub const NORMALISE_PER: u32 = 10;
+
+/// A rule's threshold: its name, default, unit and range.
+#[derive(Clone, Copy, Debug)]
+pub struct Param {
+    pub name: &'static str,
+    pub default: i64,
+    /// `nm`, `per_mille`, `mdeg`, `count`, `celsius` or `flag`.
+    pub unit: &'static str,
+    pub min: i64,
+    pub max: i64,
+    pub what: &'static str,
+}
+
+/// A board lint rule: the schematic lint's shape and its thresholds.
+#[derive(Clone, Copy, Debug)]
+pub struct BoardRule {
+    pub rule: Rule,
+    pub params: &'static [Param],
+}
+
+impl BoardRule {
+    pub fn code(&self) -> &'static str {
+        self.rule.code
+    }
+
+    pub fn param(&self, name: &str) -> Option<&'static Param> {
+        self.params.iter().find(|p| p.name == name)
+    }
+}
+
+const MM: i64 = 1_000_000;
+
+const fn p(
+    name: &'static str,
+    default: i64,
+    unit: &'static str,
+    min: i64,
+    max: i64,
+    what: &'static str,
+) -> Param {
+    Param {
+        name,
+        default,
+        unit,
+        min,
+        max,
+        what,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+const fn r(
+    code: &'static str,
+    weight: i64,
+    unit: &'static str,
+    what: &'static str,
+    why: &'static str,
+    fix: &'static str,
+    evidence: &'static str,
+    params: &'static [Param],
+) -> BoardRule {
+    BoardRule {
+        rule: Rule {
+            code,
+            weight,
+            unit,
+            what,
+            why,
+            fix,
+            evidence,
+        },
+        params,
+    }
+}
+
+/// Every board lint rule, its default weight, unit and thresholds. Codes
+/// are stable and never reused.
+pub const RULES: [BoardRule; 27] = [
+    // Placement.
+    r(
+        "pcb_decap_far",
+        5,
+        "a capacitor",
+        "A decoupling capacitor's loop to the pin it serves (supply half and return half, as PI measures it) is past the lint limit.",
+        "A long loop is inductance between the pin and its charge: the capacitor stops decoupling at the frequencies it was placed for.",
+        "Move the capacitor beside its pin, with its ground via at its pad.",
+        "Design 1360: half PI's 10 mm `pi_decoupling_far` error, so lint warns before PI fails; the loop as ryueda 12.E measures it.",
+        &[p(
+            "loop_max_nm",
+            5 * MM,
+            "nm",
+            0,
+            100 * MM,
+            "The longest loop without points.",
+        )],
+    ),
+    r(
+        "pcb_idiom_apart",
+        3,
+        "a part",
+        "A schematic idiom's part (a pull resistor, a series termination, a crystal's load capacitor) far from the pad it serves.",
+        "The idiom works at its pin: a termination away from its driver, or load capacitors away from their crystal, add the trace they were meant to tame.",
+        "Move the part beside the pad it serves.",
+        "Design 1360; the schematic's idioms (ryusch::idiom) drawn at their pin, placed at it.",
+        &[
+            p(
+                "reach_nm",
+                5 * MM,
+                "nm",
+                0,
+                100 * MM,
+                "The farthest a pull or termination stands from its pad.",
+            ),
+            p(
+                "crystal_reach_nm",
+                3 * MM,
+                "nm",
+                0,
+                100 * MM,
+                "The farthest a crystal's load capacitor stands from the crystal.",
+            ),
+        ],
+    ),
+    r(
+        "pcb_rotation_mixed",
+        2,
+        "a part",
+        "A passive in a row turned unlike the row's most common rotation.",
+        "Rows read and assemble as one: a part turned differently is checked by eye on its own.",
+        "Turn it to the row's rotation.",
+        "Design 1360; assembly practice (IPC-7351's orientation guidance) keeps like parts alike.",
+        &[
+            p(
+                "row_tolerance_nm",
+                MM / 2,
+                "nm",
+                0,
+                10 * MM,
+                "How far across its line a part may sit and still be in the row.",
+            ),
+            p(
+                "row_gap_nm",
+                5 * MM,
+                "nm",
+                0,
+                50 * MM,
+                "The farthest gap along a row.",
+            ),
+        ],
+    ),
+    r(
+        "pcb_pin1_inconsistent",
+        2,
+        "a part",
+        "A part whose pin 1 or polarity pad lies in another quadrant than most parts of its footprint on its side.",
+        "An inspector checks polarity by pattern; a part turned against its kind is the one that gets fitted backwards.",
+        "Turn it so its marked pad lies where its kind's do.",
+        "Design 1360; IPC-7351's orientation guidance.",
+        &[],
+    ),
+    r(
+        "pcb_off_grid",
+        1,
+        "a part",
+        "A placement off the placement grid.",
+        "Off-grid parts misalign rows and make edits by hand awkward.",
+        "Move it onto the grid (`board place` snaps).",
+        "Design 1360; the board's placement grid (rules' placement_grid).",
+        &[p(
+            "imported",
+            0,
+            "flag",
+            0,
+            1,
+            "1 judges parts an import placed too.",
+        )],
+    ),
+    r(
+        "pcb_out_of_line",
+        1,
+        "a part",
+        "A row's part off the row's line by more than the placement grid.",
+        "A row a fraction out of line reads as a mistake.",
+        "Move it onto the row's line.",
+        "Design 1360.",
+        &[],
+    ),
+    r(
+        "pcb_connector_inward",
+        5,
+        "a connector",
+        "A connector away from the board's edge, or with its mating side facing in.",
+        "A cable must reach it past other parts, and its mating force bends the board's middle.",
+        "Move it to the edge with its mating side out.",
+        "Design 1360; enclosure practice.",
+        &[p(
+            "edge_max_nm",
+            2 * MM,
+            "nm",
+            0,
+            50 * MM,
+            "The farthest a connector's courtyard stands from the edge.",
+        )],
+    ),
+    r(
+        "pcb_crowded",
+        1,
+        "a cell",
+        "A 5 mm cell whose courtyards cover more than the share.",
+        "Crowded parts leave no room for rework, probing or routing.",
+        "Spread the parts.",
+        "Design 1360.",
+        &[
+            p("cell_nm", 5 * MM, "nm", MM, 50 * MM, "The cells' side."),
+            p(
+                "share_max",
+                600,
+                "per_mille",
+                0,
+                1000,
+                "The most of a cell courtyards cover.",
+            ),
+        ],
+    ),
+    r(
+        "pcb_access_blocked",
+        3,
+        "a part",
+        "Another part's courtyard close to a footprint's access keepout.",
+        "A tool, a plug or a finger needs more than the keepout's bare outline.",
+        "Move the other part away.",
+        "Design 1360; question 2459: the access keepouts (ryueda 16.E) are what a footprint declares.",
+        &[p(
+            "clear_nm",
+            MM,
+            "nm",
+            0,
+            20 * MM,
+            "The least gap to an access keepout.",
+        )],
+    ),
+    // Routing.
+    r(
+        "pcb_detour",
+        2,
+        "a connection",
+        "A routed connection much longer than the straight line between its pads.",
+        "A detour adds length, delay and coupling for nothing.",
+        "Route it more directly.",
+        "Design 1360.",
+        &[
+            p(
+                "ratio_max",
+                2000,
+                "per_mille",
+                1000,
+                100_000,
+                "The longest routed length, per mille of the direct one.",
+            ),
+            p(
+                "min_nm",
+                5 * MM,
+                "nm",
+                0,
+                100 * MM,
+                "Shorter connections aren't judged: their detour is a fanout.",
+            ),
+        ],
+    ),
+    r(
+        "pcb_bends",
+        1,
+        "a bend",
+        "A track run with more turns than the limit.",
+        "Every bend is length and a place for acid traps and reflections.",
+        "Route it straighter.",
+        "Design 1360.",
+        &[p(
+            "bends_max",
+            4,
+            "count",
+            0,
+            100,
+            "The most turns a run takes without points.",
+        )],
+    ),
+    r(
+        "pcb_jog",
+        1,
+        "a jog",
+        "Two opposite turns joined by a short segment: a dogleg.",
+        "A jog is two bends for nothing.",
+        "Straighten it.",
+        "Design 1360.",
+        &[p(
+            "jog_max_nm",
+            MM / 2,
+            "nm",
+            0,
+            10 * MM,
+            "The longest segment that makes a jog.",
+        )],
+    ),
+    r(
+        "pcb_right_angle",
+        2,
+        "a corner",
+        "A track turning by a right angle.",
+        "Right angles etch unevenly and read as hand routing; 45° corners are the convention.",
+        "Chamfer the corner.",
+        "Design 1360; common routing practice.",
+        &[],
+    ),
+    r(
+        "pcb_offaxis_entry",
+        1,
+        "an entry",
+        "A track entering an SMD pad off its axis where the entry rule allows it.",
+        "Off-axis entries pull the part as the solder melts.",
+        "Enter the pad along its axis.",
+        "Design 1360; IPC-7351's land guidance.",
+        &[p(
+            "off_max_mdeg",
+            0,
+            "mdeg",
+            0,
+            90_000,
+            "The largest angle off the pad's axis without points.",
+        )],
+    ),
+    r(
+        "pcb_under_part",
+        2,
+        "a track",
+        "A track under a part (DRC's drc_under_part, priced).",
+        "Copper under a part can't be reworked or inspected.",
+        "Route it around the part.",
+        "Design 1360; ryueda 16.E's warning.",
+        &[],
+    ),
+    r(
+        "pcb_vias_per_net",
+        1,
+        "a via",
+        "A net with more vias than the limit per connection.",
+        "Each via is inductance, a drill and a place to fail.",
+        "Route on fewer layers.",
+        "Design 1360.",
+        &[p(
+            "per_connection_max",
+            2,
+            "count",
+            0,
+            100,
+            "The most vias per connection without points.",
+        )],
+    ),
+    r(
+        "pcb_split_crossing",
+        5,
+        "a track",
+        "A track crossing a split in its reference (DRC's drc_reference_split, priced).",
+        "Its return current detours round the split: a loop that radiates.",
+        "Route it over unbroken reference, or stitch the split.",
+        "Design 1360; ryueda 16.C.",
+        &[],
+    ),
+    r(
+        "pcb_unreferenced",
+        5,
+        "a track",
+        "A track with no reference plane under it.",
+        "Without a plane its return current has no close path.",
+        "Pour a plane under it, or route it over one.",
+        "Design 1360; ryueda 16.C's drc_reference_void, and outer tracks over bare layers.",
+        &[p(
+            "run_max_nm",
+            10 * MM,
+            "nm",
+            0,
+            500 * MM,
+            "The longest run over a bare adjacent layer.",
+        )],
+    ),
+    r(
+        "pcb_width_for_current",
+        3,
+        "a track",
+        "A rail's track narrower than IPC-2221's width for the rail's current, with a margin.",
+        "A narrow track heats and drops voltage.",
+        "Widen it.",
+        "Design 1360; IPC-2221; question 2460: PI's rails only.",
+        &[
+            p(
+                "rise_c",
+                10,
+                "celsius",
+                1,
+                100,
+                "The temperature rise IPC-2221 is read at.",
+            ),
+            p(
+                "margin_per_mille",
+                1250,
+                "per_mille",
+                1000,
+                10_000,
+                "The margin over IPC-2221's width.",
+            ),
+        ],
+    ),
+    // Planes.
+    r(
+        "pcb_plane_fragmented",
+        2,
+        "a fragment or neck",
+        "A pour whose fill breaks into pieces or narrows to necks.",
+        "A broken plane is no plane: its return paths and its heat spread end at the break.",
+        "Move what splits it, or join the pieces.",
+        "Design 1360.",
+        &[p(
+            "neck_min_nm",
+            MM / 2,
+            "nm",
+            0,
+            10 * MM,
+            "The narrowest neck without points.",
+        )],
+    ),
+    r(
+        "pcb_swiss_cheese",
+        3,
+        "a pour",
+        "A pour whose voids take a large share of its drawn area.",
+        "Anti-pads and clearances eat the plane until it stops being one.",
+        "Move vias apart, or into rows with copper between.",
+        "Design 1360.",
+        &[p(
+            "share_max",
+            300,
+            "per_mille",
+            0,
+            1000,
+            "The most of a pour its voids take.",
+        )],
+    ),
+    r(
+        "pcb_copper_imbalance",
+        2,
+        "a layer pair",
+        "Two layers symmetric about the stack's middle with very different copper areas.",
+        "Unbalanced copper warps the board in reflow.",
+        "Pour the sparser layer, or thin the denser.",
+        "Design 1360; fabricators' bow and twist guidance.",
+        &[p(
+            "ratio_max",
+            3000,
+            "per_mille",
+            1000,
+            100_000,
+            "The most the larger area may be, per mille of the smaller.",
+        )],
+    ),
+    r(
+        "pcb_stitching_sparse",
+        2,
+        "a via or gap",
+        "A fast net's layer change with no ground via near it, or a ground pour's edge unstitched.",
+        "The return current must change layers too; an unstitched edge radiates.",
+        "Add ground vias.",
+        "Design 1360.",
+        &[
+            p(
+                "reach_nm",
+                MM,
+                "nm",
+                0,
+                20 * MM,
+                "The farthest a ground via stands from a fast net's via.",
+            ),
+            p(
+                "pitch_nm",
+                5 * MM,
+                "nm",
+                MM,
+                100 * MM,
+                "The longest unstitched run along a ground pour's edge.",
+            ),
+        ],
+    ),
+    // Silk and documentation.
+    r(
+        "pcb_designator_far",
+        2,
+        "a designator",
+        "A designator far from its part's courtyard.",
+        "A designator away from its part names the wrong one.",
+        "Move it beside its part.",
+        "Design 1360.",
+        &[p(
+            "reach_nm",
+            2 * MM,
+            "nm",
+            0,
+            50 * MM,
+            "The farthest a designator stands from its courtyard.",
+        )],
+    ),
+    r(
+        "pcb_designator_style",
+        1,
+        "a designator",
+        "A designator whose size differs from its side's most common one.",
+        "Mixed sizes read as mistakes.",
+        "Give it the side's size.",
+        "Design 1360.",
+        &[],
+    ),
+    r(
+        "pcb_polarity_mark_missing",
+        5,
+        "a part",
+        "A polarised part whose footprint marks no pin 1 or polarity on silk or fab.",
+        "Without a mark it can be fitted backwards and inspected as right.",
+        "Add a pin 1 or polarity mark to the footprint.",
+        "Design 1360; IPC-7351's polarity marking.",
+        &[p(
+            "reach_nm",
+            1_500_000,
+            "nm",
+            0,
+            20 * MM,
+            "The farthest a mark stands from its pad.",
+        )],
+    ),
+    r(
+        "pcb_board_text_missing",
+        3,
+        "a text",
+        "No board name, or no revision, in silk text.",
+        "A board without its name and revision can't be told from its others.",
+        "Add the text (`board draw text`).",
+        "Design 1360.",
+        &[],
+    ),
+];
+
+/// The rule of `code`.
+pub fn rule(code: &str) -> Option<&'static BoardRule> {
+    RULES.iter().find(|r| r.code() == code)
+}
+
+/// The rules' codes, in [`RULES`]' order.
+pub const CODES: [Code; 27] = [
+    Code::PcbDecapFar,
+    Code::PcbIdiomApart,
+    Code::PcbRotationMixed,
+    Code::PcbPin1Inconsistent,
+    Code::PcbOffGrid,
+    Code::PcbOutOfLine,
+    Code::PcbConnectorInward,
+    Code::PcbCrowded,
+    Code::PcbAccessBlocked,
+    Code::PcbDetour,
+    Code::PcbBends,
+    Code::PcbJog,
+    Code::PcbRightAngle,
+    Code::PcbOffaxisEntry,
+    Code::PcbUnderPart,
+    Code::PcbViasPerNet,
+    Code::PcbSplitCrossing,
+    Code::PcbUnreferenced,
+    Code::PcbWidthForCurrent,
+    Code::PcbPlaneFragmented,
+    Code::PcbSwissCheese,
+    Code::PcbCopperImbalance,
+    Code::PcbStitchingSparse,
+    Code::PcbDesignatorFar,
+    Code::PcbDesignatorStyle,
+    Code::PcbPolarityMarkMissing,
+    Code::PcbBoardTextMissing,
+];
+
+/// Whether `code` is a board lint code.
+pub fn is_lint(code: Code) -> bool {
+    CODES.contains(&code)
+}
+
+/// The code's name, as files write it.
+pub fn name(code: Code) -> String {
+    serde_json::to_value(code)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Where a parameter's value came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Default,
+    File,
+}
+
+impl Source {
+    pub fn word(self) -> &'static str {
+        match self {
+            Source::Default => "default",
+            Source::File => "lint.json",
+        }
+    }
+}
+
+/// The board's lint preferences (`boards/<b>/lint.json`): weights and
+/// severities by rule, thresholds by rule and name, and the score's
+/// normaliser.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prefs {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub weights: BTreeMap<String, i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub severity: BTreeMap<String, Severity>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub params: BTreeMap<String, BTreeMap<String, i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalise_per: Option<u32>,
+}
+
+impl Prefs {
+    /// A rule's weight: the file's, else the rule's.
+    pub fn weight(&self, code: &str) -> (i64, Source) {
+        match self.weights.get(code) {
+            Some(w) => (*w, Source::File),
+            None => (rule(code).map_or(0, |r| r.rule.weight), Source::Default),
+        }
+    }
+
+    /// A rule's severity: the file's, else a warning.
+    pub fn severity(&self, code: &str) -> (Severity, Source) {
+        match self.severity.get(code) {
+            Some(s) => (*s, Source::File),
+            None => (Severity::Warning, Source::Default),
+        }
+    }
+
+    /// A rule's threshold: the file's, else its default. Panics on a
+    /// parameter the rule doesn't have: a rule reads only its own.
+    pub fn param(&self, code: &str, name: &str) -> (i64, Source) {
+        if let Some(v) = self.params.get(code).and_then(|m| m.get(name)) {
+            return (*v, Source::File);
+        }
+        let p = rule(code)
+            .and_then(|r| r.param(name))
+            .unwrap_or_else(|| panic!("{code} has no parameter {name}"));
+        (p.default, Source::Default)
+    }
+
+    /// The parameters of `code` as a finding's details hold them.
+    pub fn params_json(&self, code: &str) -> Value {
+        let mut m = serde_json::Map::new();
+        if let Some(r) = rule(code) {
+            for p in r.params {
+                let (v, s) = self.param(code, p.name);
+                m.insert(p.name.into(), json!({"value": v, "source": s.word()}));
+            }
+        }
+        Value::Object(m)
+    }
+
+    pub fn normalise_per(&self) -> u32 {
+        self.normalise_per.unwrap_or(NORMALISE_PER)
+    }
+
+    /// Whether it holds nothing: the file is then deleted.
+    pub fn is_empty(&self) -> bool {
+        self.weights.is_empty()
+            && self.severity.is_empty()
+            && self.params.is_empty()
+            && self.normalise_per.is_none()
+    }
+
+    /// The params alone, as the live state's rules key hashes them: only
+    /// they change what the rules find.
+    pub fn params_key(&self) -> String {
+        format!("{:?}", self.params)
+    }
+
+    /// What's wrong with it: an unknown code or parameter, or a value out
+    /// of its range, each an error naming `path`.
+    pub fn check(&self, path: &str) -> Vec<Fault> {
+        let mut out = Vec::new();
+        let bad = |msg: String| Fault::error(Code::InvalidDocument, msg).with("path", path);
+        let codes = self
+            .weights
+            .keys()
+            .chain(self.severity.keys())
+            .chain(self.params.keys());
+        for c in codes {
+            if rule(c).is_none() {
+                out.push(bad(format!("{c} isn't a board lint rule")));
+            }
+        }
+        for (c, m) in &self.params {
+            let Some(r) = rule(c) else { continue };
+            for (n, v) in m {
+                match r.param(n) {
+                    None => out.push(bad(format!(
+                        "{c} has no parameter {n}; it has {}",
+                        names(r)
+                    ))),
+                    Some(p) if *v < p.min || *v > p.max => out.push(bad(format!(
+                        "{c}.{n} = {v} is out of its range {}..={} {}",
+                        p.min, p.max, p.unit
+                    ))),
+                    Some(_) => {}
+                }
+            }
+        }
+        for (c, w) in &self.weights {
+            if *w < 0 {
+                out.push(bad(format!("{c}'s weight {w} is negative")));
+            }
+        }
+        if self.normalise_per == Some(0) {
+            out.push(bad("normalise_per must be at least 1".into()));
+        }
+        out
+    }
+}
+
+fn names(r: &BoardRule) -> String {
+    if r.params.is_empty() {
+        "none".into()
+    } else {
+        r.params
+            .iter()
+            .map(|p| p.name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// `lint.json` read: the preferences, or the error that refuses it. Its
+/// checks' faults are the loaded file's.
+pub fn read(bytes: &[u8], path: &str) -> Result<Prefs> {
+    crate::doc::read::<Prefs>(bytes, path, KIND, FORMAT)
+}
+
+/// The board's preferences: its file's, or the defaults when it has none
+/// or it doesn't read (its fault is the file's).
+pub fn prefs(b: &super::load::BoardFiles) -> Prefs {
+    match &b.lint {
+        Some(crate::library::Loaded { item: Ok(p), .. }) => p.clone(),
+        _ => Prefs::default(),
+    }
+}
+
+/// A finding of rule `code` (`board::lint`'s rules make theirs here):
+/// its common details (`lint`, `units`, `measured`, `limit`, `unit`,
+/// `params`) and `extra`, the rule's own. Its points and severity are
+/// [`lint`]'s, under the board's preferences.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn found(
+    c: &super::drc::Ctx,
+    code: Code,
+    refs: Vec<String>,
+    message: String,
+    units: i64,
+    measured: i64,
+    limit: i64,
+    unit: &str,
+    extra: Value,
+) -> Finding {
+    let n = name(code);
+    let mut d = json!({
+        "lint": true,
+        "units": units.max(1),
+        "measured": measured,
+        "limit": limit,
+        "unit": unit,
+        "params": c.lint.params_json(&n),
+    });
+    if let (Some(m), Value::Object(x)) = (d.as_object_mut(), extra) {
+        m.extend(x);
+    }
+    super::drc::finding(
+        code,
+        crate::fault::Severity::Warning,
+        c.board,
+        refs,
+        message,
+        d,
+    )
+}
+
+use super::drc::{BoardCheck, Finding};
+
+/// A region of the board its own score is kept for: a room, or a
+/// schematic block's parts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Region {
+    /// `room:<id>` or `block:<path>`.
+    pub id: String,
+    /// Its parts, by owner (`<board>:<label>`).
+    pub parts: BTreeSet<String>,
+    /// For a room, its ID, as the check's membership names it: items it
+    /// puts inside are in it.
+    pub room: Option<String>,
+}
+
+/// The board's regions and its parts.
+#[derive(Clone, Debug, Default)]
+pub struct Regions {
+    pub regions: Vec<Region>,
+    /// Every part, by owner.
+    pub parts: BTreeSet<String>,
+}
+
+impl Regions {
+    /// The rooms, then the blocks when the design has more than one: a
+    /// part's block is its occurrence's path less its last step.
+    pub fn of(c: &BoardCheck) -> Regions {
+        let s = &c.shapes;
+        let mut parts = BTreeSet::new();
+        let mut blocks: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut add = |owner: &str, occurrence: &str| {
+            parts.insert(owner.to_owned());
+            let block = occurrence.rsplit_once('/').map_or("", |(b, _)| b);
+            blocks
+                .entry(block.to_owned())
+                .or_default()
+                .insert(owner.to_owned());
+        };
+        for cy in &s.courtyards {
+            add(&cy.owner, &cy.occurrence);
+        }
+        // A board hole's ring is a pad of no part.
+        for p in s.pads.iter().filter(|p| p.hole.is_none()) {
+            if let Some((owner, _)) = p.reference.rsplit_once('/') {
+                add(owner, &p.occurrence);
+            }
+        }
+        let mut regions = Vec::new();
+        for r in &s.rooms {
+            let inside: BTreeSet<String> = parts
+                .iter()
+                .filter(|o| {
+                    c.rules
+                        .rooms
+                        .by
+                        .get(*o)
+                        .is_some_and(|m| m.inside.contains(&r.id))
+                })
+                .cloned()
+                .collect();
+            regions.push(Region {
+                id: format!("room:{}", r.id),
+                parts: inside,
+                room: Some(r.id.clone()),
+            });
+        }
+        if blocks.len() > 1 {
+            for (b, ps) in blocks {
+                let id = if b.is_empty() {
+                    "block:/".to_owned()
+                } else {
+                    format!("block:{b}")
+                };
+                regions.push(Region {
+                    id,
+                    parts: ps,
+                    room: None,
+                });
+            }
+        }
+        Regions { regions, parts }
+    }
+
+    /// The region of `id` (`room:<id>`, `block:<path>`, or a bare room
+    /// ID).
+    pub fn get(&self, id: &str) -> Option<&Region> {
+        self.regions
+            .iter()
+            .find(|r| r.id == id || r.id == format!("room:{id}"))
+    }
+}
+
+/// The owner a reference names, when it is a part or one of its pads
+/// (`b:R1`, `b:R1/2`) rather than a track, via or other object.
+fn owner_of<'a>(r: &'a str, parts: &BTreeSet<String>) -> Option<&'a str> {
+    if parts.contains(r) {
+        return Some(r);
+    }
+    let (o, _) = r.rsplit_once('/')?;
+    parts.contains(o).then_some(o)
+}
+
+impl Region {
+    /// Whether `f` is in it: a part it names is, or (in a room) an item
+    /// it names lies inside.
+    fn holds(&self, f: &Finding, c: &BoardCheck, parts: &BTreeSet<String>) -> bool {
+        f.refs.iter().any(|r| {
+            owner_of(r, parts).is_some_and(|o| self.parts.contains(o))
+                || self.room.as_ref().is_some_and(|room| {
+                    c.rules
+                        .rooms
+                        .by
+                        .get(r)
+                        .is_some_and(|m| m.inside.contains(room))
+                })
+        })
+    }
+}
+
+/// A score: 100 less the points, spread over the parts (question 1895).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Score {
+    pub value: u32,
+    pub points: i64,
+    pub parts: usize,
+    pub normalise_per: u32,
+}
+
+impl Score {
+    pub fn of(points: i64, parts: usize, normalise_per: u32) -> Score {
+        let d = (parts as i64).max(normalise_per as i64).max(1);
+        // Rounded to the nearest, half up.
+        let penalty = (points * 20 + d) / (2 * d);
+        Score {
+            value: (100 - penalty).clamp(0, 100) as u32,
+            points,
+            parts,
+            normalise_per,
+        }
+    }
+}
+
+/// A region's score.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RegionScore {
+    pub region: String,
+    #[serde(flatten)]
+    pub score: Score,
+    pub findings: usize,
+}
+
+/// The board linted: its findings priced, its score and its regions'.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Linted {
+    /// By points, most first, then by ID.
+    pub findings: Vec<Finding>,
+    pub score: Score,
+    pub per_region: Vec<RegionScore>,
+    /// Rules a preference turned off.
+    pub notes: Vec<String>,
+}
+
+/// The DRC codes board lint prices, and the lint code each becomes.
+const PRICED: [(Code, Code); 3] = [
+    (Code::DrcUnderPart, Code::PcbUnderPart),
+    (Code::DrcReferenceSplit, Code::PcbSplitCrossing),
+    (Code::DrcReferenceVoid, Code::PcbUnreferenced),
+];
+
+/// Adds the fills' necks to `pcb_plane_fragmented`: each a unit of its
+/// pour's finding, which a pour in one piece gets for them.
+fn add_necks(c: &BoardCheck, prefs: &Prefs, board: &str, all: &mut Vec<Finding>) {
+    let code = Code::PcbPlaneFragmented;
+    let n = name(code);
+    if prefs.severity(&n).0 == Severity::Off {
+        return;
+    }
+    let (least, _) = prefs.param(&n, "neck_min_nm");
+    for (pour, (layer, net, at)) in c.necks.get_or_init(|| planes::necks(c, prefs)) {
+        let id = pour.rsplit_once('/').map_or(pour.as_str(), |x| x.1);
+        let k = at.len() as i64;
+        let places: Vec<[i64; 2]> = at.iter().map(|p| [p.x, p.y]).collect();
+        let said = format!(
+            "{k} neck{} under {} mm, the first at ({}, {}) mm",
+            if k == 1 { "" } else { "s" },
+            crate::textconv::mm(least),
+            crate::textconv::mm(at[0].x),
+            crate::textconv::mm(at[0].y)
+        );
+        let held = all
+            .iter_mut()
+            .find(|f| f.code == code && f.refs.first() == Some(pour));
+        if let Some(f) = held {
+            let units = f.details["units"].as_i64().unwrap_or(0) + k;
+            f.message = format!("{}, with {said}", f.message);
+            f.details["units"] = json!(units);
+            f.details["measured"] = json!(units);
+            f.details["necks"] = json!(places);
+            continue;
+        }
+        all.push(super::drc::finding(
+            code,
+            crate::fault::Severity::Warning,
+            board,
+            vec![pour.clone()],
+            format!("pour {id} of {net} on {layer} has {said}"),
+            json!({
+                "lint": true,
+                "units": k,
+                "measured": k,
+                "limit": 0,
+                "unit": "count",
+                "params": prefs.params_json(&n),
+                "pour": id,
+                "layer": layer,
+                "fragments": 0,
+                "necks": places,
+            }),
+        ));
+    }
+}
+
+/// The board `c` is of, as its findings name it.
+fn board_of(c: &BoardCheck) -> String {
+    c.raw
+        .first()
+        .map(|f| f.board.clone())
+        .unwrap_or_else(|| c.shapes.id.clone())
+}
+
+/// The DRC findings lint prices, as its own, each once.
+fn priced(c: &BoardCheck, prefs: &Prefs, board: &str) -> Vec<Finding> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for f in c.raw.iter() {
+        let Some((_, to)) = PRICED.iter().find(|(from, _)| *from == f.code) else {
+            continue;
+        };
+        if !seen.insert(f.id.as_str()) {
+            continue;
+        }
+        out.push(super::drc::finding(
+            *to,
+            crate::fault::Severity::Warning,
+            board,
+            f.refs.clone(),
+            f.message.clone(),
+            json!({
+                "lint": true,
+                "units": 1,
+                "measured": 1,
+                "limit": 0,
+                "unit": "count",
+                "params": prefs.params_json(&name(*to)),
+                "drc": f.id,
+                "drc_details": f.details,
+            }),
+        ));
+    }
+    out
+}
+
+/// A finding with its points and severity under `prefs`; `None` for a
+/// rule they turn off.
+fn price(mut f: Finding, prefs: &Prefs) -> Option<Finding> {
+    let n = name(f.code);
+    f.severity = match prefs.severity(&n).0 {
+        Severity::Off => return None,
+        Severity::Error => crate::fault::Severity::Error,
+        _ => crate::fault::Severity::Warning,
+    };
+    let units = f.details["units"].as_i64().unwrap_or(1);
+    f.details["points"] = json!(prefs.weight(&n).0 * units);
+    Some(f)
+}
+
+/// What a write's lint delta is judged from: a check's lint, held by
+/// pointer and only summed, without the fills' necks (too slow for every
+/// write, so a delta never counts them). Its score is therefore the
+/// board's as a write sees it; `board lint` answers the whole one.
+#[derive(Clone, Debug)]
+pub struct Sums {
+    pub score: Score,
+    /// The findings no preference turns off, by ID, not yet priced.
+    found: BTreeMap<String, std::sync::Arc<Finding>>,
+    prefs: Prefs,
+}
+
+impl Sums {
+    pub fn of(c: &BoardCheck, prefs: &Prefs) -> Sums {
+        let mut rules = Vec::<(Code, Option<i64>)>::new();
+        let mut found = BTreeMap::new();
+        let mut points = 0;
+        let own = priced(c, prefs, &board_of(c));
+        for f in c
+            .lint
+            .iter()
+            .cloned()
+            .chain(own.into_iter().map(std::sync::Arc::new))
+        {
+            let held = rules.iter().find(|(c, _)| *c == f.code).map(|(_, w)| *w);
+            let weight = held.unwrap_or_else(|| {
+                let n = name(f.code);
+                let w = (prefs.severity(&n).0 != Severity::Off).then(|| prefs.weight(&n).0);
+                rules.push((f.code, w));
+                w
+            });
+            if let Some(w) = weight {
+                points += w * f.details["units"].as_i64().unwrap_or(1);
+                found.insert(f.id.clone(), f);
+            }
+        }
+        // Its parts, as `Regions::of` counts them.
+        let s = &c.shapes;
+        let parts: std::collections::HashSet<&str> = s
+            .courtyards
+            .iter()
+            .map(|c| c.owner.as_str())
+            .chain(
+                s.pads
+                    .iter()
+                    .filter(|p| p.hole.is_none())
+                    .filter_map(|p| p.reference.rsplit_once('/').map(|x| x.0)),
+            )
+            .collect();
+        Sums {
+            score: Score::of(points, parts.len(), prefs.normalise_per()),
+            found,
+            prefs: prefs.clone(),
+        }
+    }
+
+    /// The findings, priced, by ID.
+    pub fn findings(&self) -> Vec<Finding> {
+        self.found
+            .values()
+            .filter_map(|f| price((**f).clone(), &self.prefs))
+            .collect()
+    }
+
+    /// Whether `other` has the same findings and score.
+    pub fn same(&self, other: &Sums) -> bool {
+        self.score == other.score && self.found.keys().eq(other.found.keys())
+    }
+
+    /// What moved from `before` to this, as [`delta`] answers it. With
+    /// nothing before, everything is added and the score moved by `null`.
+    pub fn since(&self, before: Option<&Sums>, cut: bool) -> Value {
+        let had = |id: &String| before.is_some_and(|b| b.found.contains_key(id));
+        let added: Vec<Finding> = self
+            .found
+            .iter()
+            .filter(|(id, _)| !had(id))
+            .filter_map(|(_, f)| price((**f).clone(), &self.prefs))
+            .collect();
+        let removed: Vec<&str> = before
+            .iter()
+            .flat_map(|b| b.found.keys())
+            .filter(|id| !self.found.contains_key(*id))
+            .map(String::as_str)
+            .collect();
+        moved(
+            &self.score,
+            before.map(|b| &b.score),
+            &added.iter().collect::<Vec<_>>(),
+            &removed,
+            cut,
+        )
+    }
+}
+
+/// A rule (or what several share) under its own profile stage, inside its
+/// module's `lint.*`: what a write's lint is made of.
+fn timed<T>(stage: &'static str, f: impl FnOnce() -> T) -> T {
+    let _s = crate::profile::stage(stage);
+    f()
+}
+
+/// The board's lint: the check's lint findings and the DRC findings it
+/// prices (before `rules.json`'s severities drop any), each priced at its
+/// weight times its units with its severity, those a preference turns
+/// off left out and named; the score over the board's parts, and each
+/// region's over its own.
+pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
+    let _s = crate::profile::stage("lint.price");
+    let mut all: Vec<Finding> = c.lint.iter().map(|f| (**f).clone()).collect();
+    let board = board_of(c);
+    add_necks(c, prefs, &board, &mut all);
+    all.extend(priced(c, prefs, &board));
+    let mut off = BTreeSet::new();
+    let mut findings = Vec::new();
+    for f in all {
+        let code = f.code;
+        match price(f, prefs) {
+            Some(f) => findings.push(f),
+            None => {
+                off.insert(name(code));
+            }
+        }
+    }
+    let points = |f: &Finding| f.details["points"].as_i64().unwrap_or(0);
+    findings.sort_by(|a, b| points(b).cmp(&points(a)).then_with(|| a.id.cmp(&b.id)));
+    let norm = prefs.normalise_per();
+    let total: i64 = findings.iter().map(points).sum();
+    let per_region = regions
+        .regions
+        .iter()
+        .map(|r| {
+            let mine: Vec<&Finding> = findings
+                .iter()
+                .filter(|f| r.holds(f, c, &regions.parts))
+                .collect();
+            RegionScore {
+                region: r.id.clone(),
+                score: Score::of(mine.iter().map(|f| points(f)).sum(), r.parts.len(), norm),
+                findings: mine.len(),
+            }
+        })
+        .collect();
+    Linted {
+        score: Score::of(total, regions.parts.len(), norm),
+        findings,
+        per_region,
+        notes: off
+            .into_iter()
+            .map(|n| format!("{n} is off (severity.{n} = off in lint.json)"))
+            .collect(),
+    }
+}
+
+impl Linted {
+    /// Narrowed to `region`'s findings and score.
+    pub fn in_region(mut self, r: &Region, c: &BoardCheck, regions: &Regions) -> Linted {
+        self.findings.retain(|f| r.holds(f, c, &regions.parts));
+        if let Some(s) = self.per_region.iter().find(|s| s.region == r.id) {
+            self.score = s.score.clone();
+        }
+        self.per_region.retain(|s| s.region == r.id);
+        self
+    }
+
+    /// The score's JSON: its terms and the formula.
+    pub fn score_json(&self) -> Value {
+        json!({
+            "value": self.score.value,
+            "points": self.score.points,
+            "parts": self.score.parts,
+            "normalise_per": self.score.normalise_per,
+            "formula": "100 - round(points * 10 / max(normalise_per, parts)), floored at 0",
+            "per_region": self.per_region,
+        })
+    }
+
+    /// How many findings are errors, and how many warnings.
+    pub fn counts(&self) -> (usize, usize) {
+        let e = self
+            .findings
+            .iter()
+            .filter(|f| f.severity == crate::fault::Severity::Error)
+            .count();
+        (e, self.findings.len() - e)
+    }
+}
+
+/// What a change did to a board's lint: the score after it and how far it
+/// moved, the findings it added and the IDs of those it removed; cut to
+/// counts and the first five (`cut`), as DRC's delta is.
+pub fn delta(before: &Linted, after: &Linted, cut: bool) -> Value {
+    let was: BTreeSet<&str> = before.findings.iter().map(|f| f.id.as_str()).collect();
+    let is: BTreeSet<&str> = after.findings.iter().map(|f| f.id.as_str()).collect();
+    let added: Vec<&Finding> = after
+        .findings
+        .iter()
+        .filter(|f| !was.contains(f.id.as_str()))
+        .collect();
+    let removed: Vec<&str> = was.iter().copied().filter(|i| !is.contains(i)).collect();
+    moved(&after.score, Some(&before.score), &added, &removed, cut)
+}
+
+/// A lint delta's JSON.
+fn moved(
+    score: &Score,
+    before: Option<&Score>,
+    added: &[&Finding],
+    removed: &[&str],
+    cut: bool,
+) -> Value {
+    let mut v = json!({
+        "score": score.value,
+        "delta": before.map(|b| i64::from(score.value) - i64::from(b.value)),
+    });
+    if cut {
+        v["added"] = added.iter().take(5).map(|f| short(f)).collect();
+        v["added_count"] = json!(added.len());
+        v["removed"] = json!(removed.iter().take(5).collect::<Vec<_>>());
+        v["removed_count"] = json!(removed.len());
+    } else {
+        v["added"] = json!(added);
+        v["removed"] = json!(removed);
+    }
+    v
+}
+
+/// A finding as a brief answer lists it.
+pub(crate) fn short(f: &Finding) -> Value {
+    json!({"id": f.id, "code": f.code, "refs": f.refs, "message": f.message,
+           "points": f.details["points"]})
+}
+
+/// The error a request naming an unknown rule in its `param` gets: the
+/// rules there are.
+pub fn unknown_rule(code: &str, param: &str) -> Error {
+    Error::new(
+        Code::NotFound,
+        format!("{code} isn't a board lint rule; the error's codes lists them"),
+    )
+    .with("param", param)
+    .with("codes", RULES.iter().map(|r| r.code()).collect::<Vec<_>>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_catalogue_is_the_codes() {
+        assert_eq!(RULES.len(), 27);
+        for r in &RULES {
+            let code: Code = serde_json::from_value(json!(r.code())).unwrap_or_else(|e| {
+                panic!("{} isn't a code: {e}", r.code());
+            });
+            assert!(is_lint(code), "{}", r.code());
+            assert_eq!(name(code), r.code());
+            assert!(r.rule.weight > 0, "{}", r.code());
+            assert!(!r.rule.unit.is_empty() && !r.rule.what.is_empty());
+            for p in r.params {
+                assert!(
+                    p.min <= p.default && p.default <= p.max,
+                    "{}.{}",
+                    r.code(),
+                    p.name
+                );
+            }
+        }
+        let mut codes: Vec<_> = RULES.iter().map(|r| r.code()).collect();
+        codes.sort();
+        codes.dedup();
+        assert_eq!(codes.len(), RULES.len(), "codes are unique");
+        assert!(!is_lint(Code::DrcClearance));
+        for (r, c) in RULES.iter().zip(CODES) {
+            assert_eq!(name(c), r.code(), "CODES in RULES' order");
+        }
+    }
+
+    #[test]
+    fn prefs_read_their_values_and_defaults() {
+        let mut p = Prefs::default();
+        assert_eq!(
+            p.param("pcb_decap_far", "loop_max_nm"),
+            (5_000_000, Source::Default)
+        );
+        assert_eq!(p.weight("pcb_decap_far"), (5, Source::Default));
+        p.params
+            .entry("pcb_decap_far".into())
+            .or_default()
+            .insert("loop_max_nm".into(), 8_000_000);
+        p.weights.insert("pcb_decap_far".into(), 9);
+        assert_eq!(
+            p.param("pcb_decap_far", "loop_max_nm"),
+            (8_000_000, Source::File)
+        );
+        assert_eq!(p.weight("pcb_decap_far"), (9, Source::File));
+        assert_eq!(
+            p.params_json("pcb_decap_far")["loop_max_nm"],
+            json!({"value": 8_000_000, "source": "lint.json"})
+        );
+        assert!(p.check("b/lint.json").is_empty());
+    }
+
+    #[test]
+    fn prefs_refuse_unknown_codes_parameters_and_ranges() {
+        let p: Prefs = serde_json::from_value(json!({
+            "weights": {"pcb_nope": 1},
+            "params": {"pcb_decap_far": {"loop_nm": 1}, "pcb_crowded": {"share_max": 1001}},
+            "normalise_per": 0,
+        }))
+        .unwrap();
+        let f = p.check("b/lint.json");
+        let m: Vec<String> = f.iter().map(|f| f.error.message.clone()).collect();
+        assert_eq!(f.len(), 4, "{m:#?}");
+        assert!(m[0].contains("pcb_nope"));
+        assert!(m.iter().any(|m| m.contains("no parameter loop_nm")));
+        assert!(m.iter().any(|m| m.contains("share_max = 1001")));
+        assert!(m.iter().any(|m| m.contains("normalise_per")));
+        assert!(
+            serde_json::from_value::<Prefs>(json!({"weight": {}})).is_err(),
+            "unknown fields"
+        );
+    }
+
+    #[test]
+    fn prefs_round_trip() {
+        let p: Prefs = serde_json::from_value(json!({
+            "weights": {"pcb_jog": 3},
+            "severity": {"pcb_jog": "error"},
+            "params": {"pcb_jog": {"jog_max_nm": 100000}},
+            "normalise_per": 20,
+        }))
+        .unwrap();
+        let back: Prefs = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        assert_eq!(p, back);
+        assert_eq!(p.severity("pcb_jog").0, Severity::Error);
+        assert_eq!(p.normalise_per(), 20);
+        assert!(Prefs::default().is_empty());
+    }
+    #[test]
+    fn the_score_spreads_points_over_at_least_ten_parts() {
+        // 100 less points × 10 / max(10, parts), rounded, floored at 0.
+        assert_eq!(Score::of(0, 0, 10).value, 100);
+        assert_eq!(Score::of(5, 0, 10).value, 95);
+        assert_eq!(Score::of(5, 10, 10).value, 95);
+        assert_eq!(
+            Score::of(5, 20, 10).value,
+            97,
+            "a penalty of 2.5 rounds up to 3"
+        );
+        assert_eq!(Score::of(4, 20, 10).value, 98);
+        assert_eq!(Score::of(3, 20, 10).value, 98, "1.5 rounds up to 2");
+        assert_eq!(Score::of(11, 11, 10).value, 90);
+        assert_eq!(Score::of(500, 10, 10).value, 0, "floored");
+        assert_eq!(Score::of(10, 10, 20).value, 95, "normalise_per");
+    }
+
+    #[test]
+    fn a_placed_board_lints_with_its_parts_counted() {
+        let (_d, p, id) = crate::board::shapes::tests::placed();
+        let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let r = Regions::of(&c);
+        assert!(!r.parts.is_empty());
+        let l = lint(&c, &Prefs::default(), &r);
+        assert_eq!(l.score.parts, r.parts.len());
+        let points: i64 = l
+            .findings
+            .iter()
+            .map(|f| f.details["points"].as_i64().unwrap())
+            .sum();
+        assert_eq!(l.score.points, points);
+        for f in &l.findings {
+            assert!(is_lint(f.code), "{f:?}");
+        }
+        for f in &c.findings {
+            assert!(!is_lint(f.code), "DRC's findings hold no lint: {f:?}");
+        }
+    }
+
+    /// A plated hole's ring is a pad of no part, with a ring, tented or
+    /// without one (ryueda 25.B): it neither spreads the score further nor
+    /// makes a block of its own.
+    #[test]
+    fn a_boards_holes_are_no_parts() {
+        use crate::board::shapes::tests::{placed, placed_with};
+        let hole = |id: &str, x: i64, more: &str| {
+            (
+                format!("boards/b/holes/{id}.json"),
+                format!(
+                    r#"{{"at":[{x},40000000],"drill_nm":600000,"format":4,"kind":"ryueda.hole","plated":true{more}}}"#
+                ),
+            )
+        };
+        let (_d, p, id) = placed();
+        let bare = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let (_d, p, id) = placed_with(&[
+            hole("ring", 10_000_000, r#","pad_nm":1000000"#),
+            hole("tented", 20_000_000, r#","pad_nm":1000000,"tented":true"#),
+            hole("bare", 30_000_000, ""),
+        ]);
+        let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        assert_eq!(c.shapes.pads.iter().filter(|p| p.hole.is_some()).count(), 2);
+        let (was, now) = (Regions::of(&bare), Regions::of(&c));
+        assert_eq!(was.parts, now.parts);
+        assert_eq!(was.regions, now.regions);
+        let l = lint(&c, &Prefs::default(), &now);
+        assert_eq!(l.score.parts, was.parts.len());
+        assert_eq!(
+            Sums::of(&c, &Prefs::default()).score.parts,
+            l.score.parts,
+            "a write's sum counts them alike"
+        );
+    }
+}
