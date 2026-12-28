@@ -97,9 +97,63 @@ fn invalid(pointer: &str, message: String) -> Error {
     Error::new(Code::InvalidParam, message).with("pointer", pointer)
 }
 
+/// Refuses a solid shown without what a failing feature would have made
+/// of it (`export_failed`, `failing` as an export lists it): a sheet is
+/// cut from its flat (#2246). Those are the failing features of its chain,
+/// any other that names it, and one whose file says nothing of what it
+/// acts on. What fails in another solid leaves this one whole.
+fn whole(
+    p: &crate::doc::project::Part,
+    r: &crate::rebuild::PartResult,
+    solids: &Solids,
+    solid: &Id,
+) -> Result<()> {
+    let chain = solids.chain(solid).unwrap_or_default();
+    let names = |f: &Id| match p.features.get(f) {
+        Some(Ok(x)) => x.targets().contains(&solid),
+        _ => p.acts.get(f).is_none_or(|a| a.acts_on.contains(solid)),
+    };
+    let failing: Vec<(&Id, &Error)> = r
+        .features
+        .iter()
+        .filter_map(|(f, o)| Some((f, o.as_ref().err()?)))
+        .filter(|(f, _)| chain.contains(f) || names(f))
+        .collect();
+    if failing.is_empty() {
+        return Ok(());
+    }
+    let failing: Vec<Value> = failing
+        .iter()
+        .map(|(f, e)| crate::export::failing(&p.id, &json!("working"), f, e))
+        .collect();
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let list: Vec<String> = failing
+        .iter()
+        .map(|f| format!("{}/{} ({})", p.id, text(&f["feature"]), text(&f["code"])))
+        .collect();
+    Err(Error::new(
+        Code::ExportFailed,
+        format!(
+            "{}/{solid} has no whole flat pattern: {} fail{}, so what {} would be missing from it",
+            p.id,
+            list.join(", "),
+            if list.len() == 1 { "s" } else { "" },
+            if list.len() == 1 {
+                "it makes"
+            } else {
+                "they make"
+            },
+        ),
+    )
+    .with("part", &p.id)
+    .with("solid", solid)
+    .with("failing", failing))
+}
+
 /// The flat of `part`'s solid (`solid`, else its one sheet metal solid)
 /// as it shows at `rev` (a Git revision, else the working files), and the
-/// commit read. Refusals: the solid's choice as `sheet.get` refuses it,
+/// commit read. Refusals: the solid's choice as `sheet.get` refuses it, a
+/// solid missing what a failing feature makes (`export_failed`),
 /// `fixed` or `bends` given while an unfold is in force or naming no face
 /// of the right kind (`invalid_param` at its pointer), a bend with no
 /// allowance where no base flange founded the solid (`invalid_param` at
@@ -117,6 +171,7 @@ pub fn of(
     let solids = Solids::of(&p);
     let r = s.rebuilt(&pid)?.clone();
     let (solid, feature, built) = super::report::pick(&p, &r, &solids, solid)?;
+    whole(&p, &r, &solids, &solid)?;
     let founder = super::founder(&p, &solid);
     let in_force = super::unfold::in_force(&p, &solids, &solid, &feature, &r);
     // Allowances by value: an expression's text stays while the

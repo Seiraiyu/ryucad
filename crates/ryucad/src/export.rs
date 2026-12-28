@@ -944,7 +944,9 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
 
 /// A sheet metal solid's flat pattern as DXF (design 346): `flat::of`'s
 /// pattern written by `ryuformats::dxf`. An assembly is `invalid_param`,
-/// as is a release label: a flat is its commit's.
+/// as is a release label: a flat is its commit's. A solid missing what a
+/// failing feature makes is `export_failed`, with nothing to skip past it:
+/// a sheet would be cut wrong.
 fn dxf(
     session: &mut Session,
     ask: &Ask,
@@ -1614,6 +1616,17 @@ struct Walk {
     built: BTreeMap<(Id, Rev), (Part, PartResult, Option<Pin>)>,
 }
 
+/// A failing feature as `export_failed` lists it.
+pub(crate) fn failing(part: &Id, rev: &Value, feature: &Id, e: &Error) -> Value {
+    json!({
+        "part": part,
+        "rev": rev,
+        "feature": feature,
+        "code": e.code,
+        "message": e.message,
+    })
+}
+
 impl Walk {
     /// `part` at `rev` rebuilt, its failing features noted.
     fn node(&mut self, s: &mut Session, part: &Id, rev: &Rev) -> Result<(Part, PartResult)> {
@@ -1629,15 +1642,7 @@ impl Walk {
             if let Err(e) = r {
                 self.failing
                     .entry((part.clone(), rev.text(), fid.clone()))
-                    .or_insert_with(|| {
-                        json!({
-                            "part": part,
-                            "rev": rev.to_json(),
-                            "feature": fid,
-                            "code": e.code,
-                            "message": e.message,
-                        })
-                    });
+                    .or_insert_with(|| failing(part, &rev.to_json(), fid, e));
             }
         }
         for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &result) {

@@ -1672,3 +1672,174 @@ fn a_return_beside_a_flange_on_the_next_edge_unfolds() {
     let got = loops[0]["area_mm2"].as_f64().unwrap();
     assert!((got - want).abs() < 1e-6, "{got} against {want}");
 }
+
+/// `plated` with a flange `f` along its rim, 20 mm long.
+fn flanged() -> (tempfile::TempDir, Session) {
+    let (dir, mut s, rim, _) = plated();
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "f", "edges": [rim], "angle": "90 deg", "length": "20 mm"}),
+    );
+    (dir, s)
+}
+
+/// Every answer that lays `p`'s sheet flat, by its request.
+fn flats(s: &mut Session) -> Vec<(&'static str, ryucad::error::Result<Value>)> {
+    let mut asked = |method: &'static str, params: Value| {
+        let r = Request::from_rpc(method, Some(params)).unwrap();
+        (
+            method,
+            ryucad::server::answer_live(s, None, None, r).map(|a| a.result),
+        )
+    };
+    vec![
+        asked("flat.get", json!({"part": "p"})),
+        asked("export", json!({"part": "p", "format": "dxf"})),
+        asked(
+            "render",
+            json!({"part": "p", "flat": "", "width": 40, "height": 30}),
+        ),
+        asked("mesh.get", json!({"part": "p", "flat": ""})),
+        asked(
+            "mesh.get",
+            json!({"part": "p", "flat": "", "transfer": "compact"}),
+        ),
+        asked("forms.list", json!({"part": "p"})),
+    ]
+}
+
+/// #2246: a flat missing what a failing feature makes would be cut wrong,
+/// so nothing gives one: refused as the STEP export refuses the part.
+#[test]
+fn a_flat_missing_a_failing_feature_is_refused() {
+    let (_dir, mut s) = flanged();
+    must(
+        &mut s,
+        "drawing.create",
+        json!({"part": "p", "drawing": "d"}),
+    );
+    let mut at = s.root().to_path_buf();
+    at.push("parts/p/drawings/d.json");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+    file["views"] = json!({"v1": {"type": "flat", "sheet": "s1"}});
+    std::fs::write(&at, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+    s.reload().unwrap();
+    for (how, r) in flats(&mut s) {
+        assert!(r.is_ok(), "{how}: {r:?}");
+    }
+    let drawn = |s: &mut Session| call(s, "drawing.get", json!({"part": "p", "drawing": "d"}));
+    drawn(&mut s).unwrap();
+
+    // The edit is taken, and the flange no longer builds.
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "5 mm"}),
+    );
+    let step = call(&mut s, "export", json!({"part": "p", "format": "step"})).unwrap_err();
+    assert_eq!(step.code, Code::ExportFailed);
+    for (how, r) in flats(&mut s) {
+        let e = r.expect_err(how);
+        assert_eq!(e.code, Code::ExportFailed, "{how}: {e:?}");
+        assert_eq!(e.details["failing"], step.details["failing"], "{how}");
+        assert_eq!(e.details["failing"][0]["feature"], "f", "{how}");
+        assert!(e.message.contains("p/f"), "{how}: {}", e.message);
+    }
+    // A flat view it can't make fails its drawing, as the kernel's
+    // refusals do.
+    let e = drawn(&mut s).unwrap_err();
+    assert_eq!(e.code, Code::ExportFailed, "{e:?}");
+    assert_eq!(e.details["failing"], step.details["failing"]);
+
+    // Mended, it unfolds again.
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "0 mm"}),
+    );
+    for (how, r) in flats(&mut s) {
+        assert!(r.is_ok(), "{how}: {r:?}");
+    }
+    drawn(&mut s).unwrap();
+}
+
+/// A failing feature of another solid leaves a whole solid's flat alone.
+#[test]
+fn a_flat_is_answered_while_only_another_solid_fails() {
+    let (_dir, mut s) = flanged();
+    let whole = must(&mut s, "flat.get", json!({"part": "p"}));
+    add(
+        &mut s,
+        json!({"type": "box", "id": "block", "params": {"x": 5, "y": 5, "z": 5},
+               "placement": {"origin": [0, 0, 50]}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "box", "id": "gone", "operation": "cut", "targets": ["block"],
+               "params": {"x": 50, "y": 50, "z": 50}, "placement": {"origin": [-10, -10, 40]}}),
+    );
+    let step = call(&mut s, "export", json!({"part": "p", "format": "step"})).unwrap_err();
+    assert_eq!(step.details["failing"][0]["feature"], "gone");
+    let v = must(&mut s, "flat.get", json!({"part": "p"}));
+    assert_eq!(v["loops"], whole["loops"]);
+    must(&mut s, "export", json!({"part": "p", "format": "dxf"}));
+}
+
+/// A feature whose file can't be read says nothing of what it acts on, so
+/// it may be missing from any solid; one that says is judged by it. What
+/// follows a failing feature in the solid's chain fails through it, and
+/// both are named.
+#[test]
+fn a_flat_is_refused_for_what_cant_be_read_and_what_follows_a_failure() {
+    let (dir, mut s) = flanged();
+    add(
+        &mut s,
+        json!({"type": "box", "id": "c", "operation": "cut", "targets": ["plate"],
+               "params": {"x": 5, "y": 5, "z": 5}, "placement": {"origin": [10, 10, -1]}}),
+    );
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "5 mm"}),
+    );
+    let e = call(&mut s, "flat.get", json!({"part": "p"})).unwrap_err();
+    let names = |e: &ryucad::error::Error| -> Vec<String> {
+        e.details["failing"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["feature"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        (e.code, names(&e)),
+        (Code::ExportFailed, vec!["f".into(), "c".into()])
+    );
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "0 mm"}),
+    );
+    must(&mut s, "flat.get", json!({"part": "p"}));
+    std::fs::write(dir.path().join("parts/p/features/c.json"), "<<<<<<< ours\n").unwrap();
+    s.reload().unwrap();
+    let e = call(&mut s, "flat.get", json!({"part": "p"})).unwrap_err();
+    assert_eq!((e.code, names(&e)), (Code::ExportFailed, vec!["c".into()]));
+}
+
+/// With an unfold in force, a cut in the flat that fails is missing from
+/// the redrawn pattern too.
+#[test]
+fn an_unfold_in_force_with_a_failing_cut_is_refused() {
+    let (_dir, mut s) = unfolded();
+    must(&mut s, "flat.get", json!({"part": "p"}));
+    let solid = must(&mut s, "flat.get", json!({"part": "p"}))["solid"].clone();
+    add(
+        &mut s,
+        json!({"type": "box", "id": "all", "operation": "cut", "targets": [solid],
+               "params": {"x": 900, "y": 900, "z": 900}, "placement": {"origin": [-450, -450, -450]}}),
+    );
+    let e = call(&mut s, "flat.get", json!({"part": "p"})).unwrap_err();
+    assert_eq!(e.code, Code::ExportFailed, "{e:?}");
+    assert_eq!(e.details["failing"][0]["feature"], "all");
+}

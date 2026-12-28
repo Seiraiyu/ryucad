@@ -326,7 +326,7 @@ impl Export {
             brep: usd.then_some(c.brep),
             mesh: usd.then_some(c.mesh),
             pipe_tolerance: None,
-            skip_failing: c.skip_failing,
+            skip_failing: c.skip_failing && !dxf,
             appearance: None,
             properties: None,
             solid: self.sheet.clone().filter(|s| dxf && !s.is_empty()),
@@ -385,7 +385,7 @@ pub fn failing(v: &Value) -> Vec<String> {
 }
 
 /// Whether a refusal is for failing features, which Skip failing
-/// features writes past.
+/// features writes past (but for a DXF, which has no such choice).
 pub fn skippable(e: &Error) -> bool {
     e.code == ryucad::error::Code::ExportFailed
 }
@@ -528,6 +528,11 @@ mod tests {
             (&json!("dxf"), &json!("in"), &json!("plate"), &json!(true))
         );
         assert!(v["chord"].is_null() && v["schema"].is_null());
+        // Ticked for another format, Skip failing features isn't asked of a
+        // flat: the daemon refuses it (#2246).
+        e.choices.skip_failing = true;
+        assert!(requested(&e).get("skip_failing").is_none());
+        e.choices.skip_failing = false;
         // The part's one sheet metal solid is the daemon's to find.
         e.sheet = Some(String::new());
         assert!(requested(&e)["solid"].is_null());

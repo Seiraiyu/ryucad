@@ -3,7 +3,8 @@
 A base flange founds a sheet-metal solid from a sketch, and edge flanges bend
 up from its straight edges. `ryucad feature add --help` covers `base_flange`,
 `edge_flange`, `unfold` and `refold`. `ryucad flat <part>` gives the flat
-pattern.
+pattern. When a feature of the solid fails, `flat` and the DXF export answer
+`export_failed` and name it in `failing`: fix it before the sheet is cut.
 
 ```sh run=empty
 ryucad init --unit mm
