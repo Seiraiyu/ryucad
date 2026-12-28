@@ -2022,16 +2022,21 @@ fn via_openings<'a>(
 
 /// The pads a dirty scope names, for the rules that read their openings
 /// (plan 1478 addendum 8): those whose keys are dirty, and every pad of
-/// a dirty placement. A pad with no copper, a mask opening alone (a
+/// a dirty placement, and every pad flash moved. A pad with no copper, a mask opening alone (a
 /// Tag-Connect's), has no layout key, so its placement names it.
 fn dirty_pads(find: &Find, s: &BoardShapes, d: &Dirty) -> BTreeSet<super::kept::PadKey> {
     let mut v: BTreeSet<super::kept::PadKey> = d
         .keys
         .iter()
         .filter_map(|k| match k {
-            Key::Pad { occ, pad, .. } => Some((occ.clone(), pad.clone())),
+            // Its drill's key too: all a pad has whose copper flash left out of
+            // every layer (#2144's review).
+            Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
+                Some((occ.clone(), pad.clone()))
+            }
             _ => None,
         })
+        .chain(d.pads.iter().cloned())
         .collect();
     for o in &d.objs {
         let super::shapes::Obj::Placement(occ) = o else {
@@ -2304,19 +2309,42 @@ fn copper_by<'a>(
             .chain(find.vias().into_iter().filter(on_via).map(via))
             .collect(),
         Scope::Dirty(d) => {
-            let near = |b: &Body, r: Nm| -> Vec<Key> {
-                c.copper
-                    .bodies()
-                    .near_body(layer, b, r)
-                    .into_iter()
-                    .map(|x| x.key)
-                    .collect()
+            // The vias whose copper flash left out here (#2144's review):
+            // a whole check judges them by their span, but the copper has
+            // no key of theirs on this layer to be found by.
+            let bare: std::cell::OnceCell<Vec<(&str, Body)>> = Default::default();
+            let bare_here = || -> &[(&str, Body)] {
+                bare.get_or_init(|| {
+                    find.s
+                        .vias
+                        .iter()
+                        .filter(|v| v.unused != crate::footprint::Unused::Keep)
+                        .filter(|v| on_via(v) && v.copper_on(layer, n).is_none())
+                        .map(|v| {
+                            let b = Body::of_shape(&v.shape, &BodyOptions::default());
+                            (v.id.as_str(), b)
+                        })
+                        .collect()
+                })
             };
+            let near = |b: &Body, r: Nm| -> Vec<Key> {
+                let copper = c.copper.bodies().near_body(layer, b, r);
+                let bare = bare_here()
+                    .iter()
+                    .filter(|(_, v)| measure::closer(v, b, r + 1) != Verdict::No)
+                    .map(|(id, _)| Key::Via((*id).to_owned(), layer as u8));
+                copper.into_iter().map(|x| x.key).chain(bare).collect()
+            };
+            // A via by its drill too: all it has where its copper is left
+            // out of every layer.
             let mut ks: BTreeSet<Key> = d
                 .keys
                 .iter()
-                .filter(|k| matches!(k, Key::Track(_) | Key::Via(..)))
-                .cloned()
+                .filter_map(|k| match k {
+                    Key::Track(_) | Key::Via(..) => Some(k.clone()),
+                    Key::ViaDrill(id) => Some(Key::Via(id.clone(), layer as u8)),
+                    _ => None,
+                })
                 .collect();
             ks.extend(near_pads(&near));
             ks.into_iter()
@@ -3404,6 +3432,10 @@ pub fn courtyards(
 /// either names, before and after.
 #[derive(Debug, Default)]
 pub struct Dirty {
+    /// The pads, by occurrence and name, whose flashed copper the edit
+    /// moved (#2144's review): one that lost its last copper has no layout
+    /// key left to name it, yet its openings are judged as before.
+    pub pads: BTreeSet<(String, String)>,
     pub keys: std::collections::BTreeSet<Key>,
     pub objs: std::collections::BTreeSet<super::shapes::Obj>,
     pub refs: std::collections::BTreeSet<String>,
@@ -3447,6 +3479,7 @@ impl Clone for Dirty {
             judged: std::sync::atomic::AtomicUsize::new(
                 self.judged.load(std::sync::atomic::Ordering::Relaxed),
             ),
+            pads: self.pads.clone(),
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
         }

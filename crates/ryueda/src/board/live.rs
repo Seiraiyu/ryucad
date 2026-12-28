@@ -436,6 +436,7 @@ fn dirty_of(
         for p in &new.pads {
             if was_p.get(&p.reference).is_none_or(|l| **l != p.layers) {
                 d.refs.insert(p.reference.clone());
+                d.pads.insert((p.occurrence.clone(), p.pad.clone()));
             }
         }
     }

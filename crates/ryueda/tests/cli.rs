@@ -32074,6 +32074,60 @@ fn a_routed_net_is_joined_in_a_batch_its_refusal_names() {
     assert_eq!(b["tracks"][0]["net"], "rail:gnd", "{b}");
 }
 
+/// #2165: a via left with no copper of its own (`unused: remove`, nothing
+/// of its net meeting it) is still judged by the live check, in a pad or
+/// not. Adding one across a pad is refused, and once such a via is
+/// written, or loses its last track, an export through a warm daemon is
+/// refused as one from a fresh process is.
+#[test]
+fn a_via_with_no_copper_in_a_pad_stops_a_warm_daemons_export() {
+    let p = Pair::breakout();
+    for args in [
+        "block create Mini --id mini",
+        "component add mini --of r_4k7 --id a",
+        "component add mini --of r_4k7 --id b",
+        "net add mini NA --id na",
+        "net add mini NB --id nb",
+        "connect mini/a/1 NA",
+        "connect mini/b/1 NA",
+        "connect mini/a/2 NB",
+        "connect mini/b/2 NB",
+        "design create Mini --root mini --id mini",
+        "board create Two --design mini --rect 12,9 --id two",
+        "board place two R3 --at 3,4",
+        "board place two R4 --at 8,4 --rotation 180",
+        "board route two --from R3/2 --to R4/2 --layer top",
+        "board route two --from R3/1 --to R4/1 --layer top",
+        "board export two --out clean",
+    ] {
+        p.ok(&args.split(' ').collect::<Vec<_>>());
+    }
+    let via: Vec<&str> = "board via add two --net na --at 2.49,3.6 --diameter 0.45mm --drill 0.2mm --unused remove --id bare"
+        .split(' ')
+        .collect();
+    let e = p.fails(&via, "route_blocked", 1);
+    assert_eq!(e["details"]["findings"][0]["code"], "drc_via_in_pad", "{e}");
+    let refused = |out: &str| {
+        let e = p.fails(&["board", "export", "two", "--out", out], "drc_failed", 1);
+        assert!(
+            e["message"]
+                .as_str()
+                .unwrap()
+                .contains("has 1 DRC error(s)"),
+            "{e}"
+        );
+        assert!(!p.daemon.join("board").join(out).exists());
+    };
+    p.ok(&[&via[..], &["--allow-errors"]].concat());
+    refused("added");
+    // Joined on the bottom, then its track deleted: bare again.
+    let track = "board track add two --net na --layer bottom --path 2.49,3.6 2.49,2.6 --id stub --allow-errors";
+    p.ok(&track.split(' ').collect::<Vec<_>>());
+    refused("joined");
+    p.ok(&["board", "track", "delete", "two", "stub"]);
+    refused("bare");
+}
+
 /// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,
 /// and the sides and amplitudes that would fit, which a tune then takes.
 #[test]
