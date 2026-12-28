@@ -239,6 +239,139 @@ fn a_chain_round_an_earlier_fillet_past_half_its_radius() {
     }
 }
 
+/// The edges of `b`, a body placed by `place`, whose ends are both at
+/// `z` there.
+fn edges_at(b: &Body, place: &Rigid, z: f64) -> Vec<Name> {
+    edges_where(b, place, |p, q| at(p[2], z) && at(q[2], z))
+}
+
+/// Every edge named, filleted at `r`.
+fn fillets(edges: &[Name], r: f64) -> Vec<EdgeBlend> {
+    edges.iter().map(|&e| fillet(e, r)).collect()
+}
+
+/// #1826's pocket: the plate cut 5 mm into a block, its floor edge
+/// filleted at the corners' own radius, so the fillet fills and each
+/// corner is a hollow patch of the ball. What it adds is what the plate
+/// loses.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_pockets_floor_is_filleted_at_its_corners_radius() {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let id = Rigid::IDENTITY;
+    let (w, l, big, h) = (40.0, 20.0, 3.0, 5.0);
+    let under = Rigid::translation(Vector3::new(-10.0 * MM, -10.0 * MM, -7.0 * MM));
+    let block = primitive::block(OpKey(7), 60.0 * MM, 40.0 * MM, 12.0 * MM, &under)
+        .unwrap()
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &rounded_prism(w * MM, l * MM, big * MM, h * MM, &id),
+        place: id,
+    };
+    let (pocket, _) = boolean(OpKey(8), BooleanOp::Subtract, &block, &[tool]).unwrap();
+    let floor = edges_at(&pocket, &id, 0.0);
+    assert_eq!(floor.len(), 8);
+    let out = blended(&pocket, &fillets(&floor, big * MM));
+    assert_eq!(balls(&out).len(), 4);
+    let empty = (60.0 * 40.0 * 12.0) - rounded_prism_filleted(w, l, big, h, big);
+    near(
+        volume(&out, 1e-6) / (MM * MM * MM),
+        empty,
+        // The four upright corners are arcs too.
+        chord_bound(big, 120.0 + 4.0 * h),
+    );
+}
+
+/// The plate's volume runs on through the corners' radius: 2 and 1.1 µm
+/// below it the corners are bands, whose arcs may come no nearer their
+/// axis than 1 µm, and at it they are balls (#1826).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_plates_corners_run_on_into_balls() {
+    let id = Rigid::IDENTITY;
+    let (w, l, big, h) = (40.0, 20.0, 3.0, 5.0);
+    let b = rounded_prism(w * MM, l * MM, big * MM, h * MM, &id);
+    let top = edges_at(&b, &id, h * MM);
+    let mut last = f64::INFINITY;
+    for (below, round) in [(2e-3, 0), (1.1e-3, 0), (0.0, 4)] {
+        let r = big - below;
+        let out = blended(&b, &fillets(&top, r * MM));
+        assert_eq!(balls(&out).len(), round, "{below} mm below");
+        let got = volume(&out, 1e-6) / (MM * MM * MM);
+        let want = rounded_prism_filleted(w, l, big, h, r);
+        near(got, want, chord_bound(r, 120.0));
+        assert!(got < last, "{below} mm below: {got} after {last}");
+        last = got;
+    }
+    // Nearer than that, and past it, there is neither band nor ball; the
+    // resolution either side of it is the radius itself.
+    for (off, built) in [
+        (-9e-7, false),
+        (-2e-8, false),
+        (-9e-9, true),
+        (9e-9, true),
+        (2e-8, false),
+    ] {
+        let made = blend(K, &b, &fillets(&top, big * MM + off));
+        if built {
+            let (out, _) = made.unwrap_or_else(|e| panic!("{off}: {e:?}"));
+            assert_eq!(check(&out), [], "{off}");
+            assert_eq!(check_intersections(&out), [], "{off}");
+            assert_eq!(balls(&out).len(), 4, "{off}");
+        } else {
+            let err = refused(made);
+            assert!(
+                matches!(err, BlendError::RadiusTooLarge { edge } if top.contains(&edge)),
+                "{off}: {err:?}"
+            );
+        }
+    }
+}
+
+/// Seeded rounded prisms, turned and moved up to 100 m, their tops
+/// filleted at the corners' own radius (#1826), against Pappus.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn rounded_prisms_filleted_at_their_corners_radius() {
+    let mut g = Lcg::new(0x3843_6261_6c6c);
+    for case in 0..8 {
+        let mut v = |m: f64| {
+            let mut x = || g.next_f64(-m, m);
+            Vector3::new(x(), x(), x())
+        };
+        let (axis, t) = (v(1.0).normalize().unwrap(), v(100.0));
+        let place = Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+        let big = g.next_f64(1.0, 6.0);
+        let [w, l, h] = [0, 1, 2].map(|_| 2.2 * big + g.next_f64(1.0, 40.0));
+        let b = rounded_prism(w * MM, l * MM, big * MM, h * MM, &place);
+        let top = edges_at(&b, &place, h * MM);
+        assert_eq!(top.len(), 8, "case {case}");
+        let (out, _) =
+            blend(K, &b, &fillets(&top, big * MM)).unwrap_or_else(|e| panic!("case {case}: {e:?}"));
+        assert_eq!(check_intersections(&out), [], "case {case}");
+        assert_eq!(balls(&out).len(), 4, "case {case}");
+        let want = rounded_prism_filleted(w, l, big, h, big);
+        // Measured where it was drawn: a mesh's volume is summed from the
+        // origin.
+        let home = out.transformed(&place.inverse()).unwrap();
+        let got = volume(&home, 1e-6) / (MM * MM * MM);
+        assert!(
+            (got - want).abs() <= 1e-4 * want,
+            "case {case}: {got} against {want}"
+        );
+    }
+}
+
 /// #1782 on seeded rounded prisms placed anywhere: the top rim filleted
 /// from half to 0.95 of the corners' radius against Pappus. Every one
 /// builds and checks clean.
