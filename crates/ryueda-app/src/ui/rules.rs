@@ -105,13 +105,12 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
             .find(|r| r.key == *k)
             .is_none_or(|r| r.shown != *t)
     });
-    preview(ui, w);
-    let faults = rows.iter().any(|r| {
-        w.rules
-            .edits
-            .get(&r.key)
-            .is_some_and(|t| w.rules.local_fault(r, t, unit).is_some())
+    let fault = rows.iter().find_map(|r| {
+        let why = w.rules.local_fault(r, w.rules.edits.get(&r.key)?, unit)?;
+        Some(format!("{}: {why}", r.label))
     });
+    preview(ui, w, fault.as_deref());
+    let faults = fault.is_some();
     ui.horizontal(|ui| {
         if ui
             .add_enabled(
@@ -141,7 +140,7 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
         .show(ui, |ui| {
             egui::Grid::new("rules-rows")
                 .striped(true)
-                .num_columns(5)
+                .num_columns(4)
                 // The catalogue's longest labels wrap rather than push Resolved
                 // and Floor off the tile (23.F review).
                 .max_col_width(150.0)
@@ -200,11 +199,22 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
                                 edited |= text != before;
                             }
                             Control::Length | Control::Number(_) => {
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut text)
-                                        .desired_width(VALUE_WIDTH)
-                                        .hint_text("unset"),
-                                );
+                                // What is wrong is said above the rows
+                                // (`preview`): beside them it had a
+                                // character's width left, and blew the row
+                                // up (#2152).
+                                let why = w.rules.local_fault(row, &text, unit);
+                                let mut edit = egui::TextEdit::singleline(&mut text)
+                                    .id(egui::Id::unique(("rule value", n, row.key.as_str())))
+                                    .desired_width(VALUE_WIDTH)
+                                    .hint_text("unset");
+                                if why.is_some() {
+                                    edit = edit.text_color(ui.visuals().error_fg_color);
+                                }
+                                let mut r = ui.add(edit);
+                                if let Some(why) = why {
+                                    r = r.on_hover_text(why);
+                                }
                                 r.widget_info(|| {
                                     egui::WidgetInfo::labeled(
                                         egui::Role::TextInput,
@@ -229,9 +239,6 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
                         });
                         w.rules.edits.insert(row.key.clone(), text.clone());
                         ui.weak(row.floor.map(mm).unwrap_or_default());
-                        if let Some(why) = w.rules.local_fault(row, &text, unit) {
-                            ui.colored_label(ui.visuals().error_fg_color, why);
-                        }
                         ui.end_row();
                     }
                 });
@@ -247,20 +254,36 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     }
 }
 
-/// What the edits would add to and take off the board's DRC.
-fn preview(ui: &mut egui::Ui, w: &Window) {
+/// What the edits would add to and take off the board's DRC, or `fault`:
+/// what is wrong with a value, for which no dry run is asked (#2152). Its
+/// one line is there with nothing to say, so typing moves no row.
+fn preview(ui: &mut egui::Ui, w: &Window, fault: Option<&str>) {
+    let line = |ui: &mut egui::Ui, text: egui::RichText| {
+        ui.add(egui::Label::new(text).truncate());
+    };
+    if let Some(why) = fault {
+        let colour = ui.visuals().error_fg_color;
+        line(ui, egui::RichText::new(why).color(colour));
+        return;
+    }
     let Some((_, drc)) = &w.rules.preview else {
-        if !w.rules.edits.is_empty() {
-            ui.weak("Checking…");
-        }
+        let text = if w.rules.edits.is_empty() {
+            " "
+        } else {
+            "Checking…"
+        };
+        line(ui, egui::RichText::new(text).weak());
         return;
     };
     let added = drc["added"].as_array().map_or(0, Vec::len);
     let removed = drc["removed"].as_array().map_or(0, Vec::len);
-    ui.label(format!(
-        "This adds {added} finding{} and clears {removed}",
-        if added == 1 { "" } else { "s" }
-    ));
+    line(
+        ui,
+        egui::RichText::new(format!(
+            "This adds {added} finding{} and clears {removed}",
+            if added == 1 { "" } else { "s" }
+        )),
+    );
     for f in drc["added"].as_array().into_iter().flatten().take(5) {
         ui.weak(format!("+ {}", f["message"].as_str().unwrap_or_default()));
     }
@@ -269,7 +292,11 @@ fn preview(ui: &mut egui::Ui, w: &Window) {
 /// A text field named `name`, its text kept in the model's `fields`.
 fn field(ui: &mut egui::Ui, w: &mut Window, name: &str, width: f32) -> egui::Response {
     let mut text = w.rules.fields.get(name).cloned().unwrap_or_default();
-    let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
+    let r = ui.add(
+        egui::TextEdit::singleline(&mut text)
+            .id(egui::Id::unique(("rules field", name)))
+            .desired_width(width),
+    );
     let label = name.to_owned();
     r.widget_info(move || egui::WidgetInfo::labeled(egui::Role::TextInput, true, label.clone()));
     w.rules.fields.insert(name.to_owned(), text);

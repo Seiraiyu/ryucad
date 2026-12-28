@@ -332,6 +332,7 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
             ui.separator();
             ui.add(
                 egui::TextEdit::singleline(&mut local.component_filter)
+                    .id(egui::Id::unique("navigator components"))
                     .hint_text("Components: designator, value, MPN"),
             );
             let design = w
@@ -357,7 +358,11 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window, local: &mut Local) {
                 r
             });
             ui.separator();
-            ui.add(egui::TextEdit::singleline(&mut local.net_filter).hint_text("Nets"));
+            ui.add(
+                egui::TextEdit::singleline(&mut local.net_filter)
+                    .id(egui::Id::unique("navigator nets"))
+                    .hint_text("Nets"),
+            );
             let block = w.shown.block.clone().unwrap_or_default();
             let nets = w.nav.nets(&block, &local.net_filter);
             rows(ui, "nets", &nets, |ui, row| {
