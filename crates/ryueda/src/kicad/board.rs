@@ -788,6 +788,46 @@ pub fn map(
             .insert(Key::new("track", s.uuid.clone()), (r, t));
     }
     for v in &b.vias {
+        // KiCad's net 0 (#2052): a uniform through via is a plated hole of
+        // no net, its ring under the mask where the via's was.
+        if b.net_name(&v.net).is_none()
+            && v.kind.is_none()
+            && v.layers.0 == "F.Cu"
+            && v.layers.1 == "B.Cu"
+            && v.stack.iter().all(|(_, d)| *d == v.size)
+            && 0 < v.drill
+            && v.drill < v.size
+        {
+            let [front, back] = [0, 1].map(|i| v.tented[i].or(b.via_tented[i]).unwrap_or(true));
+            if front != back {
+                notes.push(
+                    Note::warning(
+                        Code::ImportIgnored,
+                        src,
+                        &v.uuid,
+                        "a via of no net tented on one side: ryueda's hole is tented on both",
+                    )
+                    .with("fields", ["via.tenting"]),
+                );
+            }
+            board.holes.insert(
+                Key::new("hole", v.uuid.clone()),
+                (
+                    None,
+                    Hole {
+                        mcad: None,
+                        at: v.at,
+                        drill_nm: v.drill,
+                        plated: true,
+                        pad_nm: Some(v.size),
+                        net: None,
+                        unused: v.unused,
+                        tented: front || back,
+                    },
+                ),
+            );
+            continue;
+        }
         let Some(r) = b.net_name(&v.net).and_then(|nm| net_ref(&nm)) else {
             notes.push(
                 Note::warning(
@@ -1745,6 +1785,77 @@ mod tests {
         };
         assert_eq!(flag("bp"), Some(false), "unmirrored back silk");
         assert_eq!(flag("fm"), Some(true), "mirrored front silk");
+    }
+
+    /// #2052: KiCad's net 0 is no net: a through via on it is copper KiCad
+    /// draws and drills.
+    #[test]
+    fn a_net_0_through_via_is_a_plated_hole_of_no_net() {
+        let items = r#"
+            (via (at 5 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (net 0) (uuid "v0"))
+            (via (at 6 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (remove_unused_layers yes) (keep_end_layers yes) (net "") (uuid "v1"))
+            (via (at 7 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (tenting none) (net 0) (uuid "v2"))
+            (via (at 8 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (tenting front) (net 0) (uuid "v3"))
+            (via (at 9 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (tenting (front no) (back none)) (net 0) (uuid "v4"))"#;
+        let (b, _, _, notes) = map_items(&one_sheet(), items).unwrap();
+        assert!(b.vias.is_empty());
+        let hole = |u: &str| {
+            let (net, h) = &b.holes[&Key::new("hole", u.to_owned())];
+            assert!(net.is_none() && h.net.is_none());
+            h.clone()
+        };
+        let plain = Hole {
+            at: [5_000_000, -6_000_000],
+            drill_nm: 200_000,
+            plated: true,
+            pad_nm: Some(500_000),
+            net: None,
+            unused: Default::default(),
+            tented: true,
+            mcad: None,
+        };
+        assert_eq!(hole("v0"), plain);
+        assert_eq!(hole("v1").unused, crate::footprint::Unused::RemoveKeepEnds);
+        let tents = ["v2", "v3", "v4"].map(|u| hole(u).tented);
+        assert_eq!(tents, [false, true, true]);
+        assert!(
+            !notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "no_net"),
+            "{notes:?}"
+        );
+        // One side alone: said, for the two that are.
+        let one_side = notes
+            .iter()
+            .filter(|n| n.0.error.details["fields"] == serde_json::json!(["via.tenting"]))
+            .count();
+        assert_eq!(one_side, 2, "{notes:?}");
+    }
+
+    #[test]
+    fn a_net_0_via_that_isnt_a_uniform_through_via_is_left_out_and_said() {
+        let items = r#"
+            (via blind (at 5 6) (size 0.5) (drill 0.2) (layers "F.Cu" "In1.Cu") (net 0) (uuid "a"))
+            (via micro (at 6 6) (size 0.5) (drill 0.2) (layers "F.Cu" "In1.Cu") (net 0) (uuid "b"))
+            (via (at 7 6) (size 0.5) (drill 0.2) (layers "F.Cu" "In1.Cu") (net 0) (uuid "c"))
+            (via (at 8 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (padstack (mode front_inner_back) (layer "Inner" (size 0.4)) (layer "B.Cu" (size 0.5))) (net 0) (uuid "d"))
+            (via (at 9 6) (size 0.2) (drill 0.2) (layers "F.Cu" "B.Cu") (net 0) (uuid "e"))
+            (via (at 9 7) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (net "Lost") (uuid "f"))"#;
+        let (b, _, _, notes) = map_on(
+            &one_sheet(),
+            r#"(0 "F.Cu" signal) (4 "In1.Cu" signal) (6 "In2.Cu" signal) (2 "B.Cu" signal)"#,
+            r#"(gr_rect (start 0 0) (end 40 20) (layer "Edge.Cuts"))"#,
+            items,
+            None,
+        )
+        .unwrap();
+        assert!(b.vias.is_empty() && b.holes.is_empty(), "{:?}", b.holes);
+        let left: Vec<&str> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "no_net")
+            .filter_map(|n| n.0.error.details["item"].as_str())
+            .collect();
+        assert_eq!(left, ["a", "b", "c", "d", "e", "f"], "{notes:?}");
     }
 
     #[test]
