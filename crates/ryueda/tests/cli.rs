@@ -32038,6 +32038,42 @@ fn without_ryucad_every_model_is_a_placeholder() {
     assert_eq!(e["details"]["model"], key);
 }
 
+/// #2149: a net with copper on a board isn't joined on its own, and the
+/// refusal's hint says how; the batch it names, copper first, does it.
+#[test]
+fn a_routed_net_is_joined_in_a_batch_its_refusal_names() {
+    let p = breakout_with_main();
+    p.ok(&["net", "add", "breakout", "SPARE", "--id", "spare"]);
+    p.ok(&["component", "add", "breakout", "--of", "r_4k7", "--id", "x"]);
+    p.ok(&["connect", "breakout/x/1", "SPARE"]);
+    let track = "board track add main --net spare --layer top --path 20,15 24,15 --id t1";
+    p.ok(&track.split(' ').collect::<Vec<_>>());
+    let e = p.fails(
+        &["net", "join", "breakout/spare", "rail:GND"],
+        "board_net_not_found",
+        1,
+    );
+    let hint = e["details"]["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("ryueda batch") && hint.contains("board/renetting"),
+        "{e}"
+    );
+    for d in [&p.direct, &p.daemon] {
+        fs::write(
+            d.join("board/ops.jsonl"),
+            r#"{"method": "board.track.edit", "params": {"board": "main", "track": "t1", "net": "rail:gnd"}}
+{"method": "net.join", "params": {"net": "breakout/spare", "into": "rail:gnd"}}
+"#,
+        )
+        .unwrap();
+    }
+    p.ok(&["batch", "ops.jsonl"]);
+    let c = p.ok(&["component", "show", "breakout/x"]);
+    assert_eq!(c["connections"]["1"], "rail/gnd", "{c}");
+    let b = p.ok(&["board", "show", "main", "--tracks"]);
+    assert_eq!(b["tracks"][0]["net"], "rail:gnd", "{b}");
+}
+
 /// ryueda 15.E (#1265): a meander that isn't legal names what blocks it,
 /// and the sides and amplitudes that would fit, which a tune then takes.
 #[test]
