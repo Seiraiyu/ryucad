@@ -93,6 +93,10 @@ pub struct Translated {
     /// name and members as the sheet or the project's `.Harness` files
     /// give them (plan 18.C): what becomes a harness type.
     pub harness_types: BTreeMap<String, HarnessType>,
+    /// Harness bus entries on a bus whose range they don't match (another
+    /// length, or counting the other way): the entry and the bus's label,
+    /// nothing joined (ryueda 25.C).
+    pub unmatched: Vec<(String, String)>,
 }
 
 /// A harness bundle's type: its name and members, each as written (bus
@@ -649,6 +653,7 @@ pub fn sheet(
             _ => {}
         }
     }
+    let unmatched = by_position(&mut s, harness.lines.len(), join);
     s.paper = Some(paper(&doc.recs[0].props));
     let wires = s.wires.clone();
     let directives = directives(source, doc, &wires, &mut s, &mut items)?;
@@ -659,7 +664,124 @@ pub fn sheet(
         uids,
         directives,
         harness_types: std::mem::take(&mut harness.types),
+        unmatched,
     })
+}
+
+/// A range's members in the order it counts (`D[7..0]` from `D7`), and
+/// whether it counts down; `None` for anything but a range. A range of
+/// one member counts neither way: up.
+fn range(text: &str) -> Option<(Vec<String>, bool)> {
+    let open = text.find('[')?;
+    let (a, b) = text[open + 1..].strip_suffix(']')?.split_once("..")?;
+    let (a, b): (i64, i64) = (a.trim().parse().ok()?, b.trim().parse().ok()?);
+    let members = crate::kicad::hier::bus_members(text, &BTreeMap::new())?;
+    Some((members, a > b))
+}
+
+/// Joins each harness connector's bus entry to the bus it sits on, by
+/// position in the range (ryueda 25.C, #1396): titan's entry `DB[0..7]`
+/// on a bus labelled `DDR3_D[8..15]` carries `DDR3_D8` as `DB0`. Only
+/// ranges of one length counting the same way join; an entry on a bus
+/// labelled with any other range is given back with that label, and
+/// nothing is guessed. `harness` is how many of the sheet's buses, from
+/// the first, are signal harnesses, which carry no range.
+///
+/// Members join as two labels at one point beside the sheet, so a member
+/// no wire here is labelled with still joins. Every range of one shape on
+/// a bus an entry sits on is the first such entry's, so the labels added
+/// are linear in the ranges' members.
+fn by_position(s: &mut Sheet, harness: usize, join: Join) -> Vec<(String, String)> {
+    let entry = |l: &Label| l.uuid.starts_with("harness:");
+    let on: Vec<(usize, Vec<String>, bool)> = s
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| entry(l) || l.uuid.starts_with("label:"))
+        .filter_map(|(i, l)| range(&l.text).map(|(m, down)| (i, m, down)))
+        .collect();
+    if !on.iter().any(|(i, ..)| entry(&s.labels[*i])) {
+        return Vec::new();
+    }
+    // The buses alone, joined as wires are; each label under a name of its
+    // own, so none joins by name.
+    let buses = Sheet {
+        wires: s.buses[harness..].to_vec(),
+        labels: on
+            .iter()
+            .enumerate()
+            .map(|(k, (i, ..))| Label {
+                text: k.to_string(),
+                ..s.labels[*i].clone()
+            })
+            .collect(),
+        ..Sheet::default()
+    };
+    let mut joined = crate::kicad::connect::connect(&buses, &[]);
+    let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for k in 0..on.len() {
+        groups.entry(joined.label_group(k)).or_default().push(k);
+    }
+    let kind = match join {
+        Join::Hierarchical | Join::Flat => LabelKind::Local,
+        Join::Global => LabelKind::Global,
+    };
+    let (mut more, mut unmatched) = (Vec::new(), Vec::new());
+    for ks in groups.values() {
+        let (entries, labels): (Vec<usize>, Vec<usize>) =
+            ks.iter().partition(|&&k| entry(&s.labels[on[k].0]));
+        if labels.is_empty() {
+            continue;
+        }
+        let mut shapes: BTreeMap<(usize, bool), (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+        for &k in &entries {
+            shapes
+                .entry((on[k].1.len(), on[k].2))
+                .or_default()
+                .0
+                .push(k);
+        }
+        for &k in &labels {
+            shapes
+                .entry((on[k].1.len(), on[k].2))
+                .or_default()
+                .1
+                .push(k);
+        }
+        let text = |k: usize| s.labels[on[k].0].text.clone();
+        for (shape, (entries, same)) in &shapes {
+            // An entry's first label of another shape is said once.
+            if let Some(&other) = labels.iter().find(|&&k| (on[k].1.len(), on[k].2) != *shape) {
+                unmatched.extend(entries.iter().map(|&e| (text(e), text(other))));
+            }
+            let Some((&first, rest)) = entries.split_first() else {
+                continue;
+            };
+            if same.is_empty() {
+                continue;
+            }
+            let mut seen = BTreeSet::from([text(first)]);
+            for &k in rest.iter().chain(same) {
+                if !seen.insert(text(k)) {
+                    continue;
+                }
+                for (a, b) in on[first].1.iter().zip(&on[k].1) {
+                    let n = more.len() as i64 / 2;
+                    for t in [a, b] {
+                        more.push(Label {
+                            kind,
+                            text: t.clone(),
+                            at: super::design::aside(-1 - n),
+                            shape: None,
+                            uuid: format!("range:{n}"),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    s.labels.extend(more);
+    unmatched
 }
 
 /// What a sheet's harnesses add: signal harnesses as buses, a bus label

@@ -124,6 +124,11 @@ pub const COMMON: &[Key] = &[
         "The faults found; a write refused for the faults it would leave has them under the first one's code.",
     ),
     key(
+        "kept",
+        Arr,
+        "The files edited here and kept that a refused import update's faults are in; `hint` says the way past them (ryueda 25.C).",
+    ),
+    key(
         "net_name",
         Kind::Str,
         "The flattened name of the net `net` names by its ID (ryueda 18.B).",
@@ -2273,6 +2278,8 @@ details! {
         key("member", Num, "`bus_member_out_of_range`: the member's index (ryueda 22.C)."),
         key("size", Num, "`bus_member_out_of_range`: how many members the array has."),
         key("port", Str, "`bus_member_out_of_range`: the array port's name."),
+        key("entry", Str, "`bus_range`: the harness entry not joined, a range (ryueda 25.C)."),
+        key("label", Str, "`bus_range`: the label of the bus it sits on."),
     ],
     ImportRuleDropped => [
         key("source", Str, "The source file, as the import names it."),

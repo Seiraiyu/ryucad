@@ -557,3 +557,162 @@ pub fn harnessed(dir: &Path, file: bool) -> PathBuf {
     std::fs::write(&p, prj).unwrap();
     p
 }
+
+/// The members of `X[a..b]`, in the order it counts.
+pub fn members((name, a, b): (&str, i64, i64)) -> Vec<String> {
+    let n = (a - b).abs();
+    (0..=n)
+        .map(|k| format!("{name}{}", if a <= b { a + k } else { a - k }))
+        .collect()
+}
+
+/// Writes `<dir>/bused.PrjPcb` (ryueda 25.C, #1396): as [`harnessed`],
+/// but each sheet's connector has the one entry `entry`, a range, on a
+/// bus of that sheet's own label, another name: `child`'s and `top`'s,
+/// each a name and its range's ends. A wire labelled with each member, in
+/// the order the label counts, runs to a resistor's pin 1: the child's to
+/// `R1`, `R2`…, the top's to `R11`, `R12`….
+pub fn bused(dir: &Path, entry: &str, child: (&str, i64, i64), top: (&str, i64, i64)) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    // A bus from (x, y) with its label, and its members' wires down to a
+    // row of resistors from `des`.
+    let bus = |r: &mut Vec<String>, x: i64, y: i64, label: (&str, i64, i64), des: usize| {
+        let ms = members(label);
+        let far = x + 100 * (ms.len() as i64 + 1);
+        r.push(format!(
+            "|RECORD=26|LocationCount=2|X1={x}|Y1={y}|X2={far}|Y2={y}"
+        ));
+        let (n, a, b) = label;
+        r.push(format!(
+            "|RECORD=25|Location.X={}|Location.Y={y}|Text={n}[{a}..{b}]",
+            x + 10
+        ));
+        for (k, m) in ms.iter().enumerate() {
+            let at = x + 100 * (k as i64 + 1);
+            r.push(format!(
+                "|RECORD=37|Location.X={}|Location.Y={y}|Corner.X={at}|Corner.Y={}",
+                at - 10,
+                y - 10
+            ));
+            r.push(format!(
+                "|RECORD=27|LocationCount=2|X1={at}|Y1={}|X2={at}|Y2=0",
+                y - 10
+            ));
+            r.push(format!("|RECORD=25|Location.X={at}|Location.Y=50|Text={m}"));
+            resistor(r, &format!("R{}", des + k), at);
+        }
+    };
+    let connector = |x, y, from| {
+        let mut c = connector(x, y, 1, from);
+        c.truncate(2);
+        c.push(format!(
+            "|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name={entry}|Side=1|DistanceFromTop=2"
+        ));
+        c
+    };
+    let mut c: Vec<String> = vec![
+        "|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into(),
+        "|RECORD=18|Location.X=0|Location.Y=100|Width=50|Name=SPI|HarnessType=SPI".into(),
+    ];
+    bus(&mut c, 120, 130, child, 1);
+    let extra = connector(80, 150, [50, 100]);
+    std::fs::write(dir.join("child.SchDoc"), schdoc_with(&c, &extra)).unwrap();
+    let mut t: Vec<String> = vec![
+        "|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into(),
+        "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+        "|RECORD=32|OwnerIndex=1|Text=S1".into(),
+        "|RECORD=33|OwnerIndex=1|Text=child.SchDoc".into(),
+        "|RECORD=16|OwnerIndex=1|Name=SPI|Side=1|DistanceFromTop=1|HarnessType=SPI".into(),
+    ];
+    bus(&mut t, 140, 520, top, 11);
+    let extra = connector(100, 540, [50, 490]);
+    std::fs::write(dir.join("top.SchDoc"), schdoc_with(&t, &extra)).unwrap();
+    let p = dir.join("bused.PrjPcb");
+    std::fs::write(&p, "[Design]\r\nVersion=1.0\r\nHierarchyMode=2\r\n\r\n[Document1]\r\nDocumentPath=top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=child.SchDoc\r\n").unwrap();
+    p
+}
+
+/// Writes `<dir>/split.PrjPcb` (ryueda 25.C, #1396): `U1`, a part of two
+/// units drawn on two sheets as titan's FPGA is, its first (pins 1 and 2,
+/// ID `UMAIN`) on `main.SchDoc` with `R1` on pin 2, its second (pins 3
+/// and 4, ID `UPWR`) on `power.SchDoc` with `R2` on pin 4; the top's
+/// sheet symbols are `SMAIN` and `SPWR`. The board places all three and
+/// names U1 by `uid` (its `SOURCEUNIQUEID`), R1 at `r1_x` mil.
+pub fn split(dir: &Path, uid: &str, r1_x: i64) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    // A unit of U1 at x 100, a wire from its second pin to a resistor.
+    let sheet = |unit: i64, id: &str, res: &str| {
+        let mut r: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
+        let i = r.len();
+        r.push(format!(
+            "|RECORD=1|LibReference=U|SourceLibraryName=Gen.SchLib|UniqueID={id}|PartCount=3|CurrentPartId={unit}|Location.X=120|Location.Y=0"
+        ));
+        for u in 1..=2 {
+            let (a, b) = (2 * u - 1, 2 * u);
+            r.push(format!("|RECORD=2|OwnerIndex={i}|OwnerPartId={u}|Location.X=110|Location.Y=0|PinLength=10|PinConglomerate=2|Designator={a}|Name={a}|Electrical=4"));
+            r.push(format!("|RECORD=2|OwnerIndex={i}|OwnerPartId={u}|Location.X=130|Location.Y=0|PinLength=10|PinConglomerate=0|Designator={b}|Name={b}|Electrical=4"));
+            r.push(format!("|RECORD=14|OwnerIndex={i}|OwnerPartId={u}|Location.X=110|Location.Y=-5|Corner.X=130|Corner.Y=5"));
+        }
+        r.push(format!("|RECORD=34|OwnerIndex={i}|Text=U1|Name=Designator"));
+        r.push(format!("|RECORD=41|OwnerIndex={i}|Name=Value|Text=FPGA"));
+        r.push("|RECORD=27|LocationCount=2|X1=140|Y1=0|X2=200|Y2=0".into());
+        resistor(&mut r, res, 200);
+        schdoc(&r)
+    };
+    std::fs::write(dir.join("main.SchDoc"), sheet(1, "UMAIN", "R1")).unwrap();
+    std::fs::write(dir.join("power.SchDoc"), sheet(2, "UPWR", "R2")).unwrap();
+    let mut t: Vec<String> = vec!["|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into()];
+    for (x, id, file) in [(0, "SMAIN", "main"), (200, "SPWR", "power")] {
+        let i = t.len();
+        t.push(format!(
+            "|RECORD=15|Location.X={x}|Location.Y=500|XSize=50|YSize=50|UniqueID={id}"
+        ));
+        t.push(format!("|RECORD=32|OwnerIndex={i}|Text={file}"));
+        t.push(format!("|RECORD=33|OwnerIndex={i}|Text={file}.SchDoc"));
+    }
+    std::fs::write(dir.join("top.SchDoc"), schdoc(&t)).unwrap();
+    let mil = |v: i64| (v * 10_000) as i32;
+    let mut b = Builder::default();
+    b.stream(
+        "Board6/Data",
+        &props(&["|LAYER1NEXT=32|LAYER1DIELHEIGHT=50mil|LAYER1COPTHICK=1.4mil|LAYER32COPTHICK=1.4mil|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1=1000mil|VY1=0mil|KIND2=0|VX2=1000mil|VY2=600mil|KIND3=0|VX3=0mil|VY3=600mil".into()]),
+    );
+    b.stream(
+        "Nets6/Data",
+        &props(&["|NAME=NETR1_1".into(), "|NAME=NETR2_1".into()]),
+    );
+    let (mut comps, mut pads, mut texts) = (Vec::new(), Vec::new(), Vec::new());
+    let no = 0xFFFF;
+    // Its designator, ID, footprint, place in mil and pads' nets.
+    type Part<'a> = (&'a str, &'a str, &'a str, i64, i64, &'a [u16]);
+    let list: [Part; 3] = [
+        ("U1", uid, "QFN4", 200, 300, &[no, 0, no, 1]),
+        ("R1", "\\SMAIN\\R1U", "R0402", r1_x, 300, &[0, no]),
+        ("R2", "\\SPWR\\R2U", "R0402", 700, 300, &[1, no]),
+    ];
+    for (ci, (des, uid, pattern, x, y, nets)) in list.into_iter().enumerate() {
+        let ci = ci as u16;
+        comps.push(format!(
+            "|PATTERN={pattern}|SOURCEDESIGNATOR={des}|SOURCEUNIQUEID={uid}|SOURCEHIERARCHICALPATH=Top|X={x}mil|Y={y}mil|ROTATION= 0.00000000000000E+0000|LAYER=TOP|NAMEON=TRUE|HEIGHT=20mil"
+        ));
+        for (k, &net) in nets.iter().enumerate() {
+            let at = [mil(x - 20 + 40 * k as i64), mil(y)];
+            pads.extend(pad(&format!("{}", k + 1), at, ci, net));
+        }
+        texts.extend(designator(ci, [mil(x - 20), mil(y + 40)], des));
+    }
+    b.stream("Components6/Data", &props(&comps));
+    b.stream("Pads6/Data", &pads);
+    b.stream("Texts6/Data", &texts);
+    std::fs::write(dir.join("split.PcbDoc"), b.build()).unwrap();
+    let mut prj = "[Design]\r\nVersion=1.0\r\nHierarchyMode=2\r\n".to_owned();
+    for (i, f) in ["top.SchDoc", "main.SchDoc", "power.SchDoc", "split.PcbDoc"]
+        .iter()
+        .enumerate()
+    {
+        prj.push_str(&format!("\r\n[Document{}]\r\nDocumentPath={f}\r\n", i + 1));
+    }
+    let p = dir.join("split.PrjPcb");
+    std::fs::write(&p, prj).unwrap();
+    p
+}
