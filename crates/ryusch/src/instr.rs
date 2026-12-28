@@ -42,6 +42,9 @@ pub struct Resolved {
     pub align: Vec<(Vec<Lined>, Axis)>,
     /// Moves nudging parts by grid steps.
     pub shift: Vec<(Vec<usize>, Side, u16)>,
+    /// Parts moved by themselves (`shift … alone`), each by how far, every
+    /// such move of the batch added up (ryueda 25.D).
+    pub exact: BTreeMap<usize, crate::geom::Point>,
     pub groups: Vec<Vec<usize>>,
     pub styles: BTreeMap<usize, NetStyle>,
     /// How each bus is asked to be drawn, by bus index (plan 2.C).
@@ -480,7 +483,9 @@ fn apply(
                 r.align.push((list, *axis));
             }
         }
-        Instruction::Shift { side, steps, .. } => {
+        Instruction::Shift {
+            side, steps, alone, ..
+        } => {
             if !is_move {
                 return Err(rule(
                     &id,
@@ -495,7 +500,17 @@ fn apply(
                     format!("{steps} isn't 1 to 40 grid steps"),
                 ));
             }
-            r.shift.push((parts.clone(), *side, *steps));
+            if *alone {
+                let d = side.step();
+                let named: BTreeSet<usize> = parts.iter().copied().collect();
+                for p in named {
+                    let by = r.exact.entry(p).or_insert([0, 0]);
+                    by[0] += d[0] * crate::geom::Nm::from(*steps);
+                    by[1] += d[1] * crate::geom::Nm::from(*steps);
+                }
+            } else {
+                r.shift.push((parts.clone(), *side, *steps));
+            }
         }
         Instruction::Region { title, .. } => {
             for &p in &parts {

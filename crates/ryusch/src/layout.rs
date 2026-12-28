@@ -422,11 +422,15 @@ pub enum Instruction {
     /// The parts may run against the default flow.
     Flow { parts: Vec<String> },
     /// The parts nudged by whole grid steps from where they stand: a move
-    /// only (lasting, it would nudge them again on every layout).
+    /// only (lasting, it would nudge them again on every layout). Each
+    /// takes the cluster it leads along, unless `alone`: then exactly the
+    /// parts named go exactly there, or the move is refused (ryueda 25.D).
     Shift {
         parts: Vec<String>,
         side: Side,
         steps: u16,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        alone: bool,
     },
     /// The parts drawn as one region so titled; the agent's, never
     /// proposed again.

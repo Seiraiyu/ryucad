@@ -934,6 +934,87 @@ fn a_harnessed_blocks_write_is_within_the_layout_bars() {
     assert!(drawn < bar(Duration::from_millis(150)), "drawn: {drawn:?}");
 }
 
+/// A part dropped by a drag (ryueda 25.D, #2019) on the 500-part sheet
+/// and on the RP2040's, through a warm daemon: the write within a value
+/// edit's 500 ms (question 1921) and the sheet drawn again within design
+/// 519's 150 ms, the worst of twelve drops each (loose, the median under
+/// ten times that). The times include the CLI's start.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn a_dropped_part_is_written_and_drawn_within_its_bars() {
+    let dir = tempfile::tempdir().unwrap();
+    let five = dir.path().join("five");
+    generated::write(&five, 1, 500);
+    let rp2040 = dir.path().join("rp2040");
+    std::fs::create_dir_all(&rp2040).unwrap();
+    for (board, block) in [(&five, "ch"), (&rp2040, "mitayi")] {
+        let run = dir.path().join(format!("run-{block}"));
+        let ryueda = |args: &[&str]| warm_envelope(board, &run, dir.path(), &[], args);
+        let ok = |args: &[&str]| {
+            let v = ryueda(args);
+            assert_eq!(v["ok"], true, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        if block == "mitayi" {
+            ok(&["init"]);
+            for args in rp2040::script() {
+                ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+        }
+        ok(&["layout", "--block", block]);
+        let scene = ok(&["scene", "--block", block]);
+        let parts: Vec<&str> = scene["owners"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["kind"] == "component")
+            .filter_map(|o| o["ref"].as_str()?.split('/').nth(1))
+            .collect();
+        let (mut writes, mut draws, mut refused) = (Vec::new(), Vec::new(), 0);
+        'drops: for part in &parts {
+            for side in ["up", "left"] {
+                let start = Instant::now();
+                let v = ryueda(&[
+                    "place",
+                    block,
+                    "--move",
+                    &format!("shift {part} {side} 1 alone"),
+                ]);
+                let wrote = start.elapsed();
+                if v["ok"] != true {
+                    assert_eq!(v["error"]["code"], "layout_rule", "{v}");
+                    refused += 1;
+                    continue;
+                }
+                writes.push(wrote);
+                let start = Instant::now();
+                ok(&["scene", "--block", block]);
+                draws.push(start.elapsed());
+                if writes.len() == 12 {
+                    break 'drops;
+                }
+            }
+        }
+        ok(&["daemon", "stop"]);
+        assert_eq!(writes.len(), 12, "{block}: {refused} refused");
+        let (wrote, drawn) = (judged(&writes, strict()), judged(&draws, strict()));
+        println!(
+            "{block}: a drop written in {wrote:?} ({writes:?}), its sheet drawn in {drawn:?} ({draws:?}), {refused} refused"
+        );
+        assert!(
+            wrote < bar(Duration::from_millis(500)),
+            "{block}, the drop: {wrote:?}"
+        );
+        assert!(
+            drawn < bar(Duration::from_millis(150)),
+            "{block}, drawn: {drawn:?}"
+        );
+    }
+}
+
 /// `git` in `dir` without anyone's config, a fixed identity and dates.
 fn git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")

@@ -167,6 +167,85 @@ fn a_five_hundred_part_sheet_pans_at_60_frames_a_second() {
     }
 }
 
+/// ryueda 25.D: a part dragged about the 500-part sheet, its preview and
+/// snap on, at design 519's 60 frames a second at the median.
+#[test]
+#[ignore = "release, hardware adapters: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
+fn a_drag_on_a_five_hundred_part_sheet_is_60_frames_a_second() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let root = five_hundred("five-hundred-dragged");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .show(Some("ch".into()), None, None);
+    loaded(&mut h, "ch", Duration::from_secs(120));
+    let end = Instant::now() + Duration::from_secs(60);
+    while !h.state().opened().is_some_and(|w| w.idle()) {
+        assert!(Instant::now() < end, "never idle");
+        h.step();
+    }
+    let rect = h.get_by_label("Schematic sheet").rect();
+    let from = {
+        let w = h.state().opened().unwrap();
+        let sc = w.scene.as_ref().unwrap();
+        let b = sc
+            .owners
+            .iter()
+            .find(|o| o.kind == "component")
+            .and_then(|o| o.boxed)
+            .unwrap();
+        let px = [f64::from(rect.width()), f64::from(rect.height())];
+        let q = w
+            .camera
+            .unwrap()
+            .to_screen([(b[0][0] + b[1][0]) / 2.0, (b[0][1] + b[1][1]) / 2.0], px);
+        rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32)
+    };
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    let mut times = Vec::new();
+    for f in 0..240 {
+        let t = f as f32 / 240.0;
+        let at = rect.center() + egui::vec2((t * 6.0).sin() * 200.0, (t * 4.0).cos() * 120.0);
+        h.event(egui::Event::PointerMoved(at));
+        let begin = Instant::now();
+        h.step();
+        let _ = h.render();
+        times.push(begin.elapsed().as_secs_f64() * 1e3);
+    }
+    assert!(h.state().opened().unwrap().dragging(), "still dragging");
+    let mut steady = times[10..].to_vec();
+    steady.sort_by(f64::total_cmp);
+    let median = steady[steady.len() / 2];
+    let worst = steady[steady.len() - 1];
+    println!(
+        "{} ({:?}): a drag on 500 parts, median {median:.1} ms ({:.0} fps), worst {worst:.1} ms",
+        info.name,
+        info.backend,
+        1000.0 / median
+    );
+    if strict() {
+        assert!(
+            1000.0 / median >= 60.0,
+            "{:.0} frames a second",
+            1000.0 / median
+        );
+    }
+}
+
 #[test]
 #[ignore = "release: cargo test -p ryueda-app --release --test frames -- --ignored --nocapture"]
 fn a_pick_is_seen_by_another_window_and_the_agent_within_200_ms() {

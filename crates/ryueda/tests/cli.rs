@@ -33723,6 +33723,133 @@ fn board_export_names_the_corrected_footprints() {
     assert!(line.ends_with(",0,top"), "{line}");
 }
 
+/// ryueda 25.D: `shift … alone` moves exactly the parts it names, by one
+/// write undone by one undo; where it can't it is refused, naming the rule,
+/// and writes nothing. Plain `shift` still takes the parts a part leads.
+#[test]
+fn shift_alone_moves_exactly_what_it_names() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let file = p.direct.join("board/blocks/breakout/layout.json");
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        l["placed"].clone()
+    };
+    let moved = |a: &Value, b: &Value| -> Vec<String> {
+        a.as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, x)| b[*k]["at"] != x["at"])
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let refused = |args: &[&str]| -> Value {
+        let (code, v) = p.both_in("board", args);
+        assert_ne!(code, 0, "{args:?}: {v}");
+        v["error"].clone()
+    };
+    let (before, text) = (placed(), fs::read(&file).unwrap());
+    // The daemon's project undoes its write; the one served in process
+    // has no session to undo in and is put back by hand.
+    let undone = || {
+        let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+        assert_eq!(code, 0, "{v}");
+        let theirs = p.daemon.join("board/blocks/breakout/layout.json");
+        assert_eq!(fs::read(theirs).unwrap(), text, "one undo puts it back");
+        fs::write(&file, &text).unwrap();
+    };
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift U2 right 2 alone",
+        "--move",
+        "shift U2 up 1.27mm alone",
+    ]);
+    assert_eq!(v["notes"], json!([]), "{v}");
+    let after = placed();
+    assert_eq!(moved(&before, &after), ["u2"]);
+    let at = |v: &Value, i: usize| v["u2"]["at"][i].as_i64().unwrap();
+    assert_eq!(
+        [
+            at(&after, 0) - at(&before, 0),
+            at(&after, 1) - at(&before, 1)
+        ],
+        [2_540_000, 1_270_000]
+    );
+    assert_eq!(after["u2"]["held"], true);
+    undone();
+    p.ok(&["place", "breakout", "--move", "shift U2 right 2"]);
+    assert!(
+        moved(&before, &placed()).len() > 1,
+        "plain shift takes its cluster"
+    );
+    undone();
+    // Off the sheet: refused, nothing written.
+    let far = ["--move", "shift U2 left 40 alone"].repeat(8);
+    let mut args = vec!["place", "breakout"];
+    args.extend(far);
+    let e = refused(&args);
+    assert_eq!(e["code"], "layout_rule", "{e}");
+    assert_eq!(e["details"]["rule"], "inside", "{e}");
+    assert_eq!(fs::read(&file).unwrap(), text);
+    // A move only, and in its place in the words.
+    for (args, words) in [
+        (
+            vec!["place", "breakout", "shift U2 up 1 alone"],
+            "is a move",
+        ),
+        (
+            vec!["place", "breakout", "--move", "shift U2 up alone"],
+            "[alone]",
+        ),
+    ] {
+        let e = refused(&args);
+        assert_eq!(e["code"], "invalid_param", "{e}");
+        assert!(e.to_string().contains(words), "{e}");
+    }
+}
+
+/// ryueda 25.D: `component:<id>` names a component by its ID, or a unit of
+/// it, and nothing else: here U2's ID is also the ID of the block's instance.
+#[test]
+fn component_names_the_component_and_not_the_instance_of_its_id() {
+    let p = Pair::breakout();
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("board/blocks/breakout/components");
+        fs::rename(at.join("u2.json"), at.join("s1.json")).unwrap();
+    }
+    p.ok(&["layout"]);
+    let file = p.direct.join("board/blocks/breakout/layout.json");
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        l["placed"].clone()
+    };
+    let before = placed();
+    for (name, moved) in [("component:s1", "s1"), ("instance:s1", "instance:s1")] {
+        let was = placed();
+        let text = format!("shift {name} right 1 alone");
+        p.ok(&["place", "breakout", "--move", &text]);
+        let now = placed();
+        let gone: Vec<&String> = was
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, x)| now[*k]["at"] != x["at"])
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(gone, [moved], "{name}");
+    }
+    assert_ne!(before, placed());
+    // By ID alone: no designator, no other kind, no unit there isn't.
+    for name in ["component:U2", "component:u2", "component:s1:9"] {
+        let text = format!("shift {name} right 1 alone");
+        let (code, v) = p.both_in("board", &["place", "breakout", "--move", &text]);
+        assert_ne!(code, 0, "{name}: {v}");
+        assert_eq!(v["error"]["code"], "not_found", "{name}: {v}");
+    }
+}
+
 /// Board lint's placement rules on the buck (ryueda 16.H Task 4): every
 /// decoupling loop PI measures between lint's 5 mm and PI's 10 mm is
 /// `pcb_decap_far`, with PI's very halves (C1's 6.56 mm), and none other

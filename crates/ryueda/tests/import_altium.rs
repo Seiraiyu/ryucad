@@ -989,3 +989,58 @@ fn updates_drop_the_extra_part() {
         );
     }
 }
+
+/// A refused update whose fault is in a file only this project edited
+/// (25.C's review): there is no newer version of it to take, so the hint
+/// says to edit it, and the text claims no cause.
+#[test]
+fn a_refused_update_says_to_edit_a_file_only_we_changed() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let p = altium_project::split(src.path(), "\\SMAIN\\GONE", 500);
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    // R1, the same in every version of the source, made the extra U1's
+    // component, which the next version drops.
+    let r1 = std::fs::read_dir(root.join("blocks"))
+        .unwrap()
+        .flat_map(|b| {
+            std::fs::read_dir(b.unwrap().path().join("components"))
+                .into_iter()
+                .flatten()
+        })
+        .map(|f| f.unwrap().path())
+        .find(|f| std::fs::read_to_string(f).unwrap().contains("\"R1\""))
+        .unwrap();
+    let r1 = r1
+        .strip_prefix(&root)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    edited(&root, &r1, |v| {
+        v["of"]["id"] = serde_json::json!("split_qfn4")
+    });
+    altium_project::split(src.path(), "\\SMAIN\\UPWR", 500);
+    let u = ryueda(&root, &["import", "update", "split"]);
+    println!("{u}");
+    assert_eq!(u["ok"], false, "{u}");
+    let e = &u["error"];
+    assert_eq!(e["details"]["kept"], serde_json::json!([r1]), "{u}");
+    assert_eq!(
+        e["details"]["hint"],
+        format!("edit {r1} to use what the source still has"),
+        "{u}"
+    );
+    let said = e["message"].as_str().unwrap();
+    assert!(
+        said.contains(&format!(
+            "at fault are files edited here and kept ({r1}): edit {r1}"
+        )),
+        "{u}"
+    );
+    assert!(
+        !said.contains("--take source") && !said.contains("dropped"),
+        "{u}"
+    );
+}

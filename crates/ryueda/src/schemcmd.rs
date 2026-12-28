@@ -595,19 +595,25 @@ pub fn place(
     }
     // A batch that costs a sheet more than 10 points says so, naming the
     // findings that grew (round 1, F5: moves scattered what they touched).
-    if let Ok(was) = schem::lay(p, b, None, &[], Relayout::None) {
-        let prefs = crate::lint::prefs(p);
-        let (f0, l0) = crate::schem::lint(&was, &prefs);
-        let (f1, l1) = crate::schem::lint(&laid, &prefs);
-        // Scores with the rules' findings, whose points count too.
-        let rules = crate::rulelang::Layers::of(p, crate::rulelang::layers::personal().as_ref());
-        let r0 = crate::rulelang::block_findings_with(p, b, &was, &rules);
-        let r1 = crate::rulelang::block_findings_with(p, b, &laid, &rules);
-        let (s0, s1) = (
-            crate::rulelang::scored(l0, &r0),
-            crate::rulelang::scored(l1, &r1),
-        );
-        for after in &s1 {
+    // The layout as it was is laid out and judged while this one's fixes
+    // are tried, and the description takes this one's lint (ryueda 25.D: a
+    // drag's drop on 500 parts).
+    let prefs = crate::lint::prefs(p);
+    let personal = crate::rulelang::layers::personal();
+    let drawn = show_layer(p, b, &mut laid, None)?;
+    let (before, judged) = rayon::join(
+        || {
+            let was = schem::lay(p, b, None, &[], Relayout::None).ok()?;
+            let (f0, l0) = crate::schem::lint(&was, &prefs);
+            let r0 = crate::rulelang::block_findings(p, b, &was, personal.as_ref());
+            let s0 = crate::rulelang::scored(l0, &r0);
+            Some((f0, r0, s0))
+        },
+        || Judged::of(p, b, &laid, &prefs, personal.as_ref()),
+    );
+    if let Some((f0, r0, s0)) = before {
+        let (f1, r1, s1) = (&judged.linted, &judged.rules, &judged.scores);
+        for after in s1 {
             let Some(before) = s0.iter().find(|x| x.sheet == after.sheet) else {
                 continue;
             };
@@ -636,7 +642,7 @@ pub fn place(
             let mut grew: Vec<String> = codes
                 .into_iter()
                 .filter_map(|c| {
-                    let (a, z) = (points(&f0, c), points(&f1, c));
+                    let (a, z) = (points(&f0, c), points(f1, c));
                     (z > a).then(|| format!("{c} {a} -> {z}"))
                 })
                 .collect();
@@ -644,7 +650,7 @@ pub fn place(
             user.sort_unstable();
             user.dedup();
             grew.extend(user.into_iter().filter_map(|c| {
-                let (a, z) = (rule_points(&r0, c), rule_points(&r1, c));
+                let (a, z) = (rule_points(&r0, c), rule_points(r1, c));
                 (z > a).then(|| format!("{c} {a} -> {z}"))
             }));
             if let Some(a) = notes.as_array_mut() {
@@ -672,7 +678,7 @@ pub fn place(
     });
     // One shape with describe's: the block's description and its scores,
     // written or not.
-    let mut description = block_description(p, b, &mut laid, None)?;
+    let mut description = described(p, b, &laid, None, drawn, judged)?;
     let scores: Vec<Value> = description["sheets"]
         .as_array()
         .map(|a| a.iter().map(|s| s["measures"].clone()).collect())
@@ -847,16 +853,70 @@ fn block_description(
     laid: &mut Laid,
     sheet: Option<&str>,
 ) -> Result<Value> {
-    let (layers, shown) = show_layer(p, b, laid, None)?;
+    let drawn = show_layer(p, b, laid, None)?;
     let prefs = crate::lint::prefs(p);
-    // The rules' findings and the scores with them (ryueda 18.D).
     let personal = crate::rulelang::layers::personal();
-    let rules = crate::rulelang::block_findings(p, b, laid, personal.as_ref());
-    // Every fix tried by a dry run first: those that don't hold aren't
-    // offered. One lint gives the findings and the scores (#1892).
-    let (findings, lint_scores) = crate::schem::lint(laid, &prefs);
-    let (findings, checked, withheld) = schem::checked_findings_of(laid, &prefs, findings);
-    let scores = crate::rulelang::scored(lint_scores, &rules);
+    let judged = Judged::of(p, b, laid, &prefs, personal.as_ref());
+    described(p, b, laid, sheet, drawn, judged)
+}
+
+/// A laid out block's findings and scores, every fix tried.
+struct Judged {
+    /// The lint's findings, their fixes untried.
+    linted: Vec<ryusch::lint::Finding>,
+    /// The rules' findings (ryueda 18.D).
+    rules: Vec<crate::rulelang::Found>,
+    /// The sheets' scores with the rules' findings.
+    scores: Vec<ryusch::lint::Score>,
+    /// `linted` with the fixes that hold; whether each's were tried, and
+    /// those withheld ([`schem::checked_findings_of`]).
+    findings: Vec<ryusch::lint::Finding>,
+    checked: Vec<bool>,
+    withheld: Vec<Vec<schem::Withheld>>,
+}
+
+impl Judged {
+    fn of(
+        p: &Project,
+        b: &BlockFiles,
+        laid: &Laid,
+        prefs: &ryusch::lint::Prefs,
+        personal: Option<&Value>,
+    ) -> Judged {
+        let rules = crate::rulelang::block_findings(p, b, laid, personal);
+        // Every fix tried by a dry run first: those that don't hold aren't
+        // offered. One lint gives the findings and the scores (#1892).
+        let (linted, scores) = crate::schem::lint(laid, prefs);
+        let (findings, checked, withheld) = schem::checked_findings_of(laid, prefs, linted.clone());
+        Judged {
+            scores: crate::rulelang::scored(scores, &rules),
+            linted,
+            rules,
+            findings,
+            checked,
+            withheld,
+        }
+    }
+}
+
+/// The description of `laid`, judged, its designators those of the layer
+/// `drawn` ([`show_layer`]).
+fn described(
+    p: &Project,
+    b: &BlockFiles,
+    laid: &Laid,
+    sheet: Option<&str>,
+    (layers, shown): (Vec<schem::Layer>, Option<schem::Layer>),
+    judged: Judged,
+) -> Result<Value> {
+    let Judged {
+        rules,
+        scores,
+        findings,
+        checked,
+        withheld,
+        ..
+    } = judged;
     let mut d = ryusch::describe::describe(&laid.built.input, &laid.outcome, &findings, &scores);
     let unchecked: Vec<(&str, &str, &Vec<String>)> = findings
         .iter()
