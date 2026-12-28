@@ -921,10 +921,64 @@ fn one_merge_quickly() {
     merges(7, 3);
 }
 
+/// What a layout of only `shift … alone` moves, naming `names`
+/// and adding up to `by`, promises over `prev`: those parts exactly there,
+/// no other part moved, and the whole layout unchanged when laid out over
+/// itself. `Ok(false)` if it was refused, `Err` where it broke a promise.
+fn moved_alone(
+    b: &Block,
+    prev: &Layout,
+    names: &[String],
+    moves: Vec<Instruction>,
+    by: [i64; 2],
+    what: &str,
+) -> Result<bool, String> {
+    let mut m = b.clone();
+    m.previous = Some(prev.clone());
+    m.moves = moves;
+    let out = match lay_out(&m) {
+        Ok(o) => o.layout,
+        Err(e) => {
+            assert_eq!(e.code, "layout_rule", "{what}: {e:?}");
+            // Over a settled layout nothing else is ever moved, so the
+            // engine's last look for that finds nothing to refuse.
+            if e.message.contains("would move too") {
+                return Err(format!("{what}: {}", e.message));
+            }
+            return Ok(false);
+        }
+    };
+    for (k, was) in &prev.placed {
+        let mut want = was.clone();
+        if names.contains(k) {
+            want.at = [was.at[0] + by[0], was.at[1] + by[1]];
+            want.held = true;
+        }
+        if out.placed[k] != want {
+            let got = &out.placed[k];
+            return Err(format!("{what}: {k} is {got:?}, not {want:?}"));
+        }
+    }
+    m.moves.clear();
+    m.previous = Some(out.clone());
+    let again = lay_out(&m).unwrap().layout;
+    if again != out {
+        let moved: Vec<&String> = out
+            .placed
+            .iter()
+            .filter(|(k, x)| again.placed[*k] != **x)
+            .map(|(k, _)| k)
+            .collect();
+        return Err(format!("{what}: laid out again, {moved:?} moved"));
+    }
+    Ok(true)
+}
+
 /// ryueda 25.D: a `shift … alone` over a layout either is refused, or puts
 /// every part it names exactly where asked, moves no other part, and
-/// stands: laid out over itself, nothing moves. Over seeded blocks, half
-/// with lasting instructions on the parts moved.
+/// stands: laid out over itself, nothing changes. Over seeded blocks, five
+/// in six with lasting instructions that name the part moved: as their
+/// subject, as what another part stands beside or near, or among several.
 #[test]
 fn a_part_moved_alone_lands_where_asked_or_is_refused() {
     use ryusch::geom::{GRID, Side};
@@ -935,8 +989,9 @@ fn a_part_moved_alone_lands_where_asked_or_is_refused() {
         (Side::Up, [0, 1]),
         (Side::Down, [0, -1]),
     ];
-    let (mut landed, mut refused) = (0, 0);
-    for seed in 0..150u64 {
+    let one = |seed: u64| -> ([usize; 3], Vec<String>) {
+        let mut broken = Vec::new();
+        let (mut landed, mut refused, mut anchors) = (0, 0, 0);
         let mut b = seeded(seed, 1 + (seed % 5) as usize);
         let keys: Vec<String> = b.parts.iter().map(|p| p.key.clone()).collect();
         let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -947,25 +1002,48 @@ fn a_part_moved_alone_lands_where_asked_or_is_refused() {
             ((x >> 24) as usize) % n
         };
         let part = keys[next(keys.len())].clone();
-        if seed % 2 == 1 {
+        let role = seed % 6;
+        for n in 0..if role == 0 { 0 } else { 1 + seed / 6 % 2 } {
             let other = keys[next(keys.len())].clone();
-            let ins = if seed % 4 == 1 {
-                Instruction::Beside {
+            if other == part {
+                continue;
+            }
+            let side = SIDES[next(4)].0;
+            let (parts, to) = (vec![other.clone()], part.clone());
+            let ins = match (role + n) % 6 {
+                1 => Instruction::Near { parts, to },
+                2 => Instruction::Beside {
+                    parts,
+                    of: to,
+                    side,
+                },
+                3 => Instruction::Near {
+                    parts: vec![part.clone()],
+                    to: other,
+                },
+                4 => Instruction::Beside {
                     parts: vec![part.clone()],
                     of: other,
-                    side: SIDES[next(4)].0,
-                }
-            } else {
-                Instruction::Align {
+                    side,
+                },
+                5 => Instruction::Align {
                     parts: vec![other, part.clone()],
                     axis: Axis::Row,
-                }
+                },
+                _ => Instruction::Group {
+                    parts: vec![other, part.clone()],
+                },
             };
-            b.instructions.insert("i1".into(), ins);
+            b.instructions.insert(format!("i{n}"), ins);
         }
-        let Ok(first) = lay_out(&b) else { continue };
-        let prev = first.layout;
-        for round in 0..4 {
+        let Ok(first) = lay_out(&b) else {
+            return ([0; 3], broken);
+        };
+        // Settled: the layout a drag starts from is one drawn over
+        // itself.
+        b.previous = Some(first.layout);
+        let prev = lay_out(&b).unwrap().layout;
+        for round in 0..5 {
             let mut names = vec![part.clone()];
             if round % 2 == 1 {
                 let also = keys[next(keys.len())].clone();
@@ -974,45 +1052,74 @@ fn a_part_moved_alone_lands_where_asked_or_is_refused() {
                 }
             }
             let mut by = [0, 0];
-            let mut m = b.clone();
-            m.previous = Some(prev.clone());
-            for _ in 0..2 {
+            let mut moves = Vec::new();
+            for _ in 0..1 + round % 2 {
                 let (side, d) = SIDES[next(4)];
-                let steps = 1 + next(6) as u16;
+                let steps = 1 + next(8) as u16;
                 by[0] += d[0] * i64::from(steps) * GRID;
                 by[1] += d[1] * i64::from(steps) * GRID;
-                m.moves.push(Instruction::Shift {
+                moves.push(Instruction::Shift {
                     parts: names.clone(),
                     side,
                     steps,
                     alone: true,
                 });
             }
-            let out = match lay_out(&m) {
-                Ok(o) => o.layout,
-                Err(e) => {
-                    assert_eq!(e.code, "layout_rule", "seed {seed}: {e:?}");
-                    refused += 1;
-                    continue;
-                }
-            };
-            landed += 1;
-            for (k, was) in &prev.placed {
-                let mut want = was.clone();
-                if names.contains(k) {
-                    want.at = [was.at[0] + by[0], was.at[1] + by[1]];
-                    want.held = true;
-                }
-                assert_eq!(
-                    out.placed[k], want,
-                    "seed {seed}: {k} ({names:?} by {by:?})"
-                );
+            let what = format!("seed {seed}: {names:?} by {by:?}, {:?}", b.instructions);
+            match moved_alone(&b, &prev, &names, moves, by, &what) {
+                Ok(true) => landed += 1,
+                Ok(false) => refused += 1,
+                Err(e) => broken.push(e),
             }
-            m.moves.clear();
-            m.previous = Some(out.clone());
-            assert_eq!(lay_out(&m).unwrap().layout, out, "seed {seed}: laid again");
+            anchors += usize::from(role == 1 || role == 2);
         }
+        ([landed, refused, anchors], broken)
+    };
+    let tried: Vec<([usize; 3], Vec<String>)> = std::thread::scope(|s| {
+        let all: Vec<_> = (0..6)
+            .map(|k| s.spawn(move || (k..600u64).step_by(6).map(one).collect::<Vec<_>>()))
+            .collect();
+        all.into_iter().flat_map(|h| h.join().unwrap()).collect()
+    });
+    let broken: Vec<&String> = tried.iter().flat_map(|t| &t.1).collect();
+    assert!(broken.is_empty(), "{} broken: {broken:#?}", broken.len());
+    let [landed, refused, anchors] = [0, 1, 2].map(|i| tried.iter().map(|t| t.0[i]).sum::<usize>());
+    println!("{landed} landed, {refused} refused, {anchors} with the part another's anchor");
+    assert!(landed >= 1000 && refused >= 100 && anchors >= 500);
+}
+
+/// Two moves the 25.D review found on seeded blocks, each of a part another
+/// is lastingly `near`: one threw the other part 64 steps, one was drawn
+/// otherwise by the next layout.
+#[test]
+fn a_part_moved_alone_leaves_the_parts_near_it() {
+    use ryusch::geom::{GRID, Side};
+    for (seed, near, to, steps) in [(9, "u4", "c4", 7), (209, "u3", "c1", 6)] {
+        let mut tried = 0;
+        for sheets in 1..=6 {
+            let mut b = seeded(seed, sheets);
+            if b.part(near).is_none() || b.part(to).is_none() {
+                continue;
+            }
+            let ins = Instruction::Near {
+                parts: vec![near.to_owned()],
+                to: to.to_owned(),
+            };
+            b.instructions.insert("i1".into(), ins);
+            let Ok(first) = lay_out(&b) else { continue };
+            b.previous = Some(first.layout);
+            let prev = lay_out(&b).unwrap().layout;
+            let shift = Instruction::Shift {
+                parts: vec![to.to_owned()],
+                side: Side::Right,
+                steps,
+                alone: true,
+            };
+            let by = [i64::from(steps) * GRID, 0];
+            let what = format!("seed {seed}, {sheets}");
+            moved_alone(&b, &prev, &[to.to_owned()], vec![shift], by, &what).unwrap();
+            tried += 1;
+        }
+        assert!(tried > 0, "seed {seed} has no {near} and {to}");
     }
-    println!("{landed} landed, {refused} refused");
-    assert!(landed >= 200 && refused >= 20, "{landed}, {refused}");
 }
