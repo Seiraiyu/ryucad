@@ -193,9 +193,10 @@ pub enum Fault {
     /// Part `n`'s designator shown 3 mm further off than [`ABOVE`] (ryueda
     /// 16.H: pcb_designator_far).
     LintDesignatorFar(usize),
-    /// Connection `n` (straight, in the first row) 2 mm off its row and
-    /// back by blunt corners: over 1.6 times as long as straight, where
-    /// `lint.json` allows 1.5 (ryueda 16.H: pcb_detour).
+    /// Connection `n` (straight, in the first row) 2.5 mm off its row and
+    /// back by blunt corners: twice as long as straight, where `lint.json`
+    /// allows 1.9 and the connections by vias take 1.8 (ryueda 16.H:
+    /// pcb_detour).
     LintDetour(usize),
 }
 
@@ -1024,7 +1025,7 @@ pub fn write(dir: &Path, s: &Spec) {
                 let detour = s.fault == Some(Fault::LintDetour(n));
                 // Off the row's outer side, where nothing runs.
                 let (up, lean) = if detour {
-                    (-2 * MM, 400 * UM)
+                    (-2_500 * UM, 400 * UM)
                 } else {
                     (-MM, 0)
                 };
@@ -1043,7 +1044,7 @@ pub fn write(dir: &Path, s: &Spec) {
                         dir,
                         "boards/main/lint.json",
                         ryueda::board::lint::KIND,
-                        json!({"params": {"pcb_detour": {"ratio_max": 1500}}}),
+                        json!({"params": {"pcb_detour": {"ratio_max": 1900}}}),
                     );
                 }
             }
