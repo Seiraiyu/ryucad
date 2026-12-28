@@ -1742,6 +1742,8 @@ fn placed_alike(jobs: &[(usize, f64)], count: usize) {
                     let want = elliptic_rim_filleted(a, b, h, r);
                     assert!((p.1 - want).abs() <= 1e-3 * want, "{what}: {} {want}", p.1);
                     assert_eq!(p.3, [], "{what}");
+                    let ratio = p.2 as f64 / u.2 as f64;
+                    eprintln!("{what}: {} triangles, {ratio:.2} times upright", p.2);
                     assert!(p.2 <= 4 * u.2, "{what}: {} against {}", p.2, u.2);
                 }
                 (u, p) => assert_eq!(p.as_ref().err(), u.as_ref().err(), "{what}"),

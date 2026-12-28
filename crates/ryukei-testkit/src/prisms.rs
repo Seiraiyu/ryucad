@@ -111,31 +111,6 @@ pub fn rounded_section(a: f64, b: f64, q: f64) -> (f64, f64) {
     )
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prisms_and_cylinders_build() {
-        for spline in [false, true] {
-            let b = rounded_prism(OpKey(1), 1.0, 0.6, 0.5, 0.05, spline).unwrap();
-            assert_eq!(ryukei::check::check(&b), []);
-            assert_eq!(b.counts().faces, 10);
-        }
-        let c = spline_cylinder(OpKey(2), 0.5, 1.0).unwrap();
-        assert_eq!(ryukei::check::check(&c), []);
-        assert_eq!(c.counts().faces, 3);
-        // A cylinder r = 1, h = 1 grown by 1: π·4 + 2π + π² + 4π/3.
-        let want = core::f64::consts::PI * (4.0 + 2.0 + 4.0 / 3.0)
-            + core::f64::consts::PI * core::f64::consts::PI;
-        assert!(
-            (grown_volume(core::f64::consts::PI, 2.0 * core::f64::consts::PI, 1.0, 1.0) - want)
-                .abs()
-                < 1e-12
-        );
-    }
-}
-
 /// The part of an elliptic prism (half-axes `a` and `a / 2`, `a / 2`
 /// tall) that a chord cuts off, over a spline profile with, for a `gap`,
 /// two double knots that far apart in the ellipse's angle: a sliver in
@@ -166,4 +141,29 @@ pub fn sliver_prism(key: OpKey, a: f64, gap: Option<f64>, place: &Rigid) -> Opti
     })?;
     let name = rim.name;
     Some((b.transformed(place).ok()?, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prisms_and_cylinders_build() {
+        for spline in [false, true] {
+            let b = rounded_prism(OpKey(1), 1.0, 0.6, 0.5, 0.05, spline).unwrap();
+            assert_eq!(ryukei::check::check(&b), []);
+            assert_eq!(b.counts().faces, 10);
+        }
+        let c = spline_cylinder(OpKey(2), 0.5, 1.0).unwrap();
+        assert_eq!(ryukei::check::check(&c), []);
+        assert_eq!(c.counts().faces, 3);
+        // A cylinder r = 1, h = 1 grown by 1: π·4 + 2π + π² + 4π/3.
+        let want = core::f64::consts::PI * (4.0 + 2.0 + 4.0 / 3.0)
+            + core::f64::consts::PI * core::f64::consts::PI;
+        assert!(
+            (grown_volume(core::f64::consts::PI, 2.0 * core::f64::consts::PI, 1.0, 1.0) - want)
+                .abs()
+                < 1e-12
+        );
+    }
 }
