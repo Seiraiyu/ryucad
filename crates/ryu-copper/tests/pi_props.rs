@@ -119,6 +119,7 @@ fn sheets_in_parallel_only_lower_the_drop() {
                 layer,
                 copper: rect(x, y, x + g.range(MM, 10 * MM), y + g.range(MM, 10 * MM)),
                 g_square: G,
+                origin: None,
             });
         }
         let s = solve(&p).unwrap();
@@ -146,6 +147,7 @@ fn one_thread_solves_as_eight_do() {
                         layer: 0,
                         copper: rect(0, 0, 10 * MM, 10 * MM),
                         g_square: G,
+                        origin: None,
                     });
                     let s = solve(&p).unwrap();
                     (s.loads[0].map(f64::to_bits), s.iterations)

@@ -459,14 +459,12 @@ fn decoupling(
                 );
             }
         }
-        let (supply_nm, return_nm) = decoupling_loop(
-            graphs[&skey].as_ref(),
-            graphs[&gkey].as_ref(),
-            s,
-            pp,
-            cs,
-            cg,
-        );
+        let supply_nm = graphs[&skey]
+            .as_ref()
+            .and_then(|g| supply_half(g, s.n(), pp, cs, f64::INFINITY));
+        let return_nm = graphs[&gkey]
+            .as_ref()
+            .and_then(|g| return_half(g, s, cg, None, f64::INFINITY));
         let mut v = json!({"capacitor": refdes, "pin": pin, "rail": rail,
                            "supply_nm": supply_nm.map(|x| x.round() as i64),
                            "return_nm": return_nm.map(|x| x.round() as i64),
@@ -484,32 +482,44 @@ fn decoupling(
 
 /// A decoupling capacitor's loop in halves, nanometres, as PI measures
 /// it (ryueda 12.E) and board lint judges it (16.H): from the served pin
-/// `pin` through the supply's copper (`supply`) to the capacitor's pad on
-/// it `cs`, and from its other pad `cg` through that net's copper
-/// (`ground`) to the nearest via on it. `None` for a half no copper
-/// joins.
-pub(crate) fn decoupling_loop(
-    supply: Option<&ryu_copper::pi::Paths>,
-    ground: Option<&ryu_copper::pi::Paths>,
-    s: &BoardShapes,
+/// `pin` through the supply's copper to the capacitor's pad on it `cs`
+/// ([`supply_half`]), and from its other pad `cg` through that net's
+/// copper to the nearest via on it ([`return_half`]). `None` for a half no
+/// copper joins, or longer than `most`.
+pub(crate) fn supply_half(
+    copper: &ryu_copper::pi::Paths,
+    n: usize,
     pin: &PadInfo,
     cs: &PadInfo,
+    most: f64,
+) -> Option<f64> {
+    copper.within(tap(pin, n), &[tap(cs, n)], most)
+}
+
+/// The other half ([`supply_half`]), to a via within `window` when given.
+pub(crate) fn return_half(
+    copper: &ryu_copper::pi::Paths,
+    s: &BoardShapes,
     cg: &PadInfo,
-) -> (Option<f64>, Option<f64>) {
-    let n = s.n();
-    let supply_nm = supply.and_then(|g| g.distance(tap(pin, n), &[tap(cs, n)]));
-    let gtap = tap(cg, n);
+    window: Option<ryu_board::geom::Rect>,
+    most: f64,
+) -> Option<f64> {
+    let from = tap(cg, s.n());
     let vias: Vec<Tap> = s
         .vias
         .iter()
         .filter(|v| cg.net.as_deref() == Some(v.net.as_str()))
+        .filter(|v| {
+            window.is_none_or(|w| {
+                (w.min.x..=w.max.x).contains(&v.at.x) && (w.min.y..=w.max.y).contains(&v.at.y)
+            })
+        })
         .map(|v| Tap {
             at: v.at,
-            layer: gtap.layer,
+            layer: from.layer,
         })
         .collect();
-    let return_nm = ground.and_then(|g| g.distance(gtap, &vias));
-    (supply_nm, return_nm)
+    copper.within(from, &vias, most)
 }
 
 /// A run's rails, decoupling loops, findings (before waivers) and files.

@@ -3,10 +3,11 @@
 use super::super::drc::{Ctx, Finding};
 use super::super::load::BoardFiles;
 use super::super::occ::Occ;
-use super::super::picmd::{Served, decoupling_loop};
+use super::super::picmd::{Served, return_half, supply_half};
 use super::super::shapes::PadInfo;
 use super::rows;
 use crate::error::Code;
+use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
 use ryusch::layout::IdiomKind;
 use serde_json::json;
@@ -270,19 +271,103 @@ fn pairs<'s>(c: &'s Ctx, kinds: &'s [IdiomKind]) -> impl Iterator<Item = &'s Ser
     c.served.iter().filter(move |s| kinds.contains(&s.kind))
 }
 
+/// Whether copper joins two of the board's items, by their references.
+/// Asked before a loop's half is measured: only the widest window could
+/// say that nothing joins its ends.
+fn joined(c: &Ctx, a: &str, b: &str) -> bool {
+    let of = |r: &str| -> BTreeSet<_> {
+        c.conn
+            .built
+            .keys_named(r)
+            .flat_map(|k| {
+                (0..c.conn.copper.pieces(k)).filter_map(|i| {
+                    c.conn
+                        .copper
+                        .island_of(&ryu_copper::connect::Node::Piece(k.clone(), i))
+                })
+            })
+            .collect()
+    };
+    let x = of(a);
+    !x.is_empty() && !of(b).is_disjoint(&x)
+}
+
+/// How far a pad's or a via's place may lie from the mesh's node for it
+/// (PI's reach), with a cell to spare.
+const OFF_NM: i64 = 600_000;
+
+/// The box `b` grown `by` each way.
+fn grown(b: Rect, by: i64) -> Rect {
+    Rect {
+        min: Point::new(b.min.x - by, b.min.y - by),
+        max: Point::new(b.max.x + by, b.max.y + by),
+    }
+}
+
+/// A half of a loop, nanometres, no longer than `most`: `measure`d in the
+/// copper of `net` in windows round `ends`, each wider than the last, until
+/// one is wide enough for its answer to be the whole copper's. A way that
+/// leaves a window runs at least `turns` times its margin (out, and back to
+/// the other end), so an answer no longer than that is the shortest.
+/// `least` is a length it can't be shorter than: narrower windows are left
+/// out. PI's mesh, cell for cell, so its very lengths.
+fn half(
+    c: &Ctx,
+    net: &str,
+    whole: &super::super::pi::Whole,
+    ends: Rect,
+    (least, most, turns): (i64, i64, i64),
+    measure: impl Fn(&ryu_copper::pi::Paths, Rect, f64) -> Option<f64>,
+) -> Option<i64> {
+    if least > most {
+        return None;
+    }
+    let widest = most / turns + OFF_NM;
+    let mut by = 1_500_000.max(least / turns + OFF_NM);
+    loop {
+        by = by.min(widest);
+        let window = grown(ends, by);
+        let k = super::super::pi::copper_in(
+            c.shapes,
+            &c.stackup,
+            net,
+            c.rules.pi_of(net).temperature_mc,
+            super::super::pi::CELL_NM,
+            Some((window, whole)),
+        );
+        let got = ryu_copper::pi::Paths::new(&k.problem, &k.spans)
+            .and_then(|p| measure(&p, window, (turns * (by - OFF_NM)) as f64));
+        if let Some(d) = got {
+            return Some(d.round() as i64);
+        }
+        if by >= widest {
+            return None;
+        }
+        by *= 2;
+    }
+}
+
 /// `pcb_decap_far` (regional): a decoupling capacitor whose loop to the
-/// pin it serves, measured as PI measures it, is past `loop_max_nm`. Each
-/// loop is measured in a window of the supply's and the return's copper,
-/// `W` (the larger of the lint limit and PI's) round the pin and the
-/// capacitor: a half no longer than `W` stays inside it, so it is exact
-/// there; a half longer (or none) makes the loop past PI's own limit,
-/// which PI reports, and lint finds nothing. The window bounds what can
-/// move the verdict, so an edit judges again only the loops whose window
-/// its marks meet.
+/// pin it serves, measured as PI measures it, is past `loop_max_nm`. A half
+/// longer than `W` (the larger of the lint limit and PI's), or none, makes
+/// the loop past PI's own limit, which PI reports, and lint finds nothing.
+/// A half no longer stays within `W / 2` of its two pads, or `W` of the
+/// pad a return starts at, which bounds what can move the verdict: an edit
+/// judges again only the loops whose windows its marks meet, each in the
+/// least window that settles it ([`half`]).
 fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
     let code = super::name(Code::PcbDecapFar);
     let (limit, _) = c.lint.param(&code, "loop_max_nm");
-    let mut out = Vec::new();
+    struct Loop<'a> {
+        cap: &'a str,
+        pin: &'a PadInfo,
+        cs: &'a PadInfo,
+        cg: &'a PadInfo,
+        w: i64,
+        refs: Vec<String>,
+        reach: i64,
+    }
+    let mut loops: Vec<Loop> = Vec::new();
     for s in pairs(c, &[IdiomKind::Decoupling]) {
         let Some((_, pin_pads)) = &s.pin else {
             continue;
@@ -295,32 +380,27 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             continue;
         };
         let supply = pin.net.as_deref();
-        let cap = pads.of_occ(&s.part);
+        let own = pads.of_occ(&s.part);
         let (Some(cs), Some(cg)) = (
-            cap.iter().find(|p| p.net.as_deref() == supply),
-            cap.iter()
+            own.iter().copied().find(|p| p.net.as_deref() == supply),
+            own.iter()
+                .copied()
                 .find(|p| p.net.is_some() && p.net.as_deref() != supply),
         ) else {
             continue;
         };
-        let (Some(skey), Some(gkey)) = (supply, cg.net.as_deref()) else {
-            continue;
-        };
-        let pi = c.rules.pi_of(skey);
-        let w = limit.max(pi.decoupling_loop_max_nm).max(0);
-        let b = Rect::new(pin.at, cs.at).with(cg.at);
-        let window = Rect {
-            min: Point::new(b.min.x - w, b.min.y - w),
-            max: Point::new(b.max.x + w, b.max.y + w),
-        };
+        let Some(skey) = supply else { continue };
+        let w = limit.max(c.rules.pi_of(skey).decoupling_loop_max_nm).max(0);
+        let window = grown(Rect::new(pin.at, cs.at), w / 2 + OFF_NM)
+            .union(grown(Rect::of_point(cg.at), w + OFF_NM));
         let reach = [window.min, window.max]
             .iter()
             .map(|q| (q.x - pin.at.x).abs().max((q.y - pin.at.y).abs()))
             .max()
             .unwrap_or(0);
-        let cap_label = label(c, &s.part);
+        let cap = label(c, &s.part);
         let refs = vec![
-            format!("{}:{cap_label}", c.board),
+            format!("{}:{cap}", c.board),
             cs.reference.clone(),
             cg.reference.clone(),
             pin.reference.clone(),
@@ -329,34 +409,78 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             continue;
         }
         c.scope.judging();
-        let paths = |net: &str| {
-            let k = super::super::pi::copper_in(
-                c.shapes,
-                &c.stackup,
-                net,
-                pi.temperature_mc,
-                super::super::pi::CELL_NM,
-                Some(window),
-            );
-            ryu_copper::pi::Paths::new(&k.problem, &k.spans)
-        };
-        let (gs, gg) = (paths(skey), paths(gkey));
-        let within = |x: Option<f64>| x.filter(|d| *d <= w as f64).map(|d| d.round() as i64);
-        let (a, r) = decoupling_loop(gs.as_ref(), gg.as_ref(), c.shapes, pin, cs, cg);
-        let (Some(a), Some(r)) = (within(a), within(r)) else {
-            continue;
-        };
+        loops.push(Loop {
+            cap,
+            pin,
+            cs,
+            cg,
+            w,
+            refs,
+            reach,
+        });
+    }
+    let nets: BTreeSet<&str> = loops
+        .iter()
+        .flat_map(|l| [l.cs.net.as_deref(), l.cg.net.as_deref()])
+        .flatten()
+        .collect();
+    let wholes: BTreeMap<&str, _> = nets
+        .into_iter()
+        .map(|n| (n, super::super::pi::whole(c.shapes, n)))
+        .collect();
+    let judge = |l: &Loop| -> Option<Finding> {
+        let Loop {
+            cap,
+            pin,
+            cs,
+            cg,
+            w,
+            reach,
+            ..
+        } = *l;
+        let (skey, gkey) = (cs.net.as_deref()?, cg.net.as_deref()?);
+        if !joined(c, &pin.reference, &cs.reference) {
+            return None;
+        }
+        let a = half(
+            c,
+            skey,
+            &wholes[skey],
+            Rect::new(pin.at, cs.at),
+            ((dist(pin.at, cs.at) - 2 * OFF_NM).max(0), w, 2),
+            |p, _, most| supply_half(p, c.shapes.n(), pin, cs, most),
+        )?;
+        let mut vias: Vec<(i64, &str)> = c
+            .shapes
+            .vias
+            .iter()
+            .filter(|v| v.net == gkey)
+            .map(|v| (dist(v.at, cg.at), v.id.as_str()))
+            .filter(|v| v.0 <= w + OFF_NM)
+            .collect();
+        vias.sort_unstable();
+        let (nearest, _) = vias
+            .into_iter()
+            .find(|(_, v)| joined(c, &cg.reference, &format!("{}:via/{v}", c.board)))?;
+        let r = half(
+            c,
+            gkey,
+            &wholes[gkey],
+            Rect::of_point(cg.at),
+            ((nearest - 2 * OFF_NM).max(0), w, 1),
+            |p, window, most| return_half(p, c.shapes, cg, Some(window), most),
+        )?;
         let total = a + r;
         if total <= limit {
-            continue;
+            return None;
         }
         let pin_name = pin.reference.split_once(':').map_or("", |x| x.1).to_owned();
-        out.push(super::found(
+        Some(super::found(
             c,
             Code::PcbDecapFar,
-            refs,
+            l.refs.clone(),
             format!(
-                "decoupling capacitor {cap_label}'s loop to {pin_name} is {:.2} mm (supply {:.2} mm, return {:.2} mm), past lint's {:.2} mm",
+                "decoupling capacitor {cap}'s loop to {pin_name} is {:.2} mm (supply {:.2} mm, return {:.2} mm), past lint's {:.2} mm",
                 total as f64 / 1e6,
                 a as f64 / 1e6,
                 r as f64 / 1e6,
@@ -367,7 +491,7 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             limit,
             "nm",
             json!({
-                "capacitor": cap_label,
+                "capacitor": cap,
                 "pin": pin_name,
                 "loop_nm": total,
                 "supply_nm": a,
@@ -375,9 +499,9 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
                 "at": [pin.at.x, pin.at.y],
                 "reach_nm": reach,
             }),
-        ));
-    }
-    out
+        ))
+    };
+    loops.par_iter().filter_map(judge).collect()
 }
 
 /// `pcb_idiom_apart` (scoped by the pads it names): a pull, a series

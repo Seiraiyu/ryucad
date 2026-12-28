@@ -170,8 +170,9 @@ pub fn copper_in(
     net: &str,
     t_mc: i64,
     cell: i64,
-    window: Option<ryu_board::geom::Rect>,
+    part: Option<(ryu_board::geom::Rect, &Whole)>,
 ) -> Copper {
+    let window = part.map(|p| p.0);
     let meets = |b: Option<ryu_board::geom::Rect>| match (window, b) {
         (Some(w), Some(b)) => {
             b.min.x <= w.max.x && w.min.x <= b.max.x && b.min.y <= w.max.y && w.min.y <= b.max.y
@@ -195,17 +196,31 @@ pub fn copper_in(
         {
             parts.extend(ryu_copper::poly::flatten_shape(&p.copper, &opts));
         }
-        for pour in s.pours.iter().filter(|x| x.net == net && x.layer == l) {
-            for region in pour.regions.iter().filter(|r| meets(r.bounds())) {
-                let flat = ryu_copper::poly::flatten_shape(region, &opts);
-                match window {
-                    Some(w) => parts.extend(
-                        flat.into_iter()
-                            .map(|(p, r)| (p, ryu_copper::poly::clip(&r, w)))
-                            .filter(|(_, r)| !r.rings.is_empty()),
-                    ),
-                    None => parts.extend(flat),
+        // A window's from the fill's own rings: flattening or copying every
+        // region to cut most of it off is the most of the work.
+        if let Some((w, whole)) = part {
+            for (_, bound, rings) in whole.pieces.iter().filter(|x| x.0 == l) {
+                let near = ryu_copper::poly::Rings {
+                    rings: rings
+                        .iter()
+                        .filter(|(b, _)| meets(Some(*b)))
+                        .map(|(_, r)| r.to_vec())
+                        .collect(),
+                    bound: *bound,
+                };
+                let cut = ryu_copper::poly::clip(&near, w);
+                if !cut.rings.is_empty() {
+                    parts.push((ryu_board::model::Polarity::Positive, cut));
                 }
+            }
+        }
+        let regions = s
+            .pours
+            .iter()
+            .filter(|x| part.is_none() && x.net == net && x.layer == l);
+        for pour in regions {
+            for region in &pour.regions {
+                parts.extend(ryu_copper::poly::flatten_shape(region, &opts));
             }
         }
         if parts.is_empty() {
@@ -213,8 +228,30 @@ pub fn copper_in(
         }
         sheets.push(Sheet {
             layer: l,
-            copper: ryu_copper::poly::merge_layer(&parts, &[]),
+            copper: match part {
+                // Rings laid over one another wind round the same cells as
+                // their union, which a mesh asks no more of.
+                Some(_)
+                    if parts
+                        .iter()
+                        .all(|(p, _)| *p == ryu_board::model::Polarity::Positive) =>
+                {
+                    ryu_copper::poly::Polygons {
+                        bound: parts.iter().map(|x| x.1.bound).max().unwrap_or(0),
+                        polygons: parts
+                            .into_iter()
+                            .flat_map(|(_, r)| r.rings)
+                            .map(|outer| ryu_copper::poly::Polygon {
+                                outer,
+                                holes: Vec::new(),
+                            })
+                            .collect(),
+                    }
+                }
+                _ => ryu_copper::poly::merge_layer(&parts, &[]),
+            },
             g_square: g_of(l),
+            origin: part.and_then(|(_, w)| w.origins.get(l).copied().flatten()),
         });
     }
     let mut strips = Vec::new();
@@ -290,6 +327,79 @@ pub fn copper_in(
         vias,
         spans,
     }
+}
+
+/// A polygon of a pour: its layer, its bound, and its rings with their
+/// boxes.
+type Piece<'a> = (usize, i64, Vec<(ryu_board::geom::Rect, &'a [Point])>);
+
+/// What a window of a net's copper ([`copper_in`]) takes from the whole:
+/// where each layer's mesh of it starts, so a window's has the same cells,
+/// and its pours' rings.
+pub(crate) struct Whole<'a> {
+    origins: Vec<Option<Point>>,
+    pieces: Vec<Piece<'a>>,
+}
+
+pub(crate) fn whole<'a>(s: &'a BoardShapes, net: &str) -> Whole<'a> {
+    let boxed = |r: &'a Vec<Point>| {
+        let b = r
+            .iter()
+            .map(|p| ryu_board::geom::Rect::of_point(*p))
+            .reduce(ryu_board::geom::Rect::union)?;
+        Some((b, r.as_slice()))
+    };
+    Whole {
+        origins: origins(s, net),
+        pieces: s
+            .pours
+            .iter()
+            .filter(|p| p.net == net)
+            .flat_map(|p| {
+                let bound = p.polygons.bound;
+                p.polygons
+                    .polygons
+                    .iter()
+                    .map(move |q| (p.layer, bound, q.rings().filter_map(boxed).collect()))
+            })
+            .collect(),
+    }
+}
+
+fn origins(s: &BoardShapes, net: &str) -> Vec<Option<Point>> {
+    use ryu_board::geom::Rect;
+    let n = s.n();
+    let opts = ryu_copper::fill::opts();
+    let mut of: Vec<Option<Rect>> = vec![None; n];
+    let grow = |b: &mut Option<Rect>, r: Option<Rect>| {
+        *b = match (*b, r) {
+            (Some(x), Some(y)) => Some(x.union(y)),
+            (x, y) => x.or(y),
+        };
+    };
+    for p in s.pours.iter().filter(|p| p.net == net && p.layer < n) {
+        grow(&mut of[p.layer], p.polygons.bounds());
+    }
+    for p in s.pads.iter().filter(|p| p.net.as_deref() == Some(net)) {
+        let Some(b) = p.copper.bounds() else { continue };
+        let mut flat = None;
+        for (_, whole) in of.iter_mut().enumerate().filter(|(l, _)| p.on(*l, n)) {
+            // Only a pad past the least corner moves it.
+            if whole.is_some_and(|w| b.min.x >= w.min.x && b.min.y >= w.min.y) {
+                continue;
+            }
+            let r = *flat.get_or_insert_with(|| {
+                ryu_copper::poly::flatten_shape(&p.copper, &opts)
+                    .iter()
+                    .flat_map(|(_, r)| &r.rings)
+                    .flatten()
+                    .map(|q| Rect::of_point(*q))
+                    .reduce(Rect::union)
+            });
+            grow(whole, r);
+        }
+    }
+    of.into_iter().map(|b| b.map(|b| b.min)).collect()
 }
 
 /// The rail `net`'s voltage, sources and loads, or what it lacks.
@@ -740,6 +850,7 @@ mod tests {
                     &[],
                 ),
                 g_square: G,
+                origin: None,
             }],
             strips: Vec::new(),
             barrels: Vec::new(),
