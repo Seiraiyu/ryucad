@@ -316,10 +316,13 @@ fn with_bend_ends(err: Error, part: &Id, solid: &Id, ends: &[Name]) -> Error {
 }
 
 /// An unfold's `bend_blocked` (`e`, of `solid` as `built`) with what
-/// clears it, where flange features of `part` made the bend: the end of
-/// the flanged edge the blocking face stands at, a setback and relief for
-/// it, and how deep the corner would have to be cut instead (#2243). Any
-/// other refusal, and a bend no flange made, as [`refusal`] leaves it.
+/// clears it, where a flange feature of `part` made the bend: the end of
+/// the flanged edge the blocking face stands at, and how deep the corner
+/// would have to be cut back there, unless a flange runs another way and
+/// may share it (#2243). It gives no setback or relief
+/// to use: one that suits every sheet, corner and neighbouring flange
+/// isn't known without building the part. Any other refusal, and a bend
+/// no flange made, as [`refusal`] leaves it.
 pub(crate) fn unfold_refusal(
     part: &Part,
     solids: &Solids,
@@ -385,41 +388,36 @@ fn blocked_hint(
         FlangePosition::MaterialOutside => x.radius,
         FlangePosition::BendOutside => return None,
     };
-    let mm = |m: f64| format!("{}mm", mm_up((m * 1e9).round() as u64));
-    let at = |n: Name| format!("{}/{}/{n}", part.id, r.target);
-    // `--end-setback` and `--end-relief` replace every end's.
-    let mut flags = String::new();
-    for e in f.ends.iter().filter(|e| e.vertex.name != vertex) {
-        let v = at(e.vertex.name);
-        if let Some(q) = &e.setback {
-            flags += &format!(" --end-setback '{v}={}'", q.text());
+    // Cut to one flange's depth alone, a corner another flange shares can
+    // keep a post as wide as the sheet is thick, which breaks that flange.
+    let axis = |n: Name| {
+        let EntityId::Face(f) = built.body.by_name(n)? else {
+            return None;
+        };
+        match built.body.surface(built.body.face(f)?.surface)? {
+            s @ ryukei::geom::Surface::Cylinder(_) => Some(s.frame()?.z()),
+            _ => None,
         }
-        if let Some(q) = &e.relief {
-            flags += &format!(" --end-relief '{v}={}'", relief_flag(q));
-        }
-    }
-    let v = at(vertex);
+    };
+    let own = axis(bend)?;
+    let shared = built.origins.iter().any(|(n, o)| {
+        o["part"] == "bend"
+            && Name::parse_hex(n)
+                .and_then(axis)
+                .is_some_and(|z| z.dot(own).abs() < 0.999)
+    });
+    let deep = if shared {
+        " (to both flanges' bend lines in one cut, where the next edge is flanged too)".to_owned()
+    } else {
+        format!(
+            ", {}mm in from the flanged edge",
+            mm_up((deep * 1e9).round() as u64)
+        )
+    };
     Some(format!(
-        "the plate keeps material beside the end of flange {id}'s bend, at {v}: set that end back with a relief (ryucad feature edit {} {id}{flags} --end-setback {v}={} --end-relief {v}=rectangular,{},{}; {} back where the next edge is flanged too), or cut that corner back to the bend line, {} in from the flanged edge",
-        part.id,
-        mm(1.5 * t),
-        mm(t),
-        mm(0.5 * t),
-        mm(x.radius + 3.0 * t),
-        mm(deep),
+        "the plate keeps material beside the end of flange {id}'s bend, at {}/{}/{vertex}, where the face named faces the bend: set the flange back at that end with a relief (--end-setback, --end-relief), or cut that corner back to the bend line{deep}",
+        part.id, r.target,
     ))
-}
-
-/// A relief as `--end-relief` takes it.
-fn relief_flag(r: &Relief) -> String {
-    let kind = r.kind();
-    match r {
-        Relief::None => kind.to_owned(),
-        Relief::Rectangular { width, depth } | Relief::Obround { width, depth } => {
-            format!("{kind},{},{}", width.text(), depth.text())
-        }
-        Relief::Tear { width } => format!("{kind},{}", width.text()),
-    }
 }
 
 /// A flange's boolean refused, as `boolean_failed`.
