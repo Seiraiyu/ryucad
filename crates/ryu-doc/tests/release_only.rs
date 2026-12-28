@@ -445,13 +445,13 @@ fn a_skipped_test_listed_nowhere_still_fails() {
     assert_eq!(unrun, ["a_correctness_test"]);
 }
 
-/// The nightly runs the release gate itself on main, files its reds, and
-/// never cancels a slow night for the next (design 1504).
+/// nightly.yml runs the release gate itself, by hand and on no schedule
+/// (the owner's choice, 2026-12-28), files its reds, and never cancels a
+/// run for the next (design 1504).
 #[test]
-fn the_nightly_runs_the_release_gate() {
+fn the_release_gate_runs_by_hand_and_on_no_schedule() {
     let nightly = workflow("nightly.yml");
     for want in [
-        "cron: \"7 1 * * *\"",
         "workflow_dispatch:",
         "uses: ./.github/workflows/full.yml",
         "group: nightly",
@@ -462,17 +462,25 @@ fn the_nightly_runs_the_release_gate() {
     }
     assert!(
         !nightly.contains("cancel-in-progress: true"),
-        "a slow night would be cancelled by the next"
+        "a slow run would be cancelled by the next"
     );
+    for name in ["nightly.yml", "full.yml"] {
+        assert!(
+            !workflow(name)
+                .lines()
+                .any(|l| l.trim_start().starts_with("schedule:")),
+            "{name} runs on a schedule"
+        );
+    }
     assert!(
-        workflow("full.yml").contains("nightly on main"),
-        "full.yml's header still says it runs only before a release"
+        workflow("fuzz.yml").contains("cron: \"17 3 * * *\""),
+        "fuzz.yml lost its nightly run"
     );
 }
 
 /// A release command of full.yml naming more than one package or target
 /// runs every one of them however the first ends (`--no-fail-fast`): on
-/// the nightly's first run a red ryucad `--lib` left five targets and
+/// nightly.yml's first run a red ryucad `--lib` left five targets and
 /// six release-only tests unrun (ryucad 51.D review).
 #[test]
 fn every_release_command_of_several_targets_runs_them_all() {

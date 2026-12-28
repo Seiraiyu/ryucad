@@ -1,7 +1,8 @@
 #!/bin/sh
-# Files a red nightly (ryucad 51.D, design 1504): one open issue per red
+# Files a red run of nightly.yml, the full tests started by hand (every
+# night until 2026-12-28; ryucad 51.D, design 1504): one open issue per red
 # job of full.yml's run, titled "nightly: <job> red" and labelled nightly
-# and bug; a later red night comments on it instead of opening another.
+# and bug; a later red run comments on it instead of opening another.
 # It never closes one: the fix does.
 #   scripts/nightly-issues.sh RUN_ID
 # Each body names the run, its commit and the tests the job's log says
@@ -22,11 +23,11 @@ trap 'rm -f "$jobs" "$log"' EXIT
 
 if [ -z "${NIGHTLY_DRY_RUN:-}" ]; then
     gh label create nightly --color 0e8a16 \
-        --description "Found by the nightly full run" --force </dev/null
+        --description "Found by a full run outside a release" --force </dev/null
 fi
 sha=$(gh run view "$run" --json headSha --jq .headSha </dev/null)
-# full.yml's red jobs, named "full tests / <job>" by the nightly's call
-# (and "<caller> / full tests / <job>" when a workflow calls the nightly).
+# full.yml's red jobs, named "full tests / <job>" by nightly.yml's call
+# (and "<caller> / full tests / <job>" when a workflow calls nightly.yml).
 gh run view "$run" --json jobs --jq '.jobs[]
     | select(.conclusion == "failure" or .conclusion == "timed_out")
     | select(.name | test("full tests / "))

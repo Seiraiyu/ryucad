@@ -1,21 +1,21 @@
-name: Nightly
+name: Full tests by hand
 
-# full.yml, the release gate, on main every night (ryucad 51.D, design
-# 1504): a regression in the release suites, the release-only tests,
-# the devcontainer's references and corpora or the installers is seen by
-# the next morning, not at the next release. The same jobs at the same
-# fixed PROPTEST_RNG_SEED, so a red night means what a red release gate
-# would. A red night files one issue per red job, `nightly: <job> red`,
-# labelled nightly and bug, and a later red night comments on it
-# (scripts/nightly-issues.sh); off main it only prints them.
+# full.yml, the release gate, started by hand (workflow_dispatch) outside
+# a release. It ran on main every night until 2026-12-28, when the owner
+# stopped that (ryucad 51.D had added it): full.yml now runs before every
+# release and by hand, never on a schedule. The fuzzing stays nightly
+# (fuzz.yml). The same jobs at the same fixed PROPTEST_RNG_SEED as a
+# release's, so a red run means what a red release gate would. A red run
+# on main files one issue per red job, `nightly: <job> red`, labelled
+# nightly and bug, and a later red run comments on it
+# (scripts/nightly-issues.sh; the titles keep the old word, so issues
+# already open are found); off main it only prints them.
 on:
-  schedule:
-    - cron: "7 1 * * *"
   workflow_dispatch:
   # So a workflow on a branch can run it before it reaches main.
   workflow_call:
 
-# A slow night is never cancelled by the next.
+# A run in progress is never cancelled by the next.
 concurrency:
   group: nightly
   cancel-in-progress: false

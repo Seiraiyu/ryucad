@@ -7,7 +7,7 @@ name: CI
 # build with `cargo nextest archive`; their test jobs run slices of the
 # archive and build nothing (ryucad 51.A, design 1504). arm builds and
 # runs in one job. macOS runs only in full.yml, before every release and
-# nightly, never here (the owner's choice on 2026-12-23, for pull
+# by hand, never here (the owner's choice on 2026-12-23, for pull
 # requests' wall time: macOS runners queued for one to two hours): its
 # clippy, its unit tests and golden hashes, and the rest. The rest
 # (debug builds of every test on every platform, the release suites,
