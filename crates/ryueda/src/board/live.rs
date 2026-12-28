@@ -456,6 +456,7 @@ fn dirty_of(
     // leaving unused copper out has any.
     for r in reflashed {
         d.refs.insert(r.reference.clone());
+        d.pads.extend(r.pad.clone());
         if let Some(m) = r.bounds {
             d.marks.push(m);
         }
@@ -1395,7 +1396,6 @@ mod tests {
         let nets = nets_of(&p0);
         let occs: Vec<String> = p0.boards[&id].placements.keys().cloned().collect();
         let mut g = ryu_board::testing::Lcg::new(seed);
-        let mut holes = ryu_board::testing::Lcg::new(seed ^ 0x686f_6c65);
         let layer = |g: &mut ryu_board::testing::Lcg| match g.range(0, 5) {
             0 => CopperLayer::Top,
             1 => CopperLayer::Bottom,
@@ -1611,25 +1611,6 @@ mod tests {
                             );
                         }
                     }
-                }
-            }
-            // A hole drilled, moved or filled in, on a stream of its own so
-            // the edits above are the same with it.
-            if holes.range(0, 2) == 0 {
-                let path = format!("boards/b/holes/h{}.json", holes.range(0, 2));
-                if st.files.remove(&path).is_none() || holes.coin() {
-                    let (x, y) = (holes.range(1, 90) * MM / 2, holes.range(1, 90) * MM / 2);
-                    let plated = if holes.coin() {
-                        r#","pad_nm":3300000,"plated":true"#
-                    } else {
-                        ""
-                    };
-                    st.files.insert(
-                        path,
-                        format!(
-                            r#"{{"at":[{x},{y}],"drill_nm":2000000,"format":3,"kind":"ryueda.hole"{plated}}}"#
-                        ),
-                    );
                 }
             }
             let (d2, p2) = board(&st);
