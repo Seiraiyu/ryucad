@@ -81,9 +81,11 @@ jobs:
       # Timing bars out of this gate (release 13, the owner's choice A):
       # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
       # Part 1 is every crate but part 2's three, part 2 those three.
-      # Only ryucad-app's tests turn ryucad's bench feature on, so part 1
-      # asks for it: without, three of ryucad's tests ran in neither part.
-      - run: cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench' || matrix.part == 2 && '-p ryueda -p ryueda-app -p ryucad-app' || '--workspace' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
+      # Part 1 asks for the features only part 2's crates turn on (ryucad's
+      # bench by ryucad-app, ryueda-parts' testing by ryueda): without
+      # them, three of ryucad's tests and ryueda-parts' `bytes` ran in
+      # neither part.
+      - run: cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench,ryueda-parts/testing' || matrix.part == 2 && '-p ryueda -p ryueda-app -p ryucad-app' || '--workspace' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
         env:
           # Debug info is most of target/: with it, every test binary of the
           # workspace didn't fit the 37 GB a smaller runner leaves (v0.8.0-pre.3).
