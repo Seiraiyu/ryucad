@@ -737,3 +737,255 @@ fn altium_harnesses_import_as_harnesses() {
         );
     }
 }
+
+/// A harness connector's bus entry joins the bus it sits on by position
+/// in the range (ryueda 25.C, #1396): first to first, whatever the two
+/// are called and wherever they count from. The two sheets' labels
+/// differ, so no other order gives this netlist. That Altium pairs them
+/// so is our reading: no pinned project shows it, titan's two sheets
+/// labelling their buses alike.
+#[test]
+fn a_harness_bus_joins_by_position() {
+    // (the entry, the child's label, the top's, and the unmatched).
+    type Case = (
+        &'static str,
+        (&'static str, i64, i64),
+        (&'static str, i64, i64),
+        &'static [&'static str],
+    );
+    let cases: [Case; 6] = [
+        ("DB[0..3]", ("X", 4, 7), ("Y", 0, 3), &[]),
+        ("DB[3..0]", ("X", 7, 4), ("Y", 3, 0), &[]),
+        // One member counts neither way.
+        ("DB[2..2]", ("X", 5, 5), ("Y", 0, 0), &[]),
+        // The other way, and another length: said, never guessed.
+        ("DB[0..3]", ("X", 7, 4), ("Y", 0, 3), &["X[7..4]"]),
+        ("DB[0..3]", ("X", 4, 6), ("Y", 0, 3), &["X[4..6]"]),
+        (
+            "DB[0..3]",
+            ("X", 4, 6),
+            ("Y", 3, 0),
+            &["X[4..6]", "Y[3..0]"],
+        ),
+    ];
+    for (entry, child, top, unmatched) in cases {
+        let what = format!("{entry} on {child:?} and {top:?}");
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::bused(src.path(), entry, child, top);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{what}: {v}");
+        let mut said: Vec<(String, String)> = v["result"]["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["details"]["reason"] == "bus_range")
+            .map(|w| {
+                assert_eq!(w["code"], "import_dropped", "{what}: {w}");
+                let d = |k: &str| w["details"][k].as_str().unwrap().to_owned();
+                (d("entry"), d("label"))
+            })
+            .collect();
+        said.sort();
+        let want: Vec<(String, String)> = unmatched
+            .iter()
+            .map(|l| (format!("SPI.{entry}"), (*l).to_owned()))
+            .collect();
+        assert_eq!(said, want, "{what}: {v}");
+        let design = v["result"]["design"].as_str().unwrap().to_owned();
+        let nets = nets_of(&ryueda(&root, &["netlist", &design]));
+        // Each of the child's resistors' first pins, with the pins it is
+        // one net with.
+        for k in 0..altium_project::members(child).len() {
+            let r = format!("R{}.1", 1 + k);
+            let mut with = BTreeSet::from([r.clone()]);
+            if unmatched.is_empty() {
+                with.insert(format!("R{}.1", 11 + k));
+            }
+            assert!(nets.contains(&with), "{what}: {r}: {nets:?}");
+        }
+    }
+}
+
+/// A board may name a split part by any of its units' IDs, under a sheet
+/// that holds another unit (ryueda 25.C, #1396: titan's U1, its unit 10's
+/// ID under the main sheet's symbol). It is that part, not one of the
+/// board's own beside it; an ID no sheet holds, or one whose path leads
+/// where the part isn't drawn, still makes the board's own.
+#[test]
+fn a_split_parts_board_id_may_name_another_sheets_unit() {
+    let read = |uid: &str| {
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::split(src.path(), uid, 500);
+        ryueda::altium::project::read(&p, &ryu_session::job::Job::default())
+            .unwrap()
+            .0
+    };
+    let set = |n: &[&str]| n.iter().map(|p| (*p).to_owned()).collect::<BTreeSet<_>>();
+    for uid in [
+        "\\SMAIN\\UMAIN",
+        "\\SPWR\\UPWR",
+        "\\SMAIN\\UPWR",
+        "\\SPWR\\UMAIN",
+    ] {
+        let m = read(uid);
+        let d = m.design.as_ref().unwrap();
+        let parts: usize = d.blocks.values().map(|b| b.components.len()).sum();
+        assert_eq!(parts, 3, "{uid}: U1 once");
+        let b = m.boards.values().next().unwrap();
+        assert_eq!(b.placements.len(), 3, "{uid}: every part placed");
+        let nets = netlist(&m);
+        for joined in [set(&["U1.2", "R1.1"]), set(&["U1.4", "R2.1"])] {
+            assert!(nets.contains(&joined), "{uid}: {joined:?} in {nets:?}");
+        }
+    }
+    for uid in ["\\SMAIN\\GONE", "\\SMAIN\\R2U"] {
+        let m = read(uid);
+        let d = m.design.as_ref().unwrap();
+        let parts: usize = d.blocks.values().map(|b| b.components.len()).sum();
+        assert_eq!(parts, 4, "{uid}: the board's own U1 beside the schematic's");
+    }
+}
+
+/// A file of project `root` that is JSON, edited and written back.
+fn edited(root: &std::path::Path, file: &str, f: impl FnOnce(&mut serde_json::Value)) {
+    let p = root.join(file);
+    let mut v = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    f(&mut v);
+    std::fs::write(&p, serde_json::to_string_pretty(&v).unwrap() + "\n").unwrap();
+}
+
+/// A board imported before a split part's ID was found on any of its
+/// sheets holds the part twice; an update drops the board's own (ryueda
+/// 25.C, #1396). The import that made the two is written here by a board
+/// naming U1 by an ID no sheet holds. Untouched, the extra part goes and
+/// its placement is the schematic's part's; a placement moved since is
+/// kept as an orphan and not carried over (question 2557); the extra
+/// part itself edited is refused, with the command past it.
+#[test]
+fn updates_drop_the_extra_part() {
+    for case in ["untouched", "moved", "edited"] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::split(src.path(), "\\SMAIN\\GONE", 500);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{case}: {v}");
+        // U1's two components, and the board's placement of the extra.
+        let u1s = || -> Vec<String> {
+            let mut out = Vec::new();
+            for b in std::fs::read_dir(root.join("blocks")).unwrap() {
+                let dir = b.unwrap().path().join("components");
+                for f in std::fs::read_dir(&dir).into_iter().flatten() {
+                    let f = f.unwrap().path();
+                    let c: serde_json::Value =
+                        serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+                    if c["refdes"].as_str().unwrap().starts_with('U') {
+                        out.push(
+                            f.strip_prefix(&root)
+                                .unwrap()
+                                .to_str()
+                                .unwrap()
+                                .replace('\\', "/"),
+                        );
+                    }
+                }
+            }
+            out.sort();
+            out
+        };
+        let placements = || -> BTreeSet<String> {
+            let board = std::fs::read_dir(root.join("boards")).unwrap();
+            board
+                .flat_map(|b| std::fs::read_dir(b.unwrap().path().join("placements")).unwrap())
+                .map(|f| {
+                    let f = f.unwrap().path();
+                    f.strip_prefix(&root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .replace('\\', "/")
+                })
+                .collect()
+        };
+        let before = u1s();
+        assert_eq!(before.len(), 2, "{case}: U1 twice: {before:?}");
+        // The extra part's placement: the component in the design's root,
+        // so its file is the component's own ID.
+        let own = |c: &String| {
+            let id = c.rsplit('/').next().unwrap().to_owned();
+            placements()
+                .into_iter()
+                .find(|p| p.ends_with(&format!("/{id}")))
+        };
+        let (extra, place) = before
+            .iter()
+            .find_map(|c| Some((c.clone(), own(c)?)))
+            .unwrap_or_else(|| panic!("{case}: {before:?} {:?}", placements()));
+        let old =
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(root.join(&place)).unwrap())
+                .unwrap();
+        match case {
+            "moved" => edited(&root, &place, |v| {
+                v["at"][0] = serde_json::json!("9mm");
+            }),
+            "edited" => edited(&root, &extra, |v| v["refdes"] = serde_json::json!("U99")),
+            _ => {}
+        }
+        altium_project::split(src.path(), "\\SMAIN\\UPWR", 500);
+        let mut u = ryueda(&root, &["import", "update", "split"]);
+        if case == "edited" {
+            assert_eq!(u["error"]["code"], "net_not_found", "{case}: {u}");
+            assert_eq!(u["error"]["details"]["kept"], serde_json::json!([extra]));
+            let way = format!("ryueda import update split --take source {extra}");
+            for said in [&u["error"]["message"], &u["error"]["details"]["hint"]] {
+                assert!(said.as_str().unwrap().contains(&way), "{case}: {u}");
+            }
+            assert_eq!(u1s(), before, "{case}: nothing written");
+            // The dry run refuses alike.
+            let dry = ryueda(&root, &["--dry-run", "import", "update", "split"]);
+            assert_eq!(
+                dry["error"]["details"]["kept"],
+                u["error"]["details"]["kept"]
+            );
+            // The command given completes it.
+            u = ryueda(&root, &way.split(' ').skip(1).collect::<Vec<_>>());
+        }
+        assert_eq!(u["ok"], true, "{case}: {u}");
+        assert_eq!(u1s().len(), 1, "{case}: U1 once: {u}");
+        assert!(
+            !root.join(&extra).exists(),
+            "{case}: the board's own is gone"
+        );
+        let conflicts: Vec<&str> = u["result"]["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["details"]["path"].as_str().unwrap())
+            .collect();
+        let want: &[&str] = match case {
+            "moved" => &[&place],
+            "edited" => &[&extra],
+            _ => &[],
+        };
+        assert_eq!(conflicts, want, "{case}: {u}");
+        // The schematic's U1 is placed where the source places it.
+        let id = u1s()[0].rsplit('/').next().unwrap().to_owned();
+        let now = placements();
+        let of_u1 = now
+            .iter()
+            .find(|p| p.ends_with(&format!(".{id}")))
+            .unwrap_or_else(|| panic!("{case}: {now:?}"));
+        let new: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(of_u1)).unwrap()).unwrap();
+        assert_eq!(new["at"], old["at"], "{case}: {new}");
+        // What is left of the old placement: nothing, or the moved one,
+        // an orphan.
+        assert_eq!(now.contains(&place), case == "moved", "{case}: {now:?}");
+        let drc = ryueda(&root, &["check"]);
+        assert_eq!(
+            drc.to_string().contains("board_placement_orphan"),
+            case == "moved",
+            "{case}: {drc}"
+        );
+    }
+}

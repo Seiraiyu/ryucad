@@ -6,6 +6,7 @@ common
   op num In a batch, the index of the op that failed.
   method str The method at fault: in a batch, the failed op's; for a param read from the wire, its request's (ryueda 15.C).
   faults arr The faults found; a write refused for the faults it would leave has them under the first one's code.
+  kept arr The files edited here and kept that a refused import update's faults are in; `hint` says the way past them (ryueda 25.C).
   net_name str The flattened name of the net `net` names by its ID (ryueda 18.B).
   net_names arr The flattened names of the nets `nets` names by ID, in its order (ryueda 18.B).
   tied arr The names of the nets a bridged jumper ties into the one judged (ryueda 16.E).
@@ -458,6 +459,8 @@ import_dropped exit 1 "Import dropped"
   member num `bus_member_out_of_range`: the member's index (ryueda 22.C).
   size num `bus_member_out_of_range`: how many members the array has.
   port str `bus_member_out_of_range`: the array port's name.
+  entry str `bus_range`: the harness entry not joined, a range (ryueda 25.C).
+  label str `bus_range`: the label of the bus it sits on.
 
 import_rule_dropped exit 1 "Import rule dropped"
   source str The source file, as the import names it.

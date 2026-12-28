@@ -15,7 +15,7 @@ use crate::board::file::CopperLayer;
 use crate::board::stackup::{StackLayer, Stackup};
 use crate::error::{Code, Error};
 use crate::import::model::{Key, Note};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The board's copper, top to bottom, by the u8 id primitives use.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -546,7 +546,9 @@ impl Sch<'_> {
                 path.push(Key::new("instance", format!("{file}:{}", sym.uuid)));
                 file = sym.file.clone();
             }
-            let ck = index.get(&(file, (*comp).to_owned()))?;
+            let ck = index
+                .get(&(file.clone(), (*comp).to_owned()))
+                .or_else(|| self.elsewhere(index, &file, comp))?;
             path.push(ck.clone());
             Some(path)
         };
@@ -578,6 +580,30 @@ impl Sch<'_> {
                 _ => None,
             }
         })
+    }
+
+    /// The part a board names by the ID of a unit another sheet than
+    /// `file`, where its path leads, draws (ryueda 25.C, #1396: titan's U1,
+    /// its unit 10's ID under the main sheet's symbol): the one part with a
+    /// unit of that ID that has a unit on `file` too. None where no part or
+    /// several have, so a stray ID on another sheet names nothing.
+    fn elsewhere<'k>(
+        &self,
+        index: &'k BTreeMap<(String, String), Key>,
+        file: &str,
+        uid: &str,
+    ) -> Option<&'k Key> {
+        let here = self.placed.get(file)?;
+        let found: BTreeSet<&Key> = self
+            .placed
+            .keys()
+            .filter_map(|f| index.get(&(f.clone(), uid.to_owned())))
+            .filter(|ck| here.iter().any(|(k, ..)| k == *ck))
+            .collect();
+        match found.len() {
+            1 => found.into_iter().next(),
+            _ => None,
+        }
     }
 
     /// Every occurrence of every sheet: its instances from the root.
@@ -2730,6 +2756,46 @@ mod tests {
                 .map(|(k, v)| (k.to_ascii_uppercase(), (*v).to_owned()))
                 .collect(),
         )
+    }
+
+    #[test]
+    fn an_id_another_sheet_holds_names_the_one_part_drawn_on_both() {
+        // `a` draws units of U1 and U2, `b` and `c` their others; `b` also
+        // draws U3 alone.
+        let ck = |n: &str| Key::new("component", n);
+        let drawn = [
+            ("a", vec![("U1", "A1"), ("U2", "A2")]),
+            ("b", vec![("U1", "B1"), ("U3", "B3"), ("U2", "BOTH")]),
+            ("c", vec![("U1", "BOTH")]),
+        ];
+        let mut files = crate::kicad::hier::Files {
+            name: "t".into(),
+            root: "a".into(),
+            sheets: BTreeMap::new(),
+            symbols: BTreeMap::new(),
+        };
+        let mut placed = Placed::new();
+        let mut index = BTreeMap::new();
+        for (f, units) in &drawn {
+            files.sheets.insert((*f).into(), Default::default());
+            for (i, (part, uid)) in units.iter().enumerate() {
+                placed
+                    .entry((*f).into())
+                    .or_default()
+                    .push((ck(part), None, i));
+                index.insert(((*f).to_owned(), (*uid).to_owned()), ck(part));
+            }
+        }
+        let sch = Sch {
+            files: &files,
+            placed: &placed,
+        };
+        let found = |uid: &str| sch.occurrence(&index, &format!("\\{uid}"), "");
+        assert_eq!(found("A1"), Some(vec![ck("U1")]), "its own sheet's");
+        assert_eq!(found("B1"), Some(vec![ck("U1")]), "another sheet's unit");
+        assert_eq!(found("B3"), None, "a part `a` doesn't draw");
+        assert_eq!(found("BOTH"), None, "U1's and U2's: neither");
+        assert_eq!(found("GONE"), None);
     }
 
     #[test]
