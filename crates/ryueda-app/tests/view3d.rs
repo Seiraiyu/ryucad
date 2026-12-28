@@ -314,7 +314,7 @@ fn a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked() {
                 2.0 * f64::from(q.x - rect.left()) / f64::from(rect.width()) - 1.0,
                 1.0 - 2.0 * f64::from(q.y - rect.top()) / f64::from(rect.height()),
             ];
-            model.pick(&orbit.ray(ndc, aspect), &meshes, &keep)
+            model.pick(&orbit.ray(ndc, aspect), &meshes, &keep, true)
         };
         let part = designated(model, "U1");
         let i = &part.models[0];

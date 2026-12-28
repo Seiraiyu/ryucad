@@ -183,7 +183,11 @@ pub struct Stackup {
     /// The preset "Change preset…" would take, and its dry run's answer.
     pub preset_to: Option<String>,
     pub preset_preview: Option<Value>,
+    /// The board's own stackup couldn't be read: the tile is greyed.
     pub error: Option<ryueda::error::Error>,
+    /// What is wrong with the stackup as edited, refused here or by the
+    /// daemon: said while the tile stays editable. The next edit clears it.
+    pub fault: Option<String>,
     /// The extras as the board's own last answer had them, kept apart from
     /// a proposal's answer: what `dirty` compares with.
     base: Extras,
@@ -198,6 +202,7 @@ impl Stackup {
     pub fn read(&mut self, v: &Value) {
         self.answer = Some(v.clone());
         self.error = None;
+        self.fault = None;
         if v["proposed"] == true {
             return;
         }
@@ -246,6 +251,7 @@ impl Stackup {
     pub fn revert(&mut self) {
         self.editing = None;
         self.template = None;
+        self.fault = None;
         let b = self.base.clone();
         self.finish = b.finish;
         self.mask_colour = b.mask_colour;

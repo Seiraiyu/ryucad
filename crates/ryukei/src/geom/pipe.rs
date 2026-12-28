@@ -207,6 +207,37 @@ const MAX_DEPTH: u32 = 12;
 /// cost up to `4^MAX_DEPTH` cells.
 const THETA_CELLS: u64 = 1 << MAX_DEPTH;
 
+/// The worst rounding of a stored point anywhere in the size box, in
+/// metres: half the spacing of `f64` just below [`SIZE_BOX_HALF`] on each
+/// axis, times `√3`. Taken at the box's edge, never at a body's own
+/// place, so what rests on it doesn't depend on where the body is.
+///
+/// [`SIZE_BOX_HALF`]: crate::tol::SIZE_BOX_HALF
+const POINT_ROUNDING: f64 = {
+    let h = crate::tol::SIZE_BOX_HALF;
+    0.5 * (h - h.next_down()) * 1.733
+};
+
+/// How wide an enclosure may be, as a part of its own size or its kind's
+/// scale, and still count as narrow ([`FrameBox::tight`]).
+const NARROW: f64 = 0.125;
+
+/// The shortest a span of a fitted pipe's spine should be, along the
+/// spine, for a pipe of `radius` (ryukei 38.B, #1952).
+///
+/// A cubic's third derivative is `3 · 2 · 1` third differences of its
+/// control points, each up to `2³` times their error, over the span's
+/// length cubed: `48 δ / ℓ³` of noise by arc length, with `δ` a point's
+/// rounding ([`POINT_ROUNDING`]). It enters the pipe's second derivative
+/// times the radius, whose own scale is `1 / r`; held to [`NARROW`] of
+/// that, `ℓ³ = 48 δ r² / NARROW`. The second derivative's noise loses a
+/// power of `ℓ` less, so it is comfortably within its own scale too.
+/// Shorter, a span's rounding swamps its curvature: the pipe can't be
+/// certified, or meshes in millions of triangles.
+pub(crate) fn least_span(radius: f64) -> f64 {
+    math::cbrt(48.0 * POINT_ROUNDING * radius * radius / NARROW)
+}
+
 /// What a certification pass found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
@@ -1370,7 +1401,7 @@ impl FrameBox {
         let speed = length(self.c1);
         let narrow = |v: IVec3, scale: f64| {
             let width = length(v.map(|x| Interval::point(x.hi() - x.lo())));
-            width <= 0.125 * (length(v) + scale)
+            width <= NARROW * (length(v) + scale)
         };
         let k = speed / radius;
         narrow(self.c1, speed)

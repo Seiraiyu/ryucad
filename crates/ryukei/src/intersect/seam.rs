@@ -117,10 +117,114 @@ pub(crate) fn reseamed(mut b: Branch, s: f64) -> Branch {
     b
 }
 
+/// [`reseamed`] for a caller free to start the branch anywhere about `s`
+/// (a blend's spine, whose start only has to be far from the edge's
+/// middle): where `s` lies closer than `least`, along the curve, to a
+/// knot the spline already has, the start is that knot, the nearest. So
+/// the branch gains no span shorter than `least` (ryukei 38.B, #1952):
+/// such a sliver divides its points' rounding by its length cubed, and a
+/// pipe about it can't be certified or meshes in millions of triangles.
+/// `least` doesn't depend on where the branch is
+/// ([`crate::geom::pipe::least_span`]), so placed copies choose alike.
+///
+/// A caller whose start must be a vertex uses [`reseamed`].
+pub(crate) fn reseamed_clear(b: Branch, s: f64, least: f64) -> Branch {
+    let mut at = s;
+    if let Curve::Nurbs(n) = &b.curve
+        && n.period().is_none()
+        && let Some(&knot) = n
+            .knots()
+            .knots()
+            .iter()
+            .min_by(|x, y| (*x - s).abs().total_cmp(&(*y - s).abs()))
+        && (knot - s).abs() * n.eval(s).d1.length() < least
+    {
+        at = knot;
+    }
+    reseamed(b, at)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::geom::{Circle, Frame};
+
+    /// A unit circle fitted as a clamped spline, with two pcurves on it:
+    /// itself flattened, by its own parameter and by one twice as fast.
+    fn fitted() -> Branch {
+        let circle = Curve::Circle(Circle::new(Frame::WORLD, 1.0).unwrap());
+        let n = circle
+            .to_nurbs([0.0, core::f64::consts::TAU])
+            .unwrap()
+            .0
+            .to_clamped();
+        let flat = |k: f64| {
+            let flat: Vec<f64> = n.knots().flat().iter().map(|t| 0.7 + k * t).collect();
+            let pts = n.control_points().map(|p| Point2::new(p.x, p.y)).collect();
+            let knots = KnotVector::clamped_flat(n.degree(), &flat);
+            Curve2::Nurbs2(Arc::new(
+                NurbsCurve2::new(knots, pts, Some(n.weights().to_vec())).unwrap(),
+            ))
+        };
+        Branch {
+            range: n.domain(),
+            pcurves: [(flat(1.0), [0.7, 1.0]), (flat(1.9), [0.7, 1.9])],
+            curve: Curve::Nurbs(Arc::new(n)),
+            tolerance: 1e-12,
+            tangent: false,
+        }
+    }
+
+    fn spline(b: &Branch) -> &NurbsCurve {
+        let Curve::Nurbs(n) = &b.curve else {
+            unreachable!()
+        };
+        n
+    }
+
+    /// The same curve as before over a period, its pcurves with it.
+    fn same_curve(moved: &Branch, b: &Branch) {
+        let [r0, r1] = b.range;
+        for i in 0..=40 {
+            let t = moved.range[0] + (r1 - r0) * f64::from(i) / 40.0;
+            let back = if t > r1 { t - (r1 - r0) } else { t };
+            let p = moved.curve.point(t);
+            assert!(p.distance(b.curve.point(back)) < 1e-12, "{t}");
+            for (pc, m) in &moved.pcurves {
+                let q = pc.point(m[0] + m[1] * t);
+                assert!(p.distance(Point3::new(q.x, q.y, 0.0)) < 1e-12, "{t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_free_seam_starts_at_the_knot_it_would_crowd() {
+        let b = fitted();
+        let ks = spline(&b).knots().knots().to_vec();
+        let (knot, least) = (ks[ks.len() / 2], 1e-4);
+        let speed = b.curve.eval(knot).d1.length();
+        for off in [0.5, -0.5, 1e-9, 0.0] {
+            let m = reseamed_clear(b.clone(), knot + off * least / speed, least);
+            assert_eq!(m.range[0], knot, "{off}");
+            assert_eq!(spline(&m).knots().knots().len(), ks.len(), "{off}");
+            same_curve(&m, &b);
+        }
+    }
+
+    #[test]
+    fn a_free_seam_clear_of_knots_stays() {
+        let b = fitted();
+        let ks = spline(&b).knots().knots().to_vec();
+        let s = 0.5 * (ks[1] + ks[2]);
+        let (m, plain) = (reseamed_clear(b.clone(), s, 1e-4), reseamed(b.clone(), s));
+        assert_eq!(m.range, plain.range);
+        assert_eq!(m.curve, plain.curve);
+        assert_eq!(m.pcurves, plain.pcurves);
+        same_curve(&m, &b);
+        // Beside the start it already has, it stays where it is.
+        let m = reseamed_clear(b.clone(), b.range[0] + 1e-5, 1e-4);
+        assert_eq!((m.range, m.curve), (b.range, b.curve));
+    }
 
     #[test]
     fn a_circle_fitted_as_a_spline_starts_where_it_is_told() {

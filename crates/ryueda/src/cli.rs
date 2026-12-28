@@ -667,7 +667,7 @@ enum Command {
     },
     /// What a query selects (ryueda 19.C): references on --board's board
     /// or in --block's sheets. QUERY is the text form (`kind=via
-    /// net=GND layer=in1`, `within=0.25mm:(kind=smd_pad)`, `!tag=dnp`,
+    /// net=rail:gnd layer=in1`, `within=0.25mm:(kind=smd_pad)`, `!tag=dnp`,
     /// `a | b`, `capacitance>=100nF`) or JSON; --json parses it and
     /// prints both forms, needing no board, so a selection's query can be
     /// pasted into a rule's scope.

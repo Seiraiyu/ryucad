@@ -361,6 +361,8 @@ pub struct Library {
     pub page: Page,
     /// `lib.list`'s refusal.
     pub error: Option<Error>,
+    /// Whether `lib.list` has answered.
+    pub read: bool,
 }
 
 impl Library {
@@ -379,6 +381,7 @@ impl Library {
         }
         self.libs = libs;
         self.error = None;
+        self.read = true;
     }
 
     /// The lists to ask for: each kind of each library not yet listed.

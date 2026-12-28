@@ -263,9 +263,11 @@ pub(crate) fn end_curve(
         let (mut s, mut e) = arcs[0];
         if clamped && closed && (s.max(e) > r1 || s.min(e) < r0) {
             // The arc crosses the spline's start: move the start to the
-            // middle of the other arc.
+            // middle of the other arc, clear of the spline's knots (`reach`
+            // is twice the radius).
             let (os, oe) = arcs[1];
-            b = crate::intersect::reseamed(b, wrap((os + oe) / 2.0));
+            let least = crate::geom::pipe::least_span(0.5 * reach);
+            b = crate::intersect::reseamed_clear(b, wrap((os + oe) / 2.0), least);
             (s, e) = arc_ends(&b, from, to, 10.0 * tol).ok_or(EndFail::Uncertain)?;
         }
         let mut out = EndCurve {

@@ -69,7 +69,7 @@ pub use inface::{Place, point_in_face};
 pub use pipe::Cell;
 pub use pipe_cs::curve_pipe;
 pub(crate) use pipe_cs::curve_pipe_in;
-pub(crate) use seam::reseamed;
+pub(crate) use seam::{reseamed, reseamed_clear};
 pub(crate) use solid::face_tolerance;
 pub(crate) use solid::point_in_body_in;
 pub(crate) use solid::point_in_faces;

@@ -185,8 +185,14 @@ pub fn build(
         _ => unreachable!("a shell or an offset"),
     }
     .map_err(|e| {
+        let reach = match f {
+            Feature::Shell(s) => s.thickness.meters(),
+            Feature::Offset(o) => o.distance.meters(),
+            _ => 0.0,
+        };
+        let reach = r.faces.iter().map(|f| f.1).fold(reach, larger);
         crate::work::stopped(&e, run.job)
-            .unwrap_or_else(|| kernel_error(part, id, ty, (r.target, r.built), e))
+            .unwrap_or_else(|| kernel_error(part, id, ty, (r.target, r.built), reach, e))
     })?;
     let origins = match f {
         Feature::Shell(_) => shell_origins(id, r.built, &made),
@@ -194,6 +200,11 @@ pub fn build(
     };
     let built = crate::rebuild::finish(id, ty, made, origins)?;
     Ok(Made::new(vec![(r.target.clone(), Arc::new(built))]))
+}
+
+/// The larger of two distances, signs aside: how far an offset reaches.
+pub(crate) fn larger(a: f64, b: f64) -> f64 {
+    a.abs().max(b.abs())
 }
 
 /// A shell's origins: a face its boolean `Placed` as the tool (the inner
@@ -258,6 +269,7 @@ pub(crate) fn kernel_error(
     id: &Id,
     ty: &str,
     (target, built): (&Id, &Built),
+    reach: f64,
     e: ryukei::Error,
 ) -> Error {
     use ryukei::{BooleanError as B, OffsetCase as C, OffsetError as O};
@@ -425,6 +437,11 @@ pub(crate) fn kernel_error(
             "hint",
             "the kernel can't yet shell with faces of their own thickness here, an open face beside a fillet its inner wall doesn't reach, or some corners where rounded and sharp edges meet: shell before filleting, and fillet the shell",
         );
+    }
+    if let ryukei::Error::InvalidOffset(O::Unsupported { at, case: C::Fill }) = &e
+        && let Some(hint) = crate::feature::blend::short_span_hint(built, *at, reach, "distance")
+    {
+        err = err.with("hint", format!("{}/{target}/{at}: {hint}", part.id));
     }
     if !entities.is_empty() {
         err = err.with("entities", entities);

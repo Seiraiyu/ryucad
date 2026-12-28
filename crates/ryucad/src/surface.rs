@@ -670,8 +670,13 @@ pub fn thicken(
     let key = crate::rebuild::op_key(&part.id, id);
     let work = crate::work::work(run.job);
     let made = ryukei::offset::thicken_with(key, &sheet, &spec, &work).map_err(|e| {
-        crate::work::stopped(&e, run.job)
-            .unwrap_or_else(|| crate::body::kernel_error(part, id, "thicken", (from, built), e))
+        let reach = spec.faces.iter().flat_map(|f| [f.1, f.2]).fold(
+            crate::body::larger(spec.front, spec.back),
+            crate::body::larger,
+        );
+        crate::work::stopped(&e, run.job).unwrap_or_else(|| {
+            crate::body::kernel_error(part, id, "thicken", (from, built), reach, e)
+        })
     })?;
     let origins = thicken_origins(id, key, built, &sheet, &made);
     crate::rebuild::finish(id, "thicken", made, origins)
