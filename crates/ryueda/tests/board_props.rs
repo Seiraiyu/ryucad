@@ -3013,6 +3013,186 @@ fn pairs_and_tunes_add_no_drc_error() {
     assert!(wrote >= 8, "{wrote} written, {refused} refused: {kinds:?}");
 }
 
+/// Bands of lanes add no DRC error (ryueda 24.B): on 16 seeded boards of
+/// two to four layers with some tracks deleted, `board lanes` between the
+/// opened connections, with both kinds of ends, in every mode, on top and
+/// bottom, either refuses with one of the design's codes and leaves every
+/// file as it was, or adds no error but what its open nets are, moves
+/// nothing locked, and keeps the state a rebuild from disk has; its dry
+/// run answers as it does.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test board_props"
+)]
+fn lanes_add_no_drc_error() {
+    use serde_json::{Value, json};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let mut boards = 0;
+    let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut wrote = [0usize; 2];
+    for seed in 0..64u64 {
+        if boards == 16 {
+            break;
+        }
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        boards += 1;
+        let mut x = seed + 1;
+        let mut r = move |n: usize| (board_gen::next(&mut x) >> 8) as usize % n;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        // Tracks a run of files apart, so their nets lie near each other.
+        let tracks = d.path().join("boards/main/tracks");
+        let mut names: Vec<_> = std::fs::read_dir(&tracks)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        names.sort();
+        let first = r(names.len().saturating_sub(12).max(1));
+        for gone in names.iter().skip(first).take(12) {
+            std::fs::remove_file(gone).unwrap();
+        }
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        for round in 0..8 {
+            let free = round % 2 == 1;
+            // Nets with one open connection, a run of them.
+            let c = s.board_check(&id).unwrap();
+            let open: Vec<(String, [i64; 2], [i64; 2])> = c
+                .conn
+                .report
+                .opens
+                .iter()
+                .filter_map(|o| {
+                    let all = ryueda::board::connect::connections(&c.conn, o);
+                    let [one] = all.as_slice() else { return None };
+                    Some((
+                        o.net.clone(),
+                        [one.distance.a.x, one.distance.a.y],
+                        [one.distance.b.x, one.distance.b.y],
+                    ))
+                })
+                .collect();
+            if open.len() < 2 {
+                break;
+            }
+            let n = 2 + r(5.min(open.len() - 1));
+            let from = r(open.len() - n + 1);
+            let some = &open[from..from + n];
+            let mean = |f: &dyn Fn(&(String, [i64; 2], [i64; 2])) -> i64| {
+                some.iter().map(f).sum::<i64>() / n as i64
+            };
+            let (a, b) = (
+                [mean(&|o| o.1[0]), mean(&|o| o.1[1])],
+                [mean(&|o| o.2[0]), mean(&|o| o.2[1])],
+            );
+            let mut near = |p: [i64; 2]| p.map(|v| v + r(3_000) as i64 * 1_000 - 1_500_000);
+            let mut through = vec![near(a)];
+            if round % 3 == 0 {
+                through.push(near([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]));
+            }
+            through.push(near(b));
+            let mode = ["shove", "walkaround", "strict"][r(3)];
+            let layer = ["top", "bottom"][r(2)];
+            let corners = ["45", "90"][r(2)];
+            let ask = json!({
+                "nets": some.iter().map(|o| json!({"net": o.0})).collect::<Vec<_>>(),
+                "through": through,
+                "ends": if free { "free" } else { "anchors" },
+                "order": "given",
+                "mode": mode,
+                "layer": layer,
+                "corners": corners,
+                "id": format!("r{round}"),
+            });
+            let said = |s: &mut ryueda::session::Session| {
+                ryueda::board::live::said(&s.board_check(&id).unwrap())
+            };
+            let before: std::collections::BTreeSet<String> = c
+                .findings
+                .iter()
+                .filter(|f| f.is_error())
+                .map(|f| f.id.clone())
+                .collect();
+            drop(c);
+            let was = said(&mut s);
+            let files = board_gen::files(d.path());
+            s.begin_dry();
+            let dry = ryueda::board::lanecmd::lanes(&mut s, "main", &ask, None);
+            s.end_dry();
+            assert_eq!(files, board_gen::files(d.path()), "seed {seed}: a dry run");
+            assert_eq!(was, said(&mut s), "seed {seed} {ask}: after a dry run");
+            let got = ryueda::board::lanecmd::lanes(&mut s, "main", &ask, None);
+            let how = |v: &str| format!("{} {mode} {v}", if free { "free" } else { "ends" });
+            match (dry, got) {
+                (Ok(a), Ok(b)) => {
+                    let strip = |mut v: Value| {
+                        for k in ["dry_run", "revision"] {
+                            v.as_object_mut().unwrap().remove(k);
+                        }
+                        v
+                    };
+                    let (a, b) = (strip(a), strip(b));
+                    assert_eq!(a, b, "seed {seed} {ask}: dry run against write");
+                    wrote[usize::from(free)] += 1;
+                    let pushed = if b.get("shoved").is_some() {
+                        "pushed"
+                    } else {
+                        "laid"
+                    };
+                    *kinds.entry(how(pushed)).or_default() += 1;
+                    let c = s.board_check(&id).unwrap();
+                    let added: Vec<_> = c
+                        .findings
+                        .iter()
+                        .filter(|f| f.is_error() && !before.contains(&f.id))
+                        .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
+                        .collect();
+                    assert!(added.is_empty(), "seed {seed} {ask}: {added:?}");
+                    let disk = ryueda::project::Project::load(d.path()).unwrap();
+                    let fresh = drc::check(&disk, &disk.boards[&id]).unwrap();
+                    assert_eq!(
+                        ryueda::board::live::said(&c),
+                        ryueda::board::live::said(&fresh),
+                        "seed {seed} {ask}: kept vs rebuilt"
+                    );
+                    // Nothing locked moved.
+                    let now = board_gen::files(d.path());
+                    for (k, v) in &files {
+                        if String::from_utf8_lossy(v).contains("\"locked\"") {
+                            assert_eq!(now.get(k), Some(v), "seed {seed} {ask}: {k}");
+                        }
+                    }
+                }
+                (Err(a), Err(e)) => {
+                    assert_eq!(a.code, e.code, "seed {seed} {ask}");
+                    assert_eq!(files, board_gen::files(d.path()), "seed {seed} {ask}");
+                    assert_eq!(was, said(&mut s), "seed {seed} {ask}: after {e:?}");
+                    *kinds.entry(how(&format!("{:?}", e.code))).or_default() += 1;
+                    assert!(
+                        matches!(
+                            e.code,
+                            Code::RouteBlocked
+                                | Code::RouteAmbiguous
+                                | Code::RouteNoRoom
+                                | Code::RouteCrosses
+                                | Code::InvalidParam
+                        ),
+                        "seed {seed} {ask}: {e:?}"
+                    );
+                }
+                (a, b) => panic!("seed {seed} {ask}: dry {a:?} against write {b:?}"),
+            }
+        }
+    }
+    println!("lanes: {boards} boards, {wrote:?} written with ends and free: {kinds:?}");
+    assert_eq!(boards, 16);
+    assert!(wrote[0] >= 4 && wrote[1] >= 4, "{wrote:?}: {kinds:?}");
+}
+
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     std::fs::create_dir_all(to).unwrap();
     for e in std::fs::read_dir(from).unwrap().flatten() {
