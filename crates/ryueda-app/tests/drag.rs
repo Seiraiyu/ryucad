@@ -182,3 +182,36 @@ fn a_drop_after_the_agent_moved_the_sheet_is_refused_and_leaves_it() {
     assert_eq!(said.len(), 1, "refused once: {said:?}");
     assert_eq!(files(&root), agents, "the agent's layout is untouched");
 }
+
+/// U2's ID is also the ID of the block's instance: the one pressed moves.
+#[test]
+fn a_part_whose_id_an_instance_has_too_is_the_one_moved() {
+    // The fixtures are made in one folder: one at a time.
+    let _one = one_at_a_time();
+    let root = breakout("drag-same-id");
+    let at = root.join("blocks/breakout/components");
+    std::fs::rename(at.join("u2.json"), at.join("s1.json")).unwrap();
+    agent(&root, "layout", json!({"block": "breakout"}));
+    let places = || -> serde_json::Map<String, Value> {
+        let text = std::fs::read(root.join("blocks/breakout/layout.json")).unwrap();
+        let v: Value = serde_json::from_slice(&text).unwrap();
+        v["placed"].as_object().unwrap().clone()
+    };
+    for (part, key) in [
+        ("breakout/s1", "s1"),
+        ("breakout/instance:s1", "instance:s1"),
+    ] {
+        let mut w = opened(&root);
+        let before = places();
+        w.start_drag(part, [0.0, 0.0]);
+        w.drop_drag([1, 0]);
+        assert!(w.wait_until(WAIT, |w| w.drag.is_none() && w.idle()));
+        let after = places();
+        let moved: Vec<&String> = before
+            .iter()
+            .filter(|(k, x)| after[*k]["at"] != x["at"])
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(moved, [key], "{part}");
+    }
+}

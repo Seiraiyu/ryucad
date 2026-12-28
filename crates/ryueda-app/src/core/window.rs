@@ -4523,7 +4523,7 @@ pub(crate) mod tests {
         assert_eq!(writes[0].method, "layout.place");
         assert_eq!(
             writes[0].params,
-            json!({"block": "top", "moves": ["shift r1 right 2 alone", "shift r1 down 3 alone"],
+            json!({"block": "top", "moves": ["shift component:r1 right 2 alone", "shift component:r1 down 3 alone"],
                    "expected_revision": "a"})
         );
         // Held in place till its sheet comes, and nothing else starts.
@@ -4708,7 +4708,7 @@ pub(crate) mod tests {
             // ryueda 25.D: a drag's drop.
             (
                 "layout.place",
-                json!({"block": "top", "moves": ["shift r1 right 2 alone"], "expected_revision": "a"}),
+                json!({"block": "top", "moves": ["shift component:r1 right 2 alone"], "expected_revision": "a"}),
             ),
             ("block.show", json!({"block": "top"})),
             ("component.show", json!({"component": "top/r1"})),

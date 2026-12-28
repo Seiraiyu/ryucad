@@ -953,7 +953,10 @@ mod tests {
             button(&mut h, end, false, Modifiers::NONE);
             assert_eq!(
                 placed(&mut h),
-                [json!(["shift r1 left 2 alone", "shift r1 up 1 alone"])],
+                [json!([
+                    "shift component:r1 left 2 alone",
+                    "shift component:r1 up 1 alone"
+                ])],
                 "{press:?}"
             );
             // Held where it was dropped, and not dragged again meanwhile.
@@ -972,7 +975,10 @@ mod tests {
             .select_refs(vec!["top/r2".into(), "top/r1".into()], Mode::Replace);
         let end = drag(&mut h, [17.0, 1.2], [17.0 + 5.08, 1.2], Modifiers::NONE);
         button(&mut h, end, false, Modifiers::NONE);
-        assert_eq!(placed(&mut h), [json!(["shift r1 r2 right 4 alone"])]);
+        assert_eq!(
+            placed(&mut h),
+            [json!(["shift component:r1 component:r2 right 4 alone"])]
+        );
         assert_eq!(h.state().0.selection, ["top/r2", "top/r1"]);
     }
 

@@ -109,10 +109,15 @@ impl Drag {
             if o.units.is_empty() {
                 let at = format!("{}/", scene.block);
                 let name = o.reference.strip_prefix(&at).unwrap_or(&o.reference);
-                names.push(name.to_owned());
+                // A bare ID could be an instance's too, or another part's
+                // designator; the other kinds' names say what they are.
+                names.push(match o.kind.as_str() {
+                    "component" => format!("component:{name}"),
+                    _ => name.to_owned(),
+                });
             } else {
                 // Its units here only: another sheet may hold others.
-                names.extend(o.units.iter().cloned());
+                names.extend(o.units.iter().map(|u| format!("component:{u}")));
             }
         }
         parts.sort_unstable();
@@ -462,7 +467,10 @@ mod tests {
         let d = drag(&s, &["r3", "r1", "r2"]);
         let o = d.offset([0.0, 1.0 * STEP], 4.0, false);
         assert_eq!((o.steps, o.guides.len()), ([0, 1], 0));
-        assert_eq!(d.moves([2, 0]), ["shift r1 r2 r3 right 2 alone"]);
+        assert_eq!(
+            d.moves([2, 0]),
+            ["shift component:r1 component:r2 component:r3 right 2 alone"]
+        );
         // r3's pin is the first to reach r9's row.
         let o = d.offset([0.0, 27.8 * STEP], 4.0, false);
         assert_eq!(pairs(&o), [("top/r3/1", "top/r9/1")]);
@@ -483,7 +491,7 @@ mod tests {
         assert_eq!(d.parts, ["top/instance:psu", "top/port:sda", "top/u2"]);
         assert_eq!(
             d.moves([0, -1]),
-            ["shift instance:psu port:sda u2:1 u2:2 down 1 alone"]
+            ["shift component:u2:1 component:u2:2 instance:psu port:sda down 1 alone"]
         );
         // No pins to line up: the grid.
         let d = drag(&s, &["port:sda"]);
@@ -503,10 +511,10 @@ mod tests {
         assert_eq!(
             d.moves([-45, 80]),
             [
-                "shift r1 left 40 alone",
-                "shift r1 left 5 alone",
-                "shift r1 up 40 alone",
-                "shift r1 up 40 alone"
+                "shift component:r1 left 40 alone",
+                "shift component:r1 left 5 alone",
+                "shift component:r1 up 40 alone",
+                "shift component:r1 up 40 alone"
             ]
         );
         assert_eq!(d.moves([0, 0]), Vec::<String>::new());

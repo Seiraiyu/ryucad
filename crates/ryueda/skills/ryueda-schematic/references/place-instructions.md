@@ -2,7 +2,7 @@
 
 `ryueda place <block> "instruction" ["instruction" …]` adds instructions to a block's layout, and ryueda lays the sheet out again to honour them. Each instruction lasts until you release it. The answer holds `added` (the instructions' IDs, `i4`…) and the block's description, the same as `describe`.
 
-Quote each instruction as one argument. A title or note with spaces is quoted again inside it: `'region "Resistor ladder" R1 R2'`. Name parts by designator (`U3`), a unit as `U1:2`, an instance as `instance:<id>`, a port as `port:SDA`, a region as `region:r2` or its title, pins as `U3.4` or `U3.VDD`, and nets by name or `rail:<name>`.
+Quote each instruction as one argument. A title or note with spaces is quoted again inside it: `'region "Resistor ladder" R1 R2'`. Name parts by designator (`U3`), a unit as `U1:2`, an instance as `instance:<id>`, a component by its ID alone as `component:<id>` (where the ID is also an instance's), a port as `port:SDA`, a region as `region:r2` or its title, pins as `U3.4` or `U3.VDD`, and nets by name or `rail:<name>`.
 
 ## Every instruction
 
@@ -28,7 +28,7 @@ region REGION title TITLE
 release X...|ID|net:N                 drop instructions about X, instruction ID, or a net's
 ```
 
-**Lasting instructions and moves.** Every instruction but `shift` lasts until released. `--move "instruction"` applies one once and keeps the parts where it put them; `shift` is only ever a move. A plain `shift` takes the parts a part leads along with it (an IC its capacitors). With `alone` last, exactly the parts named move, exactly that far, and nothing else does; where that can't be, it is refused (`layout_rule`). A lasting instruction on such a part is kept, and may then say `not_held`. `place top --list` lists the lasting instructions and whether each holds.
+**Lasting instructions and moves.** Every instruction but `shift` lasts until released. `--move "instruction"` applies one once and keeps the parts where it put them; `shift` is only ever a move. A plain `shift` takes the parts a part leads along with it (an IC its capacitors). With `alone` last, exactly the parts named move, exactly that far, and nothing else does; where that can't be, or a neighbour's label would be left without room, it is refused (`layout_rule`). A lasting instruction on such a part is kept, and may then say `not_held`. `place top --list` lists the lasting instructions and whether each holds.
 
 `ryueda place --help` has the same list, and it is the one to trust if this page and the binary differ.
 

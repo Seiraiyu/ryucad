@@ -96,6 +96,17 @@ impl Names<'_> {
         if let Some(h) = text.strip_prefix("harness:") {
             return self.harness(h).map(|key| format!("{key}#1"));
         }
+        // A component by its ID alone, or a unit of it (ryueda 25.D): a bare
+        // ID may be an instance's too, or another component's designator.
+        if let Some(c) = text.strip_prefix("component:") {
+            let (id, unit) = c.split_once(':').map_or((c, None), |(i, u)| (i, Some(u)));
+            let known = self.b.components.keys().any(|k| k.as_str() == id);
+            return match unit {
+                _ if !known => Err(not_found("component", c, self.b)),
+                Some(_) if self.built.input.part(c).is_none() => Err(not_found("unit", c, self.b)),
+                _ => Ok(c.to_owned()),
+            };
+        }
         let iid = text.strip_prefix("instance:").unwrap_or(text);
         if let Some(id) = self.b.instances.keys().find(|k| k.as_str() == iid) {
             // A layer of a stack names the stack's one symbol.

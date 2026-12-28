@@ -33802,6 +33802,46 @@ fn shift_alone_moves_exactly_what_it_names() {
     }
 }
 
+/// ryueda 25.D: `component:<id>` names a component by its ID, or a unit of
+/// it, and nothing else: here U2's ID is also the ID of the block's instance.
+#[test]
+fn component_names_the_component_and_not_the_instance_of_its_id() {
+    let p = Pair::breakout();
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("board/blocks/breakout/components");
+        fs::rename(at.join("u2.json"), at.join("s1.json")).unwrap();
+    }
+    p.ok(&["layout"]);
+    let file = p.direct.join("board/blocks/breakout/layout.json");
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        l["placed"].clone()
+    };
+    let before = placed();
+    for (name, moved) in [("component:s1", "s1"), ("instance:s1", "instance:s1")] {
+        let was = placed();
+        let text = format!("shift {name} right 1 alone");
+        p.ok(&["place", "breakout", "--move", &text]);
+        let now = placed();
+        let gone: Vec<&String> = was
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, x)| now[*k]["at"] != x["at"])
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(gone, [moved], "{name}");
+    }
+    assert_ne!(before, placed());
+    // By ID alone: no designator, no other kind, no unit there isn't.
+    for name in ["component:U2", "component:u2", "component:s1:9"] {
+        let text = format!("shift {name} right 1 alone");
+        let (code, v) = p.both_in("board", &["place", "breakout", "--move", &text]);
+        assert_ne!(code, 0, "{name}: {v}");
+        assert_eq!(v["error"]["code"], "not_found", "{name}: {v}");
+    }
+}
+
 /// Board lint's placement rules on the buck (ryueda 16.H Task 4): every
 /// decoupling loop PI measures between lint's 5 mm and PI's 10 mm is
 /// `pcb_decap_far`, with PI's very halves (C1's 6.56 mm), and none other
