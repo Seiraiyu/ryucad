@@ -2413,6 +2413,13 @@ impl Window {
         self.drag = drag.map(Held::new);
     }
 
+    /// Whether parts are being dragged, the button still down.
+    pub fn dragging(&self) -> bool {
+        self.drag
+            .as_ref()
+            .is_some_and(|h| h.phase == crate::core::drag::Phase::Moving)
+    }
+
     /// The person let go, `steps` grid steps from the start: one write,
     /// refused by the daemon when the sheet changed since the drag began.
     /// Nothing is written at no offset.
@@ -2444,11 +2451,7 @@ impl Window {
     /// Esc, or the sheet left: the parts go back, the selection stays. A
     /// drop already sent isn't taken back.
     pub fn cancel_drag(&mut self) {
-        if self
-            .drag
-            .as_ref()
-            .is_some_and(|h| h.phase == crate::core::drag::Phase::Moving)
-        {
+        if self.dragging() {
             self.drag = None;
         }
     }

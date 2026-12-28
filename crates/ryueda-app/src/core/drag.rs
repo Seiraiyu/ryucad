@@ -182,7 +182,9 @@ impl Drag {
     fn near(&self, axis: usize, raw: [i64; 2], zoom: f64) -> Option<(&PinAt, &PinAt)> {
         let reach = (SNAP / zoom * NM).floor() as i64;
         let still = &self.still[axis];
-        let mut best: Option<((bool, i64, i64, &str, &str), (&PinAt, &PinAt))> = None;
+        /// Unjoined, how far off, how far along, and the two references.
+        type Key<'a> = (bool, i64, i64, &'a str, &'a str);
+        let mut best: Option<(Key, (&PinAt, &PinAt))> = None;
         for m in &self.moving {
             let to = m.at[axis] + raw[axis];
             let from = still.partition_point(|s| s.at[axis] < to - reach);
