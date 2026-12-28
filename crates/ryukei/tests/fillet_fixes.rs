@@ -159,11 +159,20 @@ fn chord_bound(r: f64, len: f64) -> f64 {
     1e-3 * PI / 2.0 * r * len
 }
 
+/// The names of a body's faces on spheres.
+fn balls(b: &Body) -> Vec<Name> {
+    b.faces()
+        .map(|f| b.face(f).unwrap())
+        .filter(|f| matches!(b.surface(f.surface), Some(ryukei::geom::Surface::Sphere(_))))
+        .map(|f| f.name)
+        .collect()
+}
+
 /// #1782's plate, 40 × 20 × 5 mm with R3 corners drawn in the sketch: its
 /// top edges filleted past half the corners' radius (each corner a band
-/// of a spindle torus), up to just below it, against Pappus and the
-/// issue's two values (3937.0259 mm³ at r = 1, SOLIDWORKS's 3865.1935 at
-/// r = 2); at the corners' own radius refused, naming a corner arc.
+/// of a spindle torus), up to just below it and at it (each corner a
+/// patch of the ball itself, #1826), against Pappus and the issue's two
+/// values (3937.0259 mm³ at r = 1, SOLIDWORKS's 3865.1935 at r = 2).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -178,26 +187,23 @@ fn a_rounded_plates_top_is_filleted_past_half_its_corners() {
     assert_eq!(top.len(), 8);
     near(rounded_prism_filleted(w, l, big, h, 1.0), 3937.0259, 1e-4);
     near(rounded_prism_filleted(w, l, big, h, 2.0), 3865.1935, 1e-4);
-    for r in [1.0, 1.4, 1.5, 2.0, 2.9, 2.99, 2.998] {
+    for r in [1.0, 1.4, 1.5, 2.0, 2.9, 2.99, 2.998, big] {
         let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, r * MM)).collect();
-        let got = volume(&blended(&b, &blends), 1e-6) / (MM * MM * MM);
+        let out = blended(&b, &blends);
+        assert_eq!(out.faces().count(), 18, "10 faces and 8 blends");
+        assert_eq!(balls(&out).len(), if r == big { 4 } else { 0 });
+        let got = volume(&out, 1e-6) / (MM * MM * MM);
         near(
             got,
             rounded_prism_filleted(w, l, big, h, r),
             chord_bound(r, 120.0),
         );
     }
-    let blends: Vec<EdgeBlend> = top.iter().map(|&e| fillet(e, big * MM)).collect();
-    let err = refused(blend(K, &b, &blends));
-    assert!(
-        matches!(err, BlendError::RadiusTooLarge { edge } if top.contains(&edge)),
-        "{err:?}"
-    );
 }
 
 /// #1782's second case: a 20 mm cube with R3 on one vertical edge, then
 /// the top edge chain that runs round it (line, R3 arc, line) filleted
-/// past half the arc's radius.
+/// past half the arc's radius, and at it (#1826).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -218,13 +224,18 @@ fn a_chain_round_an_earlier_fillet_past_half_its_radius() {
     });
     assert_eq!(chain.len(), 3, "line, arc, line");
     let (area3, _) = corner(3.0);
-    for r in [1.0, 2.0, 2.99] {
+    for r in [1.0, 2.0, 2.99, 3.0] {
         let (area, d) = corner(r);
         // The issue's value at r = 1 is 7953.139 mm³.
         let want = 8000.0 - area3 * 20.0 - area * (34.0 + PI / 2.0 * (3.0 - d));
         let blends: Vec<EdgeBlend> = chain.iter().map(|&e| fillet(e, r * MM)).collect();
-        let got = volume(&blended(&b, &blends), 1e-6) / (MM * MM * MM);
+        let out = blended(&b, &blends);
+        assert_eq!(balls(&out).len(), usize::from(r == 3.0));
+        let got = volume(&out, 1e-6) / (MM * MM * MM);
         near(got, want, chord_bound(r, 40.0));
+        if r == 3.0 {
+            near(want, 7888.635, 1e-3);
+        }
     }
 }
 

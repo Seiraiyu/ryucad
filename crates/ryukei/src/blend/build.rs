@@ -520,7 +520,10 @@ fn chain_build(
     } else {
         runs_path(body, keys, chain, plan, &fins, &path_ends, &switched)?
     };
-    for (k, &(edge, map)) in path.rails.iter().enumerate() {
+    for (k, &rail) in path.rails.iter().enumerate() {
+        let Some((edge, map)) = rail else {
+            continue;
+        };
         let seg = &plan.segments[k];
         let rail = &seg.rails[0];
         let (pc, m) = &rail.pcurve;
@@ -684,8 +687,8 @@ fn chain_build(
         let corner = path.corners[vi].ok_or_else(inconsistent)?;
         let before = (vi + n - 1) % n;
         let face = face_of(body, fins[before][0]);
-        let at_corner = starting_in(body, face, corner)?;
         let at_vertex = starting_in(body, face, v)?;
+        let at_corner = section_start(body, face, corner, at_vertex)?;
         let c = body.add_curve(section.curve.clone());
         let (from, to) = (Corner::Before(at_corner), Corner::Before(at_vertex));
         let edge = if body.fins[at_corner].loop_ == body.fins[at_vertex].loop_ {
@@ -724,11 +727,41 @@ fn chain_build(
                 .iter()
                 .map(|&p| specs[chain.edges[p].0].name)
                 .collect(),
-            rails: [vec![path.rails[k].0], others[k].clone()],
+            rails: [
+                path.rails[k].iter().map(|r| r.0).collect(),
+                others[k].clone(),
+            ],
             faces: [rail_names[k], other_names[k]],
         });
     }
     Ok(())
+}
+
+/// The fin of `face` out of the path vertex `corner` that a section runs
+/// from, to the start of `at_vertex`. Beside a ball that stands still two
+/// path edges meet at the corner and both its sections start there, so
+/// once the first has joined the path to the blended edges the loop
+/// passes the corner twice: the second section starts where it cuts off
+/// the ball's own strip, one blended edge and the first section.
+fn section_start(
+    body: &Body,
+    face: FaceId,
+    corner: VertexId,
+    at_vertex: FinId,
+) -> Result<FinId, Error> {
+    let first = starting_in(body, face, corner)?;
+    let l = body.fins[first].loop_;
+    let mut out = body.loop_fins(l).filter(|&f| body.start_of(f) == corner);
+    let (Some(f), Some(g)) = (out.next(), out.next()) else {
+        return Ok(first);
+    };
+    if body.fins[at_vertex].loop_ != l {
+        return Err(inconsistent());
+    }
+    [f, g]
+        .into_iter()
+        .find(|&f| ring(body, f, at_vertex).len() == 2 || ring(body, at_vertex, f).len() == 2)
+        .ok_or_else(inconsistent)
 }
 
 /// What a corner's construction left for its chains.
@@ -1570,10 +1603,11 @@ fn join_param(seg: &Segment, chain: &Chain, vi: usize) -> f64 {
 }
 
 /// The rail face's path: its edges (one per segment, with the map from
-/// the edge's parameter back to the rail's) and the vertices at smooth
-/// joins.
+/// the edge's parameter back to the rail's, and none for a ball that
+/// stands still) and the vertices at smooth joins, one for both of such a
+/// ball's.
 struct Path {
-    rails: Vec<(EdgeId, [f64; 2])>,
+    rails: Vec<Option<(EdgeId, [f64; 2])>>,
     corners: Vec<Option<VertexId>>,
 }
 
@@ -1628,13 +1662,9 @@ fn runs_path(
         };
         let made = open_path(body, keys, plan, &segs, fins, [from, to], &mut corners)?;
         for (&s, rail) in segs.iter().zip(made) {
-            rails[s] = Some(rail);
+            rails[s] = rail;
         }
     }
-    let rails = rails
-        .into_iter()
-        .map(|r| r.ok_or_else(inconsistent))
-        .collect::<Result<_, _>>()?;
     Ok(Path { rails, corners })
 }
 
@@ -1651,7 +1681,7 @@ fn open_path(
     fins: &[[FinId; 2]],
     ends: [Option<VertexId>; 2],
     corners: &mut [Option<VertexId>],
-) -> Result<Vec<(EdgeId, [f64; 2])>, Error> {
+) -> Result<Vec<Option<(EdgeId, [f64; 2])>>, Error> {
     let start = ends[0].ok_or_else(inconsistent)?;
     let stop = ends[1].ok_or_else(inconsistent)?;
     let strip = fins[plan.segments[segs[0]].edges[0]][0];
@@ -1660,6 +1690,13 @@ fn open_path(
     let mut rails = Vec::new();
     for (i, &k) in segs.iter().enumerate() {
         let seg = &plan.segments[k];
+        if seg.ball {
+            // Never a run's last (see [`super::plan::partials`]).
+            let next = *segs.get(i + 1).ok_or_else(inconsistent)?;
+            corners[plan.segments[next].edges[0]] = corners[seg.edges[0]];
+            rails.push(None);
+            continue;
+        }
         let rail = &seg.rails[0];
         let c = body.add_curve(rail.curve.clone());
         let interval = seg.intervals[0];
@@ -1682,11 +1719,11 @@ fn open_path(
             euler::start_loop_at(body, far)?;
             let to = Corner::Before(into);
             let (m, _) = euler::mef(body, keys.next(), at, to, c, interval)?;
-            rails.push((m.edge, [0.0, 1.0]));
+            rails.push(Some((m.edge, [0.0, 1.0])));
         } else {
             let p = rail.curve.point(interval[1]);
             let (m, _) = euler::mev(body, keys.next(), at, p, c, interval)?;
-            rails.push((m.edge, [0.0, 1.0]));
+            rails.push(Some((m.edge, [0.0, 1.0])));
             corners[plan.segments[segs[i + 1]].edges[0]] = Some(m.vertex);
             at = Corner::Before(m.fins[1]);
         }
@@ -1714,9 +1751,11 @@ fn closed_path(
     } else {
         (0..k).rev().collect()
     };
-    // Each path edge: its segment, curve, interval and map back.
+    // Each path edge: its segment, curve, interval and map back. A ball
+    // that stands still has none.
     let edges: Vec<(usize, Curve, [f64; 2], [f64; 2])> = order
         .iter()
+        .filter(|&&s| !plan.segments[s].ball)
         .map(|&s| {
             let seg = &plan.segments[s];
             let (c, i, m) = oriented(&seg.rails[0].curve, seg.intervals[0], along);
@@ -1821,10 +1860,17 @@ fn closed_path(
     for (s, e, map) in made_rails {
         rails[s] = Some((e, map));
     }
-    let rails = rails
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .ok_or_else(inconsistent)?;
+    // A ball that stands still has one vertex at both its joins, found by
+    // the segment that starts there along the path.
+    for (s, seg) in plan.segments.iter().enumerate() {
+        if seg.ball {
+            let (from, to) = (seg.edges[0], plan.segments[(s + 1) % k].edges[0]);
+            let v = corners[from].or(corners[to]);
+            (corners[from], corners[to]) = (v, v);
+        } else if rails[s].is_none() {
+            return Err(inconsistent());
+        }
+    }
     Ok(Path { rails, corners })
 }
 

@@ -53,6 +53,13 @@ impl Item<'_> {
         self.interval.map(|t| self.curve.point(t))
     }
 
+    /// Whether it is one point: the rail of a ball that stands still, on
+    /// the flat face. It lies where its neighbours' rails end, so nothing
+    /// is met with it, but the strip it bounds is the ball's.
+    fn point(&self) -> bool {
+        self.interval[0] == self.interval[1]
+    }
+
     fn range2(&self) -> [f64; 2] {
         let m = self.pcurve.1;
         self.interval.map(|t| m[0] + m[1] * t)
@@ -318,7 +325,12 @@ pub(crate) fn check(
             .into()
         };
         let edges = face_edges(body, face, &blended);
-        for &i in list {
+        let curves: Vec<usize> = list
+            .iter()
+            .copied()
+            .filter(|&i| !items[i].point())
+            .collect();
+        for &i in &curves {
             let it = &items[i];
             let bx = it.bounds();
             for &(g, fin) in &edges {
@@ -370,8 +382,8 @@ pub(crate) fn check(
                 }
             }
         }
-        for (x, &i) in list.iter().enumerate() {
-            for &j in &list[x + 1..] {
+        for (x, &i) in curves.iter().enumerate() {
+            for &j in &curves[x + 1..] {
                 let (a, b) = (&items[i], &items[j]);
                 if !a.bounds().intersects(&b.bounds()) {
                     continue;
