@@ -471,6 +471,10 @@ impl Connectivity {
                 keys.insert(k.clone());
             }
         }
+        // An item a hole now cuts, or no longer does, has other copper with
+        // no edit of its own: what names it is judged again (#2166). A
+        // pour's gaps are kept apart, by `resolved` below.
+        keys.extend(self.copper.take_recut(|k| !matches!(k, Key::Pour { .. })));
         refs.extend(keys.iter().map(|k| self.built.reference(k)));
         drop(stage);
         // A point lands again only when it moved or an edit marked a box
