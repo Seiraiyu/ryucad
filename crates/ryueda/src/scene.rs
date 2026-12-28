@@ -276,6 +276,10 @@ struct Owner {
     members: Vec<String>,
     /// The leaves a harness's line or connector carries.
     carries: Vec<String>,
+    /// The part keys (`u2:1`) of a component of several units drawn here:
+    /// what a drag moves, the component's other sheets left alone (ryueda
+    /// 25.D).
+    units: BTreeSet<String>,
 }
 
 /// A harness owner's members and carries by layout key (plan 18.C).
@@ -335,7 +339,8 @@ pub struct Owned {
 /// `names` gives the name people read for a layout key (a net's ID,
 /// `port:<id>`, `rail:<id>`), #1218; `harnesses` a harness's line's or
 /// connector's members and the leaves it carries (plan 18.C), written only
-/// where not empty, so other owners' bytes hold.
+/// where not empty, so other owners' bytes hold; so too the units drawn of
+/// a component of several.
 #[allow(clippy::too_many_arguments)]
 pub fn owned(
     block: &Id,
@@ -391,6 +396,7 @@ pub fn owned(
                         owners.push(Owner {
                             members,
                             carries,
+                            units: BTreeSet::new(),
                             reference: r.clone(),
                             kind,
                             net,
@@ -404,6 +410,9 @@ pub fn owned(
                     }
                 };
                 let o = &mut owners[i];
+                if o.kind == "component" && key.contains(':') && !o.units.contains(key) {
+                    o.units.insert(key.clone());
+                }
                 if let Some(m) = marks.and_then(|m| m.get(key)) {
                     o.mark = Some(stronger(o.mark, mark_word(m)));
                 }
@@ -422,7 +431,7 @@ pub fn owned(
         .iter()
         .map(|o| {
             format!(
-                r#"{{"ref":{},"kind":"{}","net":{}{},"box":{},"hash":"{}"{}{}{}{}}}"#,
+                r#"{{"ref":{},"kind":"{}","net":{}{},"box":{},"hash":"{}"{}{}{}{}{}}}"#,
                 serde_json::to_string(&o.reference).expect("a string"),
                 o.kind,
                 o.net.as_ref().map_or_else(
@@ -445,6 +454,7 @@ pub fn owned(
                 },
                 list_field("members", &o.members),
                 list_field("carries", &o.carries),
+                list_field("units", &o.units.iter().cloned().collect::<Vec<_>>()),
             )
         })
         .collect();
@@ -1578,6 +1588,9 @@ mod tests {
             json!([[-75_000, -75_001], [75_003, 1_075_001]])
         );
         assert_eq!(o.index["top/u1"], 1);
+        // The units drawn here, as `place` names them (ryueda 25.D).
+        assert_eq!(owners[1]["units"], json!(["u1:1", "u1:2"]));
+        assert!(owners[0].get("units").is_none() && owners[2].get("units").is_none());
         // Another line for sda moves sda's hash alone.
         let again = owned(
             &block,
