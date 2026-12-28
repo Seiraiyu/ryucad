@@ -986,6 +986,7 @@ const GATE: &str = "    name: full tests needed?
     permissions:
       contents: read
       actions: read
+      checks: read
     outputs:
       full: ${{ steps.g.outputs.full }}
     steps:

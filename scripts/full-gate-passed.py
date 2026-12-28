@@ -9,20 +9,24 @@ workflow's "full tests needed?" job asks, so no commit is gated twice
                                           (GH_REPO names the repository)
   full-gate-passed.py self-test
 
-`ask` writes full=false when some earlier run has all of these, and
-full=true otherwise:
-- it is of a workflow in WORKFLOWS, in this repository, started by a tag,
-  by hand or by the schedule nightly.yml once had;
-- its commit is this one, and GitHub recorded the full.yml it called at
-  this commit too;
-- it has finished;
-- it has "full tests / ..." jobs, and every one succeeded in its latest
-  attempt: one skipped, cancelled or red refuses it.
-The rest of that run may be red: a failed publish says nothing about the
-tests. A gate started by hand always runs (Q2581). When unsure (an error,
-a page missing, an answer of another shape) the tests run.
-Needs gh, and a token that may read actions.
+`ask` writes full=false when the newest gate at this commit passed, and
+full=true otherwise. A gate is a run
+- of a workflow in WORKFLOWS, in this repository, started by a tag, by hand
+  or by the schedule nightly.yml once had;
+- whose commit is this one;
+- that has finished, and ran its "full tests / ..." jobs: one that skipped
+  them, or that somebody cancelled before any of them failed or timed out,
+  says nothing and is looked past.
+The newest is the one whose full tests ended last. It passed if every one
+of them succeeded in its latest attempt, and GitHub recorded the full.yml
+it called at this commit too. So a red gate after a green one runs the
+tests again. The rest of that run may be red: a failed publish says
+nothing about the tests. A gate started by hand always runs (Q2581). When
+unsure (an error, a page missing, an answer of another shape) the tests
+run.
+Needs gh, and a token that may read actions and checks.
 """
+import ast
 import json
 import os
 import subprocess
@@ -61,17 +65,20 @@ def pages(fetch, path, key):
 
 
 def candidate(run, sha, repo):
-    """Whether a run may stand for this commit, its jobs aside."""
-    called = [w["sha"] for w in run["referenced_workflows"] or []
-              if w["path"].startswith(f"{repo}/.github/workflows/full.yml@")]
+    """Whether a run may be a gate of this commit, its jobs aside."""
     return (
         run["path"] in [f".github/workflows/{w}" for w in WORKFLOWS]
         and run["head_repository"]["full_name"] == repo
         and run["event"] in EVENTS
         and run["head_sha"] == sha
-        and called == [sha]
         and run["status"] == "completed"
     )
+
+
+def same_full_yml(run, repo):
+    called = [w["sha"] for w in run["referenced_workflows"] or []
+              if w["path"].startswith(f"{repo}/.github/workflows/full.yml@")]
+    return called == [run["head_sha"]]
 
 
 def full_tests(jobs):
@@ -80,25 +87,56 @@ def full_tests(jobs):
     return [j for j in jobs if j["name"] == "full tests" or j["name"].startswith("full tests / ")]
 
 
+def ran(jobs):
+    return [j["conclusion"] for j in full_tests(jobs)] not in ([], ["skipped"])
+
+
 def passed(jobs):
-    full = full_tests(jobs)
-    return bool(full) and all(j["conclusion"] == "success" for j in full)
+    return ran(jobs) and all(j["conclusion"] == "success" for j in full_tests(jobs))
+
+
+def verdict(run, jobs, repo):
+    """True if this gate passed, False if it did not, None if it says
+    nothing: it skipped the full tests, or was cancelled with none red."""
+    ends = {j["conclusion"] for j in full_tests(jobs)}
+    stopped = run["conclusion"] == "cancelled" and "cancelled" in ends
+    if not ran(jobs) or stopped and ends <= {"success", "cancelled", "skipped"}:
+        return None
+    return passed(jobs) and same_full_yml(run, repo)
+
+
+def ended(jobs):
+    return max(j["completed_at"] for j in full_tests(jobs))
+
+
+def newest(gates, repo):
+    """Of (run, jobs) pairs, the gate whose full tests ended last, and
+    whether it passed; or None."""
+    said = [(ended(jobs), run, verdict(run, jobs, repo)) for run, jobs in gates if verdict(run, jobs, repo) is not None]
+    return max(said, key=lambda s: s[0], default=None)
+
+
+def stopped_by_hand(job, repo, fetch):
+    says = [a["message"] for a in fetch(f"repos/{repo}/check-runs/{job['id']}/annotations?per_page=100")]
+    return (any(m.startswith("The run was canceled by ") for m in says)
+            and not any("exceeded the maximum execution time" in m for m in says))
 
 
 def jobs_of(run, repo, fetch):
-    return pages(fetch, f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", "jobs")
+    """A run's jobs. GitHub calls a job past its time limit cancelled, like
+    one somebody stopped; in a cancelled run, only a job whose annotations
+    say it was stopped stays "cancelled", and any other is "timed_out"."""
+    jobs = pages(fetch, f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest", "jobs")
+    if run["conclusion"] != "cancelled":
+        return jobs
+    late = [j["id"] for j in full_tests(jobs) if j["conclusion"] == "cancelled" and not stopped_by_hand(j, repo, fetch)]
+    return [{**j, "conclusion": "timed_out"} if j["id"] in late else j for j in jobs]
 
 
-def earlier_pass(sha, repo, fetch):
-    """The newest run whose full tests passed at this commit, and the day
-    they ended; or None."""
+def last_gate(sha, repo, fetch):
     runs = pages(fetch, f"repos/{repo}/actions/runs?head_sha={sha}", "workflow_runs")
     runs = [r for r in runs if candidate(r, sha, repo)]
-    for run in sorted(runs, key=lambda r: r["created_at"], reverse=True):
-        jobs = jobs_of(run, repo, fetch)
-        if passed(jobs):
-            return run, max(j["completed_at"] for j in full_tests(jobs))[:10]
-    return None
+    return newest([(r, jobs_of(r, repo, fetch)) for r in runs], repo)
 
 
 def answer(event, sha, repo, fetch):
@@ -106,13 +144,15 @@ def answer(event, sha, repo, fetch):
     if event != "push":
         return True, "Full tests run: this run was started by hand."
     try:
-        found = earlier_pass(sha, repo, fetch)
+        found = last_gate(sha, repo, fetch)
     except Exception as e:
         return True, f"Full tests run: GitHub could not be asked whether they passed at {sha} ({e!r})."
     if not found:
         return True, f"Full tests run: no earlier run passed them at commit {sha}."
-    run, day = found
-    return False, f"Full tests NOT run here. They passed at commit {sha} in run {run['html_url']}, on {day}."
+    end, run, green = found
+    if not green:
+        return True, f"Full tests run: they did not pass when last run at commit {sha}, in run {run['html_url']}, on {end[:10]}."
+    return False, f"Full tests NOT run here. They passed at commit {sha} in run {run['html_url']}, on {end[:10]}."
 
 
 def ask():
@@ -141,13 +181,13 @@ def replay(since, repo, fetch):
         if run["id"] not in jobs:
             total["alone at its commit: runs"] += 1
             continue
-        before = [r for r in runs if r["id"] in jobs and r["updated_at"] < run["created_at"]
-                  and candidate(r, run["head_sha"], repo) and passed(jobs[r["id"]])]
-        ran = [j["conclusion"] for j in full_tests(jobs[run["id"]])] != ["skipped"]
-        said = "run" if run["event"] != "push" or not before else "skip"
-        total[f"{'ran' if ran else 'skipped'} then, now: {said}"] += 1
-        if ran and said == "skip":
-            saved.append((run, before[-1]))
+        before = newest([(r, jobs[r["id"]]) for r in runs if r["id"] in jobs and r["updated_at"] < run["created_at"]
+                         and candidate(r, run["head_sha"], repo)], repo)
+        did = ran(jobs[run["id"]])
+        said = "skip" if run["event"] == "push" and before and before[2] else "run"
+        total[f"{'ran' if did else 'did not run'} then, now: {said}"] += 1
+        if did and said == "skip":
+            saved.append((run, before[1]))
     for k, n in sorted(total.items()):
         print(f"{n:4} {k}")
     print(f"{len(red):4} red or cancelled, {sum(passed(jobs[r['id']]) for r in red)} of them with full tests that passed")
@@ -168,13 +208,18 @@ def self_test():
         }
         return {**r, **over}
 
-    def job(name, conclusion="success"):
-        return {"name": name, "conclusion": conclusion, "completed_at": "2026-12-05T10:00:00Z"}
+    by_hand, too_long = "The run was canceled by @someone.", "The job has exceeded the maximum execution time of 5h45m0s"
+
+    def job(name, conclusion="success", *says):
+        return {"id": (*says, "The operation was canceled."), "name": name, "conclusion": conclusion,
+                "completed_at": "2026-12-05T10:00:00Z"}
 
     good = [job("full tests needed?"), job("full tests / a (1/2)"), job("full tests / b")]
 
     def github(runs, jobs, short=0):
         def fetch(path):
+            if path.startswith(f"repos/{repo}/check-runs/("):
+                return [{"message": m} for m in ast.literal_eval(path.split("/")[4])]
             assert path.startswith(f"repos/{repo}/actions/runs"), path
             if "/jobs?" in path:
                 items, key = jobs[int(path.split("/runs/")[1].split("/")[0])], "jobs"
@@ -207,6 +252,47 @@ def self_test():
     many = [job(f"full tests / {i}") for i in range(120)]
     assert not full([run()], {1: many})[0]
     assert full([run()], {1: many + [job("full tests / last", "failure")]})[0]
+
+    # The newest gate that ran the full tests decides, by when they ended.
+    red = [job("full tests / a (1/2)"), job("full tests / b", "failure")]
+    stopped = [job("full tests / a (1/2)"), job("full tests / b", "cancelled", by_hand)]
+    cancelled = {"conclusion": "cancelled"}
+
+    def ended(jobs, day):
+        return [{**j, "completed_at": f"2026-12-{day:02}T10:00:00Z"} for j in jobs]
+
+    def two(first, then, **over):
+        return full([run(1), run(2, **over)], {1: ended(first, 5), 2: ended(then, 6)})
+
+    assert two(good, red)[0] and "https://x/2" in two(good, red)[1], "a later red gate"
+    assert not two(red, good)[0], "a red gate, then one that passed"
+    for then, over in (
+        (stopped, cancelled),
+        ([], cancelled),
+        (skipped, {}),
+        (red, {"status": "in_progress", "conclusion": None}),
+    ):
+        needed, why = two(good, then, **over)
+        assert not needed and "https://x/1" in why, (then, over, why)
+    # A job that failed or timed out before the run was cancelled was red.
+    # GitHub calls a job past its time limit cancelled, and its run too
+    # (run 48005531778): only the job's annotations tell it from one that
+    # somebody stopped. One that says neither is unclear.
+    assert two(good, red + stopped, **cancelled)[0]
+    assert two(good, good + [job("full tests / c", "timed_out")], **cancelled)[0]
+    for says in ([too_long], [too_long, by_hand], []):
+        late = good + [job("full tests / c", "cancelled", *says)]
+        needed, why = two(good, late, **cancelled)
+        assert needed and "https://x/2" in why, (says, why)
+        assert two(good, stopped + late, **cancelled)[0], says
+    assert two(good, stopped, conclusion="failure")[0]
+    assert two(good, good, referenced_workflows=[])[0]
+    # Every full test passed before the run was cancelled, at its publish.
+    assert not two(red, good, **cancelled)[0]
+    # Two runs at once: the one whose last job ended last is the newest.
+    assert full([run(1), run(2)], {1: ended(red[:1], 4) + ended(red[1:], 7), 2: ended(good, 6)})[0]
+    # An older run, rerun and red after the newer one passed.
+    assert full([run(1), run(2)], {1: ended(red, 7), 2: ended(good, 6)})[0]
 
     # They run: started by hand, no earlier run, and each way to be unsure.
     assert full([run()], {1: good}, event="workflow_dispatch")[0]

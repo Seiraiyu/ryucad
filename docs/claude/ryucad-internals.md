@@ -94,7 +94,9 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 
 ## No commit gated twice (decided in ryucad phase 58.C)
 
-- **The rule.** A tag doesn't run `full.yml` when an earlier, finished run passed it whole at the same commit: any release workflow's run, or one of `nightly.yml` started by hand. Every `full tests / …` job of that run must have succeeded in its latest attempt; the rest of the run may be red. `scripts/full-gate-passed.py ask` decides, in each release's "full tests needed?" job.
+- **The rule.** A tag doesn't run `full.yml` when the newest finished gate at the same commit passed it whole: any release workflow's run, or one of `nightly.yml` started by hand. Every `full tests / …` job of that run must have succeeded in its latest attempt; the rest of the run may be red. `scripts/full-gate-passed.py ask` decides, in each release's "full tests needed?" job.
+- **The newest gate decides**, by when its full tests ended, so a red gate after a green one runs the tests again. A run that is still going, skipped its gate, or was cancelled by somebody before any of its `full tests` jobs failed or timed out says nothing, and the next older one is asked.
+- **A timeout looks like a cancel.** GitHub calls a job past its time limit cancelled, and sometimes its run too (run 48005531778). Only the job's annotations tell them apart, so the gate job reads them (`checks: read`), and a cancelled job counts as red unless they say somebody cancelled the run.
 - **The same `full.yml`.** GitHub records the commit of the `full.yml` a run called (`referenced_workflows`), and it must be this one. Comparing the file with itself at one commit would always agree.
 - **When unsure, the tests run:** an API error, a page missing, an answer of another shape. A gate still running at the same commit isn't waited for. There is no age limit.
 - **A run started by hand always runs them** (Q2581): someone asked for it, often to look for a flaky test.
