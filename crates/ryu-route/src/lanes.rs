@@ -100,9 +100,13 @@ pub fn band(
 }
 
 /// The nets' order in a band along `centre`, left to right as their
-/// starts lie across its first segment (alike there: as their ends lie
-/// across the last, then as given); or every pair whose starts and ends
-/// lie in opposite orders, whose lanes would have to cross.
+/// starts lie across its first segment, or alike there as their ends lie
+/// across the last; or every pair whose starts and ends lie in opposite
+/// orders, whose lanes would have to cross.
+///
+/// Pads in a row along the band lie alike across it: the start furthest
+/// back takes the lane furthest from the row, so the others come up
+/// inside it, and so the end furthest on. Still alike, as given.
 pub fn order(
     centre: &[Point],
     from: &[Point],
@@ -122,11 +126,28 @@ pub fn order(
     if !crossed.is_empty() {
         return Err(crossed);
     }
+    // How far along the segment each lies, signed so that the least goes
+    // leftmost: `side` is which side of it the row is on.
+    let row = |a: Point, b: Point, pts: &[Point], side: &[i128], sign: i128| -> Vec<i128> {
+        let d = b.minus(a);
+        pts.iter()
+            .zip(side)
+            .map(|(p, s)| {
+                let v = p.minus(a);
+                let along = i128::from(v.0) * i128::from(d.0) + i128::from(v.1) * i128::from(d.1);
+                -s.signum() * sign * along
+            })
+            .collect()
+    };
+    let start_row = row(centre[0], centre[1], from, &starts, 1);
+    let end_row = row(centre[m - 2], centre[m - 1], to, &ends, -1);
     let mut out: Vec<usize> = (0..n).collect();
     out.sort_by(|&i, &j| {
         starts[j]
             .cmp(&starts[i])
             .then(ends[j].cmp(&ends[i]))
+            .then(start_row[i].cmp(&start_row[j]))
+            .then(end_row[i].cmp(&end_row[j]))
             .then(i.cmp(&j))
     });
     Ok(out)
@@ -306,6 +327,24 @@ mod tests {
         assert_eq!(order(&c, &from, &to), Ok(vec![1, 0, 2]));
         // Alike at the end: the starts say.
         assert_eq!(order(&c, &to, &from), Ok(vec![1, 0, 2]));
+    }
+
+    #[test]
+    fn rows_along_the_band_nest() {
+        let c = [mm(0.0, 0.0), mm(5.0, 0.0)];
+        let row = |xs: [f64; 2], y: f64| xs.map(|x| mm(x, y));
+        // Up from a row below: the one furthest back runs outermost, and a
+        // row above takes the nearest one first.
+        let below = row([-1.0, -2.0], -3.0);
+        assert_eq!(order(&c, &below, &row([9.0, 7.0], 3.0)), Ok(vec![1, 0]));
+        assert_eq!(order(&c, &below, &row([9.0, 9.0], 3.0)), Ok(vec![1, 0]));
+        // Down from a row above, mirrored.
+        let above = row([-2.0, -1.0], 3.0);
+        assert_eq!(order(&c, &above, &row([7.0, 9.0], -3.0)), Ok(vec![1, 0]));
+        // Starts alike: a row of ends alone decides.
+        let one = row([0.0, 0.0], 0.0);
+        assert_eq!(order(&c, &one, &row([7.0, 9.0], -3.0)), Ok(vec![1, 0]));
+        assert_eq!(order(&c, &one, &row([9.0, 7.0], 3.0)), Ok(vec![1, 0]));
     }
 
     #[test]
