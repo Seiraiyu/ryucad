@@ -378,7 +378,7 @@ jobs:
       - if: matrix.part != 1
         # Timing bars out of this gate (release 13, the owner's choice A):
         # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
-        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip the_bucks_queries_and_swap_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars
+        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip the_bucks_queries_and_swap_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars --skip the_round_2_band_is_within_its_bar
         env:
           RYUCAD_TEST_PREBUILT: "1"
       # Plan 8.D: the RP2040's board replayed both ways, clean and exported
@@ -393,6 +393,10 @@ jobs:
       # plane --search-layers names (release only, as the board's replay is).
       - if: matrix.part != 1
         run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane
+      # Plan 24.B: round 2's seven nets as one band of lanes, and two nets
+      # laid with their entries and exits across the board.
+      - if: matrix.part != 1
+        run: cargo test -p ryueda --release --test cli -- the_round_2_band_is_one_command a_band_with_ends_routes_two_nets_across_the_rp2040
       # Plan 12.F: design review on the RP2040, clean and with the review
       # round's eight seeded faults (release only, as the board's replay is).
       - if: matrix.part != 1
@@ -482,7 +486,7 @@ jobs:
         run: cargo test -p ryukei --release --no-fail-fast --test mesh_regressions --test sewing --test loop_order --test check_certificates --test seams --test retrim
       # The router's properties over seeded boards, on any thread count.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryu-route --release --no-fail-fast --test shove_props --test pair_props --test search_props
+        run: cargo test -p ryu-route --release --no-fail-fast --test shove_props --test pair_props --test search_props --test lanes_props
       - if: ${{ !cancelled() }}
         run: cargo test -p ryucad --release --no-fail-fast --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys
       # Design 533's, 603's and 1529's bars, ten times looser without

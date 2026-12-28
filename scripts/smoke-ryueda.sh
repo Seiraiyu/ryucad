@@ -468,6 +468,9 @@ run board pair main dp --from R4 --to R5 --layer top --id pr
 has '"pair":["dp","dn"]' "both halves routed as one pair"
 run board status main
 has '"open":0' "the route and the pair closed every net"
+# The same two nets as free lanes on the other side (ryueda 24.B), a dry run.
+run --dry-run board lanes main --net dp --net dn --through 2,6 --through 7,6 --layer bottom --ends free
+has '"lane":1' "two nets laid as one band"
 i=0
 while [ $i -lt 15 ]; do run undo; i=$((i + 1)); done
 run board status main

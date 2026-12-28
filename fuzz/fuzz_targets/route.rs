@@ -1,6 +1,7 @@
 //! A world from bytes (movable tracks and vias, fixed pads) and a route
 //! in a mode from bytes, or a drag of one track, or a move of one via, or
-//! (ryueda 8.C) a differential pair or meanders on a segment: a typed
+//! (ryueda 8.C) a differential pair or meanders on a segment, or (24.B) a
+//! band of parallel lanes: a typed
 //! refusal or a result whose new copper is clear of every fixed item by
 //! its clearance (a pair's halves of each other by their gap), meanders
 //! landing on their target, exactly, and never a panic (design 1036).
@@ -12,6 +13,7 @@ use ryu_board::geom::{Nm, Point as P};
 use ryu_copper::measure::{self, Body, Verdict};
 use ryu_route::leg::{Corners, Posture};
 use ryu_board::geom::Edge;
+use ryu_route::lanes;
 use ryu_route::length;
 use ryu_route::meander::{Side, Tune, fit};
 use ryu_route::pair::{PairAsk, route_pair};
@@ -124,9 +126,15 @@ fuzz_target!(|data: &[u8]| {
         .collect();
     let w = W { movable, pads };
     // 250 and up are 8.C's pair and tune (so 8.B's seeds keep their
-    // branches); below, 8.B's three by the byte's remainder.
+    // branches), 249 is 24.B's lanes; below, 8.B's three by the byte's
+    // remainder.
     let pick = b.next();
-    let branch = if pick >= 253 { 4 } else if pick >= 250 { 3 } else { pick % 3 };
+    let branch = match pick {
+        253.. => 4,
+        250.. => 3,
+        249 => 5,
+        _ => pick % 3,
+    };
     match branch {
         0 => {
             let ask = Ask {
@@ -263,6 +271,83 @@ fuzz_target!(|data: &[u8]| {
                     let body = stroke_body(&run.edges, run.width);
                     for p in &w.pads {
                         if p.layer == run.layer {
+                            assert_eq!(measure::closer(&body, &p.body, 150_000), Verdict::No);
+                        }
+                    }
+                }
+            }
+        }
+        5 => {
+            let n = 2 + (b.next() % 8) as usize;
+            let widths: Vec<Nm> = (0..n).map(|_| 100_000 + 50_000 * (b.next() % 3)).collect();
+            // Wide enough for the widest two at 0.15 mm, and roundings.
+            let pitch = 350_010 + 10_000 * b.next();
+            let corners = [Corners::Deg45, Corners::Deg90][(b.next() % 2) as usize];
+            let posture = [Posture::Straight, Posture::Diagonal][(b.next() % 2) as usize];
+            let mode = [Mode::Shove, Mode::Walkaround, Mode::Strict][(b.next() % 3) as usize];
+            let points: Vec<P> = (0..2 + b.next() % 4)
+                .map(|_| P::new(b.coord(), b.coord()))
+                .collect();
+            let centre = lanes::centreline(&points, posture, corners);
+            if centre.len() < 2 {
+                return;
+            }
+            let at = |b: &mut Bytes| -> Vec<P> {
+                (0..n).map(|_| P::new(b.coord(), b.coord())).collect()
+            };
+            let (from, to) = (at(&mut b), at(&mut b));
+            match lanes::order(&centre, &from, &to) {
+                Ok(o) => {
+                    let mut all = o.clone();
+                    all.sort_unstable();
+                    assert!(all.into_iter().eq(0..n), "each lane once: {o:?}");
+                }
+                Err(pairs) => assert!(pairs.iter().all(|&(i, j)| i < j && j < n)),
+            }
+            let paths = match lanes::band(&centre, &widths, pitch, &|_, _| 150_000) {
+                Ok(p) => p,
+                Err(t) => {
+                    assert!(t.lane < n && centre.contains(&t.at));
+                    return;
+                }
+            };
+            // Side by side, neighbours keep their clearance; a band whose
+            // waypoints fold back may still meet itself, which DRC judges.
+            for k in 1..n {
+                for i in 1..centre.len() {
+                    let s = |l: usize| Body::stroke(paths[l][i - 1], paths[l][i], widths[l]);
+                    assert_eq!(measure::closer(&s(k - 1), &s(k), 150_000), Verdict::No);
+                }
+            }
+            // From 3, so the world's tracks from its second are the lanes'
+            // own: those an end lies on are held, and must stay.
+            let nets: Vec<u32> = (3..3 + n as u32).collect();
+            let holds: Vec<u32> = w
+                .movable
+                .iter()
+                .filter(|m| {
+                    from.iter().chain(&to).zip(nets.iter().chain(&nets)).any(|(&at, &net)| {
+                        m.net() == net
+                            && (0..2).any(|l| {
+                                m.body(l).is_some_and(|b| {
+                                    measure::within(&Body::point(at), &b, 0) != Verdict::No
+                                })
+                            })
+                    })
+                })
+                .map(|m| *m.key())
+                .collect();
+            if let Ok(got) =
+                lanes::lay(&paths, &nets, &widths, 0, mode, Caps::DEFAULT, &holds, &w, &F)
+            {
+                assert!(mode == Mode::Shove || got.shoved.is_empty());
+                for (was, _) in &got.shoved {
+                    assert!(!holds.contains(was.key()), "{was:?}");
+                }
+                for (k, l) in paths.iter().enumerate() {
+                    for s in l.windows(2) {
+                        let body = Body::stroke(s[0], s[1], widths[k]);
+                        for p in &w.pads {
                             assert_eq!(measure::closer(&body, &p.body, 150_000), Verdict::No);
                         }
                     }

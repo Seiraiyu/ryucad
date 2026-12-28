@@ -639,6 +639,24 @@ impl Obstacles<RouteKey> for RouteWorld<'_> {
     }
 }
 
+/// The clearance a track of net `a` and one of net `b` need side by side
+/// on copper `layer` (ryueda 24.B's lanes): what [`RouteWorld`] keeps
+/// between them once both are laid.
+pub(crate) fn track_need(check: &BoardCheck, a: &str, b: &str, layer: usize) -> Nm {
+    let rules = &check.rules;
+    if !rules.by_subject() {
+        return rules.pair_clearance(&[a], &[b]).value;
+    }
+    let on = check.conn.built.layer_name(layer).strip_prefix("copper.");
+    let mut me = rules.subject_net(Some(a));
+    me.kind = Some(crate::query::Kind::Track);
+    me.layer = on;
+    let mut them = rules.subject_net(Some(b));
+    them.kind = Some(crate::query::Kind::Track);
+    them.layer = on;
+    rules.pair_need(&me, &them).value
+}
+
 impl Clearances<RouteKey> for RouteWorld<'_> {
     /// A part's courtyard under `warn`, which `two_pass` crosses when the
     /// first pass is refused (ryueda 16.E): a cost to the search.
