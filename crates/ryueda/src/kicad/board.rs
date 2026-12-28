@@ -178,12 +178,16 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
 /// `(justify …)`: `left` starts the text at its place, `right` ends it
 /// there (the other way for a `mirror`ed one), `top` and `bottom` put its top or bottom edge there; the centre
 /// moves by half the drawn size along the text's own axes (ryueda 11.F:
-/// GB-CART256K-A's left-justified silk was centred on its place).
+/// GB-CART256K-A's left-justified silk was centred on its place). A stroke
+/// text justified left or right also stands off its place by its line's
+/// width over 1.52, every line of it alike, the way it reads: KiCad's own
+/// Gerber of lpddr4-test-board shows it (ryueda 25.B).
 fn justified(
     g: &super::sexpr::Sexpr,
     at: [i64; 2],
     rotation_mdeg: i64,
     size_nm: [i64; 2],
+    thickness_nm: i64,
 ) -> [i64; 2] {
     let words: Vec<&str> = g
         .child("effects")
@@ -202,10 +206,15 @@ fn justified(
         super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")),
         size_nm,
     );
+    let outline = g
+        .child("effects")
+        .and_then(|e| e.child("font"))
+        .is_some_and(|f| f.child("face").is_some());
+    let off = if outline { 0 } else { thickness_nm * 25 / 38 };
     let dx = if words.contains(&"left") {
-        w / 2
+        w / 2 + off
     } else if words.contains(&"right") {
-        -w / 2
+        -w / 2 - off
     } else {
         0
     };
@@ -937,7 +946,7 @@ pub fn map(
                 shape: Shape::Text {
                     text: super::footprint::drawn_text(g.arg(0, "the text").unwrap_or(""))
                         .to_owned(),
-                    at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm),
+                    at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm),
                     rotation_mdeg: fl.rotation_mdeg,
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
@@ -1733,6 +1742,62 @@ mod tests {
     }
 
     #[test]
+    fn a_justified_stroke_text_is_set_off_its_place_by_its_line() {
+        // lpddr4-test-board's left-justified copper starts 0.18 mm / 1.52
+        // past its place in KiCad's own Gerber (ryueda 25.B). The set-off
+        // runs the way the text reads.
+        let text = |name: &str, at: &str, font: &str, justify: &str| {
+            format!(
+                r#"(gr_text "ABCD" (at {at}) (layer "F.Cu") (uuid "{name}") (effects (font {font} (size 1 1) (thickness 0.18)) {justify}))"#
+            )
+        };
+        let mut items = vec![fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5)];
+        for (n, turn) in [0, 90, 180, 270].into_iter().enumerate() {
+            let at = format!("10 5 {turn}");
+            for (k, j) in [
+                "",
+                "(justify left)",
+                "(justify right)",
+                "(justify left mirror)",
+                "(justify right mirror)",
+                "(justify mirror)",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                items.push(text(&format!("t{n}{k}"), &at, "", j));
+            }
+        }
+        items.push(text("face", "10 5", r#"(face "Arial")"#, "(justify left)"));
+        items.push(text("lines", "10 5", "", "(justify left)").replace("ABCD", r"ABCD\nEF"));
+        let (b, _, _, _) = map_items(&one_sheet(), &items.join("\n")).unwrap();
+        let at = |uuid: &str| {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            match &g.shape {
+                Shape::Text { at, .. } => *at,
+                other => panic!("{other:?}"),
+            }
+        };
+        let place = [10_000_000, -5_000_000];
+        let half = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000])[0] / 2;
+        let far = half + 118_421;
+        for (n, way) in [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().enumerate() {
+            for (k, along) in [0, far, -far, -far, far, 0].into_iter().enumerate() {
+                assert_eq!(
+                    at(&format!("t{n}{k}")),
+                    [place[0] + way[0] * along, place[1] + way[1] * along],
+                    "turn {n}, justification {k}"
+                );
+            }
+        }
+        // An outline font has no line to set off by.
+        assert_eq!(at("face"), [place[0] + half, place[1]]);
+        // Every line of several is set off alike, so the block is.
+        assert_eq!(at("lines"), [place[0] + far, place[1]]);
+    }
+
+    #[test]
     fn a_texts_last_line_break_starts_no_line() {
         // lpddr4-test-board's copper reads "LPDDR4 Test Board\n": KiCad
         // draws one line, centred on its place; an empty second line
@@ -1805,15 +1870,18 @@ mod tests {
         let [w, h] = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000]);
         let c = at("c");
         assert_eq!(c, [10_000_000, -5_000_000]);
-        assert_eq!(at("l"), [c[0] + w / 2, c[1]]);
-        assert_eq!(at("r"), [c[0] - w / 2, c[1]]);
+        // KiCad sets a justified stroke text off its place by its line's
+        // width over 1.52: 0.15 mm / 1.52.
+        let off = 98_684;
+        assert_eq!(at("l"), [c[0] + w / 2 + off, c[1]]);
+        assert_eq!(at("r"), [c[0] - w / 2 - off, c[1]]);
         // Turned 90°: its direction is up the board.
-        assert_eq!(at("u"), [c[0], c[1] + w / 2]);
+        assert_eq!(at("u"), [c[0], c[1] + w / 2 + off]);
         // Top: the place is its top edge; its centre half a height below.
         assert_eq!(at("t"), [c[0], c[1] - h / 2]);
         // Mirrored: left runs leftward from its place, right rightward.
-        assert_eq!(at("m"), [c[0] - w / 2, c[1]]);
-        assert_eq!(at("n"), [c[0] + w / 2, c[1]]);
+        assert_eq!(at("m"), [c[0] - w / 2 - off, c[1]]);
+        assert_eq!(at("n"), [c[0] + w / 2 + off, c[1]]);
         // #1814: a text's own mirror is written only where it isn't its
         // layer's way: back silk mirrored (as KiCad writes it) and front
         // plain carry none.
