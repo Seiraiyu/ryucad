@@ -14,7 +14,7 @@ Work through it in order, and tell the person what you found at each step.
    ```
 
 4. **Designators.** Each one is readable: not under a part, not on a pad, not upside down. Fix them with `--ref-at`, and use `ryueda board find-site main --designator R3` to find a place.
-5. **Manufacturability that DRC doesn't check yet.** Compare these with the fab's capabilities (`ryueda preset show <preset>`), by eye on the renders: annular rings, drill to copper, silk on pads, mask slivers, copper to the board edge, and acid traps.
+5. **Manufacturability.** DRC judges annular rings, drill to copper, silk on pads, mask slivers, copper to the board edge, copper slivers and acute angles against the board's preset, so check the preset is your fab's (`ryueda preset show <preset>`). Read every warning of these codes; `ryueda errors` says what each means.
 6. **Outputs.**
 
    ```sh run=divider
@@ -23,7 +23,7 @@ Work through it in order, and tell the person what you found at each step.
    ryueda board mcad main --out mcad
    ```
 
-   - `export` writes Gerber X2 and Excellon with a job file, and refuses a board with DRC errors unless `--allow-errors`.
+   - `export` writes Gerber X2 and Excellon with a `manifest.json` naming each file, and refuses a board with DRC errors unless `--allow-errors`.
    - `--format ipc2581` writes IPC-2581, for fabs that take it.
    - `board mcad` writes the PCBA for ryucad (the enclosure).
    - `ryueda board model3d main` says what the 3D view draws: each part's models and poses, or a `placeholder` and why (`no_model`: give the footprint a model; `scaled`: ryucad places models rigidly; `no_mesher`: install ryucad; `mesher_too_old`: update ryucad, `mesher_error` names the version found and the one needed; `mesh_failed`: `error` is ryucad's). `--out DIR` waits for the meshes and writes them as `<key>.mesh` with their colours.

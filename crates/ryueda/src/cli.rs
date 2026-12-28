@@ -382,7 +382,8 @@ enum Command {
     },
     /// Load the project from nothing and report every file's faults and
     /// every design's ERC, and supply findings from the catalogues this
-    /// machine holds; fails (check_failed) on any error.
+    /// machine holds. Answers its report whatever it finds (`passed`),
+    /// and exits 1 on any error.
     Check {
         /// Stay off the network (check never fetches).
         #[arg(long)]
