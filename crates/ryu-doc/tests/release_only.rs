@@ -541,26 +541,47 @@ fn job<'a>(workflow: &'a str, job: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// The entries of `name`'s `include:` list, one a line.
+fn entries<'a>(workflow: &'a str, name: &str) -> Vec<&'a str> {
+    let depth = |l: &str| l.len() - l.trim_start().len();
+    let mut lines = job(workflow, name)
+        .into_iter()
+        .skip_while(|l| l.trim() != "include:");
+    let Some(list) = lines.next() else {
+        return Vec::new();
+    };
+    lines
+        .take_while(|l| depth(l) > depth(list))
+        .map(str::trim)
+        .filter(|l| l.starts_with("- "))
+        .collect()
+}
+
+/// One entry, `- { os: …, part: …, of: …, tests: "…" }`, or `None` for
+/// any other shape.
+fn part(entry: &str) -> Option<Part> {
+    let mut fields = entry
+        .strip_prefix("- { os: ")?
+        .strip_suffix(" }")?
+        .splitn(4, ", ");
+    Some(Part {
+        os: fields.next()?.to_string(),
+        part: fields.next()?.strip_prefix("part: ")?.parse().ok()?,
+        of: fields.next()?.strip_prefix("of: ")?.parse().ok()?,
+        tests: fields
+            .next()?
+            .strip_prefix("tests: \"")?
+            .strip_suffix('"')
+            .filter(|t| !t.contains('"'))?
+            .to_string(),
+    })
+}
+
 /// The parts `name`'s matrix lists.
 fn parts(workflow: &str, name: &str) -> Vec<Part> {
-    job(workflow, name)
+    entries(workflow, name)
         .into_iter()
-        .filter_map(|line| {
-            let (fields, tests) = line
-                .trim()
-                .strip_prefix("- { os: ")?
-                .split_once(", tests: \"")?;
-            let mut fields = fields.split(", ");
-            let os = fields.next()?.to_string();
-            let part = fields.next()?.strip_prefix("part: ")?.parse().ok()?;
-            let of = fields.next()?.strip_prefix("of: ")?.parse().ok()?;
-            Some(Part {
-                os,
-                part,
-                of,
-                tests: tests.split_once('"')?.0.to_string(),
-            })
-        })
+        .filter_map(part)
         .collect()
 }
 
@@ -603,6 +624,12 @@ fn split_faults(workflow: &str, crates: &[String]) -> Vec<String> {
         ),
         ("devcontainer", &["ubuntu-latest"][..]),
     ] {
+        faults.extend(
+            entries(workflow, name)
+                .into_iter()
+                .filter(|e| part(e).is_none())
+                .map(|e| format!("{name}: can't read the part {e}")),
+        );
         let all = parts(workflow, name);
         for os in platforms {
             let here: Vec<&Part> = all.iter().filter(|p| p.os == *os).collect();
@@ -761,6 +788,19 @@ fn a_broken_split_is_caught() {
     // A part gone.
     let gone = split_faults(&broken("part: 1, of: 3", "part: 2, of: 3"), &crates);
     assert!(gone.iter().any(|f| f.contains("not 1 to `of`")), "{gone:?}");
+    // A part this can't read is named, not skipped: a field after
+    // `tests`, and no `tests`.
+    let line = entries(&full, "devcontainer")[1];
+    for bad in [
+        line.replace("\" }", "\", extra: 1 }"),
+        format!("{} }}", line.split_once(", tests").unwrap().0),
+    ] {
+        let unread = split_faults(&full.replace(line, &bad), &crates);
+        assert!(
+            unread.contains(&format!("devcontainer: can't read the part {bad}")),
+            "{unread:?}"
+        );
+    }
     // A suite's step in both parts, and a platform with one part.
     let both = suite_faults(&broken(
         "      - if: matrix.part != 2\n        run: cargo test -p ryukei --release --test booleans\n",
