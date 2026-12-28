@@ -196,6 +196,7 @@ fn drcs_findings_are_priced_by_lint() {
 /// nothing else (ryueda 16.H).
 #[test]
 fn lint_faults_give_exactly_their_findings() {
+    let mut wrong = Vec::new();
     for seed in 0..8u64 {
         // Parts 5 mm apart: `pcb_rotation_mixed`'s rows reach no further.
         let mut plain = board_gen::seeded(seed);
@@ -225,14 +226,18 @@ fn lint_faults_give_exactly_their_findings() {
                 .iter()
                 .filter(|f| !was.iter().any(|w| w.id == f.id))
                 .collect();
-            assert_eq!(
-                new.iter().map(|f| f.code).collect::<Vec<_>>(),
-                [code],
-                "seed {seed} {fault:?}: {new:?}"
-            );
+            // The right angles are four corners, each between two tracks of
+            // its own, so a finding each.
+            let n = if code == Code::PcbRightAngle { 4 } else { 1 };
+            let got: Vec<Code> = new.iter().map(|f| f.code).collect();
+            if got != vec![code; n] {
+                wrong.push(format!("seed {seed} {fault:?}: {new:?}"));
+                continue;
+            }
             assert!(new[0].details["points"].as_i64().unwrap() > 0);
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm

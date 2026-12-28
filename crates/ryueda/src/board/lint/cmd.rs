@@ -204,8 +204,7 @@ fn value(p: &Param, key: &str, v: &Value) -> Result<i64> {
             ),
             format!("params/{key}"),
         )
-        .with("min", p.min)
-        .with("max", p.max));
+        .with("wanted", json!({"min": p.min, "max": p.max})));
     }
     Ok(n)
 }
