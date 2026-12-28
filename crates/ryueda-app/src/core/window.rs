@@ -3671,7 +3671,14 @@ impl Window {
         self.pending.clear();
         self.documents.saving = false;
         self.changes_asked = false;
+        self.changes_again = false;
         self.ask_all();
+        // The compare comes back the same and the documents aren't asked
+        // with the rest, so nothing else would read either again.
+        if self.blink.of.is_some() {
+            self.ask_changes();
+        }
+        self.ask_documents();
         // A new session doesn't know this window's compare: tell it again.
         if let Some(r) = self.blink.of.clone() {
             self.set_compare(Some(r));
@@ -4060,13 +4067,20 @@ pub(crate) mod tests {
     }
 
     /// #2185: what waits for an answer that the lost link took with it, or
-    /// that was asked while there was none, doesn't wait for ever.
+    /// that was asked while there was none, doesn't wait for ever: the
+    /// link found again reads it itself.
     #[test]
-    fn a_link_found_again_waits_for_no_save_and_no_changes_from_before() {
+    fn a_link_found_again_reads_the_changes_and_the_documents_itself() {
+        let methods = |w: &mut Window| -> Vec<String> {
+            w.sent_for_test().into_iter().map(|a| a.method).collect()
+        };
         let mut w = Window::for_test();
         w.show_documents("buck");
         w.documents.chosen = Some("fab".into());
         w.documents.shown(&crate::core::documents::tests::answer());
+        // A note half typed, and a write whose answer is lost.
+        w.documents.choose(Some("n1".into()));
+        w.documents.note.as_mut().expect("a note").text = "HALF TYPED".into();
         w.document_drag("t1", [-10.0, 0.0]);
         assert!(w.documents.saving);
         w.handle(Event::Lost);
@@ -4074,10 +4088,51 @@ pub(crate) mod tests {
         w.ask_changes();
         w.reconnected_for_test();
         assert!(!w.documents.saving, "Apply can be pressed");
-        w.sent_for_test();
-        w.ask_changes();
+        let sent = methods(&mut w);
+        for m in [
+            "diff",
+            "board.document.list",
+            "board.document.show",
+            "board.document.lint",
+        ] {
+            assert!(sent.iter().any(|s| s == m), "{m}: {sent:?}");
+        }
+        // Read again as the lost write left it: what was typed stays, and
+        // Apply goes at the revision there is now.
+        let mut now = crate::core::documents::tests::answer();
+        now["revision"] = json!("r2");
+        w.answer_for_test("board.document.show", now);
+        let note = w.documents.note.as_ref().expect("still open");
+        assert_eq!(note.text, "HALF TYPED");
+        let ops = note.op().expect("a note's edit");
+        w.document_edit(ops, "Edit note");
         let sent = w.sent_for_test();
-        assert!(sent.iter().any(|a| a.method == "diff"), "{sent:?}");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].params["expected_revision"], "r2");
+    }
+
+    /// #2185: documents first listed when the link went are listed by the
+    /// link found again; with none shown and no compare, neither is asked.
+    #[test]
+    fn a_link_found_again_asks_only_the_tiles_that_show_something() {
+        let mut w = Window::for_test();
+        w.handle(Event::Lost);
+        w.reconnected_for_test();
+        let sent = w.sent_for_test();
+        assert!(
+            sent.iter()
+                .all(|a| a.method != "diff" && !a.method.starts_with("board.document")),
+            "{sent:?}"
+        );
+        w.show_documents("buck");
+        w.handle(Event::Lost);
+        w.reconnected_for_test();
+        assert!(w.documents.list.is_none());
+        let sent = w.sent_for_test();
+        assert!(
+            sent.iter().any(|a| a.method == "board.document.list"),
+            "{sent:?}"
+        );
     }
 
     /// A drag let go is one `board.document.edit` at the sheet's revision;
