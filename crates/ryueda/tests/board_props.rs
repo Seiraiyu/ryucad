@@ -3027,6 +3027,8 @@ fn pairs_and_tunes_add_no_drc_error() {
 )]
 fn lanes_add_no_drc_error() {
     use serde_json::{Value, json};
+    /// A net and its one open connection's two nearest points.
+    type Open = (String, [i64; 2], [i64; 2]);
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     let mut boards = 0;
     let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
@@ -3061,7 +3063,7 @@ fn lanes_add_no_drc_error() {
             let free = round % 2 == 1;
             // Nets with one open connection, a run of them.
             let c = s.board_check(&id).unwrap();
-            let open: Vec<(String, [i64; 2], [i64; 2])> = c
+            let open: Vec<Open> = c
                 .conn
                 .report
                 .opens
@@ -3082,9 +3084,7 @@ fn lanes_add_no_drc_error() {
             let n = 2 + r(5.min(open.len() - 1));
             let from = r(open.len() - n + 1);
             let some = &open[from..from + n];
-            let mean = |f: &dyn Fn(&(String, [i64; 2], [i64; 2])) -> i64| {
-                some.iter().map(f).sum::<i64>() / n as i64
-            };
+            let mean = |f: &dyn Fn(&Open) -> i64| some.iter().map(f).sum::<i64>() / n as i64;
             let (a, b) = (
                 [mean(&|o| o.1[0]), mean(&|o| o.1[1])],
                 [mean(&|o| o.2[0]), mean(&|o| o.2[1])],

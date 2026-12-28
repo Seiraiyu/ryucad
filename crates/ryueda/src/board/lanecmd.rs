@@ -55,14 +55,13 @@ fn mm(v: i64) -> String {
     crate::textconv::mm(v)
 }
 
+/// A net asked for, and its `from` and `to` as given.
+type Asked = (String, Option<Value>, Option<Value>);
+
 /// The nets asked for, each with its ends as given. One entry with no
 /// ends may name several, comma-separated (#1706).
-fn asked_nets(
-    ask: &Value,
-    known: &super::route::Nets,
-    design: &Id,
-) -> Result<Vec<(String, Option<Value>, Option<Value>)>> {
-    let mut out: Vec<(String, Option<Value>, Option<Value>)> = Vec::new();
+fn asked_nets(ask: &Value, known: &super::route::Nets, design: &Id) -> Result<Vec<Asked>> {
+    let mut out: Vec<Asked> = Vec::new();
     for l in field(ask, "nets")
         .and_then(Value::as_array)
         .into_iter()
