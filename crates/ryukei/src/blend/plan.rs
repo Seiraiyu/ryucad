@@ -25,14 +25,14 @@ use super::fillet::{SurfaceFail, fillet_surface};
 use super::rail::{Rail, rail};
 use super::spec::Spec;
 use super::spine::{Spine, ball_on, nearest, spine};
+use super::still::still_arc;
 use super::{BlendKind, chamfer};
 use crate::geom::{
     Circle, Curve, Curve2, Frame, Line, Line2, NurbsCurve, Point2, Point3, Surface, Vector2,
-    Vector3,
 };
 use crate::intersect::Failure;
 use crate::name::Name;
-use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
+use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, Sense, VertexId};
 use crate::{BlendError, Error};
 
@@ -192,10 +192,9 @@ pub(crate) struct Partial {
     pub(crate) reach: f64,
 }
 
-/// The ball of a fillet along an arc of its own radius (within
-/// `LINEAR_RESOLUTION`), between a plane and the cylinder curving round
-/// the ball: it stands still, touches the plane at one point, and rolls
-/// on the cylinder along the arc its [`Partial`] is carried by.
+/// The ball of a fillet along an arc of its own radius ([`still_arc`]):
+/// it stands still, touches the plane at one point, and rolls on the
+/// cylinder along the arc its [`Partial`] is carried by.
 pub(crate) struct Ball {
     centre: Point3,
     radius: f64,
@@ -790,10 +789,8 @@ fn fillet_partial(
 }
 
 /// The segment of the chain's edge `at` where the ball stands still
-/// ([`Ball`]): an arc of the ball's radius, within `LINEAR_RESOLUTION`,
-/// between a plane (the rail face) and a cylinder that curves round the
-/// ball, both square to the arc's axis. `None` for any other edge, whose
-/// ball travels or doesn't fit.
+/// ([`still_arc`]), the flat face its rail face. `None` for any other
+/// edge.
 fn still_ball(
     body: &Body,
     specs: &[Spec],
@@ -804,44 +801,18 @@ fn still_ball(
     let (k, forward) = chain.edges[at];
     let spec = &specs[k];
     let e = &body.edges[spec.edge];
-    let Curve::Circle(c) = &body.curves[e.curve] else {
-        return None;
-    };
-    if (c.radius() - radius).abs() > LINEAR_RESOLUTION {
+    let still = still_arc(body, spec)?;
+    let rail_side = chain.rail_side_at(specs, at);
+    if still.flat != rail_side {
         return None;
     }
-    let rail_side = chain.rail_side_at(specs, at);
     let sides = [rail_side, 1 - rail_side];
     let faces = sides.map(|i| spec.faces[i]);
-    let [flat, wall] = faces.map(|f| &body.faces[f]);
-    let (plane, cylinder) = (&body.surfaces[flat.surface], &body.surfaces[wall.surface]);
-    if !matches!((plane, cylinder), (Surface::Plane(_), Surface::Cylinder(_))) {
-        return None;
-    }
-    let z = c.frame().z().get();
-    let out = match flat.sense {
-        Sense::Forward => plane.frame()?.z().get(),
-        Sense::Reversed => -plane.frame()?.z().get(),
-    };
-    let square = |d: Vector3| d.cross(z).length() <= 10.0 * ANGULAR_RESOLUTION;
-    if !square(out) || !square(cylinder.frame()?.z().get()) {
-        return None;
-    }
-    let (inside, sense) = match super::convex::bend(body, spec.edge) {
-        Ok(super::convex::Bend::Convex) => (-out, Sense::Forward),
-        Ok(super::convex::Bend::Concave) => (out, Sense::Reversed),
-        _ => return None,
-    };
-    // The ball lies within the cylinder: under a convex edge the solid
-    // does, over a concave one the space does.
-    if wall.sense != sense {
-        return None;
-    }
-    // Where the ball touches the flat face, and its centre.
-    let pole = c.frame().origin();
-    let centre = pole + inside * radius;
+    let [plane, cylinder] = faces.map(|f| &body.surfaces[body.faces[f].surface]);
+    let (c, pole) = (still.circle, still.pole());
+    let centre = pole + still.inside * radius;
     // The rail on the cylinder: the edge's arc, moved to the centre.
-    let frame = Frame::new(centre, z, c.frame().x().get()).ok()?;
+    let frame = Frame::new(centre, c.frame().z().get(), c.frame().x().get()).ok()?;
     let mut arc = Curve::Circle(Circle::new(frame, c.radius()).ok()?);
     let mut span = e.interval;
     if !forward {
@@ -857,13 +828,13 @@ fn still_ball(
     let uv = plane.project(pole).param;
     let uv = Point2::new(uv.0, uv.1);
     // The rail on the flat face: the point, at every parameter.
-    let still = [0.0, 0.0];
+    let one = [0.0, 0.0];
     let point = Rail {
         curve: Curve::Line(Line::through(pole, pole + c.frame().x().get()).ok()?),
-        map: still,
+        map: one,
         pcurve: (
             Curve2::Line2(Line2::new(uv, Vector2::new(1.0, 0.0)).ok()?),
-            still,
+            one,
         ),
         tolerance: LINEAR_RESOLUTION,
         on_blend: None,
@@ -882,7 +853,7 @@ fn still_ball(
         ball: Some(Ball {
             centre,
             radius,
-            sense,
+            sense: still.sense,
         }),
         faces,
         sides,
@@ -1221,7 +1192,7 @@ mod tests {
     use crate::blend::spec::resolve;
     use crate::blend::tests::{block, edge_of, slot};
     use crate::blend::{BlendKind, EdgeBlend};
-    use crate::geom::Rigid;
+    use crate::geom::{Rigid, Vector3};
     use crate::name::{FaceRole, OpKey};
 
     /// A plain join is within the other rail only where a piece of it,
@@ -1434,6 +1405,19 @@ mod tests {
             // Its rail on the wall runs between the two sections' ends.
             let rail = s.intervals[1].map(|t| s.rails[1].curve.point(t));
             assert!(rail[0].distance(start) < 1e-9 && rail[1].distance(end) < 1e-9);
+        }
+        // Within the resolution of the arcs' radius, every segment takes
+        // it exactly.
+        for off in [-9e-9, 9e-9] {
+            let p = plan_of(&b, &top, 0.25 + off).unwrap().remove(0);
+            for s in &p.segments {
+                let r = match &s.surface {
+                    Surface::Sphere(s) => s.radius(),
+                    Surface::Cylinder(c) => c.radius(),
+                    s => panic!("{s:?}"),
+                };
+                assert_eq!(r, 0.25, "{off}");
+            }
         }
         // A little off the radius it isn't one, either way.
         assert!(matches!(
