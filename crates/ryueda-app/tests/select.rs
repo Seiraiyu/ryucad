@@ -254,7 +254,8 @@ fn escape_closes_the_box_in_front_then_clears_the_selection() {
     // A window's title is two nodes: the window's and its label's.
     let shown =
         |h: &Harness<'static, App>, title: &'static str| h.query_all_by_label(title).count();
-    let open: [(&'static str, fn(&mut Harness<'static, App>)); 2] = [
+    type Open = fn(&mut Harness<'static, App>);
+    let open: [(&'static str, Open); 2] = [
         ("Command palette", |h| {
             h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
         }),
