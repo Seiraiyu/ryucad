@@ -31,9 +31,10 @@ env:
 
 jobs:
   native:
-    # Windows runs in two parts, side by side: in one job its debug tests
-    # ran 227 to 339 minutes and were cancelled at GitHub's 360 on
-    # nightly 51700048338. Part 2 is ryueda, ryueda-app and ryucad-app
+    # Windows and ubuntu-latest run in two parts, side by side: in one job
+    # Windows' debug tests ran 227 to 339 minutes and were cancelled at
+    # GitHub's 360 on nightly 51700048338, and ubuntu-latest took 331 in
+    # release run 52242866132. Part 2 is ryueda, ryueda-app and ryucad-app
     # (75, 33 and 17 minutes of tests, averaged over nightlies 51557338592
     # and 51669000237), part 1 fmt, clippy and every other crate (ryukei
     # 63, ryucad 43, the rest 21); each test runs in one part only. Every
@@ -42,8 +43,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        os: [ubuntu-24.04-arm, macos-latest]
         include:
+          - os: ubuntu-latest
+            part: 1
+          - os: ubuntu-latest
+            part: 2
           - os: windows-latest
             part: 1
           - os: windows-latest
@@ -75,8 +80,10 @@ jobs:
       # every red test (ryucad 51.D).
       # Timing bars out of this gate (release 13, the owner's choice A):
       # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
-      # Windows' part 1 every crate but part 2's three, part 2 those three.
-      - run: cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app' || matrix.part == 2 && '-p ryueda -p ryueda-app -p ryucad-app' || '--workspace' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
+      # Part 1 is every crate but part 2's three, part 2 those three.
+      # Only ryucad-app's tests turn ryucad's bench feature on, so part 1
+      # asks for it: without, three of ryucad's tests ran in neither part.
+      - run: cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench' || matrix.part == 2 && '-p ryueda -p ryueda-app -p ryucad-app' || '--workspace' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
         env:
           # Debug info is most of target/: with it, every test binary of the
           # workspace didn't fit the 37 GB a smaller runner leaves (v0.8.0-pre.3).
@@ -92,7 +99,7 @@ jobs:
           # daemon on every platform (ryucad plan 32.A): without python3
           # it must fail here, not skip.
           RYUCAD_REQUIRE_PYTHON: "1"
-      - if: matrix.os == 'ubuntu-latest'
+      - if: matrix.os == 'ubuntu-latest' && matrix.part != 1
         name: the window through a burst of parts, under Xvfb (#799)
         run: xvfb-run -a cargo test -p ryucad-app --test burst -- --nocapture
         env:
