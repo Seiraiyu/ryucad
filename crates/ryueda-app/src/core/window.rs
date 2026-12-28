@@ -286,7 +286,10 @@ enum Why {
     /// A dry run of `lint.configure` from the Rules tile.
     LintPreview,
     /// The Stackup tile's reads and writes (ryueda 19.D).
-    Stackup,
+    /// `board.stackup`: the board's own, or what is `proposed` as edited.
+    Stackup {
+        proposed: bool,
+    },
     StackupApply,
     PresetPreview,
     PresetApply,
@@ -925,17 +928,17 @@ impl Window {
         let Some(b) = board else { return };
         match self.stackup.ask(&b) {
             Ok(p) => {
-                self.send(req("board.stackup", p), Why::Stackup);
+                let proposed = p.get("stackup").is_some();
+                self.send(req("board.stackup", p), Why::Stackup { proposed });
             }
-            Err(why) => self
-                .toasts
-                .note(&format!("Stackup: {why}"), true, Instant::now()),
+            Err(why) => self.stackup.fault = Some(why),
         }
     }
 
     /// A Stackup tile edit: the proposal is asked 300 ms after typing
     /// stops, for its impedance and warnings.
     pub fn stackup_edited(&mut self, now: Instant) {
+        self.stackup.fault = None;
         self.stackup_due = Some(now + Duration::from_millis(300));
     }
 
@@ -2785,7 +2788,14 @@ impl Window {
                     Why::BoardRules => self.rules.error = Some(e),
                     Why::RulesPreview(_) => self.rules.preview = None,
                     Why::LintPreview => self.rules.lint_preview = None,
-                    Why::Stackup => self.stackup.error = Some(e),
+                    // What is being typed, refused: said, and still
+                    // editable (`0` is the first key of `0.9mm`).
+                    Why::Stackup { proposed: true } => {
+                        if self.stackup.dirty() {
+                            self.stackup.fault = Some(e.message);
+                        }
+                    }
+                    Why::Stackup { proposed: false } => self.stackup.error = Some(e),
                     Why::StackupApply => self.toasts.error("Stackup", &e, 0, now),
                     Why::PresetPreview | Why::PresetApply => {
                         self.toasts.error("Change preset", &e, 0, now)
@@ -2984,7 +2994,7 @@ impl Window {
             }
             Why::PresetShow => self.rules.preset = Some(v),
             Why::LintPreview => self.rules.lint_preview = Some(v),
-            Why::Stackup => self.stackup.read(&v),
+            Why::Stackup { .. } => self.stackup.read(&v),
             Why::StackupApply | Why::PresetApply => {
                 // Back to the board's last answer, so the one asked next
                 // replaces every field with what the board now holds.
@@ -4486,6 +4496,69 @@ pub(crate) mod tests {
             w.stackup.preset_preview.as_ref().unwrap()["warnings"][0]["code"],
             json!("preset_layers_mismatch")
         );
+    }
+
+    /// A proposal refused while it's typed (`0` of `0.9mm`) says why; it
+    /// isn't the board's stackup failing to be read, and locks nothing.
+    #[test]
+    fn a_refused_stackup_proposal_is_a_fault_not_an_error() {
+        let mut w = Window::for_test();
+        w.answer_for_test(
+            "board.list",
+            json!({"boards": [{"id": "b1", "name": "buck"}]}),
+        );
+        w.open_stackup();
+        w.sent_for_test();
+        let own = json!({"board": "board/b1", "revision": "r1", "layers": [
+            {"kind": "copper", "layer": "top", "thickness_nm": 35000},
+            {"kind": "dielectric", "thickness_nm": 1530000},
+            {"kind": "copper", "layer": "bottom", "thickness_nm": 35000}], "warnings": []});
+        w.answer_for_test("board.stackup", own.clone());
+        let refusal =
+            || ryueda::error::Error::new(Code::InvalidParam, "a stackup has positive thicknesses");
+        // Typed, asked, refused.
+        w.stackup.edit()[1].thickness = "0".into();
+        w.stackup_edited(Instant::now());
+        w.tick_after_for_test(Duration::from_millis(400));
+        w.refuse_for_test("board.stackup", refusal());
+        assert!(w.stackup.error.is_none(), "the tile is locked");
+        assert!(w.stackup.fault.as_deref().unwrap().contains("positive"));
+        assert_eq!(w.stackup.layers()[1].thickness, "0", "what is typed stays");
+        // The next key clears it, and a proposal that is taken leaves none.
+        w.stackup.edit()[1].thickness = "0.9mm".into();
+        w.stackup_edited(Instant::now());
+        assert!(w.stackup.fault.is_none());
+        w.tick_after_for_test(Duration::from_millis(400));
+        let mut proposed = own.clone();
+        proposed["proposed"] = json!(true);
+        w.answer_for_test("board.stackup", proposed);
+        assert!(w.stackup.fault.is_none() && w.stackup.error.is_none());
+        // A number that can't be read is said in the same place, and not
+        // asked.
+        w.stackup.edit()[1].er = "4,4".into();
+        w.stackup_edited(Instant::now());
+        let asked = w.tick_after_for_test(Duration::from_millis(400));
+        assert!(!asked.iter().any(|a| a.method == "board.stackup"));
+        assert!(
+            w.stackup
+                .fault
+                .as_deref()
+                .unwrap()
+                .contains("isn't a number")
+        );
+        assert!(w.toasts.shown().is_empty(), "no toast a key");
+        // Revert drops the fault with the edits.
+        w.stackup.revert();
+        assert!(w.stackup.fault.is_none() && !w.stackup.dirty());
+        // The board's own, refused, is still an error, and the next
+        // answer clears it.
+        w.stackup_edited(Instant::now());
+        w.tick_after_for_test(Duration::from_millis(400));
+        w.refuse_for_test("board.stackup", refusal());
+        assert!(w.stackup.error.is_some() && w.stackup.fault.is_none());
+        w.note_for_test("project.changed", json!({"changed": ["board/b1"]}));
+        w.answer_for_test("board.stackup", own);
+        assert!(w.stackup.error.is_none());
     }
 
     #[test]

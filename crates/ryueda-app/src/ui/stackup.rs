@@ -30,6 +30,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
     }
     let greyed = w.stackup.error.is_some();
     ui.add_enabled_ui(!greyed, |ui| {
+        // What is wrong as it's typed. Its one line is there with nothing
+        // to say, so typing moves no row (as the Rules tile's, #2152).
+        let fault = w.stackup.fault.as_deref().unwrap_or(" ");
+        let colour = ui.visuals().error_fg_color;
+        ui.add(egui::Label::new(egui::RichText::new(fault).color(colour)).truncate());
         // Narrower than the section and the table: a shorter section
         // above the page, so the page's fields stay inside the tile.
         if ui.available_width() < SECTION_WIDTH + TABLE_WIDTH {
@@ -261,7 +266,10 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
     }
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(w.stackup.dirty(), egui::Button::new("Apply"))
+            .add_enabled(
+                w.stackup.dirty() && w.stackup.fault.is_none(),
+                egui::Button::new("Apply"),
+            )
             .clicked()
         {
             w.apply_stackup();
