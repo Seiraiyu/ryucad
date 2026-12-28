@@ -164,7 +164,7 @@ pub fn copper(s: &BoardShapes, st: &Stackup, net: &str, t_mc: i64, cell: i64) ->
 /// subset of the net's copper holding all of it in the window, so a way
 /// through it no longer than the window's margin around its ends is the
 /// shortest way through the whole net's.
-pub fn copper_in(
+pub(crate) fn copper_in(
     s: &BoardShapes,
     st: &Stackup,
     net: &str,
