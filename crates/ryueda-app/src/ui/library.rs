@@ -72,6 +72,7 @@ fn filter(ui: &mut egui::Ui, w: &mut Window) {
     let f = &mut w.library.filter;
     ui.add(
         egui::TextEdit::singleline(&mut f.query)
+            .id(egui::Id::unique("library search"))
             .hint_text("capacitance=100nF package~0603, or words")
             .desired_width(f32::INFINITY),
     )
@@ -91,8 +92,12 @@ fn filter(ui: &mut egui::Ui, w: &mut Window) {
             .response
             .labelled_by(l.id);
         let l = ui.label("Maker");
-        ui.add(egui::TextEdit::singleline(&mut f.maker).desired_width(100.0))
-            .labelled_by(l.id);
+        ui.add(
+            egui::TextEdit::singleline(&mut f.maker)
+                .id(egui::Id::unique("library maker"))
+                .desired_width(100.0),
+        )
+        .labelled_by(l.id);
         ui.checkbox(&mut f.used, "Used in this design");
     });
 }

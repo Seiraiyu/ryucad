@@ -263,6 +263,19 @@ pub fn short(v: &Value) -> (String, String) {
     (short, full)
 }
 
+/// A board object's place, `at`, in millimetres as commands take it: its
+/// file holds nanometres.
+fn placed_at(c: &Value, v: &Value) -> Option<String> {
+    if !c["concerns"]["board"].is_string() || c["pointer"] != "/at" {
+        return None;
+    }
+    let [x, y] = v.as_array()?.as_slice() else {
+        return None;
+    };
+    let mm = |v: &Value| v.as_i64().map(|n| n as f64 / 1e6);
+    Some(format!("{}, {} mm", mm(x)?, mm(y)?))
+}
+
 /// The block an item concerns: its own, or its references' when they
 /// share one.
 fn block_of(c: &Value) -> Option<String> {
@@ -379,8 +392,17 @@ fn row(c: &Value) -> Row {
     let kind = c["kind"].as_str().unwrap_or("conflict").to_owned();
     let files = owned(&c["files"]);
     let block = block_of(c);
-    let at = block
-        .clone()
+    let board = c["concerns"]["board"].as_str().map(str::to_owned);
+    // A board's item is named by what it is on it, `main:R1` (#2159).
+    let on_board = board.clone().map(|b| {
+        let refs = owned(&c["concerns"]["refs"]);
+        match refs.as_slice() {
+            [one] => one.clone(),
+            _ => format!("board {b}"),
+        }
+    });
+    let at = on_board
+        .or_else(|| block.clone())
         .or_else(|| files.first().cloned())
         .unwrap_or_else(|| id.clone());
     let choices = owned(&c["choices"]);
@@ -410,7 +432,11 @@ fn row(c: &Value) -> Row {
     }
     let values = ["base", "ours", "theirs"]
         .into_iter()
-        .filter_map(|k| c.get(k).map(|v| (k, short(v))))
+        .filter_map(|k| c.get(k).map(|v| (k, v)))
+        .map(|(k, v)| match placed_at(c, v) {
+            Some(mm) => (k, (mm, short(v).1)),
+            None => (k, short(v)),
+        })
         .map(|(k, (s, f))| (k, s, f))
         .collect();
     let typed = choices
@@ -468,7 +494,7 @@ fn row(c: &Value) -> Row {
         kind,
         files,
         block,
-        board: c["concerns"]["board"].as_str().map(str::to_owned),
+        board,
         values,
         actions,
         typed,
@@ -711,6 +737,25 @@ pub(crate) mod tests {
     use super::*;
     use ryu_doc::error::Code;
     use serde_json::json;
+
+    /// #2159: a moved part's row names it and its board, reads in
+    /// millimetres, and has something to show.
+    #[test]
+    fn a_placements_row_names_its_part_in_millimetres() {
+        let r = rows(&json!({"conflicts": [{
+            "id": "boards/four/placements/a.r1.json#/at", "kind": "value", "cause": "both",
+            "message": "m", "files": ["boards/four/placements/a.r1.json"], "pointer": "/at",
+            "ours": [2_800_000, 3_000_000], "theirs": [3_200_000, 3_000_000],
+            "choices": ["ours", "theirs"], "repairs": [],
+            "concerns": {"board": "four", "refs": ["four:R1_A"]}}]}))
+        .remove(0);
+        assert_eq!(r.title, "value in four:R1_A");
+        assert_eq!(r.board.as_deref(), Some("four"));
+        assert!(r.showable());
+        let short: Vec<&str> = r.values.iter().map(|v| v.1.as_str()).collect();
+        assert_eq!(short, ["2.8, 3 mm", "3.2, 3 mm"]);
+        assert_eq!(r.values[0].2, "[2800000,3000000]");
+    }
 
     #[test]
     fn a_board_clash_row_names_its_board_and_plans_its_writes() {

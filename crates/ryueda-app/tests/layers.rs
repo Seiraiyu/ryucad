@@ -114,3 +114,122 @@ fn the_layer_bar_and_its_keys_step_through_the_copper_layers() {
         true
     );
 }
+
+/// #2155: a layer's colour is picked in its swatch's menu, which stays
+/// open meanwhile; a swatch under More the same.
+#[test]
+fn a_layers_colour_is_picked_in_its_swatchs_menu() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("layers-colour");
+    let mut h = opened(&root);
+    let colour =
+        |h: &Harness<'static, App>, l: &str| h.state().opened().unwrap().board_looks.of(l).colour;
+    for layer in ["copper.in1", "silk.top"] {
+        if layer == "silk.top" {
+            h.get_by_label("More").click();
+            h.run_steps(3);
+        }
+        assert_eq!(colour(&h, layer), None);
+        h.get_by_label(&format!("{layer} colour")).click();
+        h.run_steps(3);
+        // Red's slider and then Blue's, the menu still open.
+        let mut was = None;
+        for channel in ["Red", "Blue"] {
+            let label = h.query_all_by_label(channel).next().unwrap().rect();
+            let row = h
+                .query_all_by_role(egui::accesskit::Role::Slider)
+                .map(|n| n.rect())
+                .find(|r| (r.center().y - label.center().y).abs() < 4.0)
+                .unwrap();
+            let at = egui::pos2(row.left() + row.width() * 0.4, row.center().y);
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+            }
+            h.run_steps(2);
+            let now = colour(&h, layer);
+            assert!(now.is_some() && now != was, "{layer}: {was:?} to {now:?}");
+            was = now;
+        }
+        assert!(
+            h.query_all_by_label("Opacity").next().is_some(),
+            "the menu closed"
+        );
+        h.get_by_label("Board render's colour").click();
+        h.run_steps(3);
+        assert_eq!(colour(&h, layer), None);
+        assert!(
+            h.query_all_by_label("Opacity").next().is_none(),
+            "the menu stayed"
+        );
+    }
+}
+
+/// #2156: a pour's outline is its copper's edge alone: each stretch of it
+/// has copper on one side and none on the other, over the buck's own
+/// pours, whose pieces meet every 8 mm.
+#[test]
+fn a_pours_outline_has_no_seams() {
+    use ryueda_app::core::board::boundary;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("layers-outline");
+    let h = opened(&root);
+    let w = h.state().opened().unwrap();
+    let scene = w.board.as_ref().unwrap().scene.as_ref().unwrap();
+    // Whether `p` is on the copper of `rings` (even and odd crossings).
+    let inside = |rings: &[Vec<[i64; 2]>], p: [f64; 2]| {
+        let mut odd = false;
+        for r in rings {
+            for i in 0..r.len() {
+                let (a, b) = (r[i], r[(i + 1) % r.len()]);
+                let [ax, ay, bx, by] = [a[0], a[1], b[0], b[1]].map(|v| v as f64);
+                if (ay > p[1]) != (by > p[1]) && p[0] < (bx - ax) * (p[1] - ay) / (by - ay) + ax {
+                    odd = !odd;
+                }
+            }
+        }
+        odd
+    };
+    let (mut pieces, mut looked) = (0, 0);
+    for o in scene.owners.values().filter(|o| o.kind == "pour") {
+        for polys in o.layers.values() {
+            pieces = pieces.max(polys.len());
+            for [a, b] in boundary(polys) {
+                let d = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64];
+                let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                // Short chords of an arc prove nothing at this offset.
+                if len < 100_000.0 {
+                    continue;
+                }
+                let m = [
+                    (a[0] + b[0]) as f64 / 2.0 + 0.25,
+                    (a[1] + b[1]) as f64 / 2.0 + 0.25,
+                ];
+                let n = [-d[1] / len * 50.0, d[0] / len * 50.0];
+                let on = |s: f64| {
+                    let p = [m[0] + s * n[0], m[1] + s * n[1]];
+                    polys.iter().any(|poly| inside(poly, p))
+                };
+                assert!(
+                    on(1.0) != on(-1.0),
+                    "{}: a seam {a:?} to {b:?}",
+                    o.reference
+                );
+                looked += 1;
+            }
+        }
+    }
+    assert!(pieces > 1 && looked > 20, "{pieces} pieces, {looked} edges");
+}

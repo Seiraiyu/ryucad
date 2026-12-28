@@ -385,4 +385,65 @@ fn a_right_click_comments_on_what_is_under_it() {
         .expect("a draft");
     assert_eq!(d.pins, [json!({"ref": picked[0]})]);
     assert_eq!(d.kind, Some(Type::Comment));
+    // Typed at once: its box has the keyboard (#2161).
+    h.event(egui::Event::Text("too close".into()));
+    h.run_steps(2);
+    let text = &h
+        .state()
+        .opened()
+        .unwrap()
+        .comments
+        .draft
+        .as_ref()
+        .unwrap()
+        .text;
+    assert_eq!(text, "too close");
+}
+
+/// #2161: in a new window's default layout every button under a comment
+/// and an assumption, and the draft's, is whole within the window.
+#[test]
+fn the_buttons_wrap_to_the_tiles_default_width() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("comments-width");
+    let mut h = opened(&root);
+    h.set_size(egui::vec2(1280.0, 832.0));
+    for (id, kind) in [("q1", "request"), ("a1", "assumption")] {
+        agent(
+            &root,
+            "comment.add",
+            json!({"type": kind, "text": "is U1's thermal pad stitched enough?",
+                   "confirm": if kind == "assumption" { json!("a thermal test") } else { Value::Null },
+                   "pins": [{"ref": "buck:U1"}], "id": id}),
+        );
+    }
+    frames(&mut h, |a| a.opened().unwrap().comments.list.len() == 2);
+    h.state_mut()
+        .opened_mut()
+        .unwrap()
+        .comment_on(Type::Comment, &["buck:C7".to_owned()]);
+    h.run_steps(6);
+    for label in [
+        "Claim",
+        "Resolve",
+        "Confirm",
+        "Corrected",
+        "Reject",
+        "Reply",
+        "Post",
+        "Add area",
+        "Cancel",
+    ] {
+        let all: Vec<egui::Rect> = h
+            .query_all_by_role_and_label(egui::accesskit::Role::Button, label)
+            .map(|n| n.rect())
+            .collect();
+        assert!(!all.is_empty(), "{label} isn't there");
+        for r in all {
+            assert!(r.right() <= 1280.0, "{label} is cut off: {r:?}");
+        }
+    }
 }

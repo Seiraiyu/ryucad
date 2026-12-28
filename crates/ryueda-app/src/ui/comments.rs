@@ -143,20 +143,26 @@ fn composer(ui: &mut egui::Ui, w: &mut Window) {
         );
         ui.add(egui::Label::new(egui::RichText::new(label).monospace().small()).wrap());
     }
-    ui.add(
+    let text = ui.add(
         egui::TextEdit::multiline(&mut d.text)
+            .id(egui::Id::unique("comment draft"))
             .hint_text("What is it about?")
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
+    // A draft just begun is typed at once (#2161).
+    if std::mem::take(&mut w.comments.typing) {
+        text.request_focus();
+    }
     if d.kind == Some(Type::Assumption) {
         ui.add(
             egui::TextEdit::singleline(&mut d.confirm)
+                .id(egui::Id::unique("comment draft confirm"))
                 .hint_text("What would confirm it?")
                 .desired_width(f32::INFINITY),
         );
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button("Post").clicked() {
             post = true;
         }
@@ -279,6 +285,7 @@ fn actions(ui: &mut egui::Ui, w: &mut Window, c: &Comment, me: &str) {
     ui.horizontal(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut reply)
+                .id(egui::Id::unique(("comment reply", &id)))
                 .hint_text("Reply")
                 .desired_width(ui.available_width() - 60.0),
         );
@@ -304,6 +311,7 @@ fn actions(ui: &mut egui::Ui, w: &mut Window, c: &Comment, me: &str) {
             if c.kind != Type::Assumption {
                 ui.add(
                     egui::TextEdit::singleline(&mut note)
+                        .id(egui::Id::unique(("comment note", &id)))
                         .hint_text("Note")
                         .desired_width(120.0),
                 );
@@ -318,6 +326,7 @@ fn actions(ui: &mut egui::Ui, w: &mut Window, c: &Comment, me: &str) {
             } else {
                 ui.add(
                     egui::TextEdit::singleline(&mut note)
+                        .id(egui::Id::unique(("comment note", &id)))
                         .hint_text("Evidence")
                         .desired_width(120.0),
                 );
