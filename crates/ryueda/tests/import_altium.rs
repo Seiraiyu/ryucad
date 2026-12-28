@@ -284,18 +284,18 @@ fn the_owners_altium_projects_import() {
             count("/components/"),
             count("/placements/"),
             count("/tracks/"),
-            count("/vias/")
+            count("/vias/"),
+            count("/holes/")
         ),
-        (11, 11, 27, 2),
+        (11, 11, 27, 2, 2),
         "{r}"
     );
-    // The two vias of no net (mounting holes in the original) are said.
+    // The two vias of no net (mounting holes in the original) are board
+    // holes, and what they lose is said (ryueda 25.B).
     assert!(
-        r["notes"]["list"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["message"].as_str().unwrap().contains("vias on no net")),
+        r["notes"]["list"].as_array().unwrap().iter().any(|n| {
+            n["code"] == "import_ignored" && n["details"]["fields"][0] == "via.plating"
+        }),
         "{r}"
     );
     let name = r["name"].as_str().unwrap();
@@ -431,20 +431,39 @@ fn minimal_clean_matches_its_odb() {
         ],
     );
     assert_eq!(a["ok"], true, "{a}");
-    let left_out: usize = a["result"]["notes"]["list"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|n| n["details"]["item"] == "vias")
-        .filter_map(|n| n["details"]["count"].as_u64())
-        .sum::<u64>() as usize;
-    assert_eq!(left_out, 2, "the two vias of no net");
+    // The two vias of no net are as wide as their drills (43.3071 mil):
+    // Altium draws copper there that the drill takes whole, so their
+    // holes are kept, unplated, and it is said (ryueda 25.B).
+    let of_vias = |code: &str| -> Vec<&serde_json::Value> {
+        a["result"]["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|n| n["code"] == code && n["details"]["item"] == "vias")
+            .collect()
+    };
+    assert!(of_vias("import_dropped").is_empty(), "{a}");
+    let said = of_vias("import_ignored");
+    assert_eq!(said.len(), 1, "{a}");
+    assert_eq!(said[0]["details"]["count"], 2);
     let board = a["result"]["boards"][0].as_str().unwrap();
     let s = ryueda(
         &root,
         &["board", "show", board, "--pads", "--tracks", "--vias"],
     );
     let s = &s["result"];
+    // Where the ODB's drills are (0.2499999, 0.4377952 and 0.7055118 in).
+    let mut holes: Vec<serde_json::Value> =
+        std::fs::read_dir(root.join("boards").join(board).join("holes"))
+            .unwrap()
+            .map(|f| serde_json::from_slice(&std::fs::read(f.unwrap().path()).unwrap()).unwrap())
+            .collect();
+    holes.sort_by_key(|h: &serde_json::Value| h["at"][1].as_i64());
+    assert_eq!(holes.len(), 2);
+    for h in &holes {
+        assert_eq!(h["drill_nm"], 1_100_000);
+        assert!(h.get("plated").is_none(), "{h}");
+    }
     let mut ours: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
     for side in ["top", "bottom"] {
         let layer = format!("copper.{side}");
@@ -462,7 +481,7 @@ fn minimal_clean_matches_its_odb() {
             .filter(|t| t["layer"] == *layer)
             .map(|t| t["point_count"].as_u64().unwrap() as usize - 1)
             .sum();
-        ours.insert(side.to_owned(), (pads + vias + left_out, tracks, 0));
+        ours.insert(side.to_owned(), (pads + vias + holes.len(), tracks, 0));
     }
     assert_eq!(ours, odb_layers);
 }

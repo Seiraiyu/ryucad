@@ -1538,6 +1538,7 @@ fn free_copper(
     use super::pcblib::Prim;
     use crate::board::file::{Contour, Op, Track, Via};
     let (mut tracks, mut vias) = (Left::default(), Left::default());
+    let (mut ringless, mut one_side) = (0usize, 0usize);
     let net_name = |n: u16| {
         doc.nets
             .get(usize::from(n))
@@ -1690,7 +1691,34 @@ fn free_copper(
                 stack,
             } => {
                 let Some(n) = pre.net else {
-                    vias.add("no_net");
+                    let ends = [CopperLayer::Top, CopperLayer::Bottom];
+                    let own = nm(*diameter, r);
+                    let (by, unused) =
+                        via_stack(stack, own, &|id| layers.copper.get(&id).copied(), r);
+                    let through = [0, 1].map(|i| layers.copper.get(&span[i]) == Some(&ends[i]));
+                    // The prefix's tenting bits, top then bottom.
+                    let tented = [0x20, 0x40].map(|bit| pre.flags & bit != 0);
+                    let hole = crate::import::model::netless_via(
+                        [nm(c[0], r), nm(c[1], r)],
+                        nm(*hole, r),
+                        own,
+                        unused,
+                        tented,
+                    );
+                    match hole {
+                        Some(h) if through == [true; 2] && by.is_empty() => {
+                            ringless += usize::from(!h.plated);
+                            one_side += usize::from(h.plated && tented[0] != tented[1]);
+                            let key = Key::new(
+                                "hole",
+                                format!("via:{},{}:{}:{diameter}", c[0], c[1], h.drill_nm),
+                            );
+                            if b.holes.insert(key, (None, h)).is_some() {
+                                vias.add("duplicate");
+                            }
+                        }
+                        _ => vias.add("no_net"),
+                    }
                     continue;
                 };
                 let Some(nr) = refs.get(&n) else {
@@ -1754,6 +1782,18 @@ fn free_copper(
     }
     tracks.notes(source, "tracks", notes);
     vias.notes(source, "vias", notes);
+    for (count, field, why) in [
+        (ringless, "via.plating", crate::import::model::RINGLESS),
+        (one_side, "via.tenting", crate::import::model::ONE_SIDE),
+    ] {
+        if count > 0 {
+            notes.push(
+                Note::warning(Code::ImportIgnored, source, "vias", why)
+                    .with("fields", [field])
+                    .with("count", count),
+            );
+        }
+    }
 }
 
 /// A layer named in text (`TOP`, `MID3`, `BOTTOM`, `PLANE2`) as its u8 id.
@@ -2614,6 +2654,12 @@ pub fn map(
         && let Some(ring) = footprints
             .values()
             .filter_map(|(f, _)| super::pcblib::least_ring(f))
+            // A netless via's ring is judged as a plated hole's.
+            .chain(
+                b.holes
+                    .values()
+                    .filter_map(|(_, h)| Some((h.pad_nm? - h.drill_nm) / 2)),
+            )
             .min()
         && ring < b.preset.annular_ring_min_nm
     {
@@ -3470,6 +3516,113 @@ mod tests {
         assert_eq!(b.keepouts.len(), 3);
         assert_eq!(b.drawings.len(), 1);
         assert_eq!(b.drawings.values().next().unwrap().layer, "silk.top");
+    }
+
+    /// ryueda 25.B (#2052): a uniform through via of no net is a plated
+    /// hole under its own tenting (bit 0x20 the top, 0x40 the bottom: as
+    /// limesdr-usb's and gbpp's own mask Gerbers show); one no wider than
+    /// its drill is an unplated hole; a blind one and one of several
+    /// diameters are left out and said.
+    #[test]
+    fn a_through_via_of_no_net_is_a_hole() {
+        use crate::altium::pcblib::{Prefix, Prim, ViaStack};
+        let p = props(&[
+            ("LAYER1NEXT", "39"),
+            ("LAYER39NEXT", "32"),
+            ("PLANE1NETNAME", "GND"),
+            ("LAYER1DIELHEIGHT", "5mil"),
+            ("LAYER39DIELHEIGHT", "5mil"),
+        ]);
+        let layers = layers(&p, "b", &mut Vec::new(), &mut Rounding::default()).unwrap();
+        // Altium's 1e-4 mil: 50 mil wide, 28 mil drilled.
+        let via = |x: i32, flags: u16, diameter: i32, span: [u8; 2], stack: ViaStack| {
+            let prefix = Prefix {
+                layer: 74,
+                flags,
+                ..Prefix::default()
+            };
+            let via = Prim::Via {
+                c: [x * 1_000_000, 0],
+                diameter,
+                hole: 280_000,
+                span,
+                stack,
+            };
+            ("Vias6", x as usize, prefix, via)
+        };
+        let two = ViaStack {
+            mode: 1,
+            diameters: std::array::from_fn(|k| if k == 0 { 600_000 } else { 500_000 }),
+            ..Default::default()
+        };
+        let plain = ViaStack::default;
+        let doc = PcbDoc {
+            board: p,
+            prims: vec![
+                via(1, 0x0c, 500_000, [1, 32], plain()),
+                via(2, 0x6c, 500_000, [1, 32], plain()),
+                via(3, 0x2c, 500_000, [1, 32], plain()),
+                via(4, 0x6c, 280_000, [1, 32], plain()),
+                via(5, 0x6c, 500_000, [1, 39], plain()),
+                via(6, 0x6c, 500_000, [1, 32], two),
+                via(7, 0x6c, 500_000, [1, 32], plain()),
+                via(7, 0x6c, 500_000, [1, 32], plain()),
+            ],
+            ..PcbDoc::default()
+        };
+        let (mut b, mut notes) = (empty_board(), Vec::new());
+        free_copper(
+            &doc,
+            &layers,
+            &BTreeMap::new(),
+            &mut b,
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert!(b.vias.is_empty());
+        let mut holes: Vec<_> = b
+            .holes
+            .values()
+            .map(|(net, h)| {
+                assert!(net.is_none());
+                (h.at[0], h.drill_nm, h.pad_nm, h.plated, h.tented)
+            })
+            .collect();
+        holes.sort_unstable();
+        let ring = Some(1_270_000);
+        assert_eq!(
+            holes,
+            [
+                (2_540_000, 711_200, ring, true, false),
+                (5_080_000, 711_200, ring, true, true),
+                (7_620_000, 711_200, ring, true, true),
+                (10_160_000, 711_200, None, false, false),
+                (17_780_000, 711_200, ring, true, true),
+            ]
+        );
+        let said: Vec<_> = notes
+            .iter()
+            .map(|n| {
+                let d = &n.0.error.details;
+                (
+                    n.0.error.code,
+                    d["reason"].clone(),
+                    d["fields"].clone(),
+                    d["count"].clone(),
+                )
+            })
+            .collect();
+        use serde_json::{Value::Null, json};
+        assert_eq!(
+            said,
+            [
+                (Code::ImportDropped, json!("duplicate"), Null, json!(1)),
+                (Code::ImportDropped, json!("no_net"), Null, json!(2)),
+                (Code::ImportIgnored, Null, json!(["via.plating"]), json!(1)),
+                (Code::ImportIgnored, Null, json!(["via.tenting"]), json!(1)),
+            ]
+        );
     }
 
     /// #1814: board text keeps its own mirror. An unmirrored string on

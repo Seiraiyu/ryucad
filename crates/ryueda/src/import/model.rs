@@ -355,6 +355,35 @@ impl Import {
     }
 }
 
+/// Why a netless via's hole is said to differ from its via.
+pub const RINGLESS: &str = "a via of no net with no copper past its drill: an unplated hole (ryueda's plated hole has a ring)";
+pub const ONE_SIDE: &str = "a via of no net tented on one side: ryueda's hole is tented on both";
+
+/// A uniform through via of no net as a board hole (#2052, ryueda 25.B):
+/// plated, its ring under the mask where the via's was on either side
+/// (`tented`: front, back). One no wider than its drill leaves no copper,
+/// so its hole alone is kept, unplated ([`RINGLESS`]). `None` for a via
+/// with no drill.
+pub fn netless_via(
+    at: [i64; 2],
+    drill_nm: i64,
+    diameter_nm: i64,
+    unused: crate::footprint::Unused,
+    tented: [bool; 2],
+) -> Option<crate::board::file::Hole> {
+    let ring = diameter_nm > drill_nm;
+    (drill_nm > 0).then(|| crate::board::file::Hole {
+        at,
+        drill_nm,
+        plated: ring,
+        pad_nm: ring.then_some(diameter_nm),
+        net: None,
+        unused: if ring { unused } else { Default::default() },
+        tented: ring && (tented[0] || tented[1]),
+        mcad: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

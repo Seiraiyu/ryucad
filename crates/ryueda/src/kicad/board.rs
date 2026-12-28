@@ -795,37 +795,25 @@ pub fn map(
             && v.layers.0 == "F.Cu"
             && v.layers.1 == "B.Cu"
             && v.stack.iter().all(|(_, d)| *d == v.size)
-            && 0 < v.drill
-            && v.drill < v.size
+            && let tented = [0, 1].map(|i| v.tented[i].or(b.via_tented[i]).unwrap_or(true))
+            && let Some(h) =
+                crate::import::model::netless_via(v.at, v.drill, v.size, v.unused, tented)
         {
-            let [front, back] = [0, 1].map(|i| v.tented[i].or(b.via_tented[i]).unwrap_or(true));
-            if front != back {
+            let said = if !h.plated {
+                Some(("via.plating", crate::import::model::RINGLESS))
+            } else if tented[0] != tented[1] {
+                Some(("via.tenting", crate::import::model::ONE_SIDE))
+            } else {
+                None
+            };
+            if let Some((field, why)) = said {
                 notes.push(
-                    Note::warning(
-                        Code::ImportIgnored,
-                        src,
-                        &v.uuid,
-                        "a via of no net tented on one side: ryueda's hole is tented on both",
-                    )
-                    .with("fields", ["via.tenting"]),
+                    Note::warning(Code::ImportIgnored, src, &v.uuid, why).with("fields", [field]),
                 );
             }
-            board.holes.insert(
-                Key::new("hole", v.uuid.clone()),
-                (
-                    None,
-                    Hole {
-                        mcad: None,
-                        at: v.at,
-                        drill_nm: v.drill,
-                        plated: true,
-                        pad_nm: Some(v.size),
-                        net: None,
-                        unused: v.unused,
-                        tented: front || back,
-                    },
-                ),
-            );
+            board
+                .holes
+                .insert(Key::new("hole", v.uuid.clone()), (None, h));
             continue;
         }
         let Some(r) = b.net_name(&v.net).and_then(|nm| net_ref(&nm)) else {
@@ -1830,6 +1818,19 @@ mod tests {
             .filter(|n| n.0.error.details["fields"] == serde_json::json!(["via.tenting"]))
             .count();
         assert_eq!(one_side, 2, "{notes:?}");
+        // As wide as its drill: no copper is left, and the hole is kept.
+        let (b, _, _, notes) = map_items(
+            &one_sheet(),
+            r#"(via (at 5 6) (size 0.4) (drill 0.4) (layers "F.Cu" "B.Cu") (net 0) (uuid "w"))"#,
+        )
+        .unwrap();
+        let (_, h) = &b.holes[&Key::new("hole", "w")];
+        assert_eq!((h.plated, h.pad_nm, h.drill_nm), (false, None, 400_000));
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.0.error.details["fields"] == serde_json::json!(["via.plating"]))
+        );
     }
 
     #[test]
@@ -1839,7 +1840,7 @@ mod tests {
             (via micro (at 6 6) (size 0.5) (drill 0.2) (layers "F.Cu" "In1.Cu") (net 0) (uuid "b"))
             (via (at 7 6) (size 0.5) (drill 0.2) (layers "F.Cu" "In1.Cu") (net 0) (uuid "c"))
             (via (at 8 6) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (padstack (mode front_inner_back) (layer "Inner" (size 0.4)) (layer "B.Cu" (size 0.5))) (net 0) (uuid "d"))
-            (via (at 9 6) (size 0.2) (drill 0.2) (layers "F.Cu" "B.Cu") (net 0) (uuid "e"))
+            (via (at 9 6) (size 0.5) (layers "F.Cu" "B.Cu") (net 0) (uuid "e"))
             (via (at 9 7) (size 0.5) (drill 0.2) (layers "F.Cu" "B.Cu") (net "Lost") (uuid "f"))"#;
         let (b, _, _, notes) = map_on(
             &one_sheet(),
