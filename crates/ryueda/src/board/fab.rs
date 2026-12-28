@@ -792,6 +792,19 @@ mod tests {
         assert!(g.contains("%TA.AperFunction,NonConductor*%"), "{g}");
     }
 
+    /// ryueda 25.B: a board drawing's copper is of no net and no part.
+    #[test]
+    fn a_copper_drawing_is_non_conductor_copper_of_no_part() {
+        let mut s = routed();
+        let before = copper("b", &s, 0).len();
+        s.copper_drawing("d1", 0, (5_000_000, 5_000_000), (200_000, 200_000));
+        let items = copper("b", &s, 0);
+        assert_eq!(items.len(), before + 1);
+        let i = items.last().unwrap();
+        assert_eq!(i.function.as_deref(), Some("NonConductor"));
+        assert!(i.net.is_none() && i.pad.is_none() && i.component.is_none());
+    }
+
     #[test]
     fn drills_split_by_plating_with_their_functions() {
         let s = routed();

@@ -314,7 +314,7 @@ pub fn select(f: &Facts, owners: &[Owner], q: &Query) -> Result<Vec<(String, Kin
 /// never those owners themselves: each matched owner's copper pieces
 /// asked of the copper index (`near_body`: exact, an uncertain distance
 /// counted as within). Owners with no copper (parts' courtyards, holes,
-/// drawings, keepouts) neither reach nor are reached.
+/// drawings off copper, keepouts) neither reach nor are reached.
 fn reach(f: &Facts, owners: &[Owner], d: i64, of: &Query) -> Result<BTreeSet<String>> {
     let from: BTreeSet<String> = select(f, owners, of)?.into_iter().map(|(r, _)| r).collect();
     if from.is_empty() {
