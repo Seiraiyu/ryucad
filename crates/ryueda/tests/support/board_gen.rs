@@ -1300,6 +1300,71 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
         .collect()
 }
 
+/// Copper of no net and holes of ryueda 25.B on board `b`: a drawing on
+/// copper `layer` near `(x, y)` (a line, a filled box or a text), or a
+/// plated hole there with a ring, a tented ring or no ring; or one of
+/// either taken away. IDs are few, so a drawing is often another's edit.
+pub fn unnetted(
+    files: &mut BTreeMap<String, Vec<u8>>,
+    b: &str,
+    (x, y): (i64, i64),
+    layer: &str,
+    r: &mut u64,
+) {
+    let (x, y) = (
+        x + (next(r) % (2 * MM) as u64) as i64 - MM,
+        y + (next(r) % (2 * MM) as u64) as i64 - MM,
+    );
+    let kind = next(r) % 6;
+    let (dir, id) = if kind < 3 {
+        ("drawings", "art")
+    } else {
+        ("holes", "bore")
+    };
+    let path = format!("boards/{b}/{dir}/{id}{}.json", next(r) % 3);
+    if files.contains_key(&path) && next(r).is_multiple_of(3) {
+        files.remove(&path);
+        return;
+    }
+    let (kind_of, format, mut v) = match kind {
+        0 => (
+            "ryueda.board-drawing",
+            1,
+            json!({"type": "line", "start": [x, y],
+            "end": [x + 2 * MM, y + MM], "width_nm": 200 * UM}),
+        ),
+        1 => (
+            "ryueda.board-drawing",
+            1,
+            json!({"type": "rect", "start": [x, y],
+            "end": [x + 2 * MM, y + MM], "fill": true, "width_nm": 0}),
+        ),
+        2 => (
+            "ryueda.board-drawing",
+            1,
+            json!({"type": "text", "at": [x, y], "text": "HO",
+            "size_nm": [MM, MM], "thickness_nm": 150 * UM}),
+        ),
+        3 => ("ryueda.hole", 3, json!({"pad_nm": 900 * UM})),
+        4 => (
+            "ryueda.hole",
+            4,
+            json!({"pad_nm": 900 * UM, "tented": true}),
+        ),
+        _ => ("ryueda.hole", 4, json!({})),
+    };
+    if kind < 3 {
+        v["layer"] = json!(layer);
+    } else {
+        v["at"] = json!([x, y]);
+        v["drill_nm"] = json!(500 * UM);
+        v["plated"] = json!(true);
+    }
+    v["kind"] = json!(kind_of);
+    v["format"] = json!(format);
+    files.insert(path, ryueda::canonical::to_string(&v).into_bytes());
+}
+
 /// One seeded edit of a generated board's files (ryueda 7.E): `kind`
 /// picks a track added (0), moved (1) or removed (2), a part moved (3) or
 /// turned (4), a via added or removed (5), or a pour added or its least
@@ -1325,7 +1390,10 @@ fn under(files: &BTreeMap<String, Vec<u8>>, folder: &str) -> Vec<String> {
 /// asked for by name): a hole put on a track or a part, or taken away; a
 /// stackup's core made thicker; the board's rules or its lint settings
 /// changed; or a pour's, placement's, track's or the rules' file deleted by
-/// hand. Nothing to edit leaves the files as they are.
+/// hand. Or ryueda 25.B's copper of no net (18, likewise by name): a
+/// drawing put on a copper layer over a track or a part, moved there or
+/// deleted; or a plated hole added with a ring, a tented ring or none, or
+/// deleted. Nothing to edit leaves the files as they are.
 pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut u64) {
     let pick = |v: &[String], r: &mut u64| -> Option<String> {
         (!v.is_empty()).then(|| v[(next(r) % v.len() as u64) as usize].clone())
@@ -1611,6 +1679,21 @@ pub fn edit(files: &mut BTreeMap<String, Vec<u8>>, s: &Spec, kind: u64, r: &mut 
             v.as_object_mut().unwrap().remove("format");
             v.as_object_mut().unwrap().remove("kind");
             put_in(files, &t, "ryueda.track", v);
+        }
+        18 => {
+            let at = if next(r).is_multiple_of(2) {
+                pick(&tracks, r).map(|t| json_of(files, &t)["points"][0].clone())
+            } else {
+                pick(&under(files, "placements"), r).map(|p| json_of(files, &p)["at"].clone())
+            };
+            let Some(at) = at else { return };
+            let (x, y) = (at[0].as_i64().unwrap(), at[1].as_i64().unwrap());
+            let layer = match next(r) % s.layers.max(2) as u64 {
+                0 => "copper.top".to_owned(),
+                l if l + 1 == s.layers.max(2) as u64 => "copper.bottom".to_owned(),
+                l => format!("copper.in{l}"),
+            };
+            unnetted(files, "main", (x, y), &layer, r);
         }
         17 => {
             let bare = |mut v: Value| {

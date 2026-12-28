@@ -67,6 +67,8 @@ pub struct Via {
     /// Its own filling and capping, where it says either (KiCad 9's
     /// IPC-4761 protection; ryueda 23.C): both `yes` is protected.
     pub protected: Option<bool>,
+    /// Its own tenting, front and back, where it says (ryueda 25.B).
+    pub tented: [Option<bool>; 2],
 }
 
 /// A zone: a copper pour, or a rule area (`keepout`).
@@ -105,6 +107,10 @@ pub struct Pcb {
     /// KiCad 9's setup: every via filled and capped (`filling yes`,
     /// `capping yes`; ryueda 23.C).
     pub via_protected: bool,
+    /// The setup's via tenting, front and back (ryueda 25.B): KiCad 9's
+    /// `tenting`, else the plot options' `viasonmask`; tented where
+    /// neither says.
+    pub via_tented: [Option<bool>; 2],
     pub nets: BTreeMap<u32, String>,
     /// Footprints as read, for the footprint reader.
     pub footprints: Vec<Sexpr>,
@@ -159,6 +165,20 @@ fn yes_no(node: &Sexpr, head: &str) -> Option<bool> {
         Some("no") => Some(false),
         _ => None,
     }
+}
+
+/// `tenting`'s sides, front then back: KiCad 9's `(tenting front back)`,
+/// `(tenting none)`, or KiCad 10's `(tenting (front yes) (back no))`. A
+/// side is `None` where it is left to the board (ryueda 25.B).
+fn tenting(node: &Sexpr) -> [Option<bool>; 2] {
+    let Some(t) = node.child("tenting") else {
+        return [None, None];
+    };
+    ["front", "back"].map(|side| match t.child(side) {
+        Some(_) => yes_no(t, side),
+        None if t.items().iter().any(|i| i.head().is_some()) => None,
+        None => Some(t.items().iter().any(|i| i.text() == Some(side))),
+    })
 }
 
 fn text_of(node: &Sexpr, name: &str) -> Option<String> {
@@ -387,6 +407,15 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
                 b.pad_to_paste = mm_of(node, "pad_to_paste_clearance", &mut notes)?;
                 b.via_protected =
                     yes_no(node, "filling") == Some(true) && yes_no(node, "capping") == Some(true);
+                b.via_tented = tenting(node);
+                // Before KiCad 9: vias plotted on the mask are open.
+                if b.via_tented == [None, None]
+                    && let Some(open) = node
+                        .child("pcbplotparams")
+                        .and_then(|p| text_of(p, "viasonmask"))
+                {
+                    b.via_tented = [Some(!matches!(open.as_str(), "yes" | "true")); 2];
+                }
             }
             "net" => {
                 let n: u32 = node
@@ -461,6 +490,7 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
                         (None, None) => None,
                         (f, c) => Some(f == Some(true) && c == Some(true)),
                     },
+                    tented: tenting(node),
                     uuid: uuid(node),
                     at: point_of(node, "at", &mut notes)?,
                     size: mm_of(node, "size", &mut notes)?.unwrap_or(0),
@@ -493,6 +523,32 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 25.B: the board's via tenting in each file's words.
+    #[test]
+    fn the_setups_via_tenting_is_read() {
+        let read_setup = |s: &str| {
+            read(&format!("(kicad_pcb (version 20241229) (setup {s}))"))
+                .unwrap()
+                .0
+                .via_tented
+        };
+        let (y, n) = (Some(true), Some(false));
+        for (text, want) in [
+            ("", [None, None]),
+            ("(tenting front back)", [y, y]),
+            ("(tenting none)", [n, n]),
+            ("(tenting (front yes) (back no))", [y, n]),
+            ("(pcbplotparams (viasonmask false))", [y, y]),
+            ("(pcbplotparams (viasonmask yes))", [n, n]),
+            (
+                "(tenting front back) (pcbplotparams (viasonmask yes))",
+                [y, y],
+            ),
+        ] {
+            assert_eq!(read_setup(text), want, "{text}");
+        }
+    }
 
     const BOARD: &str = r#"(kicad_pcb (version 20241229) (generator "pcbnew")
       (general (thickness 1.6))

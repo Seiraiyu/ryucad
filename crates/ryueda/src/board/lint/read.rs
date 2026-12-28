@@ -16,10 +16,11 @@
 //!   starts, which its farthest pour or pad sets ([`Read::origins`]); and
 //!   whether a via near its ground pad is joined to it, by the vias whose
 //!   island changed (scope's references, asked of each loop's vias).
-//! - `pcb_offaxis_entry`: its track and pad, and their rooms (scope: a
-//!   room's own edit judges the board whole); thresholds and rules
-//!   (`rules_key`); whether the pad lies `in_pour`, when a rule's scope asks
-//!   ([`Read::facts`]).
+//! - `pcb_offaxis_entry`: its track and pad (scope, by reference);
+//!   thresholds, rules and the part's class and library data (`rules_key`).
+//!   The entry rule is asked of `drc::pad_subject`, which names no room and
+//!   no `in_pour`, so what holds the pad is no input. If it comes to name
+//!   them, DRC's own `smd_entry` goes stale with this rule.
 //! - `pcb_designator_far`: its part's designator and courtyard, one piece
 //!   (scope, by reference); the designator's text and the threshold
 //!   (`rules_key`).
@@ -33,7 +34,6 @@
 //! read something else adds it to one of the three.
 
 use super::super::picmd::Served;
-use super::super::rules::ItemFacts;
 use crate::error::Code;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
@@ -46,7 +46,6 @@ pub(crate) type Origins = BTreeMap<String, Vec<Option<(i64, i64)>>>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Read {
     pub(crate) served: Arc<Vec<Served>>,
-    pub(crate) facts: Arc<ItemFacts>,
     pub(crate) origins: Origins,
 }
 
@@ -61,7 +60,6 @@ pub(crate) struct Compared {
     pub(crate) origins: OnceLock<Origins>,
     idiom_apart: OnceLock<BTreeSet<String>>,
     decap_far: OnceLock<BTreeSet<String>>,
-    offaxis_entry: OnceLock<BTreeSet<String>>,
 }
 
 impl Compared {
@@ -77,7 +75,6 @@ impl Compared {
         match code {
             Code::PcbIdiomApart => Some(&self.idiom_apart),
             Code::PcbDecapFar => Some(&self.decap_far),
-            Code::PcbOffaxisEntry => Some(&self.offaxis_entry),
             _ => None,
         }
     }

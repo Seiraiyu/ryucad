@@ -635,6 +635,12 @@ fn attributes(f: &mut Footprint, node: &Sexpr, notes: &mut Notes) {
     }
 }
 
+/// A text as KiCad draws it: a line break that ends it starts no line of
+/// its own (lpddr4-test-board's "LPDDR4 Test Board\\n" is one line).
+pub(crate) fn drawn_text(text: &str) -> &str {
+    text.strip_suffix('\n').unwrap_or(text)
+}
+
 /// A user text `(fp_text user …)`: `None` off any equivalent layer.
 pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphic>> {
     let Some(fl) = field(node, notes)? else {
@@ -643,7 +649,7 @@ pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphi
     Ok(Some(Graphic {
         layer: fl.layer,
         shape: Shape::Text {
-            text: node.arg(1, "the text")?.to_owned(),
+            text: drawn_text(node.arg(1, "the text")?).to_owned(),
             at: fl.at,
             rotation_mdeg: fl.rotation_mdeg,
             size_nm: fl.size_nm,

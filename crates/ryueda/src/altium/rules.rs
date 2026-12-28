@@ -1054,6 +1054,10 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
             }
         }
     }
+    for (_, h) in b.holes.values() {
+        p.drill_min_nm = p.drill_min_nm.min(h.drill_nm);
+        p.drill_max_nm = p.drill_max_nm.max(h.drill_nm);
+    }
     for (_, v) in b.vias.values() {
         p.drill_min_nm = p.drill_min_nm.min(v.drill_nm);
         p.drill_max_nm = p.drill_max_nm.max(v.drill_nm);

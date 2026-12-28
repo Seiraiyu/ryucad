@@ -1728,9 +1728,12 @@ pub enum Request {
         /// A plated hole's ring where nothing of its net connects (#1382).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unused: Option<String>,
+        /// A plated hole's ring under the mask (ryueda 25.B).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tented: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
-        /// `[{at, drill, plated?, pad?, net?, unused?, id?}]`, or one alone.
+        /// `[{at, drill, plated?, pad?, net?, unused?, tented?, id?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::HoleAsk>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1896,7 +1899,7 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
-    /// Text on a non-copper layer, centred on `at`, mirrored on a bottom layer.
+    /// Text on one layer, centred on `at`, mirrored on a bottom layer.
     #[serde(rename = "board.text.add")]
     BoardTextAdd {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]

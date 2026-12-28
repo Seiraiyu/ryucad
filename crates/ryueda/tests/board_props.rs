@@ -1735,6 +1735,8 @@ fn live_equals_a_rebuild_after_every_edit() {
     let mut seen_16g = std::collections::BTreeMap::new();
     // And 16.H's: board lint's, those an edit judges in part.
     let mut seen_16h = std::collections::BTreeMap::new();
+    // How the edits of 25.B's copper drawings and holes went.
+    let mut unnetted = std::collections::BTreeMap::new();
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     for seed in 0..16u64 {
         // Half the seeds under inert scoped rules (ryueda 16.A), so live
@@ -2034,6 +2036,42 @@ fn live_equals_a_rebuild_after_every_edit() {
                     );
                 }
             }
+            // And ryueda 25.B's copper of no net: drawings on copper, and
+            // plated holes tented or with no ring, taken back likewise.
+            if step % 4 == 0 {
+                let kept = files.clone();
+                let mut ru = r ^ 0x756e_6e65;
+                for k in 0..4 {
+                    let before = files.clone();
+                    if k < 3 {
+                        board_gen::edit(&mut files, &spec, 18, &mut ru);
+                    } else {
+                        files = kept.clone();
+                    }
+                    let p = carry(&carried, &before, &files, &Default::default());
+                    carried = p.clone();
+                    let b = &p.boards[&id];
+                    // Each such file is one the board takes.
+                    let own = |f: &ryueda::fault::Fault| {
+                        let at = f.error.details["path"].as_str().unwrap_or("").to_owned();
+                        at.contains("/drawings/art") || at.contains("/holes/bore")
+                    };
+                    assert!(!b.faults().iter().any(own), "{:?}", b.faults());
+                    let how = live.update(&p, b).unwrap();
+                    let has = |d: &str| files.keys().any(|f| f.contains(d));
+                    for d in ["/drawings/art", "/holes/bore"] {
+                        *unnetted.entry((d, format!("{how:?}"))).or_insert(0) +=
+                            usize::from(has(d));
+                    }
+                    let fresh = ryueda::board::drc::check(&p, b).unwrap();
+                    last = said(&fresh);
+                    assert_eq!(
+                        said(live.check()),
+                        last,
+                        "seed {seed} step {step}: copper of no net {k}"
+                    );
+                }
+            }
             // ryueda 15.B: every fourth step, a via's or track's net
             // changed alone (the claim-only path), on a stream of its own
             // so the sequences above are as they were.
@@ -2067,6 +2105,11 @@ fn live_equals_a_rebuild_after_every_edit() {
     println!("16.F codes after edits: {seen_16f:?}, vias cut under vias_max: {vias_cut_under_max}");
     println!("16.G codes after edits: {seen_16g:?}");
     println!("16.H codes after edits: {seen_16h:?}");
+    println!("25.B's copper of no net after edits: {unnetted:?}");
+    for d in ["/drawings/art", "/holes/bore"] {
+        let n = unnetted.get(&(d, "Edited".to_owned())).copied();
+        assert!(n.is_some_and(|n| n > 0), "no {d} edited live: {unnetted:?}");
+    }
     for code in [
         Code::PcbDetour,
         Code::PcbBends,
@@ -3534,7 +3577,8 @@ fn rewire(files: &mut std::collections::BTreeMap<String, Vec<u8>>, r: &mut u64) 
 
 /// One seeded edit of the buck's board that moves what a kept lint rule
 /// reads from afar (ryueda 16.H): a part or a via moved, a track gone, or a
-/// pour's outline shifted, grown at a corner or deleted.
+/// pour's outline shifted, grown at a corner or deleted; or ryueda 25.B's
+/// copper drawings and holes, added, moved or taken away.
 fn rearrange(files: &mut std::collections::BTreeMap<String, Vec<u8>>, r: &mut u64) {
     use serde_json::{Value, json};
     const MM: i64 = 1_000_000;
@@ -3547,7 +3591,17 @@ fn rearrange(files: &mut std::collections::BTreeMap<String, Vec<u8>>, r: &mut u6
             .collect()
     };
     let by = |r: &mut u64| (board_gen::next(r) % (4 * MM) as u64) as i64 - 2 * MM;
-    let kind = board_gen::next(r) % 7;
+    let kind = board_gen::next(r) % 9;
+    if kind > 6 {
+        let at = (
+            (board_gen::next(r) % (30 * MM) as u64) as i64,
+            (board_gen::next(r) % (15 * MM) as u64) as i64,
+        );
+        let on = ["copper.top", "copper.in1", "copper.in2", "copper.bottom"];
+        let layer = on[(board_gen::next(r) % 4) as usize];
+        board_gen::unnetted(files, buck_board::BOARD, at, layer, r);
+        return;
+    }
     let from = of(match kind {
         0 | 1 => "placements",
         2 => "vias",
@@ -3589,7 +3643,7 @@ fn rearrange(files: &mut std::collections::BTreeMap<String, Vec<u8>>, r: &mut u6
 /// rewired, not only after the board is edited. What part serves which pin
 /// (`picmd::served`) turns on the schematic's idioms, which an edit moves
 /// with nothing about the parts a kept finding names; a net's farthest pad
-/// or pour moves its PI mesh; a pour moves what lies `in_pour`. The buck,
+/// or pour moves its PI mesh. The buck,
 /// under thresholds low enough that most of its idioms are findings, its
 /// design rewired, its board rearranged and either undone, in seeded turns.
 #[test]
@@ -3618,19 +3672,6 @@ fn live_equals_a_rebuild_after_the_design_is_rewired() {
                     "pcb_offaxis_entry": {"off_max_mdeg": 1_000},
                     "pcb_designator_far": {"reach_nm": 0},
                 },
-            }))
-            .into_bytes(),
-        );
-        let entry = |angle: &str| json!({"sides": "any", "corners": "allow", "angle": angle});
-        files.insert(
-            format!("boards/{}/rules.json", buck_board::BOARD),
-            ryueda::canonical::to_string(&json!({
-                "format": 1,
-                "kind": "ryueda.board-rules",
-                "defaults": {"smd_entry": entry("any")},
-                "scoped": {"poured": {
-                    "priority": 1, "scope": {"in_pour": true}, "set": {"smd_entry": entry("axis")},
-                }},
             }))
             .into_bytes(),
         );
@@ -3724,9 +3765,9 @@ fn live_equals_a_rebuild_after_the_design_is_rewired() {
 
 /// The three things a kept lint rule reads that no edit's scope holds
 /// (`board::lint::read`), each moved with nothing dirty that a finding
-/// names: which part serves which pin (the review's own case), where a
-/// net's PI mesh starts, and whether a pad lies in a pour. The kept lint is
-/// a rebuild's after each, and each does move a finding.
+/// names: which part serves which pin (the review's own case), and where a
+/// net's PI mesh starts. The kept lint is a rebuild's after each, and each
+/// does move a finding.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "release only: whole checks of the buck")]
 fn what_a_kept_lint_rule_reads_from_afar_is_judged_again() {
@@ -3736,13 +3777,13 @@ fn what_a_kept_lint_rule_reads_from_afar_is_judged_again() {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures/buck-board");
     let id = ryueda::id::Id::parse(buck_board::BOARD, "board").unwrap();
     let on = |f: &str| format!("boards/{}/{f}.json", buck_board::BOARD);
-    let square = |at: i64, side: i64| {
+    let square = |[x0, y0]: [i64; 2], side: i64| {
         let line = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
-        let to = at + side;
-        json!({"start": [at, at], "edges": [line(to, at), line(to, to), line(at, to), line(at, at)]})
+        let (x1, y1) = (x0 + side, y0 + side);
+        json!({"start": [x0, y0], "edges": [line(x1, y0), line(x1, y1), line(x0, y1), line(x0, y0)]})
     };
     type Edit<'a> = &'a dyn Fn(&mut dyn FnMut(&str, &dyn Fn(&mut Value)));
-    let cases: [(Code, Value, Value, Edit); 3] = [
+    let cases: [(Code, Value, Value, Edit); 2] = [
         // R9's far pin opened: R7 and R8 serve other pins than they did.
         (
             Code::PcbIdiomApart,
@@ -3754,38 +3795,18 @@ fn what_a_kept_lint_rule_reads_from_afar_is_judged_again() {
                 });
             },
         ),
-        // A small pour of 5 V in the far corner, 30 um off the mesh's cells.
+        // A small pour of 5 V in the far corner, below every other, 30 um off
+        // the mesh's cells. The copper marks its tiles (8 mm), which the
+        // loops' windows stay clear of.
         (
             Code::PcbDecapFar,
             json!({"params": {"pcb_decap_far": {"loop_max_nm": 1_000_000}}}),
-            json!({"defaults": {"decoupling_loop_max_nm": 5_000_000}}),
+            json!({"defaults": {"pi": {"decoupling_loop_max_nm": 5_000_000}}}),
             &|put| {
                 put(&on("pours/far"), &|v| {
                     *v = json!({"format": 1, "kind": "ryueda.pour", "layer": "top",
-                        "net": "rail:v5v", "priority": 3, "contour": square(530_000, 1_000_000)});
-                });
-            },
-        ),
-        // PH's pour drawn back from C7's pad, which it held whole.
-        (
-            Code::PcbOffaxisEntry,
-            json!({"params": {"pcb_offaxis_entry": {"off_max_mdeg": 1_000}}}),
-            json!({
-                "defaults": {"smd_entry": {"sides": "any", "corners": "allow", "angle": "any"}},
-                "scoped": {"poured": {"priority": 1, "scope": {"in_pour": true},
-                    "set": {"smd_entry": {"sides": "any", "corners": "allow", "angle": "axis"}}}},
-            }),
-            &|put| {
-                put(&on("pours/ph_top"), &|v| {
-                    let back = |p: &mut Value| {
-                        if p[0] == 14_300_000 {
-                            p[0] = json!(14_500_000);
-                        }
-                    };
-                    back(&mut v["contour"]["start"]);
-                    for e in v["contour"]["edges"].as_array_mut().unwrap() {
-                        back(&mut e["to"]);
-                    }
+                        "net": "rail:v5v", "priority": 3, "islands": "keep",
+                        "contour": square([30_430_000, 530_000], 1_000_000)});
                 });
             },
         ),
@@ -3816,10 +3837,6 @@ fn what_a_kept_lint_rule_reads_from_afar_is_judged_again() {
             )
         });
         put(&on("rules"), &|v| with(v, &rules, "ryueda.board-rules", 1));
-        put(&on("tracks/askew"), &|v| {
-            *v = json!({"format": 1, "kind": "ryueda.track", "layer": "top", "net": "ph",
-                "points": [[14_775_000, 12_300_000], [16_500_000, 12_800_000]], "width_nm": 250_000});
-        });
         let load = || {
             let p = ryueda::project::Project::load(&root).unwrap();
             assert!(p.faults().iter().all(|f| !f.is_error()), "{:?}", p.faults());

@@ -867,7 +867,8 @@ impl Regions {
         for cy in &s.courtyards {
             add(&cy.owner, &cy.occurrence);
         }
-        for p in &s.pads {
+        // A board hole's ring is a pad of no part.
+        for p in s.pads.iter().filter(|p| p.hole.is_none()) {
             if let Some((owner, _)) = p.reference.rsplit_once('/') {
                 add(owner, &p.occurrence);
             }
@@ -1146,6 +1147,7 @@ impl Sums {
             .chain(
                 s.pads
                     .iter()
+                    .filter(|p| p.hole.is_none())
                     .filter_map(|p| p.reference.rsplit_once('/').map(|x| x.0)),
             )
             .collect();
@@ -1477,5 +1479,40 @@ mod tests {
         for f in &c.findings {
             assert!(!is_lint(f.code), "DRC's findings hold no lint: {f:?}");
         }
+    }
+
+    /// A plated hole's ring is a pad of no part, with a ring, tented or
+    /// without one (ryueda 25.B): it neither spreads the score further nor
+    /// makes a block of its own.
+    #[test]
+    fn a_boards_holes_are_no_parts() {
+        use crate::board::shapes::tests::{placed, placed_with};
+        let hole = |id: &str, x: i64, more: &str| {
+            (
+                format!("boards/b/holes/{id}.json"),
+                format!(
+                    r#"{{"at":[{x},40000000],"drill_nm":600000,"format":4,"kind":"ryueda.hole","plated":true{more}}}"#
+                ),
+            )
+        };
+        let (_d, p, id) = placed();
+        let bare = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let (_d, p, id) = placed_with(&[
+            hole("ring", 10_000_000, r#","pad_nm":1000000"#),
+            hole("tented", 20_000_000, r#","pad_nm":1000000,"tented":true"#),
+            hole("bare", 30_000_000, ""),
+        ]);
+        let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        assert_eq!(c.shapes.pads.iter().filter(|p| p.hole.is_some()).count(), 2);
+        let (was, now) = (Regions::of(&bare), Regions::of(&c));
+        assert_eq!(was.parts, now.parts);
+        assert_eq!(was.regions, now.regions);
+        let l = lint(&c, &Prefs::default(), &now);
+        assert_eq!(l.score.parts, was.parts.len());
+        assert_eq!(
+            Sums::of(&c, &Prefs::default()).score.parts,
+            l.score.parts,
+            "a write's sum counts them alike"
+        );
     }
 }

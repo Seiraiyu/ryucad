@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 /// tracks that leaves it, where the scope holds the pad or the track.
 pub fn judge(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
     let mut out = Vec::new();
-    entries(s, board, scope, &BTreeSet::new(), |pd, t, e, refs| {
+    entries(s, board, scope, |pd, t, e, refs| {
         scope.judging();
         let layer = format!("copper.{}", t.layer.short());
         let subject = super::drc::pad_subject(rules, pd, &layer);
@@ -34,13 +34,12 @@ pub(crate) fn entry_ruled(rules: &Rules, pd: &PadInfo, t: &TrackInfo, e: &Entry)
 }
 
 /// Every entry of a track into an SMD pad of its net, where the scope
-/// holds the pad or the track, or `again` the pad, given with the two's
-/// references (the track's first).
+/// holds the pad or the track, given with the two's references (the
+/// track's first).
 pub(crate) fn entries(
     s: &BoardShapes,
     board: &str,
     scope: &Scope,
-    again: &BTreeSet<String>,
     mut each: impl FnMut(&PadInfo, &TrackInfo, &Entry, &[String]),
 ) {
     // Asked of the few pads a track is near.
@@ -81,8 +80,7 @@ pub(crate) fn entries(
         if pd.inner || (pd.top && pd.bottom) {
             continue;
         }
-        let again = again.contains(&pd.reference);
-        let mut ks: Vec<usize> = if !all && (again || scope.reference(&pd.reference)) {
+        let mut ks: Vec<usize> = if !all && scope.reference(&pd.reference) {
             (0..s.tracks.len()).collect()
         } else {
             // The frame's every point lies within its half sides' sum of its
@@ -124,7 +122,7 @@ pub(crate) fn entries(
             }
             let tref = format!("{board}:track/{}", t.id);
             let refs = vec![tref, pd.reference.clone()];
-            if !again && !scope.any(&refs) {
+            if !scope.any(&refs) {
                 continue;
             }
             let Some(e) = pad_frame::entry(pd, t) else {
@@ -878,5 +876,63 @@ mod tests {
         let f = judged(&[(5 * MM, 5_200_000), (6_732_051, 6_200_000)]);
         assert_eq!(f.len(), 1, "{f:?}");
         assert_eq!(f[0].details["side"], "round");
+    }
+
+    /// ryueda 25.B (#2053): a grid jog in or near a pad's middle leaves it
+    /// on the normal, to 1 µm; anything a reviewer would see does not.
+    #[test]
+    fn a_grid_jog_enters_on_the_normal() {
+        let r = rules_of(
+            r#"{"defaults":{"smd_entry":{"sides":"any","corners":"allow","angle":"axis"}}}"#,
+        );
+        let (cx, cy) = (10 * MM, 10 * MM);
+        // Tracks in the pad's own frame, from its centre.
+        let judged = |round: bool, turned: i64, track: &[(i64, i64)]| {
+            let mut s = board(20 * MM, 20 * MM);
+            let (sin, cos) = ryu_math::sin_cos(turned as f64 / 180_000.0 * core::f64::consts::PI);
+            let track: Vec<(i64, i64)> = track
+                .iter()
+                .map(|&(x, y)| {
+                    let (x, y) = (x as f64, y as f64);
+                    let on = |v: f64| v.round() as i64;
+                    (cx + on(x * cos - y * sin), cy + on(x * sin + y * cos))
+                })
+                .collect();
+            if round {
+                s.round_smd("u1", "1", (cx, cy), 600 * UM, Some("a"));
+            } else {
+                s.smd("u1", "1", (cx, cy), (MM, 600 * UM), Some("a"));
+                // The entry reads the pad's frame, not its drawn copper.
+                s.pads[0].rotation_mdeg = turned;
+            }
+            s.track("t1", "a", CopperLayer::Top, 100 * UM, &track);
+            s.id = "b".into();
+            judge(&s, "b", &r, &Scope::All)
+                .into_iter()
+                .filter(|x| x.code == Code::SmdEntry)
+                .count()
+        };
+        // testcase10's ball: in at 45°, ending 254 nm short, then a jog.
+        assert_eq!(
+            judged(true, 0, &[(0, 0), (254, 0), (2 * MM + 254, 2 * MM)]),
+            0
+        );
+        // A line `d` beside a ball's centre.
+        let beside = |d: i64| judged(true, 0, &[(0, d), (3 * MM, d)]);
+        assert_eq!([beside(254), beside(1_000), beside(-1_000)], [0, 0, 0]);
+        assert_eq!([beside(2 * UM), beside(-2 * UM)], [1, 1]);
+        // Out of a rectangle's end, straying `d` by the time it is as far
+        // out as the pad's half length (0.5 mm): six times that over 3 mm.
+        let strays = |turned: i64, d: i64| judged(false, turned, &[(0, 0), (3 * MM, 6 * d)]);
+        assert_eq!(
+            [strays(0, 254), strays(0, 1_000), strays(0, -1_000)],
+            [0, 0, 0]
+        );
+        assert_eq!([strays(0, 2 * UM), strays(0, -2 * UM)], [1, 1]);
+        assert_eq!([strays(30_000, 254), strays(30_000, 2 * UM)], [0, 1]);
+        // A true 5° entry is still said on both.
+        let at5 = [(0, 0), (3 * MM, 262_466)];
+        assert_eq!(judged(false, 0, &at5), 1);
+        assert_eq!(judged(true, 0, &[(100 * UM, 0), (3 * MM, 262_466)]), 1);
     }
 }

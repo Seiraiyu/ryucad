@@ -993,7 +993,7 @@ fn fill_one(
             }
         }
     }
-    // Footprints' copper graphics (#1381) claim no net: another's copper.
+    // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
         others.push((&g.shape, need_of(None, Kind::Graphic, None)));
     }
@@ -1003,23 +1003,25 @@ fn fill_one(
     // from its centre, past the area's edge for a pad on or beyond it,
     // and are judged whole against other nets' copper (review of 8.B):
     // the crop keeps whatever such a spoke can meet.
-    let spokes_box: Option<Rect> = thermals.iter().fold(None, |acc: Option<Rect>, th| {
-        let d = th.half[0].max(th.half[1]) + th.gap + th.spoke.max(r.min_width.value) + 1;
-        let b = Rect::new(
-            Point::new(th.at.x - d, th.at.y - d),
-            Point::new(th.at.x + d, th.at.y + d),
-        );
-        Some(match acc {
-            None => b,
-            Some(a) => Rect::new(
-                Point::new(a.min.x.min(b.min.x), a.min.y.min(b.min.y)),
-                Point::new(a.max.x.max(b.max.x), a.max.y.max(b.max.y)),
-            ),
+    // Each pad's box alone, not one around them all (#2176): copper in the
+    // strip between two pads meets no spoke, and as an obstacle it would
+    // move the fill's error bound where the keep rule (`KeepBound::spokes`,
+    // pad by pad) says nothing did. A box inside the area's adds nothing.
+    let spokes_boxes: Vec<Rect> = thermals
+        .iter()
+        .map(|th| {
+            let d = th.half[0].max(th.half[1]) + th.gap + th.spoke.max(r.min_width.value) + 1;
+            widened(Rect::new(th.at, th.at), d)
         })
-    });
+        .filter(|b| {
+            !area_box.is_some_and(|a| {
+                a.min.x <= b.min.x && a.min.y <= b.min.y && a.max.x >= b.max.x && a.max.y >= b.max.y
+            })
+        })
+        .collect();
     others.retain(|(shape, need)| {
         let (b, by) = (shape.bounds(), reach(*need) + 1);
-        reaches(b, by) || (spokes_box.is_some() && meets(spokes_box, b, by))
+        reaches(b, by) || spokes_boxes.iter().any(|x| meets(Some(*x), b, by))
     });
     let grown: Vec<std::sync::Arc<Polygons>> = others
         .par_iter()
@@ -1515,7 +1517,7 @@ fn warm(
             others.push((vc, Some(&v.net)));
         }
     }
-    // Footprints' copper graphics (#1381) claim no net: another's copper.
+    // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
         others.push((&g.shape, None));
     }
@@ -2478,6 +2480,18 @@ mod tests {
     }
 
     #[test]
+    fn a_plane_clears_a_copper_drawing() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .copper_drawing("d1", 0, (15 * MM, 5 * MM), (MM, MM));
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let f = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        let fill = f[0].polygons.body();
+        let logo = Body::of_shape(&s.copper_graphics[0].shape, &BodyOptions::default());
+        assert_eq!(measure::closer(&fill, &logo, 100 * UM), Verdict::No);
+    }
+
+    #[test]
     fn higher_priority_fills_first_and_a_lower_clears_it() {
         let mut s = board(20 * MM, 10 * MM);
         s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a")).smd(
@@ -2757,6 +2771,61 @@ mod tests {
                 .count();
         }
         assert!(kept > 16, "pours kept over 32 seeds: {kept}");
+    }
+
+    /// #2176: another net's track in the strip between two pads whose
+    /// spokes reach the pour, beside its area and out of every spoke's
+    /// way, is nothing to the fill: added or removed, the pour is kept,
+    /// and holds the error bound a fresh fill does.
+    #[test]
+    fn a_track_between_two_pads_beside_a_pour_leaves_its_bound() {
+        let mut s = board(60 * MM, 90 * MM);
+        let x = 198 * MM / 10;
+        s.smd("r1", "1", (x, 10 * MM), (10 * MM, 2 * MM), Some("a"))
+            .smd("r1", "2", (x, 80 * MM), (10 * MM, 2 * MM), Some("a"));
+        let at = |x: i64, y: i64| crate::board::file::Op::Line { to: [x, y] };
+        let pour = Pour {
+            whole: false,
+            contour: Some(crate::board::file::Contour {
+                start: [25 * MM, 5 * MM],
+                edges: vec![
+                    at(55 * MM, 5 * MM),
+                    at(55 * MM, 85 * MM),
+                    at(25 * MM, 85 * MM),
+                    at(25 * MM, 5 * MM),
+                ],
+            }),
+            ..plane("a")
+        };
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), pour)];
+        let fresh =
+            |s: &crate::board::shapes::BoardShapes| fill_all(&pours, s, &rules(), &JLC_2L, &[]);
+        let without = s.clone();
+        assert!(!fresh(&without)[0].thermals.is_empty(), "spokes reach it");
+        for x in 18..=22 {
+            let mut with = without.clone();
+            with.track(
+                "t1",
+                "x",
+                CopperLayer::Top,
+                250 * UM,
+                &[(x * MM, 40 * MM), (x * MM, 50 * MM)],
+            );
+            let reached = [Reached {
+                rect: with.tracks.last().unwrap().shape.bounds(),
+                layer: Some(0),
+                by: 0,
+            }];
+            for (was, now) in [(&without, &with), (&with, &without)] {
+                let first = fresh(was);
+                let again =
+                    fill_all_reached(&pours, now, &rules(), &JLC_2L, &first, Some(&reached));
+                assert!(same_regions(&again[0], &first[0]), "x {x}: kept");
+                let want = fresh(now);
+                same_fill(&again, &want);
+                assert_eq!(again[0].polygons.bound, want[0].polygons.bound, "x {x}");
+            }
+        }
     }
 
     #[test]

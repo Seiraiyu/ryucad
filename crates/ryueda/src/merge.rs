@@ -666,6 +666,42 @@ mod tests {
         );
     }
 
+    /// ryueda 25.B: a merge writes a hole at 4 only when it is tented; the
+    /// rest keep the format they had.
+    #[test]
+    fn a_merged_hole_is_format_4_only_when_tented() {
+        let holes = [
+            (1, json!({"at": [0, 0], "drill_nm": 300})),
+            (
+                2,
+                json!({"at": [0, 0], "drill_nm": 300, "mcad": {"item": "h1"}}),
+            ),
+            (
+                3,
+                json!({"at": [0, 0], "drill_nm": 300, "pad_nm": 600, "plated": true}),
+            ),
+        ];
+        for (format, mut base) in holes {
+            base["kind"] = json!(crate::board::HOLE_KIND);
+            base["format"] = json!(format);
+            let mut ours = base.clone();
+            ours["at"] = json!([5, 0]);
+            let m = merge(Some(&base), &ours, &base);
+            assert!(m.conflicts.is_empty());
+            assert_eq!(m.value, ours, "kept at {format}");
+            if format == 3 {
+                let mut theirs = base.clone();
+                theirs["tented"] = json!(true);
+                theirs["format"] = json!(4);
+                let m = merge(Some(&base), &ours, &theirs);
+                assert_eq!(
+                    (&m.value["format"], &m.value["at"]),
+                    (&json!(4), &json!([5, 0]))
+                );
+            }
+        }
+    }
+
     #[test]
     fn reviews_merge_by_finding() {
         let f = |status: &str| {

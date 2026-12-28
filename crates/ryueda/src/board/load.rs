@@ -412,6 +412,9 @@ fn load_one(
         for (tid, t) in tracks.iter_mut() {
             judge_track(t, n, &route_path(&id, TRACKS, tid));
         }
+        for (did, d) in drawings.iter_mut() {
+            judge_drawing(d, n, &route_path(&id, DRAWINGS, did));
+        }
         for (vid, v) in vias.iter_mut() {
             judge_via(v, n, &route_path(&id, VIAS, vid));
         }
@@ -589,6 +592,17 @@ fn judge_track(t: &mut Loaded<Track>, n: usize, path: &str) {
     }
 }
 
+/// A copper drawing's layer is one of the board's (ryueda 25.B).
+fn judge_drawing(d: &mut Loaded<super::drawing::Graphic>, n: usize, path: &str) {
+    if let Ok(g) = &d.item
+        && let Some(l) = super::drawing::copper(&g.layer)
+        && l.index(n).is_none()
+    {
+        d.faults
+            .push(no_layer(&l.short(), n, "/layer").with("path", path));
+    }
+}
+
 fn judge_via(v: &mut Loaded<Via>, n: usize, path: &str) {
     let Ok(via) = &v.item else { return };
     let mut missing = false;
@@ -696,7 +710,7 @@ pub fn update(
                 "drawing",
                 DRAWING_KIND,
                 super::drawing::judge,
-                none
+                judge_drawing
             ),
             KEEPOUTS => route!(
                 keepouts,
@@ -835,12 +849,9 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
         out.push(invalid("a hole's drill is positive", "/drill_nm"));
     }
     // #1383: a ring and a net are a plated hole's; its ring is wider than
-    // its drill.
+    // its drill. An imported one may have no ring (ryueda 25.B), and then
+    // nothing of a ring's.
     match (h.plated, h.pad_nm) {
-        (true, None) => out.push(invalid(
-            "a plated hole has a pad (its ring's diameter)",
-            "/pad_nm",
-        )),
         (false, Some(_)) => out.push(invalid("only a plated hole has a pad", "/pad_nm")),
         (true, Some(d)) if d <= h.drill_nm => out.push(invalid(
             "a plated hole's pad is wider than its drill",
@@ -848,8 +859,14 @@ fn hole_faults(h: &Hole) -> Vec<Fault> {
         )),
         _ => {}
     }
-    if h.net.is_some() && !h.plated {
-        out.push(invalid("only a plated hole has a net", "/net"));
+    if h.net.is_some() && h.pad_nm.is_none() {
+        out.push(invalid("only a plated hole's ring has a net", "/net"));
+    }
+    if !h.unused.is_keep() && h.plated && h.pad_nm.is_none() {
+        out.push(invalid("only a ring may be left out unused", "/unused"));
+    }
+    if h.tented && h.pad_nm.is_none() {
+        out.push(invalid("only a plated hole's ring is tented", "/tented"));
     }
     if out_of_range(&h.at) {
         out.push(range("/at"));
@@ -997,6 +1014,7 @@ mod tests {
             pad_nm: pad,
             net: net.map(Into::into),
             unused: Default::default(),
+            tented: false,
             mcad: None,
         };
         let pointers = |x: Hole| -> Vec<String> {
@@ -1007,10 +1025,21 @@ mod tests {
         };
         assert!(pointers(h(true, Some(6_000_000), Some("rail:gnd"))).is_empty());
         assert!(pointers(h(false, None, None)).is_empty());
-        assert_eq!(pointers(h(true, None, None)), ["/pad_nm"]);
+        // No ring at all (ryueda 25.B), and so no net or tenting.
+        assert!(pointers(h(true, None, None)).is_empty());
+        assert_eq!(pointers(h(true, None, Some("rail:gnd"))), ["/net"]);
         assert_eq!(pointers(h(true, Some(3_200_000), None)), ["/pad_nm"]);
         assert_eq!(pointers(h(false, Some(6_000_000), None)), ["/pad_nm"]);
         assert_eq!(pointers(h(false, None, Some("rail:gnd"))), ["/net"]);
+        let tented = |x: Hole| Hole { tented: true, ..x };
+        assert!(pointers(tented(h(true, Some(6_000_000), None))).is_empty());
+        assert_eq!(pointers(tented(h(false, None, None))), ["/tented"]);
+        assert_eq!(pointers(tented(h(true, None, None))), ["/tented"]);
+        let removed = |x: Hole| Hole {
+            unused: crate::footprint::Unused::Remove,
+            ..x
+        };
+        assert_eq!(pointers(removed(h(true, None, None))), ["/unused"]);
     }
 
     #[test]
@@ -1294,6 +1323,26 @@ mod tests {
         assert_eq!(f[0].error.details["path"], "boards/b/tracks/t1.json");
         assert_eq!(f[0].error.details["pointer"], "/layer");
         assert_eq!(f[1].error.details["pointer"], "/to");
+        // So is a copper drawing's layer (ryueda 25.B), read whole or alone.
+        let line = r#"{"end":[2,0],"format":1,"kind":"ryueda.board-drawing","layer":"copper.in1","start":[0,0],"type":"line","width_nm":1}"#;
+        let at = "boards/b/drawings/d1.json";
+        for (board, faults) in [(b4.as_str(), 0), (BOARD, 1)] {
+            let bare = files(&[("boards/b/board.json", board)]);
+            let drawn = files(&[("boards/b/board.json", board), (at, line)]);
+            let whole = load(&drawn).unwrap().0.remove(&id).unwrap();
+            let f = whole.faults();
+            assert_eq!(f.len(), faults, "{f:?}");
+            for f in &f {
+                assert_eq!(f.error.code, Code::BoardLayerNotFound);
+                assert_eq!(f.error.details["pointer"], "/layer");
+                assert_eq!(f.error.details["path"], at);
+            }
+            let old = load(&bare).unwrap().0.remove(&id).unwrap();
+            let alone = update(&drawn, &old, &["drawings/d1.json"], &Default::default())
+                .unwrap()
+                .unwrap();
+            assert_eq!(format!("{alone:?}"), format!("{whole:?}"));
+        }
         // A span must run downwards and cover two layers.
         for (from, to) in [("in2", "in1"), ("in1", "in1"), ("bottom", "top")] {
             let v = VIA.replace(r#""format":1"#, r#""format":2"#).replace(

@@ -158,9 +158,27 @@ fn cheese(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
         .collect()
 }
 
-/// Each layer's copper, square nanometres, estimated: its pours' fills
-/// and the tracks, pads and vias of the nets not poured on it (a poured
-/// net's lie in its pour, mostly, and overlaps are counted twice).
+/// Twice a shape's area, its cleared parts taken away, overlaps counted
+/// twice (a text's strokes meet at their ends).
+fn drawn2(shape: &ryu_board::shape::Shape) -> i128 {
+    let parts = ryu_copper::poly::flatten_shape(shape, &ryu_copper::fill::opts());
+    let sum: i128 = parts
+        .iter()
+        .map(|(polarity, r)| {
+            let a: i128 = r.rings.iter().map(|q| ryu_copper::poly::area2(q)).sum();
+            match polarity {
+                ryu_board::model::Polarity::Positive => a.abs(),
+                ryu_board::model::Polarity::Negative => -a.abs(),
+            }
+        })
+        .sum();
+    sum.max(0)
+}
+
+/// Each layer's copper, square nanometres, estimated: its pours' fills,
+/// the tracks, pads and vias of the nets not poured on it (a poured net's
+/// lie in its pour, mostly, and overlaps are counted twice), and the copper
+/// drawn on no net.
 fn areas(c: &Ctx, fills: &[i128]) -> Vec<f64> {
     let s = c.shapes;
     let n = s.n();
@@ -194,6 +212,17 @@ fn areas(c: &Ctx, fills: &[i128]) -> Vec<f64> {
                 area[l] += PI / 4.0 * d * d;
             }
         }
+    }
+    // Copper of no net (ryueda 25.B): board drawings and parts' graphics.
+    // Pours keep clear of it, so it is always beside them.
+    let drawn: Vec<(usize, i128)> = s
+        .copper_graphics
+        .par_iter()
+        .filter(|g| g.layer < n)
+        .map(|g| (g.layer, drawn2(&g.shape)))
+        .collect();
+    for (l, a) in drawn {
+        area[l] += a as f64 / 2.0;
     }
     area
 }
@@ -729,5 +758,23 @@ mod tests {
         };
         assert!(judge(&[1]).is_empty(), "nothing to stitch to");
         assert_eq!(judge(&[1, 3]), [(1, 160 * MM)], "one outline, once");
+    }
+
+    /// ryueda 25.B's copper drawings are copper of their layer: one alone
+    /// unbalances the board, and its like opposite balances it again.
+    #[test]
+    fn a_copper_drawing_counts_in_its_layers_copper() {
+        let judge = |on: &[usize]| {
+            found(2, Code::PcbCopperImbalance, |s, _, _| {
+                for &l in on {
+                    s.copper_drawing(&format!("d{l}"), l, (10 * MM, 10 * MM), (4 * MM, 5 * MM));
+                }
+            })
+        };
+        assert!(judge(&[]).is_empty());
+        let f = judge(&[0]);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["area_nm2"], json!([20 * MM * MM, 0]));
+        assert!(judge(&[0, 1]).is_empty());
     }
 }

@@ -246,7 +246,7 @@ fn via(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
     }
 }
 
-/// An unplated hole: its place and drill.
+/// A hole: its place and drill, and what a plated one adds.
 fn hole(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
     let d = o.get("drill_nm").and_then(Value::as_i64).unwrap_or(0);
     out.push(format!(
@@ -255,6 +255,16 @@ fn hole(key: &Option<String>, o: &Map<String, Value>, out: &mut Vec<String>) {
         at(o.get("at")),
         mm(d)
     ));
+    if let Some(pad) = o.get("pad_nm").and_then(Value::as_i64) {
+        out.push(format!("{} plated, pad {}", named("hole", key), mm(pad)));
+    } else if o.contains_key("plated") {
+        out.push(format!("{} plated, no pad", named("hole", key)));
+    }
+    for k in ["net", "unused", "tented"] {
+        if let Some(v) = o.get(k) {
+            out.push(format!("{} {k} = {}", named("hole", key), one(v)));
+        }
+    }
 }
 
 /// A pour: its net, layer and priority on one line, the rest by member.

@@ -45,6 +45,10 @@ pub struct HoleAsk {
     /// A plated hole's ring where nothing of its net connects (#1382).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unused: Option<crate::footprint::Unused>,
+    /// A plated hole's ring under the mask on both sides, not opened
+    /// (ryueda 25.B).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tented: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
@@ -1075,7 +1079,9 @@ mod tests {
         assert_eq!(e.details["pointer"], "/ops/0/dril");
         assert_eq!(
             e.details["known"],
-            json!(["at", "drill", "plated", "pad", "net", "unused", "id"])
+            json!([
+                "at", "drill", "plated", "pad", "net", "unused", "tented", "id"
+            ])
         );
         let e = read::<Ops<HoleAsk>>(json!([{"at": ["1", "1"]}]), "/ops").unwrap_err();
         assert_eq!(e.details["pointer"], "/ops/0/drill");
@@ -1733,7 +1739,7 @@ mod tests {
     }
 
     /// A plated hole with every field set: each of its keys is an ask
-    /// field (plated, pad, net, unused), and so is every key `hole_add`
+    /// field (plated, pad, net, unused, tented), and so is every key `hole_add`
     /// reads from an ask.
     #[test]
     fn every_hole_field_is_asked() {
@@ -1745,6 +1751,7 @@ mod tests {
             pad_nm: Some(5_000_000),
             net: Some("gnd".into()),
             unused: crate::footprint::Unused::Remove,
+            tented: true,
             mcad: Some(McadItem { item: "h1".into() }),
         };
         let asked = properties::<HoleAsk>();
@@ -1769,7 +1776,7 @@ mod tests {
             );
         }
         same::<HoleAsk>(
-            json!({"at": ["1", "1"], "drill": "1", "plated": true, "pad": "2", "net": "gnd", "unused": "remove"}),
+            json!({"at": ["1", "1"], "drill": "1", "plated": true, "pad": "2", "net": "gnd", "unused": "remove", "tented": true}),
         );
     }
 
