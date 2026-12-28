@@ -361,7 +361,8 @@ pub fn draw_with(
 }
 
 /// Where the sheets `which` (all when empty) draw anything, on the
-/// canvas: parts, text, labels and wires, a few steps round them.
+/// canvas: parts, text, labels, wires, regions' frames with their titles
+/// and notes, a few steps round them.
 pub fn drawn(block: &Block, layout: &Layout, which: &[&str]) -> Option<Rect> {
     let on = |s: &str| which.is_empty() || which.contains(&s);
     let at = |s: &str| layout.sheets.get(s).map_or([0, 0], |x| x.at);
@@ -394,6 +395,14 @@ pub fn drawn(block: &Block, layout: &Layout, which: &[&str]) -> Option<Rect> {
             for run in runs {
                 boxes.extend(Rect::of(run.iter().copied()).map(|r| r.shift(at(s))));
             }
+        }
+    }
+    for r in layout.regions.values().filter(|r| on(&r.sheet)) {
+        boxes.push(crate::paint::region_box(r).shift(at(&r.sheet)));
+    }
+    for (id, n) in layout.notes.iter().filter(|(_, n)| on(&n.sheet)) {
+        if let Some(text) = block.note_text(id) {
+            boxes.push(crate::paint::note_box(text, n.at).shift(at(&n.sheet)));
         }
     }
     boxes
@@ -784,6 +793,36 @@ mod tests {
             refs.matches("</g>").count(),
             "balanced"
         );
+    }
+
+    /// #2148: a fitted view holds each region's frame and title, with the
+    /// margin the rest has, though the title is longer than the frame.
+    #[test]
+    fn a_fitted_view_holds_the_regions_frames_and_titles() {
+        let block = crate::testing::regions_block();
+        let mut layout = crate::engine::lay_out(&block).unwrap().layout;
+        assert!(!layout.regions.is_empty());
+        for long in [false, true] {
+            for r in layout.regions.values_mut().filter(|_| long) {
+                r.title = "A title far longer than any frame of this block ".repeat(8);
+            }
+            let view = drawn(&block, &layout, &[]).unwrap();
+            for (sid, s) in &layout.sheets {
+                let painted = crate::paint::sheet_in(&block, &layout, sid, &Look::default());
+                for i in &painted.items {
+                    let crate::paint::Item::Frame {
+                        rect, title_tab, ..
+                    } = i
+                    else {
+                        continue;
+                    };
+                    for b in [Some(*rect), *title_tab].into_iter().flatten() {
+                        let b = b.shift(s.at).grow(4 * GRID);
+                        assert!(view.contains(&b), "{view:?} cuts {b:?}");
+                    }
+                }
+            }
+        }
     }
 
     /// Over `testing::seeded(2, 12)` laid out, its last sheet (the

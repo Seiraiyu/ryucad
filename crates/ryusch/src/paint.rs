@@ -421,6 +421,26 @@ fn label_items(
     }
 }
 
+/// Where region `r`'s title starts, and its tab, from its sheet's corner:
+/// none when it has no title.
+fn title_of(r: &crate::layout::Region) -> (Point, Option<Rect>) {
+    let rect = r.frame_on_sheet();
+    let base = [rect.min[0] + GRID, rect.max[1] - 2 * GRID];
+    let w = crate::font::width_in(&r.title, Font::DESIGNATOR);
+    let tab = Rect::new(
+        [rect.min[0] + GRID / 2, base[1] - GRID / 2],
+        [base[0] + w + GRID / 2, base[1] + SIZE + GRID / 2],
+    );
+    (base, (!r.title.is_empty()).then_some(tab))
+}
+
+/// Region `r` as drawn, from its sheet's corner: its frame and its title,
+/// which a narrow frame doesn't hold.
+pub(crate) fn region_box(r: &crate::layout::Region) -> Rect {
+    let rect = r.frame_on_sheet();
+    title_of(r).1.map_or(rect, |t| rect.union(t))
+}
+
 /// The box a note's text takes from its lower left `at`: the text at the
 /// normal size half a step in, grown by half a step, its far corner on
 /// the grid (plan 2.C).
@@ -803,23 +823,17 @@ pub fn sheet_in(block: &Block, layout: &Layout, sid: &str, look: &Look) -> Paint
         }
         let pen = look.pen(&format!("region:{rid}"));
         let rect = r.frame_on_sheet();
-        let w = crate::font::width_in(&r.title, Font::DESIGNATOR);
-        let base = [rect.min[0] + GRID, rect.max[1] - 2 * GRID];
-        let title_tab = Rect::new(
-            [rect.min[0] + GRID / 2, base[1] - GRID / 2],
-            [base[0] + w + GRID / 2, base[1] + SIZE + GRID / 2],
-        );
-        let titled = !r.title.is_empty();
+        let (base, title_tab) = title_of(r);
         items.push(Item::Begin(Layer::Frames));
         items.push(Item::Frame {
             rect,
-            title_tab: titled.then_some(title_tab),
+            title_tab,
             stroke: pen.colour.unwrap_or_else(|| look.role(Role::Frame)),
             paper: look.role(Role::Paper),
             width: pen.weight.width(),
             frame: pen.frame,
         });
-        if titled {
+        if title_tab.is_some() {
             items.push(Item::Text {
                 text: r.title.clone(),
                 at: base,
