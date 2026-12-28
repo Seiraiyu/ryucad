@@ -32725,3 +32725,74 @@ fn board_export_names_the_corrected_footprints() {
     let line = own.lines().find(|l| l.starts_with("R1,")).unwrap();
     assert!(line.ends_with(",0,top"), "{line}");
 }
+
+/// #1913: a part whose footprint draws no courtyard is judged again when
+/// its designator, then the part, moves: a daemon that holds the board
+/// finds what a fresh check finds, and exports only what one exports. It
+/// kept the moved silk's last findings, so a `silk_over_pad` error was
+/// missed and the board exported.
+#[test]
+fn a_part_with_no_courtyard_moved_is_judged_as_a_fresh_check() {
+    let p = Pair::buck_board();
+    for top in [&p.direct, &p.daemon] {
+        for project in ["board", "passives"] {
+            let dir = top.join(project).join("library/footprints");
+            for f in fs::read_dir(&dir).into_iter().flatten() {
+                let path = f.unwrap().path();
+                let mut v: Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                if let Some(g) = v["graphics"].as_object_mut() {
+                    g.retain(|_, g| !g["layer"].as_str().unwrap().starts_with("courtyard."));
+                }
+                fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+            }
+        }
+    }
+    let board = "mi637mewmf";
+    // Alike both ways, or `both_in` fails. The errors the check found.
+    let errors = || -> usize {
+        let (_, v) = p.both_in("board", &["board", "drc", board]);
+        let r = &v["result"];
+        let r = if r.is_null() {
+            &v["error"]["details"]["report"]
+        } else {
+            r
+        };
+        r["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no findings: {v}"))
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] == "silk_over_pad")
+            .count()
+    };
+    let exports = || {
+        p.both_in("board", &["board", "export", board, "--out", "fab"])
+            .0
+            == 0
+    };
+    assert_eq!(errors(), 0, "clean to begin with");
+    assert!(exports(), "and exports");
+    let mut found = 0;
+    for ask in [
+        ["--ref-at", "0,2.5"],
+        ["--ref-at", "2.5,0"],
+        ["--ref-at", "1.5,0"],
+        ["--at", "9.4,12.1"],
+        ["--at", "9.4,11.6"],
+        ["--ref-at", "0,-2"],
+    ] {
+        p.ok(&[
+            "board",
+            "place",
+            board,
+            "C3",
+            ask[0],
+            ask[1],
+            "--allow-errors",
+        ]);
+        let e = errors();
+        assert!(e == 0 || !exports(), "{ask:?}: {e} errors, and exported");
+        found += usize::from(e > 0);
+    }
+    assert!(found >= 4, "the moves put silk over pads: {found}");
+}
