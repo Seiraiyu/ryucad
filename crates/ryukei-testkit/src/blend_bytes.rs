@@ -174,6 +174,57 @@ pub fn band_case(data: &[u8]) -> Option<BlendCase> {
     Some(BlendCase { body, blends })
 }
 
+/// A fillet at its arcs' own radius (ryukei 38.C, #1826), where the ball
+/// stands still at each corner: a rounded prism's top rim, or the floor of
+/// a pocket of the same shape, 9 nm or less off the corners' radius. The
+/// straight runs go down to a thousandth of the radius, and the wall down
+/// to less than the fillet's height (a refusal). `None` where the bytes
+/// give no body.
+pub fn still_case(data: &[u8]) -> Option<BlendCase> {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+    use ryukei::geom::{Rigid, Vector3};
+    let mut b = Bytes::new(data);
+    let q = [1.0, 0.25, 3e-3][b.pick(3)];
+    let run = |b: &mut Bytes| q * [1.0, 0.1, 1e-3, 5.0][b.pick(4)];
+    let (w, l) = (2.0 * q + run(&mut b), 2.0 * q + run(&mut b));
+    let h = q * [2.0, 1.001, 1.0, 0.8][b.pick(4)];
+    let pocket = b.pick(2) == 1;
+    let radius = q + [0.0, 9e-9, -9e-9][b.pick(3)];
+    let prism = crate::prisms::rounded_prism(OpKey(3), w, l, h, q, false)?;
+    let (body, z) = if pocket {
+        let under = Rigid::translation(Vector3::new(-q, -q, -q));
+        let block = ryukei::primitive::block(OpKey(4), w + 2.0 * q, l + 2.0 * q, h + q, &under)
+            .ok()?
+            .0;
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &prism,
+            place: Rigid::IDENTITY,
+        };
+        let cut = boolean(OpKey(5), BooleanOp::Subtract, &block, &[tool])
+            .ok()?
+            .0;
+        (cut, 0.0)
+    } else {
+        (prism, h)
+    };
+    let blends = body
+        .edges()
+        .filter_map(|e| body.edge(e))
+        .filter(|e| {
+            [e.start, e.end].iter().all(|&v| {
+                body.vertex(v)
+                    .is_some_and(|v| (v.point.z - z).abs() < 1e-6 * q)
+            })
+        })
+        .map(|e| EdgeBlend {
+            edge: e.name,
+            kind: BlendKind::Fillet { radius },
+        })
+        .collect();
+    Some(BlendCase { body, blends })
+}
+
 /// An upright elliptic prism (ryukei 34.A, #1835): semi-axes `a` along x
 /// and `b` along y (`a >= b`), from z = 0 to `h`, extruded from one
 /// ellipse segment and placed by `place`. Its rims' least curvature

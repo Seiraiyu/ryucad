@@ -310,8 +310,8 @@ fn a_plates_corners_run_on_into_balls() {
         assert!(got < last, "{below} mm below: {got} after {last}");
         last = got;
     }
-    // Nearer than that, and past it, there is neither band nor ball; the
-    // resolution either side of it is the radius itself.
+    // Nearer than that, and past it, there is neither band nor ball;
+    // within the resolution of it the fillet takes the radius itself.
     for (off, built) in [
         (-9e-7, false),
         (-2e-8, false),
@@ -597,6 +597,44 @@ fn a_plate_filleted_at_its_corners_radius_goes_on_working() {
         assert_eq!(sharp.faces().count(), 6);
         let home = sharp.transformed(&place.inverse()).unwrap();
         near(volume(&home, 1e-6) / (MM * MM * MM), 4000.0, 1e-6);
+    }
+}
+
+/// The fuzz target's fillets at their arcs' radius
+/// (`blend_bytes::still_case`, #1826): prisms and pockets, runs down to a
+/// thousandth of the radius, 9 nm either side of it. All build where the
+/// wall is higher than the fillet, and none where it is lower.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn the_fuzz_targets_still_balls_build() {
+    use ryukei_testkit::blend_bytes::still_case;
+    // A radius (3 mm but for every eighth), a run each way, a height, a
+    // pocket or not, and how far off the radius: every one of the last
+    // three together, each with one of the runs.
+    for i in 0..24u8 {
+        let (h, pocket, off) = (i % 4, i / 4 % 2, i / 8 % 3);
+        let (q, w, l) = (if i % 8 == 0 { 1 } else { 2 }, i / 3 % 4, i / 5 % 4);
+        let case = still_case(&[0, q, 0, w, 0, l, 0, h, 0, pocket, 0, off]).expect("a body");
+        assert_eq!(case.blends.len(), 8, "{i}");
+        let what = format!("{i}: q {q} w {w} l {l} h {h} pocket {pocket} off {off}");
+        match blend(K, &case.body, &case.blends) {
+            Ok((out, _)) => {
+                assert!(h < 3, "{what}: built");
+                assert_eq!(check(&out), [], "{what}");
+                assert_eq!(check_intersections(&out), [], "{what}");
+                assert_eq!(balls(&out).len(), 4, "{what}");
+                let m = tessellate(&out, &MeshParams::new(1e-2, 0.5)).unwrap();
+                assert!(m.faults.is_empty(), "{what}: {:?}", m.faults);
+            }
+            Err(Error::InvalidBlend(e)) => {
+                eprintln!("{what}: {e:?}");
+                assert!(h > 1, "{what}: {e:?}");
+            }
+            Err(e) => panic!("{what}: {e:?}"),
+        }
     }
 }
 
