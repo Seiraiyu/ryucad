@@ -2070,9 +2070,9 @@ mod tests {
                 let (u, v) = s.project(p).param;
                 if let Some(n) = s.normal(u, v) {
                     let n = n.get().to_array();
-                    for k in 0..3 {
+                    for (c, n) in c.n.iter().zip(n) {
                         assert!(
-                            c.n[k].lo() - 1e-9 <= n[k] && n[k] <= c.n[k].hi() + 1e-9,
+                            c.lo() - 1e-9 <= n && n <= c.hi() + 1e-9,
                             "{why}: cone {p:?}"
                         );
                     }
