@@ -4294,12 +4294,20 @@ fn small_text_fix(
     let stroke = stroke_nm.map(|w| {
         let ops = json!([{"op": "set", "field": "reference", "thickness": mm(w)}]);
         let edit = |id: &str| format!("`ryueda footprint edit {id} --ops '{ops}'`");
-        match footprint.map(|f| f.split_once(':').unwrap_or(("self", f))) {
-            Some(("self", id)) => format!("set its footprint's stroke with {}", edit(id)),
-            Some((alias, id)) => format!(
+        // As a command takes it: `lib/<alias>/footprint/<id>`. Only a
+        // library's own project edits its footprints.
+        let at = footprint.map(|f| {
+            (
+                f,
+                crate::libcmd::target(f, crate::library::ObjKind::Footprint),
+            )
+        });
+        match at {
+            Some((_, Ok((alias, id)))) if alias != crate::project::SELF => format!(
                 "set its footprint's stroke in the library `{alias}`'s own project with {}",
-                edit(id)
+                edit(id.as_str())
             ),
+            Some((f, _)) => format!("set its footprint's stroke with {}", edit(f)),
             None => format!("set its footprint's reference thickness to {}", mm(w)),
         }
     });
@@ -9509,11 +9517,14 @@ mod tests {
         let fix = |f| small_text_fix("b", "R1", f, None, Some(150 * UM));
         let edit = r#"`ryueda footprint edit r_0402 --ops '[{"field":"reference","op":"set","thickness":"0.15 mm"}]'`"#;
         assert_eq!(
-            fix(Some("self:r_0402")),
-            format!("set its footprint's stroke with {edit}")
+            fix(Some("lib/self/footprint/r_0402")),
+            format!(
+                "set its footprint's stroke with {}",
+                edit.replace("r_0402", "lib/self/footprint/r_0402")
+            )
         );
         assert_eq!(
-            fix(Some("parts:r_0402")),
+            fix(Some("lib/parts/footprint/r_0402")),
             format!("set its footprint's stroke in the library `parts`'s own project with {edit}")
         );
         assert_eq!(

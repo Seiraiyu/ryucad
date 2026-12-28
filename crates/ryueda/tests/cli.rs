@@ -18426,6 +18426,45 @@ fn a_small_designators_suggested_commands_clear_it() {
     assert_eq!(small(&drc()), None);
 }
 
+/// #2142: a linked library's footprint can't be edited from the design, so
+/// the message gives the command for the library's own project, where it
+/// runs as printed and clears the finding.
+#[test]
+fn a_linked_footprints_thin_stroke_is_mended_in_its_library() {
+    let p = Pair::breakout();
+    let file = fs::read_to_string(p.direct.join("board/library/footprints/r_0402.json")).unwrap();
+    p.write("passives/library/footprints/r_0402.json", &file);
+    p.ok(&[
+        "libcomp",
+        "edit",
+        "r_4k7",
+        "--footprint",
+        "lib/passives/footprint/r_0402",
+    ]);
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let small = || -> Option<String> {
+        p.fails(&["board", "drc", "main"], "check_failed", 1)["details"]["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["code"] == "silk_text_small")
+            .map(|f| f["message"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(small(), None);
+    let thin = r#"[{"op":"set","field":"reference","thickness":"0.12 mm"}]"#;
+    p.ok_in("passives", &["footprint", "edit", "r_0402", "--ops", thin]);
+    let m = small().expect("a 0.12 mm stroke is thin");
+    assert!(m.contains("in the library `passives`'s own project"), "{m}");
+    let commands = quoted_commands(&m);
+    assert_eq!(commands.len(), 1, "{m}");
+    let c: Vec<&str> = commands[0].iter().map(String::as_str).collect();
+    p.ok_in("passives", &c);
+    assert_eq!(small(), None);
+}
+
 /// #2142: bare integers are nanometres, so `[1,1]` would draw a designator
 /// 1 nm high; a character that small is refused and nothing is written.
 #[test]
