@@ -3543,6 +3543,16 @@ impl Rules {
         (!r.source.starts_with("preset:")).then_some(r)
     }
 
+    /// The widest hole clearance any level sets.
+    pub fn widest_hole_clearance(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|x| x.hole_clearance_nm)
+            .max()
+            .unwrap_or(0)
+    }
+
     pub fn edge_clearance(&self, net: Option<&str>) -> Resolved {
         let p = &self.preset;
         self.pick(
