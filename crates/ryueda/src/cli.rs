@@ -12402,6 +12402,7 @@ mod tests {
                         "board document note add" => &["--text", "x"],
                         "board waive" => &["F1"],
                         "board mcad" => &["--check", "x"],
+                        "board lint configure" => &["--normalise-per", "10"],
                         _ => &[],
                     };
                     argv.extend(extra.iter().map(|x| (*x).to_owned()));

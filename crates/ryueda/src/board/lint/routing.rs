@@ -30,9 +30,13 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
             v
         })
         .collect();
-    out.extend(entries(c));
-    out.extend(super::currents::run(c));
-    out.extend(super::reference::run(c));
+    let (a, (b, d)) = rayon::join(
+        || entries(c),
+        || rayon::join(|| super::currents::run(c), || super::reference::run(c)),
+    );
+    out.extend(a);
+    out.extend(b);
+    out.extend(d);
     out
 }
 

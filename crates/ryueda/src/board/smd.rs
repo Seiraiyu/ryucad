@@ -42,7 +42,8 @@ pub(crate) fn entries(
     scope: &Scope,
     mut each: impl FnMut(&PadInfo, &TrackInfo, &Entry, &[String]),
 ) {
-    let drilled: BTreeSet<&str> = s.holes.iter().map(|h| h.owner.as_str()).collect();
+    // Asked of the few pads a track is near.
+    let drilled = std::cell::OnceCell::<BTreeSet<&str>>::new();
     // A track enters a pad only from an end inside it (`pad_frame::entry`),
     // so each pad asks only the tracks with an end in its cells: indexed by
     // their two ends, not scanned whole for every pad (ryueda 16.D's bars).
@@ -50,8 +51,17 @@ pub(crate) fn entries(
     // edit's check the index holds only the dirty tracks, and a dirty pad
     // asks every track instead.
     let all = matches!(scope, Scope::All);
+    // The dirty tracks' IDs, not every track's reference made to ask.
+    let dirty: BTreeSet<&str> = match scope {
+        Scope::All => BTreeSet::new(),
+        Scope::Dirty(d) => d
+            .refs
+            .iter()
+            .filter_map(|r| r.strip_prefix(board)?.strip_prefix(":track/"))
+            .collect(),
+    };
     let indexed: Vec<usize> = (0..s.tracks.len())
-        .filter(|&k| all || scope.reference(&format!("{board}:track/{}", s.tracks[k].id)))
+        .filter(|&k| all || dirty.contains(s.tracks[k].id.as_str()))
         .collect();
     let index = super::grid::Grid::of(indexed.iter().flat_map(|&k| {
         let path = super::pairs::edges(&s.tracks[k]);
@@ -65,7 +75,7 @@ pub(crate) fn entries(
         let Some(net) = pd.net.as_deref() else {
             continue;
         };
-        if drilled.contains(pd.reference.as_str()) || pd.inner || (pd.top && pd.bottom) {
+        if pd.inner || (pd.top && pd.bottom) {
             continue;
         }
         // The frame's every point lies within its half sides' sum of its
@@ -81,6 +91,13 @@ pub(crate) fn entries(
             near.into_iter().map(|i| indexed[i / 2]).collect()
         };
         ks.dedup();
+        if ks.is_empty()
+            || drilled
+                .get_or_init(|| s.holes.iter().map(|h| h.owner.as_str()).collect())
+                .contains(pd.reference.as_str())
+        {
+            continue;
+        }
         for t in ks
             .into_iter()
             .map(|k| &s.tracks[k])

@@ -2,6 +2,7 @@
 //! 16.H): what the placement rules on alignment judge. Whole-board rules,
 //! made again on every check, so each is a sort or a bucketed pass.
 
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 
 /// A placed part as these rules read it.
@@ -48,53 +49,79 @@ pub(crate) struct Row {
 /// within `tolerance` across and `gap` along of another. Longest first,
 /// then by axis and first member, so a part in two rows is judged in its
 /// longer one.
-pub(crate) fn rows(parts: &[Part], tolerance: i64, gap: i64) -> Vec<Row> {
-    let mut out = Vec::new();
-    for across in [1usize, 0] {
-        let along = 1 - across;
-        let (tc, ta) = (tolerance.max(1), gap.max(1));
-        let cell = |p: &Part| (p.at[across].div_euclid(tc), p.at[along].div_euclid(ta));
-        let mut by: BTreeMap<(bool, i64, i64), Vec<usize>> = BTreeMap::new();
-        for (i, p) in parts.iter().enumerate() {
-            let (c, a) = cell(p);
-            by.entry((p.bottom, c, a)).or_default().push(i);
-        }
-        let mut root: Vec<usize> = (0..parts.len()).collect();
-        fn find(root: &mut [usize], mut i: usize) -> usize {
-            while root[i] != i {
-                root[i] = root[root[i]];
-                i = root[i];
-            }
-            i
-        }
-        for (i, p) in parts.iter().enumerate() {
-            let (c, a) = cell(p);
-            for dc in -1..=1 {
-                for da in -1..=1 {
-                    for &j in by.get(&(p.bottom, c + dc, a + da)).into_iter().flatten() {
-                        let q = &parts[j];
-                        if j > i
-                            && (p.at[across] - q.at[across]).abs() <= tolerance
-                            && (p.at[along] - q.at[along]).abs() <= gap
-                        {
-                            let (x, y) = (find(&mut root, i), find(&mut root, j));
-                            root[x.max(y)] = x.min(y);
-                        }
-                    }
-                }
-            }
-        }
-        let mut chains: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for i in 0..parts.len() {
-            chains.entry(find(&mut root, i)).or_default().push(i);
-        }
-        for mut c in chains.into_values().filter(|c| c.len() >= 3) {
-            c.sort_by_key(|&i| (parts[i].at[along], parts[i].at[across], i));
-            out.push(Row { parts: c, across });
-        }
-    }
+pub(crate) fn rows<P: Borrow<Part> + Sync>(parts: &[P], tolerance: i64, gap: i64) -> Vec<Row> {
+    let (mut out, columns) = rayon::join(
+        || chains(parts, tolerance, gap, 1),
+        || chains(parts, tolerance, gap, 0),
+    );
+    out.extend(columns);
     out.sort_by_key(|r| std::cmp::Reverse(r.parts.len()));
     out
+}
+
+/// The rows along one axis, by first member.
+fn chains<P: Borrow<Part>>(parts: &[P], tolerance: i64, gap: i64, across: usize) -> Vec<Row> {
+    let along = 1 - across;
+    let (tc, ta) = (tolerance.max(1), gap.max(1));
+    // Each part's cell, in order: a cell's parts are one stretch of it.
+    let mut cells: Vec<((bool, i64, i64), usize)> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let p = p.borrow();
+            let (c, a) = (p.at[across].div_euclid(tc), p.at[along].div_euclid(ta));
+            ((p.bottom, c, a), i)
+        })
+        .collect();
+    cells.sort_unstable();
+    let mut root: Vec<usize> = (0..parts.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    // Each pair is met once, from its earlier cell: the rest of its own and
+    // the next along, then the three next across, whose start only moves on.
+    let mut next = 0;
+    for (k, &((b, c, a), i)) in cells.iter().enumerate() {
+        let near = cells[k + 1..]
+            .iter()
+            .take_while(|x| x.0 <= (b, c, a + 1))
+            .map(|x| x.1);
+        while next < cells.len() && cells[next].0 < (b, c + 1, a - 1) {
+            next += 1;
+        }
+        let beside = cells[next..]
+            .iter()
+            .take_while(|x| x.0 <= (b, c + 1, a + 1))
+            .map(|x| x.1);
+        let p = parts[i].borrow();
+        for j in near.chain(beside) {
+            let q = parts[j].borrow();
+            if (p.at[across] - q.at[across]).abs() <= tolerance
+                && (p.at[along] - q.at[along]).abs() <= gap
+            {
+                let (x, y) = (find(&mut root, i), find(&mut root, j));
+                root[x.max(y)] = x.min(y);
+            }
+        }
+    }
+    let mut of: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for i in 0..parts.len() {
+        of.entry(find(&mut root, i)).or_default().push(i);
+    }
+    of.into_values()
+        .filter(|c| c.len() >= 3)
+        .map(|mut c| {
+            c.sort_by_key(|&i| {
+                let at = parts[i].borrow().at;
+                (at[along], at[across], i)
+            });
+            Row { parts: c, across }
+        })
+        .collect()
 }
 
 /// The commonest of `of`, the least on a tie.
@@ -110,27 +137,31 @@ fn most<T: Ord + Clone>(of: impl IntoIterator<Item = T>) -> Option<T> {
 /// Each of `row`'s members turned unlike the row's most common rotation:
 /// its rotation and the row's, half a turn apart alike for a part without
 /// a mark.
-pub(crate) fn turned(parts: &[Part], row: &Row) -> Vec<(usize, i64, i64)> {
+pub(crate) fn turned<P: Borrow<Part>>(parts: &[P], row: &Row) -> Vec<(usize, i64, i64)> {
     let half = |r: i64| r.rem_euclid(180_000);
     let full = |r: i64| r.rem_euclid(360_000);
-    let Some(line) = most(row.parts.iter().map(|&i| half(parts[i].rotation_mdeg))) else {
+    let Some(line) = most(
+        row.parts
+            .iter()
+            .map(|&i| half(parts[i].borrow().rotation_mdeg)),
+    ) else {
         return Vec::new();
     };
     // Which way round the marked ones on the row's line are, most of them.
     let way = most(
         row.parts
             .iter()
-            .filter(|&&i| parts[i].marked && half(parts[i].rotation_mdeg) == line)
-            .map(|&i| full(parts[i].rotation_mdeg)),
+            .filter(|&&i| parts[i].borrow().marked && half(parts[i].borrow().rotation_mdeg) == line)
+            .map(|&i| full(parts[i].borrow().rotation_mdeg)),
     );
     row.parts
         .iter()
         .filter_map(|&i| {
-            let r = parts[i].rotation_mdeg;
+            let r = parts[i].borrow().rotation_mdeg;
             if half(r) != line {
                 Some((i, full(r), line))
             } else {
-                way.filter(|w| parts[i].marked && full(r) != *w)
+                way.filter(|w| parts[i].borrow().marked && full(r) != *w)
                     .map(|w| (i, full(r), w))
             }
         })
@@ -139,13 +170,22 @@ pub(crate) fn turned(parts: &[Part], row: &Row) -> Vec<(usize, i64, i64)> {
 
 /// Each of `row`'s members off its median line by more than `grid` and
 /// no more than `tolerance`: how far.
-pub(crate) fn off_line(parts: &[Part], row: &Row, grid: i64, tolerance: i64) -> Vec<(usize, i64)> {
-    let mut c: Vec<i64> = row.parts.iter().map(|&i| parts[i].at[row.across]).collect();
+pub(crate) fn off_line<P: Borrow<Part>>(
+    parts: &[P],
+    row: &Row,
+    grid: i64,
+    tolerance: i64,
+) -> Vec<(usize, i64)> {
+    let mut c: Vec<i64> = row
+        .parts
+        .iter()
+        .map(|&i| parts[i].borrow().at[row.across])
+        .collect();
     c.sort_unstable();
     let line = c[(c.len() - 1) / 2];
     row.parts
         .iter()
-        .map(|&i| (i, (parts[i].at[row.across] - line).abs()))
+        .map(|&i| (i, (parts[i].borrow().at[row.across] - line).abs()))
         .filter(|(_, off)| *off > grid && *off <= tolerance)
         .collect()
 }
@@ -224,6 +264,61 @@ mod tests {
         for r in ["U1", "J1", "LED1", "TP3", "Q1", "1"] {
             assert!(!passive(r), "{r}");
         }
+    }
+
+    #[test]
+    fn rows_are_the_pairs_chained() {
+        // Every pair asked, against the cells: seeded parts, crowded and
+        // spread, on both sides of zero.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = |n: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as i64
+        };
+        let mut found = 0;
+        for round in 0..60 {
+            let (wide, tolerance, gap) = (2_000 + 400 * round, 1 + next(500), 1 + next(5000));
+            let parts: Vec<Part> = (0..60)
+                .map(|_| Part {
+                    bottom: next(4) == 0,
+                    ..part("R1", next(wide) - wide / 2, next(wide) - wide / 2, 0)
+                })
+                .collect();
+            let mut want = Vec::new();
+            for across in [1, 0] {
+                let mut of: Vec<usize> = (0..parts.len()).collect();
+                for i in 0..parts.len() {
+                    for j in 0..i {
+                        let (p, q) = (&parts[i], &parts[j]);
+                        if p.bottom == q.bottom
+                            && (p.at[across] - q.at[across]).abs() <= tolerance * UM
+                            && (p.at[1 - across] - q.at[1 - across]).abs() <= gap * UM
+                        {
+                            let (x, y) = (of[i].min(of[j]), of[i].max(of[j]));
+                            of.iter_mut().filter(|o| **o == y).for_each(|o| *o = x);
+                        }
+                    }
+                }
+                for first in 0..parts.len() {
+                    let mut row: Vec<usize> =
+                        (0..parts.len()).filter(|&i| of[i] == first).collect();
+                    if row.len() >= 3 {
+                        row.sort_by_key(|&i| (parts[i].at[1 - across], parts[i].at[across], i));
+                        want.push(Row { parts: row, across });
+                    }
+                }
+            }
+            want.sort_by_key(|r| std::cmp::Reverse(r.parts.len()));
+            found += want.len();
+            assert_eq!(
+                rows(&parts, tolerance * UM, gap * UM),
+                want,
+                "round {round}"
+            );
+        }
+        assert!(found > 60, "{found} rows");
     }
 
     #[test]

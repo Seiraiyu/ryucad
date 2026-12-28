@@ -17,10 +17,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
 
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
-    let mut out = fragmented(c);
-    out.extend(cheese(c));
-    out.extend(imbalance(c));
-    out.extend(stitching(c));
+    let ((mut out, b), (d, e)) = rayon::join(
+        || {
+            let fills: Vec<i128> = c
+                .shapes
+                .pours
+                .par_iter()
+                .map(|p| p.polygons.area2())
+                .collect();
+            rayon::join(|| cheese(c, &fills), || imbalance(c, &fills))
+        },
+        || rayon::join(|| fragmented(c), || stitching(c)),
+    );
+    out.extend(b);
+    out.extend(d);
+    out.extend(e);
     out
 }
 
@@ -137,7 +148,7 @@ pub(crate) fn necks(c: &BoardCheck, prefs: &Prefs) -> Necks {
 
 /// `pcb_swiss_cheese`: a pour whose voids take more than `share_max` of
 /// what was drawn.
-fn cheese(c: &Ctx) -> Vec<Finding> {
+fn cheese(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
     let (most, _) = c
         .lint
         .param(&super::name(Code::PcbSwissCheese), "share_max");
@@ -145,8 +156,9 @@ fn cheese(c: &Ctx) -> Vec<Finding> {
     c.shapes
         .pours
         .par_iter()
-        .filter_map(|p| {
-            let (drawn, fill) = (p.drawn.area2(), p.polygons.area2());
+        .zip(fills)
+        .filter_map(|(p, &fill)| {
+            let drawn = p.drawn.area2();
             let void = drawn - fill;
             if drawn <= 0 || void * 1000 <= drawn * i128::from(most) {
                 return None;
@@ -177,23 +189,31 @@ fn cheese(c: &Ctx) -> Vec<Finding> {
 /// Each layer's copper, square nanometres, estimated: its pours' fills
 /// and the tracks, pads and vias of the nets not poured on it (a poured
 /// net's lie in its pour, mostly, and overlaps are counted twice).
-fn areas(c: &Ctx) -> Vec<f64> {
+fn areas(c: &Ctx, fills: &[i128]) -> Vec<f64> {
     let s = c.shapes;
     let n = s.n();
     let mut area = vec![0.0f64; n];
     let mut poured: Vec<BTreeSet<&str>> = vec![BTreeSet::new(); n];
-    for p in &s.pours {
+    for (p, fill) in s.pours.iter().zip(fills) {
         if p.layer < n {
-            area[p.layer] += p.polygons.area2() as f64 / 2.0;
+            area[p.layer] += *fill as f64 / 2.0;
             poured[p.layer].insert(&p.net);
         }
     }
-    for t in &s.tracks {
-        let Some(l) = t.layer.index(n) else { continue };
-        if !poured[l].contains(t.net.as_str()) {
-            let len = ryu_route::length::edges_f(&super::super::pairs::edges(t));
-            area[l] += len * t.width_nm as f64;
-        }
+    // Measured beside each other, summed in order.
+    let tracks: Vec<Option<(usize, f64)>> = s
+        .tracks
+        .par_iter()
+        .map(|t| {
+            let l = t.layer.index(n)?;
+            (!poured[l].contains(t.net.as_str())).then(|| {
+                let len = ryu_route::length::edges_f(&super::super::pairs::edges(t));
+                (l, len * t.width_nm as f64)
+            })
+        })
+        .collect();
+    for (l, a) in tracks.into_iter().flatten() {
+        area[l] += a;
     }
     for p in &s.pads {
         let a = p.size[0] as f64 * p.size[1] as f64;
@@ -217,7 +237,7 @@ fn areas(c: &Ctx) -> Vec<f64> {
 
 /// `pcb_copper_imbalance`: two layers as far from the stack's middle, the
 /// one with more than `ratio_max` times the other's copper.
-fn imbalance(c: &Ctx) -> Vec<Finding> {
+fn imbalance(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
     let n = c.shapes.n();
     if n < 2 {
         return Vec::new();
@@ -225,7 +245,7 @@ fn imbalance(c: &Ctx) -> Vec<Finding> {
     let (most, _) = c
         .lint
         .param(&super::name(Code::PcbCopperImbalance), "ratio_max");
-    let area = areas(c);
+    let area = areas(c, fills);
     (0..n / 2)
         .filter_map(|l| {
             let m = n - 1 - l;

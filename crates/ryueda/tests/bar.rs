@@ -2353,6 +2353,21 @@ fn a_scale_board_is_checked_and_edited_within_its_bars() {
         assert!(v.len() >= 5, "{name}: {v:?}");
         v.into_iter().max().unwrap()
     };
+    // Where a write's check goes: every rule's stage, lint's among them.
+    let mut by: Vec<(Duration, &str)> = st
+        .iter()
+        .filter(|(n, _)| {
+            ["drc.", "lint.", "check.", "copper."]
+                .iter()
+                .any(|p| n.starts_with(p))
+        })
+        .map(|(n, v)| (*v.iter().max().unwrap(), n.as_str()))
+        .collect();
+    by.sort_by(|a, b| b.cmp(a));
+    println!(
+        "scale board: a track write's check, its worst stages: {:?}",
+        &by[..by.len().min(16)]
+    );
     let (proposed, pieces) = (worst_of("proposed"), worst_of("live.pieces"));
     println!(
         "scale board: a track write's stages: proposed worst {proposed:?}, live.pieces worst {pieces:?}"

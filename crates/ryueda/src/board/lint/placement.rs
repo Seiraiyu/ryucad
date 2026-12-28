@@ -12,17 +12,32 @@ use ryu_board::geom::{Point, Rect};
 use ryusch::layout::IdiomKind;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// Every placement rule's findings on the check's board.
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let pads = Pads::of(c);
-    let mut out = decap_far(c, &pads);
-    out.extend(idiom_apart(c, &pads));
-    let placed = placed(c);
-    out.extend(alignment(c, &placed));
-    out.extend(off_grid(c, &placed));
-    out.extend(pin1(c, &placed, &pads));
-    out.extend(super::space::run(c));
+    let (mut out, (placed, space)) = rayon::join(
+        || {
+            let mut out = decap_far(c, &pads);
+            out.extend(idiom_apart(c, &pads));
+            out
+        },
+        || {
+            rayon::join(
+                || {
+                    let placed = placed(c);
+                    let mut out = alignment(c, &placed);
+                    out.extend(off_grid(c, &placed));
+                    out.extend(pin1(c, &placed, &pads));
+                    out
+                },
+                || super::space::run(c),
+            )
+        },
+    );
+    out.extend(placed);
+    out.extend(space);
     out
 }
 
@@ -67,10 +82,10 @@ fn placed<'a>(c: &'a Ctx) -> Vec<(rows::Part, &'a Occ<'a>)> {
 /// unlike its row, or off the row's median line by more than the placement
 /// grid. A part in a row and a column is judged in the longer.
 fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
-    let parts: Vec<rows::Part> = placed
+    let parts: Vec<&rows::Part> = placed
         .iter()
-        .filter(|(p, _)| rows::passive(&p.label))
-        .map(|(p, _)| p.clone())
+        .map(|(p, _)| p)
+        .filter(|p| rows::passive(&p.label))
         .collect();
     let grid = c.rules.placement_grid().value;
     let mut out = Vec::new();
@@ -227,20 +242,32 @@ fn pin1(c: &Ctx, placed: &[(rows::Part, &Occ)], pads: &Pads) -> Vec<Finding> {
 }
 
 /// The board's pads by occurrence.
-pub(crate) struct Pads<'a>(BTreeMap<&'a str, Vec<&'a PadInfo>>);
+pub(crate) struct Pads<'a> {
+    pads: &'a [PadInfo],
+    /// Made when first asked: most writes ask nothing of them.
+    by: OnceLock<BTreeMap<&'a str, Vec<&'a PadInfo>>>,
+}
 
 impl<'a> Pads<'a> {
     pub(crate) fn of(c: &Ctx<'a>) -> Pads<'a> {
-        let mut by: BTreeMap<&str, Vec<&PadInfo>> = BTreeMap::new();
-        for p in c.shapes.pads.iter().filter(|p| p.hole.is_none()) {
-            by.entry(p.occurrence.as_str()).or_default().push(p);
+        Pads {
+            pads: &c.shapes.pads,
+            by: OnceLock::new(),
         }
-        Pads(by)
     }
 
     /// An occurrence's pads.
     pub(crate) fn of_occ(&self, occ: &str) -> &[&'a PadInfo] {
-        self.0.get(occ).map_or(&[], Vec::as_slice)
+        self.by
+            .get_or_init(|| {
+                let mut by: BTreeMap<&str, Vec<&PadInfo>> = BTreeMap::new();
+                for p in self.pads.iter().filter(|p| p.hole.is_none()) {
+                    by.entry(p.occurrence.as_str()).or_default().push(p);
+                }
+                by
+            })
+            .get(occ)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// The pads of `occ` named `names`, in their order.

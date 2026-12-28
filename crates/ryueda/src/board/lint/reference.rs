@@ -13,7 +13,7 @@ use ryu_board::geom::{Point, Rect};
 use ryu_copper::measure::Verdict;
 use ryu_copper::poly::Polygon;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A layer's pour pieces with their boxes, by cell.
 struct Copper<'a> {
@@ -98,22 +98,46 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
         .param(&super::name(Code::PcbUnreferenced), "run_max_nm");
     // Each net's outer tracks: a signal's, not one DRC judges.
     let poured: BTreeSet<&str> = s.pours.iter().map(|p| p.net.as_str()).collect();
-    let mut by: BTreeMap<(&str, usize), (f64, NetItems)> = BTreeMap::new();
-    for t in &s.tracks {
-        let l = t.layer.index(n).unwrap_or(0);
-        if (l != 0 && l + 1 != n)
-            || t.net.starts_with("rail:")
-            || poured.contains(t.net.as_str())
-            || c.rules.target_of.contains_key(&t.net)
-        {
-            continue;
+    // Measured beside each other, summed in order; looked up by hash, and
+    // only the nets long enough put in order.
+    let lengths: Vec<Option<(usize, f64)>> = s
+        .tracks
+        .par_iter()
+        .map(|t| {
+            let l = t.layer.index(n).unwrap_or(0);
+            (l == 0 || l + 1 == n).then(|| {
+                (
+                    l,
+                    ryu_route::length::edges_f(&super::super::pairs::edges(t)),
+                )
+            })
+        })
+        .collect();
+    let mut total: HashMap<(&str, usize), f64> = HashMap::new();
+    for (t, x) in s.tracks.iter().zip(&lengths) {
+        if let Some((l, len)) = x {
+            *total.entry((t.net.as_str(), *l)).or_default() += len;
         }
-        // No longer than its box's two sides a segment.
-        let e = by.entry((t.net.as_str(), l)).or_default();
-        e.0 += ryu_route::length::edges_f(&super::super::pairs::edges(t));
-        e.1.tracks.push(t);
     }
-    by.retain(|_, (len, _)| *len > most as f64);
+    let mut by: BTreeMap<(&str, usize), (f64, NetItems)> = total
+        .into_iter()
+        .filter(|((net, _), len)| {
+            *len > most as f64
+                && !net.starts_with("rail:")
+                && !poured.contains(net)
+                && !c.rules.target_of.contains_key(*net)
+        })
+        .map(|(k, len)| (k, (len, NetItems::default())))
+        .collect();
+    if !by.is_empty() {
+        for (t, x) in s.tracks.iter().zip(&lengths) {
+            if let Some((l, _)) = x
+                && let Some(e) = by.get_mut(&(t.net.as_str(), *l))
+            {
+                e.1.tracks.push(t);
+            }
+        }
+    }
     if by.is_empty() {
         return Vec::new();
     }
