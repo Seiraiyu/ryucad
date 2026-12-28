@@ -1316,6 +1316,93 @@ fn a_tilted_elliptic_rim_is_certified_across_its_band() {
     }
 }
 
+/// #1952's placements: whether an elliptic rim's fillet built, and how
+/// finely it meshed, depended on where the prism sat. A blend moved its
+/// closed spine's seam beside a knot the fit already had, and the sliver
+/// span left there divided its points' rounding by its length squared.
+/// Each builds now, holds the closed form and meshes as the upright one
+/// does (the last one built before too, in 8.8 M triangles at 1e-4 m
+/// against 143,374). The metre-sized checks are #2189's: 35 to 330 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn an_elliptic_rim_builds_wherever_the_prism_sits() {
+    use rayon::prelude::*;
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    let issue =
+        Rigid::translation(Vector3::new(12.5, -3.25, 100.0)).then_after(&Rigid::rotation(z, 2.5));
+    let family = tilted_rims(0x3441_7069_7065, 11);
+    let (four, ten) = (family[4], family[10]);
+    let cases = [
+        ("the issue's", (2.0, 1.0, 1.0), issue, 0.4),
+        ("the issue's, 20 mm", (0.02, 0.01, 0.01), issue, 0.4),
+        ("case 4", four.0, four.1, 0.8),
+        ("case 10", ten.0, ten.1, 0.4),
+        ("case 10", ten.0, ten.1, 0.8),
+        ("case 10", ten.0, ten.1, 0.3),
+    ];
+    cases.par_iter().for_each(|&(what, (a, b, h), place, k)| {
+        let r = b * b / a * k;
+        let made = |place: &Rigid| {
+            let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, place).unwrap();
+            let top = edges_where(&body, place, |p, q| at(p[2], h) && at(q[2], h));
+            let (out, _) = blend(K, &body, &[fillet(top[0], r)])
+                .unwrap_or_else(|e| panic!("{what} at {k}: {e:?}"));
+            assert_eq!(out.faces().count(), 4, "{what} at {k}");
+            let m = tessellate(&out, &MeshParams::new(1e-3 * a, 0.1)).unwrap();
+            // Back at the origin, where a volume loses no digits.
+            let home = out.transformed(&place.inverse()).unwrap();
+            (volume(&home, 1e-3 * a), m.welded_triangles().count())
+        };
+        let (v, n) = made(&place);
+        let (_, upright) = made(&Rigid::IDENTITY);
+        let want = elliptic_rim_filleted(a, b, h, r);
+        assert!(
+            (v - want).abs() <= 1e-3 * want,
+            "{what} at {k}: {v} against {want}"
+        );
+        assert!(
+            4 * n <= 5 * upright,
+            "{what} at {k}: {n} triangles against {upright}"
+        );
+    });
+}
+
+/// The seeded tilted family of #1952: elliptic prisms `(a, b, h)`, 1.5
+/// to 3 m, each with a turn about any axis and a move of up to 3 m.
+fn tilted_rims(seed: u64, count: usize) -> Vec<((f64, f64, f64), Rigid)> {
+    let mut g = Lcg::new(seed);
+    (0..count)
+        .map(|_| {
+            let axis = loop {
+                let v = Vector3::new(
+                    g.next_f64(-1.0, 1.0),
+                    g.next_f64(-1.0, 1.0),
+                    g.next_f64(-1.0, 1.0),
+                );
+                if v.length() > 0.2 {
+                    break v.normalize().unwrap();
+                }
+            };
+            let t = Vector3::new(
+                g.next_f64(-3.0, 3.0),
+                g.next_f64(-3.0, 3.0),
+                g.next_f64(-3.0, 3.0),
+            );
+            let place =
+                Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+            let a = g.next_f64(1.5, 3.0);
+            let b = a * g.next_f64(0.4, 0.8);
+            let h = g.next_f64(1.0, 2.0);
+            // The family's own radius, unused here, keeps the seed's cases.
+            g.next_f64(0.5, 0.9);
+            ((a, b, h), place)
+        })
+        .collect()
+}
+
 /// The pedestal's six convex edges round its opening's top corners: the
 /// four uprights at x = ±w/2 from the underside to z = 22 mm, two on the
 /// R200 outer wall and two on the R193 bore, and the two top arcs at
