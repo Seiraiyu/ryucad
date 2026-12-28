@@ -1114,7 +1114,7 @@ fn clearance_by(
             (None, Scope::All) => c.copper.clearance(layer, widest),
             (None, Scope::Dirty(d)) => c.copper.clearance_of(layer, widest, &d.keys),
         };
-        for g in gaps {
+        for mut g in gaps {
             scope.judging();
             if one_net(&g.islands.0, &g.islands.1) {
                 continue;
@@ -1163,7 +1163,13 @@ fn clearance_by(
                 continue;
             }
             let (ra, rb) = (c.built.reference(&g.a.0), c.built.reference(&g.b.0));
-            let (ra, rb) = if ra <= rb { (ra, rb) } else { (rb, ra) };
+            // In the references' order, the points with them (#2164).
+            let (ra, rb) = if ra <= rb {
+                (ra, rb)
+            } else {
+                g.distance = g.distance.turned();
+                (rb, ra)
+            };
             let key = (ra.clone(), rb.clone());
             layers.entry(key.clone()).or_default().insert(layer);
             if best
@@ -1587,10 +1593,11 @@ fn sliver_hit(
     if v == Verdict::No {
         return None;
     }
-    let (a, b) = if a.reference <= b.reference {
-        (a, b)
+    // In the references' order, the points with them (#2164).
+    let (a, b, d) = if a.reference <= b.reference {
+        (a, b, d)
     } else {
-        (b, a)
+        (b, a, d.turned())
     };
     Some(finding(
         Code::DrcMaskSliver,
@@ -11686,6 +11693,61 @@ mod tests {
             &[(5 * MM, 2 * MM), (5 * MM, 8 * MM)],
         );
         assert!(copper(&connect::connect("b", &s), false).is_empty());
+    }
+
+    /// #2164: the points a pair's finding gives are on the item each is
+    /// named for, whichever order the engine measured the pair in: a pad
+    /// whose reference sorts before the track's, and one's after.
+    #[test]
+    fn a_pairs_points_are_on_the_items_they_are_named_for() {
+        let on = |at: &serde_json::Value, x: i64| {
+            let got = at[0].as_i64().unwrap();
+            assert!((got - x).abs() <= 1, "{at} isn't at x {x}");
+        };
+        let gap = P.clearance_nm - UM;
+        // The pad's right edge at 5.3 mm, the track's left edge `gap` on.
+        let (pad, track) = (5 * MM + 300 * UM, 5 * MM + 300 * UM + gap);
+        for (occ, pad_first) in [("a1", true), ("z1", false)] {
+            let mut s = board(20 * MM, 10 * MM);
+            s.round(occ, "1", (5 * MM, 5 * MM), 600 * UM, Some("a"))
+                .track(
+                    "t",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(track + 100 * UM, 2 * MM), (track + 100 * UM, 8 * MM)],
+                );
+            let f = clearance(&connect::connect("b", &s), &Rules::plain(P), Scope::All);
+            assert_eq!(codes(&f), [Code::DrcClearance], "{f:?}");
+            assert_eq!(f[0].refs[0] == format!("b:{occ}/1"), pad_first, "{f:?}");
+            let (a, b) = if pad_first {
+                (pad, track)
+            } else {
+                (track, pad)
+            };
+            on(&f[0].details["a_at"], a);
+            on(&f[0].details["b_at"], b);
+        }
+        // Two openings with a narrow web, listed in either order.
+        let web = 80 * UM;
+        let (left, right) = (5 * MM + 300 * UM, 5 * MM + 300 * UM + web);
+        let at = [(5 * MM, 5 * MM), (right + 300 * UM, 5 * MM)];
+        for names in [["a1", "z1"], ["z1", "a1"]] {
+            let mut s = board(20 * MM, 10 * MM);
+            for (n, p) in names.iter().zip(at) {
+                s.round(n, "1", p, 600 * UM, Some("a"));
+            }
+            let f = mask_slivers(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All);
+            assert_eq!(codes(&f), [Code::DrcMaskSliver], "{f:?}");
+            assert_eq!(f[0].refs, ["b:a1/1", "b:z1/1"]);
+            let (a, b) = if names[0] == "a1" {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            on(&f[0].details["at"][0], a);
+            on(&f[0].details["at"][1], b);
+        }
     }
 
     #[test]
