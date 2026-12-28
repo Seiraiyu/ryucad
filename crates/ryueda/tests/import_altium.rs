@@ -737,3 +737,72 @@ fn altium_harnesses_import_as_harnesses() {
         );
     }
 }
+
+/// A harness connector's bus entry joins the bus it sits on by position
+/// in the range (ryueda 25.C, #1396): first to first, whatever the two
+/// are called and wherever they count from. The two sheets' labels
+/// differ, so no other order gives this netlist. That Altium pairs them
+/// so is our reading: no pinned project shows it, titan's two sheets
+/// labelling their buses alike.
+#[test]
+fn a_harness_bus_joins_by_position() {
+    // (the entry, the child's label, the top's, and the unmatched).
+    type Case = (
+        &'static str,
+        (&'static str, i64, i64),
+        (&'static str, i64, i64),
+        &'static [&'static str],
+    );
+    let cases: [Case; 6] = [
+        ("DB[0..3]", ("X", 4, 7), ("Y", 0, 3), &[]),
+        ("DB[3..0]", ("X", 7, 4), ("Y", 3, 0), &[]),
+        // One member counts neither way.
+        ("DB[2..2]", ("X", 5, 5), ("Y", 0, 0), &[]),
+        // The other way, and another length: said, never guessed.
+        ("DB[0..3]", ("X", 7, 4), ("Y", 0, 3), &["X[7..4]"]),
+        ("DB[0..3]", ("X", 4, 6), ("Y", 0, 3), &["X[4..6]"]),
+        (
+            "DB[0..3]",
+            ("X", 4, 6),
+            ("Y", 3, 0),
+            &["X[4..6]", "Y[3..0]"],
+        ),
+    ];
+    for (entry, child, top, unmatched) in cases {
+        let what = format!("{entry} on {child:?} and {top:?}");
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::bused(src.path(), entry, child, top);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{what}: {v}");
+        let mut said: Vec<(String, String)> = v["result"]["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["details"]["reason"] == "bus_range")
+            .map(|w| {
+                assert_eq!(w["code"], "import_dropped", "{what}: {w}");
+                let d = |k: &str| w["details"][k].as_str().unwrap().to_owned();
+                (d("entry"), d("label"))
+            })
+            .collect();
+        said.sort();
+        let want: Vec<(String, String)> = unmatched
+            .iter()
+            .map(|l| (format!("SPI.{entry}"), (*l).to_owned()))
+            .collect();
+        assert_eq!(said, want, "{what}: {v}");
+        let design = v["result"]["design"].as_str().unwrap().to_owned();
+        let nets = nets_of(&ryueda(&root, &["netlist", &design]));
+        // Each of the child's resistors' first pins, with the pins it is
+        // one net with.
+        for k in 0..altium_project::members(child).len() {
+            let r = format!("R{}.1", 1 + k);
+            let mut with = BTreeSet::from([r.clone()]);
+            if unmatched.is_empty() {
+                with.insert(format!("R{}.1", 11 + k));
+            }
+            assert!(nets.contains(&with), "{what}: {r}: {nets:?}");
+        }
+    }
+}

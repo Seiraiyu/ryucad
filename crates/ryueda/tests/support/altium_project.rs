@@ -557,3 +557,77 @@ pub fn harnessed(dir: &Path, file: bool) -> PathBuf {
     std::fs::write(&p, prj).unwrap();
     p
 }
+
+/// The members of `X[a..b]`, in the order it counts.
+pub fn members((name, a, b): (&str, i64, i64)) -> Vec<String> {
+    let n = (a - b).abs();
+    (0..=n)
+        .map(|k| format!("{name}{}", if a <= b { a + k } else { a - k }))
+        .collect()
+}
+
+/// Writes `<dir>/bused.PrjPcb` (ryueda 25.C, #1396): as [`harnessed`],
+/// but each sheet's connector has the one entry `entry`, a range, on a
+/// bus of that sheet's own label, another name: `child`'s and `top`'s,
+/// each a name and its range's ends. A wire labelled with each member, in
+/// the order the label counts, runs to a resistor's pin 1: the child's to
+/// `R1`, `R2`…, the top's to `R11`, `R12`….
+pub fn bused(dir: &Path, entry: &str, child: (&str, i64, i64), top: (&str, i64, i64)) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    // A bus from (x, y) with its label, and its members' wires down to a
+    // row of resistors from `des`.
+    let bus = |r: &mut Vec<String>, x: i64, y: i64, label: (&str, i64, i64), des: usize| {
+        let ms = members(label);
+        let far = x + 100 * (ms.len() as i64 + 1);
+        r.push(format!(
+            "|RECORD=26|LocationCount=2|X1={x}|Y1={y}|X2={far}|Y2={y}"
+        ));
+        let (n, a, b) = label;
+        r.push(format!(
+            "|RECORD=25|Location.X={}|Location.Y={y}|Text={n}[{a}..{b}]",
+            x + 10
+        ));
+        for (k, m) in ms.iter().enumerate() {
+            let at = x + 100 * (k as i64 + 1);
+            r.push(format!(
+                "|RECORD=37|Location.X={}|Location.Y={y}|Corner.X={at}|Corner.Y={}",
+                at - 10,
+                y - 10
+            ));
+            r.push(format!(
+                "|RECORD=27|LocationCount=2|X1={at}|Y1={}|X2={at}|Y2=0",
+                y - 10
+            ));
+            r.push(format!("|RECORD=25|Location.X={at}|Location.Y=50|Text={m}"));
+            resistor(r, &format!("R{}", des + k), at);
+        }
+    };
+    let connector = |x, y, from| {
+        let mut c = connector(x, y, 1, from);
+        c.truncate(2);
+        c.push(format!(
+            "|RECORD=216|OwnerIndex=1|OwnerIndexAdditionalList=T|Name={entry}|Side=1|DistanceFromTop=2"
+        ));
+        c
+    };
+    let mut c: Vec<String> = vec![
+        "|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into(),
+        "|RECORD=18|Location.X=0|Location.Y=100|Width=50|Name=SPI|HarnessType=SPI".into(),
+    ];
+    bus(&mut c, 120, 130, child, 1);
+    let extra = connector(80, 150, [50, 100]);
+    std::fs::write(dir.join("child.SchDoc"), schdoc_with(&c, &extra)).unwrap();
+    let mut t: Vec<String> = vec![
+        "|RECORD=31|SheetStyle=1|FontIdCount=1|Size1=10".into(),
+        "|RECORD=15|Location.X=0|Location.Y=500|XSize=50|YSize=50|UniqueID=S1".into(),
+        "|RECORD=32|OwnerIndex=1|Text=S1".into(),
+        "|RECORD=33|OwnerIndex=1|Text=child.SchDoc".into(),
+        "|RECORD=16|OwnerIndex=1|Name=SPI|Side=1|DistanceFromTop=1|HarnessType=SPI".into(),
+    ];
+    bus(&mut t, 140, 520, top, 11);
+    let extra = connector(100, 540, [50, 490]);
+    std::fs::write(dir.join("top.SchDoc"), schdoc_with(&t, &extra)).unwrap();
+    let p = dir.join("bused.PrjPcb");
+    std::fs::write(&p, "[Design]\r\nVersion=1.0\r\nHierarchyMode=2\r\n\r\n[Document1]\r\nDocumentPath=top.SchDoc\r\n\r\n[Document2]\r\nDocumentPath=child.SchDoc\r\n").unwrap();
+    p
+}

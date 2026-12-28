@@ -183,7 +183,7 @@ fn repeat_entry(text: &str) -> Option<String> {
 
 /// A point far off every sheet, unique for `k`: where a channel's own
 /// entry meets its own net.
-fn aside(k: i64) -> [i64; 2] {
+pub(super) fn aside(k: i64) -> [i64; 2] {
     [-(1 << 50) + k * 254_000_000, -(1 << 50)]
 }
 
@@ -220,10 +220,23 @@ pub fn join(
                 p
             })
             .collect();
-        translated.insert(
-            s.key.clone(),
-            connect::sheet(&s.key, &s.doc, &parts, join, &power, &project.harnesses)?,
-        );
+        let t = connect::sheet(&s.key, &s.doc, &parts, join, &power, &project.harnesses)?;
+        for (entry, label) in &t.unmatched {
+            notes.push(
+                Note::warning(
+                    Code::ImportDropped,
+                    &s.key,
+                    entry,
+                    &format!(
+                        "the bus it sits on is labelled {label}, a range of another length or counting the other way, so the two aren't joined: `net join` joins the members that are one net"
+                    ),
+                )
+                .with("reason", "bus_range")
+                .with("entry", entry)
+                .with("label", label),
+            );
+        }
+        translated.insert(s.key.clone(), t);
     }
     // Sheet symbols name their child by file name; the project's sheets
     // by path.

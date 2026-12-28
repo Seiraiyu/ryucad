@@ -2273,6 +2273,8 @@ details! {
         key("member", Num, "`bus_member_out_of_range`: the member's index (ryueda 22.C)."),
         key("size", Num, "`bus_member_out_of_range`: how many members the array has."),
         key("port", Str, "`bus_member_out_of_range`: the array port's name."),
+        key("entry", Str, "`bus_range`: the harness entry not joined, a range (ryueda 25.C)."),
+        key("label", Str, "`bus_range`: the label of the bus it sits on."),
     ],
     ImportRuleDropped => [
         key("source", Str, "The source file, as the import names it."),
