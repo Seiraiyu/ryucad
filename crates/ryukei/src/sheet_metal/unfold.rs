@@ -237,6 +237,13 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
             });
         }
     }
+    for (o, bend) in bends.iter().zip(&model.bends) {
+        if o.length.is_some()
+            && let Some(face) = beside_end(b, bend)?
+        {
+            return Err(SheetMetalError::BendBlocked { bend: o.name, face });
+        }
+    }
     Ok(Plan {
         bends,
         motions,
@@ -244,6 +251,54 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
         fixed,
         region,
     })
+}
+
+/// The least-named wall square to a bend's axis that faces back into the
+/// bend: material past the bend's end, welded to it where the bend is
+/// still inside the sheet (what a chamfer or a notch shallower than the
+/// bend leaves there, #2243). Unfolding would have to tear it. Along such
+/// a wall's edge on one of the bend's cylinders, the cylinder's face runs
+/// off on the side the wall faces; from a bend's own end it runs off
+/// behind. Both directions are along the axis, so their product is ±1.
+fn beside_end(b: &Body, bend: &super::Bend) -> Result<Option<Name>, SheetMetalError> {
+    let mut found: Option<Name> = None;
+    for &n in &bend.walls {
+        let w = face_named(b, n)?;
+        let Some(wall) = shape::flat(b, w) else {
+            continue;
+        };
+        if !shape::parallel(wall.normal, bend.axis.z(), ANGULAR_RESOLUTION) {
+            continue;
+        }
+        for &c in bend.inner.iter().chain(&bend.outer) {
+            let c = face_named(b, c)?;
+            let faces_it = shape::fins_of(b, c).into_iter().any(|fin| {
+                let e = b.fins[fin].edge;
+                shape::across(b, e, c) == Some(w)
+                    && into_face(b, fin).is_some_and(|d| d.dot(wall.normal.get()) > 0.5)
+            });
+            if faces_it {
+                found = Some(found.map_or(n, |m| m.min(n)));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The way into a cylinder's face from the middle of one of its fins: a
+/// loop runs with its face on its left, seen from outside the body.
+fn into_face(b: &Body, fin: crate::topo::FinId) -> Option<crate::geom::Vector3> {
+    let fin = &b.fins[fin];
+    let round = shape::round(b, b.loops[fin.loop_].face)?;
+    let edge = &b.edges[fin.edge];
+    let [t0, t1] = edge.interval;
+    let at = b.curves[edge.curve].eval(0.5 * (t0 + t1));
+    let l = round.frame.to_local(at.point);
+    let out = round.frame.radial(crate::geom::polar_angle(l.y, l.x));
+    let along = at.d1.normalize()?.get();
+    let left = out.cross(along);
+    let flipped = (round.sense == Sense::Reversed) != (fin.sense == Sense::Reversed);
+    Some(if flipped { -left } else { left })
 }
 
 impl Plan {

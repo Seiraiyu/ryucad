@@ -276,6 +276,7 @@ pub fn refusal(
             at(vertex),
             mm_up(*setback_nm)
         )),
+        S::BendBlocked { .. } => Some("the solid keeps material beside the bend's end, where the face named faces it: cut that material back to the bend line, or give the flange that made the bend a setback and a relief at that end".to_owned()),
         S::FlangesMeet { vertex } => Some(format!(
             "set back the flanges' ends at that vertex past their bends' radius and thickness plus their reliefs' width and depth (--end-setback {}=…), or flange one of the edges alone; every corner set back the same way meets alike",
             at(vertex)
@@ -312,6 +313,113 @@ fn with_bend_ends(err: Error, part: &Id, solid: &Id, ends: &[Name]) -> Error {
             list.join(", ")
         ),
     )
+}
+
+/// An unfold's `bend_blocked` (`e`, of `solid` as `built`) with what
+/// clears it, where flange features of `part` made the bend: the end of
+/// the flanged edge the blocking face stands at, a setback and relief for
+/// it, and how deep the corner would have to be cut instead (#2243). Any
+/// other refusal, and a bend no flange made, as [`refusal`] leaves it.
+pub(crate) fn unfold_refusal(
+    part: &Part,
+    solids: &Solids,
+    (id, ty): (&Id, &str),
+    (solid, built): (&Id, &Built),
+    before: &dyn Results,
+    e: ryukei::Error,
+) -> Error {
+    let hint = match &e {
+        ryukei::Error::InvalidSheetMetal(S::BendBlocked { bend, face }) => {
+            blocked_hint(part, solids, built, before, *bend, *face)
+        }
+        _ => None,
+    };
+    let err = refusal(&part.id, id, ty, (solid, built), e);
+    match hint {
+        Some(h) => err.with("hint", h),
+        None => err,
+    }
+}
+
+fn blocked_hint(
+    part: &Part,
+    solids: &Solids,
+    built: &Built,
+    before: &dyn Results,
+    bend: Name,
+    face: Name,
+) -> Option<String> {
+    let o = built.origins.get(&bend.to_string())?;
+    let id = Id::parse(o["feature"].as_str()?, "feature").ok()?;
+    let f = part.features.get(&id)?.as_ref().ok()?.flange()?;
+    let r = resolve(part, solids, &id, f, before).ok()?;
+    let x = r
+        .flanges
+        .iter()
+        .find(|x| o["flange_of"] == x.edge.to_string())?;
+    // The end of the flanged edge nearer the blocking face, a plane square
+    // to the edge at the bend's end.
+    let EntityId::Face(blocking) = built.body.by_name(face)? else {
+        return None;
+    };
+    let plane = built.body.surface(built.body.face(blocking)?.surface)?;
+    let EntityId::Edge(edge) = r.built.body.by_name(x.edge)? else {
+        return None;
+    };
+    let edge = r.built.body.edge(edge)?;
+    let ends = [
+        r.built.body.vertex(edge.start)?,
+        r.built.body.vertex(edge.end)?,
+    ];
+    let [d0, d1] = ends.map(|v| plane.project(v.point).point.distance(v.point));
+    let vertex = ends[usize::from(d1 < d0)].name;
+    let t = ryukei::sheet_metal::recognize_with(
+        &r.built.body,
+        &SheetOptions::default(),
+        &crate::form::sites(r.built),
+    )
+    .ok()?
+    .thickness;
+    let deep = match x.position {
+        FlangePosition::MaterialInside => x.radius + t,
+        FlangePosition::MaterialOutside => x.radius,
+        FlangePosition::BendOutside => return None,
+    };
+    let mm = |m: f64| format!("{}mm", mm_up((m * 1e9).round() as u64));
+    let at = |n: Name| format!("{}/{}/{n}", part.id, r.target);
+    // `--end-setback` and `--end-relief` replace every end's.
+    let mut flags = String::new();
+    for e in f.ends.iter().filter(|e| e.vertex.name != vertex) {
+        let v = at(e.vertex.name);
+        if let Some(q) = &e.setback {
+            flags += &format!(" --end-setback '{v}={}'", q.text());
+        }
+        if let Some(q) = &e.relief {
+            flags += &format!(" --end-relief '{v}={}'", relief_flag(q));
+        }
+    }
+    let v = at(vertex);
+    Some(format!(
+        "the plate keeps material beside the end of flange {id}'s bend, at {v}: set that end back with a relief (ryucad feature edit {} {id}{flags} --end-setback {v}={} --end-relief {v}=rectangular,{},{}; {} back where the next edge is flanged too), or cut that corner back to the bend line, {} in from the flanged edge",
+        part.id,
+        mm(1.5 * t),
+        mm(t),
+        mm(0.5 * t),
+        mm(x.radius + 3.0 * t),
+        mm(deep),
+    ))
+}
+
+/// A relief as `--end-relief` takes it.
+fn relief_flag(r: &Relief) -> String {
+    let kind = r.kind();
+    match r {
+        Relief::None => kind.to_owned(),
+        Relief::Rectangular { width, depth } | Relief::Obround { width, depth } => {
+            format!("{kind},{},{}", width.text(), depth.text())
+        }
+        Relief::Tear { width } => format!("{kind},{}", width.text()),
+    }
 }
 
 /// A flange's boolean refused, as `boolean_failed`.
