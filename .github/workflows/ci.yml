@@ -96,6 +96,15 @@ jobs:
           # they aren't evicted by one cache per pull request.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # full.yml's debug tests run in parts by crate: each part must build
+      # its crates with the features the whole workspace does, or tests
+      # gated on one drop out of the gate unseen (ryucad 58.A). It asks
+      # cargo and builds nothing: seconds, here for cargo's cached sources.
+      - if: matrix.os == 'ubuntu-latest'
+        name: the full gate's parts keep every feature
+        run: |
+          python3 -I scripts/gate-test-list.py self-test
+          python3 -I scripts/gate-test-list.py features
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
