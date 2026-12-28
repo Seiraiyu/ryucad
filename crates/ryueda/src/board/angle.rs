@@ -315,10 +315,8 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
             }
             let layer = lname(l);
             let rule = |t: &super::shapes::TrackInfo| {
-                let mut sub = rules.subject_net(Some(t.net.as_str()));
-                sub.layer = Some(layer.as_str());
-                sub.kind = Some(crate::query::Kind::Track);
-                rules.acute_angle_min_of(&sub)
+                let r = format!("{board}:track/{}", t.id);
+                rules.acute_angle_min_of(&rules.subject_track(t, &layer, &r))
             };
             let (ra, rb) = (rule(ta), rule(tb));
             let least = if rb.value < ra.value { rb } else { ra };

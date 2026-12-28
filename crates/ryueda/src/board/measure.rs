@@ -224,7 +224,8 @@ pub fn measure(
             (Target::Hole(_, k, _), _) | (_, Target::Hole(_, k, _)) => {
                 let mut ns = nets(&ta);
                 ns.extend(nets(&tb));
-                super::drc::hole_need(rules, *k, inner, &ns)
+                let of: Vec<_> = ns.iter().map(|n| rules.subject_net(Some(n))).collect();
+                super::drc::hole_need(rules, *k, inner, &of)
             }
             _ => rules.pair_clearance(&nets(&ta), &nets(&tb)),
         }

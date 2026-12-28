@@ -8,7 +8,7 @@ use super::layout::Key;
 use super::load::BoardFiles;
 use super::occ::{self, Occ};
 use super::preset::{self, HoleKind, Preset};
-use super::rules::Rules;
+use super::rules::{On, Rules};
 use super::shapes::BoardShapes;
 use crate::error::{Code, Result};
 use crate::fault::Severity;
@@ -1034,10 +1034,21 @@ pub(crate) fn subject_of<'a>(
     l: usize,
 ) -> crate::query::Subject<'a> {
     use crate::query::Kind;
-    let net = c.copper.item(k).and_then(|it| it.net.as_deref());
-    let mut s = rules.subject_net(net);
-    s.layer = c.built.layer_name(l).strip_prefix("copper.");
-    s.kind = Some(match k {
+    // A drill is its pad's or via's: it has that one's net.
+    let copper = match k {
+        Key::ViaDrill(id) => Some(Key::Via(id.clone(), l as u8)),
+        Key::PadDrill { occ, pad } => Some(Key::Pad {
+            occ: occ.clone(),
+            pad: pad.clone(),
+            layer: l as u8,
+        }),
+        _ => None,
+    };
+    let net = c
+        .copper
+        .item(copper.as_ref().unwrap_or(k))
+        .and_then(|it| it.net.as_deref());
+    let kind = match k {
         Key::Track(_) => Kind::Track,
         Key::Via(..) => Kind::Via,
         Key::Pad { occ, pad, .. } => {
@@ -1055,30 +1066,39 @@ pub(crate) fn subject_of<'a>(
         Key::Pour { .. } => Kind::Pour,
         Key::Graphic { .. } | Key::Drawing { .. } => Kind::Graphic,
         Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
-    });
-    if let Key::Pad { occ, .. } | Key::Graphic { occ, .. } = k
-        && let Some(p) = rules.parts.get(occ)
-    {
-        s.part = p.refdes.as_deref();
-        s.footprint = p.footprint.as_deref();
-        s.category = p.category.as_deref();
-        s.part_classes = Some(&p.classes);
-    }
-    // Its rooms (ryueda 16.E), by its own reference: only a board with
-    // rooms asks.
-    if !rules.rooms.is_empty() || !rules.facts.is_empty() {
+    };
+    let occ = match k {
+        Key::Pad { occ, .. } | Key::PadDrill { occ, .. } | Key::Graphic { occ, .. } => {
+            Some(occ.as_str())
+        }
+        _ => None,
+    };
+    // Its own reference, for its rooms (ryueda 16.E) and facts: only a
+    // board with either asks.
+    let reference = if rules.rooms.is_empty() && rules.facts.is_empty() {
+        None
+    } else {
         let board = c.built.board.as_str();
-        let reference = match k {
-            Key::Pad { occ, pad, .. } => c.built.pads.get(&(occ.clone(), pad.clone())).cloned(),
+        match k {
+            Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
+                c.built.pads.get(&(occ.clone(), pad.clone())).cloned()
+            }
             Key::Track(id) => Some(format!("{board}:track/{id}")),
-            Key::Via(id, _) => Some(format!("{board}:via/{id}")),
+            Key::Via(id, _) | Key::ViaDrill(id) => Some(format!("{board}:via/{id}")),
             Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
             Key::Drawing { id, .. } => Some(format!("{board}:drawing/{id}")),
-            _ => None,
-        };
-        rules.in_rooms(&mut s, reference.as_deref().unwrap_or(""));
-    }
-    s
+            Key::Hole(id) => Some(format!("{board}:hole/{id}")),
+            Key::Pour { .. } => None,
+        }
+    };
+    let name = c.built.layer_name(l);
+    rules.subject_object(
+        net,
+        kind,
+        On::One(name.strip_prefix("copper.").unwrap_or(name)),
+        occ,
+        reference.as_deref().unwrap_or(""),
+    )
 }
 
 /// Copper of two islands closer than the rule on a layer, once per pair
@@ -1474,21 +1494,17 @@ fn owner_subject<'a>(
     pad: Option<&'a super::shapes::PadInfo>,
     net: Option<&'a str>,
     layer: &'a str,
+    reference: &str,
 ) -> crate::query::Subject<'a> {
     match pad {
-        Some(pd) => {
-            let mut x = pad_subject(rules, pd, layer);
-            if pd.inner || (pd.top && pd.bottom) {
-                x.kind = Some(crate::query::Kind::ThPad);
-            }
-            x
-        }
-        None => {
-            let mut x = rules.subject_net(net);
-            x.kind = Some(crate::query::Kind::Via);
-            x.layer = layer.strip_prefix("copper.");
-            x
-        }
+        Some(pd) => pad_subject(rules, pd, layer),
+        None => rules.subject_object(
+            net,
+            crate::query::Kind::Via,
+            On::One(layer.strip_prefix("copper.").unwrap_or(layer)),
+            None,
+            reference,
+        ),
     }
 }
 
@@ -1581,8 +1597,8 @@ fn sliver_hit(
         return None;
     }
     let (x, y) = (
-        rules.mask_sliver_of(&owner_subject(rules, a.pad, a.net, copper)),
-        rules.mask_sliver_of(&owner_subject(rules, b.pad, b.net, copper)),
+        rules.mask_sliver_of(&owner_subject(rules, a.pad, a.net, copper, a.reference)),
+        rules.mask_sliver_of(&owner_subject(rules, b.pad, b.net, copper, b.reference)),
     );
     let need = if y.value > x.value { y } else { x };
     if need.value <= 0 {
@@ -2618,23 +2634,25 @@ fn strictly_in_convex(
         })
 }
 
-/// A surface pad as a rule's query sees it, on the copper layer `layer`
+/// A pad as a rule's query sees it, on the copper layer `layer`
 /// (`copper.top`, `copper.bottom`).
 pub(crate) fn pad_subject<'a>(
     rules: &'a Rules,
     pd: &'a super::shapes::PadInfo,
     layer: &'a str,
 ) -> crate::query::Subject<'a> {
-    let mut s = rules.subject_net(pd.net.as_deref());
-    s.kind = Some(crate::query::Kind::SmdPad);
-    s.layer = layer.strip_prefix("copper.");
-    if let Some(p) = rules.parts.get(&pd.occurrence) {
-        s.part = p.refdes.as_deref();
-        s.footprint = p.footprint.as_deref();
-        s.category = p.category.as_deref();
-        s.part_classes = Some(&p.classes);
-    }
-    s
+    let kind = if pd.inner || (pd.top && pd.bottom) {
+        crate::query::Kind::ThPad
+    } else {
+        crate::query::Kind::SmdPad
+    };
+    rules.subject_object(
+        pd.net.as_deref(),
+        kind,
+        On::One(layer.strip_prefix("copper.").unwrap_or(layer)),
+        Some(&pd.occurrence),
+        &pd.reference,
+    )
 }
 
 /// The vias the rules let wholly into surface pads, for the export's
@@ -2699,10 +2717,12 @@ fn widths_in(find: &Find, board: &str, rules: &Rules, scope: Scope) -> Vec<Findi
                 .layer
                 .index(n)
                 .map(|l| super::file::CopperLayer::at(l, n).short());
-            let mut sub = rules.subject_net(Some(&t.net));
-            sub.kind = Some(crate::query::Kind::Track);
-            sub.layer = lname.as_deref();
-            let rule = rules.track_width_min_for(&sub);
+            let r = format!("{board}:track/{}", t.id);
+            let rule = rules.track_width_min_for(&rules.subject_track(
+                t,
+                lname.as_deref().unwrap_or(""),
+                &r,
+            ));
             if t.width_nm >= rule.value {
                 return None;
             }
@@ -3153,8 +3173,7 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     if edge.is_empty() {
         return Vec::new();
     }
-    // Each thing with its rule: its net's edge clearance (a hole's is the
-    // board's).
+    // Each thing with its rule: its net's edge clearance.
     // In a dirty scope only the dirty keys, which hold every key of a
     // dirty reference (`live::dirty_of` widens them), so each reference's
     // least key is among them, as in a whole check (ryueda 21.C).
@@ -3184,13 +3203,8 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 .or_insert_with(|| (std::borrow::Cow::Borrowed(b), rule));
         }
     }
-    let hole_rule = if by_subject {
-        let mut h = rules.subject_net(None);
-        h.kind = Some(crate::query::Kind::Hole);
-        rules.edge_clearance_for(&h)
-    } else {
-        rules.edge_clearance(None)
-    };
+    // A hole is judged as the pad or via it is in (ryueda 27.A).
+    let find = Find::new(&c.built, s, scope);
     for h in &s.holes {
         // A through pad's drill shares its pad's reference: `#hole` keeps
         // the two findings' IDs apart.
@@ -3201,7 +3215,20 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
         }
         things
             .entry(format!("{}#hole", h.owner))
-            .or_insert_with(|| (std::borrow::Cow::Owned(h.shape.body()), hole_rule.clone()));
+            .or_insert_with(|| {
+                use super::shapes::HoleOf;
+                let net = match &h.of {
+                    HoleOf::Pad { occ, pad } => find.pad(occ, pad).and_then(|p| p.net.as_deref()),
+                    HoleOf::Via(id) => find.via(id.as_str()).map(|v| v.net.as_str()),
+                    HoleOf::Hole(_) => None,
+                };
+                let rule = if by_subject {
+                    rules.edge_clearance_for(&rules.subject_hole(h, net))
+                } else {
+                    rules.edge_clearance(net)
+                };
+                (std::borrow::Cow::Owned(h.shape.body()), rule)
+            });
     }
     things
         .par_iter()
@@ -3363,8 +3390,8 @@ pub fn courtyards(
                    ba: &Body,
                    bb: &Body| {
         let (sa, sb) = (
-            rules.subject_owner(&a.owner, &labels),
-            rules.subject_owner(&b.owner, &labels),
+            rules.subject_placed(&a.owner, &labels, a.bottom),
+            rules.subject_placed(&b.owner, &labels, b.bottom),
         );
         let facing = super::dfa::facing(&frame(a), &frame(b));
         let need = rules.spacing_need(&sa, &sb, facing)?;
@@ -5647,23 +5674,23 @@ pub fn hole_clearance(
 /// [`hole_clearance`], its pour gaps read and made through `pours` (plan
 /// 1478 addendum 7).
 /// The clearance a hole asks of copper (ryueda 23.D, #1705): its kind's
-/// preset floor, outer or inner, raised by the widest hole rule of
-/// `nets` (the last of equal ones) when that is wider, as
-/// [`hole_clearance_by`] judges each island's nets.
+/// preset floor, outer or inner, raised by the widest hole rule of the
+/// hole and the copper near it (`of`, the last of equal ones) when that
+/// is wider, as [`hole_clearance_by`] judges each on its island's nets.
 pub(crate) fn hole_need(
     rules: &Rules,
     kind: HoleKind,
     inner: bool,
-    nets: &[&str],
+    of: &[crate::query::Subject],
 ) -> super::rules::Resolved {
     let mut need = super::rules::Resolved {
         value: rules.preset.hole_clearance(kind, inner),
         source: format!("preset:{}", rules.preset.name),
     };
     if rules.has_hole_rules()
-        && let Some(r) = nets
+        && let Some(r) = of
             .iter()
-            .filter_map(|n| rules.hole_clearance(Some(n)))
+            .filter_map(|s| rules.hole_clearance_for(s))
             .max_by_key(|r| r.value)
         && r.value > need.value
     {
@@ -5744,12 +5771,14 @@ fn hole_clearance_by(
         // its own distance, as 7.A.
         let ruled = rules.has_hole_rules();
         let widest = if ruled {
-            let board_max = std::iter::once(&rules.file.defaults)
-                .chain(rules.file.classes.values())
-                .filter_map(|x| x.hole_clearance_nm)
-                .max()
-                .unwrap_or(0);
-            vec![floors.iter().copied().max().unwrap_or(0).max(board_max)]
+            vec![
+                floors
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or(0)
+                    .max(rules.widest_hole_clearance()),
+            ]
         } else {
             floors.clone()
         };
@@ -5771,14 +5800,38 @@ fn hole_clearance_by(
                 let mut need = hole_need(rules, kind_of(&g.hole), inner, &[]);
                 debug_assert_eq!(need.value, floor);
                 if ruled {
-                    for x in [Some(&g.island), g.joined.as_ref()].into_iter().flatten() {
-                        let set = nets.get(x);
+                    // The copper and the hole, each on its island's nets
+                    // (a hole in none on its own).
+                    for (k, x) in [(&g.piece.0, Some(&g.island)), (&g.hole, g.joined.as_ref())] {
+                        let own = subject_of(c, rules, k, layer);
+                        let set = x.and_then(|x| nets.get(x));
                         let names: Vec<&str> = set
                             .iter()
                             .flat_map(|n| n.iter())
                             .map(String::as_str)
                             .collect();
-                        let n = hole_need(rules, kind_of(&g.hole), inner, &names);
+                        let on: Vec<crate::query::Subject> = if names.is_empty() {
+                            vec![crate::query::Subject {
+                                net: None,
+                                class: None,
+                                diff_pair: None,
+                                ..own
+                            }]
+                        } else {
+                            names
+                                .iter()
+                                .map(|n| {
+                                    let by = rules.subject_net(Some(n));
+                                    crate::query::Subject {
+                                        net: by.net,
+                                        class: by.class,
+                                        diff_pair: by.diff_pair,
+                                        ..own
+                                    }
+                                })
+                                .collect()
+                        };
+                        let n = hole_need(rules, kind_of(&g.hole), inner, &on);
                         if n.value > need.value {
                             need = n;
                         }
@@ -6156,8 +6209,7 @@ fn layer_pairs_in(
         if !preset.blind_vias && (v.from, v.to) != (0, n - 1) {
             continue;
         }
-        let mut subject = rules.subject_net(Some(&v.net));
-        subject.kind = Some(crate::query::Kind::Via);
+        let subject = rules.subject_via(v, &r);
         let Some((pairs, source)) = rules.layer_pairs_of(&subject) else {
             continue;
         };
@@ -6210,10 +6262,7 @@ fn corners_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -
         scope.judging();
         let Some(l) = t.layer.index(n) else { continue };
         let name = super::file::CopperLayer::at(l, n).short();
-        let mut subject = rules.subject_net(Some(&t.net));
-        subject.kind = Some(crate::query::Kind::Track);
-        subject.layer = Some(&name);
-        rules.in_rooms(&mut subject, &r);
+        let subject = rules.subject_track(t, &name, &r);
         let Some((rule, source)) = rules.corners_of(&subject) else {
             continue;
         };
@@ -6468,18 +6517,22 @@ pub(crate) fn creepage(
     // The nets some creepage can bind (ryueda 16.F): a pair of nets
     // neither of which is one has no creepage, so none at all is clean
     // without merging any copper.
-    let mut named: BTreeSet<&str> = BTreeSet::new();
-    for it in layout.items.values() {
-        if let Some(net) = it.net.as_deref() {
-            named.insert(net);
+    // Where a rule asks more than the net (ryueda 27.A), copper of one
+    // net is judged by each group its scopes answer alike for.
+    let by_object = rules.creepage_by_object();
+    if !by_object {
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for it in layout.items.values() {
+            if let Some(net) = it.net.as_deref() {
+                named.insert(net);
+            }
         }
-    }
-    let reached: BTreeSet<&str> = named
-        .into_iter()
-        .filter(|net| rules.creepage_reaches(net))
-        .collect();
-    if reached.is_empty() {
-        return Vec::new();
+        if !named
+            .into_iter()
+            .any(|net| rules.creepage_reaches(&rules.subject_net(Some(net))))
+        {
+            return Vec::new();
+        }
     }
     let opts = ryu_copper::poly::FlattenOptions::default();
     let obstacles: Vec<Vec<Point>> = super::pour::flat(&s.outline)
@@ -6511,29 +6564,50 @@ pub(crate) fn creepage(
             else {
                 return Vec::new();
             };
-            // Each net's items on the layer, with their exact box.
-            let mut raw: BTreeMap<&str, (Vec<&ryu_board::shape::Shape>, Option<Rect>)> =
-                BTreeMap::new();
-            for it in layout.items.values().filter(|it| it.layer == li) {
+            // Each group's items on the layer, with their exact box.
+            type Group<'a> = (
+                crate::query::Subject<'a>,
+                Vec<&'a ryu_board::shape::Shape>,
+                Option<Rect>,
+            );
+            let mut raw: BTreeMap<(&str, Vec<bool>), Group> = BTreeMap::new();
+            for (k, it) in layout.items.iter().filter(|(_, it)| it.layer == li) {
                 if let Some(net) = it.net.as_deref() {
-                    let e = raw.entry(net).or_default();
-                    e.0.push(&it.shape);
+                    let (s, answers) = if by_object {
+                        let s = subject_of(conn, rules, k, li);
+                        let a = rules.creepage_answers(&s);
+                        (s, a)
+                    } else {
+                        (rules.subject_net(Some(net)), Vec::new())
+                    };
+                    let e = raw
+                        .entry((net, answers))
+                        .or_insert_with(|| (s, Vec::new(), None));
+                    e.1.push(&it.shape);
                     if let Some(b) = it.shape.bounds() {
-                        e.1 = Some(e.1.map_or(b, |x| x.union(b)));
+                        e.2 = Some(e.2.map_or(b, |x| x.union(b)));
                     }
                 }
             }
-            let raw: Vec<(&str, Vec<&ryu_board::shape::Shape>, Rect)> = raw
+            let raw: Vec<(
+                &str,
+                crate::query::Subject,
+                Vec<&ryu_board::shape::Shape>,
+                Rect,
+            )> = raw
                 .into_iter()
-                .filter_map(|(net, (shapes, b))| Some((net, shapes, b?)))
+                .filter_map(|((net, _), (s, shapes, b))| Some((net, s, shapes, b?)))
+                .collect();
+            let reached: Vec<bool> = raw
+                .iter()
+                .map(|(_, s, ..)| rules.creepage_reaches(s))
                 .collect();
             // The pairs to judge, in the nets' order: one side bound by
             // some creepage, their boxes within the widest of each other.
             let mut pairs: Vec<(usize, usize)> = Vec::new();
-            for (i, (a, _, ba)) in raw.iter().enumerate() {
-                let ra = reached.contains(a);
-                for (j, (b, _, bb)) in raw.iter().enumerate().skip(i + 1) {
-                    if (ra || reached.contains(b)) && !apart(ba, bb, slack) {
+            for (i, (a, _, _, ba)) in raw.iter().enumerate() {
+                for (j, (b, _, _, bb)) in raw.iter().enumerate().skip(i + 1) {
+                    if a != b && (reached[i] || reached[j]) && !apart(ba, bb, slack) {
                         pairs.push((i, j));
                     }
                 }
@@ -6549,7 +6623,7 @@ pub(crate) fn creepage(
                 .par_iter()
                 .filter_map(|&i| {
                     let p: Vec<_> = raw[i]
-                        .1
+                        .2
                         .iter()
                         .flat_map(|sh| ryu_copper::poly::flatten_shape(sh, &opts))
                         .collect();
@@ -6563,7 +6637,8 @@ pub(crate) fn creepage(
                     Some((i, (rings, b)))
                 })
                 .collect();
-            let mut out = Vec::new();
+            // Two nets' closest groups under their creepage.
+            let mut out: BTreeMap<(&str, &str), Finding> = BTreeMap::new();
             for (i, j) in pairs {
                 let (Some((ra, ba)), Some((rb, bb))) = (merged.get(&i), merged.get(&j)) else {
                     continue;
@@ -6572,14 +6647,21 @@ pub(crate) fn creepage(
                     continue;
                 }
                 let (a, b) = (raw[i].0, raw[j].0);
-                let Some((min, source)) = rules.creepage_of(a, b) else {
+                let Some((min, source)) = rules.creepage_of(&raw[i].1, &raw[j].1) else {
                     continue;
                 };
                 let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
                 else {
                     continue;
                 };
-                out.push(finding(
+                if out.get(&(a, b)).is_some_and(|f| {
+                    f.details["distance_nm"]
+                        .as_i64()
+                        .is_some_and(|d| d <= path.length_nm)
+                }) {
+                    continue;
+                }
+                out.insert((a, b), finding(
                     Code::DrcCreepage,
                     Severity::Error,
                     board,
@@ -6595,7 +6677,7 @@ pub(crate) fn creepage(
                            "rule": source}),
                 ));
             }
-            out
+            out.into_values().collect()
         })
         .collect();
     per.into_iter().flatten().collect()
@@ -6627,9 +6709,8 @@ fn via_stubs(
         .collect();
     let mut out = Vec::new();
     for v in &s.vias {
-        let mut sub = rules.subject_net(Some(&v.net));
-        sub.kind = Some(crate::query::Kind::Via);
-        let Some((max, source)) = rules.via_stub_max_of(&sub) else {
+        let r = format!("{board}:via/{}", v.id);
+        let Some((max, source)) = rules.via_stub_max_of(&rules.subject_via(v, &r)) else {
             continue;
         };
         let back = drilled.get(v.id.as_str()).copied();
@@ -6744,9 +6825,7 @@ fn via_styles_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope
             continue;
         }
         scope.judging();
-        let mut subject = rules.subject_net(Some(&v.net));
-        subject.kind = Some(crate::query::Kind::Via);
-        rules.in_rooms(&mut subject, &r);
+        let subject = rules.subject_via(v, &r);
         let Some((styles, source)) = rules.via_styles_of(&subject) else {
             continue;
         };
@@ -6806,10 +6885,7 @@ fn route_layers_in(
         scope.judging();
         let Some(l) = t.layer.index(n) else { continue };
         let name = super::file::CopperLayer::at(l, n).short();
-        let mut subject = rules.subject_net(Some(&t.net));
-        subject.kind = Some(crate::query::Kind::Track);
-        subject.layer = Some(&name);
-        rules.in_rooms(&mut subject, &r);
+        let subject = rules.subject_track(t, &name, &r);
         let Some((mask, allowed, source)) = rules.layer_mask_of(&subject, n) else {
             continue;
         };
@@ -10309,6 +10385,45 @@ mod tests {
         );
     }
 
+    /// ryueda 27.A: a scoped rule's hole clearance is sought as far as it
+    /// asks, not only as far as the preset's or the board's, and follows
+    /// what the hole and the copper are.
+    #[test]
+    fn a_scoped_hole_clearance_reaches_past_the_floor() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 320 * UM);
+        // Its edge a millimetre from the hole's wall.
+        let y = 5 * MM + 150 * UM + MM + 125 * UM;
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Top,
+            250 * UM,
+            &[(5 * MM, y), (15 * MM, y)],
+        );
+        let conn = connect::connect("b", &s);
+        let found = |scope: serde_json::Value| {
+            let f = serde_json::from_value(json!({"scoped": {"x": {"priority": 1,
+                "scope": scope, "set": {"hole_clearance_nm": 1_200_000}}}}))
+            .unwrap();
+            hole_clearance(&conn, &s, &rules_with(f, &[]), Scope::All)
+        };
+        for scope in [
+            json!({"everything": true}),
+            json!({"net": "a"}),
+            json!({"net": "b"}),
+            json!({"kind": "hole"}),
+            json!({"kind": "track"}),
+        ] {
+            let got = found(scope.clone());
+            assert_eq!(got.len(), 1, "{scope}: {got:?}");
+            assert_eq!(got[0].details["rule"], "rule:x", "{scope}");
+        }
+        for scope in [json!({"net": "c"}), json!({"kind": "smd_pad"})] {
+            assert!(found(scope.clone()).is_empty(), "{scope}");
+        }
+    }
+
     #[test]
     fn a_board_hole_clearance_raises_the_floor() {
         // A via of a and a track of b 250 µm from its wall on in1.
@@ -12584,7 +12699,8 @@ mod tests {
                         {
                             continue;
                         }
-                        let Some((min, source)) = rules.creepage_of(a, b) else {
+                        let (sa, sb) = (rules.subject_net(Some(a)), rules.subject_net(Some(b)));
+                        let Some((min, source)) = rules.creepage_of(&sa, &sb) else {
                             continue;
                         };
                         let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
@@ -12663,7 +12779,9 @@ mod tests {
             let new = creepage(&c, &s, "b", &r);
             let whole = creepage_whole(&c, &s, "b", &r);
             assert_eq!(format!("{new:?}"), format!("{whole:?}"), "rules {k}");
-            let reaches = ["hv", "lv", "x", "y"].iter().any(|n| r.creepage_reaches(n));
+            let reaches = ["hv", "lv", "x", "y"]
+                .iter()
+                .any(|n| r.creepage_reaches(&r.subject_net(Some(n))));
             if k < applies.len() {
                 assert!(!new.is_empty(), "rules {k} found nothing");
                 assert!(reaches, "rules {k}");

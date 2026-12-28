@@ -379,9 +379,9 @@ fn acute_corner(
     if !e.corner || e.out.is_zero() {
         return None;
     }
-    let mut ts = rules.subject_net(Some(&t.net));
-    ts.kind = Some(crate::query::Kind::Track);
-    let least = rules.acute_angle_min_of(&ts);
+    let layer = t.layer.short();
+    let r = format!("{board}:track/{}", t.id);
+    let least = rules.acute_angle_min_of(&rules.subject_track(t, &layer, &r));
     let f = pad_frame::frame(pd);
     let own = pad_frame::to_own(&f, e.crossing);
     let (sx, sy) = (own.x.signum().max(-1), own.y.signum().max(-1));

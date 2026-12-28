@@ -680,8 +680,18 @@ pub fn splits(
     let n = s.n();
     let mut out = Vec::new();
     for x in split_of(s, only) {
-        let reach = rules.return_stitch_max_of(&x.net);
-        let Some((sev, source)) = rules.return_path_of(&x.net) else {
+        // Its track's rules, by all a track knows (ryueda 27.A).
+        let me = format!("{board}:track/{}", x.track);
+        let lname = super::file::CopperLayer::at(x.layer, n).short();
+        let subject = rules.subject_object(
+            Some(&x.net),
+            crate::query::Kind::Track,
+            super::rules::On::One(&lname),
+            None,
+            &me,
+        );
+        let reach = rules.return_stitch_max_of(&subject);
+        let Some((sev, source)) = rules.return_path_of(&subject) else {
             continue;
         };
         if stitched(s, &x.nets[0], &x.nets[1], x.at, reach) {
@@ -761,9 +771,12 @@ pub fn split_dirty(
             out.insert(id.to_owned());
             continue;
         }
-        let g = *reach
-            .entry(t.net.as_str())
-            .or_insert_with(|| rules.return_stitch_max_of(&t.net) + VOID_SAMPLE_NM);
+        // A scoped rule may hold one track of a net and not another: the
+        // widest any level sets then, so none it may reach is missed.
+        let g = *reach.entry(t.net.as_str()).or_insert_with(|| {
+            let own = rules.return_stitch_max_of(&rules.subject_net(Some(&t.net)));
+            own.max(rules.scoped_return_stitch_max()) + VOID_SAMPLE_NM
+        });
         let near = t.shape.bounds().is_none_or(|b| {
             d.marks.iter().any(|m| {
                 b.min.x - g <= m.max.x

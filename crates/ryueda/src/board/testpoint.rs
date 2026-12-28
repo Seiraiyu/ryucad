@@ -83,10 +83,7 @@ pub fn testpoints<'a>(s: &'a BoardShapes, board: &str, rules: &'a Rules) -> Vec<
         let Some(by) = rules.testpoint_of_via(v, &reference) else {
             continue;
         };
-        let mut subject = rules.subject_net(Some(&v.net));
-        subject.kind = Some(crate::query::Kind::Via);
-        rules.in_rooms(&mut subject, &reference);
-        let rule = rules.testpoint_of(&subject);
+        let rule = rules.testpoint_of(&rules.subject_via(v, &reference));
         out.push(Testpoint {
             reference,
             net: Some(&v.net),

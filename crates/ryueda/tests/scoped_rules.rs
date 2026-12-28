@@ -25,6 +25,9 @@ use std::path::PathBuf;
 
 const MM: i64 = 1_000_000;
 
+/// The RP2040's fixture, with every track the search laid.
+const RP2040: &str = "rp2040-searched-open";
+
 /// What a setting's rule is asked of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Judged {
@@ -34,10 +37,16 @@ enum Judged {
     /// A net's copper on a layer, whatever draws it: a finding of it may
     /// name only the net.
     Copper,
-    /// A drilled hole, which knows what the pad or via it is in does.
-    Hole,
+    /// A pad's drill, which knows what its pad does.
+    PadHole,
+    /// A via's, which knows what its via does.
+    ViaHole,
+    /// A pour, its fill and its outline.
+    Pour,
     /// A part's body.
     Part,
+    /// A part's body with a net's copper under it, which knows both.
+    Under,
     /// A part's silk, its designator's too.
     Silk,
     /// A whole net.
@@ -56,27 +65,30 @@ enum Knows {
 
 impl Judged {
     fn knows(self, key: &str) -> Knows {
-        let copper = matches!(self, Track | Via | Pad | Copper | Hole);
+        let copper = matches!(self, Track | Via | Pad | Pour | Copper | PadHole | ViaHole);
         let yes = |b: bool| if b { Knows::Yes } else { Knows::No };
         match key {
             "net" | "class" | "diff_pair" => match self {
-                Pad | Hole => Knows::Some,
-                _ => yes(copper || self == Net),
+                Pad | PadHole => Knows::Some,
+                _ => yes(copper || matches!(self, Net | Under)),
             },
             "kind" => yes(copper || self == Silk),
             "layer" => yes(self != Net),
             "side" => match self {
                 // An inner layer has no side.
-                Track | Via | Copper | Hole => Knows::Some,
+                Track | Via | Pour | Copper | PadHole | ViaHole => Knows::Some,
                 _ => yes(self != Net),
             },
             "part" | "footprint" | "category" | "part_class" => match self {
-                Copper | Hole => Knows::Some,
-                _ => yes(matches!(self, Pad | Part | Silk)),
+                Copper => Knows::Some,
+                _ => yes(matches!(self, Pad | PadHole | Part | Under | Silk)),
             },
             "region" | "touching" => yes(self != Net),
             "in_pour" => yes(copper),
-            "via_style" => yes(self == Via),
+            "via_style" => match self {
+                Copper => Knows::Some,
+                _ => yes(matches!(self, Via | ViaHole)),
+            },
             _ => unreachable!("a key of scopes()"),
         }
     }
@@ -89,10 +101,13 @@ impl Judged {
         ];
         match self {
             Track => own.starts_with("track/"),
-            Via => own.starts_with("via/"),
+            Via => own.starts_with("via/") && !own.ends_with("#hole"),
+            ViaHole => own.starts_with("via/") && own.ends_with("#hole"),
+            PadHole => own.ends_with("#hole") && Pad.named(own.trim_end_matches("#hole")),
+            Pad if own.ends_with("#hole") => false,
             Pad => own.contains('/') && !board.iter().any(|b| own.starts_with(b)),
-            Hole => Via.named(r) || Pad.named(r) || own.starts_with("hole/"),
-            Part | Silk => !own.contains('/'),
+            Part | Under | Silk => !own.contains('/'),
+            Pour => own.starts_with("pour/"),
             Copper | Net => true,
         }
     }
@@ -134,24 +149,22 @@ macro_rules! rows {
 
 /// Made before the rooms are known (#2216).
 const MADE_FIRST: &str = "used while copper and openings are made, before rooms are known: #2216";
-/// For a rule no board here breaks.
-const NO_BOARD: &str = "no fixture breaks it yet: ryueda 27.A, Task 9";
 const DRAWN: &str = "what the router or a command draws with, judged by no check";
 
 rows! {
     clearance_nm: Row::Not(MADE_FIRST),
     track_width_nm: Row::Judged(Code::DrcTrackWidth, json!(3 * MM), &[Track], By::One),
     via: Row::Not(DRAWN),
-    hole_clearance_nm: Row::Judged(Code::DrcHoleClearance, json!(3 * MM), &[Hole], By::Two),
-    edge_clearance_nm: Row::Judged(Code::DrcEdgeClearance, json!(3 * MM), &[Track, Via, Pad, Hole], By::One),
+    hole_clearance_nm: Row::Judged(Code::DrcHoleClearance, json!(3 * MM), &[Track, Via, Pad, PadHole, ViaHole], By::Two),
+    edge_clearance_nm: Row::Judged(Code::DrcEdgeClearance, json!(3 * MM), &[Track, Via, Pad, PadHole, ViaHole], By::One),
     courtyard_clearance_nm: Row::Refused(json!(2 * MM)),
     pour: Row::Refused(json!({"clearance_nm": MM})),
     placement_grid_nm: Row::Refused(json!(MM)),
-    pair: Row::Not(NO_BOARD),
+    pair: Row::Judged(Code::DrcPairUncoupled, json!({"uncoupled_max_nm": 1000}), &[Net], By::One),
     length: Row::Refused(json!({"max_nm": MM})),
     tune: Row::Not(DRAWN),
     layers: Row::Refused(json!({"top": {"track_width_nm": 3 * MM}})),
-    impedance_tolerance_ppm: Row::Not(NO_BOARD),
+    impedance_tolerance_ppm: Row::Judged(Code::DrcImpedance, json!(1), &[Net], By::One),
     pi: Row::Refused(json!({})),
     fanout: Row::Refused(json!({})),
     clearance_by: Row::Judged(Code::DrcClearance, json!({"track/track": MM, "smd_pad/track": MM, "track/via": MM}),
@@ -172,17 +185,17 @@ rows! {
     silk_to_silk_nm: Row::Judged(Code::SilkOverlap, json!(3 * MM), &[Silk], By::Two),
     silk_to_edge_nm: Row::Judged(Code::SilkOffBoard, json!(5 * MM), &[Silk], By::One),
     silk_text: Row::Judged(Code::SilkTextSmall, json!({"height_min_nm": 5 * MM, "stroke_min_nm": MM}), &[Silk], By::One),
-    designator_orientation: Row::Not(NO_BOARD),
+    designator_orientation: Row::Judged(Code::DesignatorUnreadable, json!("any"), &[Silk], By::One),
     connect: Row::Not(MADE_FIRST),
     plane_clearance_nm: Row::Not(MADE_FIRST),
-    plane_neck_min_nm: Row::Not(NO_BOARD),
-    return_path: Row::Not(NO_BOARD),
-    return_stitch_max_nm: Row::Not(NO_BOARD),
+    plane_neck_min_nm: Row::Judged(Code::PourNeck, json!(MM / 2), &[Pour], By::One),
+    return_path: Row::Judged(Code::DrcReferenceSplit, json!("off"), &[Track], By::One),
+    return_stitch_max_nm: Row::Judged(Code::DrcReferenceSplit, json!(50 * MM), &[Track], By::One),
     acute_angle_min_mdeg: Row::Judged(Code::CopperAcuteAngle, json!(170_000), &[Track], By::Two),
-    copper_sliver_min_nm: Row::Judged(Code::CopperSliver, json!(MM), &[Copper], By::Two),
+    copper_sliver_min_nm: Row::Judged(Code::CopperSliver, json!(MM / 2), &[Copper], By::Two),
     layer_pairs: Row::Judged(Code::DrcLayerPair, json!([["top", "in1"]]), &[Via], By::One),
     edge_clearance_by: Row::Judged(Code::DrcEdgeClearance, json!({"track": 4 * MM, "via": 4 * MM, "pad": 4 * MM, "hole": 4 * MM}),
-        &[Track, Via, Pad, Hole],
+        &[Track, Via, Pad, PadHole, ViaHole],
         By::One
     ),
     smd_to_corner_nm: Row::Judged(Code::SmdToCorner, json!(5 * MM), &[Pad], By::One),
@@ -202,7 +215,7 @@ rows! {
     // group, not the rest of the findings.
     polarised_same: Row::Not("a scope makes the group it judges: rules.rs tests it"),
     sides: Row::Judged(Code::PlacementSide, json!(["bottom"]), &[Part], By::One),
-    under_parts: Row::Not(NO_BOARD),
+    under_parts: Row::Judged(Code::DrcUnderPart, json!("allow"), &[Under], By::One),
     via_styles: Row::Judged(Code::DrcViaStyle, json!([{"id": "zz", "drill_nm": 900_000, "diameter_nm": 1_500_000}]),
         &[Via],
         By::One
@@ -210,8 +223,8 @@ rows! {
     layers_allowed: Row::Judged(Code::RouteLayer, json!(["in1"]), &[Track], By::One),
     vias_max: Row::Judged(Code::RouteViaCount, json!(0), &[Net], By::One),
     corners: Row::Judged(Code::RouteCorner, json!({"style": "arc"}), &[Track], By::One),
-    topology: Row::Not(NO_BOARD),
-    stub_max_nm: Row::Not(NO_BOARD),
+    topology: Row::Judged(Code::RouteTopology, json!({"kind": "shortest"}), &[Net], By::One),
+    stub_max_nm: Row::Judged(Code::RouteStub, json!(1), &[Net], By::One),
     exposed_max_nm: Row::Judged(Code::RouteExposed, json!(1), &[Net], By::One),
     parallel: Row::Judged(Code::RouteParallel, json!([{"gap_nm": 3 * MM, "length_max_nm": 1000}]), &[Net], By::Two),
     via_stub_max_nm: Row::Judged(Code::ViaStub, json!(1), &[Via], By::One),
@@ -246,73 +259,11 @@ fn scopes() -> Vec<(&'static str, Value)> {
 /// The settings that ignore a key today, which Task 8 of ryueda 27.A
 /// makes follow it: this list must shrink to nothing, and a cell fixed or
 /// broken fails the test until it says so.
-const IGNORED_TODAY: &[(&str, &[&str])] = &[
-    ("track_width_nm", &["region", "touching", "in_pour"]),
-    (
-        "hole_clearance_nm",
-        &["layer", "kind", "region", "touching", "in_pour"],
-    ),
-    (
-        "edge_clearance_nm",
-        &[
-            "net",
-            "class",
-            "diff_pair",
-            "layer",
-            "side",
-            "part",
-            "footprint",
-            "category",
-            "part_class",
-            "region",
-            "touching",
-            "in_pour",
-        ],
-    ),
-    ("via_in_pad", &["region", "touching", "in_pour"]),
-    ("mask_sliver_min_nm", &["region", "touching", "in_pour"]),
-    ("acute_angle_min_mdeg", &["region", "touching", "in_pour"]),
-    ("copper_sliver_min_nm", &["region", "touching", "in_pour"]),
-    (
-        "layer_pairs",
-        &["layer", "region", "touching", "in_pour", "via_style"],
-    ),
-    (
-        "edge_clearance_by",
-        &[
-            "net",
-            "class",
-            "diff_pair",
-            "layer",
-            "side",
-            "part",
-            "footprint",
-            "category",
-            "part_class",
-            "region",
-            "touching",
-            "in_pour",
-        ],
-    ),
-    ("smd_to_corner_nm", &["region", "touching", "in_pour"]),
-    ("smd_neck", &["region", "touching", "in_pour"]),
-    ("smd_entry", &["region", "touching", "in_pour"]),
-    ("smd_to_plane_max_nm", &["region", "touching", "in_pour"]),
-    ("component_spacing", &["layer", "side"]),
-    ("orientations", &["layer", "side"]),
-    ("sides", &["layer", "side"]),
-    ("via_styles", &["layer"]),
-    (
-        "via_stub_max_nm",
-        &["layer", "region", "touching", "in_pour", "via_style"],
-    ),
-    (
-        "creepage_nm",
-        &["layer", "kind", "region", "touching", "in_pour"],
-    ),
-];
+const IGNORED_TODAY: &[(&str, &[&str])] = &[];
 
 struct Fixture {
+    /// Where its files are, while it is checked.
+    _dir: tempfile::TempDir,
     project: Project,
     board: BoardFiles,
     rules: Value,
@@ -325,12 +276,36 @@ fn loaded<T>(item: T) -> Loaded<T> {
     }
 }
 
-/// A committed board, with room `left` over its left half.
+/// A committed board, with room `left` over its left half. The RP2040's
+/// is given what it has none of: a second net's pour across half of its
+/// ground plane, which tracks then cross with capacitors near, and
+/// designators that read upside down.
 fn fixture(name: &str) -> Fixture {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/data/cli-fixtures")
-        .join(name)
-        .join("board");
+    let temp = tempfile::tempdir().unwrap();
+    copy(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/cli-fixtures")
+            .join(name),
+        temp.path(),
+    );
+    let dir = temp.path().join("board");
+    if name == RP2040 {
+        let board = dir.join("boards/vdosv2vn6l");
+        let edges: Vec<Value> = [[26, 0], [26, 22], [0, 22], [0, 0]]
+            .iter()
+            .map(|[x, y]| json!({"type": "line", "to": [x * MM, y * MM]}))
+            .collect();
+        let pour = json!({"format": 1, "kind": "ryueda.pour", "layer": "in1", "net": "rail:v3v3",
+            "priority": 5, "contour": {"start": [0, 0], "edges": edges}});
+        std::fs::write(board.join("pours/half.json"), pour.to_string()).unwrap();
+        for e in std::fs::read_dir(board.join("placements")).unwrap() {
+            let path = e.unwrap().path();
+            let mut v: Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            v["fields"]["reference"] = json!({"rotation_mdeg": 180_000});
+            std::fs::write(&path, v.to_string()).unwrap();
+        }
+    }
     let project = Project::load(&dir).unwrap();
     let mut board = project.boards.values().next().unwrap().clone();
     let outline = serde_json::to_value(&board.board.item.as_ref().unwrap().outline).unwrap();
@@ -363,7 +338,13 @@ fn fixture(name: &str) -> Fixture {
     rules["part_classes"] = json!({"caps": {"part": "C*"}});
     rules["defaults"]["via_styles"] =
         json!([{"id": "std", "drill_nm": 300_000, "diameter_nm": 600_000}]);
+    assert!(
+        !project.faults().iter().any(|f| f.is_error()),
+        "{name}: {:?}",
+        project.faults()
+    );
     Fixture {
+        _dir: temp,
         project,
         board,
         rules,
@@ -448,7 +429,7 @@ type Got = (
     ignore = "release only: some 1,700 checks of two boards"
 )]
 fn every_setting_follows_every_scope_its_objects_know() {
-    let boards = ["buck-board", "rp2040-round"].map(fixture);
+    let boards = ["buck-board", RP2040].map(fixture);
     let base = boards.each_ref().map(|f| f.said(None));
     let everything = json!({"everything": true});
     let table = rows();
@@ -463,14 +444,26 @@ fn every_setting_follows_every_scope_its_objects_know() {
             if ["testpoint", "testpoint_max"].contains(name) {
                 set["testpoint_pads"] = json!({"kind": "smd_pad"});
             }
+            // A chain's stubs are looked for on a chain.
+            if *name == "stub_max_nm" {
+                set["topology"] = json!({"kind": "daisy_chain"});
+            }
             let mut bad: Vec<(&str, String)> = Vec::new();
             let mut found = 0;
             let mut unnamed = judged.to_vec();
             for (f, base) in boards.iter().zip(&base) {
+                // The RP2040's larger board only for what the buck's
+                // doesn't show.
+                if unnamed.is_empty() {
+                    break;
+                }
                 let new = |scope: &Value| -> Said {
                     f.said(Some((scope, &set)))
                         .symmetric_difference(base)
                         .filter(|f| f.0 == format!("{code:?}"))
+                        .filter(|f| {
+                            judged.contains(&Pour) || !f.1.iter().any(|r| r.contains(":pour/"))
+                        })
                         .filter(|f| f.1.iter().any(|r| judged.iter().any(|j| j.named(r))))
                         .cloned()
                         .collect()

@@ -2336,6 +2336,9 @@ pub struct Rules {
     pub target_of: BTreeMap<String, i64>,
     /// How many copper layers the board has (2 until [`Rules::with_stackup`]).
     pub copper: usize,
+    /// Those layers by position (`top`, `in1`, `bottom`), for a subject on
+    /// several.
+    pub layer_names: Vec<String>,
     /// Each copper layer's line, from the stackup: only when some net is
     /// controlled.
     pub lines: Vec<Result<ryu_board::impedance::Geometry, super::stackup::NoData>>,
@@ -2356,6 +2359,22 @@ pub struct Rules {
     /// 16.F's topology): set by each check from the netlist, and only
     /// when some level sets a topology.
     pub roles: std::sync::Arc<super::topology::Roles>,
+}
+
+/// The names of `n` copper layers by position.
+fn positions(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|l| super::file::CopperLayer::at(l, n).short())
+        .collect()
+}
+
+/// The copper layers an object is judged on, by position.
+#[derive(Clone, Copy, Debug)]
+pub enum On<'a> {
+    /// One: a track's, or the one a pad or via is judged on.
+    One(&'a str),
+    /// Every layer it passes through: a via's, a through pad's, a hole's.
+    Span(&'a [String]),
 }
 
 /// What `in_pour` and `via_style` ask of an item (ryueda 16.F), by its
@@ -2492,6 +2511,7 @@ impl Rules {
             pair_of: BTreeMap::new(),
             target_of: BTreeMap::new(),
             copper: 2,
+            layer_names: positions(2),
             lines: Vec::new(),
             solved: BTreeMap::new(),
             rooms: Default::default(),
@@ -2520,6 +2540,7 @@ impl Rules {
         self.solved.clear();
         let valid = super::stackup::judge(s).is_empty();
         self.copper = if valid { s.copper() } else { 2 };
+        self.layer_names = positions(self.copper);
         if self.target_of.is_empty() || !valid {
             return self;
         }
@@ -2981,6 +3002,82 @@ impl Rules {
         }
     }
 
+    /// What an object of the board is to a rule's query (ryueda 27.A,
+    /// #2214): the one place it is made, so every rule DRC judges per
+    /// object knows the same of it. `occ` is the part it is of and
+    /// `reference` the object's own, by which its rooms, its pour and its
+    /// styles are found.
+    pub fn subject_object<'a>(
+        &'a self,
+        net: Option<&'a str>,
+        kind: crate::query::Kind,
+        on: On<'a>,
+        occ: Option<&str>,
+        reference: &str,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_net(net);
+        s.kind = Some(kind);
+        match on {
+            On::One(l) => s.layer = Some(l),
+            On::Span([l]) => s.layer = Some(l),
+            On::Span(ls) => s.layers = Some(ls),
+        }
+        if let Some(p) = occ.and_then(|o| self.parts.get(o)) {
+            s.part = p.refdes.as_deref();
+            s.footprint = p.footprint.as_deref();
+            s.category = p.category.as_deref();
+            s.part_classes = Some(&p.classes);
+        }
+        self.in_rooms(&mut s, reference);
+        s
+    }
+
+    /// The layers from one index to another, as a subject is on them.
+    pub fn span(&self, from: usize, to: usize) -> On<'_> {
+        On::Span(self.layer_names.get(from..=to).unwrap_or(&self.layer_names))
+    }
+
+    /// A track on its layer.
+    pub fn subject_track<'a>(
+        &'a self,
+        t: &'a super::shapes::TrackInfo,
+        layer: &'a str,
+        reference: &str,
+    ) -> crate::query::Subject<'a> {
+        self.subject_object(
+            Some(&t.net),
+            crate::query::Kind::Track,
+            On::One(layer),
+            None,
+            reference,
+        )
+    }
+
+    /// A via on every layer it joins.
+    pub fn subject_via<'a>(
+        &'a self,
+        v: &'a super::shapes::ViaInfo,
+        reference: &str,
+    ) -> crate::query::Subject<'a> {
+        let on = self.span(v.from, v.to);
+        self.subject_object(Some(&v.net), crate::query::Kind::Via, on, None, reference)
+    }
+
+    /// A drill, which knows what the pad or via it is in does; `net` is
+    /// that pad's or via's.
+    pub fn subject_hole<'a>(
+        &'a self,
+        h: &super::shapes::HoleInfo,
+        net: Option<&'a str>,
+    ) -> crate::query::Subject<'a> {
+        let occ = match &h.of {
+            super::shapes::HoleOf::Pad { occ, .. } => Some(occ.as_str()),
+            _ => None,
+        };
+        let on = self.span(h.span.0, h.span.1);
+        self.subject_object(net, crate::query::Kind::Hole, on, occ, &h.owner)
+    }
+
     /// The parts' facts by their labels (refdes), for silk owners
     /// (`<board>:<label>`) (ryueda 16.B).
     pub fn labels(&self) -> BTreeMap<&str, &PartFacts> {
@@ -3116,14 +3213,15 @@ impl Rules {
     }
 
     /// A part's subject with the net of copper under it (ryueda 16.E):
-    /// [`Rules::subject_owner`] with the net and its class.
+    /// [`Rules::subject_placed`] with the net and its class.
     pub fn subject_under<'a>(
         &'a self,
         owner: &'a str,
         net: &'a str,
         labels: &BTreeMap<&'a str, &'a PartFacts>,
+        bottom: bool,
     ) -> crate::query::Subject<'a> {
-        let mut s = self.subject_owner(owner, labels);
+        let mut s = self.subject_placed(owner, labels, bottom);
         let n = self.subject_net(Some(net));
         s.net = n.net;
         s.class = n.class;
@@ -3178,6 +3276,19 @@ impl Rules {
         s
     }
 
+    /// A placed part (ryueda 27.A): [`Rules::subject_owner`] with the side
+    /// it is on and that side's copper layer.
+    pub fn subject_placed<'a>(
+        &'a self,
+        owner: &'a str,
+        labels: &BTreeMap<&'a str, &'a PartFacts>,
+        bottom: bool,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_owner(owner, labels);
+        s.layer = Some(if bottom { "bottom" } else { "top" });
+        s
+    }
+
     /// Sets a subject's rooms from the check's membership, by the item's
     /// reference (ryueda 16.E); none on a board with no rooms.
     pub fn in_rooms<'a>(&'a self, s: &mut crate::query::Subject<'a>, reference: &str) {
@@ -3185,7 +3296,14 @@ impl Rules {
         if f.asks_in_pour {
             s.in_pour = Some(f.in_pour.contains(reference));
         }
-        if f.asks_via_style && s.kind == Some(crate::query::Kind::Via) {
+        if f.asks_via_style
+            && match s.kind {
+                Some(crate::query::Kind::Via) => true,
+                // A via's drill is of its via's styles.
+                Some(crate::query::Kind::Hole) => reference.contains(":via/"),
+                _ => false,
+            }
+        {
             s.via_styles = Some(f.via_styles.get(reference).map_or(&[][..], Vec::as_slice));
         }
         if self.rooms.is_empty() {
@@ -3353,6 +3471,30 @@ impl Rules {
     pub fn hole_clearance(&self, net: Option<&str>) -> Option<Resolved> {
         let r = self.pick(net, |s| s.hole_clearance_nm, 0, 0);
         (!r.source.starts_with("preset:")).then_some(r)
+    }
+
+    /// What an object asks of holes, as [`Rules::hole_clearance`] for a net
+    /// alone (ryueda 27.A). A hole of no net asks only what a scoped rule
+    /// says of it: the board's value is its neighbour's to ask, whose class
+    /// may say less.
+    pub fn hole_clearance_for(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        if s.net.is_none() {
+            return self
+                .scoped_single(s, &|x: &RuleSet| x.hole_clearance_nm)
+                .map(|(value, source)| Resolved { value, source });
+        }
+        let r = self.pick_for(s, |x| x.hole_clearance_nm, 0, 0);
+        (!r.source.starts_with("preset:")).then_some(r)
+    }
+
+    /// The widest hole clearance any level sets.
+    pub fn widest_hole_clearance(&self) -> i64 {
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .chain(self.order.iter().map(|(_, r)| &r.set))
+            .filter_map(|x| x.hole_clearance_nm)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn edge_clearance(&self, net: Option<&str>) -> Resolved {
@@ -3716,15 +3858,16 @@ impl Rules {
             .map(|(value, source)| Resolved { value, source })
     }
 
-    /// A split's severity for a track of `net` (ryueda 16.C): the level
+    /// A split's severity for a track (ryueda 16.C): the level
     /// that sets `return_path` (scoped rule, class, board) with its
     /// source; else an error on a net with an impedance target and a
     /// warning otherwise, from ryueda. `None` is off.
-    pub fn return_path_of(&self, net: &str) -> Option<(crate::fault::Severity, String)> {
-        let mut s = self.subject_net(Some(net));
-        s.kind = Some(crate::query::Kind::Track);
-        let (rp, source) = self.level_of(&s, |x| x.return_path).unwrap_or_else(|| {
-            let rp = if self.target_of.contains_key(net) {
+    pub fn return_path_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(crate::fault::Severity, String)> {
+        let (rp, source) = self.level_of(s, |x| x.return_path).unwrap_or_else(|| {
+            let rp = if s.net.is_some_and(|n| self.target_of.contains_key(n)) {
                 ReturnPath::Error
             } else {
                 ReturnPath::Warning
@@ -3739,13 +3882,20 @@ impl Rules {
     }
 
     /// How far from a split's crossing a stitching capacitor answers it,
-    /// for a track of `net` (ryueda 16.C, Q2102): the level that sets it,
+    /// for a track (ryueda 16.C, Q2102): the level that sets it,
     /// as for `return_path` (scoped rule, class, board), else 2 mm.
-    pub fn return_stitch_max_of(&self, net: &str) -> i64 {
-        let mut s = self.subject_net(Some(net));
-        s.kind = Some(crate::query::Kind::Track);
-        self.level_of(&s, |x| x.return_stitch_max_nm)
+    pub fn return_stitch_max_of(&self, s: &crate::query::Subject) -> i64 {
+        self.level_of(s, |x| x.return_stitch_max_nm)
             .map_or(2_000_000, |x| x.0)
+    }
+
+    /// The widest `return_stitch_max` a scoped rule sets; 0 for none.
+    pub fn scoped_return_stitch_max(&self) -> i64 {
+        self.order
+            .iter()
+            .filter_map(|(_, r)| r.set.return_stitch_max_nm)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The least angle copper of one net may meet at (ryueda 16.D): the
@@ -3858,29 +4008,52 @@ impl Rules {
             .or_else(|| self.level_of(&sb, get))
     }
 
-    /// The least creepage between two nets (ryueda 16.F): a pair rule
-    /// naming both first, else either net's level (the first's first),
+    /// The least creepage between two nets' copper (ryueda 16.F): a pair
+    /// rule naming both first, else either's level (the first's first),
     /// and its source.
-    pub fn creepage_of(&self, a: &str, b: &str) -> Option<(i64, String)> {
-        let (sa, sb) = (self.subject_net(Some(a)), self.subject_net(Some(b)));
+    pub fn creepage_of(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> Option<(i64, String)> {
         let get = |x: &RuleSet| x.creepage_nm;
-        self.scoped_pair(&sa, &sb, &get)
-            .or_else(|| self.level_of(&sa, get))
-            .or_else(|| self.level_of(&sb, get))
+        self.scoped_pair(a, b, &get)
+            .or_else(|| self.level_of(a, get))
+            .or_else(|| self.level_of(b, get))
     }
 
-    /// Whether any creepage can bind net `a` to another (ryueda 16.F):
+    /// The scopes of the rules that set a creepage, `scope2` too.
+    fn creepage_scopes(&self) -> impl Iterator<Item = &crate::query::Query> {
+        self.order
+            .iter()
+            .filter(|(_, r)| r.set.creepage_nm.is_some())
+            .flat_map(|(_, r)| std::iter::once(&r.scope).chain(r.scope2.as_ref()))
+    }
+
+    /// Whether a creepage rule asks more of copper than its net: its
+    /// kind, its layer, its part or its room (ryueda 27.A). Then one net's
+    /// copper may be under several.
+    pub fn creepage_by_object(&self) -> bool {
+        self.creepage_scopes().any(|q| !q.of_nets())
+    }
+
+    /// Which creepage scopes hold an object: copper of a net that answers
+    /// alike is held alike.
+    pub fn creepage_answers(&self, s: &crate::query::Subject) -> Vec<bool> {
+        self.creepage_scopes().map(|q| q.matches(s)).collect()
+    }
+
+    /// Whether any creepage can bind copper to another net's (ryueda 16.F):
     /// its level sets one, or a pair rule setting one has a side matching
-    /// it. [`Rules::creepage_of`] gives nothing for two nets neither of
-    /// which this holds for, so DRC needn't merge their copper.
-    pub fn creepage_reaches(&self, a: &str) -> bool {
-        let s = self.subject_net(Some(a));
-        self.level_of(&s, |x| x.creepage_nm).is_some()
+    /// it. [`Rules::creepage_of`] gives nothing for two neither of which
+    /// this holds for, so DRC needn't merge their copper.
+    pub fn creepage_reaches(&self, s: &crate::query::Subject) -> bool {
+        self.level_of(s, |x| x.creepage_nm).is_some()
             || self.order.iter().any(|(_, r)| {
                 r.set.creepage_nm.is_some()
                     && r.scope2
                         .as_ref()
-                        .is_some_and(|s2| r.scope.matches(&s) || s2.matches(&s))
+                        .is_some_and(|s2| r.scope.matches(s) || s2.matches(s))
             })
     }
 
@@ -3988,31 +4161,21 @@ impl Rules {
     }
 
     /// A pad's subject (ryueda 16.G): its net, kind (`smd_pad` or
-    /// `th_pad`), side's layer for a surface pad, part facts and rooms.
+    /// `th_pad`), layers, part facts and rooms.
     pub fn subject_pad<'a>(&'a self, pd: &'a super::shapes::PadInfo) -> crate::query::Subject<'a> {
-        let mut s = self.subject_net(pd.net.as_deref());
-        let through = pd.top && pd.bottom;
-        s.kind = Some(if through {
-            crate::query::Kind::ThPad
+        let (kind, on) = if pd.top && pd.bottom {
+            (crate::query::Kind::ThPad, On::Span(&self.layer_names))
         } else {
-            crate::query::Kind::SmdPad
-        });
-        if !through {
-            s.layer = Some(if pd.top { "top" } else { "bottom" });
-            s.side = Some(if pd.top {
-                crate::query::Side::Top
-            } else {
-                crate::query::Side::Bottom
-            });
-        }
-        if let Some(p) = self.parts.get(&pd.occurrence) {
-            s.part = p.refdes.as_deref();
-            s.footprint = p.footprint.as_deref();
-            s.category = p.category.as_deref();
-            s.part_classes = Some(&p.classes);
-        }
-        self.in_rooms(&mut s, &pd.reference);
-        s
+            let side = if pd.top { "top" } else { "bottom" };
+            (crate::query::Kind::SmdPad, On::One(side))
+        };
+        self.subject_object(
+            pd.net.as_deref(),
+            kind,
+            on,
+            Some(&pd.occurrence),
+            &pd.reference,
+        )
     }
 
     /// Why a pad is a test point (ryueda 16.G): its footprint's flag
@@ -4041,10 +4204,7 @@ impl Rules {
         if !self.sets(|x| x.testpoint_pads.is_some()) {
             return None;
         }
-        let mut s = self.subject_net(Some(&v.net));
-        s.kind = Some(crate::query::Kind::Via);
-        self.in_rooms(&mut s, reference);
-        self.testpoint_by_rule(&s)
+        self.testpoint_by_rule(&self.subject_via(v, reference))
     }
 
     /// The testpoint style `s` is held to (ryueda 16.G), and the level's
@@ -5750,11 +5910,11 @@ mod tests {
         use crate::fault::Severity;
         let r = controlled();
         assert_eq!(
-            r.return_path_of("sig"),
+            r.return_path_of(&r.subject_net(Some("sig"))),
             Some((Severity::Error, "ryueda".into()))
         );
         assert_eq!(
-            r.return_path_of("led"),
+            r.return_path_of(&r.subject_net(Some("led"))),
             Some((Severity::Warning, "ryueda".into()))
         );
         let file: RulesFile = serde_json::from_str(
@@ -5769,16 +5929,19 @@ mod tests {
             BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
         );
         r.target_of.insert("sig".into(), 50_000);
-        assert_eq!(r.return_path_of("led"), None);
+        assert_eq!(r.return_path_of(&r.subject_net(Some("led"))), None);
         assert_eq!(
-            r.return_path_of("sig"),
+            r.return_path_of(&r.subject_net(Some("sig"))),
             Some((Severity::Warning, "rule:clk".into()))
         );
         assert_eq!(
-            r.return_path_of("x"),
+            r.return_path_of(&r.subject_net(Some("x"))),
             Some((Severity::Error, "board".into()))
         );
-        assert_eq!(r.return_stitch_max_of("sig"), 2_000_000);
+        assert_eq!(
+            r.return_stitch_max_of(&r.subject_net(Some("sig"))),
+            2_000_000
+        );
         // The stitch distance by the same levels (review of 16.C): the
         // track's scoped rule, its class, the board, else 2 mm.
         let file: RulesFile = serde_json::from_str(
@@ -5792,9 +5955,12 @@ mod tests {
             Some(file),
             BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
         );
-        assert_eq!(r.return_stitch_max_of("led"), 3_000_000);
-        assert_eq!(r.return_stitch_max_of("sig"), 500_000);
-        assert_eq!(r.return_stitch_max_of("x"), 1_000_000);
+        assert_eq!(
+            r.return_stitch_max_of(&r.subject_net(Some("led"))),
+            3_000_000
+        );
+        assert_eq!(r.return_stitch_max_of(&r.subject_net(Some("sig"))), 500_000);
+        assert_eq!(r.return_stitch_max_of(&r.subject_net(Some("x"))), 1_000_000);
     }
 
     fn controlled() -> Rules {

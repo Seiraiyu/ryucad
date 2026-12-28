@@ -219,7 +219,7 @@ pub fn by_rules(board: &str, rules: &Rules, placed: &[(String, &Placement)]) -> 
     let mut out = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<(&str, i64)>> = Default::default();
     for (owner, pl) in placed {
-        let subj = rules.subject_owner(owner, &labels);
+        let subj = rules.subject_placed(owner, &labels, pl.side == PlacementSide::Bottom);
         let rot = pl.rotation_mdeg.rem_euclid(360_000);
         if let Some((allowed, src)) = rules.sides_of(&subj)
             && !allowed.contains(&pl.side)
@@ -621,7 +621,8 @@ pub fn legal_sites(
     }
     let owner = format!("{board}:{}", o.label());
     let labels = rules.labels();
-    if let Some((sides, src)) = rules.sides_of(&rules.subject_owner(&owner, &labels))
+    if let Some((sides, src)) =
+        rules.sides_of(&rules.subject_placed(&owner, &labels, ask.side == PlacementSide::Bottom))
         && !sides.contains(&ask.side)
     {
         let names: Vec<&str> = sides.iter().map(|x| x.name()).collect();

@@ -1606,11 +1606,11 @@ pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::
     for f in &s.pours {
         let me = format!("{board}:pour/{}", f.id);
         let lname = position_name(f.layer, n);
-        if necks {
-            let mut subject = rules.subject_net(Some(f.net.as_str()));
-            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
-            subject.layer = Some(lname.as_str());
-            if let Some(least) = rules.plane_neck_min_of(&subject) {
+        let kind = if f.whole { Kind::Plane } else { Kind::Pour };
+        let subject =
+            rules.subject_object(Some(&f.net), kind, super::rules::On::One(&lname), None, &me);
+        if necks && let Some(least) = rules.plane_neck_min_of(&subject) {
+            {
                 for k in ryu_copper::fill::necks(&f.polygons, least.value) {
                     out.push(super::drc::finding(
                         Code::PourNeck,
@@ -1637,9 +1637,6 @@ pub fn findings(s: &BoardShapes, board: &str, rules: &Rules) -> Vec<super::drc::
         // Acid traps: a gap in the copper narrower than the least angle
         // at a corner (ryueda 16.D), whole-board as necks are.
         {
-            let mut subject = rules.subject_net(Some(f.net.as_str()));
-            subject.kind = Some(if f.whole { Kind::Plane } else { Kind::Pour });
-            subject.layer = Some(lname.as_str());
             let least = rules.acute_angle_min_of(&subject);
             if least.value > 0 {
                 for (at, angle) in acid_traps(&f.drawn, least.value) {

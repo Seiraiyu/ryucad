@@ -465,6 +465,25 @@ impl Query {
         self.eval(s) == Some(true)
     }
 
+    /// Whether every term asks only of a net, so any object of one net
+    /// answers alike.
+    pub fn of_nets(&self) -> bool {
+        let mut nets = true;
+        self.walk("", &mut |_, q| {
+            nets &= matches!(
+                q,
+                Query::Net(_)
+                    | Query::Class(_)
+                    | Query::DiffPair(_)
+                    | Query::Everything(_)
+                    | Query::All(_)
+                    | Query::Any(_)
+                    | Query::Not(_)
+            );
+        });
+        nets
+    }
+
     /// Every term with its JSON pointer, `at` the query's own.
     pub fn walk(&self, at: &str, f: &mut dyn FnMut(&str, &Query)) {
         f(at, self);
