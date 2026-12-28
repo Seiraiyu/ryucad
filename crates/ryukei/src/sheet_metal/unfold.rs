@@ -654,7 +654,9 @@ pub(super) fn fault_at(b: &Body, fault: &Fault) -> Option<Name> {
         Fault::PcurveOffEdge { fin, .. } | Fault::MissingPcurve { fin } => {
             b.fins.get(*fin).and_then(|f| edge(f.edge))
         }
-        Fault::FaceInsideOut { face: f } | Fault::Loopless { face: f } => face(*f),
+        Fault::FaceInsideOut { face: f }
+        | Fault::Loopless { face: f }
+        | Fault::NoArea { face: f } => face(*f),
         _ => None,
     }
 }

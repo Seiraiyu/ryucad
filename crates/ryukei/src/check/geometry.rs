@@ -2,7 +2,7 @@ use super::Fault;
 use crate::geom::{Box3, Curve, Point3, Surface};
 use crate::predicates::{Sign, volume_sign, winding_sign};
 use crate::tol::{ANGULAR_RESOLUTION, in_size_box};
-use crate::topo::{Body, EdgeId, EntityId, FaceId, RegionKind, Sense, VertexId};
+use crate::topo::{Body, EdgeId, EntityId, FaceId, LoopId, RegionKind, Sense, VertexId};
 use std::collections::BTreeSet;
 
 /// Samples per edge for the edge-on-surface check, including both ends.
@@ -244,6 +244,25 @@ fn edge(b: &Body, e: EdgeId, out: &mut Vec<Fault>, shortcut: bool) {
     }
 }
 
+/// One loop's fan triangles, when its edges are all straight lines. The
+/// fan's signed areas sum to the loop's area, so a loop that runs out
+/// along a line and back sums to nothing. A loop with no fins (a lone
+/// vertex) has none.
+fn loop_polygon(b: &Body, l: LoopId) -> Option<Vec<[Point3; 3]>> {
+    let mut corners = Vec::new();
+    for fin in b.loop_fins(l) {
+        if !matches!(b.curves[b.edges[b.fins[fin].edge].curve], Curve::Line(_)) {
+            return None;
+        }
+        corners.push(b.vertices[b.start_of(fin)].point);
+    }
+    Some(
+        (1..corners.len().saturating_sub(1))
+            .map(|i| [corners[0], corners[i], corners[i + 1]])
+            .collect(),
+    )
+}
+
 /// A face's loops as fan triangles, when the face is planar and bounded
 /// only by straight edges: the shapes whose area and volume can be
 /// summed exactly.
@@ -253,25 +272,43 @@ fn polygon(b: &Body, f: FaceId) -> Option<Vec<[Point3; 3]>> {
     }
     let mut triangles = Vec::new();
     for l in b.face_loops(f) {
-        let mut corners = Vec::new();
-        for fin in b.loop_fins(l) {
-            if !matches!(b.curves[b.edges[b.fins[fin].edge].curve], Curve::Line(_)) {
-                return None;
-            }
-            corners.push(b.vertices[b.start_of(fin)].point);
-        }
-        for i in 1..corners.len().saturating_sub(1) {
-            triangles.push([corners[0], corners[i], corners[i + 1]]);
-        }
+        triangles.extend(loop_polygon(b, l)?);
     }
     Some(triangles)
+}
+
+/// Faces whose loops enclose no area: a planar face with straight edges
+/// one of whose loops (with fins) winds to zero about the face's normal.
+/// Decided exactly, so a thin face keeps its area however thin and needs
+/// no tolerance.
+pub(crate) fn flat_loops(b: &Body) -> Vec<Fault> {
+    let mut out = Vec::new();
+    for f in b.faces() {
+        if !matches!(b.surfaces[b.faces[f].surface], Surface::Plane(_)) {
+            continue;
+        }
+        let Some(n) = b.surfaces[b.faces[f].surface].normal(0.0, 0.0) else {
+            continue;
+        };
+        // Zero is the same whichever way the normal points.
+        let n = n.get();
+        let flat = b.face_loops(f).any(|l| {
+            b.loop_fins(l).next().is_some()
+                && loop_polygon(b, l).is_some_and(|t| winding_sign(&t, n) == Sign::Zero)
+        });
+        if flat {
+            out.push(Fault::NoArea { face: f });
+        }
+    }
+    out
 }
 
 /// Faces wind the way their normals say, and each solid has one shell
 /// enclosing positive volume (its outside) and any others negative
 /// volume (its cavities). Decided exactly; only for planar faces with
-/// straight edges.
+/// straight edges. Faces whose loops enclose no area are reported too.
 pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
+    out.extend(flat_loops(b));
     let mut polygons = vec![None; b.faces.slot_count()];
     for f in b.faces() {
         let Some(triangles) = polygon(b, f) else {
@@ -323,7 +360,9 @@ pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
 /// cross or overlap (an offset's envelope winds -1 round most of its
 /// faces), so [`super::check_intersections`] asks it, last (#692).
 pub(crate) fn curved_orientation(b: &Body) -> Vec<Fault> {
-    let mut out = Vec::new();
+    // Faces that enclose no area, in sheets too: decided exactly, and not
+    // a winding question.
+    let mut out = flat_loops(b);
     for (r, region) in b.regions.live() {
         if region.kind != RegionKind::Solid {
             continue;

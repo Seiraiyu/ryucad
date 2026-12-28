@@ -110,6 +110,10 @@ pub enum Fault {
     /// A planar face with straight edges whose loops wind clockwise about
     /// its normal.
     FaceInsideOut { face: FaceId },
+    /// A planar face with straight edges one of whose loops encloses no
+    /// area: its edges run out along a line and back. From [`check`] and
+    /// [`check_intersections`].
+    NoArea { face: FaceId },
     /// A solid whose faces are all planar with straight edges does not
     /// have exactly one shell enclosing positive volume (its outside) with
     /// every other shell enclosing negative volume (a cavity): a shell is
@@ -756,6 +760,65 @@ mod tests {
         assert!(check(&b).contains(&Fault::OutsideSizeBox {
             entity: EntityId::Vertex(v(2))
         }));
+    }
+
+    /// A sheet of one triangular face, built by hand: a closed pillow of
+    /// its two sides, turned into a sheet with one side taken away. The
+    /// kept face is the one whose loop runs `points[0]` to `points[1]`
+    /// along the first edge, on the plane z = 0.
+    fn sheet_triangle(points: [Point3; 3]) -> (Body, FaceId) {
+        use crate::euler::{Corner, mef, mev, mvfs, mvsr, remove_face};
+        use crate::geom::{Curve, Line, Plane, Vector3};
+        let key = OpKey(0x2230);
+        let mut b = Body::new();
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let s = b.add_surface(Surface::Plane(Plane::new(frame)));
+        let line = |b: &mut Body, p: Point3, q: Point3| {
+            let c = b.add_curve(Curve::Line(Line::through(p, q).unwrap()));
+            (c, [0.0, p.distance(q)])
+        };
+        let [p0, p1, p2] = points;
+        let (m, _) = mvfs(&mut b, key, p0, s).unwrap();
+        let (c, t) = line(&mut b, p0, p1);
+        let (e01, _) = mev(&mut b, key, Corner::Lone(m.loop_), p1, c, t).unwrap();
+        let (c, t) = line(&mut b, p1, p2);
+        let (e12, _) = mev(&mut b, key, Corner::Before(e01.fins[1]), p2, c, t).unwrap();
+        let (c, t) = line(&mut b, p2, p0);
+        let (base, _) = mef(
+            &mut b,
+            key,
+            Corner::Before(e12.fins[1]),
+            Corner::Before(e01.fins[0]),
+            c,
+            t,
+        )
+        .unwrap();
+        let kept = b.loops[b.fins[e01.fins[0]].loop_].face;
+        let other = base.faces.into_iter().find(|&f| f != kept).unwrap();
+        let shell = b.shells().next().unwrap();
+        mvsr(&mut b, shell).unwrap();
+        remove_face(&mut b, other);
+        crate::pcurve::fill(&mut b).unwrap();
+        (b, kept)
+    }
+
+    #[test]
+    fn a_face_whose_loop_encloses_no_area_is_a_fault() {
+        let p = |x, y, z| Point3::new(x, y, z);
+        // The loop runs out from 0 to 2 along x and back to 1: two of its
+        // edges on one line, so it encloses no area.
+        let (b, face) = sheet_triangle([p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(1.0, 0.0, 0.0)]);
+        assert_eq!(check(&b), [Fault::NoArea { face }]);
+        assert_eq!(check_intersections(&b), [Fault::NoArea { face }]);
+        // The same face a micrometre wide encloses area: it stays clean.
+        let (b, _) = sheet_triangle([p(0.0, 0.0, 0.0), p(2.0, 0.0, 0.0), p(1.0, 1e-6, 0.0)]);
+        assert_eq!(check(&b), []);
+        assert_eq!(check_intersections(&b), []);
     }
 
     #[test]

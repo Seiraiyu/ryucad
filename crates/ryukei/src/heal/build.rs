@@ -439,7 +439,9 @@ fn fault(b: &Body, f: &Fault) -> Error {
             }
             .into()
         }
-        Fault::Loopless { face: f } => HealError::BadDomain { face: face(f) }.into(),
+        Fault::Loopless { face: f } | Fault::NoArea { face: f } => {
+            HealError::BadDomain { face: face(f) }.into()
+        }
         Fault::FaceInsideOut { face: f } => HealError::Misoriented { at: face(f) }.into(),
         Fault::NotOutward { region } => {
             let at = b
