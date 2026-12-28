@@ -207,7 +207,13 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
                 None => model_state(ui, ws),
             }
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // Its own id, so a click on the branch holds while the left's widgets
+        // come and go: the spinner of a request that starts or ends between
+        // the press and the release (#2195).
+        let right = egui::UiBuilder::new()
+            .scope_id(egui::Id::unique("status: right"))
+            .layout(egui::Layout::right_to_left(egui::Align::Center));
+        ui.scope_builder(right, |ui| {
             ryu_app::status::look(ui, view.look, view.contrast);
             ryu_app::status::connection(ui, ws.lost, &ryucad::proto::VersionInfo::current().ryucad);
             // The branch checked out here (#671), its icon before it.
