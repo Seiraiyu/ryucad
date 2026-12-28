@@ -1122,6 +1122,53 @@ fn a_report_counts_what_was_written() {
     assert!(w.approximated.is_empty(), "primitives are exact");
 }
 
+/// A plate whose top is filleted at its corners' own radius (#1826): each
+/// corner a patch of a sphere with three edges, two of them from one
+/// vertex. It comes back clean, face for face, with the same volume.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_plate_filleted_at_its_corners_radius_comes_back() {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    use ryukei::geom::Surface;
+    let b =
+        ryukei_testkit::prisms::rounded_prism(OpKey(1), 0.04, 0.02, 0.005, 0.003, false).unwrap();
+    let top: Vec<EdgeBlend> = b
+        .edges()
+        .map(|e| b.edge(e).unwrap())
+        .filter(|e| {
+            [e.start, e.end]
+                .iter()
+                .all(|&v| b.vertex(v).unwrap().point.z > 0.004)
+        })
+        .map(|e| EdgeBlend {
+            edge: e.name,
+            kind: BlendKind::Fillet { radius: 0.003 },
+        })
+        .collect();
+    assert_eq!(top.len(), 8);
+    let (plate, _) = blend(OpKey(2), &b, &top).unwrap();
+    let balls = |b: &Body| {
+        b.faces()
+            .filter(|&f| {
+                let s = b.surface(b.face(f).unwrap().surface);
+                matches!(s, Some(Surface::Sphere(_)))
+            })
+            .count()
+    };
+    for unit in [LengthUnit::Meter, LengthUnit::Millimeter] {
+        let r = back(&one(&plate, &opts(unit)));
+        assert_eq!(r.faces().count(), plate.faces().count());
+        assert_eq!((balls(&plate), balls(&r)), (4, 4));
+        assert_eq!(ryukei::check::check_intersections(&r), []);
+        let (v, w) = (volume(&plate), volume(&r));
+        // Each within its mesh's error.
+        assert!((v - w).abs() <= 1e-5 * v, "{w} against {v}");
+    }
+}
+
 /// A spline cylinder grown past its radius (design 1448): its banded
 /// pipe fills are written as NURBS over their whole turn, trimmed to
 /// their band. The seamed body a writer writes heals back checked, with

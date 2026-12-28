@@ -372,6 +372,234 @@ fn rounded_prisms_filleted_at_their_corners_radius() {
     }
 }
 
+/// A bar 20 mm between its end arcs' centres and `w` wide, 5 mm high,
+/// its ends rounded at 3 mm: by one half turn each where `w` is 6, and by
+/// two quarter turns with a flat between where it is wider.
+fn bar(w: f64) -> Body {
+    if w > 6.0 {
+        return rounded_prism(26.0 * MM, w * MM, 3.0 * MM, 5.0 * MM, &Rigid::IDENTITY);
+    }
+    let (x, y) = (3.0 * MM, 3.0 * MM);
+    arc_prism_of(&[
+        Side::Line([x, 0.0], [x + 20.0 * MM, 0.0]),
+        Side::Arc([x + 20.0 * MM, y], -PI / 2.0, PI),
+        Side::Line([x + 20.0 * MM, 2.0 * y], [x, 2.0 * y]),
+        Side::Arc([x, y], PI / 2.0, PI),
+    ])
+}
+
+/// A side of a profile: a line, or an arc of 3 mm about a centre, from an
+/// angle through a turn.
+enum Side {
+    Line([f64; 2], [f64; 2]),
+    Arc([f64; 2], f64, f64),
+}
+
+/// The prism 5 mm high over a loop of sides.
+fn arc_prism_of(sides: &[Side]) -> Body {
+    use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Vector2};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    let p = |a: [f64; 2]| Point2::new(a[0], a[1]);
+    let segments = sides.iter().zip(11..).map(|(side, k)| {
+        let (curve, t0, t1) = match *side {
+            Side::Line(a, b) => {
+                let l = Line2::through(p(a), p(b)).unwrap();
+                (Curve2::Line2(l), 0.0, p(a).distance(p(b)))
+            }
+            Side::Arc(c, from, turn) => {
+                let f = Frame2::new(p(c), Vector2::new(1.0, 0.0), true).unwrap();
+                let c = Circle2::new(f, 3.0 * MM).unwrap();
+                (Curve2::Circle2(c), from, from + turn)
+            }
+        };
+        Segment {
+            key: SegmentKey(k),
+            curve,
+            t0,
+            t1,
+        }
+    });
+    let profile = ValidProfile::new(Profile {
+        frame: Frame::WORLD,
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments: segments.collect(),
+        }],
+    })
+    .unwrap();
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    extrude(OpKey(2), &profile, up, 0.0, 5.0 * MM).unwrap().0
+}
+
+/// At the arcs' radius a bar's fillets from both sides meet where its
+/// ends are half round: the top would shrink to a line, so they overflow
+/// it. A bar a little wider keeps a top.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_bar_filleted_at_its_ends_radius_keeps_a_top_or_is_refused() {
+    let id = Rigid::IDENTITY;
+    let top = |b: &Body| edges_at(b, &id, 5.0 * MM);
+    let half = bar(6.0);
+    let edges = top(&half);
+    assert_eq!(edges.len(), 4);
+    let err = refused(blend(K, &half, &fillets(&edges, 3.0 * MM)));
+    assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
+    // The same with no arcs: a bar's two long edges.
+    let block = primitive::block(OpKey(1), 20.0 * MM, 6.0 * MM, 5.0 * MM, &id)
+        .unwrap()
+        .0;
+    let long = edges_where(&block, &id, |p, q| {
+        at(p[2], 5.0 * MM) && at(q[2], 5.0 * MM) && at(p[1], q[1])
+    });
+    assert_eq!(long.len(), 2);
+    let err = refused(blend(K, &block, &fillets(&long, 3.0 * MM)));
+    assert!(matches!(err, BlendError::Overflow { .. }), "{err:?}");
+    for w in [6.1, 6.001] {
+        let b = bar(w);
+        let out = blended(&b, &fillets(&top(&b), 3.0 * MM));
+        assert_eq!(check(&out), [], "{w}");
+        assert_eq!(balls(&out).len(), 4, "{w}");
+    }
+}
+
+/// What the ball standing still doesn't cover is refused as before: a
+/// round top, which would shrink to a point, and a corner drawn as two
+/// arcs, where two balls would share one point.
+#[test]
+fn other_arcs_at_the_balls_radius_are_refused() {
+    let id = Rigid::IDENTITY;
+    let too_large = |b: &Body, edges: &[Name]| {
+        let err = refused(blend(K, b, &fillets(edges, 3.0 * MM)));
+        assert!(
+            matches!(err, BlendError::RadiusTooLarge { edge } if edges.contains(&edge)),
+            "{err:?}"
+        );
+    };
+    let pin = primitive::cylinder(OpKey(1), 3.0 * MM, 5.0 * MM, &id)
+        .unwrap()
+        .0;
+    let rim: Vec<Name> = pin
+        .edges()
+        .map(|e| pin.edge(e).unwrap())
+        .filter(|e| at(pin.vertex(e.start).unwrap().point.z, 5.0 * MM))
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(rim.len(), 1);
+    too_large(&pin, &rim);
+    // The 20 × 10 plate, its corner at the origin rounded in two arcs.
+    let (x, y, r, q) = (20.0 * MM, 10.0 * MM, 3.0 * MM, PI / 4.0);
+    let b = arc_prism_of(&[
+        Side::Line([r, 0.0], [x, 0.0]),
+        Side::Line([x, 0.0], [x, y]),
+        Side::Line([x, y], [0.0, y]),
+        Side::Line([0.0, y], [0.0, r]),
+        Side::Arc([r, r], PI, q),
+        Side::Arc([r, r], PI + q, q),
+    ]);
+    let chain = edges_where(&b, &id, |p, q| {
+        let side = |p: [f64; 3]| p[0] <= r + 1e-9 && p[1] <= r + 1e-9;
+        let (p1, q1) = (at(p[2], 5.0 * MM), at(q[2], 5.0 * MM));
+        p1 && q1 && (side(p) || side(q))
+    });
+    assert_eq!(chain.len(), 4, "line, two arcs, line");
+    too_large(&b, &chain);
+}
+
+/// A hole in the flat face under the ball, clear of both straight runs'
+/// fillets: the ball would take it, so the fillet overflows the face.
+#[test]
+fn a_hole_the_ball_would_take_is_an_overflow() {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    let id = Rigid::IDENTITY;
+    let b = rounded_prism(40.0 * MM, 20.0 * MM, 3.0 * MM, 5.0 * MM, &id);
+    let drill = primitive::cylinder(OpKey(9), 0.3 * MM, 20.0 * MM, &id)
+        .unwrap()
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &drill,
+        place: Rigid::translation(Vector3::new(1.9 * MM, 1.9 * MM, -5.0 * MM)),
+    };
+    let (drilled, _) = boolean(OpKey(8), BooleanOp::Subtract, &b, &[tool]).unwrap();
+    let top = edges_where(&drilled, &id, |p, q| {
+        let far = |p: [f64; 3]| (p[0] - 1.9 * MM).hypot(p[1] - 1.9 * MM) > MM;
+        at(p[2], 5.0 * MM) && at(q[2], 5.0 * MM) && far(p) && far(q)
+    });
+    assert_eq!(top.len(), 8);
+    for r in [2.9, 3.0] {
+        let err = refused(blend(K, &drilled, &fillets(&top, r * MM)));
+        assert!(matches!(err, BlendError::Overflow { .. }), "{r}: {err:?}");
+    }
+}
+
+/// The plate filleted at its corners' radius, here and 100 m away: a hole
+/// through a ball, offsets both ways, and the fillet deleted by its
+/// balls. The upright corners go with it: at that radius the shape
+/// doesn't say which rounding came first.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn a_plate_filleted_at_its_corners_radius_goes_on_working() {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::offset::{OffsetSpec, offset_body};
+    use ryukei::tweak::{DeleteBlends, delete_blends};
+    let axis = Vector3::new(1.0, 2.0, 3.0).normalize().unwrap();
+    let away = Rigid::translation(Vector3::new(12.5, -3.25, 100.0))
+        .then_after(&Rigid::rotation(axis, 0.7));
+    let sound = |b: &Body, what: &str| {
+        assert_eq!(check(b), [], "{what}");
+        assert_eq!(check_intersections(b), [], "{what}");
+    };
+    for place in [Rigid::IDENTITY, away] {
+        let b = rounded_prism(40.0 * MM, 20.0 * MM, 3.0 * MM, 5.0 * MM, &place);
+        let plate = blended(&b, &fillets(&edges_at(&b, &place, 5.0 * MM), 3.0 * MM));
+        let round = balls(&plate);
+        assert_eq!(round.len(), 4);
+        let drill = primitive::cylinder(OpKey(9), 0.5 * MM, 20.0 * MM, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let through = Rigid::translation(Vector3::new(2.0 * MM, 2.0 * MM, -5.0 * MM));
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &drill,
+            place: place.then_after(&through),
+        };
+        let (holed, _) = boolean(OpKey(8), BooleanOp::Subtract, &plate, &[tool]).unwrap();
+        assert_eq!(holed.faces().count(), 19);
+        sound(&holed, "a hole");
+        // Grown, the bottom's eight sharp edges are rounded too.
+        for (d, faces) in [(0.5, 26), (-0.5, 18)] {
+            let spec = OffsetSpec {
+                distance: d * MM,
+                faces: Default::default(),
+            };
+            let (grown, _) = offset_body(OpKey(3), &plate, &spec).unwrap();
+            assert_eq!(grown.faces().count(), faces, "{d}");
+            sound(&grown, "an offset");
+            if d < 0.0 {
+                // The smaller plate, its fillet at its corners' radius too.
+                let home = grown.transformed(&place.inverse()).unwrap();
+                let want = rounded_prism_filleted(39.0, 19.0, 2.5, 4.0, 2.5);
+                let got = volume(&home, 1e-6) / (MM * MM * MM);
+                near(got, want, chord_bound(2.5, 120.0));
+            }
+        }
+        let gone = DeleteBlends {
+            faces: round,
+            ..Default::default()
+        };
+        let (sharp, _) = delete_blends(OpKey(4), &plate, &gone).unwrap();
+        assert_eq!(sharp.faces().count(), 6);
+        let home = sharp.transformed(&place.inverse()).unwrap();
+        near(volume(&home, 1e-6) / (MM * MM * MM), 4000.0, 1e-6);
+    }
+}
+
 /// #1782 on seeded rounded prisms placed anywhere: the top rim filleted
 /// from half to 0.95 of the corners' radius against Pappus. Every one
 /// builds and checks clean.
