@@ -443,6 +443,20 @@ impl Session {
         Ok(c)
     }
 
+    /// The board's check from scratch, for what writes fabrication files
+    /// (#2170): a kept state that was ever edited is dropped and built
+    /// again, whatever it says, so a finding an edit lost can't let a
+    /// board through. One built whole and not edited since is kept.
+    pub fn board_check_whole(
+        &mut self,
+        board: &crate::id::Id,
+    ) -> Result<std::sync::Arc<crate::board::drc::BoardCheck>> {
+        let key = self.board_key(board)?;
+        self.lives
+            .retain(|(id, k, live)| id != board || (*k == key && live.whole()));
+        self.board_check(board)
+    }
+
     /// A fork of the board's kept check ([`Session::board_check`], brought
     /// up to date or built first), for a caller to carry to a project it
     /// only proposes (ryueda 23.E: an import's planned boards). The kept

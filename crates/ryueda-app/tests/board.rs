@@ -124,6 +124,29 @@ fn a_board_opens_from_the_navigator() {
     assert!(drawn > 20_000, "the tile drew {drawn} pixels of board");
 }
 
+/// #2206: a block chosen in the Navigator brings the Sheet tile in front
+/// of the Board's, as a board brings its own.
+#[test]
+fn a_sheet_chosen_in_the_navigator_comes_in_front_of_the_board() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("sheet-in-front");
+    let mut h = opened(&root);
+    assert!(h.query_by_label("Schematic sheet").is_none(), "behind it");
+    // The block's row, then its sheet's, the board between.
+    for row in ["Buck (buck)", "Sheet 1"] {
+        h.get_by_label(row).click();
+        frames(&mut h, |a| a.opened().is_some_and(|w| w.scene.is_some()));
+        h.run_steps(3);
+        assert!(h.query_by_label("Schematic sheet").is_some(), "{row}");
+        h.get_by_label("Board: buck").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Schematic sheet").is_none(), "behind it");
+    }
+}
+
 /// The buck's GND stitching vias seen from the top: the top pour covers
 /// their in2 ring, as the scene's layers say (`copper.top` is solid
 /// round them), and waiving a finding changes no layer's pixels, only the

@@ -33,6 +33,9 @@ pub struct Live {
     rules_key: [u8; 32],
     /// What the last update changed; `None` after a build.
     pub dirty: Option<drc::Dirty>,
+    /// Whether it was built from nothing and never edited since, so it is
+    /// a fresh check itself (#2170).
+    whole: bool,
 }
 
 impl Live {
@@ -53,6 +56,7 @@ impl Live {
             check: Some(check),
             rules_key: rules_key(p, b),
             dirty: None,
+            whole: prev.is_empty(),
         })
     }
 
@@ -82,12 +86,19 @@ impl Live {
             check: Some(Arc::new(check)),
             rules_key: self.rules_key,
             dirty: self.dirty.clone(),
+            whole: self.whole,
         }
     }
 
     /// The board's check as it stands.
     pub fn check(&self) -> &Arc<BoardCheck> {
         self.check.as_ref().expect("a live board has its check")
+    }
+
+    /// Whether the state was built from nothing and never edited since:
+    /// what a check with nothing kept says, by construction (#2170).
+    pub(crate) fn whole(&self) -> bool {
+        self.whole
     }
 
     /// Carries the state to `b` as `p` has it now.
@@ -120,6 +131,8 @@ impl Live {
         p: &Project,
         b: &BoardFiles,
     ) -> Result<(Update, Option<Live>)> {
+        // Whatever this update does, but a build from nothing.
+        self.whole = false;
         let stage = crate::profile::stage("live.rules_key");
         let key = rules_key(p, b);
         drop(stage);
@@ -409,6 +422,11 @@ fn dirty_of(
                     // where a merge gave two parts one label (#1615).
                     d.refs.insert(format!("{board}:{r}"));
                     let Some((_, x)) = ps.by.get(o) else { continue };
+                    // Its label (`<board>:<label>`), which silk findings
+                    // name it by, from all it draws: a footprint may have
+                    // no courtyard to take it from (#1913).
+                    d.refs
+                        .extend(x.layers.iter().map(|(_, owner, _)| owner.clone()));
                     d.refs.extend(
                         x.pads
                             .iter()
@@ -574,8 +592,21 @@ pub fn said(c: &BoardCheck) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    impl Live {
+        /// The state as an edit that lost every finding would leave it:
+        /// for what must not trust a kept check (#2170).
+        pub(crate) fn lose_findings(&mut self) {
+            let c = Arc::get_mut(self.check.as_mut().unwrap()).expect("held by none");
+            c.findings.clear();
+            c.out.clear();
+            c.raw.clear();
+            c.index.clear();
+            self.whole = false;
+        }
+    }
     use crate::board::shapes::tests::{placed, placed_with};
 
     /// Review of #1587: when nothing drawn moves, the kept state still

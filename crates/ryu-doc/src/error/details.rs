@@ -1004,6 +1004,11 @@ details! {
         key("layer", Str, "The plane layer."),
         key("net", Str, "The plane net with no pour on it."),
     ],
+    RuleScopeUnreliable => [
+        key("rule", Str, "The scoped rule's ID."),
+        key("settings", Arr, "Its settings that may not be applied where it says, as `board rules add` names them."),
+        key("scopes", Arr, "The scope keys they don't honour yet: region, touching, in_pour."),
+    ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
         key("max_nm", Num, "The preset's greatest drill, in nanometres."),
