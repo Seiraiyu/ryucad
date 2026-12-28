@@ -33,6 +33,7 @@ pub mod keepcmd;
 pub mod keepout;
 pub mod kept;
 pub mod kinds;
+pub mod lanecmd;
 pub mod layout;
 pub mod length;
 pub mod lengthcmd;

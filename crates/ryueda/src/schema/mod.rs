@@ -219,6 +219,14 @@ pub const FLAGS: &[Flag] = &[
          "steps": [{"through": ["10mm", "5mm"]}], "corners": "arc"}
     ),
     flag!(
+        "board lanes",
+        "ops",
+        "/ops",
+        crate::input::One<crate::board::asks::LanesAsk>,
+        {"nets": [{"net": "sda", "from": "U1/5", "to": "J1/3"}, {"net": "scl", "from": "U1/6", "to": "J1/4"}],
+         "through": [["10mm", "5mm"], ["20mm", "5mm"]], "layer": "bottom"}
+    ),
+    flag!(
         "board create",
         "outline",
         "/outline",
@@ -615,6 +623,7 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("board.render", &["board", "render"]),
     ("board.route", &["board", "route"]),
     ("board.pair", &["board", "pair"]),
+    ("board.lanes", &["board", "lanes"]),
     ("board.tune", &["board", "tune"]),
     ("board.track.add", &["board", "track", "add"]),
     ("board.track.edit", &["board", "track", "edit"]),

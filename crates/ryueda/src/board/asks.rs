@@ -946,6 +946,73 @@ pub struct RouteAsk {
     pub search_layers: Option<Vec<String>>,
 }
 
+/// What a band's lanes end on (ryueda 24.B): their nets' pads (or what
+/// `from` and `to` name), or nothing, where the band itself ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneEnds {
+    Anchors,
+    Free,
+}
+
+/// A band's lanes left to right: as the nets' ends lie, or as given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LaneOrder {
+    Ends,
+    Given,
+}
+
+/// One lane's net, and what it joins: its one open connection's two ends
+/// when left out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LaneNet {
+    pub net: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Spot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<Spot>,
+}
+
+/// Nets laid as parallel lanes (`board lanes --ops`, ryueda 24.B): one
+/// ask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LanesAsk {
+    pub nets: Vec<LaneNet>,
+    /// The band's centreline, two waypoints or more.
+    pub through: Vec<Point>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<LaneEnds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<LaneOrder>,
+    /// Between neighbouring lanes' centres; what the rules need when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pitch: Option<Length>,
+    /// The band's; top when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<Length>,
+    /// 45 or 90.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Corners>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posture: Option<Posture>,
+    /// What the band does with other nets' copper; entries and exits
+    /// never push.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// The layers entries' and exits' searches may use, plane layers
+    /// included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_layers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
 /// A differential pair (`board pair --ops`): one ask. Its `net` is the
 /// command's NET, set by the CLI over any given; `from` and `to` are a
 /// part, or a pad per half (`J2/A6,J2/A7`).

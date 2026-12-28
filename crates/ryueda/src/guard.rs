@@ -60,6 +60,7 @@ pub const SKIPS: &[&str] = &[
     "merge.resolve",
     "board.route",
     "board.pair",
+    "board.lanes",
     "board.tune",
     "board.fanout",
     "board.track.drag",
