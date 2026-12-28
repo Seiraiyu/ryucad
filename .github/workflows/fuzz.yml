@@ -68,14 +68,23 @@ jobs:
       # tables and lost the runner again (#1760, #1819-#1823), so
       # fuzz/Cargo.toml builds ryueda without debug info: 10.7 GB, the
       # runner at 11.6 GB with nothing swapped (probe run 50686769955,
-      # ryucad 51.E). A build fits at 12,000 MB or less with under 1 GB
-      # swapped; this step's resources lines say how close it is.
+      # ryucad 51.E). By 2026-12-27 it was back at 14.8 GB (#2145):
+      # cargo-fuzz compiles every crate as one codegen unit, so rustc holds
+      # all of ryueda as one LLVM module. fuzz/rustc-units.sh gives ryueda
+      # and ryucad four each, for every target, since each builds both. In
+      # run 52200953633 that took the runner's peak from 15,700 MB with
+      # 2,624 MB swapped to 9,040 MB with nothing swapped (ryueda 15.3 to
+      # 8.9 GB, ryucad 12.8 to 6.3 GB; ryukei, still one unit, 8.5 GB).
+      # The run step takes the same wrapper, or cargo would build again. A
+      # build fits at 12,000 MB or less with under 1 GB swapped; this
+      # step's resources lines say how close it is.
       - name: Build
         id: build
         working-directory: fuzz
         shell: bash
         env:
           CARGO_BUILD_JOBS: 1
+          RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
         # A line a minute of memory, swap and disk, and the crates rustc is
         # compiling with their RSS, so a build that starves says how far it
         # got and which crate took the memory.
@@ -156,6 +165,7 @@ jobs:
         # rest keep libFuzzer's 1,200 s.
         env:
           ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000
+          RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
           RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096,"unite":6144}')[matrix.target] || 2048 }}
           TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}
         # The same line a minute as Build's, so a run near the runner's
