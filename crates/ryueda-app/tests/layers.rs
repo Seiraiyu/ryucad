@@ -114,3 +114,62 @@ fn the_layer_bar_and_its_keys_step_through_the_copper_layers() {
         true
     );
 }
+
+/// #2155: a layer's colour is picked in its swatch's menu, which stays
+/// open meanwhile; a swatch under More the same.
+#[test]
+fn a_layers_colour_is_picked_in_its_swatchs_menu() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("layers-colour");
+    let mut h = opened(&root);
+    let colour =
+        |h: &Harness<'static, App>, l: &str| h.state().opened().unwrap().board_looks.of(l).colour;
+    for layer in ["copper.in1", "silk.top"] {
+        if layer == "silk.top" {
+            h.get_by_label("More").click();
+            h.run_steps(3);
+        }
+        assert_eq!(colour(&h, layer), None);
+        h.get_by_label(&format!("{layer} colour")).click();
+        h.run_steps(3);
+        // Red's slider and then Blue's, the menu still open.
+        let mut was = None;
+        for channel in ["Red", "Blue"] {
+            let label = h.query_all_by_label(channel).next().unwrap().rect();
+            let row = h
+                .query_all_by_role(egui::accesskit::Role::Slider)
+                .map(|n| n.rect())
+                .find(|r| (r.center().y - label.center().y).abs() < 4.0)
+                .unwrap();
+            let at = egui::pos2(row.left() + row.width() * 0.4, row.center().y);
+            h.event(egui::Event::PointerMoved(at));
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+            }
+            h.run_steps(2);
+            let now = colour(&h, layer);
+            assert!(now.is_some() && now != was, "{layer}: {was:?} to {now:?}");
+            was = now;
+        }
+        assert!(
+            h.query_all_by_label("Opacity").next().is_some(),
+            "the menu closed"
+        );
+        h.get_by_label("Board render's colour").click();
+        h.run_steps(3);
+        assert_eq!(colour(&h, layer), None);
+        assert!(
+            h.query_all_by_label("Opacity").next().is_none(),
+            "the menu stayed"
+        );
+    }
+}
