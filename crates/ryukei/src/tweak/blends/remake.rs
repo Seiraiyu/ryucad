@@ -153,7 +153,8 @@ fn refused_edge(e: &BlendError) -> Option<Name> {
         | BlendError::RadiusTooLarge { edge }
         | BlendError::SmoothEdge { edge }
         | BlendError::BadSize { edge }
-        | BlendError::ConvexityChanges { edge } => Some(*edge),
+        | BlendError::ConvexityChanges { edge }
+        | BlendError::Unsupported { at: edge } => Some(*edge),
         _ => None,
     }
 }

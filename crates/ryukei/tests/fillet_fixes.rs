@@ -1316,6 +1316,93 @@ fn a_tilted_elliptic_rim_is_certified_across_its_band() {
     }
 }
 
+/// #1952's placements: whether an elliptic rim's fillet built, and how
+/// finely it meshed, depended on where the prism sat. A blend moved its
+/// closed spine's seam beside a knot the fit already had, and the sliver
+/// span left there divided its points' rounding by its length squared.
+/// Each builds now, holds the closed form and meshes as the upright one
+/// does (the last one built before too, in 8.8 M triangles at 1e-4 m
+/// against 143,374). The metre-sized checks are #2189's: 35 to 330 s.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn an_elliptic_rim_builds_wherever_the_prism_sits() {
+    use rayon::prelude::*;
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    let issue =
+        Rigid::translation(Vector3::new(12.5, -3.25, 100.0)).then_after(&Rigid::rotation(z, 2.5));
+    let family = tilted_rims(0x3441_7069_7065, 11);
+    let (four, ten) = (family[4], family[10]);
+    let cases = [
+        ("the issue's", (2.0, 1.0, 1.0), issue, 0.4),
+        ("the issue's, 20 mm", (0.02, 0.01, 0.01), issue, 0.4),
+        ("case 4", four.0, four.1, 0.8),
+        ("case 10", ten.0, ten.1, 0.4),
+        ("case 10", ten.0, ten.1, 0.8),
+        ("case 10", ten.0, ten.1, 0.3),
+    ];
+    cases.par_iter().for_each(|&(what, (a, b, h), place, k)| {
+        let r = b * b / a * k;
+        let made = |place: &Rigid| {
+            let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, place).unwrap();
+            let top = edges_where(&body, place, |p, q| at(p[2], h) && at(q[2], h));
+            let (out, _) = blend(K, &body, &[fillet(top[0], r)])
+                .unwrap_or_else(|e| panic!("{what} at {k}: {e:?}"));
+            assert_eq!(out.faces().count(), 4, "{what} at {k}");
+            let m = tessellate(&out, &MeshParams::new(1e-3 * a, 0.1)).unwrap();
+            // Back at the origin, where a volume loses no digits.
+            let home = out.transformed(&place.inverse()).unwrap();
+            (volume(&home, 1e-3 * a), m.welded_triangles().count())
+        };
+        let (v, n) = made(&place);
+        let (_, upright) = made(&Rigid::IDENTITY);
+        let want = elliptic_rim_filleted(a, b, h, r);
+        assert!(
+            (v - want).abs() <= 1e-3 * want,
+            "{what} at {k}: {v} against {want}"
+        );
+        assert!(
+            4 * n <= 5 * upright,
+            "{what} at {k}: {n} triangles against {upright}"
+        );
+    });
+}
+
+/// The seeded tilted family of #1952: elliptic prisms `(a, b, h)`, 1.5
+/// to 3 m, each with a turn about any axis and a move of up to 3 m.
+fn tilted_rims(seed: u64, count: usize) -> Vec<((f64, f64, f64), Rigid)> {
+    let mut g = Lcg::new(seed);
+    (0..count)
+        .map(|_| {
+            let axis = loop {
+                let v = Vector3::new(
+                    g.next_f64(-1.0, 1.0),
+                    g.next_f64(-1.0, 1.0),
+                    g.next_f64(-1.0, 1.0),
+                );
+                if v.length() > 0.2 {
+                    break v.normalize().unwrap();
+                }
+            };
+            let t = Vector3::new(
+                g.next_f64(-3.0, 3.0),
+                g.next_f64(-3.0, 3.0),
+                g.next_f64(-3.0, 3.0),
+            );
+            let place =
+                Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)));
+            let a = g.next_f64(1.5, 3.0);
+            let b = a * g.next_f64(0.4, 0.8);
+            let h = g.next_f64(1.0, 2.0);
+            // The family's own radius, unused here, keeps the seed's cases.
+            g.next_f64(0.5, 0.9);
+            ((a, b, h), place)
+        })
+        .collect()
+}
+
 /// The pedestal's six convex edges round its opening's top corners: the
 /// four uprights at x = ±w/2 from the underside to z = 22 mm, two on the
 /// R200 outer wall and two on the R193 bore, and the two top arcs at
@@ -1521,4 +1608,165 @@ fn a_squircles_rim_written_short_refuses_within_a_budget() {
         got.err(),
         w.spent()
     );
+}
+
+/// 100 m off the origin and turned: a coordinate is rounded to 1.4e-14 m.
+fn far_away() -> Rigid {
+    let z = Vector3::new(0.0, 0.0, 1.0).normalize().unwrap();
+    Rigid::translation(Vector3::new(12.5, -3.25, 100.0)).then_after(&Rigid::rotation(z, 2.5))
+}
+
+fn fillet_at(b: &Body, edge: Name, radius: f64) -> Result<Body, Error> {
+    let kind = BlendKind::Fillet { radius };
+    blend(OpKey(0x33), b, &[EdgeBlend { edge, kind }]).map(|(o, _)| o)
+}
+
+/// #1952: a sliver in the rim's own curve can't be moved out of the
+/// fillet's way. At home it builds; where the coordinates' rounding is
+/// larger than the sliver can bear it is refused as something the kernel
+/// can't round yet, with the sliver's length, not as a radius too large.
+/// Without the sliver the same fillet builds there, and with the rim left
+/// out the rest of the part's edges do: what ryucad's hint advises.
+#[test]
+fn a_rim_whose_own_spline_has_a_sliver() {
+    use ryukei::blend::short_span;
+    let sliver_prism = |gap, place: &Rigid| {
+        ryukei_testkit::prisms::sliver_prism(K, 20.0 * MM, gap, place).unwrap()
+    };
+    // The rim's least curvature radius is 6.3 mm.
+    let r = 2.0 * MM;
+    let edge = |b: &Body, n: Name| match b.by_name(n) {
+        Some(ryukei::topo::EntityId::Edge(e)) => e,
+        x => panic!("{n}: {x:?}"),
+    };
+    let (home, rim) = sliver_prism(Some(1e-6), &Rigid::IDENTITY);
+    let o = fillet_at(&home, rim, r).unwrap();
+    assert!(check(&o).is_empty());
+    let (far, rim) = sliver_prism(Some(1e-6), &far_away());
+    let refused = fillet_at(&far, rim, r).unwrap_err();
+    assert_eq!(refused, BlendError::Unsupported { at: rim }.into());
+    let short = short_span(&far, edge(&far, rim), r).expect("a short span");
+    assert!((1e-9..1e-7).contains(&short), "{short}");
+    // One truly too large says so, sliver or none.
+    for (gap, k) in [
+        (None, 6.0),
+        (None, 7.0),
+        (Some(1e-6), 6.0),
+        (Some(1e-6), 7.0),
+    ] {
+        let (b, rim) = sliver_prism(gap, &far_away());
+        let e = fillet_at(&b, rim, k * MM).unwrap_err();
+        assert_eq!(
+            e,
+            BlendError::RadiusTooLarge { edge: rim }.into(),
+            "{gap:?} at {k}"
+        );
+        assert!(
+            k < 6.3 || short_span(&b, edge(&b, rim), k * MM).is_none(),
+            "{gap:?} at {k}"
+        );
+    }
+    // The advice.
+    let (clean, rim) = sliver_prism(None, &far_away());
+    assert_eq!(short_span(&clean, edge(&clean, rim), r), None);
+    let o = fillet_at(&clean, rim, r).unwrap();
+    assert!(check(&o).is_empty());
+    let upright = far
+        .edges()
+        .map(|e| far.edge(e).unwrap())
+        .find(|x| {
+            let c = far.curve(x.curve).unwrap();
+            let [p, q] = x.interval.map(|t| c.point(t));
+            (p.z - q.z).abs() > 9.0 * MM
+        })
+        .unwrap()
+        .name;
+    let o = fillet_at(&far, upright, r).unwrap();
+    assert!(check(&o).is_empty());
+}
+
+/// A fillet doesn't depend on where the body is (#1952): the tilted
+/// family's prisms, 15 to 30 mm across, rounded upright at the origin and
+/// under two placements each, turned about any axis and up to 100 m off.
+/// Each builds or refuses alike, to the same entities by name, the closed
+/// form's volume and no crossing faces. The mesher may halve the rims once
+/// more at one place than at another about the same spine: up to 2.8 times
+/// the triangles, where a seam's sliver took 9 to 61. `jobs` are cases of
+/// the eleven and their radii over the rim's least curvature radius.
+fn placed_alike(jobs: &[(usize, f64)], count: usize) {
+    use rayon::prelude::*;
+    let rims = tilted_rims(0x3441_7069_7065, 11);
+    let mut g = Lcg::new(0x1952);
+    let places: Vec<[Rigid; 2]> = (0..rims.len())
+        .map(|_| {
+            [0; 2].map(|_| {
+                let mut v =
+                    |m: f64| Vector3::new(g.next_f64(-m, m), g.next_f64(-m, m), g.next_f64(-m, m));
+                let (axis, t) = (v(1.0).normalize().unwrap(), v(100.0));
+                Rigid::translation(t).then_after(&Rigid::rotation(axis, g.next_f64(0.0, PI)))
+            })
+        })
+        .collect();
+    jobs.par_iter().for_each(|&(i, k)| {
+        let ((a, b, h), _) = rims[i];
+        let (a, b, h) = (a / 100.0, b / 100.0, h / 100.0);
+        let r = k * b * b / a;
+        let names = |o: &Body| {
+            let mut n: Vec<Name> = o.faces().map(|f| o.face(f).unwrap().name).collect();
+            n.extend(o.edges().map(|e| o.edge(e).unwrap().name));
+            n.extend(o.vertices().map(|v| o.vertex(v).unwrap().name));
+            n.sort();
+            n
+        };
+        let rounded = |place: &Rigid| {
+            let body = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, place).unwrap();
+            let top = edges_where(&body, place, |p, q| at(p[2], h) && at(q[2], h));
+            let (o, _) = blend(K, &body, &[fillet(top[0], r)]).map_err(|e| format!("{e:?}"))?;
+            let mut m = tessellate(&o, &MeshParams::new(a / 1000.0, 0.1)).unwrap();
+            let count = m.welded_triangles().count();
+            // The volume about a point of its own, not 100 m away.
+            let by = m.positions[0];
+            for p in &mut m.positions {
+                *p = ryukei::geom::Point3::ORIGIN + (*p - by);
+            }
+            let (v, _) = ryukei_testkit::mesh::volume_and_area(&m);
+            Ok::<_, String>((names(&o), v, count, check_intersections(&o)))
+        };
+        let upright = rounded(&Rigid::IDENTITY);
+        for place in &places[i][..count] {
+            let placed = rounded(place);
+            let what = format!("case {i} at {k}");
+            match (&upright, &placed) {
+                (Ok(u), Ok(p)) => {
+                    assert_eq!(p.0, u.0, "{what}");
+                    let want = elliptic_rim_filleted(a, b, h, r);
+                    assert!((p.1 - want).abs() <= 1e-3 * want, "{what}: {} {want}", p.1);
+                    assert_eq!(p.3, [], "{what}");
+                    let ratio = p.2 as f64 / u.2 as f64;
+                    eprintln!("{what}: {} triangles, {ratio:.2} times upright", p.2);
+                    assert!(p.2 <= 4 * u.2, "{what}: {} against {}", p.2, u.2);
+                }
+                (u, p) => assert_eq!(p.as_ref().err(), u.as_ref().err(), "{what}"),
+            }
+        }
+    });
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: full.yml runs it in release"
+)]
+fn three_placed_rims_are_alike() {
+    placed_alike(&[(1, 0.3), (4, 0.8), (10, 0.4)], 1);
+}
+
+/// The whole family at each radius, under both placements.
+#[test]
+#[ignore = "minutes: full.yml runs it on Linux"]
+fn placed_rims_are_alike() {
+    let jobs: Vec<_> = (0..11)
+        .flat_map(|i| [0.3, 0.4, 0.8].map(|k| (i, k)))
+        .collect();
+    placed_alike(&jobs, 2);
 }

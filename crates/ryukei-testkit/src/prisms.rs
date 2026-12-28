@@ -6,8 +6,10 @@
 //! corners.
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use ryukei::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Vector2, Vector3};
-use ryukei::name::OpKey;
+use ryukei::geom::{
+    Circle2, Curve, Curve2, Ellipse2, Frame, Frame2, Line2, Point2, Rigid, Vector2, Vector3,
+};
+use ryukei::name::{Name, OpKey};
 use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile};
 use ryukei::topo::Body;
 use std::sync::Arc;
@@ -107,6 +109,38 @@ pub fn rounded_section(a: f64, b: f64, q: f64) -> (f64, f64) {
         a * b - (4.0 - PI) * q * q,
         2.0 * (a + b) - 8.0 * q + 2.0 * PI * q,
     )
+}
+
+/// The part of an elliptic prism (half-axes `a` and `a / 2`, `a / 2`
+/// tall) that a chord cuts off, over a spline profile with, for a `gap`,
+/// two double knots that far apart in the ellipse's angle: a sliver in
+/// the rim's own curve, as an imported file may carry (ryukei 38.B,
+/// #1952). Where `place` puts it, and its top rim's name.
+pub fn sliver_prism(key: OpKey, a: f64, gap: Option<f64>, place: &Rigid) -> Option<(Body, Name)> {
+    let f = Frame2::new(Point2::ORIGIN, Vector2::new(1.0, 0.0), true).ok()?;
+    let e = Curve2::Ellipse2(Ellipse2::new(f, a, a / 2.0).ok()?);
+    let n = e.to_nurbs([0.0, 2.0 * PI]).ok()?.0.part([0.3, 2.9]).ok()?;
+    let [d0, d1] = n.domain();
+    let n = match gap {
+        Some(g) => {
+            let k = d0 + 0.37 * (d1 - d0);
+            n.refine(&[k, k, k + g, k + g]).ok()?
+        }
+        None => n,
+    };
+    let (p, q) = (n.point(d1), n.point(d0));
+    let chord = Curve2::Line2(Line2::through(p, q).ok()?);
+    let parts = vec![
+        (Curve2::Nurbs2(Arc::new(n)), d0, d1),
+        (chord, 0.0, p.distance(q)),
+    ];
+    let b = extruded(key, parts, a / 2.0)?;
+    let rim = b.edges().filter_map(|e| b.edge(e)).find(|x| {
+        let c = b.curve(x.curve);
+        c.is_some_and(|c| matches!(c, Curve::Nurbs(_)) && c.point(x.interval[0]).z > a / 4.0)
+    })?;
+    let name = rim.name;
+    Some((b.transformed(place).ok()?, name))
 }
 
 #[cfg(test)]

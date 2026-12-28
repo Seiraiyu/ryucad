@@ -130,9 +130,14 @@ pub(crate) fn spine(
     }
     let b = branches.into_iter().nth(k).expect("a chosen branch");
     // A closed branch fitted as a clamped spline starts opposite the ball
-    // at the edge's middle, so the blend takes one stretch of it.
+    // at the edge's middle, so the blend takes one stretch of it. Any
+    // start about there will do, so it keeps clear of the spline's knots.
     let [r0, r1] = b.range;
-    let b = crate::intersect::reseamed(b, r0 + (mid - r0 + (r1 - r0) / 2.0).rem_euclid(r1 - r0));
+    let b = crate::intersect::reseamed_clear(
+        b,
+        r0 + (mid - r0 + (r1 - r0) / 2.0).rem_euclid(r1 - r0),
+        crate::geom::pipe::least_span(radius),
+    );
     let mid = if mid < b.range[0] {
         mid + (r1 - r0)
     } else {

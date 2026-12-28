@@ -812,3 +812,44 @@ fn certification_is_held_to_its_cells() {
     );
     assert_eq!((early, cells.get()), (Verdict::Regular, 5));
 }
+
+/// [`least_span`] is what its derivation says, and at that length a
+/// span's third derivative is known well enough wherever it sits: times
+/// the radius, its enclosure is no wider than the pipe's own scale `1 /
+/// r`. A tenth of it, far from the origin, is swamped (#1952's sliver).
+#[test]
+fn the_least_span_is_the_roundings() {
+    assert!((least_span(0.2) / 9.1e-5 - 1.0).abs() < 0.01);
+    assert!((least_span(2e-3) / 4.2e-6 - 1.0).abs() < 0.01);
+    // An arc of radius 2 r and length l as one cubic by arc length, its
+    // points rounded at x = `at`.
+    let width = |r: f64, l: f64, at: f64| {
+        let p = |t: f64| {
+            let (s, c) = math::sin_cos(t / (2.0 * r));
+            Vector3::new(2.0 * r * s, 2.0 * r * c, 0.0)
+        };
+        let d = |t: f64| {
+            let (s, c) = math::sin_cos(t / (2.0 * r));
+            Vector3::new(c, -s, 0.0)
+        };
+        let o = Point3::new(at, at, at);
+        let pts = vec![
+            o + p(0.0),
+            o + (p(0.0) + d(0.0) * (l / 3.0)),
+            o + (p(l) - d(l) * (l / 3.0)),
+            o + p(l),
+        ];
+        let k = KnotVector::clamped(3, &[0.0, l], &[4, 4]).unwrap();
+        let c = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+        let d3 = c.jet_box([0.0, l])[3];
+        d3.iter().map(|x| x.hi() - x.lo()).fold(0.0, f64::max)
+    };
+    for r in [0.2, 2e-3] {
+        for at in [0.0, 3.0, 499.0] {
+            let w = width(r, least_span(r), at);
+            assert!(r * w <= 1.0 / r, "r {r} at {at}: {w}");
+        }
+        let w = width(r, 0.1 * least_span(r), 499.0);
+        assert!(r * w > 10.0 / r, "r {r}: {w}");
+    }
+}
