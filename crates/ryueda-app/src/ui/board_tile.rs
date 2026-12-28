@@ -217,7 +217,7 @@ fn layer_bar(ui: &mut egui::Ui, b: &mut BoardShown, looks: &Looks) -> Option<(St
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
         let more = egui::containers::menu::MenuButton::new("More").config(stays);
         more.ui(ui, |ui| {
-            let id = ui.id().with("unfolded");
+            let id = ui.scope_id().with("unfolded");
             let mut unfolded: Option<String> = ui.data(|d| d.get_temp(id));
             for l in scene
                 .layers

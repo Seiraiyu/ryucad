@@ -208,7 +208,7 @@ fn a_pours_outline_has_no_seams() {
             pieces = pieces.max(polys.len());
             for [a, b] in boundary(polys) {
                 let d = [(b[0] - a[0]) as f64, (b[1] - a[1]) as f64];
-                let len = d[0].hypot(d[1]);
+                let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
                 // Short chords of an arc prove nothing at this offset.
                 if len < 100_000.0 {
                     continue;
