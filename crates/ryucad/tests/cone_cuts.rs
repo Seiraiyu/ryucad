@@ -8,6 +8,7 @@ mod common;
 use common::{must, project};
 use core::f64::consts::PI;
 use ryucad::session::Session;
+use ryukei::math;
 use serde_json::{Value, json};
 
 /// The cone's radius and height, mm.
@@ -15,7 +16,7 @@ const R: f64 = 100.0;
 
 /// The cone's height over `(x, y)`.
 fn top(x: f64, y: f64) -> f64 {
-    R - x.hypot(y)
+    R - math::hypot(x, y)
 }
 
 /// The mean of `f` over `[a, b] x [c, d]`.
@@ -127,10 +128,10 @@ fn a_hole_and_a_counterbore_reach_a_floor_in_a_cones_side() {
     // The material a bore of radius `r` at `z` = 10 mm takes, down to `x`.
     let bored = |r: f64, floor: f64| {
         let f = |y: f64, z: f64| {
-            if y.hypot(z - 10.0) > r {
+            if math::hypot(y, z - 10.0) > r {
                 return 0.0;
             }
-            ((R - z).powi(2) - y * y).sqrt().max(floor) - floor
+            ((R - z) * (R - z) - y * y).sqrt().max(floor) - floor
         };
         4.0 * r * r * mean(&f, [-r, r], [10.0 - r, 10.0 + r])
     };
@@ -226,7 +227,8 @@ fn a_section_view_through_the_cut_is_hatched_less_the_notch() {
                 let d = |k: usize| Some(b[k].as_f64()? - a[k].as_f64()?);
                 let (dx, dy) = (d(0)?, d(1)?);
                 let thin = it["stroke"]["width"].as_f64()? < 0.5;
-                (thin && (dx.abs() - dy.abs()).abs() < 1e-9 && dx != 0.0).then(|| dx.hypot(dy))
+                (thin && (dx.abs() - dy.abs()).abs() < 1e-9 && dx != 0.0)
+                    .then(|| math::hypot(dx, dy))
             })
             .sum();
         hatch * 2.5
