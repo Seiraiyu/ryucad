@@ -665,9 +665,9 @@ pub fn update_with(
     // Judged again for another ryueda's record (#2334): said once, since
     // the new record is this one's.
     let review = if r.ryueda == rec.ryueda {
-        Vec::new()
+        super::carried::NotSources::default()
     } else {
-        super::carried::waived_not_sources(session.project(), &id, &r, &rec)
+        super::carried::waived_not_sources(session.project(), &id, (&r, &rec), &planned, &w)?
     };
     let rec_path = record::path_of(&id);
     let written_paths: std::collections::BTreeSet<String> =
@@ -727,8 +727,11 @@ pub fn update_with(
         "notes": notes.notes_json(),
         "faults": crate::fault::list(&faults),
     });
-    if !review.is_empty() {
-        answer["waivers_to_review"] = json!(review);
+    if !review.kept.is_empty() {
+        answer["waivers_to_review"] = json!(review.kept);
+    }
+    if !review.dropped.is_empty() {
+        answer["waivers_dropped"] = json!(review.dropped);
     }
     Ok(answer)
 }
@@ -1764,6 +1767,122 @@ mod tests {
         let a = update_with(&mut s, &up, None, &Job::default(), reader_board).unwrap();
         assert!(a["waivers_to_review"].is_null(), "said once: {a}");
         assert_eq!(super::super::carried::JUDGED.with(|c| c.get()), judged);
+    }
+
+    /// #2334: up to 0.4.0 an update waived the user's vias in pads itself.
+    /// The first update by this ryueda drops such a waiver and says so, or,
+    /// where the user edited the rules file, keeps it and lists it. The
+    /// source's own via's waiver is neither; a dry run answers the same.
+    #[test]
+    fn a_via_waiver_an_older_import_wrote_is_dropped_or_listed() {
+        // The source with a via of its own in a pad (its rules file holds
+        // a waiver), and with none (it plans no rules file).
+        for (edit, edited) in [(6, false), (6, true), (0, false), (0, true)] {
+            EDIT.with(|e| e.set(edit));
+            UNCHECKED.with(|u| u.set(true));
+            let (_dir, mut s, b) = imported_with(reader_edited);
+            let clean = record_of(&s);
+            // In R1's pad 1, of its net: the source's own is in pad 2.
+            let p = s.project();
+            let shapes = crate::board::shapes::build(p, &p.boards[&b]).unwrap();
+            let pad = shapes.pads.iter().find(|p| p.reference.ends_with(":R1/1"));
+            let net = pad.unwrap().net.clone().unwrap();
+            let (_, path, text) = users_files(&s, &b).remove(1);
+            let mut via: Value = serde_json::from_str(&text).unwrap();
+            via["net"] = json!(net);
+            via["at"][0] = json!(4_490_000);
+            users(&mut s, path, via.to_string());
+            let c = s.board_check(&b).unwrap();
+            let f = c
+                .findings
+                .iter()
+                .find(|f| f.code == Code::DrcViaInPad && f.waived.is_none())
+                .expect("the user's via in a pad");
+            let theirs = f.id.clone();
+            // As 0.4.0 left it: its waiver in the rules file, the file's
+            // hash and the finding in the record.
+            let path = format!("boards/{b}/{}", crate::board::RULES_FILE);
+            let mut rules = s.project().boards[&b]
+                .rules
+                .as_ref()
+                .map(|r| r.item.as_ref().unwrap().clone())
+                .unwrap_or_default();
+            let sources: Vec<String> = rules.waivers.keys().cloned().collect();
+            assert_eq!(sources.len(), usize::from(edit == 6));
+            let waiver = crate::board::rules::Waiver {
+                code: f.code,
+                refs: f.refs.clone(),
+                reason: "imported from demo.kicad_pcb: KiCad's DRC doesn't judge vias in pads"
+                    .into(),
+                by: "ryueda import".into(),
+                limit: None,
+            };
+            rules.waivers.insert(theirs.clone(), waiver.clone());
+            let text = crate::doc::to_string(
+                &rules,
+                crate::board::RULES_KIND,
+                crate::board::rules::FORMAT,
+            );
+            let mut old = clean.clone();
+            old.ryueda = "0.4.0".into();
+            old.findings = Some(super::super::carried::carried_of(&c.findings));
+            old.written.insert(path.clone(), hash(text.as_bytes()));
+            users(&mut s, path.clone(), text);
+            users(
+                &mut s,
+                "imports/demo.json".into(),
+                crate::doc::to_string(&old, KIND, record::FORMAT),
+            );
+            if edited {
+                // A waiver of the user's own.
+                let mine = crate::board::rules::Waiver {
+                    reason: "mine".into(),
+                    by: "me".into(),
+                    ..waiver
+                };
+                rules.waivers.insert("0123456789abcdef".into(), mine);
+                let text = crate::doc::to_string(
+                    &rules,
+                    crate::board::RULES_KIND,
+                    crate::board::rules::FORMAT,
+                );
+                users(&mut s, path.clone(), text);
+            }
+            let up = |dry_run| UpdateAsk {
+                name: "demo".into(),
+                dry_run,
+                ..UpdateAsk::default()
+            };
+            let case = format!("source {edit}, edited {edited}");
+            let update = |s: &mut Session, dry| {
+                update_with(s, &up(dry), None, &Job::default(), reader_edited).unwrap()
+            };
+            let dry = update(&mut s, true);
+            let a = update(&mut s, false);
+            let (says, silent) = if edited {
+                ("waivers_to_review", "waivers_dropped")
+            } else {
+                ("waivers_dropped", "waivers_to_review")
+            };
+            for a in [&dry, &a] {
+                let list = a[says].as_array().unwrap_or_else(|| panic!("{case}: {a}"));
+                assert_eq!(list.len(), 1, "{case}: {a}");
+                assert_eq!(list[0]["finding"], json!(theirs), "{case}: {a}");
+                assert_eq!(list[0]["code"], json!("drc_via_in_pad"), "{case}: {a}");
+                assert!(a[silent].is_null(), "{case}: {a}");
+            }
+            let c = s.board_check(&b).unwrap();
+            let f = c.findings.iter().find(|f| f.id == theirs).unwrap();
+            assert_eq!(f.waived.is_some(), edited, "{case}");
+            for id in &sources {
+                let f = c.findings.iter().find(|f| f.id == *id).unwrap();
+                assert!(f.waived.is_some(), "{case}: the source's stays waived");
+            }
+            let a = update(&mut s, false);
+            assert!(a[says].is_null() && a[silent].is_null(), "said once: {a}");
+        }
+        EDIT.with(|e| e.set(0));
+        UNCHECKED.with(|u| u.set(false));
     }
 
     #[test]
