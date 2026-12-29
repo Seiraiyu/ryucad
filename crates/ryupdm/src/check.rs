@@ -353,20 +353,29 @@ pub fn run_for<P: Product>(
                 .and_then(|t| ryu_doc::canonical::parse(t).ok())
                 .and_then(|v| Record::from_json_in(&v, Kind::Release, P::NAME).ok());
             let then = crate::history::files_for::<P>(h.repo, &o.commit, h.prefix)?;
+            // The commit's files, in this project's folder (#2270).
+            let root = src.root();
+            let rooted = root
+                .as_deref()
+                .map(|root| ryu_doc::source::Rooted { root, files: &then });
+            let then: &dyn Source = match &rooted {
+                Some(r) => r,
+                None => &then,
+            };
             let content = match &was {
                 // The oldest commit a shallow clone holds needn't be where
                 // the record became official: an older rule isn't granted
                 // on its word.
                 Some(Record::Release(was)) if !o.shallow => {
-                    P::judged(&then, &part, was).map(|j| j.content)
+                    P::judged(then, &part, was).map(|j| j.content)
                 }
-                _ => P::content(&then, &part),
+                _ => P::content(then, &part),
             };
             let changes = match (
                 &was,
                 &content,
-                Config::read_in(&then, P::NAME),
-                props::read_for::<P>(&then, &part),
+                Config::read_in(then, P::NAME),
+                props::read_for::<P>(then, &part),
             ) {
                 (Some(Record::Release(was)), Ok(c), Ok(cfg), Ok(p)) => was.changes(c, &cfg, &p),
                 _ => vec!["content".to_owned()],
@@ -471,7 +480,7 @@ pub fn run_for<P: Product>(
                 }
             }
             if let (Some(res), Ok(c)) = (results.as_deref_mut(), &content) {
-                let rebuilt = res.bodies(&then, &part, c)?;
+                let rebuilt = res.bodies(then, &part, c)?;
                 if rebuilt != r.results {
                     let differ: Vec<&String> = rebuilt
                         .keys()

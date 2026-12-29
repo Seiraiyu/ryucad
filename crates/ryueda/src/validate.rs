@@ -61,28 +61,32 @@ fn pdm_broke(root: &Path, repo: &Repo, state: &MergeState, working: &Files) -> R
     let config = ryupdm::config::Config::read_in(&working, crate::pdm::NAME).unwrap_or_default();
     let releases =
         ryupdm::history::Releases::read(repo.gix(), repo.prefix(), &config).unwrap_or_default();
-    Ok(
-        ryupdm::merge::validate_for::<crate::Eda>(&s.base, &s.ours, &s.theirs, &working, &releases)
-            .into_iter()
-            .map(|b| {
-                let plan = b.plan();
-                let mut c = item(
-                    plan.id.clone(),
-                    "pdm_broke",
-                    b.files.clone(),
-                    plan.concerns,
-                    b.cause.as_str(),
-                    plan.message,
-                );
-                c["error"] = json!({"code": b.code, "message": b.message, "details": b.details});
-                if let Some(summary) = plan.withdraw {
-                    c["repairs"] =
-                        json!([{"id": "withdraw", "summary": summary, "files": [b.path]}]);
-                }
-                c
-            })
-            .collect(),
+    let rooted = |files| crate::source::Rooted { root, files };
+    Ok(ryupdm::merge::validate_for::<crate::Eda>(
+        &rooted(&s.base),
+        &rooted(&s.ours),
+        &rooted(&s.theirs),
+        &rooted(&working),
+        &releases,
     )
+    .into_iter()
+    .map(|b| {
+        let plan = b.plan();
+        let mut c = item(
+            plan.id.clone(),
+            "pdm_broke",
+            b.files.clone(),
+            plan.concerns,
+            b.cause.as_str(),
+            plan.message,
+        );
+        c["error"] = json!({"code": b.code, "message": b.message, "details": b.details});
+        if let Some(summary) = plan.withdraw {
+            c["repairs"] = json!([{"id": "withdraw", "summary": summary, "files": [b.path]}]);
+        }
+        c
+    })
+    .collect())
 }
 
 /// The error for a request that needs a merge when there is none.

@@ -3963,6 +3963,18 @@ fn releases_from_the_cli() {
     let v = p.ok(&["release", "check", "--results"]);
     assert_eq!((&v["schema"], &v["findings"]), (&json!(1), &json!([])));
     assert_eq!(p.ok(&["props", "show", "p"])["state"]["text"], "released A");
+    // The same from a folder below, and from one outside the project (#2270).
+    for root in [&p.direct, &p.daemon] {
+        let at = root.to_str().unwrap();
+        for (from, dir) in [("parts", vec![]), ("..", vec!["-C", at])] {
+            let say = |args: &[&str]| {
+                let args: Vec<&str> = dir.iter().chain(args).copied().collect();
+                p.run_in(root, from, &args).1["result"].clone()
+            };
+            assert_eq!(say(&["release", "check"])["findings"], json!([]), "{from}");
+            assert_eq!(say(&["props", "show", "p"])["state"]["text"], "released A");
+        }
+    }
     // An edit is work towards B; a stale proposal fails the checks.
     p.ok(&["feature", "edit", "p", "b", "--param", "x=12"]);
     assert_eq!(p.ok(&["props", "show", "p"])["state"]["text"], "A modified");

@@ -254,6 +254,38 @@ impl Source for BTreeMap<String, Arc<[u8]>> {
     }
 }
 
+/// Files that don't know where their project is (a session's snapshot, a
+/// commit's), with its folder: what [`Source::root`] says of them, so
+/// nothing resolves against the process's own folder (#2270). Every
+/// other answer is the files'.
+#[derive(Clone, Copy)]
+pub struct Rooted<'a> {
+    pub root: &'a Path,
+    pub files: &'a dyn Source,
+}
+
+impl Source for Rooted<'_> {
+    fn list(&self, dir: &str) -> Result<Vec<(String, Kind)>> {
+        self.files.list(dir)
+    }
+
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.files.read(path)
+    }
+
+    fn read_shared(&self, path: &str) -> Result<Option<Arc<[u8]>>> {
+        self.files.read_shared(path)
+    }
+
+    fn is_dir(&self, dir: &str) -> Result<bool> {
+        self.files.is_dir(dir)
+    }
+
+    fn root(&self) -> Option<std::path::PathBuf> {
+        Some(self.root.to_path_buf())
+    }
+}
+
 /// The name of the temporary file [`write_atomic`] writes `name` through,
 /// beside it: `.<name>.tmp`.
 pub fn temporary_name(name: &str) -> String {
