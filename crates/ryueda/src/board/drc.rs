@@ -8,7 +8,7 @@ use super::layout::Key;
 use super::load::BoardFiles;
 use super::occ::{self, Occ};
 use super::preset::{self, HoleKind, Preset};
-use super::rules::Rules;
+use super::rules::{On, Rules};
 use super::shapes::BoardShapes;
 use crate::error::{Code, Result};
 use crate::fault::Severity;
@@ -225,7 +225,7 @@ pub fn sort(f: &mut [Finding]) {
 fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     if a.code == b.code {
         return a.refs.cmp(&b.refs).then_with(|| {
-            if !REGIONAL.contains(&a.code) {
+            if keep_of(a.code) != Some(Keep::Regional) {
                 return std::cmp::Ordering::Equal;
             }
             let place = |f: &Finding| {
@@ -1042,18 +1042,10 @@ type Closest = (
     Verdict,
 );
 
-/// What a rule's query knows of a layout item on layer `l` (ryueda 16.A).
-pub(crate) fn subject_of<'a>(
-    c: &'a Connectivity,
-    rules: &'a Rules,
-    k: &'a Key,
-    l: usize,
-) -> crate::query::Subject<'a> {
+/// What kind of thing a layout item is to a rule's query.
+fn kind_of(c: &Connectivity, k: &Key) -> crate::query::Kind {
     use crate::query::Kind;
-    let net = c.copper.item(k).and_then(|it| it.net.as_deref());
-    let mut s = rules.subject_net(net);
-    s.layer = c.built.layer_name(l).strip_prefix("copper.");
-    s.kind = Some(match k {
+    match k {
         Key::Track(_) => Kind::Track,
         Key::Via(..) => Kind::Via,
         Key::Pad { occ, pad, .. } => {
@@ -1071,30 +1063,64 @@ pub(crate) fn subject_of<'a>(
         Key::Pour { .. } => Kind::Pour,
         Key::Graphic { .. } | Key::Drawing { .. } => Kind::Graphic,
         Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_) => Kind::Hole,
-    });
-    if let Key::Pad { occ, .. } | Key::Graphic { occ, .. } = k
-        && let Some(p) = rules.parts.get(occ)
-    {
-        s.part = p.refdes.as_deref();
-        s.footprint = p.footprint.as_deref();
-        s.category = p.category.as_deref();
-        s.part_classes = Some(&p.classes);
     }
-    // Its rooms (ryueda 16.E), by its own reference: only a board with
-    // rooms asks.
-    if !rules.rooms.is_empty() || !rules.facts.is_empty() {
+}
+
+/// What a rule's query knows of a layout item on layer `l` (ryueda 16.A).
+pub(crate) fn subject_of<'a>(
+    c: &'a Connectivity,
+    rules: &'a Rules,
+    k: &'a Key,
+    l: usize,
+) -> crate::query::Subject<'a> {
+    // A drill is its pad's or via's: it has that one's net.
+    let copper = match k {
+        Key::ViaDrill(id) => Some(Key::Via(id.clone(), l as u8)),
+        Key::PadDrill { occ, pad } => Some(Key::Pad {
+            occ: occ.clone(),
+            pad: pad.clone(),
+            layer: l as u8,
+        }),
+        _ => None,
+    };
+    let net = c
+        .copper
+        .item(copper.as_ref().unwrap_or(k))
+        .and_then(|it| it.net.as_deref());
+    let kind = kind_of(c, k);
+    let occ = match k {
+        Key::Pad { occ, .. } | Key::PadDrill { occ, .. } | Key::Graphic { occ, .. } => {
+            Some(occ.as_str())
+        }
+        _ => None,
+    };
+    // Its own reference, for its rooms (ryueda 16.E) and facts: only a
+    // board with either asks.
+    let reference = if rules.rooms.is_empty() && rules.facts.is_empty() {
+        None
+    } else {
         let board = c.built.board.as_str();
-        let reference = match k {
-            Key::Pad { occ, pad, .. } => c.built.pads.get(&(occ.clone(), pad.clone())).cloned(),
+        match k {
+            Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
+                c.built.pads.get(&(occ.clone(), pad.clone())).cloned()
+            }
             Key::Track(id) => Some(format!("{board}:track/{id}")),
-            Key::Via(id, _) => Some(format!("{board}:via/{id}")),
+            Key::Via(id, _) | Key::ViaDrill(id) => Some(format!("{board}:via/{id}")),
             Key::Graphic { label, .. } => Some(format!("{board}:{label}")),
             Key::Drawing { id, .. } => Some(format!("{board}:drawing/{id}")),
-            _ => None,
-        };
-        rules.in_rooms(&mut s, reference.as_deref().unwrap_or(""));
-    }
-    s
+            // Every piece of a fill is its pour (ryueda 27.A).
+            Key::Pour { id, .. } => Some(format!("{board}:pour/{id}")),
+            Key::Hole(id) => Some(format!("{board}:hole/{id}")),
+        }
+    };
+    let name = c.built.layer_name(l);
+    rules.subject_object(
+        net,
+        kind,
+        On::One(name.strip_prefix("copper.").unwrap_or(name)),
+        occ,
+        reference.as_deref().unwrap_or(""),
+    )
 }
 
 /// Copper of two islands closer than the rule on a layer, once per pair
@@ -1130,7 +1156,7 @@ fn clearance_by(
             (None, Scope::All) => c.copper.clearance(layer, widest),
             (None, Scope::Dirty(d)) => c.copper.clearance_of(layer, widest, &d.keys),
         };
-        for g in gaps {
+        for mut g in gaps {
             scope.judging();
             if one_net(&g.islands.0, &g.islands.1) {
                 continue;
@@ -1179,7 +1205,13 @@ fn clearance_by(
                 continue;
             }
             let (ra, rb) = (c.built.reference(&g.a.0), c.built.reference(&g.b.0));
-            let (ra, rb) = if ra <= rb { (ra, rb) } else { (rb, ra) };
+            // In the references' order, the points with them (#2164).
+            let (ra, rb) = if ra <= rb {
+                (ra, rb)
+            } else {
+                g.distance = g.distance.turned();
+                (rb, ra)
+            };
             let key = (ra.clone(), rb.clone());
             layers.entry(key.clone()).or_default().insert(layer);
             if best
@@ -1484,21 +1516,17 @@ fn owner_subject<'a>(
     pad: Option<&'a super::shapes::PadInfo>,
     net: Option<&'a str>,
     layer: &'a str,
+    reference: &str,
 ) -> crate::query::Subject<'a> {
     match pad {
-        Some(pd) => {
-            let mut x = pad_subject(rules, pd, layer);
-            if pd.inner || (pd.top && pd.bottom) {
-                x.kind = Some(crate::query::Kind::ThPad);
-            }
-            x
-        }
-        None => {
-            let mut x = rules.subject_net(net);
-            x.kind = Some(crate::query::Kind::Via);
-            x.layer = layer.strip_prefix("copper.");
-            x
-        }
+        Some(pd) => pad_subject(rules, pd, layer),
+        None => rules.subject_object(
+            net,
+            crate::query::Kind::Via,
+            On::One(layer.strip_prefix("copper.").unwrap_or(layer)),
+            None,
+            reference,
+        ),
     }
 }
 
@@ -1591,8 +1619,8 @@ fn sliver_hit(
         return None;
     }
     let (x, y) = (
-        rules.mask_sliver_of(&owner_subject(rules, a.pad, a.net, copper)),
-        rules.mask_sliver_of(&owner_subject(rules, b.pad, b.net, copper)),
+        rules.mask_sliver_of(&owner_subject(rules, a.pad, a.net, copper, a.reference)),
+        rules.mask_sliver_of(&owner_subject(rules, b.pad, b.net, copper, b.reference)),
     );
     let need = if y.value > x.value { y } else { x };
     if need.value <= 0 {
@@ -1603,10 +1631,11 @@ fn sliver_hit(
     if v == Verdict::No {
         return None;
     }
-    let (a, b) = if a.reference <= b.reference {
-        (a, b)
+    // In the references' order, the points with them (#2164).
+    let (a, b, d) = if a.reference <= b.reference {
+        (a, b, d)
     } else {
-        (b, a)
+        (b, a, d.turned())
     };
     Some(finding(
         Code::DrcMaskSliver,
@@ -2627,23 +2656,25 @@ fn strictly_in_convex(
         })
 }
 
-/// A surface pad as a rule's query sees it, on the copper layer `layer`
+/// A pad as a rule's query sees it, on the copper layer `layer`
 /// (`copper.top`, `copper.bottom`).
 pub(crate) fn pad_subject<'a>(
     rules: &'a Rules,
     pd: &'a super::shapes::PadInfo,
     layer: &'a str,
 ) -> crate::query::Subject<'a> {
-    let mut s = rules.subject_net(pd.net.as_deref());
-    s.kind = Some(crate::query::Kind::SmdPad);
-    s.layer = layer.strip_prefix("copper.");
-    if let Some(p) = rules.parts.get(&pd.occurrence) {
-        s.part = p.refdes.as_deref();
-        s.footprint = p.footprint.as_deref();
-        s.category = p.category.as_deref();
-        s.part_classes = Some(&p.classes);
-    }
-    s
+    let kind = if pd.inner || (pd.top && pd.bottom) {
+        crate::query::Kind::ThPad
+    } else {
+        crate::query::Kind::SmdPad
+    };
+    rules.subject_object(
+        pd.net.as_deref(),
+        kind,
+        On::One(layer.strip_prefix("copper.").unwrap_or(layer)),
+        Some(&pd.occurrence),
+        &pd.reference,
+    )
 }
 
 /// The vias the rules let wholly into surface pads, for the export's
@@ -2708,10 +2739,12 @@ fn widths_in(find: &Find, board: &str, rules: &Rules, scope: Scope) -> Vec<Findi
                 .layer
                 .index(n)
                 .map(|l| super::file::CopperLayer::at(l, n).short());
-            let mut sub = rules.subject_net(Some(&t.net));
-            sub.kind = Some(crate::query::Kind::Track);
-            sub.layer = lname.as_deref();
-            let rule = rules.track_width_min_for(&sub);
+            let r = format!("{board}:track/{}", t.id);
+            let rule = rules.track_width_min_for(&rules.subject_track(
+                t,
+                lname.as_deref().unwrap_or(""),
+                &r,
+            ));
             if t.width_nm >= rule.value {
                 return None;
             }
@@ -3162,8 +3195,7 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
     if edge.is_empty() {
         return Vec::new();
     }
-    // Each thing with its rule: its net's edge clearance (a hole's is the
-    // board's).
+    // Each thing with its rule: its net's edge clearance.
     // In a dirty scope only the dirty keys, which hold every key of a
     // dirty reference (`live::dirty_of` widens them), so each reference's
     // least key is among them, as in a whole check (ryueda 21.C).
@@ -3193,13 +3225,8 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
                 .or_insert_with(|| (std::borrow::Cow::Borrowed(b), rule));
         }
     }
-    let hole_rule = if by_subject {
-        let mut h = rules.subject_net(None);
-        h.kind = Some(crate::query::Kind::Hole);
-        rules.edge_clearance_for(&h)
-    } else {
-        rules.edge_clearance(None)
-    };
+    // A hole is judged as the pad or via it is in (ryueda 27.A).
+    let find = Find::new(&c.built, s, scope);
     for h in &s.holes {
         // A through pad's drill shares its pad's reference: `#hole` keeps
         // the two findings' IDs apart.
@@ -3210,7 +3237,20 @@ pub fn edges(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope) -> 
         }
         things
             .entry(format!("{}#hole", h.owner))
-            .or_insert_with(|| (std::borrow::Cow::Owned(h.shape.body()), hole_rule.clone()));
+            .or_insert_with(|| {
+                use super::shapes::HoleOf;
+                let net = match &h.of {
+                    HoleOf::Pad { occ, pad } => find.pad(occ, pad).and_then(|p| p.net.as_deref()),
+                    HoleOf::Via(id) => find.via(id.as_str()).map(|v| v.net.as_str()),
+                    HoleOf::Hole(_) => None,
+                };
+                let rule = if by_subject {
+                    rules.edge_clearance_for(&rules.subject_hole(h, net))
+                } else {
+                    rules.edge_clearance(net)
+                };
+                (std::borrow::Cow::Owned(h.shape.body()), rule)
+            });
     }
     things
         .par_iter()
@@ -3372,8 +3412,8 @@ pub fn courtyards(
                    ba: &Body,
                    bb: &Body| {
         let (sa, sb) = (
-            rules.subject_owner(&a.owner, &labels),
-            rules.subject_owner(&b.owner, &labels),
+            rules.subject_placed(&a.owner, &labels, a.bottom),
+            rules.subject_placed(&b.owner, &labels, b.bottom),
         );
         let facing = super::dfa::facing(&frame(a), &frame(b));
         let need = rules.spacing_need(&sa, &sb, facing)?;
@@ -3509,11 +3549,163 @@ pub struct Dirty {
     /// `None` where unknown.
     pub(crate) moved: Option<BTreeSet<Key>>,
     /// The nets whose tracks, vias or pads changed, those of a deleted
-    /// one too (ryueda 16.H): the net rules' ([`NETWISE`]) judge them.
+    /// one too (ryueda 16.H): the net rules' ([`Keep::Netwise`]) judge them.
     pub(crate) nets: BTreeSet<String>,
+    /// Every corner and end of a track the edit changed, where it was and
+    /// where it is, by layer (ryueda 27.A): where who is whose neighbour
+    /// may have changed.
+    pub(crate) corners: BTreeSet<(super::file::CopperLayer, ryu_board::geom::Point)>,
 }
 
 impl Dirty {
+    /// Takes in what the edit changed for a rule without changing it
+    /// (ryueda 27.A): each input of [`Reads`] an edit can move from beyond
+    /// the objects it wrote. `rooms` are the last check's, `rules` this
+    /// one's, and `poured` names those whose `in_pour` answer changed.
+    pub(crate) fn widen(
+        &mut self,
+        conn: &Connectivity,
+        s: &BoardShapes,
+        board: &str,
+        rules: &Rules,
+        rooms: &super::room::Membership,
+        poured: &BTreeSet<String>,
+    ) {
+        let mut more = BTreeSet::new();
+        let mut seen: Vec<Reads> = Vec::new();
+        for &input in KEPT.iter().flat_map(|r| r.reads) {
+            if seen.contains(&input) {
+                continue;
+            }
+            seen.push(input);
+            match input {
+                // The edit's own objects, keys and islands, and what they
+                // name before and after (`live::dirty_of`); the copper near
+                // them, by those keys and `marks`; their `nets`.
+                Reads::OwnCopper
+                | Reads::OwnArt
+                | Reads::Nearby
+                | Reads::Pours
+                | Reads::Islands
+                | Reads::NetCopper => {}
+                // A change builds the state anew (`live::rules_key`).
+                Reads::Rules => {}
+                // Compared with the last check's (`lint::read`).
+                Reads::Served => {}
+                Reads::Joints => more.extend(self.joined(conn, s, board)),
+                Reads::Chain => more.extend(self.chained(s, rules)),
+                Reads::Rooms => more.extend(rooms.changed(&rules.rooms)),
+                Reads::InPour => more.extend(poured.iter().cloned()),
+            }
+        }
+        more.retain(|r| !self.refs.contains(r));
+        if more.is_empty() {
+            return;
+        }
+        // What a rule reads of a place it judges is judged there again too.
+        // By ID: no reference is made of each of the board's objects.
+        let ids = |kind: &str| -> BTreeSet<&str> {
+            (more.iter())
+                .filter_map(|r| r.strip_prefix(board)?.strip_prefix(':')?.strip_prefix(kind))
+                .collect()
+        };
+        let (tracks, vias, pours) = (ids("track/"), ids("via/"), ids("pour/"));
+        // Bounds only of what is named: an arc's take working out.
+        let named = |on: bool, b: &dyn Fn() -> Option<ryu_board::geom::Rect>| {
+            if on { b() } else { None }
+        };
+        self.marks.extend(
+            (s.tracks.iter())
+                .filter_map(|t| named(tracks.contains(t.id.as_str()), &|| t.shape.bounds()))
+                .chain(
+                    (s.vias.iter())
+                        .filter_map(|v| named(vias.contains(v.id.as_str()), &|| v.shape.bounds())),
+                )
+                .chain(
+                    (s.pads.iter())
+                        .filter_map(|p| named(more.contains(&p.reference), &|| p.copper.bounds())),
+                )
+                .chain(
+                    (s.pours.iter())
+                        .filter(|p| pours.contains(p.id.as_str()))
+                        .flat_map(|p| {
+                            p.regions
+                                .iter()
+                                .filter_map(|r| r.bounds())
+                                .collect::<Vec<_>>()
+                        }),
+                ),
+        );
+        self.keys
+            .extend(more.iter().flat_map(|r| conn.built.keys_named(r)).cloned());
+        self.refs.extend(more);
+    }
+
+    /// The SMD pads whose tracks' first bends a change may have moved,
+    /// covered or bared: those of a net the edit touched with a mark within
+    /// the longest `smd_to_corner`, which is as far as a bend is looked for.
+    fn chained(&self, s: &BoardShapes, rules: &Rules) -> Vec<String> {
+        // What stands where no level says (`Rules::smd_to_corner_of`).
+        let reach = (rules.widest_of(|x| x.smd_to_corner_nm))
+            .unwrap_or(0)
+            .max(super::rules::SMD_TO_CORNER_NM);
+        s.pads
+            .iter()
+            .filter(|p| !(p.top && p.bottom || p.inner))
+            .filter(|p| p.net.as_ref().is_some_and(|n| self.nets.contains(n)))
+            .filter(|p| {
+                // From where a track leaves its pad: within its half sides.
+                self.near(p.at, reach + p.size[0] / 2 + p.size[1] / 2 + 2)
+            })
+            .map(|p| p.reference.clone())
+            .collect()
+    }
+
+    /// The tracks with a corner or an end where a changed track has or had
+    /// one: whoever is between two of them, or no longer is, decides
+    /// whether they are neighbours (#2183). Found by the copper's index:
+    /// asking every track is most of what a small edit's rules cost.
+    fn joined(&self, conn: &Connectivity, s: &BoardShapes, board: &str) -> BTreeSet<String> {
+        use ryu_board::geom::{Point, Rect};
+        let n = s.n();
+        let met = |layer: super::file::CopperLayer, shape: &ryu_board::shape::Shape| {
+            shape.parts.iter().any(|p| match &p.piece {
+                ryu_board::shape::Piece::Stroke(k) => (k.path.iter())
+                    .flat_map(|e| [e.start(), e.end()])
+                    .any(|at| self.corners.contains(&(layer, at))),
+                _ => false,
+            })
+        };
+        let scan = || -> BTreeSet<String> {
+            (s.tracks.iter())
+                .filter(|t| met(t.layer, &t.shape))
+                .map(|t| format!("{board}:track/{}", t.id))
+                .collect()
+        };
+        let mut out = BTreeSet::new();
+        for (layer, at) in &self.corners {
+            // Copper of a layer the board hasn't is in no index.
+            let Some(l) = layer.index(n) else {
+                return scan();
+            };
+            // A little past the corner: a body may stand off its shape.
+            let by = 1_000;
+            let around = Rect::new(
+                Point::new(at.x - by, at.y - by),
+                Point::new(at.x + by, at.y + by),
+            );
+            for k in conn.copper.bodies().in_box(l, &around) {
+                if let Key::Track(id) = &k
+                    && (conn.copper.item(&k)).is_some_and(|it| met(*layer, &it.shape))
+                {
+                    out.insert(format!("{board}:track/{id}"));
+                }
+            }
+        }
+        debug_assert_eq!(out, scan(), "the index isn't the board's tracks");
+        out
+    }
+
     /// Whether `at` lies within `reach` of a box the edit marked (ryueda
     /// 16.D's regional rules): every item whose copper changed is marked,
     /// before and after, so a place beyond them all sees the same copper.
@@ -3542,6 +3734,7 @@ impl Clone for Dirty {
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
             nets: self.nets.clone(),
+            corners: self.corners.clone(),
         }
     }
 }
@@ -3801,7 +3994,7 @@ impl Scope<'_> {
         refs.iter().any(|r| self.reference(r))
     }
 
-    /// Whether a net rule judges `net` ([`NETWISE`]).
+    /// Whether a net rule judges `net` ([`Keep::Netwise`]).
     pub(crate) fn net(&self, net: &str) -> bool {
         match self {
             Scope::All => true,
@@ -4906,78 +5099,345 @@ pub fn cap<F: std::borrow::Borrow<Finding>>(findings: &mut Vec<F>) -> BTreeMap<S
 /// same finding.
 pub(crate) type Given = (Vec<Arc<Finding>>, Vec<Finding>);
 
-/// The codes the scoped rules make (ryueda 7.E): an edit keeps a check's
-/// findings of these codes that name nothing dirty, and judges the rest
-/// again. Every other code is the whole-board rules', made again whole.
-const SCOPED: &[Code] = &[
-    Code::RouteLayer,
-    Code::RouteCorner,
-    Code::DrcViaStyle,
-    Code::RoomOutside,
-    Code::RoomIntruder,
-    Code::DrcUnderPart,
-    Code::DrcTrackWidth,
-    Code::CopperAcuteAngle,
-    Code::DrcLayerPair,
-    Code::SmdToCorner,
-    Code::SmdNeck,
-    Code::SmdEntry,
-    Code::DrcDrill,
-    Code::DrcViaSpan,
-    Code::DrcAnnularRing,
-    Code::DrcEdgeClearance,
-    Code::DrcClearance,
-    Code::DrcMaskClearance,
-    Code::DrcMaskSliver,
-    Code::DrcMaskOnPad,
-    Code::DrcPasteForbidden,
-    Code::DrcPasteOffPad,
-    Code::SilkOverPad,
-    Code::SilkOverVia,
-    Code::DrcSameNetSpacing,
-    Code::DrcViaInPad,
-    Code::DrcHoleClearance,
-    Code::DrcCourtyardOpen,
-    Code::DrcCourtyardOverlap,
-    Code::DrcComponentSpacing,
-    Code::DrcKeepout,
-    Code::SilkOverlap,
-    Code::SilkTextSmall,
-    Code::DesignatorUnreadable,
-    Code::DesignatorUnderPart,
-    Code::SilkOffBoard,
-    Code::DrcConnectOffCentre,
-    Code::PcbIdiomApart,
-    Code::PcbOffaxisEntry,
-    Code::PcbDesignatorFar,
+/// How an edit keeps a rule's last findings (ryueda 27.A). A code with no
+/// row in [`KEPT`] is judged whole by every check, its last findings
+/// dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Keep {
+    /// Those that name nothing dirty stand (ryueda 7.E), and the rule judges
+    /// what is ([`Scope::reference`], [`Scope::key`]).
+    Scoped,
+    /// The verdict turns on any copper near a place, not only on what the
+    /// finding names (ryueda 16.D). It stands while nothing it names is
+    /// dirty and its `details.at` lies beyond every mark grown by its
+    /// `details.reach_nm`; the rule judges again exactly those places
+    /// ([`Scope::near`]).
+    Regional,
+    /// The verdict turns on `details.net`'s own tracks, vias and pads alone
+    /// (ryueda 16.H): it stands for every net the edit left alone
+    /// ([`Dirty::nets`], [`Scope::net`]).
+    Netwise,
+    /// Reference splits, by the tracks judged again (ryueda 25.A,
+    /// [`super::controlled::split_dirty`]).
+    Split,
+    /// Controlled impedance, by the nets judged again (ryueda 21.C,
+    /// [`super::controlled::dirty_nets`]).
+    Impedance,
+}
+
+/// What a kept rule reads (ryueda 27.A), each of which an edit accounts
+/// for: a rule that comes to read something else adds it to its row, and
+/// what isn't here yet is added here and to [`Dirty::widen`], which doesn't
+/// build until it says where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reads {
+    /// The copper and drills of what the finding names.
+    OwnCopper,
+    /// The silk, openings, courtyard and text of what it names.
+    OwnArt,
+    /// The other tracks at its joints: who is whose neighbour there.
+    Joints,
+    /// The tracks its track goes on into, and the vias and other pads that
+    /// hold their bends, as far along as `smd_to_corner` asks.
+    Chain,
+    /// Copper near it, the finding naming both or marking the place.
+    Nearby,
+    /// The fills of pours.
+    Pours,
+    /// The islands and nets the copper joins.
+    Islands,
+    /// Every track, via and pad of its net.
+    NetCopper,
+    /// Which room it is in or touches.
+    Rooms,
+    /// Whether it is in a pour of its net.
+    InPour,
+    /// The rules, thresholds, classes, stackup and part data.
+    Rules,
+    /// Which part the schematic says it serves.
+    Served,
+}
+
+/// A rule whose findings an edit keeps.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct KeptRule {
+    pub(crate) code: Code,
+    pub(crate) keep: Keep,
+    pub(crate) reads: &'static [Reads],
+}
+
+const fn kept_rule(code: Code, keep: Keep, reads: &'static [Reads]) -> KeptRule {
+    KeptRule { code, keep, reads }
+}
+
+/// Every rule whose findings an edit keeps, how, and what it reads (ryueda
+/// 27.A): the one place that says so.
+pub(crate) const KEPT: &[KeptRule] = {
+    use Keep::*;
+    use Reads::*;
+    &[
+        // One object against its own rule.
+        kept_rule(Code::RouteLayer, Scoped, &[OwnCopper, Rooms, InPour, Rules]),
+        kept_rule(
+            Code::RouteCorner,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcViaStyle,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcTrackWidth,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcLayerPair,
+            Scoped,
+            &[OwnCopper, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::DrcDrill, Scoped, &[OwnCopper, Rules]),
+        kept_rule(Code::DrcViaSpan, Scoped, &[OwnCopper, Rules]),
+        kept_rule(Code::DrcAnnularRing, Scoped, &[OwnCopper, Rules]),
+        kept_rule(
+            Code::DrcEdgeClearance,
+            Scoped,
+            &[OwnCopper, Pours, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::SilkOffBoard, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::SilkTextSmall, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::DesignatorUnreadable, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::DrcCourtyardOpen, Scoped, &[OwnArt]),
+        kept_rule(Code::PcbDesignatorFar, Scoped, &[OwnArt, Rules]),
+        // One object against what is near it, both named.
+        kept_rule(
+            Code::CopperAcuteAngle,
+            Scoped,
+            &[OwnCopper, Joints, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcClearance,
+            Scoped,
+            &[OwnCopper, Nearby, Pours, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcSameNetSpacing,
+            Scoped,
+            &[OwnCopper, Nearby, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcHoleClearance,
+            Scoped,
+            &[OwnCopper, Nearby, Pours, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcViaInPad,
+            Scoped,
+            &[OwnCopper, Nearby, Islands, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::DrcConnectOffCentre, Scoped, &[OwnCopper, Nearby]),
+        kept_rule(
+            Code::SmdToCorner,
+            Scoped,
+            &[OwnCopper, Chain, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::SmdNeck,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::SmdEntry,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::PcbOffaxisEntry,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::DrcMaskClearance,
+            Scoped,
+            &[OwnCopper, OwnArt, Nearby, Pours, Islands, Rules],
+        ),
+        kept_rule(
+            Code::DrcMaskSliver,
+            Scoped,
+            &[OwnArt, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::DrcMaskOnPad, Scoped, &[OwnCopper, OwnArt, Rules]),
+        kept_rule(Code::DrcPasteForbidden, Scoped, &[OwnCopper, OwnArt, Rules]),
+        kept_rule(Code::DrcPasteOffPad, Scoped, &[OwnCopper, OwnArt, Rules]),
+        kept_rule(Code::SilkOverPad, Scoped, &[OwnArt, Nearby, Rooms, Rules]),
+        kept_rule(Code::SilkOverVia, Scoped, &[OwnArt, Nearby, Rooms, Rules]),
+        kept_rule(Code::SilkOverlap, Scoped, &[OwnArt, Nearby, Rooms, Rules]),
+        kept_rule(Code::DesignatorUnderPart, Scoped, &[OwnArt, Nearby]),
+        kept_rule(Code::DrcCourtyardOverlap, Scoped, &[OwnArt, Nearby, Rules]),
+        kept_rule(
+            Code::DrcComponentSpacing,
+            Scoped,
+            &[OwnArt, Nearby, Rooms, Rules],
+        ),
+        kept_rule(
+            Code::DrcKeepout,
+            Scoped,
+            &[OwnCopper, OwnArt, Nearby, Pours],
+        ),
+        kept_rule(Code::RoomOutside, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(Code::RoomIntruder, Scoped, &[OwnArt, Rooms, Rules]),
+        kept_rule(
+            Code::DrcUnderPart,
+            Scoped,
+            &[OwnCopper, OwnArt, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::PcbIdiomApart,
+            Scoped,
+            &[OwnCopper, Nearby, Rules, Served],
+        ),
+        // A place.
+        kept_rule(Code::CopperAntenna, Regional, &[OwnCopper, Nearby, Pours]),
+        kept_rule(
+            Code::CopperSliver,
+            Regional,
+            &[OwnCopper, Nearby, Pours, Rooms, InPour, Rules],
+        ),
+        kept_rule(
+            Code::PcbDecapFar,
+            Regional,
+            &[OwnCopper, Nearby, Pours, Islands, Rules, Served],
+        ),
+        // A net.
+        kept_rule(Code::PcbDetour, Netwise, &[NetCopper, Rules]),
+        kept_rule(Code::PcbBends, Netwise, &[NetCopper, Rules]),
+        kept_rule(Code::PcbJog, Netwise, &[NetCopper, Rules]),
+        kept_rule(Code::PcbRightAngle, Netwise, &[NetCopper, Rules]),
+        kept_rule(
+            Code::DrcReferenceSplit,
+            Split,
+            &[OwnCopper, Nearby, Pours, Rooms, InPour, Rules],
+        ),
+        kept_rule(Code::ImpedanceNoData, Impedance, &[NetCopper, Pours, Rules]),
+        kept_rule(
+            Code::ImpedanceUnreachable,
+            Impedance,
+            &[NetCopper, Pours, Rules],
+        ),
+        kept_rule(
+            Code::ImpedanceOutOfRange,
+            Impedance,
+            &[NetCopper, Pours, Rules],
+        ),
+        kept_rule(Code::DrcImpedance, Impedance, &[NetCopper, Pours, Rules]),
+        kept_rule(
+            Code::DrcReferenceVoid,
+            Impedance,
+            &[NetCopper, Pours, Rules],
+        ),
+    ]
+};
+
+/// [`KEPT`]'s codes, for the property that reaches each of them.
+#[doc(hidden)]
+pub fn kept_codes() -> Vec<Code> {
+    KEPT.iter().map(|k| k.code).collect()
+}
+
+/// What [`KEPT`]'s rules read, by name, for the property that changes each.
+#[doc(hidden)]
+pub fn kept_reads() -> BTreeSet<String> {
+    KEPT.iter()
+        .flat_map(|k| k.reads)
+        .map(|r| format!("{r:?}"))
+        .collect()
+}
+
+/// Every other code a board's rules give: judged whole by every check.
+#[cfg(test)]
+const WHOLE: &[Code] = &[
+    Code::PinUnconnected,
+    Code::NetOpen,
+    Code::NetShort,
+    Code::NetlistPointOffCopper,
+    Code::NetClaimMismatch,
+    Code::CopperContactUncertain,
+    Code::PcbRotationMixed,
+    Code::PcbPin1Inconsistent,
+    Code::PcbOffGrid,
+    Code::PcbOutOfLine,
+    Code::PcbConnectorInward,
+    Code::PcbCrowded,
+    Code::PcbAccessBlocked,
+    Code::PcbUnderPart,
+    Code::PcbViasPerNet,
+    Code::PcbSplitCrossing,
+    Code::PcbUnreferenced,
+    Code::PcbWidthForCurrent,
+    Code::PcbPlaneFragmented,
+    Code::PcbSwissCheese,
+    Code::PcbCopperImbalance,
+    Code::PcbStitchingSparse,
+    Code::PcbDesignatorStyle,
+    Code::PcbPolarityMarkMissing,
+    Code::PcbBoardTextMissing,
+    Code::BoardOutlineInvalid,
+    Code::BoardFootprintUnsupported,
+    Code::BoardEdgeCutOutside,
+    Code::DrcKeepoutHeight,
+    Code::KeepoutHeightUnknown,
+    Code::BoardTextMissingGlyph,
+    Code::BoardUnplaced,
+    Code::BoardPlacementOrphan,
+    Code::DrcHoleSpacing,
+    Code::PlacementOrientation,
+    Code::PlacementSide,
+    Code::JumperStateMismatch,
+    Code::SilkRefOverlap,
+    Code::RuleScopeUnreliable,
+    Code::PlacementConstraintUnmet,
+    Code::PlacementNoRoom,
+    Code::PourEmpty,
+    Code::PourThermalStarved,
+    Code::PourNeck,
+    Code::RouteViaCount,
+    Code::RouteTopology,
+    Code::RouteStub,
+    Code::RouteExposed,
+    Code::RouteParallel,
+    Code::ViaStub,
+    Code::DrcDelay,
+    Code::DrcPairPhase,
+    Code::DrcCreepage,
+    Code::TestpointStyle,
+    Code::TestpointMissing,
+    Code::TestpointExtra,
+    Code::SmdToPlane,
+    Code::BoardLayerEmpty,
+    Code::DrcPairGap,
+    Code::DrcPairUncoupled,
+    Code::DrcPairSkew,
+    Code::DrcLength,
+    Code::CopperDangling,
 ];
 
-/// The codes the regional rules make (ryueda 16.D): their verdicts turn
-/// on any copper near a place, not only on what they name. An edit keeps
-/// such a finding while nothing it names is dirty and its `details.at`
-/// lies beyond every mark grown by its `details.reach_nm`; the rule
-/// judges again exactly those places ([`Scope::near`]).
-pub(crate) const REGIONAL: &[Code] = &[Code::CopperAntenna, Code::CopperSliver, Code::PcbDecapFar];
+/// How an edit keeps findings of `code`; `None` when every check judges it
+/// whole.
+pub(crate) fn keep_of(code: Code) -> Option<Keep> {
+    KEPT.iter().find(|r| r.code == code).map(|r| r.keep)
+}
 
-/// The codes the net rules make (ryueda 16.H): each finding's verdict
-/// turns on its `details.net`'s own tracks, vias and pads alone. An edit
-/// keeps those of every net it left alone ([`Dirty::nets`]) and judges
-/// the others' again ([`Scope::net`]).
-pub(crate) const NETWISE: &[Code] = &[
-    Code::PcbDetour,
-    Code::PcbBends,
-    Code::PcbJog,
-    Code::PcbRightAngle,
-];
-
-/// Whether a net rule's finding stands after an edit: see [`NETWISE`].
+/// Whether a net rule's finding stands after an edit: see [`Keep::Netwise`].
 fn kept_net(f: &Finding, d: &Dirty) -> bool {
     f.details["net"]
         .as_str()
         .is_some_and(|n| !d.nets.contains(n))
 }
 
-/// Whether a regional finding stands after an edit: see [`REGIONAL`]. A
+/// Whether a regional finding stands after an edit: see
+/// [`Keep::Regional`]. A
 /// finding with no place never does.
 fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
     let at = match f.details["at"].as_array().map(|a| a.as_slice()) {
@@ -4995,7 +5455,7 @@ fn kept_regional(f: &Finding, dirty: &DirtyRefs, d: &Dirty) -> bool {
 /// wasn't judged again ([`super::controlled::split_dirty`]) and nothing
 /// it names is dirty (a deleted track's is).
 fn kept_split(f: &Finding, dirty: &DirtyRefs, judged: Option<&BTreeSet<String>>) -> bool {
-    f.code == Code::DrcReferenceSplit
+    keep_of(f.code) == Some(Keep::Split)
         && !dirty.any(&f.refs)
         && judged.is_some_and(|j| !f.details["track"].as_str().is_some_and(|t| j.contains(t)))
 }
@@ -5033,10 +5493,15 @@ fn kept_off_centre(f: &Finding, dirty: &DirtyRefs) -> bool {
 /// judged again naming nothing dirty (a deleted track's net has no track
 /// left to make it dirty) (ryueda 21.C).
 fn kept_exact(f: &Finding, dirty: &DirtyRefs, impedance: Option<&BTreeSet<String>>) -> bool {
-    (SCOPED.contains(&f.code) && !dirty.any(&f.refs) && kept_off_centre(f, dirty))
-        || (super::controlled::CODES.contains(&f.code)
-            && !dirty.any(&f.refs)
-            && impedance.is_some_and(|n| !f.details["net"].as_str().is_some_and(|x| n.contains(x))))
+    match keep_of(f.code) {
+        Some(Keep::Scoped) => !dirty.any(&f.refs) && kept_off_centre(f, dirty),
+        Some(Keep::Impedance) => {
+            !dirty.any(&f.refs)
+                && impedance
+                    .is_some_and(|n| !f.details["net"].as_str().is_some_and(|x| n.contains(x)))
+        }
+        _ => false,
+    }
 }
 
 /// The last check's raw findings and their entries, and its pour gaps,
@@ -5417,11 +5882,7 @@ impl PourCache {
 /// reading the finding; any other is judged by [`kept_exact`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kept {
-    scoped: bool,
-    /// A regional rule's finding (ryueda 16.D): never `scoped`.
-    regional: bool,
-    /// A net rule's (ryueda 16.H): never `scoped`.
-    net: bool,
+    keep: Option<Keep>,
     /// How many of `h` hold; [`Kept::OVER`] when the finding has more.
     n: u8,
     h: [u64; 3],
@@ -5435,13 +5896,11 @@ impl Kept {
         // track joins are scoped (ryueda 16.D).
         let whole = f.code == Code::CopperAcuteAngle && f.details["with"] == "pour";
         let mut k = Kept {
-            scoped: SCOPED.contains(&f.code) && !whole,
-            regional: REGIONAL.contains(&f.code),
-            net: NETWISE.contains(&f.code),
+            keep: keep_of(f.code).filter(|_| !whole),
             n: 0,
             h: [0; 3],
         };
-        if !k.scoped {
+        if k.keep != Some(Keep::Scoped) {
             return k;
         }
         let to = if f.code == Code::DrcConnectOffCentre {
@@ -5477,20 +5936,18 @@ impl Kept {
         impedance: Option<&BTreeSet<String>>,
         d: &Dirty,
     ) -> bool {
-        if self.regional {
-            return kept_regional(f, dirty, d);
+        match self.keep {
+            Some(Keep::Regional) => kept_regional(f, dirty, d),
+            Some(Keep::Netwise) => kept_net(f, d),
+            Some(Keep::Scoped) => {
+                (self.n != Kept::OVER
+                    && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h)))
+                    || kept_exact(f, dirty, impedance)
+            }
+            Some(Keep::Impedance) => kept_exact(f, dirty, impedance),
+            // [`kept_split`]'s to say.
+            Some(Keep::Split) | None => false,
         }
-        if self.net {
-            return kept_net(f, d);
-        }
-        if self.scoped
-            && self.n != Kept::OVER
-            && self.h[..self.n as usize].iter().all(|h| !dirty.hashed(*h))
-        {
-            return true;
-        }
-        (self.scoped || super::controlled::CODES.contains(&f.code))
-            && kept_exact(f, dirty, impedance)
     }
 }
 
@@ -5705,23 +6162,23 @@ pub fn hole_clearance(
 /// [`hole_clearance`], its pour gaps read and made through `pours` (plan
 /// 1478 addendum 7).
 /// The clearance a hole asks of copper (ryueda 23.D, #1705): its kind's
-/// preset floor, outer or inner, raised by the widest hole rule of
-/// `nets` (the last of equal ones) when that is wider, as
-/// [`hole_clearance_by`] judges each island's nets.
+/// preset floor, outer or inner, raised by the widest hole rule of the
+/// hole and the copper near it (`of`, the last of equal ones) when that
+/// is wider, as [`hole_clearance_by`] judges each on its island's nets.
 pub(crate) fn hole_need(
     rules: &Rules,
     kind: HoleKind,
     inner: bool,
-    nets: &[&str],
+    of: &[crate::query::Subject],
 ) -> super::rules::Resolved {
     let mut need = super::rules::Resolved {
         value: rules.preset.hole_clearance(kind, inner),
         source: format!("preset:{}", rules.preset.name),
     };
     if rules.has_hole_rules()
-        && let Some(r) = nets
+        && let Some(r) = of
             .iter()
-            .filter_map(|n| rules.hole_clearance(Some(n)))
+            .filter_map(|s| rules.hole_clearance_for(s))
             .max_by_key(|r| r.value)
         && r.value > need.value
     {
@@ -5831,14 +6288,38 @@ fn hole_clearance_by(
                 let mut need = hole_need(rules, kind_of(&g.hole), inner, &[]);
                 debug_assert_eq!(need.value, floor);
                 if ruled {
-                    for x in [Some(&g.island), g.joined.as_ref()].into_iter().flatten() {
-                        let set = nets.get(x);
+                    // The copper and the hole, each on its island's nets
+                    // (a hole in none on its own).
+                    for (k, x) in [(&g.piece.0, Some(&g.island)), (&g.hole, g.joined.as_ref())] {
+                        let own = subject_of(c, rules, k, layer);
+                        let set = x.and_then(|x| nets.get(x));
                         let names: Vec<&str> = set
                             .iter()
                             .flat_map(|n| n.iter())
                             .map(String::as_str)
                             .collect();
-                        let n = hole_need(rules, kind_of(&g.hole), inner, &names);
+                        let on: Vec<crate::query::Subject> = if names.is_empty() {
+                            vec![crate::query::Subject {
+                                net: None,
+                                class: None,
+                                diff_pair: None,
+                                ..own
+                            }]
+                        } else {
+                            names
+                                .iter()
+                                .map(|n| {
+                                    let by = rules.subject_net(Some(n));
+                                    crate::query::Subject {
+                                        net: by.net,
+                                        class: by.class,
+                                        diff_pair: by.diff_pair,
+                                        ..own
+                                    }
+                                })
+                                .collect()
+                        };
+                        let n = hole_need(rules, kind_of(&g.hole), inner, &on);
                         if n.value > need.value {
                             need = n;
                         }
@@ -6239,8 +6720,7 @@ fn layer_pairs_in(
         if !preset.blind_vias && (v.from, v.to) != (0, n - 1) {
             continue;
         }
-        let mut subject = rules.subject_net(Some(&v.net));
-        subject.kind = Some(crate::query::Kind::Via);
+        let subject = rules.subject_via(v, &r);
         let Some((pairs, source)) = rules.layer_pairs_of(&subject) else {
             continue;
         };
@@ -6293,10 +6773,7 @@ fn corners_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -
         scope.judging();
         let Some(l) = t.layer.index(n) else { continue };
         let name = super::file::CopperLayer::at(l, n).short();
-        let mut subject = rules.subject_net(Some(&t.net));
-        subject.kind = Some(crate::query::Kind::Track);
-        subject.layer = Some(&name);
-        rules.in_rooms(&mut subject, &r);
+        let subject = rules.subject_track(t, &name, &r);
         let Some((rule, source)) = rules.corners_of(&subject) else {
             continue;
         };
@@ -6551,18 +7028,22 @@ pub(crate) fn creepage(
     // The nets some creepage can bind (ryueda 16.F): a pair of nets
     // neither of which is one has no creepage, so none at all is clean
     // without merging any copper.
-    let mut named: BTreeSet<&str> = BTreeSet::new();
-    for it in layout.items.values() {
-        if let Some(net) = it.net.as_deref() {
-            named.insert(net);
+    // Where a rule asks more than the net (ryueda 27.A), copper of one
+    // net is judged by each group its scopes answer alike for.
+    let by_object = rules.creepage_by_object();
+    if !by_object {
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for it in layout.items.values() {
+            if let Some(net) = it.net.as_deref() {
+                named.insert(net);
+            }
         }
-    }
-    let reached: BTreeSet<&str> = named
-        .into_iter()
-        .filter(|net| rules.creepage_reaches(net))
-        .collect();
-    if reached.is_empty() {
-        return Vec::new();
+        if !named
+            .into_iter()
+            .any(|net| rules.creepage_reaches(&rules.subject_net(Some(net))))
+        {
+            return Vec::new();
+        }
     }
     let opts = ryu_copper::poly::FlattenOptions::default();
     let obstacles: Vec<Vec<Point>> = super::pour::flat(&s.outline)
@@ -6594,29 +7075,68 @@ pub(crate) fn creepage(
             else {
                 return Vec::new();
             };
-            // Each net's items on the layer, with their exact box.
-            let mut raw: BTreeMap<&str, (Vec<&ryu_board::shape::Shape>, Option<Rect>)> =
-                BTreeMap::new();
-            for it in layout.items.values().filter(|it| it.layer == li) {
+            // A rule by kind (vias against pads) says nothing where the
+            // layer has none: known before any object is asked about.
+            if by_object {
+                let kinds: BTreeSet<_> = (layout.items.iter())
+                    .filter(|(_, it)| it.layer == li && it.net.is_some())
+                    .map(|(k, _)| kind_of(conn, k))
+                    .collect();
+                if !rules.creepage_possible(&kinds, &lname) {
+                    return Vec::new();
+                }
+            }
+            // Each group's items on the layer, with their exact box.
+            type Group<'a> = (
+                crate::query::Subject<'a>,
+                Vec<&'a ryu_board::shape::Shape>,
+                Option<Rect>,
+            );
+            let mut raw: BTreeMap<(&str, Vec<bool>), Group> = BTreeMap::new();
+            for (k, it) in layout.items.iter().filter(|(_, it)| it.layer == li) {
                 if let Some(net) = it.net.as_deref() {
-                    let e = raw.entry(net).or_default();
-                    e.0.push(&it.shape);
+                    let (s, answers) = if by_object {
+                        let s = subject_of(conn, rules, k, li);
+                        let a = rules.creepage_answers(&s);
+                        (s, a)
+                    } else {
+                        (rules.subject_net(Some(net)), Vec::new())
+                    };
+                    let e = raw
+                        .entry((net, answers))
+                        .or_insert_with(|| (s, Vec::new(), None));
+                    e.1.push(&it.shape);
                     if let Some(b) = it.shape.bounds() {
-                        e.1 = Some(e.1.map_or(b, |x| x.union(b)));
+                        e.2 = Some(e.2.map_or(b, |x| x.union(b)));
                     }
                 }
             }
-            let raw: Vec<(&str, Vec<&ryu_board::shape::Shape>, Rect)> = raw
+            let raw: Vec<(
+                &str,
+                crate::query::Subject,
+                Vec<&ryu_board::shape::Shape>,
+                Rect,
+            )> = raw
                 .into_iter()
-                .filter_map(|(net, (shapes, b))| Some((net, shapes, b?)))
+                .filter_map(|((net, _), (s, shapes, b))| Some((net, s, shapes, b?)))
                 .collect();
-            // The pairs to judge, in the nets' order: one side bound by
-            // some creepage, their boxes within the widest of each other.
+            let sides: Vec<_> = raw
+                .iter()
+                .map(|(_, s, ..)| rules.creepage_sides(s))
+                .collect();
+            // Nothing here on both sides of any rule (vias against pads on
+            // a board with no via): no pair to look for.
+            let mut all = super::rules::CreepageSides::default();
+            sides.iter().for_each(|x| all.join(x));
+            if !all.binds(&all) {
+                return Vec::new();
+            }
+            // The pairs to judge, in the nets' order: those some creepage
+            // binds, their boxes within the widest of each other.
             let mut pairs: Vec<(usize, usize)> = Vec::new();
-            for (i, (a, _, ba)) in raw.iter().enumerate() {
-                let ra = reached.contains(a);
-                for (j, (b, _, bb)) in raw.iter().enumerate().skip(i + 1) {
-                    if (ra || reached.contains(b)) && !apart(ba, bb, slack) {
+            for (i, (a, _, _, ba)) in raw.iter().enumerate() {
+                for (j, (b, _, _, bb)) in raw.iter().enumerate().skip(i + 1) {
+                    if a != b && !apart(ba, bb, slack) && sides[i].binds(&sides[j]) {
                         pairs.push((i, j));
                     }
                 }
@@ -6632,7 +7152,7 @@ pub(crate) fn creepage(
                 .par_iter()
                 .filter_map(|&i| {
                     let p: Vec<_> = raw[i]
-                        .1
+                        .2
                         .iter()
                         .flat_map(|sh| ryu_copper::poly::flatten_shape(sh, &opts))
                         .collect();
@@ -6646,7 +7166,8 @@ pub(crate) fn creepage(
                     Some((i, (rings, b)))
                 })
                 .collect();
-            let mut out = Vec::new();
+            // Two nets' closest groups under their creepage.
+            let mut out: BTreeMap<(&str, &str), Finding> = BTreeMap::new();
             for (i, j) in pairs {
                 let (Some((ra, ba)), Some((rb, bb))) = (merged.get(&i), merged.get(&j)) else {
                     continue;
@@ -6655,14 +7176,21 @@ pub(crate) fn creepage(
                     continue;
                 }
                 let (a, b) = (raw[i].0, raw[j].0);
-                let Some((min, source)) = rules.creepage_of(a, b) else {
+                let Some((min, source)) = rules.creepage_of(&raw[i].1, &raw[j].1) else {
                     continue;
                 };
                 let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
                 else {
                     continue;
                 };
-                out.push(finding(
+                if out.get(&(a, b)).is_some_and(|f| {
+                    f.details["distance_nm"]
+                        .as_i64()
+                        .is_some_and(|d| d <= path.length_nm)
+                }) {
+                    continue;
+                }
+                out.insert((a, b), finding(
                     Code::DrcCreepage,
                     Severity::Error,
                     board,
@@ -6678,7 +7206,7 @@ pub(crate) fn creepage(
                            "rule": source}),
                 ));
             }
-            out
+            out.into_values().collect()
         })
         .collect();
     per.into_iter().flatten().collect()
@@ -6710,9 +7238,8 @@ fn via_stubs(
         .collect();
     let mut out = Vec::new();
     for v in &s.vias {
-        let mut sub = rules.subject_net(Some(&v.net));
-        sub.kind = Some(crate::query::Kind::Via);
-        let Some((max, source)) = rules.via_stub_max_of(&sub) else {
+        let r = format!("{board}:via/{}", v.id);
+        let Some((max, source)) = rules.via_stub_max_of(&rules.subject_via(v, &r)) else {
             continue;
         };
         let back = drilled.get(v.id.as_str()).copied();
@@ -6827,9 +7354,7 @@ fn via_styles_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope
             continue;
         }
         scope.judging();
-        let mut subject = rules.subject_net(Some(&v.net));
-        subject.kind = Some(crate::query::Kind::Via);
-        rules.in_rooms(&mut subject, &r);
+        let subject = rules.subject_via(v, &r);
         let Some((styles, source)) = rules.via_styles_of(&subject) else {
             continue;
         };
@@ -6889,10 +7414,7 @@ fn route_layers_in(
         scope.judging();
         let Some(l) = t.layer.index(n) else { continue };
         let name = super::file::CopperLayer::at(l, n).short();
-        let mut subject = rules.subject_net(Some(&t.net));
-        subject.kind = Some(crate::query::Kind::Track);
-        subject.layer = Some(&name);
-        rules.in_rooms(&mut subject, &r);
+        let subject = rules.subject_track(t, &name, &r);
         let Some((mask, allowed, source)) = rules.layer_mask_of(&subject, n) else {
             continue;
         };
@@ -7097,7 +7619,7 @@ const RULES: [Rule; 57] = [
         via_styles_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
     },
     // Whole-board: its findings aren't kept across an edit (not in
-    // `SCOPED`), so it counts every via, not the dirty ones.
+    // `KEPT`), so it counts every via, not the dirty ones.
     |c| via_counts(&Find::whole(c.shapes), c.board, c.rules),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
@@ -7402,7 +7924,7 @@ pub(crate) fn check_with(
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
-    prev: Option<(&[Arc<Finding>], &Dirty)>,
+    prev: Option<(&[Arc<Finding>], &mut Dirty)>,
     held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
@@ -7420,12 +7942,12 @@ pub(crate) fn check_edit(
     b: &BoardFiles,
     shapes: Arc<BoardShapes>,
     conn: Arc<Connectivity>,
-    prev: Option<(Raw, &Dirty)>,
+    prev: Option<(Raw, &mut Dirty)>,
     held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
-    let (prev, last_gaps, dirty_set) = match prev {
+    let (prev, last_gaps, mut dirty_set) = match prev {
         Some(((r, i, g), d)) => (Some((r, i)), Some(g), Some(d)),
         None => (None, None, None),
     };
@@ -7443,11 +7965,27 @@ pub(crate) fn check_edit(
     };
     // The rooms each item lies in, from this check's shapes (ryueda
     // 16.E): never the held rules' last.
-    rules.rooms = Arc::new(super::room::membership(&shapes));
+    let rooms = Arc::new(super::room::membership(&shapes));
+    let last_rooms = std::mem::replace(&mut rules.rooms, rooms);
     let board = b.id.to_string();
     // What 16.F's `in_pour` and `via_style` ask, likewise from this
     // check's shapes, and only when some scope asks.
-    rules.facts = Arc::new(super::facts::of(&rules, &shapes, &board));
+    // Held rules hold the last check's, which an edit carries.
+    let last = dirty_set
+        .as_deref()
+        .map(|d| (std::mem::take(&mut rules.facts), d));
+    let (facts, poured) = super::facts::after(&rules, &shapes, &board, last);
+    rules.facts = Arc::new(facts);
+    debug_assert_eq!(
+        *rules.facts,
+        super::facts::of(&rules, &shapes, &board),
+        "what an edit carried of who is in a pour isn't what the board says"
+    );
+    if let Some(d) = dirty_set.as_deref_mut() {
+        let _s = crate::profile::stage("check.widen");
+        d.widen(&conn, &shapes, &board, &rules, &last_rooms, &poured);
+    }
+    let dirty_set = dirty_set.map(|d| &*d);
     // Topology's drivers and terminators (ryueda 16.F), from the netlist.
     if rules.sets(|s| s.topology.is_some()) {
         rules.roles = Arc::new(super::topology::roles(p, &netlist, &board));
@@ -10450,6 +10988,78 @@ mod tests {
         );
     }
 
+    /// ryueda 27.A: a scoped rule's hole clearance is sought as far as it
+    /// asks, not only as far as the preset's or the board's, and follows
+    /// what the hole and the copper are.
+    #[test]
+    fn a_scoped_hole_clearance_reaches_past_the_floor() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.via("v1", "a", (10 * MM, 5 * MM), 300 * UM, 320 * UM);
+        // Its edge a millimetre from the hole's wall.
+        let y = 5 * MM + 150 * UM + MM + 125 * UM;
+        s.track(
+            "t1",
+            "b",
+            CopperLayer::Top,
+            250 * UM,
+            &[(5 * MM, y), (15 * MM, y)],
+        );
+        let conn = connect::connect("b", &s);
+        let found = |scope: serde_json::Value| {
+            let f = serde_json::from_value(json!({"scoped": {"x": {"priority": 1,
+                "scope": scope, "set": {"hole_clearance_nm": 1_200_000}}}}))
+            .unwrap();
+            hole_clearance(&conn, &s, &rules_with(f, &[]), Scope::All)
+        };
+        for scope in [
+            json!({"everything": true}),
+            json!({"net": "a"}),
+            json!({"net": "b"}),
+            json!({"kind": "hole"}),
+            json!({"kind": "track"}),
+        ] {
+            let got = found(scope.clone());
+            assert_eq!(got.len(), 1, "{scope}: {got:?}");
+            assert_eq!(got[0].details["rule"], "rule:x", "{scope}");
+        }
+        for scope in [json!({"net": "c"}), json!({"kind": "smd_pad"})] {
+            assert!(found(scope.clone()).is_empty(), "{scope}");
+        }
+    }
+
+    /// ryueda 27.A: every code a board's rules give is judged whole or has
+    /// one row saying how an edit keeps it, and every row reads something
+    /// an edit accounts for.
+    #[test]
+    fn each_kept_code_has_one_row() {
+        let given = |c: &Code| {
+            RAISES.contains(c)
+                || crate::board::lint::is_lint(*c)
+                || super::super::controlled::CODES.contains(c)
+        };
+        for (i, r) in KEPT.iter().enumerate() {
+            assert!(
+                !KEPT[..i].iter().any(|x| x.code == r.code),
+                "{:?} twice",
+                r.code
+            );
+            assert!(given(&r.code), "{:?} is no board code", r.code);
+            assert!(!r.reads.is_empty(), "{:?} reads nothing", r.code);
+        }
+        // Impedance's rows are the codes its rule gives.
+        let impedance: Vec<Code> = (KEPT.iter())
+            .filter(|r| r.keep == Keep::Impedance)
+            .map(|r| r.code)
+            .collect();
+        assert_eq!(impedance, super::super::controlled::CODES);
+        // The rest are judged whole: a code that joins them, or leaves them
+        // for the table, is a decision made here.
+        let whole: Vec<Code> = (Code::ALL.iter().copied())
+            .filter(|c| given(c) && keep_of(*c).is_none())
+            .collect();
+        assert_eq!(whole, WHOLE, "judged whole");
+    }
+
     #[test]
     fn a_board_hole_clearance_raises_the_floor() {
         // A via of a and a track of b 250 µm from its wall on in1.
@@ -11902,6 +12512,61 @@ mod tests {
         assert!(copper(&connect::connect("b", &s), false).is_empty());
     }
 
+    /// #2164: the points a pair's finding gives are on the item each is
+    /// named for, whichever order the engine measured the pair in: a pad
+    /// whose reference sorts before the track's, and one's after.
+    #[test]
+    fn a_pairs_points_are_on_the_items_they_are_named_for() {
+        let on = |at: &serde_json::Value, x: i64| {
+            let got = at[0].as_i64().unwrap();
+            assert!((got - x).abs() <= 1, "{at} isn't at x {x}");
+        };
+        let gap = P.clearance_nm - UM;
+        // The pad's right edge at 5.3 mm, the track's left edge `gap` on.
+        let (pad, track) = (5 * MM + 300 * UM, 5 * MM + 300 * UM + gap);
+        for (occ, pad_first) in [("a1", true), ("z1", false)] {
+            let mut s = board(20 * MM, 10 * MM);
+            s.round(occ, "1", (5 * MM, 5 * MM), 600 * UM, Some("a"))
+                .track(
+                    "t",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(track + 100 * UM, 2 * MM), (track + 100 * UM, 8 * MM)],
+                );
+            let f = clearance(&connect::connect("b", &s), &Rules::plain(P), Scope::All);
+            assert_eq!(codes(&f), [Code::DrcClearance], "{f:?}");
+            assert_eq!(f[0].refs[0] == format!("b:{occ}/1"), pad_first, "{f:?}");
+            let (a, b) = if pad_first {
+                (pad, track)
+            } else {
+                (track, pad)
+            };
+            on(&f[0].details["a_at"], a);
+            on(&f[0].details["b_at"], b);
+        }
+        // Two openings with a narrow web, listed in either order.
+        let web = 80 * UM;
+        let (left, right) = (5 * MM + 300 * UM, 5 * MM + 300 * UM + web);
+        let at = [(5 * MM, 5 * MM), (right + 300 * UM, 5 * MM)];
+        for names in [["a1", "z1"], ["z1", "a1"]] {
+            let mut s = board(20 * MM, 10 * MM);
+            for (n, p) in names.iter().zip(at) {
+                s.round(n, "1", p, 600 * UM, Some("a"));
+            }
+            let f = mask_slivers(&s, "b", &Rules::plain(&preset::JLC_2L), Scope::All);
+            assert_eq!(codes(&f), [Code::DrcMaskSliver], "{f:?}");
+            assert_eq!(f[0].refs, ["b:a1/1", "b:z1/1"]);
+            let (a, b) = if names[0] == "a1" {
+                (left, right)
+            } else {
+                (right, left)
+            };
+            on(&f[0].details["at"][0], a);
+            on(&f[0].details["at"][1], b);
+        }
+    }
+
     #[test]
     fn a_gap_on_both_layers_is_one_finding_with_its_layers() {
         // A via a micron under the clearance from a through pad: the same
@@ -12780,7 +13445,8 @@ mod tests {
                         {
                             continue;
                         }
-                        let Some((min, source)) = rules.creepage_of(a, b) else {
+                        let (sa, sb) = (rules.subject_net(Some(a)), rules.subject_net(Some(b)));
+                        let Some((min, source)) = rules.creepage_of(&sa, &sb) else {
                             continue;
                         };
                         let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
@@ -12859,7 +13525,9 @@ mod tests {
             let new = creepage(&c, &s, "b", &r);
             let whole = creepage_whole(&c, &s, "b", &r);
             assert_eq!(format!("{new:?}"), format!("{whole:?}"), "rules {k}");
-            let reaches = ["hv", "lv", "x", "y"].iter().any(|n| r.creepage_reaches(n));
+            let reaches = ["hv", "lv", "x", "y"]
+                .iter()
+                .any(|n| r.creepage_reaches(&r.subject_net(Some(n))));
             if k < applies.len() {
                 assert!(!new.is_empty(), "rules {k} found nothing");
                 assert!(reaches, "rules {k}");
@@ -12867,6 +13535,90 @@ mod tests {
                 assert!(new.is_empty() && !reaches, "rules {k}: {new:?}");
             }
         }
+    }
+
+    /// ryueda 27.A: what skips a pair before its copper is merged skips
+    /// only pairs with no creepage: by each side's scopes, and by the
+    /// kinds a layer has.
+    #[test]
+    fn only_pairs_with_no_creepage_are_skipped() {
+        use crate::query::Kind;
+        let kinds = [Kind::Via, Kind::SmdPad, Kind::Track];
+        let set = json!({"creepage_nm": MM});
+        let pair = |a: serde_json::Value, b: serde_json::Value| {
+            json!({"classes": {}, "scoped": {"r": {"priority": 1, "scope": a, "scope2": b,
+                "set": set}}})
+        };
+        let one = |a: serde_json::Value| json!({"classes": {}, "scoped": {"r": {"priority": 1, "scope": a, "set": set}}});
+        let files = [
+            pair(json!({"kind": "via"}), json!({"kind": "smd_pad"})),
+            pair(json!({"net": "hv"}), json!({"net": "lv"})),
+            pair(
+                json!({"all": [{"net": "hv"}, {"kind": "via"}]}),
+                json!({"not": {"kind": "via"}}),
+            ),
+            pair(json!({"layer": ["bottom"]}), json!({"everything": true})),
+            one(json!({"kind": "via"})),
+            one(json!({"all": [{"net": "hv"}, {"layer": ["top"]}]})),
+            json!({"classes": {}, "defaults": set}),
+        ];
+        let (mut bound, mut free, mut ruled_out) = (0, 0, 0);
+        for file in files {
+            let r = rules_16f(file);
+            for layer in ["top", "bottom"] {
+                let subject = |net, kind| {
+                    let mut s = r.subject_net(Some(net));
+                    s.kind = Some(kind);
+                    s.layer = Some(layer);
+                    s
+                };
+                for ka in kinds {
+                    for kb in kinds {
+                        let possible = r.creepage_possible(&BTreeSet::from([ka, kb]), layer);
+                        ruled_out += usize::from(!possible);
+                        for (na, nb) in [("hv", "lv"), ("lv", "hv"), ("hv", "x"), ("x", "y")] {
+                            let (a, b) = (subject(na, ka), subject(nb, kb));
+                            let has = r.creepage_of(&a, &b).is_some();
+                            assert_eq!(
+                                r.creepage_sides(&a).binds(&r.creepage_sides(&b)),
+                                has,
+                                "{na} {ka:?}, {nb} {kb:?} on {layer}"
+                            );
+                            assert!(possible || !has, "{ka:?}, {kb:?} on {layer}");
+                            *(if has { &mut bound } else { &mut free }) += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(bound > 0 && free > 0 && ruled_out > 0);
+    }
+
+    /// ryueda 27.A: a creepage between vias and pads holds a via too near a
+    /// pad, and says nothing of two pads or on a board with no via.
+    #[test]
+    fn a_creepage_by_kind_holds_only_those_kinds() {
+        let board_of = |via: bool| {
+            let mut s = board(30 * MM, 10 * MM);
+            s.layers(2);
+            s.smd("j1", "1", (8 * MM, 5 * MM), (MM, MM), Some("hv"))
+                .smd("j2", "1", (11 * MM, 5 * MM), (MM, MM), Some("lv"));
+            if via {
+                s.via("v", "x", (14 * MM, 5 * MM), 300 * UM, 600 * UM);
+            }
+            s.relayer();
+            s
+        };
+        let r = rules_16f(json!({"classes": {}, "scoped": {"k": {"priority": 1,
+            "scope": {"kind": "via"}, "scope2": {"kind": "smd_pad"},
+            "set": {"creepage_nm": 4 * MM}}}}));
+        let nets = |s: &BoardShapes| -> Vec<serde_json::Value> {
+            (creepage(&connect::connect("b", s), s, "b", &r).iter())
+                .map(|f| f.details["nets"].clone())
+                .collect()
+        };
+        assert_eq!(nets(&board_of(true)), [json!(["lv", "x"])]);
+        assert!(nets(&board_of(false)).is_empty());
     }
 
     /// ryueda 16.F: copper under dielectric isn't judged for creepage.

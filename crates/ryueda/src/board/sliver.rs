@@ -16,10 +16,11 @@
 
 use super::drc::{Finding, Scope, finding};
 use super::grid::{Grid, grown};
-use super::rules::Rules;
+use super::rules::{On, Rules};
 use super::shapes::BoardShapes;
 use crate::error::Code;
 use crate::fault::Severity;
+use crate::query::Kind;
 use ryu_board::geom::{Point, Rect};
 use ryu_board::shape::Shape;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
@@ -34,6 +35,9 @@ const SLACK: i64 = 2_000;
 /// A part of a net's copper on one layer.
 struct Part<'a> {
     net: &'a str,
+    kind: Kind,
+    /// The part it is of, a pad's or a graphic's.
+    occ: Option<&'a str>,
     reference: String,
     copper: Copper<'a>,
     bounds: Rect,
@@ -93,6 +97,15 @@ fn half_diagonal(b: &Rect) -> i64 {
     ryu_math::sqrt(w * w + h * h).ceil() as i64 / 2 + 1
 }
 
+/// How far the farthest corner of `b` is from `at`.
+fn farthest(b: &Rect, at: Point) -> i64 {
+    let (w, h) = (
+        (at.x - b.min.x).max(b.max.x - at.x) as f64,
+        (at.y - b.min.y).max(b.max.y - at.y) as f64,
+    );
+    ryu_math::sqrt(w * w + h * h).ceil() as i64
+}
+
 /// The board's slivers: copper of a net on a layer narrower than its
 /// `copper_sliver_min` (ryueda 16.D, Q2184: the preset's least track
 /// width by default; 0 is off). Warnings, judged where `scope`'s edit
@@ -106,25 +119,25 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
             .map(|x| x.trim_start_matches("copper.").to_owned())
             .unwrap_or_default()
     };
-    // Each net's least on each layer, asked once.
-    let least_of = |l: usize, net: &str| {
-        let layer = lname(l);
-        let mut sub = rules.subject_net(Some(net));
-        sub.layer = Some(layer.as_str());
-        sub.kind = Some(crate::query::Kind::Track);
-        rules.copper_sliver_min_of(&sub)
-    };
-    let mut leasts: BTreeMap<(usize, &'s str), i64> = BTreeMap::new();
+    // Each net's least, asked once. A scoped rule's is each object's own
+    // (ryueda 27.A): then any copper under the largest is looked at.
+    let scoped = rules.scoped_sets(|x| x.copper_sliver_min_nm.is_some());
+    let mut leasts: BTreeMap<&'s str, i64> = BTreeMap::new();
     // No least is above this: copper as wide is never narrow, and isn't
     // looked up by net.
     let most = rules.copper_sliver_min_max();
-    let mut narrow = |l: usize, net: &'s str, across: Option<i64>| -> bool {
+    let mut narrow = |net: &'s str, across: Option<i64>| -> bool {
         if across.is_some_and(|a| a >= most - SLACK) {
             return false;
         }
-        let r = *leasts
-            .entry((l, net))
-            .or_insert_with(|| least_of(l, net).value);
+        if scoped {
+            return most > 0;
+        }
+        let r = *leasts.entry(net).or_insert_with(|| {
+            rules
+                .copper_sliver_min_of(&rules.subject_net(Some(net)))
+                .value
+        });
         r > 0 && across.is_none_or(|a| a < r - SLACK)
     };
     // Only a part narrower than its least is judged below, so a layer
@@ -135,19 +148,19 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
         // The cheap test first: a pad's width is its size's.
         *j = s.pads.iter().any(|p| {
             p.net.as_deref().is_some_and(|net| {
-                narrow(l, net, Some(p.size[0].min(p.size[1])))
+                narrow(net, Some(p.size[0].min(p.size[1])))
                     && p.copper_on(l, n).and_then(|c| c.bounds()).is_some()
             })
         }) || s.vias.iter().any(|v| {
             v.copper_on(l, n)
                 .and_then(|c| c.bounds())
-                .is_some_and(|b| narrow(l, v.net.as_str(), Some(b.max.x - b.min.x)))
+                .is_some_and(|b| narrow(v.net.as_str(), Some(b.max.x - b.min.x)))
         });
     }
     for t in &s.tracks {
         if let Some(l) = t.layer.index(n)
             && !judged[l]
-            && narrow(l, t.net.as_str(), Some(t.width_nm))
+            && narrow(t.net.as_str(), Some(t.width_nm))
             && t.shape.bounds().is_some()
         {
             judged[l] = true;
@@ -171,6 +184,12 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
             if let Some(b) = c.bounds() {
                 at.push(Part {
                     net,
+                    kind: if p.inner || (p.top && p.bottom) {
+                        Kind::ThPad
+                    } else {
+                        Kind::SmdPad
+                    },
+                    occ: Some(&p.occurrence),
                     reference: p.reference.clone(),
                     copper: Copper::Shape(c),
                     bounds: b,
@@ -184,6 +203,8 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
             {
                 at.push(Part {
                     net: v.net.as_str(),
+                    kind: Kind::Via,
+                    occ: None,
                     reference: format!("{board}:via/{}", v.id),
                     copper: Copper::Shape(c),
                     bounds: b,
@@ -198,6 +219,8 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
         {
             parts[l].push(Part {
                 net: t.net.as_str(),
+                kind: Kind::Track,
+                occ: None,
                 reference: format!("{board}:track/{}", t.id),
                 copper: Copper::Shape(&t.shape),
                 bounds: b,
@@ -209,6 +232,8 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
         for (k, p) in f.polygons.polygons.iter().enumerate() {
             parts[f.layer].push(Part {
                 net: f.net.as_str(),
+                kind: if f.whole { Kind::Plane } else { Kind::Pour },
+                occ: None,
                 reference: format!("{board}:pour/{}#{k}", f.id),
                 copper: Copper::Fill(p, f.polygons.bound),
                 bounds: p.bounds(),
@@ -235,6 +260,8 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
         if let Some(net) = net {
             parts[g.layer].push(Part {
                 net,
+                kind: Kind::Graphic,
+                occ: Some(occ),
                 reference: g.reference.clone(),
                 copper: Copper::Shape(&g.shape),
                 bounds: b,
@@ -246,17 +273,17 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
     for (l, on) in parts.iter().enumerate() {
         let grid = Grid::of(on.iter().map(|p| p.bounds));
         let layer = lname(l);
-        let mut least: BTreeMap<&str, super::rules::Resolved> = BTreeMap::new();
         for x in on {
-            let rule = least
-                .entry(x.net)
-                .or_insert_with(|| {
-                    let mut sub = rules.subject_net(Some(x.net));
-                    sub.layer = Some(layer.as_str());
-                    sub.kind = Some(crate::query::Kind::Track);
-                    rules.copper_sliver_min_of(&sub)
-                })
-                .clone();
+            if x.across.is_some_and(|a| a >= most - SLACK) {
+                continue;
+            }
+            let rule = rules.copper_sliver_min_of(&rules.subject_object(
+                Some(x.net),
+                x.kind,
+                On::One(&layer),
+                x.occ,
+                x.reference.split('#').next().unwrap_or(""),
+            ));
             let r = rule.value;
             if r <= 0 || x.across.is_some_and(|a| a >= r - SLACK) {
                 continue;
@@ -308,7 +335,9 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
                 }
                 refs.sort();
                 refs.dedup();
-                let reach = half_diagonal(&piece.bounds) + r + 1;
+                // `at` is the narrowest place, which may be at an end: from
+                // there to the piece's farthest corner.
+                let reach = farthest(&piece.bounds, at) + r + 1;
                 if !scope.judges(&refs, at, reach) {
                     continue;
                 }

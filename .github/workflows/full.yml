@@ -428,6 +428,10 @@ jobs:
       # round's eight seeded faults (release only, as the board's replay is).
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test design_review
+      # Every rule setting under every scope key (ryueda 27.A, #2214),
+      # release only.
+      - if: matrix.part == 2
+        run: cargo test -p ryueda --release --test scoped_rules
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
@@ -631,6 +635,28 @@ jobs:
           cargo test --locked -p ryu-board -p ryu-copper -p ryu-gerber -p ryu-ipc2581 -p ryu-si -p ryu-spice -p ryucad -p ryudfm -p ryueda -p ryufield -p ryukei -p ryumate -p ryuplm -p ryusch -p ryusketch -p ryustep --release --no-fail-fast --test determinism
         env:
           CARGO_TARGET_DIR: target/stamped
+
+  kept-checks:
+    # ryueda's CLI suite with every kept board check held to a fresh one
+    # (ryueda 27.A): RYUEDA_CHECK_KEPT panics where an edit left a finding
+    # stale. A job of its own, as the release suites have no room, and after
+    # `cpu-levels`, so it takes no runner while the long jobs are queued.
+    # Every test in it runs elsewhere too, without the switch.
+    name: ryueda's kept checks are fresh ones
+    needs: cpu-levels
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Rare runs: their caches would only evict the fast CI's.
+          save-if: false
+      - run: cargo test -p ryueda --release --no-fail-fast --test cli
+        env:
+          RYUEDA_CHECK_KEPT: 1
 
   devcontainer:
     name: devcontainer (${{ matrix.part }}/${{ matrix.of }})

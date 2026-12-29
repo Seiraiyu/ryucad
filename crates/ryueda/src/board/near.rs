@@ -153,9 +153,9 @@ pub(crate) fn hole_clearance_json(
     h: &super::shapes::HoleInfo,
 ) -> Value {
     let (kind, net) = hole_kind_net(s, h);
-    let nets: Vec<&str> = net.iter().map(String::as_str).collect();
-    let outer = super::drc::hole_need(rules, kind, false, &nets);
-    let inner = super::drc::hole_need(rules, kind, true, &nets);
+    let of = [rules.subject_hole(h, net.as_deref())];
+    let outer = super::drc::hole_need(rules, kind, false, &of);
+    let inner = super::drc::hole_need(rules, kind, true, &of);
     let mut c = super::drc::clearance_json(&outer);
     if inner.value != outer.value && s.n() > 2 {
         c["inner"] = super::drc::clearance_json(&inner);

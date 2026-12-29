@@ -800,6 +800,12 @@ pub fn export(
     format: &str,
     sheet: Option<&str>,
 ) -> Result<ryu_session::rpc::Answer> {
+    // From scratch, as what writes files is (#2170); a board that doesn't
+    // check is drawn from its shapes, as `inputs` does.
+    let bid = crate::board::cmd::find(session.project(), board)?
+        .id
+        .clone();
+    let _ = session.board_check_whole(&bid);
     let (bid, did, doc, _, built) = built(session, board, document)?;
     let head = json!({"board": format!("board/{bid}"), "document": did, "format": format, "sheets": built.sheets.len(), "findings": built.findings.len()});
     match format {

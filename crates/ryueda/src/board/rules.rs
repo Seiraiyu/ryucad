@@ -1810,6 +1810,9 @@ pub fn severable() -> Vec<String> {
         .collect()
 }
 
+/// The `smd_to_corner` of a board whose rules say none.
+pub const SMD_TO_CORNER_NM: i64 = 200_000;
+
 /// How far a setting honours a scope (#2214).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Honours {
@@ -1818,8 +1821,8 @@ pub enum Honours {
     Yes,
     /// The rule has no effect.
     Never,
-    /// The rule is applied to some of what it names, or to other things
-    /// too (a pour is in no room, so clearances against one go astray).
+    /// The rule is applied to some of what it names: a pour's fill is made
+    /// without it.
     InPart,
     /// Nobody has shown it either way.
     Unshown,
@@ -1827,74 +1830,80 @@ pub enum Honours {
 
 /// How far each setting a scoped rule can hold honours a scope by a room
 /// (`region`, `touching`), then one by a pour (`in_pour`) (#2214). All
-/// but `Yes` warn (`rule_scope_unreliable`): a setting that is fixed, or
-/// shown right, turns `Yes` here. None is `Yes` for a pour: which copper
-/// lies in one is itself wrong at the fill's tile seams (#2209).
+/// but `Yes` warn (`rule_scope_unreliable`). `tests/scoped_rules.rs` holds
+/// each `Yes` to a board, and each row to what its setting judges. What
+/// isn't `Yes`:
+/// - used while pours, masks and pastes are made, before rooms are known
+///   (#2216): nothing of `mask`, `via_mask` and `paste` follows, and of
+///   the clearances, `connect` and the edge clearances a pour's fill
+///   doesn't;
+/// - judged for a whole net, which is in no room and no pour;
+/// - judged of a part or its silk, which is in no pour;
+/// - drawn with and judged by no check, so shown neither way.
 pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
     use Honours::*;
     &[
-        ("clearance_nm", InPart, Unshown),
-        ("track_width_nm", Never, Unshown),
+        ("clearance_nm", InPart, InPart),
+        ("track_width_nm", Yes, Yes),
         ("via", Unshown, Unshown),
-        ("hole_clearance_nm", Never, Unshown),
-        ("edge_clearance_nm", InPart, Unshown),
-        ("pair", Unshown, Unshown),
+        ("hole_clearance_nm", Yes, Yes),
+        ("edge_clearance_nm", InPart, InPart),
+        ("pair", Never, Never),
         ("tune", Unshown, Unshown),
-        ("impedance_tolerance_ppm", Unshown, Unshown),
-        ("clearance_by", InPart, Unshown),
-        ("same_net", Unshown, Unshown),
-        ("via_in_pad", Never, Unshown),
-        ("mask", Never, Unshown),
-        ("via_mask", Never, Unshown),
-        ("paste", Unshown, Unshown),
-        ("mask_sliver_min_nm", Never, Unshown),
-        ("silk_to_mask_nm", Yes, Unshown),
-        ("silk_to_via_nm", Yes, Unshown),
-        ("silk_to_silk_nm", Yes, Unshown),
-        ("silk_to_edge_nm", Yes, Unshown),
-        ("silk_text", Yes, Unshown),
-        ("designator_orientation", Unshown, Unshown),
-        ("connect", Unshown, Unshown),
-        ("plane_clearance_nm", InPart, Unshown),
-        ("plane_neck_min_nm", Unshown, Unshown),
-        ("return_path", Unshown, Unshown),
-        ("return_stitch_max_nm", Unshown, Unshown),
-        ("acute_angle_min_mdeg", Never, Unshown),
-        ("copper_sliver_min_nm", Never, Unshown),
-        ("layer_pairs", Unshown, Unshown),
-        ("edge_clearance_by", InPart, Unshown),
-        ("smd_to_corner_nm", Never, Unshown),
-        ("smd_neck", Never, Unshown),
-        ("smd_entry", Never, Unshown),
-        ("smd_to_plane_max_nm", Never, Unshown),
+        ("impedance_tolerance_ppm", Never, Never),
+        ("clearance_by", InPart, InPart),
+        ("same_net", Yes, Yes),
+        ("via_in_pad", Yes, Yes),
+        ("mask", Never, Never),
+        ("via_mask", Never, Never),
+        ("paste", Never, Never),
+        ("mask_sliver_min_nm", Yes, Yes),
+        ("silk_to_mask_nm", Yes, Never),
+        ("silk_to_via_nm", Yes, Never),
+        ("silk_to_silk_nm", Yes, Never),
+        ("silk_to_edge_nm", Yes, Never),
+        ("silk_text", Yes, Never),
+        ("designator_orientation", Yes, Never),
+        ("connect", InPart, InPart),
+        ("plane_clearance_nm", InPart, InPart),
+        ("plane_neck_min_nm", Yes, Yes),
+        ("return_path", Yes, Yes),
+        ("return_stitch_max_nm", Yes, Yes),
+        ("acute_angle_min_mdeg", Yes, Yes),
+        ("copper_sliver_min_nm", Yes, Yes),
+        ("layer_pairs", Yes, Yes),
+        ("edge_clearance_by", InPart, InPart),
+        ("smd_to_corner_nm", Yes, Yes),
+        ("smd_neck", Yes, Yes),
+        ("smd_entry", Yes, Yes),
+        ("smd_to_plane_max_nm", Yes, Yes),
         ("neck", Unshown, Unshown),
-        ("component_spacing", Yes, Unshown),
-        ("orientations", Yes, Unshown),
-        ("polarised_same", Yes, Unshown),
-        ("sides", Yes, Unshown),
-        ("under_parts", Unshown, Unshown),
-        ("via_styles", Yes, Unshown),
-        ("layers_allowed", Yes, Unshown),
-        ("vias_max", Never, Unshown),
-        ("corners", Yes, Unshown),
-        ("topology", Unshown, Unshown),
-        ("stub_max_nm", Unshown, Unshown),
-        ("exposed_max_nm", Never, Unshown),
-        ("parallel", Unshown, Unshown),
-        ("via_stub_max_nm", Never, Unshown),
-        ("creepage_nm", Never, Unshown),
+        ("component_spacing", Yes, Never),
+        ("orientations", Yes, Never),
+        ("polarised_same", Yes, Never),
+        ("sides", Yes, Never),
+        ("under_parts", Yes, Never),
+        ("via_styles", Yes, Yes),
+        ("layers_allowed", Yes, Yes),
+        ("vias_max", Never, Never),
+        ("corners", Yes, Yes),
+        ("topology", Never, Never),
+        ("stub_max_nm", Never, Never),
+        ("exposed_max_nm", Never, Never),
+        ("parallel", Never, Never),
+        ("via_stub_max_nm", Yes, Yes),
+        ("creepage_nm", Yes, Yes),
         ("routing_priority", Unshown, Unshown),
-        ("testpoint_pads", Unshown, Unshown),
-        ("testpoint", Unshown, Unshown),
-        ("testpoint_required", Unshown, Unshown),
-        ("testpoint_max", Unshown, Unshown),
+        ("testpoint_pads", Yes, Yes),
+        ("testpoint", Yes, Yes),
+        ("testpoint_required", Never, Never),
+        ("testpoint_max", Never, Never),
     ]
 };
 
-/// What the warning says to do instead. On the buck, `net` and `class`
-/// found what a rule over everything did for the copper, mask and via
-/// settings, but nothing for silk and placement ones; `part` and
-/// `footprint` the other way round, and `layer` neither (#2211).
+/// What the warning says to do instead: `net` and `class` reach copper,
+/// mask, via and whole-net settings but no silk or placement one, `part`
+/// and `footprint` those (#2211).
 const INSTEAD: &str = "scope a copper, mask or via setting by net or class instead, and a silk or placement one by part or footprint, then check that the rule finds what it should (edge_clearance by net or class misses copper on no net: set it for the whole board)";
 
 /// A scoped rule whose scope some of its settings don't honour yet.
@@ -1916,10 +1925,7 @@ impl Unreliable {
     pub fn message(&self) -> String {
         let said: Vec<String> = [
             (Honours::Never, "no effect"),
-            (
-                Honours::InPart,
-                "applied only in part, or outside that scope too",
-            ),
+            (Honours::InPart, "a pour's fill is made without it"),
             (Honours::Unshown, "not reliably applied"),
         ]
         .into_iter()
@@ -2529,6 +2535,9 @@ pub struct Rules {
     pub target_of: BTreeMap<String, i64>,
     /// How many copper layers the board has (2 until [`Rules::with_stackup`]).
     pub copper: usize,
+    /// Those layers by position (`top`, `in1`, `bottom`), for a subject on
+    /// several.
+    pub layer_names: Vec<String>,
     /// Each copper layer's line, from the stackup: only when some net is
     /// controlled.
     pub lines: Vec<Result<ryu_board::impedance::Geometry, super::stackup::NoData>>,
@@ -2549,6 +2558,49 @@ pub struct Rules {
     /// 16.F's topology): set by each check from the netlist, and only
     /// when some level sets a topology.
     pub roles: std::sync::Arc<super::topology::Roles>,
+}
+
+/// What binds copper to a creepage (ryueda 27.A): its own level's, and the
+/// sides it is on of each pair rule that sets one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CreepageSides {
+    pub level: bool,
+    /// By pair rule: whether its `scope` holds it, and its `scope2`.
+    pub first: Vec<bool>,
+    pub second: Vec<bool>,
+}
+
+impl CreepageSides {
+    /// Whether [`Rules::creepage_of`] gives these two a creepage.
+    pub fn binds(&self, o: &CreepageSides) -> bool {
+        let across = |a: &[bool], b: &[bool]| a.iter().zip(b).any(|(x, y)| *x && *y);
+        self.level || o.level || across(&self.first, &o.second) || across(&self.second, &o.first)
+    }
+
+    /// Takes in another's: what binds either.
+    pub fn join(&mut self, o: &CreepageSides) {
+        self.level |= o.level;
+        for (a, b) in [(&mut self.first, &o.first), (&mut self.second, &o.second)] {
+            a.resize(a.len().max(b.len()), false);
+            a.iter_mut().zip(b).for_each(|(x, y)| *x |= y);
+        }
+    }
+}
+
+/// The names of `n` copper layers by position.
+fn positions(n: usize) -> Vec<String> {
+    (0..n)
+        .map(|l| super::file::CopperLayer::at(l, n).short())
+        .collect()
+}
+
+/// The copper layers an object is judged on, by position.
+#[derive(Clone, Copy, Debug)]
+pub enum On<'a> {
+    /// One: a track's, or the one a pad or via is judged on.
+    One(&'a str),
+    /// Every layer it passes through: a via's, a through pad's, a hole's.
+    Span(&'a [String]),
 }
 
 /// What `in_pour` and `via_style` ask of an item (ryueda 16.F), by its
@@ -2685,6 +2737,7 @@ impl Rules {
             pair_of: BTreeMap::new(),
             target_of: BTreeMap::new(),
             copper: 2,
+            layer_names: positions(2),
             lines: Vec::new(),
             solved: BTreeMap::new(),
             rooms: Default::default(),
@@ -2713,6 +2766,7 @@ impl Rules {
         self.solved.clear();
         let valid = super::stackup::judge(s).is_empty();
         self.copper = if valid { s.copper() } else { 2 };
+        self.layer_names = positions(self.copper);
         if self.target_of.is_empty() || !valid {
             return self;
         }
@@ -3174,6 +3228,82 @@ impl Rules {
         }
     }
 
+    /// What an object of the board is to a rule's query (ryueda 27.A,
+    /// #2214): the one place it is made, so every rule DRC judges per
+    /// object knows the same of it. `occ` is the part it is of and
+    /// `reference` the object's own, by which its rooms, its pour and its
+    /// styles are found.
+    pub fn subject_object<'a>(
+        &'a self,
+        net: Option<&'a str>,
+        kind: crate::query::Kind,
+        on: On<'a>,
+        occ: Option<&str>,
+        reference: &str,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_net(net);
+        s.kind = Some(kind);
+        match on {
+            On::One(l) => s.layer = Some(l),
+            On::Span([l]) => s.layer = Some(l),
+            On::Span(ls) => s.layers = Some(ls),
+        }
+        if let Some(p) = occ.and_then(|o| self.parts.get(o)) {
+            s.part = p.refdes.as_deref();
+            s.footprint = p.footprint.as_deref();
+            s.category = p.category.as_deref();
+            s.part_classes = Some(&p.classes);
+        }
+        self.in_rooms(&mut s, reference);
+        s
+    }
+
+    /// The layers from one index to another, as a subject is on them.
+    pub fn span(&self, from: usize, to: usize) -> On<'_> {
+        On::Span(self.layer_names.get(from..=to).unwrap_or(&self.layer_names))
+    }
+
+    /// A track on its layer.
+    pub fn subject_track<'a>(
+        &'a self,
+        t: &'a super::shapes::TrackInfo,
+        layer: &'a str,
+        reference: &str,
+    ) -> crate::query::Subject<'a> {
+        self.subject_object(
+            Some(&t.net),
+            crate::query::Kind::Track,
+            On::One(layer),
+            None,
+            reference,
+        )
+    }
+
+    /// A via on every layer it joins.
+    pub fn subject_via<'a>(
+        &'a self,
+        v: &'a super::shapes::ViaInfo,
+        reference: &str,
+    ) -> crate::query::Subject<'a> {
+        let on = self.span(v.from, v.to);
+        self.subject_object(Some(&v.net), crate::query::Kind::Via, on, None, reference)
+    }
+
+    /// A drill, which knows what the pad or via it is in does; `net` is
+    /// that pad's or via's.
+    pub fn subject_hole<'a>(
+        &'a self,
+        h: &super::shapes::HoleInfo,
+        net: Option<&'a str>,
+    ) -> crate::query::Subject<'a> {
+        let occ = match &h.of {
+            super::shapes::HoleOf::Pad { occ, .. } => Some(occ.as_str()),
+            _ => None,
+        };
+        let on = self.span(h.span.0, h.span.1);
+        self.subject_object(net, crate::query::Kind::Hole, on, occ, &h.owner)
+    }
+
     /// The parts' facts by their labels (refdes), for silk owners
     /// (`<board>:<label>`) (ryueda 16.B).
     pub fn labels(&self) -> BTreeMap<&str, &PartFacts> {
@@ -3309,14 +3439,15 @@ impl Rules {
     }
 
     /// A part's subject with the net of copper under it (ryueda 16.E):
-    /// [`Rules::subject_owner`] with the net and its class.
+    /// [`Rules::subject_placed`] with the net and its class.
     pub fn subject_under<'a>(
         &'a self,
         owner: &'a str,
         net: &'a str,
         labels: &BTreeMap<&'a str, &'a PartFacts>,
+        bottom: bool,
     ) -> crate::query::Subject<'a> {
-        let mut s = self.subject_owner(owner, labels);
+        let mut s = self.subject_placed(owner, labels, bottom);
         let n = self.subject_net(Some(net));
         s.net = n.net;
         s.class = n.class;
@@ -3371,17 +3502,37 @@ impl Rules {
         s
     }
 
+    /// A placed part (ryueda 27.A): [`Rules::subject_owner`] with the side
+    /// it is on and that side's copper layer.
+    pub fn subject_placed<'a>(
+        &'a self,
+        owner: &'a str,
+        labels: &BTreeMap<&'a str, &'a PartFacts>,
+        bottom: bool,
+    ) -> crate::query::Subject<'a> {
+        let mut s = self.subject_owner(owner, labels);
+        s.layer = Some(if bottom { "bottom" } else { "top" });
+        s
+    }
+
     /// Sets a subject's rooms from the check's membership, by the item's
-    /// reference (ryueda 16.E); none on a board with no rooms.
+    /// reference (ryueda 16.E), once a check has worked it out.
     pub fn in_rooms<'a>(&'a self, s: &mut crate::query::Subject<'a>, reference: &str) {
         let f = &*self.facts;
         if f.asks_in_pour {
             s.in_pour = Some(f.in_pour.contains(reference));
         }
-        if f.asks_via_style && s.kind == Some(crate::query::Kind::Via) {
+        if f.asks_via_style
+            && match s.kind {
+                Some(crate::query::Kind::Via) => true,
+                // A via's drill is of its via's styles.
+                Some(crate::query::Kind::Hole) => reference.contains(":via/"),
+                _ => false,
+            }
+        {
             s.via_styles = Some(f.via_styles.get(reference).map_or(&[][..], Vec::as_slice));
         }
-        if self.rooms.is_empty() {
+        if !self.rooms.known {
             return;
         }
         let r = self.rooms.by.get(reference);
@@ -3545,6 +3696,20 @@ impl Rules {
     /// per-kind values apply under it).
     pub fn hole_clearance(&self, net: Option<&str>) -> Option<Resolved> {
         let r = self.pick(net, |s| s.hole_clearance_nm, 0, 0);
+        (!r.source.starts_with("preset:")).then_some(r)
+    }
+
+    /// What an object asks of holes, as [`Rules::hole_clearance`] for a net
+    /// alone (ryueda 27.A). A hole of no net asks only what a scoped rule
+    /// says of it: the board's value is its neighbour's to ask, whose class
+    /// may say less.
+    pub fn hole_clearance_for(&self, s: &crate::query::Subject) -> Option<Resolved> {
+        if s.net.is_none() {
+            return self
+                .scoped_single(s, &|x: &RuleSet| x.hole_clearance_nm)
+                .map(|(value, source)| Resolved { value, source });
+        }
+        let r = self.pick_for(s, |x| x.hole_clearance_nm, 0, 0);
         (!r.source.starts_with("preset:")).then_some(r)
     }
 
@@ -3919,15 +4084,16 @@ impl Rules {
             .map(|(value, source)| Resolved { value, source })
     }
 
-    /// A split's severity for a track of `net` (ryueda 16.C): the level
+    /// A split's severity for a track (ryueda 16.C): the level
     /// that sets `return_path` (scoped rule, class, board) with its
     /// source; else an error on a net with an impedance target and a
     /// warning otherwise, from ryueda. `None` is off.
-    pub fn return_path_of(&self, net: &str) -> Option<(crate::fault::Severity, String)> {
-        let mut s = self.subject_net(Some(net));
-        s.kind = Some(crate::query::Kind::Track);
-        let (rp, source) = self.level_of(&s, |x| x.return_path).unwrap_or_else(|| {
-            let rp = if self.target_of.contains_key(net) {
+    pub fn return_path_of(
+        &self,
+        s: &crate::query::Subject,
+    ) -> Option<(crate::fault::Severity, String)> {
+        let (rp, source) = self.level_of(s, |x| x.return_path).unwrap_or_else(|| {
+            let rp = if s.net.is_some_and(|n| self.target_of.contains_key(n)) {
                 ReturnPath::Error
             } else {
                 ReturnPath::Warning
@@ -3942,13 +4108,20 @@ impl Rules {
     }
 
     /// How far from a split's crossing a stitching capacitor answers it,
-    /// for a track of `net` (ryueda 16.C, Q2102): the level that sets it,
+    /// for a track (ryueda 16.C, Q2102): the level that sets it,
     /// as for `return_path` (scoped rule, class, board), else 2 mm.
-    pub fn return_stitch_max_of(&self, net: &str) -> i64 {
-        let mut s = self.subject_net(Some(net));
-        s.kind = Some(crate::query::Kind::Track);
-        self.level_of(&s, |x| x.return_stitch_max_nm)
+    pub fn return_stitch_max_of(&self, s: &crate::query::Subject) -> i64 {
+        self.level_of(s, |x| x.return_stitch_max_nm)
             .map_or(2_000_000, |x| x.0)
+    }
+
+    /// The widest `return_stitch_max` a scoped rule sets; 0 for none.
+    pub fn scoped_return_stitch_max(&self) -> i64 {
+        self.order
+            .iter()
+            .filter_map(|(_, r)| r.set.return_stitch_max_nm)
+            .max()
+            .unwrap_or(0)
     }
 
     /// The least angle copper of one net may meet at (ryueda 16.D): the
@@ -3992,7 +4165,7 @@ impl Rules {
     pub fn smd_to_corner_of(&self, s: &crate::query::Subject) -> Option<Resolved> {
         let (value, source) = self
             .level_of(s, |x| x.smd_to_corner_nm)
-            .unwrap_or((200_000, "ryueda".into()));
+            .unwrap_or((SMD_TO_CORNER_NM, "ryueda".into()));
         (value > 0).then_some(Resolved { value, source })
     }
 
@@ -4061,30 +4234,92 @@ impl Rules {
             .or_else(|| self.level_of(&sb, get))
     }
 
-    /// The least creepage between two nets (ryueda 16.F): a pair rule
-    /// naming both first, else either net's level (the first's first),
+    /// The least creepage between two nets' copper (ryueda 16.F): a pair
+    /// rule naming both first, else either's level (the first's first),
     /// and its source.
-    pub fn creepage_of(&self, a: &str, b: &str) -> Option<(i64, String)> {
-        let (sa, sb) = (self.subject_net(Some(a)), self.subject_net(Some(b)));
+    pub fn creepage_of(
+        &self,
+        a: &crate::query::Subject,
+        b: &crate::query::Subject,
+    ) -> Option<(i64, String)> {
         let get = |x: &RuleSet| x.creepage_nm;
-        self.scoped_pair(&sa, &sb, &get)
-            .or_else(|| self.level_of(&sa, get))
-            .or_else(|| self.level_of(&sb, get))
+        self.scoped_pair(a, b, &get)
+            .or_else(|| self.level_of(a, get))
+            .or_else(|| self.level_of(b, get))
     }
 
-    /// Whether any creepage can bind net `a` to another (ryueda 16.F):
+    /// The scopes of the rules that set a creepage, `scope2` too.
+    fn creepage_scopes(&self) -> impl Iterator<Item = &crate::query::Query> {
+        self.order
+            .iter()
+            .filter(|(_, r)| r.set.creepage_nm.is_some())
+            .flat_map(|(_, r)| std::iter::once(&r.scope).chain(r.scope2.as_ref()))
+    }
+
+    /// Whether a creepage rule asks more of copper than its net: its
+    /// kind, its layer, its part or its room (ryueda 27.A). Then one net's
+    /// copper may be under several.
+    pub fn creepage_by_object(&self) -> bool {
+        self.creepage_scopes().any(|q| !q.of_nets())
+    }
+
+    /// Which creepage scopes hold an object: copper of a net that answers
+    /// alike is held alike.
+    pub fn creepage_answers(&self, s: &crate::query::Subject) -> Vec<bool> {
+        self.creepage_scopes().map(|q| q.matches(s)).collect()
+    }
+
+    /// Whether any creepage can bind copper to another net's (ryueda 16.F):
     /// its level sets one, or a pair rule setting one has a side matching
-    /// it. [`Rules::creepage_of`] gives nothing for two nets neither of
-    /// which this holds for, so DRC needn't merge their copper.
-    pub fn creepage_reaches(&self, a: &str) -> bool {
-        let s = self.subject_net(Some(a));
-        self.level_of(&s, |x| x.creepage_nm).is_some()
+    /// it. [`Rules::creepage_of`] gives nothing for two neither of which
+    /// this holds for, so DRC needn't merge their copper.
+    pub fn creepage_reaches(&self, s: &crate::query::Subject) -> bool {
+        self.level_of(s, |x| x.creepage_nm).is_some()
             || self.order.iter().any(|(_, r)| {
                 r.set.creepage_nm.is_some()
                     && r.scope2
                         .as_ref()
-                        .is_some_and(|s2| r.scope.matches(&s) || s2.matches(&s))
+                        .is_some_and(|s2| r.scope.matches(s) || s2.matches(s))
             })
+    }
+
+    /// Whether a creepage could bind copper of these kinds on a layer,
+    /// whatever its nets, parts and rooms: a query nothing else is known
+    /// for answers `false` only where it is for every such object.
+    pub fn creepage_possible(&self, kinds: &BTreeSet<crate::query::Kind>, layer: &str) -> bool {
+        use crate::query::{Kind, Query, Subject};
+        let may = |q: &Query| {
+            kinds.iter().any(|&k| {
+                // A drill's styles are its via's: not judged by its kind.
+                k == Kind::Hole
+                    || q.eval(&Subject {
+                        kind: Some(k),
+                        layer: Some(layer),
+                        ..Subject::default()
+                    }) != Some(false)
+            })
+        };
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .any(|s| s.creepage_nm.is_some())
+            || (self.order.iter())
+                .filter(|(_, r)| r.set.creepage_nm.is_some())
+                .any(|(_, r)| may(&r.scope) && r.scope2.as_ref().is_none_or(may))
+    }
+
+    /// What of an object binds it to a creepage (ryueda 27.A).
+    pub fn creepage_sides(&self, s: &crate::query::Subject) -> CreepageSides {
+        let (first, second) = self
+            .order
+            .iter()
+            .filter(|(_, r)| r.set.creepage_nm.is_some())
+            .filter_map(|(_, r)| Some((r.scope.matches(s), r.scope2.as_ref()?.matches(s))))
+            .unzip();
+        CreepageSides {
+            level: self.level_of(s, |x| x.creepage_nm).is_some(),
+            first,
+            second,
+        }
     }
 
     /// The longest creepage any rule asks (ryueda 16.F).
@@ -4167,55 +4402,54 @@ impl Rules {
 
     /// The level that names `s` a test point by its `testpoint_pads`
     /// query (ryueda 16.G): the scoped rules matching `s`, highest first,
-    /// then its net's class, then the board's; `None` when none does.
+    /// then its net's class, then the board's; `None` when none does. A
+    /// probe reaches only the outer layers, so those are the layers it is
+    /// on here, and a via is on one only for a rule that names vias
+    /// ([`crate::query::Query::eval_probed`], ryueda 27.A).
     pub fn testpoint_by_rule(&self, s: &crate::query::Subject) -> Option<String> {
+        let outer: Vec<String> = (s.layers.into_iter().flatten())
+            .filter(|l| matches!(l.as_str(), "top" | "bottom"))
+            .cloned()
+            .collect();
+        let s = &crate::query::Subject {
+            layers: s.layers.map(|_| &outer[..]),
+            ..*s
+        };
+        let names = |q: &crate::query::Query, asked| q.eval_probed(s, asked) == Some(true);
         for (id, r) in &self.order {
             if r.scope2.is_none()
-                && r.scope.matches(s)
-                && r.set.testpoint_pads.as_ref().is_some_and(|q| q.matches(s))
+                && let Some(q) = &r.set.testpoint_pads
+                && names(&r.scope, q.names_vias())
+                && names(q, r.scope.names_vias())
             {
                 return Some(format!("rule:{id}"));
             }
         }
+        let by = |set: &RuleSet| (set.testpoint_pads.as_ref()).is_some_and(|q| names(q, false));
         if let Some((id, set)) = self.class_set(s.net)
-            && set.testpoint_pads.as_ref().is_some_and(|q| q.matches(s))
+            && by(set)
         {
             return Some(format!("class:{id}"));
         }
-        self.file
-            .defaults
-            .testpoint_pads
-            .as_ref()
-            .is_some_and(|q| q.matches(s))
-            .then(|| "board".to_owned())
+        by(&self.file.defaults).then(|| "board".to_owned())
     }
 
     /// A pad's subject (ryueda 16.G): its net, kind (`smd_pad` or
-    /// `th_pad`), side's layer for a surface pad, part facts and rooms.
+    /// `th_pad`), layers, part facts and rooms.
     pub fn subject_pad<'a>(&'a self, pd: &'a super::shapes::PadInfo) -> crate::query::Subject<'a> {
-        let mut s = self.subject_net(pd.net.as_deref());
-        let through = pd.top && pd.bottom;
-        s.kind = Some(if through {
-            crate::query::Kind::ThPad
+        let (kind, on) = if pd.top && pd.bottom {
+            (crate::query::Kind::ThPad, On::Span(&self.layer_names))
         } else {
-            crate::query::Kind::SmdPad
-        });
-        if !through {
-            s.layer = Some(if pd.top { "top" } else { "bottom" });
-            s.side = Some(if pd.top {
-                crate::query::Side::Top
-            } else {
-                crate::query::Side::Bottom
-            });
-        }
-        if let Some(p) = self.parts.get(&pd.occurrence) {
-            s.part = p.refdes.as_deref();
-            s.footprint = p.footprint.as_deref();
-            s.category = p.category.as_deref();
-            s.part_classes = Some(&p.classes);
-        }
-        self.in_rooms(&mut s, &pd.reference);
-        s
+            let side = if pd.top { "top" } else { "bottom" };
+            (crate::query::Kind::SmdPad, On::One(side))
+        };
+        self.subject_object(
+            pd.net.as_deref(),
+            kind,
+            on,
+            Some(&pd.occurrence),
+            &pd.reference,
+        )
     }
 
     /// Why a pad is a test point (ryueda 16.G): its footprint's flag
@@ -4244,10 +4478,7 @@ impl Rules {
         if !self.sets(|x| x.testpoint_pads.is_some()) {
             return None;
         }
-        let mut s = self.subject_net(Some(&v.net));
-        s.kind = Some(crate::query::Kind::Via);
-        self.in_rooms(&mut s, reference);
-        self.testpoint_by_rule(&s)
+        self.testpoint_by_rule(&self.subject_via(v, reference))
     }
 
     /// The testpoint style `s` is held to (ryueda 16.G), and the level's
@@ -5023,6 +5254,95 @@ mod tests {
         assert_eq!(r.testpoint_of_via(&v, "b:via/v2"), None);
     }
 
+    /// ryueda 27.A: `layer` in `testpoint_pads` picks pads a probe
+    /// reaches. A through pad is on both sides and on no inner layer; a
+    /// via answers only a rule that names vias, whether its query or its
+    /// scope says so; and a rule that asks no layer names vias as ever.
+    #[test]
+    fn testpoint_pads_by_layer_takes_a_via_only_when_it_is_named() {
+        use crate::board::length::tests::{pad_on, via};
+        use serde_json::json;
+        let smd = pad_on("b:o1/1", "sig", [0, 0], true, false);
+        let through = pad_on("b:o1/2", "sig", [0, 0], true, true);
+        // Top to bottom, and between the inner layers.
+        let vias = [
+            via("v1", "sig", [0, 0], 0, 3),
+            via("v2", "sig", [0, 0], 1, 2),
+        ];
+        let named = |file: serde_json::Value| -> Vec<&str> {
+            let mut r = Rules::from_parts(
+                std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            );
+            r.layer_names = positions(4);
+            [
+                ("smd", r.testpoint_of_pad(&smd)),
+                ("through", r.testpoint_of_pad(&through)),
+                ("via", r.testpoint_of_via(&vias[0], "b:via/v1")),
+                ("buried", r.testpoint_of_via(&vias[1], "b:via/v2")),
+            ]
+            .into_iter()
+            .filter(|x| x.1.is_some())
+            .map(|x| x.0)
+            .collect()
+        };
+        let scoped = |scope: serde_json::Value, q: &serde_json::Value| {
+            json!({"scoped": {"tp": {"priority": 1, "scope": scope,
+                "set": {"testpoint_pads": q}}}})
+        };
+        let on = |l: &str| json!({"layer": [l]});
+        let kind = |k: &str| json!({"kind": k});
+        for (q, want) in [
+            // By layer alone: pads, on the outer layers.
+            (on("top"), &["smd", "through"][..]),
+            (on("bottom"), &["through"]),
+            (on("in1"), &[]),
+            (json!({"not": on("bottom")}), &["smd"]),
+            (json!({"all": [kind("smd_pad"), on("top")]}), &["smd"]),
+            // Vias, once named.
+            (json!({"all": [kind("via"), on("bottom")]}), &["via"]),
+            (json!({"all": [kind("via"), on("in1")]}), &[]),
+            (
+                json!({"all": [{"any": [kind("via"), kind("smd_pad")]}, on("top")]}),
+                &["smd", "via"],
+            ),
+            // Named by one choice, not by the one that asks the layer.
+            (
+                json!({"any": [{"all": [kind("via"), {"net": "x"}]}, on("bottom")]}),
+                &["through"],
+            ),
+            (
+                json!({"all": [{"not": kind("via")}, on("bottom")]}),
+                &["through"],
+            ),
+            // No layer: vias as they always were.
+            (kind("via"), &["via", "buried"]),
+            (json!({"net": "s*"}), &["smd", "through", "via", "buried"]),
+            (
+                json!({"everything": true}),
+                &["smd", "through", "via", "buried"],
+            ),
+            (
+                json!({"not": kind("smd_pad")}),
+                &["through", "via", "buried"],
+            ),
+        ] {
+            assert_eq!(
+                named(json!({"defaults": {"testpoint_pads": q}})),
+                want,
+                "{q}"
+            );
+            let all = json!({"everything": true});
+            assert_eq!(named(scoped(all, &q)), want, "scoped {q}");
+        }
+        // The rule's scope and its query are asked as one.
+        let bottom = |q: serde_json::Value| named(scoped(on("bottom"), &q));
+        assert_eq!(bottom(json!({"net": "s*"})), ["through"]);
+        assert_eq!(bottom(kind("via")), ["via"]);
+        assert_eq!(named(scoped(kind("via"), &on("bottom"))), ["via"]);
+    }
+
     /// ryueda 16.G: a testpoint_pads query naming what the board lacks is
     /// a fault at its pointer, at every level.
     /// #2214: every setting a scoped rule can hold has a row, and warns
@@ -5084,28 +5404,6 @@ mod tests {
             rows, want,
             "a setting without a row in ROOM_POUR, or a row without one"
         );
-        let honoured: BTreeSet<&str> = ROOM_POUR
-            .iter()
-            .filter(|(_, r, _)| *r == Honours::Yes)
-            .map(|(k, ..)| *k)
-            .collect();
-        assert_eq!(
-            honoured,
-            BTreeSet::from([
-                "silk_to_mask_nm",
-                "silk_to_via_nm",
-                "silk_to_silk_nm",
-                "silk_to_edge_nm",
-                "silk_text",
-                "component_spacing",
-                "orientations",
-                "polarised_same",
-                "sides",
-                "via_styles",
-                "layers_allowed",
-                "corners",
-            ])
-        );
         let warns = |scope: serde_json::Value, scope2: Option<serde_json::Value>, k: &str| {
             let mut r = json!({"priority": 1, "scope": scope, "set": {k: every[k]}});
             if let Some(q) = scope2 {
@@ -5115,8 +5413,8 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{k}: {e}"));
             unreliable(&f)
         };
-        for &(k, ..) in ROOM_POUR {
-            let bad = !honoured.contains(k);
+        for &(k, room, pour) in ROOM_POUR {
+            let bad = room != Honours::Yes;
             for scope in [
                 json!({"region": "a"}),
                 json!({"touching": "a"}),
@@ -5128,8 +5426,8 @@ mod tests {
             }
             for scope in [json!({"in_pour": true}), json!({"not": {"in_pour": true}})] {
                 let w = warns(scope, None, k);
-                assert_eq!(w.len(), 1, "{k}");
-                assert_eq!(w[0].scopes, ["in_pour"]);
+                assert_eq!(w.len(), usize::from(pour != Honours::Yes), "{k}");
+                assert!(w.iter().all(|w| w.scopes == ["in_pour"]), "{k}");
             }
             assert!(
                 warns(
@@ -5147,21 +5445,21 @@ mod tests {
         // scopes and settings that do.
         let f: RulesFile = serde_json::from_value(json!({"scoped": {"r": {"priority": 1,
             "scope": {"region": "a"},
-            "set": {"track_width_nm": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
+            "set": {"track_width_nm": 1, "vias_max": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
         .unwrap();
         let w = unreliable(&f);
-        assert_eq!(w[0].names(), ["clearance", "neck", "track_width"]);
+        assert_eq!(w[0].names(), ["clearance", "neck", "vias_max"]);
         let m = w[0].message();
         for part in [
             "rule r is scoped by region",
-            "track_width (no effect)",
-            "clearance (applied only in part, or outside that scope too)",
+            "vias_max (no effect)",
+            "clearance (a pour's fill is made without it)",
             "neck (not reliably applied)",
             "by net or class instead, and a silk or placement one by part or footprint",
         ] {
             assert!(m.contains(part), "{part:?} isn't in {m:?}");
         }
-        assert!(!m.contains("sides"), "{m}");
+        assert!(!m.contains("sides") && !m.contains("track_width"), "{m}");
     }
 
     #[test]
@@ -6092,11 +6390,11 @@ mod tests {
         use crate::fault::Severity;
         let r = controlled();
         assert_eq!(
-            r.return_path_of("sig"),
+            r.return_path_of(&r.subject_net(Some("sig"))),
             Some((Severity::Error, "ryueda".into()))
         );
         assert_eq!(
-            r.return_path_of("led"),
+            r.return_path_of(&r.subject_net(Some("led"))),
             Some((Severity::Warning, "ryueda".into()))
         );
         let file: RulesFile = serde_json::from_str(
@@ -6111,16 +6409,19 @@ mod tests {
             BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
         );
         r.target_of.insert("sig".into(), 50_000);
-        assert_eq!(r.return_path_of("led"), None);
+        assert_eq!(r.return_path_of(&r.subject_net(Some("led"))), None);
         assert_eq!(
-            r.return_path_of("sig"),
+            r.return_path_of(&r.subject_net(Some("sig"))),
             Some((Severity::Warning, "rule:clk".into()))
         );
         assert_eq!(
-            r.return_path_of("x"),
+            r.return_path_of(&r.subject_net(Some("x"))),
             Some((Severity::Error, "board".into()))
         );
-        assert_eq!(r.return_stitch_max_of("sig"), 2_000_000);
+        assert_eq!(
+            r.return_stitch_max_of(&r.subject_net(Some("sig"))),
+            2_000_000
+        );
         // The stitch distance by the same levels (review of 16.C): the
         // track's scoped rule, its class, the board, else 2 mm.
         let file: RulesFile = serde_json::from_str(
@@ -6134,9 +6435,12 @@ mod tests {
             Some(file),
             BTreeMap::from([("led".to_owned(), Id::parse("slow", "class").unwrap())]),
         );
-        assert_eq!(r.return_stitch_max_of("led"), 3_000_000);
-        assert_eq!(r.return_stitch_max_of("sig"), 500_000);
-        assert_eq!(r.return_stitch_max_of("x"), 1_000_000);
+        assert_eq!(
+            r.return_stitch_max_of(&r.subject_net(Some("led"))),
+            3_000_000
+        );
+        assert_eq!(r.return_stitch_max_of(&r.subject_net(Some("sig"))), 500_000);
+        assert_eq!(r.return_stitch_max_of(&r.subject_net(Some("x"))), 1_000_000);
     }
 
     fn controlled() -> Rules {
