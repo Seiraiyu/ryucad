@@ -358,6 +358,11 @@ pub fn run(
             row
         })
         .collect();
+    // A part is weighed as far as it built, and says so (#1950).
+    warnings.extend(crate::missing::warnings(
+        crate::missing::of_reference(s, of)?,
+        |p| format!("so {p} is weighed as the last shape that built"),
+    ));
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
     }
@@ -497,6 +502,61 @@ mod tests {
             json!({"name": "steel", "density": "7850 kg/m^3", "default": true}),
         )
         .unwrap();
+    }
+
+    /// #1950: a part with a failing feature is weighed as the last shape
+    /// that built, and the answer says so once, for the part, a solid of
+    /// it, and an assembly placing it twice.
+    #[test]
+    fn a_part_that_doesnt_all_build_is_weighed_and_says_so() {
+        let (dir, mut s) = project();
+        steel(&mut s);
+        for (at, x) in [("one", 0.0), ("two", 1.0)] {
+            place_in(
+                dir.path(),
+                "frame",
+                at,
+                "plate",
+                json!("working"),
+                [x, 0.0, 0.0],
+            );
+        }
+        s.reload().unwrap();
+        let asked = ["plate", "plate/slab", "frame", "frame/one"];
+        let whole: Vec<_> = asked
+            .map(|of| {
+                let v = call(&mut s, "mass", json!({"of": of})).unwrap();
+                assert!(v.get("warnings").is_none(), "{of}: {v}");
+                v["volume"].clone()
+            })
+            .into();
+        // Cuts the whole plate away, then two more read what it left.
+        for (id, size) in [("gone", 500), ("c1", 1), ("c2", 1)] {
+            let f = json!({"part": "plate", "type": "box", "id": id, "operation": "cut",
+                           "targets": ["slab"], "params": {"x": size, "y": size, "z": size},
+                           "placement": {"origin": [-1, -1, -1]}, "allow_no_effect": true});
+            call(&mut s, "feature.add", f).unwrap();
+        }
+        for (of, whole) in asked.iter().zip(whole) {
+            let v = call(&mut s, "mass", json!({"of": of})).unwrap();
+            assert_eq!(v["volume"], whole, "{of}");
+            let w = v["warnings"].as_array().unwrap();
+            assert_eq!(w.len(), 1, "{of}: {w:?}");
+            assert_eq!(w[0]["code"], "feature_failed", "{of}");
+            assert_eq!(
+                (&w[0]["part"], &w[0]["feature"]),
+                (&json!("plate"), &json!("gone"))
+            );
+            assert_eq!(w[0]["dependents"]["count"], 2, "{of}: {w:?}");
+            let text = w[0]["message"].as_str().unwrap();
+            assert!(
+                text.contains("so plate is weighed as the last shape that built"),
+                "{text}"
+            );
+        }
+        // Another part is weighed whole.
+        let v = call(&mut s, "mass", json!({"of": "bolt"})).unwrap();
+        assert!(v.get("warnings").is_none(), "{v}");
     }
 
     #[test]

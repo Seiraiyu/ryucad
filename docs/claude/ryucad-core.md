@@ -44,6 +44,6 @@ The design is document 1606 in the Coxswain planning project `ryucad-ryukei`.
 
 ## Reads of a part that doesn't all build (#2255)
 
-- **The rule.** What shows a part as far as it built answers with that, never refuses, and warns `feature_failed` of what is missing (`missing::warnings`): `inspect` (of a feature, an entity's solid, a query or the whole), `sheet` and a folded `render`. A flat and an export refuse instead (#2246, #2256): something is made from them.
+- **The rule.** What shows a part as far as it built answers with that, never refuses, and warns `feature_failed` of what is missing (`missing::warnings`): `inspect` (of a feature, an entity's solid, a query or the whole), `sheet`, a folded `render` and `mass` (#1950), whose warning says the part is weighed as the last shape that built. A flat and an export refuse instead (#2246, #2256): something is made from them.
 - **What counts.** `missing::of_reference`: the failing features of the part shown, of every part it inserts and, for an assembly, of every part it places, each at its revision. An answer about one solid counts only what that solid is missing.
 - **Once per reason.** One warning for each feature that fails for its own reason, in each part, however many times the part is placed. `dependents` holds how many fail because of it (`dependency_failed` blaming it, through any others) and the first five (`missing::roots`). `rebuild` and `check` list every failure.
