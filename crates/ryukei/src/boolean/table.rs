@@ -120,6 +120,9 @@ pub(crate) struct Table {
     pub(crate) coincident: Vec<Coincidence>,
     /// The faces of each pair intersected, in pair order.
     pub(crate) pairs: Vec<(FaceRef, FaceRef)>,
+    /// Each vertex put on a face its tolerance may not reach: where it
+    /// bounds what is kept of that face, `build` widens it to.
+    pub(crate) off: Vec<(GvId, FaceRef)>,
     /// Built for one body's listed pairs (a self-union), not operands.
     pub(crate) one: bool,
 }
@@ -708,16 +711,14 @@ pub(crate) fn build_capped(
             }
         }
     }
-    // A vertex on a face is a vertex of what the face becomes, so its
-    // tolerance covers its distance from the face's surface, which a touch
-    // allows to pass it (#2314).
+    // A touch allows the face's tolerance besides the vertex's, so a vertex
+    // may be on a face its own tolerance doesn't reach (#2314).
     for t in &touches {
-        let v = &mut table.vertices[vertex_gv[&t.vertex]];
+        let g = vertex_gv[&t.vertex];
+        let v = &table.vertices[g];
         let at = ops[t.vertex.op].vertices[t.vertex.vertex].point;
         if t.off + v.point.distance(at) > v.tolerance {
-            let fb = &ops[t.face.op];
-            let surface = &fb.surfaces[fb.faces[t.face.face].surface];
-            v.tolerance = v.tolerance.max(surface.distance(v.point));
+            table.off.push((g, t.face));
         }
     }
     for t in &touches {

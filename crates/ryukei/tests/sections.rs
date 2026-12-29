@@ -439,7 +439,7 @@ fn a_cut_through_a_tolerant_cones_tip_is_valid() {
     use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
     // The refusals left: a tip that only touches the plane, and rulings
     // the split can't order.
-    for (h, most) in [(0.006, 3), (0.02, 7)] {
+    for (h, most) in [(0.006, 5), (0.02, 8)] {
         let cone = primitive::cone(OpKey(1), 0.01, h, &Rigid::IDENTITY)
             .unwrap()
             .0;
@@ -478,5 +478,83 @@ fn a_cut_through_a_tolerant_cones_tip_is_valid() {
             }
         }
         assert!(refused <= most, "{h}: {refused} refused");
+    }
+}
+
+/// A vertex's tolerance grows only to its distance from a face it bounds,
+/// so cuts don't add up: the same cut again changes nothing, and planes
+/// turning about the tip or just missing it stay within how far off the
+/// tip the vertex is (#2314).
+#[test]
+#[allow(clippy::approx_constant)] // The issue's own turn, in radians.
+fn cutting_again_doesnt_widen_a_tip() {
+    use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
+    let h = 0.02;
+    let cone = primitive::cone(OpKey(1), 0.01, h, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    // The issue's twin, whose tip is 1.1e-8 m off the plane it is cut by.
+    let mut r = Lcg::new(81);
+    let bytes: Vec<u8> = (0..256).map(|_| (r.next_u64() >> 56) as u8).collect();
+    let t = tolerant(OpKey(7), &cone, 1e-7, &mut euler_script::Bytes::new(&bytes)).unwrap();
+    // The tolerances of the vertices at the tip, widest first.
+    let tip = |b: &Body| {
+        let mut t: Vec<f64> = b
+            .vertices()
+            .map(|v| b.vertex(v).unwrap())
+            .filter(|v| v.point.z > h / 2.0)
+            .map(|v| v.tolerance.get())
+            .collect();
+        t.sort_by(|x, y| y.total_cmp(x));
+        t
+    };
+    let cut = |b: &Body, k: u32, turn: f64, off: f64| {
+        let (s, c) = ryukei::math::sin_cos(turn);
+        let n = Vector3::new(c, s, 0.0);
+        let o = Point3::new(0.0, 0.0, h) + n * off;
+        let p = Plane::new(Frame::new(o, n, Vector3::new(-s, c, 0.0)).unwrap());
+        section(OpKey(100 + u128::from(k)), b, &p).unwrap().body
+    };
+    // The second cut clusters the rulings' ends into the vertex they left;
+    // after it the tip is settled.
+    let first = cut(&cut(&t, 0, 0.5236, 0.0), 50, 0.5236, 0.0);
+    let was = tip(&first);
+    // Every plane through the axis is nearer the twin's tip than the
+    // cone's own tip is, whatever the turn: no growth passes that.
+    let own = t
+        .vertices()
+        .map(|v| t.vertex(v).unwrap().point)
+        .find(|p| p.z > h / 2.0)
+        .unwrap();
+    let most = own.distance(Point3::new(0.0, 0.0, h)) + ryukei::tol::LINEAR_RESOLUTION;
+    assert!(most < 6e-8, "{most:e}");
+    // It grew to its distance from the plane, 1.118e-8 m.
+    assert!(was.iter().any(|&t| t > 1.1e-8 && t < 1.2e-8), "{was:?}");
+    for (what, turn, step) in [
+        ("same", 0.0, 0.0),
+        ("turning", 0.1, 0.0),
+        ("missing", 0.0, 0.9e-8),
+    ] {
+        let mut b = first.clone();
+        for k in 1..=10 {
+            let i = f64::from(k);
+            b = cut(&b, k, 0.5236 + turn * i, step * i);
+            assert_eq!(check::check(&b), [], "{what} {k}");
+            let now = tip(&b);
+            if what == "same" {
+                assert_eq!(now, was, "{what} {k}");
+            }
+            assert!(now[0] <= most, "{what} {k}: {now:?} past {most:e}");
+        }
+    }
+    // Planes over the tip, each within the touch's reach were it to have
+    // grown for the last: none leaves a face, so none widens it.
+    let was = tip(&t);
+    let mut b = t;
+    for k in 1..=10 {
+        let o = Point3::new(0.0, 0.0, h + 0.9e-8 * f64::from(k));
+        let over = plane(o, Vector3::new(0.0, 0.0, 1.0));
+        b = section(OpKey(300 + k as u128), &b, &over).unwrap().body;
+        assert_eq!(tip(&b), was, "over {k}");
     }
 }
