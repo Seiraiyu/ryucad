@@ -26,6 +26,8 @@ impl ryu_git::Layout for Cad {
 
 impl Product for Cad {
     const PART_FOLDERS: &'static [&'static str] = &["parts"];
+    /// The files imports read.
+    const RESULT_FOLDERS: &'static [&'static str] = &[project::IMPORTS];
 
     /// Each folder under `parts/`, with the kind its `part.json` gives.
     fn parts(src: &dyn Source) -> Result<Vec<(Id, PartKind)>> {
