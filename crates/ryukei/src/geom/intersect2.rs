@@ -26,6 +26,8 @@ use crate::interval::Interval;
 use crate::tol::LINEAR_RESOLUTION;
 use crate::work::Meter;
 
+mod together;
+
 /// Rounding slack added around every bound. Converting a segment to
 /// pieces and subdividing them rounds each control point by a few ulps of
 /// the ±500 m size box per level (about 1e-13 m); at most about 60 levels
@@ -483,6 +485,9 @@ fn crossings_with(
         return Some(found);
     }
     if view && let Some(found) = line_conic_either(a, b, tol) {
+        return Some(found);
+    }
+    if view && let Some(found) = together::run_together(a, b, tol) {
         return Some(found);
     }
     match subdivided(a, b, tol, m) {

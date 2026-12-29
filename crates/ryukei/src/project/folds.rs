@@ -2,6 +2,7 @@
 
 use super::{Image, ImageCurve, ImageMap, View};
 use crate::geom::bernstein::{Bernstein, Root};
+use crate::geom::chain2::Chain2;
 use crate::geom::chain3::Chain3;
 use crate::geom::{Curve, Curve2, NurbsCurve, NurbsCurve2, Point2, Vector2, Vector3};
 use crate::intersect::Failure;
@@ -35,7 +36,15 @@ pub(super) fn nurbs(
         .map_err(|_| Failure::Uncertain)?;
     let curve = Curve2::Nurbs2(Arc::new(image));
     let lift = |d: Vector2| view.x().get() * d.x + view.y().get() * d.y;
-    let Folds { cuts, points } = folds(&Curve::Nurbs(n.clone()), [t0, t1], lift(a), lift(b))?;
+    let Folds {
+        cuts,
+        mut points,
+        twice,
+    } = folds(&Curve::Nurbs(n.clone()), [t0, t1], lift(a), lift(b))?;
+    points.extend(twice.into_iter().filter(|&[s, t]| {
+        let c = Chain2::new(&curve, s, t);
+        (c.hi - c.lo).length() <= LINEAR_RESOLUTION
+    }));
     let mut ends = vec![t0];
     ends.extend(cuts);
     ends.push(t1);
@@ -138,6 +147,11 @@ fn point_like(w: &Bernstein, na: &Bernstein, nb: &Bernstein) -> bool {
 struct Folds {
     cuts: Vec<f64>,
     points: Vec<[f64; 2]>,
+    /// Stretches between two folds found one either side of a knot: where
+    /// the image is a point there, one fold on the knot that each piece
+    /// found for itself (#2284: a crossing hole's edge seen along the
+    /// hole folds where its fitted spline has a knot).
+    twice: Vec<[f64; 2]>,
 }
 
 /// One Bézier piece's image, as [`settle`] reads it: the weight, the
@@ -159,6 +173,8 @@ struct Hodograph {
 fn folds(curve: &Curve, [t0, t1]: [f64; 2], a: Vector3, b: Vector3) -> Result<Folds, Failure> {
     let chain = Chain3::new(curve, t0, t1);
     let mut out = Folds::default();
+    // The last fold cut, and its piece.
+    let mut last: Option<(usize, f64)> = None;
     for (i, piece) in chain.pieces.iter().enumerate() {
         let w = Bernstein::new(piece.pts.iter().map(|h| Interval::point(h.w)).collect());
         let num = |d: Vector3| {
@@ -196,7 +212,15 @@ fn folds(curve: &Curve, [t0, t1]: [f64; 2], a: Vector3, b: Vector3) -> Result<Fo
                 }
                 continue;
             }
-            out.cuts.push(chain.param(i, (lo + hi) / 2.0));
+            let at = chain.param(i, (lo + hi) / 2.0);
+            if let Some((j, before)) = last
+                && j + 1 == i
+                && before < at
+            {
+                out.twice.push([before, at]);
+            }
+            last = Some((i, at));
+            out.cuts.push(at);
         }
     }
     out.cuts.retain(|&t| t > t0 && t < t1);
