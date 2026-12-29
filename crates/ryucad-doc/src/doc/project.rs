@@ -926,8 +926,12 @@ fn load_part(
         h.update(bytes);
     };
     piece(&mut hasher, manifest_bytes);
+    // The files that can't be read, hashed last (#2199).
+    let unread = std::cell::RefCell::new(Vec::new());
+    let read_own =
+        |at: &str| read_json(src, at).inspect_err(|_| unread.borrow_mut().push(at.to_owned()));
     let part_at = join(&dir, "part.json");
-    let file = read_json(src, &part_at).and_then(|(bytes, v)| {
+    let file = read_own(&part_at).and_then(|(bytes, v)| {
         piece(&mut hasher, &bytes);
         PartFile::from_json(&v).map_err(|e| e.with("path", &part_at))
     });
@@ -951,7 +955,7 @@ fn load_part(
     }
     let params_at = join(&dir, PARAMETERS);
     let parameters = has_parameters.then(|| {
-        read_json(src, &params_at).and_then(|(bytes, v)| {
+        read_own(&params_at).and_then(|(bytes, v)| {
             // Tagged, so a part with an empty parameters file and one
             // with none hash apart; a part with none hashes as before.
             piece(&mut hasher, PARAMETERS.as_bytes());
@@ -1001,6 +1005,7 @@ fn load_part(
                 }
                 None => {
                     let at = join(&features_dir, &format!("{fid}.json"));
+                    unread.borrow_mut().push(at.clone());
                     features.entry(fid.clone()).or_insert_with(|| {
                         Err(Error::new(Code::NotFound, format!("{at} is missing"))
                             .with("path", &at))
@@ -1086,7 +1091,7 @@ fn load_part(
             .and_then(|stem| Id::parse(stem, "view").ok());
         match vid {
             Some(vid) if kind == Kind::File => {
-                let view = read_json(src, &at).and_then(|(bytes, v)| {
+                let view = read_own(&at).and_then(|(bytes, v)| {
                     if !tagged {
                         piece(&mut hasher, super::views::VIEWS.as_bytes());
                         tagged = true;
@@ -1106,7 +1111,7 @@ fn load_part(
     // part's never.
     let appearance_at = join(&dir, super::appearance::APPEARANCE);
     let appearance = has_appearance.then(|| {
-        read_json(src, &appearance_at)
+        read_own(&appearance_at)
             .and_then(|(bytes, v)| {
                 piece(&mut hasher, super::appearance::APPEARANCE.as_bytes());
                 piece(&mut hasher, &bytes);
@@ -1122,7 +1127,7 @@ fn load_part(
     // without one hashes as before.
     let manufacture_at = join(&dir, super::manufacture::MANUFACTURE);
     let manufacture = has_manufacture.then(|| {
-        read_json(src, &manufacture_at)
+        read_own(&manufacture_at)
             .and_then(|(bytes, v)| {
                 piece(&mut hasher, super::manufacture::MANUFACTURE.as_bytes());
                 piece(&mut hasher, &bytes);
@@ -1147,7 +1152,7 @@ fn load_part(
             .and_then(|stem| super::explode::check_id(stem).ok());
         match eid {
             Some(eid) if kind == Kind::File => {
-                let explode = read_json(src, &at).and_then(|(bytes, v)| {
+                let explode = read_own(&at).and_then(|(bytes, v)| {
                     explode_uses.insert(eid.clone(), super::explode::names(&v));
                     if !tagged {
                         piece(&mut hasher, super::explode::EXPLODES.as_bytes());
@@ -1179,7 +1184,7 @@ fn load_part(
             .and_then(|stem| super::drawing::check_id(stem).ok());
         match did {
             Some(did) if kind == Kind::File => {
-                let drawing = read_json(src, &at).and_then(|(bytes, v)| {
+                let drawing = read_own(&at).and_then(|(bytes, v)| {
                     if !tagged {
                         piece(&mut hasher, super::drawing::TAG.as_bytes());
                         tagged = true;
@@ -1222,7 +1227,7 @@ fn load_part(
             .and_then(|stem| super::motion::check_id(stem).ok());
         match mid {
             Some(mid) if kind == Kind::File => {
-                let motion = read_json(src, &at).and_then(|(bytes, v)| {
+                let motion = read_own(&at).and_then(|(bytes, v)| {
                     motion_uses.insert(mid.clone(), super::motion::names(&v));
                     if !tagged {
                         piece(&mut hasher, super::motion::MOTIONS.as_bytes());
@@ -1302,6 +1307,19 @@ fn load_part(
                     }
                 }
             }
+        }
+    }
+    // What can't be read, by its bytes as they are, tagged, so a part with
+    // none hashes as before. A file missing, unreadable and holding merge
+    // conflicts are three states of the part: hashed alike, what was built
+    // of the first was kept for the others, and a part built while Git had
+    // a file away for a moment went on saying it was missing (#2199).
+    for at in unread.into_inner() {
+        piece(&mut hasher, b"unread");
+        piece(&mut hasher, at.as_bytes());
+        match src.read(&at) {
+            Ok(Some(bytes)) => piece(&mut hasher, &bytes),
+            _ => piece(&mut hasher, b"missing"),
         }
     }
     let revision = hasher.finalize().to_hex()[..32].to_owned();
@@ -1706,6 +1724,56 @@ mod tests {
         assert_eq!(rev(), r2);
         let project = Project::load(root).unwrap();
         assert!(project.unknown.is_empty(), "{:?}", project.unknown);
+    }
+
+    /// #2199: a file that can't be read moves its part's revision with its
+    /// bytes, and with whether it is there: what was built while it was
+    /// missing isn't kept once it holds a conflict. A part whose files all
+    /// read keeps the revision it always had.
+    #[test]
+    fn a_file_that_cant_be_read_moves_its_parts_revision() {
+        let dir = sample();
+        let root = dir.path();
+        let rev = || {
+            Project::load(root).unwrap().parts[&id("p")]
+                .revision
+                .clone()
+        };
+        let good = rev();
+        assert_eq!(good, "8151a13dd793fb1805c6c5086bffb6b2");
+        let conflict =
+            |x: u8| format!(r#"{{"conflicts": {{"/params/x": {{"ours": {x}, "theirs": 2}}}}}}"#);
+        let states = [
+            None,
+            Some("{".to_owned()),
+            Some("[".to_owned()),
+            Some(conflict(1)),
+            Some(conflict(3)),
+        ];
+        fs::write(parameters_path(root, &id("p")), r#"{"parameters": {}}"#).unwrap();
+        let with_parameters = rev();
+        for (at, readable) in [
+            (feature_path(root, &id("p"), &id("a")), &with_parameters),
+            (part_path(root, &id("p")), &with_parameters),
+            (parameters_path(root, &id("p")), &with_parameters),
+        ] {
+            let text = fs::read(&at).unwrap();
+            let mut seen = BTreeSet::from([readable.clone()]);
+            for state in &states {
+                match state {
+                    Some(t) => fs::write(&at, t).unwrap(),
+                    None => fs::remove_file(&at).unwrap(),
+                }
+                let now = rev();
+                assert_eq!(rev(), now);
+                assert!(seen.insert(now), "{}: {state:?}", at.display());
+            }
+            fs::write(&at, text).unwrap();
+            assert_eq!(rev(), *readable);
+        }
+        // An unlisted file doesn't define the part, read or not.
+        fs::write(root.join("parts/p/features/z.json"), "{").unwrap();
+        assert_eq!(rev(), with_parameters);
     }
 
     /// Lists an import feature `i` of `imports/bracket.step` as written
