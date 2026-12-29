@@ -1212,3 +1212,41 @@ fn grown_spline_cylinders_come_back() {
         grown_spline_cylinder_comes_back(r, d);
     }
 }
+
+/// #2320: a cone with a flat planed to its tip, its base circle whole, is
+/// written and read back as it was. Its rulings lie on the cone, so no
+/// tolerance grows, at a part's size and at a metre's.
+#[test]
+fn a_cone_planed_to_its_tip_comes_back() {
+    use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    for r in [0.01, 0.5] {
+        let (cone, _) = primitive::cone(OpKey(1), r, 2.0 * r, &Rigid::IDENTITY).unwrap();
+        let (block, _) =
+            primitive::block(OpKey(2), 4.0 * r, 8.0 * r, 4.0 * r, &Rigid::IDENTITY).unwrap();
+        for turn in [0.0, 2.0, 2.5, 4.0] {
+            let turned = |axis: Vector3, a: f64| Rigid::rotation(axis.normalize().unwrap(), a);
+            let place = Rigid::translation(Vector3::new(0.0, 0.0, 2.0 * r))
+                .then_after(&turned(Vector3::new(0.0, 0.0, 1.0), turn))
+                .then_after(&turned(Vector3::new(0.0, 1.0, 0.0), -0.3))
+                .then_after(&Rigid::translation(Vector3::new(0.0, -4.0 * r, -r)));
+            let (b, _) = boolean(
+                OpKey(3),
+                BooleanOp::Subtract,
+                &cone,
+                &[Tool {
+                    key: ToolKey(1),
+                    body: &block,
+                    place,
+                }],
+            )
+            .unwrap();
+            let again = back(&one(&b, &opts(LengthUnit::Meter)));
+            assert_eq!(again.counts(), b.counts(), "{r} {turn}");
+            assert_eq!(geometry(&again), geometry(&b), "{r} {turn}");
+            for e in again.edges() {
+                let t = again.edge(e).unwrap().tolerance.get();
+                assert!(t < 1.5e-8, "{r} {turn}: {t:e}");
+            }
+        }
+    }
+}
