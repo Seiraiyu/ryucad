@@ -948,6 +948,44 @@ fn notched_tray(t: f64, r: [f64; 4], notch: f64, sides: [bool; 4], returns: [boo
     b
 }
 
+/// #2282: a back flange whose end faces lie in the planes of the two side
+/// flanges' outer faces, 1 mm behind them, is no sharp corner: its bend's
+/// arcs end behind the side flanges, though their circles reach over them.
+#[test]
+fn a_flanges_ends_in_line_with_two_others_outer_faces_are_no_corners() {
+    let (px, py, t, r) = (0.1, 0.08, 0.0015, 0.0015);
+    let (y0, y1) = (0.0755, 0.0765);
+    let mut b = block(OpKey(1), px, py, t, &Rigid::IDENTITY).unwrap().0;
+    for (key, x) in [(20, -0.004), (21, px - 0.004)] {
+        let at = Rigid::translation(Vector3::new(x, y0, -t));
+        let cut = block(OpKey(key), 0.008, y1 - y0, 3.0 * t, &at).unwrap().0;
+        let tool = Tool {
+            key: ToolKey(key),
+            body: &cut,
+            place: Rigid::IDENTITY,
+        };
+        b = boolean(OpKey(key), BooleanOp::Subtract, &b, &[tool])
+            .unwrap()
+            .0;
+    }
+    let spec = |x, y, length| EdgeFlange {
+        length,
+        radius: r,
+        ..edge_flange(edge_at(&b, Point3::new(x, y, t)))
+    };
+    let specs = [
+        spec(px, 0.5 * y0, 0.028),
+        spec(0.0, 0.5 * y0, 0.028),
+        spec(0.5 * px, py, 0.048),
+    ];
+    let out = flanged(&b, &specs);
+    let m = model(&out);
+    assert_eq!((m.flanges.len(), m.bends.len()), (4, 3));
+    let u = unfold(K, &out, &m, &UnfoldSpec::all(Allowance::KFactor(0.44))).unwrap();
+    let (back, _) = refold(K, &u.body, &u.map, &RefoldSpec::default()).unwrap();
+    same_shape(&back, &out, 1e-9);
+}
+
 /// #2237: a corner notch's inner edge, where the end walls of two
 /// flanges' bends meet, unfolds with the plate though one of those walls
 /// runs on across a return's bend. The pattern is the plate less its
