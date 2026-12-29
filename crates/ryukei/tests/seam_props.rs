@@ -42,7 +42,9 @@ fn subtract(target: &Body, tools: &[&Body]) -> Option<Body> {
     match boolean(OpKey(9), BooleanOp::Subtract, target, &tools) {
         Ok((b, _)) => Some(b),
         Err(Error::InvalidBoolean(
-            BooleanError::NonManifold { .. } | BooleanError::Uncertain { .. },
+            BooleanError::NonManifold { .. }
+            | BooleanError::Uncertain { .. }
+            | BooleanError::AtConeTip { .. },
         )) => None,
         Err(e) => panic!("unexpected {e:?}"),
     }

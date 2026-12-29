@@ -259,6 +259,7 @@ pub fn tolerant_run(data: &[u8]) -> TolerantRun {
                 Err(
                     e @ Error::InvalidBoolean(
                         BooleanError::Uncertain { .. }
+                        | BooleanError::AtConeTip { .. }
                         | BooleanError::Unsupported { .. }
                         | BooleanError::NonManifold { .. }
                         | BooleanError::ToleranceTooLarge { .. },

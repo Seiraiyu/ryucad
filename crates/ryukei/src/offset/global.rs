@@ -190,10 +190,12 @@ pub(crate) fn global_in(
     let fail = |f: Fail| -> Error {
         match f {
             Fail::Inconsistent => Error::Topology(crate::TopologyError::Inconsistent),
-            Fail::Uncertain(a, _) | Fail::Unsupported(a, _) => OffsetError::Uncertain {
-                at: envelope.faces[a.face].name,
+            Fail::Uncertain(a, _) | Fail::Unsupported(a, _) | Fail::AtConeTip { cone: a, .. } => {
+                OffsetError::Uncertain {
+                    at: envelope.faces[a.face].name,
+                }
+                .into()
             }
-            .into(),
             Fail::NonManifold { faces, .. } => OffsetError::Uncertain {
                 at: faces
                     .first()
