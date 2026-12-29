@@ -268,9 +268,9 @@ fn key(b: &crate::rebuild::Built, pose: &Rigid, how: &How) -> String {
     h.finalize().to_hex().to_string()
 }
 
-/// `ryucad.section.1`: the caps' names, then the body.
+/// `ryucad.section.2`: the caps' names, then the body.
 fn encode(c: &Cut1) -> Vec<u8> {
-    let mut out = b"ryucad.section.1\n".to_vec();
+    let mut out = b"ryucad.section.2\n".to_vec();
     out.extend_from_slice(&(c.caps.len() as u32).to_le_bytes());
     for f in &c.caps {
         let n = c.built.body.face(*f).expect("a live face").name;
@@ -281,7 +281,8 @@ fn encode(c: &Cut1) -> Vec<u8> {
 }
 
 fn decode(bytes: &[u8], hash: &str, origins: &Arc<crate::rebuild::Origins>) -> Option<Cut1> {
-    let rest = bytes.strip_prefix(b"ryucad.section.1\n")?;
+    // 1 held cuts no one had checked (#2316): they are cut again.
+    let rest = bytes.strip_prefix(b"ryucad.section.2\n")?;
     let n = u32::from_le_bytes(rest.get(..4)?.try_into().ok()?) as usize;
     let names = rest.get(4..4 + 16 * n)?;
     let body = ryukei::codec::decode_body(rest.get(4 + 16 * n..)?).ok()?;
@@ -467,8 +468,45 @@ fn cut_one(
     }
 }
 
-/// A cut the kernel made, or why it couldn't.
-type Made = std::result::Result<(Body, Vec<FaceId>), ryukei::Error>;
+/// A cut the kernel made, or why there is none.
+type Made = std::result::Result<(Body, Vec<FaceId>), Refused>;
+
+/// Why a solid has no cut.
+enum Refused {
+    Kernel(ryukei::Error),
+    /// The kernel made one that fails its own check: never drawn (#2316).
+    Invalid(Vec<ryukei::check::Fault>),
+}
+
+/// `made`, unless its body fails the kernel's check, which a release
+/// build's boolean runs on its topology alone. As `rebuild::finish` does
+/// for a feature.
+fn sound(made: std::result::Result<(Body, Vec<FaceId>), ryukei::Error>) -> Made {
+    let (body, caps) = made.map_err(Refused::Kernel)?;
+    let faults = ryukei::check::check(&body);
+    if faults.is_empty() {
+        Ok((body, caps))
+    } else {
+        Err(Refused::Invalid(faults))
+    }
+}
+
+/// `drawing_view_failed` for a cut that fails the kernel's check.
+fn invalid_cut(plan: &super::Plan, faults: &[ryukei::check::Fault]) -> Error {
+    Error::new(
+        Code::DrawingViewFailed,
+        format!(
+            "view {} couldn't be cut: the kernel built an invalid body",
+            plan.key
+        ),
+    )
+    .with("view", plan.key.to_string())
+    .with("reason", "invalid_body")
+    .with(
+        "faults",
+        faults.iter().map(|x| format!("{x:?}")).collect::<Vec<_>>(),
+    )
+}
 
 /// Whether the solid named `name` (`<of>/<path…>/<founder>`) is under one
 /// of `paths`.
@@ -478,7 +516,8 @@ fn whole(name: &str, paths: &[String]) -> bool {
 }
 
 /// Each section plan's source cut, its caps beside it; a plan whose cut
-/// the kernel refuses has its error. A cancel stops it all.
+/// the kernel refuses, or makes an invalid body of, has its error. A
+/// cancel stops it all.
 pub(super) fn cut_all(session: &mut Session, plans: &mut [(super::Plan, Source)]) -> Result<()> {
     struct Job1 {
         plan: usize,
@@ -536,7 +575,7 @@ pub(super) fn cut_all(session: &mut Session, plans: &mut [(super::Plan, Source)]
             let (b, pose, _) = &src[j.solid];
             let reach = super::reach(src);
             let work = crate::work::work(&job);
-            Some(cut_one(b, pose, &c.how, c.normal, reach, &work))
+            Some(sound(cut_one(b, pose, &c.how, c.normal, reach, &work)))
         })
         .collect();
     for (n, m) in made.into_iter().enumerate() {
@@ -566,7 +605,14 @@ pub(super) fn cut_all(session: &mut Session, plans: &mut [(super::Plan, Source)]
                     .put(j.key.clone(), c.clone());
                 c
             }
-            Some(Err(e)) => {
+            Some(Err(Refused::Invalid(faults))) => {
+                let plan = &mut plans[j.plan].0;
+                if plan.failed.is_none() {
+                    plan.failed = Some(invalid_cut(plan, &faults));
+                }
+                continue;
+            }
+            Some(Err(Refused::Kernel(e))) => {
                 if let Some(c) = crate::work::stopped(&e, &job) {
                     return Err(c);
                 }
@@ -758,5 +804,68 @@ pub(super) fn caption(letter: &str, standard: crate::doc::drawing::Standard) -> 
     match standard {
         crate::doc::drawing::Standard::Asme => format!("SECTION {letter}-{letter}"),
         crate::doc::drawing::Standard::Iso => format!("{letter}-{letter}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ryukei::check::check;
+    use serde_json::json;
+
+    /// A 40 x 30 x 34.5 mm box cut across x, one vertex of which is off
+    /// its faces: the cut keeps it, and builds, but not a valid body.
+    #[test]
+    fn a_cut_the_kernel_made_invalid_fails_its_view() {
+        let views = json!({
+            "v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"},
+            "v2": {"type": "section", "sheet": "s1", "from": "v1", "label": "A",
+                   "cut": {"origin": ["20 mm", 0, 0], "normal": [1, 0, 0]}}
+        });
+        let (_dir, mut s) = crate::drawing::tests::drawn(40.0, 30.0, 34.5, views);
+        let part = Id::parse("p", "part").unwrap();
+        let file =
+            match &s.project().part(&part).unwrap().drawings[&Id::parse("d", "drawing").unwrap()] {
+                Ok(f) => f.clone(),
+                Err(e) => panic!("{e:?}"),
+            };
+        let angle = file
+            .standard_in(s.project().manifest.standard())
+            .projection();
+        let mut plans = super::super::plans(&mut s, &part, &file, angle).unwrap();
+        let at = plans
+            .iter()
+            .position(|(p, _)| matches!(p.extra, super::super::Extra::Section(_)))
+            .unwrap();
+        cut_all(&mut s, &mut plans).unwrap();
+        assert!(plans[at].0.failed.is_none(), "{:?}", plans[at].0.failed);
+
+        // The box again, with one coordinate of its file moved 1 um: the
+        // first that breaks a body the kernel still cuts.
+        let mut plans = super::super::plans(&mut s, &part, &file, angle).unwrap();
+        let (b, pose, _) = plans[at].1[0].clone();
+        let super::super::Extra::Section(c) = &plans[at].0.extra else {
+            unreachable!()
+        };
+        let good = ryukei::codec::encode_body(&b.body);
+        let broken = (0..good.len().saturating_sub(8))
+            .filter(|&i| good[i..i + 8] == 0.0345f64.to_le_bytes())
+            .find_map(|i| {
+                let mut bytes = good.clone();
+                bytes[i..i + 8].copy_from_slice(&0.034501f64.to_le_bytes());
+                let mut built = (*b).clone();
+                built.body = ryukei::codec::decode_body(&bytes).ok()?;
+                built.hash = "broken".into();
+                let work = ryukei::work::Work::unlimited();
+                let (cut, _) = cut_one(&built, &pose, &c.how, c.normal, 1.0, &work).ok()?;
+                (!check(&cut).is_empty()).then(|| Arc::new(built))
+            })
+            .expect("a cut that builds and fails its check");
+        plans[at].1[0].0 = broken;
+        cut_all(&mut s, &mut plans).unwrap();
+        let e = plans[at].0.failed.clone().expect("the view failed");
+        assert_eq!(e.code, Code::DrawingViewFailed);
+        assert_eq!(e.details["reason"], "invalid_body");
+        assert!(!e.details["faults"].as_array().unwrap().is_empty(), "{e:?}");
     }
 }
