@@ -954,3 +954,36 @@ fn a_part_of_two_solids_packages_for_print_and_machining() {
     assert_eq!(json!(e.code), json!("manufacture_not_sheet"), "{e:?}");
     assert_eq!(e.details["reason"], json!("several_solids"));
 }
+
+/// #2246: a flange that no longer builds fails the package's DXF as it
+/// always failed its STEP, each naming it, under the code it had.
+#[test]
+fn a_sheet_package_refuses_a_failing_flange_in_every_file() {
+    let (_dir, mut s) = project();
+    bracket(&mut s);
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "bracket", "id": "f", "setback": "5 mm"}),
+    );
+    let sheet = ryucad::manufacture::Ask {
+        process: Some("sheet_metal".into()),
+        ..ask("bracket", "jlccnc")
+    };
+    let e = ryucad::manufacture::build(&mut s, &sheet, "0.0.0").unwrap_err();
+    assert_eq!(json!(e.code), json!("package_failed"), "{e:?}");
+    let failed: Vec<(&Value, &Value)> = e.details["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (&f["file"], &f["code"]))
+        .collect();
+    let refused = json!("export_failed");
+    assert_eq!(
+        failed,
+        [
+            (&json!("200-0001.step"), &refused),
+            (&json!("200-0001-flat.dxf"), &refused)
+        ]
+    );
+}

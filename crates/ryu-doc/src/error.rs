@@ -306,7 +306,8 @@ pub enum Code {
     /// reason and the STEP instances involved are in the details.
     ImportFailed,
     /// An export of a part or assembly some feature of which fails, at
-    /// any depth. The failing features are in the details.
+    /// any depth, or a flat pattern of a solid one is missing from. The
+    /// failing features are in the details.
     ExportFailed,
     /// An export of a body STEP can't describe: a face that can't be cut
     /// open along seams. The face is in the details.

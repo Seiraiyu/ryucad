@@ -104,10 +104,13 @@ fn options(ui: &mut egui::Ui, c: &mut Choices, sheet: bool, drawing: bool) -> bo
             }
         }
     }
-    ui.label("");
-    ui.checkbox(&mut c.skip_failing, "Skip failing features")
-        .on_hover_text("Write what builds, leaving out what failing features would have made.");
-    ui.end_row();
+    // A flat is never written without what a failing feature makes (#2246).
+    if c.format != Format::Dxf {
+        ui.label("");
+        ui.checkbox(&mut c.skip_failing, "Skip failing features")
+            .on_hover_text("Write what builds, leaving out what failing features would have made.");
+        ui.end_row();
+    }
     changed
 }
 
@@ -121,7 +124,9 @@ fn outcome(ui: &mut egui::Ui, e: &Export, ws: &Workspace) -> Option<Vec<String>>
             for f in failing(&err.details["failing"]) {
                 ui.label(f);
             }
-            ui.label("Tick Skip failing features to write what builds.");
+            if e.choices.format != Format::Dxf {
+                ui.label("Tick Skip failing features to write what builds.");
+            }
         }
         for f in &e.faults {
             ui.horizontal(|ui| {

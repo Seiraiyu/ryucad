@@ -5,9 +5,10 @@
 //! (`kink_case`, #1786), one that is 8 modulo 16 as an end across a
 //! smooth run (`run_case`, #1786), one that is 16 modulo 32 as a gusset's
 //! capped trims (`gusset_case`, #1816), one that is 32 modulo 64 as a
-//! fillet past half an ellipse's curvature (`pipe_band_case`, #1835), and
-//! one that is 0 modulo 64 as a case on the body as it is made
-//! (`blend_case`). Every result must
+//! fillet past half an ellipse's curvature (`pipe_band_case`, #1835), one
+//! that is 64 modulo 128 as a fillet at its arcs' own radius
+//! (`still_case`, #1826), and one that is 0 modulo 128 as a case on the
+//! body as it is made (`blend_case`). Every result must
 //! be a typed refusal ([`Error::InvalidBlend`]), or a body that passes the
 //! checker, doesn't cross or overlap itself, and meshes with no faults.
 //! The blend, its checks and its mesh share one
@@ -25,6 +26,7 @@ use ryukei::mesh::{MeshParams, check_mesh, tessellate_with};
 use ryukei::name::OpKey;
 use ryukei_testkit::blend_bytes::{
     band_case, blend_case, gusset_case, kink_case, pipe_band_case, run_case, spline_case,
+    still_case,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -38,6 +40,7 @@ fuzz_target!(|data: &[u8]| {
         _ if first % 16 == 8 => run_case(rest),
         _ if first % 32 == 16 => gusset_case(rest),
         _ if first % 64 == 32 => pipe_band_case(rest),
+        _ if first % 128 == 64 => still_case(rest),
         _ => blend_case(rest),
     };
     let Some(case) = case else {

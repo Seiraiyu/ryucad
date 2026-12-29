@@ -379,18 +379,22 @@ pub fn bent(read: &Value) -> bool {
 
 /// A sheet's summary: thickness, bend count, each bend's inside radius
 /// and angle, and the flat's box (`flat.get`); none for a part the
-/// recognizer reads no sheet.
+/// recognizer reads no sheet. No box for a flat a failing feature is
+/// missing from: the package's own STEP and DXF refuse it, each named.
 pub fn sheet(session: &mut Session, part: &Id, rev: &Revision) -> Result<Option<Value>> {
     let Ok(r) = sheet_read(session, part, rev)? else {
         return Ok(None);
     };
-    let flat = crate::sheet_metal::flat::get(
+    let flat = match crate::sheet_metal::flat::get(
         session,
         part.as_str(),
         None,
         rev.rev(),
         &crate::sheet_metal::flat::Options::default(),
-    )?;
+    ) {
+        Err(e) if e.code == Code::ExportFailed => Value::Null,
+        flat => flat?,
+    };
     let m = |v: &Value| v.as_f64().map(mm);
     let bends: Vec<Value> = r["bends"]
         .as_array()

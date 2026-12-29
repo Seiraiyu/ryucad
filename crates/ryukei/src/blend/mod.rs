@@ -38,6 +38,7 @@ mod rail;
 mod spec;
 pub(crate) mod spine;
 mod stage;
+mod still;
 mod trim;
 
 use crate::name::Derive;

@@ -237,6 +237,13 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
             });
         }
     }
+    for (o, bend) in bends.iter().zip(&model.bends) {
+        if o.length.is_some()
+            && let Some(&face) = beside_end(b, bend)?.first()
+        {
+            return Err(SheetMetalError::BendBlocked { bend: o.name, face });
+        }
+    }
     Ok(Plan {
         bends,
         motions,
@@ -244,6 +251,65 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
         fixed,
         region,
     })
+}
+
+/// The walls square to a bend's axis that face back into the bend, by
+/// name: material past the bend's end, welded to it where the bend is
+/// still inside the sheet (what a chamfer or a notch shallower than the
+/// bend leaves there, #2243). Unfolding would have to tear it. Along such
+/// a wall's edge on one of the bend's cylinders, the cylinder's face runs
+/// off on the side the wall faces; from a bend's own end it runs off
+/// behind. Both directions are along the axis, so their product is ±1.
+fn beside_end(b: &Body, bend: &super::Bend) -> Result<Vec<Name>, SheetMetalError> {
+    let mut found = std::collections::BTreeSet::new();
+    for &n in &bend.walls {
+        let w = face_named(b, n)?;
+        let Some(wall) = shape::flat(b, w) else {
+            continue;
+        };
+        if !shape::parallel(wall.normal, bend.axis.z(), ANGULAR_RESOLUTION) {
+            continue;
+        }
+        for &c in bend.inner.iter().chain(&bend.outer) {
+            let c = face_named(b, c)?;
+            let faces_it = shape::fins_of(b, c).into_iter().any(|fin| {
+                let e = b.fins[fin].edge;
+                shape::across(b, e, c) == Some(w)
+                    && into_face(b, fin).is_some_and(|d| d.dot(wall.normal.get()) > 0.5)
+            });
+            if faces_it {
+                found.insert(n);
+            }
+        }
+    }
+    Ok(found.into_iter().collect())
+}
+
+/// Every bend end an unfold would refuse as
+/// [`SheetMetalError::BendBlocked`] for material beside it, which names
+/// only the first: the bend and the wall facing back into it.
+pub fn blocked_ends(body: &Body, model: &SheetModel) -> Result<Vec<(Name, Name)>, Error> {
+    let mut out = Vec::new();
+    for bend in &model.bends {
+        out.extend(beside_end(body, bend)?.into_iter().map(|w| (bend.name, w)));
+    }
+    Ok(out)
+}
+
+/// The way into a cylinder's face from the middle of one of its fins: a
+/// loop runs with its face on its left, seen from outside the body.
+fn into_face(b: &Body, fin: crate::topo::FinId) -> Option<crate::geom::Vector3> {
+    let fin = &b.fins[fin];
+    let round = shape::round(b, b.loops[fin.loop_].face)?;
+    let edge = &b.edges[fin.edge];
+    let [t0, t1] = edge.interval;
+    let at = b.curves[edge.curve].eval(0.5 * (t0 + t1));
+    let l = round.frame.to_local(at.point);
+    let out = round.frame.radial(crate::geom::polar_angle(l.y, l.x));
+    let along = at.d1.normalize()?.get();
+    let left = out.cross(along);
+    let flipped = (round.sense == Sense::Reversed) != (fin.sense == Sense::Reversed);
+    Some(if flipped { -left } else { left })
 }
 
 impl Plan {
@@ -309,25 +375,42 @@ impl Plan {
         self.beside_every(b, e, &walls).ok_or(at)
     }
 
-    /// The flange an edge between walls of different bends moves with:
-    /// one every such bend joins, the edge lying at or past each bend's
-    /// line on that flange's side, where the strip's map is the flange's
-    /// motion. A tab's bend end wall meeting another bend's end wall, at
-    /// the web they share, is such an edge (#1465).
+    /// The flange an edge between walls of different bends moves with.
+    /// Every such bend joining it has the edge at or past its line on that
+    /// flange's side, where the strip's map is the flange's motion: a
+    /// tab's bend end wall meeting another bend's end wall, at the web
+    /// they share, is such an edge (#1465). A wall may run on across bends
+    /// that don't join it (a flange's return, #2237); they say nothing
+    /// about the edge, which must then be the flange's by its ends
+    /// ([`shape::ends_meet`]). A bend left folded moves as one with both
+    /// its flanges, so the edge may lie anywhere along it, and its faces
+    /// are as good as theirs (#2249).
     fn beside_every(&self, b: &Body, e: EdgeId, walls: &[&Vec<usize>]) -> Option<Map> {
         let ks: std::collections::BTreeSet<usize> =
             walls.iter().flat_map(|w| w.iter().copied()).collect();
         let ends = |k: usize| [self.bends[k].near, self.bends[k].far];
-        let first = *ks.iter().next()?;
         let eps = shape::edge_tolerance(b, e) + crate::tol::LINEAR_RESOLUTION;
         let [p0, p1] = shape::ends(b, e);
         let points = [p0, shape::middle(b, e), p1];
-        'flange: for f in ends(first) {
-            for &k in &ks {
+        let mut tried = std::collections::BTreeSet::new();
+        'flange: for f in ks.iter().flat_map(|&k| ends(k)) {
+            if !tried.insert(f) {
+                continue;
+            }
+            let joining = ks.iter().filter(|&&k| ends(k).contains(&f));
+            let folded = |k: usize| self.bends[k].length.is_none();
+            let owned = || {
+                shape::ends_meet(b, e, |g| match &self.region[&g] {
+                    Region::Flange(i) => *i == f,
+                    Region::Bend { k, .. } => folded(*k) && ends(*k).contains(&f),
+                    Region::Wall(_) => false,
+                })
+            };
+            if joining.clone().count() < ks.len() && !owned() {
+                continue;
+            }
+            for &k in joining.filter(|&&k| !folded(k)) {
                 let o = &self.bends[k];
-                if !ends(k).contains(&f) {
-                    continue 'flange;
-                }
                 for &p in &points {
                     let l = o.axis.to_local(p);
                     let rho = crate::math::hypot(l.x, l.y);

@@ -184,6 +184,7 @@ pub(crate) fn partial(
         edges,
         carrier,
         spine: None,
+        ball: None,
         faces,
         sides: [0, 1],
         rails: [rails[0].clone(), rails[1].clone()],
