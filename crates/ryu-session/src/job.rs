@@ -44,6 +44,8 @@ pub enum Phase {
     /// Running a testbench's analyses (ryueda's `sim.run`), an analysis
     /// a step.
     Simulate,
+    /// Running a batch's ops (ryueda's `batch`), an op a step.
+    Batch,
 }
 
 /// What a request asked of its job: `progress` and `token`, taken out of
@@ -434,6 +436,7 @@ mod tests {
     #[test]
     fn a_simulation_is_a_phase_of_its_own() {
         assert_eq!(json!(Phase::Simulate), json!("simulate"));
+        assert_eq!(json!(Phase::Batch), json!("batch"));
     }
 
     #[test]

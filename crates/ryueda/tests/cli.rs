@@ -1898,12 +1898,12 @@ fn a_batch_is_judged_on_its_end_state() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_batch_and_writes_nothing() {
-    use std::io::Write;
+    use std::io::{BufRead, Read, Write};
     let p = Pair::breakout();
     let before = ryueda_files(&p.daemon.join("board"));
     let mut child = ryueda_std(&p.run)
         .current_dir(p.daemon.join("board"))
-        .args(["batch", "-"])
+        .args(["batch", "-", "--progress"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1919,18 +1919,81 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
         .unwrap();
     }
     drop(stdin);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Both pipes are read as they fill, so the child never waits on one:
+    // a batch that says nothing ends, and fails here.
+    let mut answer = child.stdout.take().unwrap();
+    let answer = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        answer.read_to_end(&mut all).unwrap();
+        all
+    });
+    // The first progress line says the batch runs, its Ctrl-C handler set
+    // before it was sent (#2135); a fixed wait raced a loaded machine.
+    let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(line.starts_with("batch: "), "no progress first: {line:?}");
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.code().is_some(), "killed by the signal: {out:?}");
+    let rest = std::thread::spawn(move || {
+        let mut rest = String::new();
+        said.read_to_string(&mut rest).unwrap();
+        rest
+    });
+    let mut out = child.wait_with_output().unwrap();
+    out.stdout = answer.join().unwrap();
+    let rest = rest.join().unwrap();
+    assert!(
+        out.status.code().is_some(),
+        "killed by the signal: {out:?} {rest}"
+    );
     let (code, v) = parse(out, &p.daemon);
-    if code == 0 {
-        eprintln!("skipped: the batch finished before the interrupt");
-        return;
-    }
     assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
     assert_eq!(code, 4, "{v}");
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// `batch --progress` says which op it is at (#2135), through a daemon and
+/// in process; without it, nothing.
+#[test]
+fn a_batch_says_its_progress_when_asked() {
+    use std::io::Write;
+    let p = Pair::breakout();
+    for (at, daemon) in [(&p.daemon, true), (&p.direct, false)] {
+        for asked in [true, false] {
+            let mut cmd = ryueda_std(&p.run);
+            cmd.current_dir(at.join("board"))
+                .args(["batch", "-", "--dry-run"]);
+            if asked {
+                cmd.arg("--progress");
+            }
+            if !daemon {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            for i in 0..3 {
+                writeln!(
+                    stdin,
+                    r#"{{"method":"net.add","params":{{"block":"breakout","name":"P{i}","id":"p{i}"}}}}"#
+                )
+                .unwrap();
+            }
+            drop(stdin);
+            let out = child.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                said.contains("batch: 0/3 ops (net.add)"),
+                asked,
+                "daemon {daemon}, asked {asked}: {said:?}"
+            );
+        }
+    }
 }
 
 /// ryueda 15.B: the hidden `--print-request` prints a command's request
