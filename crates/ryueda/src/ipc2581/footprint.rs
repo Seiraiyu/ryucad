@@ -419,7 +419,14 @@ fn shape_of_contour(c: &Contour, drill: i64, holes: &mut usize) -> Option<(PadSh
 /// pad is, so the pad goes there and not on the package's origin.
 fn outline_centre(c: &Contour) -> Point {
     let o = &c.outer;
-    let mut centres = o.steps.iter().map(|s| match *s {
+    // A line to where it already is draws nothing (Zuken ends each full
+    // arc with one, #2118); an arc to its own start is a whole circle.
+    let mut from = o.start;
+    let drawn = o.steps.iter().filter(|s| {
+        let here = std::mem::replace(&mut from, s.to());
+        !matches!(s, Step::Line(to) if *to == here)
+    });
+    let mut centres = drawn.map(|s| match *s {
         Step::Arc { center, .. } => Some(center),
         Step::Line(_) => None,
     });
@@ -1081,5 +1088,65 @@ mod tests {
             let r = (r2 as u128).isqrt() as i64;
             (r - 787_400).abs() <= 1_000
         }));
+    }
+
+    /// Pin 2 of J1 drawn by this outline alone, its land pad away: its
+    /// pad's place and its custom outline's points.
+    fn outlined(outline: &str) -> (Point, Vec<Point>) {
+        let doc = samples::step_doc()
+            .replace(
+                r#"<LandPattern><Pad><PinRef pin="2"/><Xform rotation="180.000"/><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="RECTCENTER_1"/></Pad></LandPattern>"#,
+                "",
+            )
+            .replace(
+                r#"<Pin number="2" type="THRU" electricalType="ELECTRICAL"><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin>"#,
+                &format!(
+                    r#"<Pin number="2" type="SURFACE" electricalType="ELECTRICAL"><Location x="0" y="0"/><Outline><Polygon>{outline}</Polygon><LineDesc lineEnd="ROUND" lineWidth="0"/></Outline></Pin>"#
+                ),
+            );
+        let (f, _) = fps(&parse(&doc).unwrap());
+        let p2 = f["ELECTROMECH"]
+            .footprint
+            .pads
+            .values()
+            .find(|p| p.number.as_deref() == Some("2"))
+            .unwrap();
+        let PadShape::Custom { primitives, .. } = &p2.shape else {
+            panic!("{:?}", p2.shape)
+        };
+        let Shape::Polygon { points, .. } = &primitives[0] else {
+            panic!()
+        };
+        (p2.at, points.clone())
+    }
+
+    #[test]
+    fn a_line_of_no_length_doesnt_move_a_round_pad_to_its_rim() {
+        // Zuken's T4 closes each ball's one full arc with a line to the
+        // point it is already at (#2118): 2,194 pads sat a radius off,
+        // their anchor circles over the rim.
+        let (at, points) = outlined(
+            r#"<PolyBegin x="0.431" y="0"/><PolyStepCurve x="0.431" y="0" centerX="0.4" centerY="0" clockwise="true"/><PolyStepSegment x="0.431" y="0"/>"#,
+        );
+        assert_eq!(at, [10_160_000, 0], "the arc's centre");
+        // One radius (0.031 in) each way, and no further.
+        for axis in 0..2 {
+            let far = |s: i64| points.iter().map(|p| s * p[axis]).max().unwrap();
+            assert!((far(1) - 787_400).abs() <= 1_000, "{points:?}");
+            assert!((far(-1) - 787_400).abs() <= 1_000, "{points:?}");
+        }
+    }
+
+    #[test]
+    fn an_outline_of_straight_edges_is_a_pad_at_its_middle() {
+        let (at, points) = outlined(
+            r#"<PolyBegin x="0.4" y="0"/><PolyStepSegment x="0.5" y="0"/><PolyStepSegment x="0.5" y="0.2"/><PolyStepSegment x="0.4" y="0.2"/><PolyStepSegment x="0.4" y="0"/><PolyStepSegment x="0.4" y="0"/>"#,
+        );
+        assert_eq!(at, [11_430_000, 2_540_000]);
+        assert!(
+            points
+                .iter()
+                .all(|p| p[0].abs() <= 1_270_000 && p[1].abs() <= 2_540_000)
+        );
     }
 }
