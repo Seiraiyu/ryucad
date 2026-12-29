@@ -257,7 +257,8 @@ pub enum TypeName {
     Enum,
 }
 
-/// The properties ryupdm understands, which a project can't redeclare.
+/// The properties ryupdm understands. A project can't newly declare one;
+/// one it declared before we added it stays its own ([`LATER`]).
 pub const CORE: [&str; 8] = [
     "number",
     "name",
@@ -268,6 +269,12 @@ pub const CORE: [&str; 8] = [
     "amount",
     "role",
 ];
+
+/// The core properties added after projects could declare their own
+/// (#2261). A project that declares one of these names keeps its own
+/// meaning of it, everywhere: ours is hidden there ([`Config::is_core`]).
+/// A core property added from now on goes here too.
+pub const LATER: [&str; 2] = ["amount", "role"];
 
 /// What a part is to the product (ryucad 52.E, #1622 #1655): `product`
 /// unless written, or `reference`, geometry placed for fit, interference
@@ -337,6 +344,16 @@ pub fn property_name(name: &str, at: &str) -> Result<()> {
         .with("pointer", at));
     }
     Ok(())
+}
+
+/// [`property_name`] for a command that declares `name` in `config`: a name
+/// the project already declares may be declared again, a [`LATER`] core
+/// one included.
+pub fn declare_name(config: &Config, name: &str, at: &str) -> Result<()> {
+    if config.properties.contains_key(name) {
+        return Ok(());
+    }
+    property_name(name, at)
 }
 
 /// A part number pattern: matched against the whole number.
@@ -625,15 +642,22 @@ impl Default for Config {
 }
 
 impl Config {
-    /// The declaration of `name`: core or custom.
+    /// Whether `name` is ryupdm's own property here: a core one the project
+    /// doesn't declare itself (#2261).
+    pub fn is_core(&self, name: &str) -> bool {
+        CORE.contains(&name) && !self.properties.contains_key(name)
+    }
+
+    /// The declaration of `name`: the project's own, else the core one.
     pub fn decl(&self, name: &str) -> Option<Decl> {
-        core(name).or_else(|| self.properties.get(name).cloned())
+        self.properties.get(name).cloned().or_else(|| core(name))
     }
 
     /// Every property, core first in their fixed order, then the custom
     /// ones by name.
     pub fn decls(&self) -> Vec<(String, Decl)> {
         CORE.iter()
+            .filter(|n| self.is_core(n))
             .map(|n| ((*n).to_owned(), core(n).expect("a core property")))
             .chain(self.properties.iter().map(|(n, d)| (n.clone(), d.clone())))
             .collect()
@@ -850,7 +874,10 @@ impl Config {
                 .ok_or_else(|| invalid("/properties", "properties must be an object"))?;
             for (name, d) in map {
                 let at = format!("/properties/{name}");
-                property_name(name, &at)?;
+                // Declared before we made it core, it stays the project's.
+                if !LATER.contains(&name.as_str()) {
+                    property_name(name, &at)?;
+                }
                 c.properties.insert(name.clone(), Decl::from_json(d, &at)?);
             }
         }
@@ -1238,6 +1265,40 @@ mod tests {
         assert!(c.decl("number").unwrap().required);
         assert!(!c.decl("description").unwrap().revising);
         assert_eq!(c.decl("nothing"), None);
+    }
+
+    /// #2261: a core property added after the first six goes in [`LATER`],
+    /// or projects that declared the name before stop reading.
+    #[test]
+    fn a_core_property_added_later_yields_to_a_projects_own() {
+        let first: Vec<&str> = CORE.into_iter().filter(|n| !LATER.contains(n)).collect();
+        assert_eq!(
+            first,
+            [
+                "number",
+                "name",
+                "description",
+                "material",
+                "uom",
+                "make_buy"
+            ]
+        );
+        assert!(LATER.iter().all(|n| CORE.contains(n)));
+        let of = |name: &str| {
+            Config::from_json(&json!({"format": 1, "kind": KIND,
+                                      "properties": {name: {"type": "string"}}}))
+        };
+        for name in LATER {
+            let c = of(name).unwrap();
+            assert_eq!(c.to_json()["properties"][name]["type"], "string");
+            // A command doesn't newly declare one; it may change one there.
+            let e = declare_name(&Config::default(), name, "/x").unwrap_err();
+            assert_eq!(e.code, Code::PropertyInvalid);
+            declare_name(&c, name, "/x").unwrap();
+        }
+        for name in first {
+            assert_eq!(of(name).unwrap_err().code, Code::PropertyInvalid);
+        }
     }
 
     #[test]

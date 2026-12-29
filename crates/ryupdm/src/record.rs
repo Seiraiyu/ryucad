@@ -423,6 +423,26 @@ impl Record {
     }
 }
 
+/// Whether `bytes` are the record Git holds as `blob`, once CRLF line
+/// endings are read as LF: whether a file is still the official record.
+pub fn is_blob(bytes: &[u8], blob: gix::ObjectId) -> bool {
+    let same = |b: &[u8]| {
+        gix::objs::compute_hash(blob.kind(), gix::objs::Kind::Blob, b).is_ok_and(|h| h == blob)
+    };
+    same(bytes) || same(&lf(bytes))
+}
+
+/// `bytes` with CRLF line endings as LF.
+pub(crate) fn lf(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for (i, c) in bytes.iter().enumerate() {
+        if *c != b'\r' || bytes.get(i + 1) != Some(&b'\n') {
+            out.push(*c);
+        }
+    }
+    out
+}
+
 /// The revising properties `props` sets under `config`: what a release
 /// pins.
 pub fn revising(config: &Config, props: &Properties) -> BTreeMap<String, Value> {
@@ -825,6 +845,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))
                 .collect(),
+            ..Properties::default()
         };
         let c = "c".repeat(64);
         let same = props(&[
@@ -852,5 +873,16 @@ mod tests {
             revising(&loose, &same),
             [("number".to_owned(), json!("100-0042"))].into()
         );
+    }
+
+    #[test]
+    fn a_file_is_the_blob_whatever_its_line_endings() {
+        let kind = gix::hash::Kind::Sha1;
+        let blob =
+            gix::objs::compute_hash(kind, gix::objs::Kind::Blob, b"{\n  \"a\": 1\n}\n").unwrap();
+        assert!(is_blob(b"{\n  \"a\": 1\n}\n", blob));
+        assert!(is_blob(b"{\r\n  \"a\": 1\r\n}\r\n", blob));
+        assert!(!is_blob(b"{\n  \"a\": 2\n}\n", blob));
+        assert!(!is_blob(b"{\r  \"a\": 1\r}\r", blob));
     }
 }

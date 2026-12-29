@@ -150,6 +150,53 @@ fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<V
     }
 }
 
+/// [`crate::rebuild::failed_warning`] for each feature of part `pid` that
+/// fails now and didn't as `before`, the part before the write, and for
+/// `fid`, the feature written, whenever it fails (#2254). Nothing for a
+/// mate `said` already warns of, nor in a batch, whose own rebuild says it
+/// once at its end. `before` is rebuilt only when something fails, over
+/// the session's results; the rebuild after the write is kept for the next
+/// read.
+fn newly_failing(
+    session: &mut Session,
+    before: Part,
+    fid: &Id,
+    write: &str,
+    said: &[Value],
+) -> Vec<Value> {
+    if session.defers_solves() {
+        return Vec::new();
+    }
+    let pid = before.id.clone();
+    let Ok(now) = session.rebuilt(&pid) else {
+        return Vec::new();
+    };
+    let mut fails = now.failing();
+    fails.retain(|(f, _)| {
+        !said.iter().any(|w| {
+            w["code"] == "mate_failing" && w["part"] == *pid.as_str() && w["feature"] == *f.as_str()
+        })
+    });
+    if fails.iter().any(|(f, _)| f != fid)
+        && let Ok(was) = session.rebuilt_as(before)
+    {
+        let was = was.failing();
+        fails.retain(|(f, _)| f == fid || !was.iter().any(|(w, _)| w == f));
+    }
+    fails
+        .iter()
+        .map(|(f, e)| {
+            crate::rebuild::failed_warning(
+                &json!(pid),
+                &json!(f),
+                &json!(e),
+                &format!("fails after this {write}"),
+                &format!("the {write}"),
+            )
+        })
+        .collect()
+}
+
 /// Refuses writing feature `fid` (`f`) at `list` of part `pid` when it
 /// would change nothing at all (#1944, design 1685): `operation_no_effect`
 /// with each skipped tool's warning in `skipped`. An `edit` of a feature
@@ -348,6 +395,7 @@ pub(crate) fn feature_add(
         return dry(session, &pid, &fid, &f);
     }
     let assemblies = crate::mate::current(session, &pid)?;
+    let before = session.project().part(&pid)?.clone();
     save(session, &pid, &[(&fid, &f)], list)?;
     let assemblies = crate::mate::keep_current(session, &assemblies)?;
     let saved = session.project().part(&pid)?;
@@ -364,6 +412,7 @@ pub(crate) fn feature_add(
         v["frame"] = frame;
     }
     followed.extend(no_effect_of(session, &pid, &fid, &f));
+    followed.extend(newly_failing(session, before, &fid, "add", &[]));
     if !followed.is_empty() {
         v["warnings"] = json!(followed);
     }
@@ -532,6 +581,7 @@ pub(crate) fn feature_edit(
     }
     let before = crate::sketch::current(session, &pid)?;
     let assemblies = crate::mate::current(session, &pid)?;
+    let was = session.project().part(&pid)?.clone();
     save(session, &pid, &[(&fid, &f)], list)?;
     let sketches = crate::sketch::keep_current(session, &pid, &before)?;
     let assemblies = crate::mate::keep_current(session, &assemblies)?;
@@ -542,6 +592,8 @@ pub(crate) fn feature_edit(
     let mut warnings = crate::mate::failing_warnings(session, &reached, "");
     warnings.extend(followed);
     warnings.extend(no_effect_of(session, &pid, &fid, &f));
+    let failing = newly_failing(session, was, &fid, "edit", &warnings);
+    warnings.extend(failing);
     let saved = session.project().part(&pid)?;
     let revision = &saved.revision;
     let mut v = json!({"feature": feature_report(saved, session.project().manifest.default_unit, &fid, &f), "revision": revision});

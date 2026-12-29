@@ -266,8 +266,28 @@ pub fn of_for<P: Product>(
             changes: Vec::new(),
         };
     }
-    let changes = match (P::content(src, part), props::read_for::<P>(src, part)) {
-        (Ok(content), Ok(p)) => release.changes(&content, config, &p),
+    // By the rule the official record was written under (#2266); today's
+    // when this file isn't the official record, or a shallow clone can't
+    // say that it is.
+    let old_rule = releases
+        .official
+        .get(&latest.path)
+        .is_some_and(|o| !o.shallow && crate::record::is_blob(&latest.bytes, o.blob));
+    let judged = if old_rule {
+        P::judged(src, part, release)
+    } else {
+        P::content(src, part).map(crate::product::Judged::today)
+    };
+    let changes = match (judged, props::read_for::<P>(src, part)) {
+        (Ok(j), Ok(p)) => {
+            let mut c = release.changes(&j.content, config, &p);
+            // What the old rule left out was never released: the part is
+            // work towards its next revision, or it could never have one.
+            if j.left_out && c.first().is_none_or(|x| x != "content") {
+                c.insert(0, "content".to_owned());
+            }
+            c
+        }
         // A part that can't be read isn't what was released.
         _ => vec!["content".to_owned()],
     };
@@ -433,6 +453,43 @@ pub(crate) mod tests {
         let ab = official(&["releases/p/A.json", "releases/p/B.json"]);
         assert_eq!(text(&f, &ab), "released B");
         assert_eq!(derive(&f, &id("p"), &ab).next.as_deref(), Some("C"));
+    }
+
+    /// #2261: a release cut by a build that had no core `role`, of a part
+    /// setting the project's own, is still that release; the record is as
+    /// that build wrote it.
+    #[test]
+    fn a_release_pinning_the_projects_own_role_is_still_it() {
+        let mut f = project();
+        let mut put = |p: &str, v: Value| {
+            f.insert(p.to_owned(), canonical::to_string(&v).into_bytes());
+        };
+        put(
+            "ryupdm.json",
+            json!({"format": 1, "kind": "ryupdm.config", "properties": {"role": {"type": "string"}}}),
+        );
+        put(
+            "parts/p/properties.json",
+            json!({"format": 1, "kind": "ryupdm.properties", "number": "100", "role": "bracket"}),
+        );
+        let mut r = release_now(&f, "A", None).to_json();
+        r["properties"] = json!({"number": "100", "role": "bracket"});
+        let bytes = canonical::to_string(&r).into_bytes();
+        f.insert("releases/p/A.json".into(), bytes.clone());
+        let a = official(&["releases/p/A.json"]);
+        assert_eq!(text(&f, &a), "released A");
+        // Cut again now, it is the same record, byte for byte.
+        let again = release_now(&f, "A", None).to_json();
+        assert_eq!(canonical::to_string(&again).into_bytes(), bytes);
+        // Its value revises, as the project declared.
+        f.insert(
+            "parts/p/properties.json".into(),
+            canonical::to_string(
+                &json!({"format": 1, "kind": "ryupdm.properties", "number": "100", "role": "clip"}),
+            )
+            .into_bytes(),
+        );
+        assert_eq!(derive(&f, &id("p"), &a).changes, ["role"]);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use super::{NAME, PDM_CONFIG, check_revision, revision, write};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::session::Session;
-use ryupdm::config::{CORE, Config, Decl, Pattern, Scheme, branch_name, property_name};
+use ryupdm::config::{CORE, Config, Decl, Pattern, Scheme, branch_name, declare_name};
 use ryupdm::props::Pdm;
 use serde_json::{Map, Value, json};
 
@@ -56,6 +56,7 @@ pub fn config(session: &Session) -> Result<Value> {
     let c = Config::read_in(&files, NAME)?;
     let core: Map<String, Value> = CORE
         .iter()
+        .filter(|n| c.is_core(n))
         .map(|n| {
             (
                 (*n).to_owned(),
@@ -264,9 +265,10 @@ pub fn configure(session: &mut Session, change: Change, expected: Option<&str>) 
                 )
                 .with("property", name));
             }
+            ryupdm::props::removable::<crate::Eda>(&files, name)?;
             continue;
         }
-        property_name(name, &at)?;
+        declare_name(&c, name, &at)?;
         c.properties.insert(name.clone(), Decl::from_json(v, &at)?);
     }
     if let Some(a) = &change.approvals {
@@ -382,7 +384,7 @@ pub fn get(session: &mut Session, part: &str) -> Result<Value> {
         .decls()
         .into_iter()
         .map(|(name, decl)| {
-            let mut v = json!({"name": name, "core": CORE.contains(&name.as_str()),
+            let mut v = json!({"name": name, "core": c.is_core(&name),
                                "declaration": decl.to_json(), "faults": faults_of(&name)});
             if let Some((x, from)) = shown(&name) {
                 v["value"] = x;
@@ -432,11 +434,11 @@ pub fn set(
             "give at least one property: NAME=VALUE, or NAME= to clear it",
         ));
     }
-    if values.get("role").is_some_and(|v| !v.is_null()) {
-        return Err(super::role_unsupported(&id));
-    }
     let mut files = session.snapshot();
     let c = Config::read_in(&files, NAME)?;
+    if c.is_core("role") && values.get("role").is_some_and(|v| !v.is_null()) {
+        return Err(super::role_unsupported(&id));
+    }
     let mut file = ryupdm::props::read_for::<crate::Eda>(&files, &id)?;
     for (name, v) in values {
         if v.is_null() {
@@ -449,6 +451,8 @@ pub fn set(
         };
         file.values.insert(name, v);
     }
+    // The name just set may be the project's own.
+    let file = ryupdm::props::Properties::of(file.values, &c);
     let at = ryupdm::props::path_for::<crate::Eda>(&id);
     let text = (!file.values.is_empty()).then(|| crate::canonical::to_string(&file.to_json()));
     match &text {
@@ -595,6 +599,39 @@ pub(crate) mod tests {
         set(&mut s, "d", clear, None).unwrap();
         assert!(!s.root().join("properties/d.json").exists());
         assert_eq!(get(&mut s, "nope").unwrap_err().code, Code::NotFound);
+    }
+
+    /// #2261: a project's own `role`, declared before ryucad's was core, is
+    /// set and released as any property of its own.
+    #[test]
+    fn a_projects_own_role_is_set_and_isnt_undeclared_while_used() {
+        let (_d, mut s) = session(ProjectKind::Design);
+        crate::source::write_atomic(
+            &s.root().join(PDM_CONFIG),
+            r#"{"format": 1, "kind": "ryupdm.config", "properties": {"role": {"type": "string"}}}"#,
+        )
+        .unwrap();
+        s.reload().unwrap();
+        let v = config(&s).unwrap();
+        assert_eq!(v["core"].get("role"), None);
+        let one =
+            |v: Value| -> Map<String, Value> { [("role".to_owned(), v)].into_iter().collect() };
+        let v = set(&mut s, "d", one(json!("reference")), None).unwrap();
+        assert_eq!(property(&v, "role")["value"], "reference");
+        assert_eq!(property(&v, "role")["core"], false);
+        let text = std::fs::read_to_string(s.root().join("properties/d.json")).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written["format"], 1);
+        let undeclare = Change {
+            properties: [("role".to_owned(), Value::Null)].into_iter().collect(),
+            ..Change::default()
+        };
+        let e = configure(&mut s, undeclare.clone(), None).unwrap_err();
+        assert_eq!(e.code, Code::PropertyInvalid);
+        assert_eq!(e.details["parts"], json!(["d"]));
+        set(&mut s, "d", one(Value::Null), None).unwrap();
+        let v = configure(&mut s, undeclare, None).unwrap();
+        assert_eq!(v["core"]["role"]["type"], "enum");
     }
 
     /// ryueda 15.C: a property declaration's fault points into it, naming

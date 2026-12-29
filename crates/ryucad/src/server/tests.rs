@@ -5867,11 +5867,11 @@ fn a_cut_that_changes_nothing_warns_and_the_part_builds_on() {
         redundant["warnings"][0]["code"], "feature_no_effect",
         "{redundant}"
     );
-    // An edit that makes it cut takes the warning away.
+    // An edit that makes it cut, clear of the boss, takes the warning away.
     let v = call(
         &mut s,
         "feature.edit",
-        json!({"part": "demo", "id": "redundant", "params": {"radius": 8}}),
+        json!({"part": "demo", "id": "redundant", "params": {"radius": 7}}),
     )
     .unwrap();
     assert!(v.get("warnings").is_none(), "{v}");

@@ -1110,6 +1110,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         allow_no_effect: bool,
     },
+    /// Written even if a feature then fails to build: a `feature_failed`
+    /// warning, as `batch`'s, for the feature edited and for any other that
+    /// built before the edit (`feature.add` alike).
     #[serde(rename = "feature.edit")]
     FeatureEdit {
         part: String,

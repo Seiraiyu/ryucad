@@ -24,6 +24,8 @@
 //! - [`nurbs_race`]: the bodies of the NURBS race (design 94, plan 8.F).
 //! - [`projection`]: hidden lines judged against a mesh (design 326), for
 //!   the projection tests, fuzzing and the OCCT comparison.
+//! - [`thin_walls`]: a plate whose curved walls are about as tall as a
+//!   mesh's chord (#1843).
 //! - [`sheet_metal`]: sheet-metal parts extruded from bent strips.
 
 /// The work budget the blend, sweep and offset fuzz targets give each
@@ -228,6 +230,7 @@ pub mod sheet_metal;
 pub mod sheet_metal_bytes;
 pub mod slit_seeds;
 pub mod sweep_bytes;
+pub mod thin_walls;
 pub mod tolerant_bytes;
 pub mod tweak_bytes;
 
