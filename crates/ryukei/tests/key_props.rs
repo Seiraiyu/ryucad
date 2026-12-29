@@ -34,16 +34,12 @@ type Case = Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync>;
 /// none.
 const KEYED: &[&str] = &[];
 
-/// Sweeps `cases` of `family` and holds it to `KEYED`. On a pool of its
-/// own, so a case's [`DEADLINE`] doesn't count waiting for this file's
-/// other tests (#1980); the pool goes round the whole sweep, since names
-/// are recorded on the thread a case is called on.
+/// Sweeps `cases` of `family` and holds it to `KEYED`.
 fn family(name: &str, cases: Vec<(String, Case)>) {
     let ks = keys(KEYS);
     let mut keyed = Vec::new();
-    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
     for (label, case) in &cases {
-        let verdicts = pool.install(|| sweep(&ks, case));
+        let verdicts = sweep(&ks, case);
         if !independent(&verdicts) {
             println!("{name} {label}: {verdicts:?}");
             keyed.push(label.clone());
