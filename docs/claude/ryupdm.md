@@ -228,4 +228,4 @@ The design is document 1524 (ryucad 52, Reference parts) in the Coxswain plannin
 ## Records judged by their own rule (decided in ryueda-release 4p1, #2266)
 
 - `Product::judged(src, part, record)` is a part's content hash by the rule the official `record` was written under, today's (`content`) by default. A product whose content hash changes for files already released overrides it, or every record it ever wrote turns to `release_hash_mismatch`. ryueda's are in `ryueda::pdm::rules` (ryueda-pdm.md); ryucad's and ryuplm's hashes have only gained pieces for files older versions didn't have.
-- Only official records: the check reads each from its official blob, a state uses it while the file is that blob (`record::is_blob`), and neither in a shallow clone's oldest commit. Proposals are always judged by today's rule.
+- Only official records: the check reads each from its official blob, a state uses it while the file is that blob (`record::is_blob`), and neither in a shallow clone's oldest commit. A proposal must hold by today's rule and by its own (`check::proposal_changes`), so none is accepted that would fail once official.

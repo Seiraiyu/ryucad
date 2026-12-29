@@ -144,27 +144,42 @@ fn same_text(a: &[u8], b: &[u8]) -> bool {
     a == b || crate::record::lf(a) == crate::record::lf(b)
 }
 
-/// How a stale proposal's message ends when nothing but the build moved:
-/// the record is what its own build would write of the part, whose
-/// content hash this build works out by a newer rule (#2266). Only a
-/// hint: the proposal is stale either way.
-fn older_build<P: Product>(
+/// What a proposed release `r` doesn't say of `part` as it stands, and,
+/// when the part itself hasn't changed, how the message goes on.
+///
+/// The record must hold by today's rule and by the rule of the build it
+/// names ([`Product::judged`]), which judges it once it is official: one
+/// that passed here by the first alone would fail on the release branch
+/// for good, where no record changes (#2266).
+pub(crate) fn proposal_changes<P: Product>(
     src: &dyn Source,
     part: &Id,
     r: &crate::record::Release,
-    changes: &[String],
-) -> Option<String> {
-    if changes != ["content"] || r.built_with.product.as_deref() != Some(P::NAME) {
-        return None;
-    }
-    let j = P::judged(src, part, r).ok()?;
-    (j.content == r.content).then(|| {
-        format!(
-            "{} {} wrote it, and this version works out content hashes by a newer rule: withdraw it (delete the record) and propose it again with this version",
-            P::NAME,
-            r.built_with.ryucad
-        )
-    })
+    content: &str,
+    config: &Config,
+    working: &props::Properties,
+) -> (Vec<String>, Option<String>) {
+    let mut changes = r.changes(content, config, working);
+    let judged = P::judged(src, part, r).map(|j| j.content);
+    let holds = judged.is_ok_and(|c| c == r.content);
+    let why = match (changes.as_slice(), holds) {
+        ([], true) => return (changes, None),
+        ([], false) => {
+            changes.push("content".to_owned());
+            "its content hash isn't what that version works out, which would judge it once it is official"
+        }
+        ([one], true) if one == "content" => {
+            "this version works out content hashes by a newer rule"
+        }
+        _ => return (changes, None),
+    };
+    let b = &r.built_with;
+    let why = format!(
+        "it names {} {} as its build, and {why}: withdraw it (delete the record) and propose it again with this version",
+        b.product.as_deref().unwrap_or("ryucad"),
+        b.ryucad
+    );
+    (changes, Some(why))
 }
 
 /// [`run_for`] for ryucad.
@@ -239,9 +254,9 @@ pub fn run_for<P: Product>(
         let content = P::content(src, &part);
         let working = props::read_for::<P>(src, &part);
         for (e, r) in releases_of.iter().filter(|(e, _)| official(e).is_none()) {
-            let changes = match (&content, &working) {
-                (Ok(c), Ok(p)) => r.changes(c, &config, p),
-                _ => vec!["content".to_owned()],
+            let (changes, why) = match (&content, &working) {
+                (Ok(c), Ok(p)) => proposal_changes::<P>(src, &part, r, c, &config, p),
+                _ => (vec!["content".to_owned()], None),
             };
             if !changes.is_empty() {
                 out.push(
@@ -249,7 +264,7 @@ pub fn run_for<P: Product>(
                         "release_stale",
                         &part,
                         Some(&e.label),
-                        match older_build::<P>(src, &part, r, &changes) {
+                        match why {
                             Some(why) => format!("{} proposes {part} {}, but {why}", e.path, e.label),
                             None => format!(
                                 "{} proposes {part} {} but the part has changed since ({}): propose it again",
@@ -1004,9 +1019,9 @@ pub fn staged_for<P: Product>(repo: &gix::Repository, prefix: &str) -> Result<Ve
             if official.contains_key(&e.path) {
                 continue;
             }
-            let changes = match (&content, &working) {
-                (Ok(c), Ok(p)) => rel.changes(c, &config, p),
-                _ => vec!["content".to_owned()],
+            let (changes, why) = match (&content, &working) {
+                (Ok(c), Ok(p)) => proposal_changes::<P>(&src, part, rel, c, &config, p),
+                _ => (vec!["content".to_owned()], None),
             };
             if !changes.is_empty() {
                 out.push(
@@ -1014,7 +1029,7 @@ pub fn staged_for<P: Product>(repo: &gix::Repository, prefix: &str) -> Result<Ve
                         "release_stale",
                         part,
                         Some(&e.label),
-                        match older_build::<P>(&src, part, rel, &changes) {
+                        match why {
                             Some(why) => format!("{} proposes {part} {}, but {why}", e.path, e.label),
                             None => format!(
                                 "{} proposes {part} {} but the part being committed differs ({}): withdraw the proposal (delete it) and propose again, or undo the change",

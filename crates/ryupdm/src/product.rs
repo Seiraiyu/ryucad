@@ -141,8 +141,8 @@ pub trait Product: ryu_git::Layout {
     /// #2266); today's ([`Product::content`]) by default. One rule only:
     /// the one the record's build used, or today's when the record can't
     /// say which. Trying others until one matched would let a changed
-    /// record choose its judge. Only for records official on the release
-    /// branch: a proposal is always judged by today's rule.
+    /// record choose its judge. A record official on the release branch is
+    /// judged by this alone; a proposal must hold by today's rule too.
     fn judged(src: &dyn Source, part: &Id, record: &crate::record::Release) -> Result<Judged> {
         let _ = record;
         Self::content(src, part).map(Judged::today)

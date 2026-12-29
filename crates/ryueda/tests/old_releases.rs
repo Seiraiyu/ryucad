@@ -367,7 +367,7 @@ fn an_old_versions_open_proposal_is_proposed_again() {
             .find(|f| f.part.as_ref().is_some_and(|p| p.as_str() == part))
             .unwrap_or_else(|| panic!("{version}: {found:?}"));
         assert_eq!(stale.code, "release_stale");
-        let want = format!("ryueda {version} wrote it");
+        let want = format!("it names ryueda {version} as its build");
         assert!(stale.message.contains(&want), "{}", stale.message);
         assert!(
             stale.message.contains("propose it again with this version"),
@@ -481,4 +481,103 @@ fn a_design_released_by_0_2_0_is_released_again_with_its_boards() {
     save("brd B");
     assert_eq!(ok(&["release", "check"])["errors"], 0);
     assert_eq!(state(&top, "brd", "brd"), "released");
+}
+
+/// Whatever build a proposal names, it passes only if it would still pass
+/// once official, where that name picks its rule and it can't be changed
+/// any more. The check, the commit guard and a merge agree.
+#[test]
+fn a_proposal_passes_only_as_it_would_once_official() {
+    let d = tempfile::tempdir().unwrap();
+    let top = cloned(d.path(), "0.4.0", &[]);
+    git(&top, &["update-ref", "refs/remotes/origin/main", "main"]);
+    git(&top, &["checkout", "-q", "-b", "work"]);
+    let (brd, run) = (top.join("brd"), d.path().join("run"));
+    edit(&brd.join("boards/two/board.json"), |v| {
+        v["name"] = json!("Two");
+    });
+    (CHANGES[4].make)(&top); // `plain`
+    let (code, v) = ryueda(&brd, &run, false, &["release", "propose", "two", "plain"]);
+    assert_eq!(code, 0, "{v}");
+    let mut refused = Vec::new();
+    for claim in CLAIMS {
+        for part in ["two", "plain"] {
+            edit(&brd.join(format!("releases/{part}/B.json")), |v| {
+                v["built_with"]["version"] = json!(claim);
+            });
+        }
+        git(&top, &["add", "-A"]);
+        let checked = errors(&top, "brd");
+        let stale: Vec<String> = named(&checked);
+
+        let (repo, releases) = releases(&top, "brd");
+        let staged = ryupdm::check::staged_for::<Eda>(&repo, "brd/").unwrap();
+        assert_eq!(named(&staged), stale, "the guard, claiming {claim}");
+        // Its message says why: the part hasn't changed.
+        for f in checked.iter().chain(&staged) {
+            assert!(f.message.contains(claim), "{}", f.message);
+            assert!(f.message.contains("propose it again with this version"));
+        }
+
+        let empty = d.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        let none = Folder(&empty);
+        let merged =
+            ryupdm::merge::validate_for::<Eda>(&none, &none, &none, &Folder(&brd), &releases);
+        let mut broke: Vec<String> = merged
+            .iter()
+            .map(|b| format!("{} {}", b.code, b.part))
+            .collect();
+        broke.sort();
+        assert_eq!(broke, stale, "a merge, claiming {claim}");
+
+        // A pull request's checkout: its merge, detached, with `main` moved.
+        if ["0.3.2", "0.4.0"].contains(&claim) {
+            let pr = d.path().join("pr");
+            git(&top, &["commit", "-q", "--no-verify", "-m", "propose"]);
+            git(d.path(), &["clone", "-q", "-b", "main", "repo", "pr"]);
+            std::fs::write(pr.join("README"), "notes\n").unwrap();
+            git(&pr, &["add", "-A"]);
+            git(&pr, &["commit", "-q", "--no-verify", "-m", "notes"]);
+            git(&pr, &["update-ref", "refs/remotes/origin/main", "main"]);
+            git(&pr, &["checkout", "-q", "--detach"]);
+            git(&pr, &["merge", "-q", "--no-ff", "-m", "pr", "origin/work"]);
+            let (code, v) = ryueda(&pr.join("brd"), &run, false, &["release", "check"]);
+            assert_eq!(code == 0, stale.is_empty(), "the pull request: {v}");
+            assert_eq!(
+                v.to_string().contains("\"release_stale\""),
+                !stale.is_empty(),
+                "{v}"
+            );
+            std::fs::remove_dir_all(&pr).unwrap();
+            git(&top, &["reset", "-q", "--soft", "HEAD~1"]);
+        }
+
+        let copy = d.path().join("official");
+        git(d.path(), &["clone", "-q", "repo", "official"]);
+        for part in ["two", "plain"] {
+            for f in [
+                format!("brd/releases/{part}/B.json"),
+                "brd/boards/two/board.json".to_owned(),
+                "brd/blocks/one/components/r1.json".to_owned(),
+            ] {
+                std::fs::copy(top.join(&f), copy.join(&f)).unwrap();
+            }
+        }
+        one_commit(&copy);
+        let once: Vec<String> = errors(&copy, "brd")
+            .iter()
+            .filter(|f| f.label.as_deref() == Some("B"))
+            .map(|f| f.part.as_ref().unwrap().to_string())
+            .collect();
+        std::fs::remove_dir_all(&copy).unwrap();
+        let now: Vec<String> = checked
+            .iter()
+            .map(|f| f.part.as_ref().unwrap().to_string())
+            .collect();
+        assert_eq!(now, once, "proposed against official, claiming {claim}");
+        refused.extend(now.into_iter().map(|p| format!("{p} {claim}")));
+    }
+    // 0.3 held other presets; a design without a board hashes the same.
+    assert_eq!(refused, ["two 0.3.0-pre.1", "two 0.3.2"]);
 }
