@@ -97,6 +97,7 @@ fn component_problems(shared: &Shared, part: &Id) -> Vec<Value> {
 /// project's error faults by path, each with its place in `faults()`'s
 /// order so a part's are listed as they always were.
 pub(crate) struct Shared {
+    root: std::path::PathBuf,
     files: ryu_session::fresh::Files,
     config: Result<Config>,
     records: Result<Records>,
@@ -129,6 +130,7 @@ impl Shared {
             }
         }
         Shared {
+            root: session.root().to_path_buf(),
             files,
             config,
             records,
@@ -140,9 +142,16 @@ impl Shared {
     /// A part's state from the settings and records read once.
     fn state(&self, part: &Id, releases: &Releases) -> ryupdm::state::State {
         match (&self.config, &self.records) {
-            (Ok(c), Ok(r)) => {
-                ryupdm::state::of_for::<crate::Eda>(&self.files, c, r, part, releases)
-            }
+            (Ok(c), Ok(r)) => ryupdm::state::of_for::<crate::Eda>(
+                &crate::source::Rooted {
+                    root: &self.root,
+                    files: &self.files,
+                },
+                c,
+                r,
+                part,
+                releases,
+            ),
             (Err(e), _) | (_, Err(e)) => ryupdm::state::unknown(e.clone()),
         }
     }
@@ -404,7 +413,7 @@ fn design_problems(session: &mut Session, part: &Id, r: &mut Readiness) -> Resul
     let releases = super::releases_or_none(session);
     for b in boards {
         board_problems(session, &b, &mut r.problems);
-        let s = ryupdm::state::derive_for::<crate::Eda>(&files, &b, &releases);
+        let s = ryupdm::state::derive_for::<crate::Eda>(&session.rooted(&files), &b, &releases);
         if !matches!(s.status, Status::Released(_)) {
             r.problems.push(json!(
                 Error::new(
@@ -580,7 +589,13 @@ fn prepare(
     let files = &shared.files;
     let config = shared.config.clone()?;
     let records = shared.records.clone()?;
-    let next = ryupdm::release::next_for::<crate::Eda>(files, &config, &records, releases, part)?;
+    let next = ryupdm::release::next_for::<crate::Eda>(
+        &session.rooted(files),
+        &config,
+        &records,
+        releases,
+        part,
+    )?;
     let r = readiness_in(session, part, shared)?;
     if supply.is_empty() {
         *supply = r.supply.clone();
@@ -594,7 +609,7 @@ fn prepare(
         // for every component (only `properties/<c>.json` differs, which
         // loading doesn't read): worked out once.
         ProjectKind::Library => {
-            let content = <crate::Eda as Product>::content(files, part)?;
+            let content = <crate::Eda as Product>::content(&session.rooted(files), part)?;
             let results = library_results
                 .get_or_insert_with(|| {
                     let src = part_source(files, part);
@@ -605,7 +620,7 @@ fn prepare(
         }
         ProjectKind::Design => {
             let src = part_source(files, part);
-            let content = <crate::Eda as Product>::content(&src, part)?;
+            let content = <crate::Eda as Product>::content(&session.rooted(&src), part)?;
             (
                 content,
                 results(session.root(), &src, part, &*session.pins)?,
@@ -624,7 +639,7 @@ fn prepare(
 fn proposable(session: &Session, releases: &Releases) -> Vec<Id> {
     let files = session.snapshot();
     let parts = ryupdm::product::part_ids::<crate::Eda>(&files).unwrap_or_default();
-    ryupdm::state::derive_all_for::<crate::Eda>(&files, releases)
+    ryupdm::state::derive_all_for::<crate::Eda>(&session.rooted(&files), releases)
         .into_iter()
         .filter(|(_, s)| matches!(s.status, Status::InWork | Status::Modified(_)))
         .filter(|(p, _)| parts.contains(p))
@@ -826,7 +841,11 @@ pub fn obsolete(
         )],
     )?;
     let (_, releases) = super::history(session)?;
-    let s = ryupdm::state::derive_for::<crate::Eda>(&session.snapshot(), &id, &releases);
+    let s = ryupdm::state::derive_for::<crate::Eda>(
+        &session.rooted(&session.snapshot()),
+        &id,
+        &releases,
+    );
     Ok(
         json!({"path": record.path(), "record": record.to_json(), "state": s.to_json(),
               "pdm_revision": super::revision(session)}),
@@ -914,20 +933,21 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
             })
             .collect()
     };
-    let parts: Vec<Value> = ryupdm::state::derive_all_for::<crate::Eda>(&files, &releases)
-        .into_iter()
-        .filter(|(p, _)| mine(p))
-        .map(|(p, s)| {
-            let mut v = s.to_json();
-            // Its kind (ryupdm 9.A), so the hosted service needn't guess it
-            // from the manifest: `design`, `board` or `component`.
-            if let Ok(k) = super::kind_of(&files, &p) {
-                v["kind"] = json!(k.as_str());
-            }
-            v["part"] = json!(p);
-            v
-        })
-        .collect();
+    let parts: Vec<Value> =
+        ryupdm::state::derive_all_for::<crate::Eda>(&session.rooted(&files), &releases)
+            .into_iter()
+            .filter(|(p, _)| mine(p))
+            .map(|(p, s)| {
+                let mut v = s.to_json();
+                // Its kind (ryupdm 9.A), so the hosted service needn't guess it
+                // from the manifest: `design`, `board` or `component`.
+                if let Ok(k) = super::kind_of(&files, &p) {
+                    v["kind"] = json!(k.as_str());
+                }
+                v["part"] = json!(p);
+                v
+            })
+            .collect();
     let mut v = json!({
         "repository": has_repo,
         "release_branch": config.release_branch,
@@ -981,10 +1001,10 @@ pub fn findings(session: &mut Session, again: bool) -> Result<Vec<Value>> {
             };
             let r: Option<&mut dyn ryupdm::check::Results> =
                 if again { Some(&mut a) } else { None };
-            ryupdm::check::run_for::<crate::Eda>(&files, Some(h), r)?
+            ryupdm::check::run_for::<crate::Eda>(&session.rooted(&files), Some(h), r)?
         }
         Err(e) if e.code == Code::NotAGitRepo => {
-            ryupdm::check::run_for::<crate::Eda>(&files, None, None)?
+            ryupdm::check::run_for::<crate::Eda>(&session.rooted(&files), None, None)?
         }
         Err(e) => return Err(e),
     };
@@ -1069,7 +1089,7 @@ pub fn key(session: &mut Session) -> String {
 /// by part.
 pub fn summary(session: &mut Session) -> std::collections::BTreeMap<String, Value> {
     let releases = super::releases_or_none(session);
-    ryupdm::state::derive_all_for::<crate::Eda>(&session.snapshot(), &releases)
+    ryupdm::state::derive_all_for::<crate::Eda>(&session.rooted(&session.snapshot()), &releases)
         .into_iter()
         .map(|(p, s)| {
             (

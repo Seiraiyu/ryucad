@@ -244,16 +244,29 @@ pub(crate) fn board_hash_by(src: &dyn Source, id: &Id, rule: &'static Rule) -> R
     for p in &paths {
         h.needed(src, p)?;
     }
-    // The project's own folder where the source knows it: its libraries'
-    // relative paths resolve there, wherever this process runs (a Git hook
-    // runs at the repository's top, #1410).
-    let root = src.root().unwrap_or_else(|| std::path::PathBuf::from("."));
-    let p = crate::project::Project::load_from(
-        &root,
-        src,
-        &std::collections::BTreeMap::new(),
-        &crate::pin::Pins::default(),
-    )?;
+    // The project's own folder: its libraries' relative paths resolve
+    // there, wherever this process runs (a Git hook runs at the
+    // repository's top, #1410). A source that doesn't say its folder
+    // resolves no library, and never this process's folder's (#2270).
+    let none = std::collections::BTreeMap::new();
+    let p = match src.root() {
+        Some(root) => {
+            let pins = crate::pin::Pins::default();
+            crate::project::Project::load_from(&root, src, &none, &pins)?
+        }
+        None => {
+            let root = std::path::Path::new("");
+            let p = crate::project::Project::load_from(root, src, &none, &crate::pin::NoPins)?;
+            if let Some(f) = p
+                .faults()
+                .iter()
+                .find(|f| f.error.code == Code::NotAGitRepo)
+            {
+                return Err(f.error.clone());
+            }
+            p
+        }
+    };
     let bid = Id::parse(id.as_str(), "board")?;
     let b = p
         .boards
