@@ -3088,6 +3088,7 @@ fn dispatch(
             ref_show,
             ref_mirror,
             ops,
+            prefer,
             expected_revision,
         } => {
             let mut one = json!({
@@ -3105,7 +3106,7 @@ fn dispatch(
             } else {
                 crate::board::route::asks(crate::board::asks::list(ops), one)?
             };
-            crate::board::cmd::place(session, &board, asks, expected_revision.as_deref())
+            crate::board::cmd::place(session, &board, asks, expected_revision.as_deref(), prefer)
         }
         Request::BoardUnplace {
             board,
@@ -3384,7 +3385,8 @@ fn dispatch(
             }
             configure(
                 session,
-                &board,
+                // None for the project's or the organisation's.
+                board.0.as_deref().unwrap_or_default(),
                 layer.layer(),
                 Change {
                     weights: Some(&weights),
@@ -4258,14 +4260,18 @@ fn dispatch(
             expected_revision,
             dry_run,
         } => crate::rulecmd::edit(session, &full, &set, expected_revision.as_deref(), dry_run),
-        Request::LintRuleTest { rule } => crate::rulecmd::test(session.project(), &rule),
+        Request::LintRuleTest { rule } => crate::rulecmd::test(session, &rule, None),
+        Request::BoardLintRuleTest { rule, board } => {
+            crate::rulecmd::test(session, &rule, Some(&board))
+        }
+        Request::BoardLintRuleList { board } => crate::board::lint::cmd::rules(session, &board),
         Request::LintTest { rules } => crate::rulecmd::lint_test(session.project(), &rules),
         Request::LintRuleRemove {
             full,
             expected_revision,
         } => crate::rulecmd::remove(session, &full, expected_revision.as_deref()),
         Request::LintRuleShow { full } => crate::rulecmd::show(session.project(), &full),
-        Request::LintRuleList {} => crate::rulecmd::list(session.project()),
+        Request::LintRuleList {} => crate::rulecmd::list(session),
         Request::TitleBlockPut {
             id,
             template,

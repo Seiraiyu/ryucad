@@ -23,6 +23,7 @@ use crate::fault::Fault;
 use crate::id::Id;
 use crate::project::Project;
 use crate::query::{Kind, Query, Subject as Facts};
+use crate::rulelang::Effective;
 use ryusch::lint::Severity;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -302,9 +303,27 @@ pub fn lock_ok(lock: &str) -> bool {
         .is_some_and(|(c, n)| rule(c).is_some_and(|r| r.param(n).is_some()))
 }
 
+/// Whether some of the queries asks `in_pour`, and `via_style`.
+fn asks_in<'q>(all: impl Iterator<Item = &'q Query>) -> (bool, bool) {
+    let (mut pour, mut style) = (false, false);
+    for q in all {
+        q.walk("", &mut |_, t| match t {
+            Query::InPour(_) => pour = true,
+            Query::ViaStyle(_) => style = true,
+            _ => {}
+        });
+    }
+    (pour, style)
+}
+
+/// [`asks_in`] of what the rules select.
+pub(crate) fn asks_of<'e>(rules: impl Iterator<Item = &'e Effective>) -> (bool, bool) {
+    asks_in(rules.flat_map(|r| std::iter::once(&r.rule.select).chain(r.rule.require.queries())))
+}
+
 /// A board's lint preferences, its project's and its organisation's put
 /// together.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct Lints {
     /// By [`Layer`], in its order.
     layers: [Prefs; 3],
@@ -312,6 +331,9 @@ pub struct Lints {
     order: [Vec<(Id, ScopedPref)>; 3],
     /// The organisation's locks on board lint.
     locks: BTreeSet<String>,
+    /// The organisation's, the libraries' and the project's own board
+    /// rules, each at its weight and severity now.
+    rules: Vec<Effective>,
 }
 
 impl From<Prefs> for Lints {
@@ -335,7 +357,27 @@ impl Lints {
             layers,
             order,
             locks,
+            rules: Vec::new(),
         }
+    }
+
+    /// The board rules it judges by, each layer's.
+    pub fn rules(&self) -> &[Effective] {
+        &self.rules
+    }
+
+    /// With rule `e` in place of any of its full ID, as one tried is.
+    pub(crate) fn with_rule(mut self, e: Effective) -> Lints {
+        match self.rules.iter_mut().find(|r| r.full == e.full) {
+            Some(r) => *r = e,
+            None => self.rules.push(e),
+        }
+        self
+    }
+
+    /// The board rule of a full ID (`project:upright`).
+    pub fn user(&self, full: &str) -> Option<&Effective> {
+        self.rules.iter().find(|r| r.full == full)
     }
 
     /// A board's under its project's and organisation's. A file that
@@ -357,14 +399,24 @@ impl Lints {
             .cloned()
             .collect();
         let layer = org.map(|o| o.lint.board.clone()).unwrap_or_default();
-        Lints::new(own, p.lint_board.clone(), layer, locks)
+        let mut out = Lints::new(own, p.lint_board.clone(), layer, locks);
+        let has = |l: &crate::library::Library| !l.rules.is_empty();
+        if !p.rules.is_empty() || p.libraries.iter().any(|(_, l)| l.as_ref().is_ok_and(has)) {
+            // Never a person's: a check is the same whoever runs it.
+            let all = crate::rulelang::cache::layers(p, None);
+            out.rules = all.rules.iter().filter(|r| r.board()).cloned().collect();
+        }
+        out
     }
 
     /// `own`, `p`'s project's, under its organisation's.
     pub fn over(p: &Project, own: Prefs) -> Lints {
         let l = Lints::under(p, Prefs::default());
         let [_, _, org] = l.layers;
-        Lints::new(Prefs::default(), own, org, l.locks)
+        Lints {
+            rules: l.rules,
+            ..Lints::new(Prefs::default(), own, org, l.locks)
+        }
     }
 
     pub fn layer(&self, l: Layer) -> &Prefs {
@@ -512,17 +564,11 @@ impl Lints {
         self.order.iter().flatten().map(|(_, s)| s)
     }
 
-    /// Whether some scope asks `in_pour`, and `via_style`.
+    /// Whether some scope or rule asks `in_pour`, and `via_style`.
     pub fn asks(&self) -> (bool, bool) {
-        let (mut pour, mut style) = (false, false);
-        for s in self.scopes() {
-            s.scope.walk("", &mut |_, t| match t {
-                Query::InPour(_) => pour = true,
-                Query::ViaStyle(_) => style = true,
-                _ => {}
-            });
-        }
-        (pour, style)
+        let (a, b) = asks_in(self.scopes().map(|s| &s.scope));
+        let (c, d) = asks_of(self.rules.iter());
+        (a || c, b || d)
     }
 
     /// What of it changes what the rules find, or DRC's findings, for the
@@ -546,13 +592,21 @@ impl Lints {
             && scoped.iter().all(Vec::is_empty)
             && mandatory.iter().all(|m| m.is_empty())
             && asks == (false, false)
+            && self.rules.is_empty()
         {
             return String::new();
         }
         let locks: Vec<_> = (self.locks.iter())
             .filter(|l| l.starts_with("lint.board.params."))
             .collect();
-        format!("{params:?} {scoped:?} {mandatory:?} {asks:?} {locks:?}")
+        // What each rule judges and says; a weight or a severity prices it.
+        let rules: Vec<_> = (self.rules.iter())
+            .map(|r| {
+                let r2 = &r.rule;
+                (&r.full, &r2.what, &r2.select, &r2.require, r.mandatory())
+            })
+            .collect();
+        format!("{params:?} {scoped:?} {mandatory:?} {asks:?} {locks:?} {rules:?}")
     }
 
     /// The settings `layer`'s file makes that a stronger one holds: the
@@ -1127,9 +1181,7 @@ mod tests {
             whole,
             [
                 "pcb_rotation_mixed.row_tolerance_nm",
-                "pcb_rotation_mixed.row_gap_max_nm",
-                "pcb_out_of_line.row_tolerance_nm",
-                "pcb_out_of_line.row_gap_max_nm",
+                "pcb_rotation_mixed.row_gap_nm",
             ]
         );
     }

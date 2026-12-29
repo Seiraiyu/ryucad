@@ -534,9 +534,10 @@ mod tests {
     #[test]
     fn the_boards_section_alone_makes_format_2() {
         let one = "{\n  \"format\": 1,\n  \"kind\": \"ryueda.lint\",\n  \"weights\": {\n    \"sch_jog\": 5\n  }\n}\n";
-        let one = crate::canonical::to_string(&crate::canonical::parse(one).unwrap());
         let (own, mut board) = read(one.as_bytes()).unwrap();
         assert!(board.is_empty());
+        // As ryueda has always written it, byte for byte.
+        let one = crate::doc::to_string(&own, KIND, 1);
         assert_eq!(text(&own, &board).as_deref(), Some(one.as_str()));
         board.weights.insert("pcb_jog".into(), 3);
         let two = text(&own, &board).unwrap();

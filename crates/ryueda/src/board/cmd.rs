@@ -13,6 +13,7 @@ use crate::session::Session;
 use crate::units::Unit;
 use crate::write::{Writes, commit, new_id};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// The board a command names, or the project's only board when it names
 /// none (ryueda 15.D, #1551), as `import::request::the_import` picks an
@@ -208,6 +209,10 @@ pub fn fill(req: &mut crate::proto::Request, p: &Project) -> Result<()> {
             &items(p, |b| b.documents.keys().collect()),
         )?,
         _ => {}
+    }
+    // The project's or the organisation's preferences are every board's.
+    if matches!(req, Request::BoardLintConfigure { layer, .. } if !layer.is_board()) {
+        return Ok(());
     }
     if let Some(b) = req.board_arg_mut()
         && b.is_none()
@@ -1424,19 +1429,155 @@ pub fn place(
     board: &str,
     asks: Vec<Value>,
     expected: Option<&str>,
+    prefer: Prefer,
 ) -> Result<Value> {
     let id = {
         let b = find(session.project(), board)?;
         check_revision(&format!("board {}", b.id), &b.revision, expected)?;
         b.id.clone()
     };
+    let mut chosen = BTreeMap::new();
+    let (w, placed, moved) = loop {
+        match draft(session, &id, &asks, prefer, &chosen)? {
+            Draft::Written(w, placed, moved) => break (w, placed, moved),
+            Draft::Open(op, places) => {
+                let one = choose(session, &id, places)?;
+                chosen.insert(op, one);
+            }
+        }
+    };
+    // `draft` let its check go: the board's kept state edits its copper in
+    // place only when nothing else holds it.
+    let before = super::drc::before(session, &id);
+    commit(session, &format!("board {id} place"), w)?;
+    let b = &session.project().boards[&id];
+    let mut v = json!({"board": format!("board/{id}"), "revision": b.revision, "placed": placed});
+    if !moved.is_empty() {
+        v["moved"] = json!(moved);
+    }
+    v["drc"] = super::drc::delta(session, &id, before);
+    Ok(v)
+}
+
+/// How `board place` and `board route` choose between places as good
+/// (ryueda 16.I).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Prefer {
+    /// Between places just as near, the one that leaves the fewer lint
+    /// points.
+    #[default]
+    Tied,
+    /// The nearest, a tie to the lower x, then y; lint isn't asked.
+    Nearest,
+    /// The one that leaves the fewer lint points, of up to 8 no more than
+    /// 1 mm farther than the nearest.
+    Lint,
+}
+
+impl Prefer {
+    /// The most places compared.
+    pub const MOST: usize = 8;
+    /// How much farther `lint` goes.
+    pub const REACH_NM: i64 = 1_000_000;
+
+    pub fn is_default(&self) -> bool {
+        *self == Prefer::Tied
+    }
+
+    /// As a request or the command line writes it.
+    pub fn parse(text: &str) -> std::result::Result<Prefer, String> {
+        serde_json::from_value(json!(text))
+            .map_err(|_| format!("{text:?} isn't tied, nearest or lint"))
+    }
+
+    fn take(self) -> super::place::Take {
+        use super::place::Take;
+        match self {
+            Prefer::Tied => Take::Near(Prefer::MOST, 0),
+            Prefer::Nearest => Take::First(1),
+            Prefer::Lint => Take::Near(Prefer::MOST, Prefer::REACH_NM),
+        }
+    }
+}
+
+/// A place found for an op, and why it was taken before a nearer or equal
+/// one.
+#[derive(Clone)]
+struct Chosen {
+    site: super::place::LegalSite,
+    searched_nm: i64,
+    preferred: Option<Value>,
+}
+
+/// `board place`'s writes, or the op whose place is still to be chosen and
+/// each place with the writes that would put it there.
+enum Draft {
+    Written(Writes, Vec<Value>, Vec<Value>),
+    Open(usize, Vec<(Chosen, Writes)>),
+}
+
+/// The place that leaves the fewest lint points, ties to the first; one
+/// that adds more errors than the first is no choice.
+fn choose(session: &mut Session, id: &Id, places: Vec<(Chosen, Writes)>) -> Result<Chosen> {
+    let old: std::collections::BTreeSet<String> = (super::drc::before(session, id).iter())
+        .flat_map(|b| b.iter())
+        .map(|x| x.id.clone())
+        .collect();
+    let points = {
+        let p = session.project();
+        super::lint::Points::of(p, &p.boards[id])
+    };
+    let mut best: Option<(i64, Chosen)> = None;
+    let mut first: Option<(usize, i64, [i64; 2])> = None;
+    for (c, w) in places {
+        let (errors, n) = super::routecmd::as_if_nested(session, id, w, |p, after| {
+            let errors = (after.findings.iter())
+                .filter(|f| f.severity == crate::fault::Severity::Error && !old.contains(&f.id))
+                .count();
+            points.on(p, &p.boards[id], after).map(|n| (errors, n))
+        })??;
+        let (most, ..) = *first.get_or_insert((errors, n, [c.site.0.x, c.site.0.y]));
+        if errors <= most && best.as_ref().is_none_or(|(m, _)| n < *m) {
+            best = Some((n, c));
+        }
+    }
+    let ((n, mut c), (_, was, at)) = best
+        .zip(first)
+        .ok_or_else(|| Error::new(Code::PlacementNoRoom, "no place to choose from"))?;
+    if [c.site.0.x, c.site.0.y] != at {
+        c.preferred = Some(json!({
+            "by": "lint", "points": n, "instead_of": {"at": at, "points": was},
+        }));
+    }
+    Ok(c)
+}
+
+/// The writes `asks` make, with the places `chosen` for them so far.
+fn draft(
+    session: &mut Session,
+    id: &Id,
+    asks: &[Value],
+    prefer: Prefer,
+    chosen: &BTreeMap<usize, Chosen>,
+) -> Result<Draft> {
     // The board as it is, for the legaliser; strict when the guard will
     // judge what it places (#1813).
-    let check = session.board_check(&id).ok();
+    let check = session.board_check(id).ok();
     let strict = !session.allow_errors;
     let p = session.project();
     let unit = p.manifest.default_unit;
-    let b = &p.boards[&id];
+    let b = &p.boards[id];
     let design = board_of(b)?.design.clone();
     if asks.is_empty() {
         return Err(Error::new(
@@ -1614,22 +1755,53 @@ pub fn place(
                     fields: &pl.fields,
                     strict,
                 };
-                let found =
-                    super::place::legalise(id.as_str(), &c.shapes, &c.rules, &c.preset, &ask)?;
-                pl.at = coord::point(&found["at"], unit)?;
-                let mut l = json!({"searched_nm": found["searched_nm"], "tried": found["tried"]});
+                let on_board = given(a, "ref_at_board")
+                    .map(|at| coord::point(at, unit))
+                    .transpose()?;
+                let one = match chosen.get(&i) {
+                    Some(one) => one.clone(),
+                    None => {
+                        let (sites, searched_nm) = super::place::legal_sites(
+                            id.as_str(),
+                            &c.shapes,
+                            &c.rules,
+                            &c.preset,
+                            &ask,
+                            prefer.take(),
+                        )?;
+                        let mut all: Vec<Chosen> = (sites.into_iter())
+                            .map(|site| Chosen {
+                                site,
+                                searched_nm,
+                                preferred: None,
+                            })
+                            .collect();
+                        if all.len() > 1 {
+                            let path = placement_path(id, &o.reference);
+                            let places = (all.into_iter())
+                                .map(|one| {
+                                    let mut at = pl.clone();
+                                    stand(&mut at, &one.site, on_board);
+                                    let mut w = w.clone();
+                                    w.put(path.clone(), &at, PLACEMENT_KIND);
+                                    (one, w)
+                                })
+                                .collect();
+                            return Ok(Draft::Open(i, places));
+                        }
+                        all.remove(0)
+                    }
+                };
+                stand(&mut pl, &one.site, on_board);
+                let mut l = json!({"searched_nm": one.searched_nm, "tried": one.site.1});
+                if let Some(why) = one.preferred {
+                    l["preferred"] = why;
+                }
                 // Its designator moved clear where the part stands (#1813),
                 // written as --ref-at and --ref-rotation write it; a
                 // designator given on the board below stands instead.
-                if found.get("designator").is_some() && given(a, "ref_at_board").is_none() {
-                    let d = &found["designator"];
-                    let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
-                    r.at = Some([
-                        d["ref_at"][0].as_i64().unwrap_or(0),
-                        d["ref_at"][1].as_i64().unwrap_or(0),
-                    ]);
-                    r.rotation_mdeg = d["rotation_mdeg"].as_i64();
-                    l["designator"] = d.clone();
+                if let (Some(site), None) = (&one.site.2, on_board) {
+                    l["designator"] = super::place::designator_json(site);
                 }
                 legalised = Some(l);
                 moved_from = had.as_ref().map(|h| h.at).filter(|from| *from != pl.at);
@@ -1659,7 +1831,7 @@ pub fn place(
             let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
             r.at = Some(local);
         }
-        w.put(placement_path(&id, &o.reference), &pl, PLACEMENT_KIND);
+        w.put(placement_path(id, &o.reference), &pl, PLACEMENT_KIND);
         let mut entry = placement_json(&pl);
         entry["occurrence"] = json!(o.reference);
         entry["refdes"] = json!(o.refdes);
@@ -1690,18 +1862,24 @@ pub fn place(
         }
         placed.push(entry);
     }
-    // The legaliser's check is let go before the write: the board's kept
-    // state edits its copper in place only when nothing else holds it.
-    drop(check);
-    let before = super::drc::before(session, &id);
-    commit(session, &format!("board {id} place"), w)?;
-    let b = &session.project().boards[&id];
-    let mut v = json!({"board": format!("board/{id}"), "revision": b.revision, "placed": placed});
-    if !moved.is_empty() {
-        v["moved"] = json!(moved);
+    Ok(Draft::Written(w, placed, moved))
+}
+
+/// A part stood at one of the legaliser's places: its designator moved
+/// with it where it must, or kept at `on_board` where that was asked.
+fn stand(pl: &mut Placement, (at, _, moved): &super::place::LegalSite, on_board: Option<[i64; 2]>) {
+    pl.at = [at.x, at.y];
+    if let Some(at) = on_board {
+        let local = part_frame(pl, at);
+        pl.fields
+            .reference
+            .get_or_insert_with(FieldPlace::default)
+            .at = Some(local);
+    } else if let Some(site) = moved {
+        let r = pl.fields.reference.get_or_insert_with(FieldPlace::default);
+        r.at = Some(site.ref_at);
+        r.rotation_mdeg = Some(site.rotation_mdeg);
     }
-    v["drc"] = super::drc::delta(session, &id, before);
-    Ok(v)
 }
 
 /// `board unplace`: a placement's file removed. A placement whose

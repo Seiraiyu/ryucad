@@ -2,10 +2,11 @@
 //! score, narrowed to a region or codes, and a rule explained.
 
 use super::{Layer, Linted, Lints, Param, Prefs, Regions, ScopedPref, rule, unknown_rule};
-use crate::board::drc::BoardCheck;
+use crate::board::drc::{BoardCheck, Finding};
 use crate::board::load::BoardFiles;
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
+use crate::rulelang::Effective;
 use crate::session::Session;
 use crate::write::{Writes, commit};
 use ryusch::lint::Severity;
@@ -26,6 +27,21 @@ pub fn lint(
     let id = crate::board::cmd::find(session.project(), board)?
         .id
         .clone();
+    if let Some(code) = explain.filter(|c| rule(c).is_none()) {
+        let p = session.project();
+        let all = crate::rulelang::cache::layers(p, crate::rulelang::layers::personal().as_ref());
+        if let Some(full) = one_rule(&all, code)? {
+            if reference.is_some() {
+                return Err(invalid(
+                    format!("{full} has one weight and severity: explain it without --ref"),
+                    "ref".into(),
+                ));
+            }
+            let mut v = crate::rulecmd::explain(p, &full)?;
+            v["board"] = json!(format!("board/{id}"));
+            return Ok(v);
+        }
+    }
     if let Some(code) = explain {
         let c = match reference {
             Some(_) => Some(session.board_check(&id)?),
@@ -39,33 +55,65 @@ pub fn lint(
         return Err(invalid("a ref goes with explain".into(), "ref".into()));
     }
     let c = session.board_check(&id)?;
-    let b = &session.project().boards[&id];
-    answer(
-        b,
-        &c,
-        &super::prefs(session.project(), b),
-        region,
-        codes,
-        brief,
-    )
+    let p = session.project();
+    let b = &p.boards[&id];
+    // A person's own rules: said beside the score, never in it.
+    let all = crate::rulelang::cache::layers(p, crate::rulelang::layers::personal().as_ref());
+    let mine: Vec<&Effective> = (all.rules.iter())
+        .filter(|e| e.board() && e.layer == crate::rulelang::Layer::Person)
+        .collect();
+    let mine = (!mine.is_empty()).then_some(mine.as_slice());
+    answer(p, b, &c, &super::prefs(p, b), region, codes, brief, mine)
 }
 
-/// The board's lint answer from its check `c` under `prefs`.
+/// The board rule `named` says: by its full ID (`project:upright`), or by
+/// the code its findings have (`user_upright`), which one layer's alone
+/// may have.
+fn one_rule(all: &crate::rulelang::Layers, named: &str) -> Result<Option<String>> {
+    let id = named.strip_prefix("user_");
+    let found: Vec<&str> = (all.rules.iter())
+        .filter(|e| e.board() && (e.full == named || id == Some(e.rule.id.as_str())))
+        .map(|e| e.full.as_str())
+        .collect();
+    match found.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).to_owned())),
+        many => Err(invalid(
+            format!("{named} is several rules: name one of {}", many.join(", ")),
+            "explain".into(),
+        )
+        .with("rules", many)),
+    }
+}
+
+/// The board's lint answer from its check `c` under `prefs`, with the
+/// findings of a person's own rules (`mine`) apart.
+#[allow(clippy::too_many_arguments)]
 pub fn answer(
+    p: &crate::project::Project,
     b: &BoardFiles,
     c: &BoardCheck,
     prefs: &Lints,
     region: Option<&str>,
     codes: &[String],
     brief: bool,
+    mine: Option<&[&Effective]>,
 ) -> Result<Value> {
+    let users: Vec<&Effective> = (prefs.rules().iter())
+        .chain(mine.into_iter().flatten().copied())
+        .collect();
     for code in codes {
-        if rule(code).is_none() {
+        let user = |e: &&Effective| code.strip_prefix("user_") == Some(e.rule.id.as_str());
+        if rule(code).is_none() && !users.iter().any(user) {
             return Err(unknown_rule(code, "code"));
         }
     }
     let regions = Regions::of(c);
     let mut linted = super::lint(c, prefs, &regions);
+    let mut own = match mine {
+        Some(rules) => super::asked(p, b, c, rules)?,
+        None => Vec::new(),
+    };
     if let Some(r) = region {
         let Some(found) = regions
             .get(r)
@@ -99,13 +147,22 @@ pub fn answer(
             ));
         };
         linted = linted.in_region(found, c, &regions);
+        own.retain(|f| found.holds(f, c, &regions.parts));
     }
     if !codes.is_empty() {
-        linted
-            .findings
-            .retain(|f| codes.iter().any(|k| *k == super::name(f.code)));
+        let asked = |f: &Finding| codes.contains(&super::called(f));
+        linted.findings.retain(asked);
+        own.retain(asked);
     }
-    Ok(to_json(b, &linted, brief))
+    let mut v = to_json(b, &linted, brief);
+    if mine.is_some() {
+        v["personal"] = json!({
+            "points": own.iter().filter_map(|f| f.details["points"].as_i64()).sum::<i64>(),
+            "findings": own.iter().map(|f| if brief { super::short(f) } else { json!(f) })
+                .collect::<Vec<_>>(),
+        });
+    }
+    Ok(v)
 }
 
 /// The answer's JSON: the board, its revision, the score, the findings
@@ -114,7 +171,7 @@ pub fn to_json(b: &BoardFiles, l: &Linted, brief: bool) -> Value {
     let (errors, warnings) = l.counts();
     let mut by_code = std::collections::BTreeMap::<String, u64>::new();
     for f in &l.findings {
-        *by_code.entry(super::name(f.code)).or_default() += 1;
+        *by_code.entry(super::called(f)).or_default() += 1;
     }
     let findings = if brief {
         json!(
@@ -738,8 +795,9 @@ fn layered(
         None => crate::lint::text(&own, &prefs),
         Some(mut s) => {
             s.lint.board = prefs.clone();
-            (s != crate::style::Style::default())
-                .then(|| crate::doc::to_string(&s, crate::style::KIND, crate::style::format_of(&s)))
+            // Kept when it holds nothing: projects name it by `style_from`.
+            let format = crate::style::format_of(&s);
+            Some(crate::doc::to_string(&s, crate::style::KIND, format))
         }
     };
     let mut w = Writes::default();
@@ -771,4 +829,195 @@ fn layered(
         "file": (!prefs.is_empty()).then_some(&prefs),
         "boards": said,
     }))
+}
+
+/// Board rules added or changed in `after`, the project as a write would
+/// leave it: each board's score before and after, and the findings that
+/// come and go (ryueda 16.I). Nothing is written.
+pub(crate) fn tried(session: &mut Session, after: &crate::project::Project) -> Result<Value> {
+    let boards: Vec<Id> = session.project().boards.keys().cloned().collect();
+    let mut out = Vec::new();
+    for id in boards {
+        // A board that can't be checked has no score: its own faults say why.
+        let Ok(c) = session.board_check(&id) else {
+            continue;
+        };
+        let p = session.project();
+        let Some(b) = after.boards.get(&id) else {
+            continue;
+        };
+        let regions = Regions::of(&c);
+        let was = super::lint(&c, &super::prefs(p, &p.boards[&id]), &regions);
+        let is = super::lint_under(p, &p.boards[&id], &c, &super::prefs(after, b), &regions)?;
+        out.push(json!({
+            "board": format!("board/{id}"),
+            "score": {"before": was.score.value, "after": is.score.value},
+            "lint": super::delta(&was, &is, true),
+        }));
+    }
+    Ok(json!(out))
+}
+
+/// `board.lint.rule.test`: board rule `e` judged on one board, or on every
+/// one, at least a warning even when it is off, and the score each would
+/// have with it. Nothing is written.
+pub(crate) fn test(session: &mut Session, only: Option<&str>, e: &Effective) -> Result<Value> {
+    use crate::rulelang::rule::Severity as Level;
+    let mut e = e.clone();
+    if matches!(e.severity, Level::Off | Level::Preference) {
+        e.severity = Level::Warning;
+    }
+    let boards: Vec<Id> = match only {
+        Some(b) => vec![crate::board::cmd::find(session.project(), b)?.id.clone()],
+        None => session.project().boards.keys().cloned().collect(),
+    };
+    let (mut findings, mut scores) = (Vec::new(), Vec::new());
+    for id in boards {
+        let c = match session.board_check(&id) {
+            Ok(c) => c,
+            // Asked of one board, why it can't be checked is the answer.
+            Err(err) if only.is_some() => return Err(err),
+            Err(_) => continue,
+        };
+        let p = session.project();
+        let b = &p.boards[&id];
+        let found = super::asked(p, b, &c, &[&e])?;
+        let regions = Regions::of(&c);
+        let lints = super::prefs(p, b);
+        let was = super::lint(&c, &lints, &regions).score.value;
+        // A person's rule is in no score.
+        let is = if e.layer == crate::rulelang::Layer::Person {
+            was
+        } else {
+            super::lint_under(p, b, &c, &lints.with_rule(e.clone()), &regions)?
+                .score
+                .value
+        };
+        scores.push(json!({
+            "board": format!("board/{id}"),
+            "score": {"before": was, "after": is},
+            "findings": found.len(),
+        }));
+        findings.extend(found.iter().map(|f| {
+            let mut v = json!(f);
+            v["board"] = json!(format!("board/{id}"));
+            v
+        }));
+    }
+    Ok(json!({
+        "full": e.full,
+        "rule": &*e.rule,
+        "findings": findings,
+        "boards": scores,
+        "faults": [],
+        "revision": session.project().revision,
+    }))
+}
+
+/// The state of a built-in rule on a whole board.
+fn state(l: &Lints, code: &str) -> &'static str {
+    let severities = l.severity(code);
+    let severity = severities.whole();
+    if l.mandatory(code).is_some() {
+        "mandatory"
+    } else if severity.value == Severity::Off {
+        "off"
+    } else if severity.source != super::scoped::Source::Default
+        || l.weight(code).whole().source != super::scoped::Source::Default
+    {
+        "overridden"
+    } else {
+        "on"
+    }
+}
+
+/// `board.lint.rule.list`: the board rules by layer, each with its
+/// severity, weight and state over the whole board, and how many findings
+/// it has there.
+pub fn rules(session: &mut Session, board: &str) -> Result<Value> {
+    let id = crate::board::cmd::find(session.project(), board)?
+        .id
+        .clone();
+    let c = session.board_check(&id)?;
+    let p = session.project();
+    let b = &p.boards[&id];
+    let lints = super::prefs(p, b);
+    let regions = Regions::of(&c);
+    let mut count: BTreeMap<String, u64> = BTreeMap::new();
+    for f in super::lint(&c, &lints, &regions).findings {
+        let of = match f.details["rule"].as_str() {
+            Some(full) if f.code == Code::LintRule => full.to_owned(),
+            _ => super::name(f.code),
+        };
+        *count.entry(of).or_default() += 1;
+    }
+    let all = crate::rulelang::cache::layers(p, crate::rulelang::layers::personal().as_ref());
+    let mine: Vec<&Effective> = (all.rules.iter())
+        .filter(|e| e.board() && e.layer == crate::rulelang::Layer::Person)
+        .collect();
+    for f in super::asked(p, b, &c, &mine)? {
+        let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
+        *count.entry(full).or_default() += 1;
+    }
+    let of = |k: &str| count.get(k).copied().unwrap_or(0);
+    let builtin: Vec<Value> = (super::RULES.iter())
+        .map(|r| {
+            let code = r.code();
+            json!({
+                "full": code,
+                "what": r.rule.what,
+                "severity": lints.severity(code).whole().value.word(),
+                "weight": lints.weight(code).whole().value,
+                "state": state(&lints, code),
+                "findings": of(code),
+            })
+        })
+        .collect();
+    let mut layers = vec![json!({"layer": "builtin", "rules": builtin})];
+    // `all` holds them layer by layer.
+    for e in all.rules.iter().filter(|e| e.board()) {
+        let name = e.full.rsplit_once(':').map_or("", |(l, _)| l);
+        if layers.last().is_none_or(|l| l["layer"] != name) {
+            layers.push(json!({"layer": name, "rules": []}));
+        }
+        let to = layers.last_mut().expect("a layer was put there");
+        if let Some(rules) = to["rules"].as_array_mut() {
+            rules.push(json!({
+                "full": e.full,
+                "what": e.rule.what,
+                "severity": e.severity.as_str(),
+                "weight": e.weight,
+                "state": crate::rulecmd::state(p, e),
+                "findings": of(&e.full),
+                "path": e.path,
+            }));
+        }
+    }
+    Ok(json!({
+        "board": format!("board/{id}"),
+        "layers": layers,
+        "faults": crate::fault::list(&all.faults),
+        "revision": b.revision,
+    }))
+}
+
+/// How many findings each board rule, a person's too, has over every board
+/// that checks; one turned off is judged all the same.
+pub(crate) fn counts(session: &mut Session, rules: &[&Effective]) -> Result<BTreeMap<String, u64>> {
+    let mut out = BTreeMap::new();
+    if rules.is_empty() {
+        return Ok(out);
+    }
+    let boards: Vec<Id> = session.project().boards.keys().cloned().collect();
+    for id in boards {
+        let Ok(c) = session.board_check(&id) else {
+            continue;
+        };
+        let p = session.project();
+        for f in super::asked(p, &p.boards[&id], &c, rules)? {
+            let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
+            *out.entry(full).or_default() += 1;
+        }
+    }
+    Ok(out)
 }

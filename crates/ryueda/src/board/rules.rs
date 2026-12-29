@@ -2564,6 +2564,8 @@ pub struct Rules {
     /// Board lint's mandatory rules, each with the layer that says so
     /// (ryueda 16.I): set by each check, likewise.
     pub lint_mandatory: Vec<(Code, super::lint::Layer)>,
+    /// The user board rules whose findings are DRC errors too, by full ID.
+    pub lint_must: Vec<String>,
 }
 
 /// What binds copper to a creepage (ryueda 27.A): its own level's, and the
@@ -2751,6 +2753,7 @@ impl Rules {
             roles: Default::default(),
             lint_asks: (false, false),
             lint_mandatory: Vec::new(),
+            lint_must: Vec::new(),
         }
     }
 
@@ -3811,6 +3814,7 @@ impl Rules {
             roles: Default::default(),
             lint_asks: (false, false),
             lint_mandatory: Vec::new(),
+            lint_must: Vec::new(),
             ..self.clone()
         }
     }
@@ -5032,7 +5036,8 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
                 return measurement(from, &details["finding"]["drc_details"]);
             }
             let smaller = ["pcb_access_blocked", "pcb_width_for_current", "pcb_jog"]
-                .contains(&details["code"].as_str()?);
+                .contains(&details["code"].as_str()?)
+                || details["finding"]["least"] == true;
             Some((get("measured")?, !smaller))
         }
         Code::CopperSliver => Some((get("width_nm")?, false)),

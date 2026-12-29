@@ -585,8 +585,8 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
                     .or_insert_with(|| o.footprint.and_then(super::under::footprint_pitch));
                 h.update(
                     format!(
-                        "{}={:?}/{:?}/{:?};",
-                        o.reference, o.refdes, o.footprint_ref, pitch
+                        "{}={:?}/{:?}/{:?}/{:?};",
+                        o.reference, o.refdes, o.footprint_ref, pitch, o.libraries
                     )
                     .as_bytes(),
                 );

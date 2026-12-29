@@ -377,6 +377,7 @@ fn format_of(kind: &str, v: &Value, ours: &Value, theirs: &Value) -> u64 {
         | crate::board::lint::KIND
         | crate::lint::KIND
         | crate::style::KIND
+        | crate::rulelang::rule::KIND
         | crate::sim::bench::KIND => conn::format_of(kind, v),
         crate::symbol::KIND => {
             if v.get("class").is_some() {

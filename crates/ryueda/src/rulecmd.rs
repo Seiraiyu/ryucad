@@ -95,7 +95,7 @@ pub fn judged(v: &Value) -> Result<Rule> {
 
 /// A rule's file text.
 fn text(r: &Rule) -> String {
-    crate::doc::to_string(r, rule::KIND, rule::FORMAT)
+    crate::doc::to_string(r, rule::KIND, rule::format_of(r))
 }
 
 /// The answer to a write: the rule as it now stands.
@@ -132,12 +132,14 @@ pub fn add(
     crate::server::check_revision(&h.what, &h.revision, expected)?;
     let r = match from_comment {
         Some(f) => {
+            let (start, board) = match f.strip_prefix("comment/") {
+                Some(id) => of_comment(p, &h.layer, id)?,
+                None => (self::from_comment(p, &h.layer, f)?, false),
+            };
             if v.get("require").is_none() {
-                return Err(usage(
-                    "a finding says what is wrong, not what to test: give --require",
-                ));
+                return Err(unsaid(&start, board));
             }
-            judged(&merged(self::from_comment(p, &h.layer, f)?, v)?)?
+            judged(&merged(start, v)?)?
         }
         None => judged(v)?,
     };
@@ -355,7 +357,7 @@ pub fn personal_remove(full: &str) -> Result<Value> {
 /// A user rule's state in `list`: `mandatory` and `locked` (the
 /// organisation's say), `off`, `overridden` (`lint.json` sets its weight
 /// or severity), else `on`.
-fn state(p: &Project, e: &crate::rulelang::Effective) -> &'static str {
+pub(crate) fn state(p: &Project, e: &crate::rulelang::Effective) -> &'static str {
     let own = p.lint.item.as_ref().ok();
     let set =
         own.is_some_and(|l| l.weights.contains_key(&e.full) || l.severity.contains_key(&e.full));
@@ -416,10 +418,16 @@ fn counts(
 /// `lint.rule.list`: the rules by layer (built-in, the organisation's,
 /// each library's, the project's, the person's), each with its settings
 /// after the layers, its state and its findings over every laid-out
-/// block.
-pub fn list(p: &Project) -> Result<Value> {
-    let l = crate::rulelang::cache::layers(p, layers::personal().as_ref());
-    let (by_code, by_rule) = counts(p, &l);
+/// block, or every board for a board rule.
+pub fn list(session: &mut Session) -> Result<Value> {
+    let l = crate::rulelang::cache::layers(session.project(), layers::personal().as_ref());
+    // A board rule's findings are its boards' (ryueda 16.I).
+    let on_boards: Vec<&crate::rulelang::Effective> =
+        l.rules.iter().filter(|e| e.board()).collect();
+    let on_boards = crate::board::lint::cmd::counts(session, &on_boards)?;
+    let p = session.project();
+    let (by_code, mut by_rule) = counts(p, &l);
+    by_rule.extend(on_boards);
     let prefs = crate::lint::prefs(p);
     let cascade = crate::cascade::Layers::of(p);
     let own = p.lint.item.as_ref().ok();
@@ -475,6 +483,9 @@ pub fn list(p: &Project) -> Result<Value> {
                 json!({
                     "full": e.full,
                     "what": e.rule.what,
+                    "why": e.rule.why,
+                    "fix": e.rule.fix,
+                    "of": if e.board() { "board" } else { "schematic" },
                     "severity": e.severity.as_str(),
                     "weight": e.weight,
                     "state": state(p, e),
@@ -538,9 +549,21 @@ fn laid_blocks(p: &Project) -> Vec<(&crate::design::BlockFiles, crate::schem::La
 /// penalty before and after, and the rule findings that come and go
 /// (matched by code, sheet and what they name). As `lint configure
 /// --dry-run` answers.
-fn tried(session: &Session, writes: &crate::write::Writes, r: Option<&Rule>) -> Result<Value> {
-    let p = session.project();
+fn tried(session: &mut Session, writes: &crate::write::Writes, r: Option<&Rule>) -> Result<Value> {
     let after = crate::write::proposed_with(session, writes, &[])?;
+    // A board's lint moves only when a board rule came, went or changed.
+    let board_rules = |p: &Project| -> Vec<_> {
+        (layers::Layers::of(p, None).rules.into_iter())
+            .filter(|e| e.board())
+            .map(|e| (e.full, e.rule, e.weight, e.severity.as_str()))
+            .collect()
+    };
+    let boards = if board_rules(session.project()) == board_rules(&after) {
+        None
+    } else {
+        Some(crate::board::lint::cmd::tried(session, &after)?)
+    };
+    let p = session.project();
     let (now, then) = (
         layers::Layers::of(p, None),
         layers::Layers::of(&after, None),
@@ -587,19 +610,25 @@ fn tried(session: &Session, writes: &crate::write::Writes, r: Option<&Rule>) -> 
         }
         blocks.push(json!({"block": b.id, "sheets": sheets}));
     }
-    Ok(json!({
+    let mut v = json!({
         "dry_run": true,
         "rule": r,
         "blocks": blocks,
         "faults": crate::fault::list(&then.faults),
         "revision": p.revision,
-    }))
+    });
+    if let Some(b) = boards {
+        v["boards"] = b;
+    }
+    Ok(v)
 }
 
 /// `lint.rule.test`: one rule, by its full ID or as JSON (taken as a
 /// project rule), judged over every laid-out block, at least a warning
-/// even when it is off; its faults instead where it doesn't judge.
-pub fn test(p: &Project, rule_or_full: &Value) -> Result<Value> {
+/// even when it is off; its faults instead where it doesn't judge. A
+/// board rule is judged over every board, or over `board` alone.
+pub fn test(session: &mut Session, rule_or_full: &Value, board: Option<&str>) -> Result<Value> {
+    let p = session.project();
     let e = match rule_or_full {
         Value::String(full) => {
             let l = crate::rulelang::cache::layers(p, layers::personal().as_ref());
@@ -621,6 +650,15 @@ pub fn test(p: &Project, rule_or_full: &Value) -> Result<Value> {
             }
         },
     };
+    if e.board() {
+        return crate::board::lint::cmd::test(session, board, &e);
+    }
+    if board.is_some() {
+        return Err(usage(format!(
+            "{} asks for a sheet's things, not a board's: `lint rule test` judges it",
+            e.full
+        )));
+    }
     let mut e = e;
     if matches!(e.severity, rule::Severity::Off | rule::Severity::Preference) {
         e.severity = rule::Severity::Warning;
@@ -681,6 +719,42 @@ fn slug(text: &str, taken: &dyn Fn(&str) -> bool) -> String {
     out
 }
 
+/// What a sheet's reference asks a rule to select: a component by its
+/// designator, a net by its name.
+fn drawn(p: &Project, r: &str) -> Option<(crate::query::Kind, Value)> {
+    let x = crate::refs::resolve(p, r).ok()?;
+    let block = crate::id::Id::parse(&x.block, "block")
+        .ok()
+        .and_then(|b| p.conn.blocks.get(&b));
+    let leaf = x.owner.rsplit('/').next().unwrap_or_default();
+    Some(match x.kind {
+        crate::refs::Kind::Component => {
+            let name = block
+                .and_then(|b| {
+                    crate::id::Id::parse(leaf, "component")
+                        .ok()
+                        .and_then(|c| b.components.get(&c))
+                })
+                .and_then(|c| c.item.as_ref().ok())
+                .and_then(|c| c.refdes.clone())
+                .unwrap_or_else(|| leaf.to_owned());
+            (crate::query::Kind::Component, json!({"part": name}))
+        }
+        crate::refs::Kind::Net => {
+            let name = block
+                .and_then(|b| {
+                    crate::id::Id::parse(leaf, "net")
+                        .ok()
+                        .and_then(|n| b.nets.get(&n))
+                })
+                .and_then(|n| n.item.as_ref().ok())
+                .map_or_else(|| leaf.to_owned(), |n| n.name.clone());
+            (crate::query::Kind::Net, json!({"net": name}))
+        }
+        _ => return None,
+    })
+}
+
 /// A rule's start from a recorded review finding (`<finding>` or
 /// `<review>/<finding>`): its message as `what`, an ID from that, the
 /// review as `why`, and a `select` of what it names, those of the first
@@ -707,38 +781,8 @@ pub fn from_comment(p: &Project, layer: &Layer, finding: &str) -> Result<Value> 
     let mut kind = None;
     let mut terms = Vec::new();
     for r in &f.refs {
-        let Ok(x) = crate::refs::resolve(p, r) else {
+        let Some((k, term)) = drawn(p, r) else {
             continue;
-        };
-        let block = crate::id::Id::parse(&x.block, "block")
-            .ok()
-            .and_then(|b| p.conn.blocks.get(&b));
-        let leaf = x.owner.rsplit('/').next().unwrap_or_default();
-        let (k, term) = match x.kind {
-            crate::refs::Kind::Component => {
-                let name = block
-                    .and_then(|b| {
-                        crate::id::Id::parse(leaf, "component")
-                            .ok()
-                            .and_then(|c| b.components.get(&c))
-                    })
-                    .and_then(|c| c.item.as_ref().ok())
-                    .and_then(|c| c.refdes.clone())
-                    .unwrap_or_else(|| leaf.to_owned());
-                (crate::query::Kind::Component, json!({"part": name}))
-            }
-            crate::refs::Kind::Net => {
-                let name = block
-                    .and_then(|b| {
-                        crate::id::Id::parse(leaf, "net")
-                            .ok()
-                            .and_then(|n| b.nets.get(&n))
-                    })
-                    .and_then(|n| n.item.as_ref().ok())
-                    .map_or_else(|| leaf.to_owned(), |n| n.name.clone());
-                (crate::query::Kind::Net, json!({"net": name}))
-            }
-            _ => continue,
         };
         if *kind.get_or_insert(k) == k {
             terms.push(term);
@@ -761,6 +805,108 @@ pub fn from_comment(p: &Project, layer: &Layer, finding: &str) -> Result<Value> 
     }))
 }
 
+/// The refusal of a rule started from what was said, with no `require`;
+/// on a `board`, it names what the kind `start` selects can be asked.
+fn unsaid(start: &Value, board: bool) -> Error {
+    let m = "a finding says what is wrong, not what to test: give --require";
+    let select = serde_json::from_value::<crate::query::Query>(start["select"].clone()).ok();
+    match select.as_ref().and_then(rule::kind_of).filter(|_| board) {
+        Some(k) => {
+            let of = crate::rulelang::require::judging(k);
+            usage(format!("{m}. Of a {}: {}", k.as_str(), of.join(", "))).with("wanted", of)
+        }
+        None => usage(m),
+    }
+}
+
+/// What a comment's board pin asks a rule to select: its kind and the term
+/// that names it. A track, a via or a pour is known by its net: its ID
+/// goes when it is drawn again.
+fn pinned(p: &Project, r: &str) -> Option<(crate::query::Kind, Value)> {
+    use crate::query::Kind;
+    let (board, rest) = r.split_once(':')?;
+    let b = p.boards.get(&crate::id::Id::parse(board, "board").ok()?)?;
+    if let Some(net) = rest.strip_prefix("net:") {
+        return Some((Kind::Net, json!({"net": net})));
+    }
+    let id = |t: &str| crate::id::Id::parse(t, "object").ok();
+    let net_of = |net: &str| json!({"net": net});
+    if let Some(t) = rest.strip_prefix("track/") {
+        let t = b.tracks.get(&id(t)?)?.item.as_ref().ok()?;
+        return Some((Kind::Track, net_of(t.net.as_str())));
+    }
+    if let Some(v) = rest.strip_prefix("via/") {
+        let v = b.vias.get(&id(v)?)?.item.as_ref().ok()?;
+        return Some((Kind::Via, net_of(v.net.as_str())));
+    }
+    if let Some(v) = rest.strip_prefix("pour/") {
+        let v = b.pours.get(&id(v)?)?.item.as_ref().ok()?;
+        return Some((Kind::Pour, net_of(v.net.as_str())));
+    }
+    // A pad is its part's; a drawing has no name a rule asks for.
+    let part = rest.split_once('/').map_or(rest, |x| x.0);
+    let known = !["drawing", "hole", "keepout", "room", "slot", "text"].contains(&part);
+    (known && !part.is_empty()).then(|| (Kind::Part, json!({"part": part})))
+}
+
+/// A rule's start from a comment: its text as `what`, what it is pinned to
+/// as `select`, those of the first pin's kind, and the comment as
+/// `evidence`. A comment pinned to a board starts a board rule.
+fn of_comment(p: &Project, layer: &Layer, comment: &str) -> Result<(Value, bool)> {
+    let missing = || {
+        Error::new(Code::NotFound, format!("there is no comment {comment}"))
+            .with("reference", format!("comment/{comment}"))
+    };
+    let id = crate::id::Id::parse(comment, "comment").map_err(|_| missing())?;
+    let c = p.comments.get(&id).ok_or_else(missing)?;
+    let c = c.item.as_ref().map_err(Clone::clone)?;
+    let mut board = false;
+    let refs: Vec<&str> = c
+        .pins
+        .iter()
+        .filter_map(|x| x.reference.as_deref())
+        .collect();
+    let mut kind = None;
+    let mut terms = Vec::new();
+    for r in &refs {
+        let on_board = pinned(p, r);
+        let is = on_board.is_some();
+        let Some((k, term)) = on_board.or_else(|| drawn(p, r)) else {
+            continue;
+        };
+        if kind.is_none() {
+            board = is;
+        }
+        if *kind.get_or_insert(k) == k && !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    let Some(kind) = kind else {
+        let why = if refs.is_empty() {
+            "is pinned to an area, or to nothing: an area names nothing a rule can select. \
+             Pin the parts or nets it means, or give the rule's select"
+        } else {
+            "is pinned to nothing a rule can select: a part, a net, a track, a via, a pour, \
+             or a sheet's component"
+        };
+        return Err(
+            Error::new(Code::InvalidParam, format!("comment {comment} {why}"))
+                .with("param", "from_comment"),
+        );
+    };
+    let what = c.text.lines().next().unwrap_or_default().trim();
+    let l = layers::Layers::of(p, None);
+    let id = slug(what, &|id: &str| l.get(&layer.full(id)).is_some());
+    let v = json!({
+        "id": id,
+        "what": what,
+        "why": format!("From comment {comment}"),
+        "select": {"all": [{"kind": kind}, {"any": terms}]},
+        "evidence": [format!("comment/{comment}")],
+    });
+    Ok((v, board))
+}
+
 /// A finding as a rule's test case expects it: code, rule and refs.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -778,7 +924,8 @@ struct Expect {
     findings: Vec<Expected>,
 }
 
-/// One case of rule `e`: its project loaded, every block laid out and
+/// One case of rule `e`: its project loaded, every block laid out (every
+/// board checked, for a board rule) and
 /// judged under the case's own rules and `e`, `e`'s findings against
 /// `expect.json` (a multiset by code, rule and refs).
 fn case(root: &std::path::Path, e: &crate::rulelang::Effective, name: &str) -> Value {
@@ -825,6 +972,22 @@ fn case(root: &std::path::Path, e: &crate::rulelang::Effective, name: &str) -> V
                     }
                 }),
         );
+    }
+    for b in p.boards.values().filter(|_| e.board()) {
+        let found = crate::board::drc::check(&p, b)
+            .and_then(|c| crate::board::lint::asked(&p, b, &c, &[&e]));
+        match found {
+            Ok(found) => got.extend(found.into_iter().map(|f| {
+                let mut refs = f.refs.clone();
+                refs.sort();
+                Expected {
+                    code: crate::board::lint::called(&f),
+                    rule: e.full.clone(),
+                    refs,
+                }
+            })),
+            Err(err) => return fail(format!("board {}: {}", b.id, err.message)),
+        }
     }
     let mut want = expect.findings;
     for w in &mut want {

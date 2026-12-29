@@ -21,6 +21,7 @@ pub(crate) mod space;
 use super::drc::{BoardCheck, Finding};
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
+use crate::rulelang::Effective;
 use ryusch::lint::{Rule, Severity};
 pub use scoped::{Layer, Lints, ScopedPref, Subject};
 use serde::{Deserialize, Serialize};
@@ -700,7 +701,168 @@ pub(crate) fn code_of(code: &str) -> Option<Code> {
 
 /// Whether `code` is a board lint code.
 pub fn is_lint(code: Code) -> bool {
-    CODES.contains(&code)
+    CODES.contains(&code) || code == Code::LintRule
+}
+
+/// The findings of the organisation's, the libraries' and the project's
+/// own rules (ryueda 16.I), judged whole on every check: a rule may ask of
+/// anything on the board.
+pub(crate) fn user(c: &super::drc::Ctx) -> Vec<Finding> {
+    let rules: Vec<&Effective> = c.lint.rules().iter().collect();
+    judged(
+        &crate::rulelang::board::Board {
+            id: c.board,
+            files: c.files,
+            occs: c.occs,
+            shapes: c.shapes,
+            conn: c.conn,
+            rules: c.rules,
+            stackup: &c.stackup,
+            subjects: &c.subjects,
+        },
+        &rules,
+    )
+}
+
+/// The lint points of a board as checked, a person's own rules' among them
+/// (ryueda 16.I): what choosing between two like places asks. Fewer is
+/// better.
+pub(crate) struct Points {
+    lints: Lints,
+    mine: Vec<Effective>,
+}
+
+impl Points {
+    pub(crate) fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> Points {
+        let all = crate::rulelang::cache::layers(p, crate::rulelang::layers::personal().as_ref());
+        Points {
+            lints: prefs(p, b),
+            mine: (all.rules.iter())
+                .filter(|e| e.board() && e.layer == crate::rulelang::Layer::Person)
+                .cloned()
+                .collect(),
+        }
+    }
+
+    pub(crate) fn on(
+        &self,
+        p: &crate::project::Project,
+        b: &super::load::BoardFiles,
+        c: &BoardCheck,
+    ) -> Result<i64> {
+        let mine = asked(p, b, c, &self.mine.iter().collect::<Vec<_>>())?;
+        let own: i64 = mine
+            .iter()
+            .filter_map(|f| f.details["points"].as_i64())
+            .sum();
+        Ok(Sums::of(c, &self.lints).score.points + own)
+    }
+}
+
+/// `rules`' findings on a board already checked: a person's, one tried
+/// before it is written (ryueda 16.I). Never in the check, so its answer
+/// is the same whoever asks.
+pub(crate) fn asked(
+    p: &crate::project::Project,
+    b: &super::load::BoardFiles,
+    c: &BoardCheck,
+    rules: &[&Effective],
+) -> Result<Vec<Finding>> {
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let (_, occs) = super::occ::occurrences(p, &file.design)?;
+    let board = b.id.to_string();
+    // The check holds only what its own rules' scopes ask.
+    let (pour, style) = scoped::asks_of(rules.iter().copied());
+    let mut own = std::borrow::Cow::Borrowed(&c.rules);
+    if (pour && !c.rules.facts.asks_in_pour) || (style && !c.rules.facts.asks_via_style) {
+        let r = own.to_mut();
+        r.lint_asks = (r.lint_asks.0 || pour, r.lint_asks.1 || style);
+        r.facts = std::sync::Arc::new(super::facts::of(r, &c.shapes, &board));
+    }
+    let subjects = scoped::Subjects::new(&own, &c.shapes, &board);
+    let mut out = judged(
+        &crate::rulelang::board::Board {
+            id: &board,
+            files: b,
+            occs: &occs,
+            shapes: &c.shapes,
+            conn: &c.conn,
+            rules: &own,
+            stackup: &super::stackup::of(&p.presets, file),
+            subjects: &subjects,
+        },
+        rules,
+    );
+    for f in &mut out {
+        let e = rules.iter().find(|e| f.details["rule"] == e.full.as_str());
+        let e = e.expect("a finding is one of the rules'");
+        let severity = match e.severity {
+            crate::rulelang::rule::Severity::Error => Severity::Error,
+            _ => Severity::Warning,
+        };
+        *f = at_price(f.clone(), e.weight, severity);
+    }
+    Ok(out)
+}
+
+/// `rules`' findings on a board. An ID is of the rule and what it is
+/// about, so two rules' findings of one part are two.
+pub(crate) fn judged(b: &crate::rulelang::board::Board, rules: &[&Effective]) -> Vec<Finding> {
+    (crate::rulelang::board::judge(b, rules).into_iter())
+        .map(|(k, h)| {
+            let e = rules[k];
+            let what = &e.rule.what;
+            let message = match &h.on {
+                Some(r) => format!(
+                    "{what}: {} {}",
+                    r.split_once(':').map_or(r.as_str(), |x| x.1),
+                    h.said
+                ),
+                None => format!("{what}: {}", h.said),
+            };
+            let mut d = json!({
+                "lint": true,
+                "units": 1,
+                "measured": h.measured,
+                "limit": h.limit,
+                "unit": h.unit,
+                "code": format!("user_{}", e.rule.id),
+                "rule": e.full,
+                "layer": e.layer.name(),
+            });
+            if h.least {
+                d["least"] = json!(true);
+            }
+            if let (Some(m), Value::Object(x)) = (d.as_object_mut(), h.more) {
+                m.extend(x);
+            }
+            let refs: Vec<String> = h.on.into_iter().collect();
+            let mut of = refs.clone();
+            of.push(format!("rule:{}", e.full));
+            let mut f = super::drc::finding(
+                Code::LintRule,
+                crate::fault::Severity::Warning,
+                b.id,
+                refs,
+                message,
+                d,
+            );
+            f.id = super::drc::finding_id(Code::LintRule, b.id, &of);
+            f
+        })
+        .collect()
+}
+
+/// The name a finding goes by: its code's, or a user rule's
+/// `user_<id>`.
+pub fn called(f: &Finding) -> String {
+    match (f.code, f.details["code"].as_str()) {
+        (Code::LintRule, Some(c)) => c.to_owned(),
+        _ => name(f.code),
+    }
 }
 
 /// The code's name, as files write it.
@@ -1064,6 +1226,7 @@ pub(crate) fn priced_from(code: &str) -> Option<Code> {
 pub(crate) fn mandatory(
     raw: &[std::sync::Arc<Finding>],
     must: &[(Code, Layer)],
+    users: &[String],
     board: &str,
 ) -> Vec<Finding> {
     let mut seen = BTreeSet::new();
@@ -1072,16 +1235,17 @@ pub(crate) fn mandatory(
         let code = (PRICED.iter())
             .find(|(from, _)| *from == f.code)
             .map_or(f.code, |(_, to)| *to);
-        let Some((_, layer)) = must.iter().find(|(c, _)| *c == code) else {
-            continue;
-        };
-        if !seen.insert(f.id.as_str()) {
+        let user = (f.details["rule"].as_str())
+            .filter(|r| code == Code::LintRule && users.iter().any(|u| u == r));
+        let layer = must.iter().find(|(c, _)| *c == code).map(|(_, l)| l);
+        if (layer.is_none() && user.is_none()) || !seen.insert(f.id.as_str()) {
             continue;
         }
-        let n = name(code);
+        let n = user.map_or_else(|| name(code), str::to_owned);
+        let layer = layer.map_or_else(|| f.details["layer"].clone(), |l| json!(l.word()));
         let details = if is_lint(f.code) {
             json!({
-                "rule": n, "code": n, "layer": layer.word(),
+                "rule": n, "code": called(f), "layer": layer,
                 "measured": f.details["measured"],
                 "limit": f.details["limit"],
                 "unit": f.details["unit"],
@@ -1089,14 +1253,14 @@ pub(crate) fn mandatory(
             })
         } else {
             json!({
-                "rule": n, "code": n, "layer": layer.word(),
+                "rule": n, "code": n, "layer": layer,
                 "finding": {"drc": f.id, "drc_details": f.details},
             })
         };
-        let who = if *layer == Layer::Org {
-            "the organisation"
-        } else {
-            "the project"
+        let who = match layer.as_str() {
+            Some("org") => "the organisation",
+            Some("lib") => "its library",
+            _ => "the project",
         };
         let mut made = super::drc::finding(
             Code::LintMandatory,
@@ -1135,7 +1299,7 @@ fn add_necks(c: &BoardCheck, lints: &Lints, prices: &Prices, all: &mut Vec<Findi
         let least = least.value(|| prices.of.object(pour).unwrap_or_default());
         let places: Vec<[i64; 2]> = at.iter().map(|p| [p.x, p.y]).collect();
         let said = format!(
-            "{k} neck{} under {} mm, the first at ({}, {}) mm",
+            "{k} neck{} under {}, the first at ({}, {})",
             if k == 1 { "" } else { "s" },
             crate::textconv::mm(least),
             crate::textconv::mm(at[0].x),
@@ -1247,6 +1411,25 @@ impl<'a> Prices<'a> {
     }
 
     fn price(&self, f: &Finding) -> Price<'a> {
+        // A user rule is one weight and one severity, its layers settled.
+        if f.code == Code::LintRule {
+            use crate::rulelang::rule::Severity as Level;
+            let e = f.details["rule"].as_str().and_then(|r| self.lints.user(r));
+            let severity = match e.map(|e| e.severity) {
+                Some(Level::Off) | None => Severity::Off,
+                Some(Level::Error) => Severity::Error,
+                Some(Level::Warning | Level::Preference) => Severity::Warning,
+            };
+            return Price {
+                points: e.map_or(0, |e| e.weight),
+                severity,
+                by: scoped::Offer {
+                    scope: None,
+                    value: severity,
+                    source: scoped::Source::Default,
+                },
+            };
+        }
         let held = (self.by.borrow().iter())
             .find(|(c, _)| *c == f.code)
             .map(|(_, o)| o.clone());
@@ -1378,8 +1561,35 @@ fn timed<T>(stage: &'static str, f: impl FnOnce() -> T) -> T {
 /// off left out and named; the score over the board's parts, and each
 /// region's over its own.
 pub fn lint(c: &BoardCheck, lints: &Lints, regions: &Regions) -> Linted {
+    lint_of(
+        c,
+        c.lint.iter().map(|f| (**f).clone()).collect(),
+        lints,
+        regions,
+    )
+}
+
+/// The board's lint as it would be under `lints`, whose user rules aren't
+/// the check's (ryueda 16.I): those are judged now, and the built-in ones'
+/// findings are the check's.
+pub(crate) fn lint_under(
+    p: &crate::project::Project,
+    b: &super::load::BoardFiles,
+    c: &BoardCheck,
+    lints: &Lints,
+    regions: &Regions,
+) -> Result<Linted> {
+    let mut all: Vec<Finding> = (c.lint.iter())
+        .filter(|f| f.code != Code::LintRule)
+        .map(|f| (**f).clone())
+        .collect();
+    all.extend(asked(p, b, c, &lints.rules().iter().collect::<Vec<_>>())?);
+    Ok(lint_of(c, all, lints, regions))
+}
+
+/// [`lint`] of the lint findings `all`, not yet priced.
+fn lint_of(c: &BoardCheck, mut all: Vec<Finding>, lints: &Lints, regions: &Regions) -> Linted {
     let _s = crate::profile::stage("lint.price");
-    let mut all: Vec<Finding> = c.lint.iter().map(|f| (**f).clone()).collect();
     let board = board_of(c);
     let prices = Prices::new(c, lints, &board);
     add_necks(c, lints, &prices, &mut all);
@@ -1389,7 +1599,7 @@ pub fn lint(c: &BoardCheck, lints: &Lints, regions: &Regions) -> Linted {
     for f in all {
         let p = prices.price(&f);
         if p.severity == Severity::Off {
-            off.insert(turned_off(&name(f.code), &p.by));
+            off.insert(turned_off(&called(&f), &p.by));
         } else {
             findings.push(at_price(f, p.points, p.severity));
         }
@@ -1515,8 +1725,12 @@ fn moved(
 
 /// A finding as a brief answer lists it.
 pub(crate) fn short(f: &Finding) -> Value {
-    json!({"id": f.id, "code": f.code, "refs": f.refs, "message": f.message,
-           "points": f.details["points"]})
+    let mut v = json!({"id": f.id, "code": f.code, "refs": f.refs, "message": f.message,
+           "points": f.details["points"]});
+    if f.code == Code::LintRule {
+        v["rule"] = f.details["rule"].clone();
+    }
+    v
 }
 
 /// The error a request naming an unknown rule in its `param` gets: the

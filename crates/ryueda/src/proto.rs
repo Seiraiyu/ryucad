@@ -187,6 +187,8 @@ impl Request {
             | Request::BoardDrc { board, .. }
             | Request::BoardLint { board, .. }
             | Request::BoardLintConfigure { board, .. }
+            | Request::BoardLintRuleList { board }
+            | Request::BoardLintRuleTest { board, .. }
             | Request::BoardRulesShow { board, .. }
             | Request::BoardRulesSet { board, .. }
             | Request::BoardRulesUnset { board, .. }
@@ -1340,6 +1342,12 @@ pub enum Request {
         /// ref_hide?, ref_show?, ref_mirror?, constraints?, fields?}]`, or one alone.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ops: Option<crate::input::Ops<crate::board::asks::PlaceAsk>>,
+        /// Between places the legaliser finds as near, which it takes
+        /// (ryueda 16.I): the one with the fewer lint points (`tied`, the
+        /// default), the first (`nearest`), or the fewest of up to 8 no
+        /// more than 1 mm farther (`lint`).
+        #[serde(default, skip_serializing_if = "crate::board::cmd::Prefer::is_default")]
+        prefer: crate::board::cmd::Prefer,
         /// The board's revision.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
@@ -1768,6 +1776,21 @@ pub enum Request {
         /// which won (ryueda 16.I).
         #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
+    },
+    /// The board rules by layer, with each one's state and findings on a
+    /// board (ryueda 16.I).
+    #[serde(rename = "board.lint.rule.list")]
+    BoardLintRuleList {
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
+    },
+    /// One board rule, by its full ID or as JSON, judged on a board: its
+    /// findings and the score it would give, written nowhere.
+    #[serde(rename = "board.lint.rule.test")]
+    BoardLintRuleTest {
+        rule: Value,
+        #[serde(default, skip_serializing_if = "BoardArg::is_none")]
+        board: BoardArg,
     },
     /// Sets a board's lint preferences (`lint.json`, ryueda 16.H): weights,
     /// severities and thresholds, each `null` for its default; the answer
@@ -3159,8 +3182,9 @@ pub enum Request {
         /// nowhere.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
-        /// A recorded review finding the rule starts from (`<finding>` or
-        /// `<review>/<finding>`): `rule`'s fields over what it gives.
+        /// What the rule starts from: a recorded review finding (`<finding>`
+        /// or `<review>/<finding>`) or a comment (`comment/<id>`); `rule`'s
+        /// fields over what it gives.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from_comment: Option<String>,
     },

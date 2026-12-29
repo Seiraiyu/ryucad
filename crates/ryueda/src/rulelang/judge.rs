@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 /// The items `e` selects: its kind, its `select` surely holding, and a
 /// library rule's own components (and their pins) only.
 pub fn selected<'s>(s: &'s Subjects, e: &Effective) -> Vec<&'s Item> {
-    let Some(kind) = rule::kind_of(&e.rule.select) else {
+    let Some(kind) = rule::kind_of(&e.rule.select).filter(|_| !e.rule.board()) else {
         return Vec::new();
     };
     let implied = e
@@ -335,6 +335,19 @@ pub fn judge_in(s: &Subjects, cx: &Cx, e: &Effective) -> Vec<Found> {
             // Refused by the rule's judge until 18.E's pin data.
             // Judged in review, with a board (ryueda 22.F).
             Require::PinAttr(_) | Require::Near { .. } => {}
+            // A board's, judged with it (ryueda 16.I): `selected` gives
+            // none of these a block's items.
+            Require::Distance { .. }
+            | Require::Rotation(_)
+            | Require::OnSide(_)
+            | Require::LinedUp { .. }
+            | Require::BoardEdge { .. }
+            | Require::OnLayers(_)
+            | Require::Vias { .. }
+            | Require::LengthRatio { .. }
+            | Require::Corners { .. }
+            | Require::Reads(_)
+            | Require::TextHeight { .. } => {}
             Require::Name(pat) => {
                 if !super::pattern::matches(pat, &item.name) {
                     out.push(found::on(

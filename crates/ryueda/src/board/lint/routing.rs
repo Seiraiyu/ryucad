@@ -7,8 +7,10 @@ use super::super::drc::{Ctx, Finding};
 use super::super::length::{NetGraph, NetItems, graph_with};
 use super::super::pad_frame::{self, Side};
 use super::super::pairs;
-use super::super::shapes::{BoardShapes, TrackInfo};
+use super::super::rules::Rules;
+use super::super::shapes::{BoardShapes, PadInfo, TrackInfo};
 use super::super::smd;
+use super::super::stackup::Stackup;
 use crate::error::Code;
 use rayon::prelude::*;
 use ryu_board::geom::{Edge, Point, V};
@@ -18,11 +20,11 @@ use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
 /// Every routing rule's findings on the check's board.
 pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
-    let nets = super::timed("pcb.nets", || judged(c));
+    let nets = super::timed("pcb.nets", || items_of(c.shapes, |n| c.scope.net(n)));
     let mut out: Vec<Finding> = nets
         .par_iter()
         .flat_map_iter(|(net, of)| {
-            let asked = tuned(c, net);
+            let asked = tuned(c.rules, net);
             let mut v = corners(c, net, of, asked);
             if !asked {
                 v.extend(detours(c, net, of));
@@ -45,11 +47,10 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     out
 }
 
-/// The routed nets the scope judges, each with its copper, in order.
-fn judged<'a>(c: &'a Ctx) -> Vec<(&'a str, NetItems<'a>)> {
-    let s = c.shapes;
+/// The routed nets `keep` names, each with its copper, in order.
+fn items_of(s: &BoardShapes, keep: impl Fn(&str) -> bool) -> Vec<(&str, NetItems<'_>)> {
     let mut by: BTreeMap<&str, NetItems> = BTreeMap::new();
-    for t in s.tracks.iter().filter(|t| c.scope.net(&t.net)) {
+    for t in s.tracks.iter().filter(|t| keep(&t.net)) {
         by.entry(&t.net).or_default().tracks.push(t);
     }
     if by.is_empty() {
@@ -70,8 +71,7 @@ fn judged<'a>(c: &'a Ctx) -> Vec<(&'a str, NetItems<'a>)> {
 
 /// Whether a rule asks for the net's length: its class's, or a match
 /// group's, by its name or its pair's. Its detours and meanders are wanted.
-fn tuned(c: &Ctx, net: &str) -> bool {
-    let r = c.rules;
+fn tuned(r: &Rules, net: &str) -> bool {
     let other = r.pair_of.get(net).map(|(q, _)| q.as_str());
     r.length_of(net).is_some()
         || r.file.match_groups.values().any(|g| {
@@ -167,29 +167,131 @@ fn short<'a>(c: &Ctx, r: &'a str) -> &'a str {
         .unwrap_or(r)
 }
 
-/// `pcb_detour`: a connection longer than `min_nm` and than `ratio_max`
-/// of the straight line between its pads' centres.
-fn detours(c: &Ctx, net: &str, of: &NetItems) -> Vec<Finding> {
+/// Two pads the copper joins, and how: the routed length between them and
+/// the straight line between their centres.
+struct Way<'a> {
+    from: &'a PadInfo,
+    to: &'a PadInfo,
+    routed: i64,
+    direct: i64,
+}
+
+impl Way<'_> {
+    /// Whether it is past `max` per mille of the straight line.
+    fn past(&self, max: i64) -> bool {
+        i128::from(self.routed) * 1000 > i128::from(self.direct) * i128::from(max)
+    }
+}
+
+/// How long a way is, per mille of the straight one.
+fn per_mille(routed: i64, direct: i64) -> i64 {
+    i64::try_from(i128::from(routed) * 1000 / i128::from(direct.max(1))).unwrap_or(i64::MAX)
+}
+
+/// A net's connections, measured: what `pcb_detour` and a rule's
+/// `length_ratio` judge.
+fn ways<'a>(s: &'a BoardShapes, stackup: &Stackup, of: &NetItems) -> Vec<Way<'a>> {
     if of.pads.len() < 2 {
         return Vec::new();
     }
+    let g = graph_with(s, stackup, of, false);
+    (connections(&g).into_iter())
+        .map(|(a, b, routed)| {
+            let (from, to) = (&s.pads[g.pads[a].1], &s.pads[g.pads[b].1]);
+            Way {
+                from,
+                to,
+                routed: (routed + 0.5) as i64,
+                direct: (far(from.at, to.at) + 0.5) as i64,
+            }
+        })
+        .collect()
+}
+
+/// A net's connection farthest past its straight line.
+pub(crate) struct Longest {
+    pub from: String,
+    pub to: String,
+    pub routed: i64,
+    pub direct: i64,
+}
+
+impl Longest {
+    /// Rounded up, so that what is past a limit measures past it.
+    pub fn per_mille(&self) -> i64 {
+        let (routed, direct) = (i128::from(self.routed), i128::from(self.direct.max(1)));
+        i64::try_from((routed * 1000 + direct - 1) / direct).unwrap_or(i64::MAX)
+    }
+}
+
+/// Each of `nets`' longest connection by its ratio, as `pcb_detour` would
+/// judge it by default: none of a net a rule tunes to a length, nor one
+/// shorter than its `min_nm` (ryueda 16.I's `length_ratio`).
+pub(crate) fn ratios<'a>(
+    s: &'a BoardShapes,
+    stackup: &Stackup,
+    rules: &Rules,
+    nets: &BTreeSet<&str>,
+) -> BTreeMap<&'a str, Longest> {
+    let least =
+        (super::rule("pcb_detour").and_then(|r| r.param("min_nm"))).map_or(0, |p| p.default);
+    (items_of(s, |n| nets.contains(n) && !tuned(rules, n)).par_iter())
+        .filter_map(|(net, of)| {
+            let w = (ways(s, stackup, of).into_iter())
+                .filter(|w| w.routed > least)
+                .max_by(|a, b| {
+                    let (p, q) = (
+                        i128::from(a.routed) * i128::from(b.direct),
+                        i128::from(b.routed) * i128::from(a.direct),
+                    );
+                    p.cmp(&q)
+                })?;
+            Some((
+                *net,
+                Longest {
+                    from: w.from.reference.clone(),
+                    to: w.to.reference.clone(),
+                    routed: w.routed,
+                    direct: w.direct,
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Each of `nets`' most bends in one run and where it starts, as
+/// `pcb_bends` counts them: none of a net a rule tunes to a length.
+pub(crate) fn most_bends<'a>(
+    s: &'a BoardShapes,
+    rules: &Rules,
+    nets: &BTreeSet<&str>,
+) -> BTreeMap<&'a str, (i64, Point)> {
+    (items_of(s, |n| nets.contains(n) && !tuned(rules, n)).par_iter())
+        .filter_map(|(net, of)| {
+            (runs(s, of).iter())
+                .map(|run| (bent(&turns(run)), run[0].from))
+                .max_by_key(|(n, at)| (*n, std::cmp::Reverse((at.x, at.y))))
+                .map(|most| (*net, most))
+        })
+        .collect()
+}
+
+/// `pcb_detour`: a connection longer than `min_nm` and than `ratio_max`
+/// of the straight line between its pads' centres.
+fn detours(c: &Ctx, net: &str, of: &NetItems) -> Vec<Finding> {
     let code = super::name(Code::PcbDetour);
     let ratio = c
         .lint
         .param(&code, "ratio_max")
         .value(|| c.subjects.net(net));
     let least = c.lint.param(&code, "min_nm").value(|| c.subjects.net(net));
-    let g = graph_with(c.shapes, &c.stackup, of, false);
     let mut out = Vec::new();
-    for (a, b, routed) in connections(&g) {
-        let (p, q) = (&c.shapes.pads[g.pads[a].1], &c.shapes.pads[g.pads[b].1]);
-        let routed = (routed + 0.5) as i64;
-        let direct = (far(p.at, q.at) + 0.5) as i64;
-        if routed <= least || i128::from(routed) * 1000 <= i128::from(direct) * i128::from(ratio) {
+    for w in ways(c.shapes, &c.stackup, of) {
+        let (p, q, routed, direct) = (w.from, w.to, w.routed, w.direct);
+        if routed <= least || !w.past(ratio) {
             continue;
         }
-        let per = i64::try_from(i128::from(routed) * 1000 / i128::from(direct.max(1)))
-            .unwrap_or(i64::MAX);
+        let per = per_mille(routed, direct);
         out.push(super::found(
             c,
             Code::PcbDetour,
@@ -367,6 +469,16 @@ fn bend(a: &Step, b: &Step) -> Turn {
     t
 }
 
+/// How a run turns between each of its steps and the next.
+fn turns(run: &[Step]) -> Vec<Turn> {
+    run.windows(2).map(|w| bend(&w[0], &w[1])).collect()
+}
+
+/// How many of them are bends.
+fn bent(turns: &[Turn]) -> i64 {
+    turns.iter().filter(|t| **t != Turn::Straight).count() as i64
+}
+
 /// What a corner rule gathers on one set of tracks: how many units, the
 /// worst one's measure, and where it is.
 #[derive(Clone, Copy)]
@@ -399,7 +511,7 @@ fn corners(c: &Ctx, net: &str, of: &NetItems, asked: bool) -> Vec<Finding> {
             .or_insert(h);
     };
     for run in runs(c.shapes, of) {
-        let turns: Vec<Turn> = run.windows(2).map(|w| bend(&w[0], &w[1])).collect();
+        let turns = turns(&run);
         for (w, t) in run.windows(2).zip(&turns) {
             if *t == Turn::Right {
                 let h = Hit {
@@ -410,7 +522,7 @@ fn corners(c: &Ctx, net: &str, of: &NetItems, asked: bool) -> Vec<Finding> {
                 add(&mut right, w.iter().map(|s| s.track).collect(), h, true);
             }
         }
-        let count = turns.iter().filter(|t| **t != Turn::Straight).count() as i64;
+        let count = bent(&turns);
         if count > most && !asked {
             let h = Hit {
                 units: count - most,

@@ -3,6 +3,7 @@
 //! each a `select` (a [`crate::query`] query) and a `require`, judged
 //! while a design is drawn, and checklists as review rules.
 
+pub(crate) mod board;
 pub mod cache;
 pub mod cmp;
 pub mod derive;

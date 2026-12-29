@@ -86,6 +86,11 @@ impl Effective {
         self.rule.mandatory && self.layer != Layer::Person
     }
 
+    /// Whether it says anything of a board (ryueda 16.I).
+    pub fn board(&self) -> bool {
+        self.rule.board()
+    }
+
     /// A project rule as its file sets it: a test's, or a dry run's.
     pub fn project(rule: Rule) -> Effective {
         Effective {
@@ -299,6 +304,26 @@ impl Layers {
                     l.faults
                         .iter()
                         .map(|f| f.clone().with("path", &path).with("layer", layer.name())),
+                );
+                continue;
+            }
+            // A library's board rule judges its own parts, so it selects them.
+            if let (Layer::Library(_), true, Some(k)) =
+                (&layer, r.board(), rule::kind_of(&r.select))
+                && !super::require::OF_PARTS.contains(&k)
+            {
+                self.faults.push(
+                    Fault::error(
+                        Code::RuleInvalid,
+                        format!(
+                            "a library's board rule judges its own parts: select part, pad or silk, not {}",
+                            k.as_str()
+                        ),
+                    )
+                    .with("path", &path)
+                    .with("layer", layer.name())
+                    .with("pointer", "/select")
+                    .with("rule", &r.id),
                 );
                 continue;
             }

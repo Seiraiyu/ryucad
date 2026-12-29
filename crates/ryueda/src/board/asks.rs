@@ -972,6 +972,11 @@ pub struct RouteAsk {
     /// the start's layer and an end's are always searched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_layers: Option<Vec<String>>,
+    /// Between ways as short (ryueda 16.I): `tied`, the default, and
+    /// `lint` take the one with the fewer lint points, `nearest` refuses
+    /// two sides as short and takes the first via place, unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer: Option<crate::board::cmd::Prefer>,
 }
 
 /// What a band's lanes end on (ryueda 24.B): their nets' pads (or what

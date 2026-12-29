@@ -7502,7 +7502,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 57] = [
+const RULES: [Rule; 58] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -7649,6 +7649,8 @@ const RULES: [Rule; 57] = [
     super::lint::routing::run,
     super::lint::planes::run,
     super::lint::silk::run,
+    // The user's own board rules (ryueda 16.I).
+    super::lint::user,
 ];
 
 /// Every code DRC's rules give (ryueda 23.A, #1746): the codes a board's
@@ -7948,6 +7950,35 @@ pub(crate) fn check_edit(
     held: Option<LastRules>,
     given: Option<Given>,
 ) -> Result<BoardCheck> {
+    check_by(p, b, shapes, conn, prev, held, given, |_| true)
+}
+
+/// A board checked by its lint rules alone, from its shapes and its
+/// connectivity: what a property that lints one board thousands of ways
+/// asks (`tests/scoped_rules.rs`).
+#[doc(hidden)]
+pub fn check_lint(
+    p: &Project,
+    b: &BoardFiles,
+    shapes: Arc<BoardShapes>,
+    conn: Arc<Connectivity>,
+) -> Result<BoardCheck> {
+    let lint = |rule: &str| rule.starts_with("lint.");
+    check_by(p, b, shapes, conn, None, None, None, lint)
+}
+
+/// [`check_edit`] by the rules `runs` takes, by their profile stages.
+#[allow(clippy::too_many_arguments)]
+fn check_by(
+    p: &Project,
+    b: &BoardFiles,
+    shapes: Arc<BoardShapes>,
+    conn: Arc<Connectivity>,
+    prev: Option<(Raw, &mut Dirty)>,
+    held: Option<LastRules>,
+    given: Option<Given>,
+    runs: impl Fn(&str) -> bool + Sync,
+) -> Result<BoardCheck> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let (prev, last_gaps, mut dirty_set) = match prev {
         Some(((r, i, g), d)) => (Some((r, i)), Some(g), Some(d)),
@@ -7970,6 +8001,10 @@ pub(crate) fn check_edit(
     let lint = super::lint::prefs(p, b);
     rules.lint_asks = lint.asks();
     rules.lint_mandatory = lint.mandatories();
+    rules.lint_must = (lint.rules().iter())
+        .filter(|r| r.mandatory())
+        .map(|r| r.full.clone())
+        .collect();
     let rooms = Arc::new(super::room::membership(&shapes));
     let last_rooms = std::mem::replace(&mut rules.rooms, rooms);
     let board = b.id.to_string();
@@ -8092,11 +8127,13 @@ pub(crate) fn check_edit(
         "lint.routing",
         "lint.planes",
         "lint.silk",
+        "lint.user",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);
     let mut raw: Vec<Finding> = RULES
         .par_iter()
         .zip(NAMES.par_iter())
+        .filter(|(_, n)| runs(n))
         .flat_map_iter(|(r, n)| {
             let _s = crate::profile::stage(n);
             ran.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -8106,7 +8143,11 @@ pub(crate) fn check_edit(
     let ran = ran.into_inner();
     #[cfg(test)]
     RULES_RAN.set(ran);
-    debug_assert_eq!(ran, RULES.len(), "a rule left unrun");
+    debug_assert_eq!(
+        ran,
+        NAMES.iter().filter(|n| runs(n)).count(),
+        "a rule left unrun"
+    );
     let merge = crate::profile::stage("check.merge");
     let sorting = crate::profile::stage("check.sort");
     sort(&mut raw);
@@ -8244,8 +8285,8 @@ fn merged(
     // Board lint's mandatory rules (ryueda 16.I): after the severities,
     // which can't turn them down, and before the waivers, which can hold
     // them.
-    if !rules.lint_mandatory.is_empty() {
-        let mut must = super::lint::mandatory(raw, &rules.lint_mandatory, board);
+    if !rules.lint_mandatory.is_empty() || !rules.lint_must.is_empty() {
+        let mut must = super::lint::mandatory(raw, &rules.lint_mandatory, &rules.lint_must, board);
         sort(&mut must);
         out = merge_sorted(out, must.into_iter().map(Arc::new).collect());
     }
@@ -13311,6 +13352,7 @@ mod tests {
             refdes: Some(reference.to_uppercase()),
             value: None,
             footprint_ref: None,
+            libraries: Vec::new(),
             footprint_error: None,
             nets: nets
                 .iter()

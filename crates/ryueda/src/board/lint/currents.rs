@@ -6,6 +6,8 @@ use super::super::connect::Connectivity;
 use super::super::drc::{Ctx, Finding};
 use super::super::layout::Key;
 use super::super::pi::{self, Rail};
+use super::super::rules::Rules;
+use super::super::shapes::BoardShapes;
 use crate::error::Code;
 use ryu_copper::connect::Node;
 use serde_json::json;
@@ -21,6 +23,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
 /// `per_connection_max` a connection (its pads less one). A rail's or a
 /// poured net's vias stitch, and a net with a `vias_max` is DRC's.
 fn vias(c: &Ctx) -> Vec<Finding> {
+    let joined = connections(c.shapes);
     let most = c
         .lint
         .param(&super::name(Code::PcbViasPerNet), "per_connection_max");
@@ -34,19 +37,11 @@ fn vias(c: &Ctx) -> Vec<Finding> {
     if of.is_empty() {
         return Vec::new();
     }
-    let poured: BTreeSet<&str> = c.shapes.pours.iter().map(|p| p.net.as_str()).collect();
-    let mut pads: BTreeMap<&str, i64> = BTreeMap::new();
-    for n in c.shapes.pads.iter().filter_map(|p| p.net.as_deref()) {
-        if of.contains_key(n) {
-            *pads.entry(n).or_default() += 1;
-        }
-    }
     of.into_iter()
         .filter_map(|(net, vias)| {
-            let connections = pads.get(net).map_or(1, |p| (p - 1).max(1));
+            let connections = joined.get(net).copied().unwrap_or(1);
             let allowed = most.value(|| c.subjects.net(net)) * connections;
-            let ruled = || c.rules.vias_max_of(&c.rules.subject_net(Some(net)));
-            if vias <= allowed || poured.contains(net) || ruled().is_some() {
+            if vias <= allowed || stitched(c.shapes, c.rules, net) {
                 return None;
             }
             Some(super::found(
@@ -65,6 +60,24 @@ fn vias(c: &Ctx) -> Vec<Finding> {
             ))
         })
         .collect()
+}
+
+/// Each net's connections: its pads less one, one at the least.
+pub(crate) fn connections(s: &BoardShapes) -> BTreeMap<&str, i64> {
+    let mut pads: BTreeMap<&str, i64> = BTreeMap::new();
+    for n in s.pads.iter().filter_map(|p| p.net.as_deref()) {
+        *pads.entry(n).or_default() += 1;
+    }
+    pads.values_mut().for_each(|p| *p = (*p - 1).max(1));
+    pads
+}
+
+/// Whether a net's vias stitch, a rail's or a poured net's, or are DRC's
+/// to count, by its `vias_max`.
+pub(crate) fn stitched(s: &BoardShapes, rules: &Rules, net: &str) -> bool {
+    net.starts_with("rail:")
+        || s.pours.iter().any(|p| p.net == net)
+        || rules.vias_max_of(&rules.subject_net(Some(net))).is_some()
 }
 
 /// What each track of a rail alone feeds, amps, by its ID: the loads its
