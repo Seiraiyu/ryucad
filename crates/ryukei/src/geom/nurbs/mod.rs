@@ -16,6 +16,8 @@ mod refine;
 mod ruled;
 pub(crate) mod skin;
 mod surface;
+#[cfg(test)]
+pub(crate) use surface::PATCHES_CUT;
 pub(crate) mod third;
 
 pub use basis::Basis;

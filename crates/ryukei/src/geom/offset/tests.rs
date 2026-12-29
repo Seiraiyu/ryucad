@@ -27,6 +27,94 @@ pub(crate) fn wavy() -> Surface {
     Surface::Nurbs(Arc::new(NurbsSurface::new([ku, kv], pts, Some(w)).unwrap()))
 }
 
+/// A spline wall of `spans` spans along `u`, waved, and a metre high.
+fn long_wall(spans: usize) -> NurbsSurface {
+    let mut breaks: Vec<f64> = (0..=spans).map(|i| i as f64 / spans as f64).collect();
+    breaks[spans] = 1.0;
+    let mut mults = vec![1; spans + 1];
+    (mults[0], mults[spans]) = (4, 4);
+    let ku = KnotVector::clamped(3, &breaks, &mults).unwrap();
+    let kv = KnotVector::clamped(1, &[0.0, 1.0], &[2, 2]).unwrap();
+    let mut pts = Vec::new();
+    for i in 0..spans + 3 {
+        let x = 10.0 * i as f64 / (spans + 2) as f64;
+        for z in [0.0, 1.0] {
+            pts.push(Point3::new(x, 0.3 * math::sin(x) + 0.05 * z, z));
+        }
+    }
+    NurbsSurface::new([ku, kv], pts, None).unwrap()
+}
+
+/// #1980, ryukei 38.E: an offset reads its cells from the base's own
+/// patches. It moved the whole base into each cell's frame, so a spline
+/// of thousands of spans was cut into patches again for every cell, in
+/// the plain pass and in the centred one.
+#[test]
+fn a_cell_cuts_only_its_patches() {
+    use crate::geom::nurbs::PATCHES_CUT;
+    let cuts = || PATCHES_CUT.with(|c| c.get());
+    let wall = Surface::Nurbs(Arc::new(long_wall(3000)));
+    let before = cuts();
+    let o = Offset::new(wall, 0.2, [[0.4, 0.402], [0.0, 1.0]]).unwrap();
+    for i in 0..8 {
+        let u = 0.4 + 0.00025 * f64::from(i);
+        let cell = [[u, u + 0.0002], [0.0, 0.5]];
+        assert!(o.local_box(cell).is_some());
+        assert!(o.centred(cell).is_some());
+    }
+    assert_eq!(cuts() - before, 1);
+}
+
+/// The moved boxes and points that offsets read cell by cell are the
+/// moved base's: over seeded cells and poses of a rational patch and a
+/// long wall, each box holds the moved surface's points and derivatives,
+/// and meets the box of the surface moved whole.
+#[test]
+fn moved_patches_are_the_moved_surfaces() {
+    let Surface::Nurbs(waved) = wavy() else {
+        panic!("a spline");
+    };
+    let mut rng = ryukei_testkit::Lcg::new(0x38e2);
+    for (n, widest) in [(&*waved, 0.4), (&long_wall(40), 0.06)] {
+        for _ in 0..60 {
+            let mut dir = || {
+                Vector3::new(
+                    rng.next_f64(-1.0, 1.0),
+                    rng.next_f64(-1.0, 1.0),
+                    rng.next_f64(-1.0, 1.0),
+                )
+            };
+            let (at, z, x) = (dir() * 3.0, dir(), dir());
+            let Ok(f) = Frame::new(Point3::ORIGIN + at, z, x) else {
+                continue;
+            };
+            let r = Rigid::from_frame(&f).inverse();
+            let moved = n.transformed(&r);
+            let cell: Cell = core::array::from_fn(|_| {
+                let lo = rng.next_f64(0.0, 1.0 - widest);
+                [lo, lo + rng.next_f64(0.0, widest)]
+            });
+            let (got, whole) = (n.jet3_box_moved(cell, &r), moved.jet3_box(cell));
+            for (a, b) in got.iter().flatten().zip(whole.iter().flatten()) {
+                assert!(a.lo() <= b.hi() && b.lo() <= a.hi(), "{a:?} {b:?}");
+            }
+            for (u, v) in grid(cell) {
+                let (want, here) = (moved.jet3(u, v), n.jet3_moved(u, v, &r));
+                for k in 0..10 {
+                    let slack = 1e-9 * (1.0 + want[k].length());
+                    assert!((here[k] - want[k]).length() <= slack, "{k} at {u}, {v}");
+                    for (x, iv) in want[k].to_array().into_iter().zip(got[k]) {
+                        assert!(
+                            iv.lo() - slack <= x && x <= iv.hi() + slack,
+                            "{k} at {u}, {v}: {x} not in {iv:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn tilted() -> Frame {
     Frame::new(
         Point3::new(0.3, -0.2, 0.5),

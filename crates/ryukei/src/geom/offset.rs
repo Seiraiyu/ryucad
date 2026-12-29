@@ -5,8 +5,8 @@ use super::bound2::IVec3;
 use super::jet::{self, JVec, Jet, Num};
 use super::sheet::{Sheet, nearest};
 use super::{
-    Box3, Frame, Mirror, ParamFlip, Point3, Projection, Rigid, Surface, SurfaceBound, SurfaceEval,
-    UnitVector3, Vector3,
+    Box3, Frame, Mirror, NurbsSurface, ParamFlip, Point3, Projection, Rigid, Surface, SurfaceBound,
+    SurfaceEval, UnitVector3, Vector3,
 };
 use crate::Error;
 use crate::interval::Interval;
@@ -180,6 +180,42 @@ fn reset_centred_counts() {
 #[cfg(test)]
 fn centred_counts() -> (usize, usize) {
     CENTRED.with(|c| c.get())
+}
+
+/// A surface in a cell's frame, for that cell's enclosures.
+enum Moved<'a> {
+    /// A spline where it stands, and its move: only the patches a cell
+    /// reaches are moved ([`NurbsSurface::jet3_box_moved`]).
+    Patches(&'a NurbsSurface, Rigid),
+    /// Any other surface, moved whole.
+    Whole(Surface),
+}
+
+impl<'a> Moved<'a> {
+    fn of(s: &'a Surface, r: Rigid) -> Self {
+        match s {
+            Surface::Nurbs(n) => Self::Patches(n, r),
+            // A sweep's frame is moved with it, not sampled again per cell.
+            Surface::Sweep(w) => Self::Whole(Surface::Sweep(Arc::new(w.moved(&r)))),
+            s => Self::Whole(s.transformed(&r)),
+        }
+    }
+
+    /// [`Sheet::jet3_box`].
+    fn jet3_box(&self, cell: Cell) -> Option<[IVec3; 10]> {
+        match self {
+            Self::Patches(n, r) => Some(n.jet3_box_moved(cell, r)),
+            Self::Whole(s) => Sheet::of(s).jet3_box(cell),
+        }
+    }
+
+    /// [`Sheet::jets3_at`].
+    fn jets3_at(&self, u: f64, v: f64) -> Option<[[f64; 3]; 10]> {
+        match self {
+            Self::Patches(n, r) => Some(n.jet3_moved(u, v, r).map(Vector3::to_array)),
+            Self::Whole(s) => Sheet::of(s).jets3_at(u, v),
+        }
+    }
 }
 
 /// The base's smooth poles on rows the box `domain` reaches.
@@ -857,7 +893,7 @@ impl Offset {
         let n = self.base.normal(u, v)?;
         let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
         let turn = Rigid::from_frame(&f).inverse();
-        Sheet::of(&p.h.transformed(&turn)).jet3_box(p.local(cell))
+        Moved::of(&p.h, turn).jet3_box(p.local(cell))
     }
 
     /// The point's jets over a cell of a pole, by the base's parameters,
@@ -887,14 +923,10 @@ impl Offset {
         let n = self.base.normal(u, v)?;
         let f = Frame::new(e.point, n.get(), e.du).ok()?;
         let r = Rigid::from_frame(&f).inverse();
-        let moved = match &self.base {
-            Surface::Sweep(w) => Surface::Sweep(std::sync::Arc::new(w.moved(&r))),
-            b => b.transformed(&r),
-        };
-        let sheet = Sheet::of(&moved);
+        let moved = Moved::of(&self.base, r);
         let o = pole::centred(
-            &sheet.jet3_box(cell)?,
-            &sheet.jets3_at(u, v)?,
+            &moved.jet3_box(cell)?,
+            &moved.jets3_at(u, v)?,
             cell,
             [u, v],
             self.distance,
@@ -920,12 +952,11 @@ impl Offset {
         let e = p.h.eval(s, r);
         let n = self.base.normal(u, v)?;
         let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
-        let h = p.h.transformed(&Rigid::from_frame(&f).inverse());
-        let sheet = Sheet::of(&h);
+        let moved = Moved::of(&p.h, Rigid::from_frame(&f).inverse());
         let local = p.local(cell);
         let o = pole::centred_pole(
-            &sheet.jet3_box(local)?,
-            &sheet.jets3_at(s, r)?,
+            &moved.jet3_box(local)?,
+            &moved.jets3_at(s, r)?,
             local,
             [s, r],
             p.t_at(u, v),
@@ -968,12 +999,7 @@ impl Offset {
         let n = self.base.normal(u, v)?;
         let f = Frame::new(e.point, n.get(), e.du).ok()?;
         let r = Rigid::from_frame(&f).inverse();
-        // A sweep's frame is moved with it, not sampled again per cell.
-        let moved = match &self.base {
-            Surface::Sweep(w) => Surface::Sweep(std::sync::Arc::new(w.moved(&r))),
-            b => b.transformed(&r),
-        };
-        Sheet::of(&moved).jet3_box(cell)
+        Moved::of(&self.base, r).jet3_box(cell)
     }
 
     /// The hull of the point's enclosures over every cell.

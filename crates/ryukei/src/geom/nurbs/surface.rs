@@ -667,6 +667,8 @@ impl NurbsSurface {
     /// The Bézier patches, row-major over the spans, built once.
     pub(crate) fn patches(&self) -> &[BezierPatch] {
         self.patches.get_or_init(|| {
+            #[cfg(test)]
+            PATCHES_CUT.with(|c| c.set(c.get() + 1));
             let hom: Vec<_> = self
                 .points
                 .iter()
@@ -686,6 +688,12 @@ impl NurbsSurface {
             .map(BezierPatch::bounds)
             .fold(patches[0].bounds(), |a, b| a.union(&b))
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a surface was cut into patches on this thread.
+    pub(crate) static PATCHES_CUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
