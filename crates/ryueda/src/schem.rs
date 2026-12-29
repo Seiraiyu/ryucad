@@ -450,11 +450,11 @@ pub fn layers(p: &Project, block: &Id) -> Vec<Layer> {
         if found.is_empty() {
             continue;
         }
-        let refdes: BTreeMap<String, String> = crate::netlist::flatten(p, did)
+        let refdes: BTreeMap<String, String> = crate::netlist::flattened(p, did)
             .map(|n| {
                 n.occurrences
-                    .into_iter()
-                    .filter_map(|o| Some((o.reference, o.refdes?)))
+                    .iter()
+                    .filter_map(|o| Some((o.reference.clone(), o.refdes.clone()?)))
                     .collect()
             })
             .unwrap_or_default();
