@@ -12,6 +12,7 @@ use crate::board::pour::Pour;
 use crate::error::{Code, Result};
 use crate::id::Id;
 use crate::import::model::Note;
+use crate::import::record::TextFate;
 use crate::import::write::Planned;
 use crate::library::Loaded;
 use crate::project::Project;
@@ -36,6 +37,177 @@ impl InPour {
     fn path(&self) -> String {
         bf::route_path(&self.board, bf::DRAWINGS, &self.drawing)
     }
+}
+
+/// A planned copper text whose outline here isn't the source's: its font is
+/// one the source only names, or its characters are a value we don't hold.
+#[derive(Clone, Debug)]
+pub(crate) struct Text {
+    pub board: Id,
+    pub source: String,
+    pub drawing: Id,
+    pub layer: String,
+    pub text: String,
+    /// `truetype`, `barcode` or `special_string`.
+    pub why: &'static str,
+    pub fate: TextFate,
+}
+
+impl Text {
+    fn path(&self) -> String {
+        bf::route_path(&self.board, bf::DRAWINGS, &self.drawing)
+    }
+}
+
+/// What became of each text, for the import's record.
+pub(crate) fn fates(texts: &[Text]) -> BTreeMap<String, TextFate> {
+    texts.iter().map(|t| (t.path(), t.fate)).collect()
+}
+
+/// The reason a text is left out for ([`clear_texts`]).
+const APPROXIMATE: &str = "approximate_text";
+
+/// Leaves out of the plan each copper text whose outline here isn't the
+/// source's wherever that would show as an error of the board's: where it
+/// touches copper, breaks a clearance, the edge's or a mask opening's, or
+/// where the clearance a pour keeps from it cuts a net apart. The rest
+/// come in, in ryueda's font. Judged on the source's board alone, so an
+/// update finds what the import did.
+pub(crate) fn clear_texts(session: &Session, out: &mut Planned) -> Result<()> {
+    if out.texts.is_empty() {
+        return Ok(());
+    }
+    let _s = crate::profile::stage("import.plan.texts");
+    let view =
+        crate::write::proposed_with(session, &boards_alone(session, &out.writes), &out.blobs)?;
+    out.texts
+        .sort_by(|a, b| (&a.board, &a.drawing).cmp(&(&b.board, &b.drawing)));
+    for of in out.texts.chunk_by_mut(|a, b| a.board == b.board) {
+        if let Some(b) = view.boards.get(&of[0].board) {
+            clear(&view, b, of)?;
+        }
+    }
+    let gone: BTreeSet<String> = out
+        .texts
+        .iter()
+        .filter(|t| t.fate == TextFate::LeftOut)
+        .map(Text::path)
+        .collect();
+    out.writes
+        .0
+        .retain(|(p, t)| t.is_none() || !gone.contains(p));
+    Ok(())
+}
+
+/// Settles one board's texts.
+fn clear(view: &Project, b: &BoardFiles, of: &mut [Text]) -> Result<()> {
+    let built = |of: &[Text], none: bool| {
+        let mut b = b.clone();
+        for t in of {
+            if none || t.fate == TextFate::LeftOut {
+                b.drawings.remove(&t.drawing);
+            }
+        }
+        crate::board::shapes::build(view, &b).map(|s| {
+            let c = connect(b.id.as_str(), &s);
+            (s, c)
+        })
+    };
+    // A board that can't be built is judged by the writes' check.
+    let Ok((shapes, conn)) = built(of, false) else {
+        return Ok(());
+    };
+    let ids: BTreeSet<&Id> = of.iter().map(|t| &t.drawing).collect();
+    let crowds = crate::board::drc::crowding(view, b, &shapes, &conn, &ids)?;
+    for t in of.iter_mut() {
+        if crowds.contains(&t.drawing) {
+            t.fate = TextFate::LeftOut;
+        }
+    }
+    if of.iter().all(|t| t.fate == TextFate::LeftOut) {
+        return Ok(());
+    }
+    let Ok((_, first)) = built(of, true) else {
+        return Ok(());
+    };
+    while of.iter().any(|t| t.fate == TextFate::Kept) {
+        let Ok((_, now)) = built(of, false) else {
+            return Ok(());
+        };
+        let split = cut_off(&first, &now);
+        if split.is_empty() {
+            break;
+        }
+        let near: BTreeSet<usize> = split
+            .iter()
+            .filter_map(|piece| {
+                of.iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.fate == TextFate::Kept)
+                    .filter_map(|(i, t)| {
+                        let g = b.drawings.get(&t.drawing)?.item.as_ref().ok()?;
+                        Some((away(g, piece)?, i))
+                    })
+                    .min()
+                    .map(|(_, i)| i)
+            })
+            .collect();
+        if near.is_empty() {
+            break;
+        }
+        for i in near {
+            of[i].fate = TextFate::LeftOut;
+        }
+    }
+    Ok(())
+}
+
+/// The notes of `texts` that fared otherwise than `said`, a record's:
+/// those left out and those kept, each named, by source.
+pub(crate) fn texts_said(texts: &[Text], said: &BTreeMap<String, TextFate>) -> Vec<Note> {
+    let mut by: BTreeMap<(&str, TextFate), Vec<&Text>> = BTreeMap::new();
+    for t in texts {
+        if said.get(&t.path()) != Some(&t.fate) {
+            by.entry((&t.source, t.fate)).or_default().push(t);
+        }
+    }
+    by.into_iter()
+        .map(|((source, fate), ts)| {
+            let named: Vec<String> = ts
+                .iter()
+                .map(|t| format!("{:?} on {}", t.text, t.layer))
+                .collect();
+            let named = named.join(", ");
+            let why = "whose font or value the source only names, so ryueda's outline of them isn't the source's";
+            let note = match fate {
+                TextFate::LeftOut => Note::warning(
+                    Code::ImportFeatureDropped,
+                    source,
+                    "copper texts",
+                    &format!("left out, and missing from this board's fabrication files: {named}. They are copper texts {why}, and as drawn here they would touch or crowd copper, a mask opening or the edge, or cut a net apart. Place each by hand where it fits (`board text add`)"),
+                )
+                .with("reason", APPROXIMATE),
+                TextFate::Kept => Note::warning(
+                    Code::ImportIgnored,
+                    source,
+                    "copper texts",
+                    &format!("drawn in ryueda's own font, on the board and in its fabrication files: {named}. They are copper texts {why}; look at each before the board is made"),
+                )
+                .with("fields", ["text.font"]),
+            };
+            let texts: Vec<serde_json::Value> = ts
+                .iter()
+                .map(|t| {
+                    let mut v = serde_json::json!({"text": t.text, "layer": t.layer, "why": t.why});
+                    if fate == TextFate::Kept {
+                        v["drawing"] = serde_json::json!(t.drawing);
+                    }
+                    v
+                })
+                .collect();
+            note.with("count", ts.len()).with("texts", texts)
+        })
+        .collect()
 }
 
 /// `writes` with every file the project added to a board deleted: the

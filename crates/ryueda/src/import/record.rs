@@ -115,6 +115,19 @@ pub struct Record {
     /// source's (#1918).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprints: Option<BTreeMap<String, String>>,
+    /// The source's copper texts whose outline here isn't its own, by the
+    /// drawing's file, and whether each came in (ryueda 27.C): an update
+    /// says so only of one that is new or fares otherwise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<String, TextFate>,
+}
+
+/// Whether a copper text drawn otherwise than the source's came in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextFate {
+    Kept,
+    LeftOut,
 }
 
 impl Record {
@@ -202,6 +215,7 @@ mod tests {
         Record {
             findings: None,
             footprints: None,
+            texts: Default::default(),
             source: SourceKind::Kicad,
             files: [("../src/demo.kicad_pro".to_owned(), "ab".repeat(32))].into(),
             options: Options {

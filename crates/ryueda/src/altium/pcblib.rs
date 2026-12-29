@@ -107,6 +107,9 @@ pub enum Prim {
         /// (`board::local_prim`): `at` is then its box's upper corner, not
         /// its lower one, and `mirrored` still the board's (#1685).
         flipped: bool,
+        /// The kind of font (byte 43): 0 Altium's strokes, 1 TrueType, 2 a
+        /// barcode.
+        font: u8,
     },
     Fill {
         layer: u8,
@@ -330,6 +333,7 @@ pub fn prim(
                 comment: b.get(40).is_some_and(|v| *v != 0),
                 designator: b.get(41).is_some_and(|v| *v != 0),
                 flipped: false,
+                font: b.get(43).copied().unwrap_or(0),
             }
         }
         6 => Prim::Fill {

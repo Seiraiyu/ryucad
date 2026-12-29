@@ -8379,6 +8379,63 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     Ok(out)
 }
 
+/// Which of `drawings`, on copper, would touch another object's copper
+/// here or break a clearance, a mask opening's or the edge's (ryueda 27.C:
+/// an import's texts drawn otherwise than the source's), without running
+/// any other rule. A pour keeps its own clearance from a drawing.
+pub(crate) fn crowding(
+    p: &Project,
+    b: &BoardFiles,
+    s: &BoardShapes,
+    c: &Connectivity,
+    drawings: &BTreeSet<&crate::id::Id>,
+) -> Result<BTreeSet<crate::id::Id>> {
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let stackup = super::stackup::of(&p.presets, file);
+    let (preset, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
+    let mut d = Dirty::default();
+    let mut of: BTreeMap<String, &crate::id::Id> = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    let nets = IslandNets::new(c);
+    let bodies = c.copper.bodies();
+    for (k, it) in c.copper.items() {
+        let Key::Drawing { id, .. } = k else { continue };
+        let Some(id) = drawings.iter().copied().find(|x| x.as_str() == id) else {
+            continue;
+        };
+        let touching = bodies.body(k).is_some_and(|body| {
+            bodies.near_body(it.layer, body, 1).into_iter().any(|h| {
+                !matches!(h.key, Key::Pour { .. } | Key::Drawing { .. })
+                    && bodies
+                        .body(&h.key)
+                        .is_some_and(|x| measure::touches(x, body) != Verdict::No)
+            })
+        });
+        if touching || !nets.on(k).is_empty() {
+            out.insert(id.clone());
+        }
+        let r = c.built.reference(k);
+        d.keys.insert(k.clone());
+        d.objs.insert(super::shapes::Obj::Drawing(id.clone()));
+        d.refs.insert(r.clone());
+        of.insert(r, id);
+    }
+    let scope = Scope::Dirty(&d);
+    for f in clearance(c, &rules, scope)
+        .into_iter()
+        .chain(edges(c, s, &rules, scope))
+        .chain(mask_clearance(c, s, &preset, scope))
+    {
+        out.extend(
+            f.refs
+                .iter()
+                .filter_map(|r| of.get(r).map(|x| (*x).clone())),
+        );
+    }
+    Ok(out)
+}
+
 /// [`via_in_pad_of`] from a check of the same shapes, which holds their
 /// connectivity and rules already (ryueda 23.E: an import update's
 /// carried check), with `file`'s severities and waivers: the check's

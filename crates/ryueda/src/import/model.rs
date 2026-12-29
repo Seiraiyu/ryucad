@@ -251,6 +251,10 @@ pub struct Board {
     /// net, with that net: planned only where they add to the copper
     /// there (`import::areas::add_nothing`, ryueda 27.C).
     pub in_pours: BTreeMap<Key, NetRef>,
+    /// The copper texts whose outline here isn't the source's, and why
+    /// (`truetype`, `barcode`, `special_string`): planned only where they
+    /// lie clear (`import::areas::clear_texts`, ryueda 27.C).
+    pub approximate: BTreeMap<Key, &'static str>,
 }
 
 /// A rule scoped by query as a source said it (ryueda 16.C): its

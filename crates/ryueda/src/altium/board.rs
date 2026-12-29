@@ -2110,6 +2110,24 @@ fn drawn_on(layers: &Layers, id: u8) -> Option<Result<String, &'static str>> {
     })
 }
 
+/// Why a text's outline as ryueda draws it isn't the source's: its font is
+/// one the file only names, or it is a special string (`.Print_Date`),
+/// whose value the source draws; `None` for a text in Altium's strokes.
+fn drawn_here(font: u8, shape: &crate::footprint::Shape) -> Option<&'static str> {
+    let crate::footprint::Shape::Text { text, .. } = shape else {
+        return None;
+    };
+    match font {
+        0 => {}
+        2 => return Some("barcode"),
+        _ => return Some("truetype"),
+    }
+    let name = text.trim().strip_prefix('.')?;
+    (name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some("special_string")
+}
+
 /// The board's free shapes: copper fills and regions with a net as
 /// pours of it (above every polygon, islands kept, noted
 /// `import_shape_as_pour`), keep-outs (copper flagged 0x200 on its layer;
@@ -2396,6 +2414,7 @@ fn shapes(
                 text,
                 wide,
                 mirrored,
+                font,
                 ..
             } => {
                 let t = u32::try_from(*wide)
@@ -2442,6 +2461,9 @@ fn shapes(
                         justify: None,
                     };
                     if on.is_some() {
+                        if let Some(why) = drawn_here(*font, &shape) {
+                            b.approximate.insert(Key::new("drawing", key.clone()), why);
+                        }
                         draw(b, *layer, key, shape);
                     } else {
                         b.drawings
@@ -2748,6 +2770,7 @@ pub fn map(
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
         in_pours: BTreeMap::new(),
+        approximate: BTreeMap::new(),
         via_in_pad_from: None,
     };
     let refs = net_refs(doc, &occ, &design.rails);
@@ -3254,6 +3277,7 @@ mod tests {
             comment: false,
             designator,
             flipped,
+            font: 0,
         };
         for (mirrored, flipped, want) in [
             (true, false, Some(true)),
@@ -3339,6 +3363,7 @@ mod tests {
                 comment: false,
                 designator: false,
                 flipped: false,
+                font: 0,
             };
             let raw = Raw {
                 name: "X".into(),
@@ -3423,6 +3448,7 @@ mod tests {
                     comment: false,
                     designator: true,
                     flipped: false,
+                    font: 0,
                 };
                 let raw = Raw {
                     name: "X".into(),
@@ -3774,6 +3800,35 @@ mod tests {
         );
     }
 
+    /// A string's outline is the source's only in Altium's own strokes,
+    /// and only where its characters are what is drawn (ryueda 27.C).
+    #[test]
+    fn a_string_in_another_font_or_of_a_value_is_drawn_otherwise() {
+        let of = |text: &str, font: u8| {
+            drawn_here(
+                font,
+                &crate::footprint::Shape::Text {
+                    text: text.into(),
+                    at: [0, 0],
+                    rotation_mdeg: 0,
+                    size_nm: [1, 1],
+                    thickness_nm: 1,
+                    hidden: false,
+                    mirrored: None,
+                    justify: None,
+                },
+            )
+        };
+        assert_eq!(of("Titan", 0), None);
+        assert_eq!(of("Titan", 1), Some("truetype"));
+        assert_eq!(of("Titan", 2), Some("barcode"));
+        assert_eq!(of(".PCBNumberMiromico", 0), Some("special_string"));
+        assert_eq!(of(".Layer_Name", 0), Some("special_string"));
+        assert_eq!(of(".5 mm", 0), None);
+        assert_eq!(of("...", 0), None);
+        assert_eq!(of("v.Next", 0), None);
+    }
+
     /// #2175: copper of no net is a copper drawing: texts placed and
     /// mirrored as silk's are, tracks lines, arcs arcs, circles or, too
     /// short to bend, lines. What is on a plane, on a layer the stack
@@ -3795,6 +3850,7 @@ mod tests {
             comment: false,
             designator: false,
             flipped: false,
+            font: 0,
         };
         let track = |layer: u8, x: i32| Prim::Track {
             layer,
@@ -3926,6 +3982,7 @@ mod tests {
             comment: false,
             designator: false,
             flipped: false,
+            font: 0,
         };
         let doc = PcbDoc {
             prims: vec![
@@ -4000,6 +4057,7 @@ mod tests {
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
             in_pours: BTreeMap::new(),
+            approximate: BTreeMap::new(),
             via_in_pad_from: None,
         }
     }

@@ -8,6 +8,7 @@
 use super::ident::derived;
 use super::model::{self, Import, Key, Note, To};
 use super::record::Options;
+use super::record::TextFate;
 use crate::conn::{self, Node};
 use crate::doc;
 use crate::error::{Code, Error, Result};
@@ -44,6 +45,9 @@ pub struct Planned {
     /// The planned drawings in the outlines of their own nets' pours,
     /// till `import::areas::add_nothing` judges them.
     pub(crate) in_pours: Vec<super::areas::InPour>,
+    /// The planned copper texts whose outline here isn't the source's, and
+    /// what `import::areas::clear_texts` made of each.
+    pub(crate) texts: Vec<super::areas::Text>,
 }
 
 /// The ID of a design or board object.
@@ -135,6 +139,7 @@ pub fn plan_over(
         if !m.boards.is_empty() {
             let _s = crate::profile::stage("import.plan.boards");
             plan_boards(session, name, d, m, opts, &mut out)?;
+            super::areas::clear_texts(session, &mut out)?;
             super::areas::add_nothing(session, &mut out)?;
         }
     }
@@ -494,6 +499,20 @@ fn plan_boards(
                     source: bk.key.clone(),
                     drawing: id.clone(),
                     net,
+                });
+            }
+            if folder == bf::DRAWINGS
+                && let (Some(why), Some(g)) = (b.approximate.get(k), b.drawings.get(k))
+                && let crate::footprint::Shape::Text { text, .. } = &g.shape
+            {
+                out.texts.push(super::areas::Text {
+                    board: bid.clone(),
+                    source: bk.key.clone(),
+                    drawing: id.clone(),
+                    layer: g.layer.clone(),
+                    text: text.clone(),
+                    why,
+                    fate: TextFate::Kept,
                 });
             }
             out.objects.insert(k.clone(), id.clone());
@@ -1673,6 +1692,7 @@ pub(crate) mod tests {
         let rec = crate::import::record::Record {
             findings: None,
             footprints: None,
+            texts: Default::default(),
             source: crate::import::record::SourceKind::Kicad,
             files: Default::default(),
             options: Options::default(),
@@ -1772,6 +1792,7 @@ pub(crate) mod tests {
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
             in_pours: BTreeMap::new(),
+            approximate: BTreeMap::new(),
             via_in_pad_from: None,
         };
         b.class_rules.insert(

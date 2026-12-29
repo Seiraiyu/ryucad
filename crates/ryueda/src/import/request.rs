@@ -365,6 +365,7 @@ pub fn design_with(
     let rec = Record {
         findings,
         footprints,
+        texts: super::areas::fates(&planned.texts),
         source: model.kind,
         files,
         options: opts,
@@ -421,6 +422,9 @@ pub fn design_with(
     };
     let mut notes = model.clone();
     notes.notes.extend(planned.notes.iter().cloned());
+    notes
+        .notes
+        .extend(super::areas::texts_said(&planned.texts, &BTreeMap::new()));
     Ok(json!({
         "name": name,
         "source": model.kind,
@@ -661,6 +665,7 @@ pub fn update_with(
     let rec = Record {
         findings,
         footprints,
+        texts: super::areas::fates(&planned.texts),
         source: r.source,
         files,
         options: Options {
@@ -671,6 +676,7 @@ pub fn update_with(
         written,
     };
     let moved = !w.0.is_empty() || !blobs.is_empty() || rec != r;
+    let said = r.texts;
     let rec_path = record::path_of(&id);
     let written_paths: std::collections::BTreeSet<String> =
         w.0.iter()
@@ -715,6 +721,10 @@ pub fn update_with(
     };
     let mut notes = model;
     notes.notes.extend(planned.notes.iter().cloned());
+    // Said once: an update repeats none its record holds (ryueda 27.C).
+    notes
+        .notes
+        .extend(super::areas::texts_said(&planned.texts, &said));
     Ok(json!({
         "name": id,
         "dry_run": ask.dry_run,
@@ -1258,6 +1268,7 @@ mod tests {
         let r = Record {
             findings: None,
             footprints: None,
+            texts: Default::default(),
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),
@@ -1780,6 +1791,179 @@ mod tests {
             (&c["reason"], &c["count"]),
             (&json!("would_short"), &json!(1))
         );
+    }
+
+    thread_local! {
+        /// The copper texts [`reader_texts`] draws, by place, each in a font
+        /// its source only names.
+        static TEXTS: std::cell::RefCell<Vec<(&'static str, [i64; 2])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        /// Whether its top holds a strip of R1's and R2's net, and whether a
+        /// via joins it to R2's pad.
+        static STRIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// [`reader_board`] with [`TEXTS`] on its top copper, 1 mm high.
+    fn reader_texts(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        use crate::board::file::{Contour, CopperLayer, Op, Via};
+        use crate::import::model::{Key, NetRef};
+        let mut m = crate::import::write::tests::with_board();
+        let b = m.boards.values_mut().next().unwrap();
+        if let Some(joined) = STRIP.with(|s| s.get()) {
+            // R1's and R2's net joined by the strip alone.
+            let net = NetRef::Pad(b.placements.keys().next().unwrap().clone(), "2".into());
+            b.pours.clear();
+            b.tracks.clear();
+            b.vias.clear();
+            let mut p = crate::board::pour::Pour::whole("", CopperLayer::Top);
+            let to = |x: i64, y: i64| Op::Line { to: [x, y] };
+            p.whole = false;
+            p.contour = Some(Contour {
+                start: [5_300_000, 4_400_000],
+                edges: vec![
+                    to(16_000_000, 4_400_000),
+                    to(16_000_000, 5_600_000),
+                    to(5_300_000, 5_600_000),
+                    to(5_300_000, 4_400_000),
+                ],
+            });
+            b.pours.insert(Key::new("pour", "strip"), (net.clone(), p));
+            if joined {
+                b.vias.insert(
+                    Key::new("via", "j"),
+                    (
+                        net,
+                        Via {
+                            backdrill: None,
+                            layers: Default::default(),
+                            unused: Default::default(),
+                            net: String::new(),
+                            at: [15_000_000, 5_510_000],
+                            drill_nm: 300_000,
+                            diameter_nm: 600_000,
+                            from: None,
+                            to: None,
+                            locked: false,
+                        },
+                    ),
+                );
+            }
+        }
+        for (text, at) in TEXTS.with(|t| t.borrow().clone()) {
+            let k = Key::new("drawing", text);
+            b.approximate.insert(k.clone(), "truetype");
+            b.drawings.insert(
+                k,
+                crate::footprint::Graphic {
+                    layer: "copper.top".into(),
+                    shape: crate::footprint::Shape::Text {
+                        text: text.into(),
+                        at,
+                        rotation_mdeg: 0,
+                        size_nm: [1_000_000, 1_000_000],
+                        thickness_nm: 150_000,
+                        hidden: false,
+                        mirrored: None,
+                        justify: None,
+                    },
+                },
+            );
+        }
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// The copper texts `a` says were left out, and kept.
+    fn texts_of(a: &Value) -> (Vec<&str>, Vec<&str>) {
+        let of = |code: &str| -> Vec<&str> {
+            let mut t: Vec<&str> = a["notes"]["list"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["code"] == code && n["details"]["item"] == "copper texts")
+                .flat_map(|n| n["details"]["texts"].as_array().unwrap())
+                .map(|t| t["text"].as_str().unwrap())
+                .collect();
+            t.sort_unstable();
+            t
+        };
+        (of("import_feature_dropped"), of("import_ignored"))
+    }
+
+    /// A copper text in a font the source only names comes in where
+    /// ryueda's outline of it lies clear, and is left out where it touches
+    /// copper or breaks a clearance: an error the source doesn't have. An
+    /// update decides the same, and says only what is new.
+    #[test]
+    fn a_copper_text_of_another_font_comes_in_only_where_it_lies_clear() {
+        let texts = |t: &[(&'static str, [i64; 2])]| TEXTS.with(|x| *x.borrow_mut() = t.to_vec());
+        let mut all = vec![
+            ("CLEAR", [20_000_000, 12_000_000]),
+            // On R1's track, and 50 um above it.
+            ("TOUCH", [8_000_000, 5_000_000]),
+            ("NEAR", [8_000_000, 5_750_000]),
+            // Its end 100 um inside the board, or over it.
+            ("EDGE", [15_000_000, 19_325_000]),
+        ];
+        texts(&all);
+        let (_dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src,
+            ..Ask::default()
+        };
+        let a = design_with(&mut s, &ask, None, &Job::default(), reader_texts).unwrap();
+        assert_eq!(
+            texts_of(&a),
+            (vec!["EDGE", "NEAR", "TOUCH"], vec!["CLEAR"]),
+            "{a}"
+        );
+        let said = a["notes"].to_string();
+        assert!(said.contains("missing from this board's fabrication files"));
+        assert!(said.contains(r#"NEAR\" on copper.top"#), "{said}");
+        assert!(said.contains("drawn in ryueda's own font"));
+        let b = s.project().boards.keys().next().unwrap().clone();
+        assert_eq!(s.project().boards[&b].drawings.len(), 1);
+        assert!(
+            !s.board_check(&b)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.refs.iter().any(|r| r.contains("drawing/")))
+        );
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let rev = s.project().revision.clone();
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_texts).unwrap();
+        assert_eq!(s.project().revision, rev, "{a}");
+        assert_eq!(texts_of(&a), (vec![], vec![]), "{a}");
+        assert_eq!(a["kept"], json!([]), "{a}");
+        assert_eq!(a["conflicts"], json!([]), "{a}");
+        // Only the new one is said, and one that has come clear.
+        all.push(("ALSO", [8_000_000, 4_250_000]));
+        all[2].1 = [20_000_000, 9_000_000];
+        texts(&all);
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_texts).unwrap();
+        assert_eq!(texts_of(&a), (vec!["ALSO"], vec!["NEAR"]), "{a}");
+        assert_eq!(s.project().boards[&b].drawings.len(), 2);
+    }
+
+    /// One whose clearance would cut a pour that holds a net together is
+    /// left out; where the pour joins nothing past it, it comes in.
+    #[test]
+    fn a_copper_text_of_another_font_never_cuts_a_net() {
+        TEXTS.with(|x| *x.borrow_mut() = vec![("HHHH", [10_000_000, 5_000_000])]);
+        for joined in [false, true] {
+            STRIP.with(|s| s.set(Some(joined)));
+            let (_dir, mut s, src) = empty();
+            let ask = Ask {
+                path: src,
+                ..Ask::default()
+            };
+            let a = design_with(&mut s, &ask, None, &Job::default(), reader_texts).unwrap();
+            assert_eq!(texts_of(&a).0.len(), usize::from(joined), "{joined}: {a}");
+            assert_eq!(texts_of(&a).1.len(), usize::from(!joined), "{joined}: {a}");
+        }
     }
 
     /// A part moved: the areas on its pads stay out.
