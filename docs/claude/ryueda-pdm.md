@@ -97,3 +97,10 @@ The design is document 1035 in the Coxswain planning project `ryucad-ryukei`; th
 - **Shallow clones.** The oldest commit held needn't be where a record became official, so no old rule is granted there: `release_hash_mismatch`, whose message says `git fetch --unshallow`. A commit whose files are missing is an error of the whole check.
 - **What the old rule left out.** `Judged::left_out`: a design of 0.1 or 0.2 with boards, or one before 0.4.0 with testbenches, reads `modified` though its record is sound; `released` would refuse its next release (`nothing_to_release`).
 - **Published versions' releases.** `tests/old_releases.rs` judges `tests/data/old-releases/<version>.bundle`, made by each version's own binary with `make.sh` there: clean as written, failing when changed, whatever version the record claims. Add a bundle when a version is published.
+
+## No read depends on the process's folder (decided in ryueda-release 4p1, #2270)
+
+- **Why.** A board's hash loads its project, whose libraries have relative paths (`../lib`). Files in memory (a session's snapshot, a commit's) didn't say where the project is, and the hash fell back to `.`: a released board with a pinned library part read `release_hash_mismatch` or `modified` from any folder but the project's own, by `-C`, from a folder below, or through a daemon started elsewhere. #1410 had fixed the commit guard's files alone.
+- **The rule.** Whoever hands files in memory to ryupdm (`state`, `check`, `merge`, `release::next_for`, `Product::content`) hands them with their folder: `Session::rooted`, or `ryu_doc::source::Rooted`. `release check` gives an official commit's files its own source's folder.
+- **Without a folder** no library resolves, and a board that needs one is `not_a_git_repo`: never looked for beside the process.
+- `a_release_reads_alike_from_every_folder` (`tests/pdm.rs`) reads and proposes from the project's folder, the repository's top, a folder below and one outside, in process and through a daemon started there. ryucad's and ryuplm's hashes read only the files given; their CLI release tests do the same.

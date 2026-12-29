@@ -155,7 +155,8 @@ pub fn releases_or_none(session: &mut Session) -> ryupdm::history::Releases {
 /// A part's state, for `props.get`: in work outside a repository.
 pub fn state_of(session: &mut Session, part: &Id) -> Value {
     let releases = releases_or_none(session);
-    ryupdm::state::derive_for::<crate::Eda>(&session.snapshot(), part, &releases).to_json()
+    ryupdm::state::derive_for::<crate::Eda>(&session.rooted(&session.snapshot()), part, &releases)
+        .to_json()
 }
 
 /// Whether `id` looks like one `name::random` drew (10 base32
