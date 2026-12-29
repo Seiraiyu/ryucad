@@ -1,6 +1,6 @@
 # Rules: your own checks, in lint and check
 
-A **rule** is a check you write: what it selects (`select`, the same query `ryueda select` takes) and what it requires of each subject (`require`). Rules are judged while you draw, beside the built-in lint. Their findings carry the code `user_<id>` and lower the sheet's score by their weight. `check` reports them as `lint_rule`, or as `lint_mandatory` for a rule the organisation makes mandatory.
+A **rule** is a check you write: what it selects (`select`, the same query `ryueda select` takes) and what it requires of each subject (`require`). Rules are judged while you draw, beside the built-in lint. Their findings carry the code `user_<id>` and lower the sheet's score by their weight. `check` reports them as `lint_rule`, or as `lint_mandatory` for a rule that says it is mandatory (`"mandatory": true`): the organisation's, a library's or the project's own.
 
 Rules come in layers, each named by a prefix of the rule's full ID:
 

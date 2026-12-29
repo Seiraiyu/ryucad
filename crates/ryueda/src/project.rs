@@ -559,6 +559,9 @@ pub struct Project {
     pub erc: Loaded<crate::erc::Config>,
     /// `lint.json`, read (the defaults when there is none) with its faults.
     pub lint: Loaded<ryusch::lint::Prefs>,
+    /// `lint.json`'s `board`: what every board of the project is linted
+    /// under (ryueda 16.I); nothing when the file doesn't read.
+    pub lint_board: crate::board::lint::Prefs,
     /// `parts.json`, read (the defaults when there is none) with its faults.
     pub parts: Loaded<crate::sourcing::Config>,
     /// `style.json`, read (the empty style when there is none) with its
@@ -934,24 +937,37 @@ impl Project {
         }
         let reviewed = reviewed.unwrap_or_else(|| h.clone()).finalize().to_hex()[..32].to_owned();
         let revision = h.finalize().to_hex()[..32].to_owned();
+        let mut lint_board = crate::board::lint::Prefs::default();
         let lint = match &lint {
             None => Loaded {
                 item: Ok(ryusch::lint::Prefs::default()),
                 faults: Vec::new(),
             },
-            Some(bytes) => match doc::read::<ryusch::lint::Prefs>(
-                bytes,
-                LINT,
-                crate::lint::KIND,
-                crate::lint::FORMAT,
-            ) {
-                Ok(mut c) => {
+            Some(bytes) => match crate::lint::read(bytes) {
+                Ok((mut c, board)) => {
                     crate::lint::upgrade(&mut c);
+                    let mut faults: Vec<Fault> = crate::lint::check(&c)
+                        .into_iter()
+                        .map(|f| f.with("path", LINT))
+                        .collect();
+                    faults.extend(board.check_in(
+                        crate::board::lint::Layer::Project,
+                        LINT,
+                        "/board",
+                    ));
+                    if manifest.project_kind == ProjectKind::Library && !board.is_empty() {
+                        faults.push(
+                            Fault::error(
+                                Code::InvalidDocument,
+                                "a library doesn't tune the built-in board rules: its own rules are for its parts, and an organisation's preferences are its style's lint.board",
+                            )
+                            .with("path", LINT)
+                            .with("pointer", "/board"),
+                        );
+                    }
+                    lint_board = board;
                     Loaded {
-                        faults: crate::lint::check(&c)
-                            .into_iter()
-                            .map(|f| f.with("path", LINT))
-                            .collect(),
+                        faults,
                         item: Ok(c),
                     }
                 }
@@ -1120,6 +1136,7 @@ impl Project {
             conn: Arc::default(),
             erc,
             lint,
+            lint_board,
             parts,
             style,
             org_style,
@@ -1409,6 +1426,18 @@ impl Project {
             ) {
                 out.push(f.with("path", &path));
             }
+        }
+        // Its lint's scopes against what the board has, and the settings a
+        // stronger layer holds (ryueda 16.I).
+        if let (Ok(board), Some(l)) = (&b.board.item, &b.lint)
+            && let Ok(own) = &l.item
+        {
+            out.extend(crate::board::lint::scoped::judge(
+                p,
+                b,
+                own,
+                crate::board::stackup::of(&p.presets, board).copper(),
+            ));
         }
         if let Ok(board) = &b.board.item
             && let Some(preset) = crate::board::preset::resolve(p, &board.preset)
@@ -1847,6 +1876,13 @@ impl Project {
             });
         }
         out.extend(self.lint.faults.iter().cloned());
+        out.extend(
+            crate::board::lint::Lints::under(self, Default::default()).locked(
+                crate::board::lint::Layer::Project,
+                LINT,
+                "/board",
+            ),
+        );
         if let Err(e) = &self.parts.item {
             out.push(Fault {
                 severity: Severity::Error,

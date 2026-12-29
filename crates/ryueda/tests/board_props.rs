@@ -117,7 +117,7 @@ fn linted(spec: &Spec) -> Vec<drc::Finding> {
             .unwrap()
             .install(|| {
                 let c = drc::check(&p, b).unwrap();
-                lint::lint(&c, &lint::prefs(b), &lint::Regions::of(&c))
+                lint::lint(&c, &lint::prefs(&p, b), &lint::Regions::of(&c))
             })
     };
     let (one, eight) = (on(1), on(8));
@@ -167,7 +167,7 @@ fn drcs_findings_are_priced_by_lint() {
             });
             let b = &p.boards[&ryueda::id::Id::parse("main", "board").unwrap()];
             let c = drc::check(&p, b).unwrap();
-            let l = lint::lint(&c, &lint::prefs(b), &lint::Regions::of(&c));
+            let l = lint::lint(&c, &lint::prefs(&p, b), &lint::Regions::of(&c));
             let mine: Vec<&drc::Finding> = l.findings.iter().filter(|f| f.code == to).collect();
             assert!(!mine.is_empty(), "{fault:?} off {off}: {:?}", l.findings);
             let drcs: Vec<&str> = c
@@ -4616,6 +4616,38 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 "pcb_designator_far": {"reach_nm": at(3, r) as i64 * MM},
             }});
             let mut v = v;
+            // And by scope (ryueda 16.I): what a kept finding's threshold
+            // is moves with its part's room and its copper's pour.
+            let scopes = [
+                json!({"region": "a"}),
+                json!({"not": {"region": "a"}}),
+                json!({"category": "capacitor"}),
+                json!({"side": "top"}),
+            ];
+            let mut scoped = json!({});
+            for (n, (rule, params)) in [
+                (
+                    "pcb_idiom_apart",
+                    json!({"reach_nm": (1 + at(9, r) as i64) * MM}),
+                ),
+                (
+                    "pcb_decap_far",
+                    json!({"loop_max_nm": (1 + at(9, r) as i64) * MM}),
+                ),
+                (
+                    "pcb_designator_far",
+                    json!({"reach_nm": at(6, r) as i64 * MM}),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if at(2, r) == 0 {
+                    scoped[format!("s{n}")] = json!({"priority": n + 1, "rule": rule,
+                        "scope": scopes[at(4, r) as usize], "params": params});
+                }
+            }
+            v["scoped"] = scoped;
             v["format"] = json!(ryueda::board::lint::FORMAT);
             v["kind"] = json!(ryueda::board::lint::KIND);
             files.insert(

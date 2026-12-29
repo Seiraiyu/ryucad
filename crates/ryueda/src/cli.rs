@@ -3445,9 +3445,13 @@ enum BoardCmd {
         #[arg(long = "code")]
         codes: Vec<String>,
         /// One rule: its words, weight and unit, and each parameter's
-        /// default and this board's value.
+        /// default and this board's value, with where each came from.
         #[arg(long, value_name = "CODE")]
         explain: Option<String>,
+        /// With --explain, an object of the board (R1, R1/2, net:GND,
+        /// track/<id>): every value offered for it, and which won.
+        #[arg(long = "ref", value_name = "REF", requires = "explain")]
+        reference: Option<String>,
         #[command(subcommand)]
         action: Option<BoardLintCmd>,
     },
@@ -5745,15 +5749,6 @@ enum StandardsCmd {
     },
 }
 
-/// `board lint configure --scope`, which comes with ryueda 16.I.
-fn no_lint_scope(_: &str) -> std::result::Result<String, String> {
-    Err(
-        "board lint preferences are the whole board's; a scope (a region's own \
-         preferences) comes with ryueda 16.I"
-            .to_owned(),
-    )
-}
-
 #[derive(Subcommand)]
 enum BoardLintCmd {
     /// Set the board's lint preferences (boards/<board>/lint.json): rules'
@@ -5778,9 +5773,37 @@ enum BoardLintCmd {
         /// The parts the score's points are spread over, at the least.
         #[arg(long, value_name = "N", group = "what")]
         normalise_per: Option<String>,
-        /// Refused until ryueda 16.I: a board has one set of preferences.
-        #[arg(long, value_parser = no_lint_scope, hide = true, group = "what")]
+        /// The scoped preference these settings are of (ryueda 16.I): one
+        /// rule's, where --scope holds. Highest --priority wins, setting
+        /// by setting, and any beats the board's own.
+        #[arg(long, group = "what", conflicts_with = "normalise_per")]
+        id: Option<String>,
+        /// Where it holds: a JSON query ('{"region": "power"}'), @FILE, or
+        /// - for stdin; a rule takes the terms its subject answers.
+        #[arg(long, value_name = "JSON", requires = "id")]
         scope: Option<String>,
+        /// One above the highest when left out of a new one.
+        #[arg(long, requires = "id", value_name = "N")]
+        priority: Option<i64>,
+        #[arg(long, requires = "id", value_name = "TEXT")]
+        label: Option<String>,
+        /// Take a scoped preference out, by its ID; repeat for more.
+        #[arg(long, value_name = "ID", group = "what")]
+        remove: Vec<String>,
+        /// A rule whose findings are DRC errors (lint_mandatory), which no
+        /// layer below turns off or weighs: with --project or --org.
+        #[arg(long, value_name = "CODE", group = "what")]
+        mandatory: Vec<String>,
+        /// Make a mandatory rule an ordinary one again.
+        #[arg(long, value_name = "CODE", group = "what")]
+        not_mandatory: Vec<String>,
+        /// Every board's of the project, in its lint.json.
+        #[arg(long, conflicts_with_all = ["org", "board"])]
+        project: bool,
+        /// Every board's of the organisation, in its style.json (the
+        /// library schematic.style_from names, or this one).
+        #[arg(long, conflicts_with = "board")]
+        org: bool,
         #[command(flatten)]
         expect: Expect,
     },
@@ -9199,7 +9222,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     severity,
                     param,
                     normalise_per,
-                    scope: _,
+                    id,
+                    scope,
+                    priority,
+                    label,
+                    remove,
+                    mandatory,
+                    not_mandatory,
+                    project,
+                    org,
                     expect,
                 }),
             ..
@@ -9217,6 +9248,22 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 severity: map(severity),
                 params: map(param),
                 normalise_per: normalise_per.as_deref().map(value),
+                layer: match (project, org) {
+                    (true, _) => ryueda::board::asks::LintLayer::Project,
+                    (_, true) => ryueda::board::asks::LintLayer::Org,
+                    _ => ryueda::board::asks::LintLayer::Board,
+                },
+                id: id.clone(),
+                scope: scope
+                    .as_deref()
+                    .map(|q| json_typed("--scope", "/scope", q))
+                    .transpose()?,
+                priority: *priority,
+                label: label.clone(),
+                remove: remove.clone(),
+                mandatory: (mandatory.iter().map(|c| (c.clone(), json!(true))))
+                    .chain(not_mandatory.iter().map(|c| (c.clone(), json!(false))))
+                    .collect(),
                 expected_revision: expect.expect.clone(),
             }
         }
@@ -9226,12 +9273,14 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             region,
             codes,
             explain,
+            reference,
         }) => Request::BoardLint {
             brief: false,
             board: board.clone().into(),
             region: region.clone(),
             codes: codes.clone(),
             explain: explain.clone(),
+            reference: reference.clone(),
         },
         Command::Board(BoardCmd::Drc {
             board,

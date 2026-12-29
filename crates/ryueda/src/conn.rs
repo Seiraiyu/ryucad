@@ -157,6 +157,9 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             return 3;
         }
         crate::sim::bench::KIND => crate::sim::bench::needs_2(v),
+        crate::board::lint::KIND => crate::board::lint::needs_2(v),
+        crate::lint::KIND => v.get(crate::lint::BOARD).is_some(),
+        crate::style::KIND => v["lint"].get("board").is_some(),
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]
             .iter()

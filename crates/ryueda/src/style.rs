@@ -14,7 +14,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.style";
-pub const FORMAT: u64 = 1;
+/// The newest format: 2 holds the organisation's board lint (ryueda 16.I);
+/// a file without it stays at 1 ([`format_of`]).
+pub const FORMAT: u64 = 2;
+
+/// The lowest format that holds `s`.
+pub fn format_of(s: &Style) -> u64 {
+    if s.lint.board.is_empty() { 1 } else { 2 }
+}
 /// The file's name, beside a project's manifest.
 pub const FILE: &str = "style.json";
 
@@ -401,11 +408,15 @@ pub struct LintLayer {
     pub weights: BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub severity: BTreeMap<String, ryusch::lint::Severity>,
+    /// Every board's lint preferences (ryueda 16.I), under each project's
+    /// (format 2).
+    #[serde(default, skip_serializing_if = "crate::board::lint::Prefs::is_empty")]
+    pub board: crate::board::lint::Prefs,
 }
 
 impl LintLayer {
     pub fn is_empty(&self) -> bool {
-        self.weights.is_empty() && self.severity.is_empty()
+        self.weights.is_empty() && self.severity.is_empty() && self.board.is_empty()
     }
 }
 
@@ -495,6 +506,9 @@ pub fn lock_ok(lock: &str) -> bool {
         || ["lint.weights.", "lint.severity."]
             .iter()
             .any(|p| lock.strip_prefix(p).is_some_and(|c| !c.is_empty()))
+        || lock
+            .strip_prefix("lint.board.")
+            .is_some_and(crate::board::lint::scoped::lock_ok)
         || lock
             .strip_prefix("lint.rules.")
             .is_some_and(crate::rulelang::layers::is_full)
@@ -608,7 +622,7 @@ impl Style {
                 if !lock_ok(l) {
                     out.push(bad(
                         format!("/locks/{i}"),
-                        format!("{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code> or lint.rules.<rule's full ID>"),
+                        format!("{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code>, lint.rules.<rule's full ID>, or for board lint lint.board.weights.<code>, lint.board.severity.<code> or lint.board.params.<code>.<name>"),
                     ));
                 }
             }
@@ -620,6 +634,11 @@ impl Style {
             for f in crate::lint::check(&prefs) {
                 let ptr = f.error.details["pointer"].as_str().unwrap_or("").to_owned();
                 out.push(bad(format!("/lint{ptr}"), f.error.message.clone()));
+            }
+            for f in (self.lint.board).check_in(crate::board::lint::Layer::Org, FILE, "/lint/board")
+            {
+                let ptr = f.error.details["pointer"].as_str().unwrap_or("/lint/board");
+                out.push(bad(ptr.to_owned(), f.error.message.clone()));
             }
         }
         out
@@ -1124,7 +1143,7 @@ pub fn write(
                     return Err(usage(
                         "locks",
                         format!(
-                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code> or lint.rules.<rule's full ID>"
+                            "{l:?} isn't a lock: a property, palette.<name>, title_block[.<field>], lint.weights.<code>, lint.severity.<code>, lint.rules.<rule's full ID>, or for board lint lint.board.weights.<code>, lint.board.severity.<code> or lint.board.params.<code>.<name>"
                         ),
                     ));
                 }
@@ -1183,7 +1202,7 @@ pub fn write(
     } else {
         w.0.push((
             FILE.to_owned(),
-            Some(crate::doc::to_string(&s, KIND, FORMAT)),
+            Some(crate::doc::to_string(&s, KIND, format_of(&s))),
         ));
     }
     crate::write::commit(session, &what, w)?;
@@ -1222,6 +1241,24 @@ mod tests {
         );
     }
 
+    /// ryueda 16.I: only an organisation's board lint needs format 2.
+    #[test]
+    fn a_styles_board_lint_alone_makes_format_2() {
+        let mut s = read(json!({"locks": ["colour"], "lint": {"weights": {"sch_jog": 2}}}));
+        let one = crate::doc::to_string(&s, KIND, format_of(&s));
+        assert!(
+            one.contains("\"format\": 1") && !one.contains("board"),
+            "{one}"
+        );
+        s.lint.board.weights.insert("pcb_jog".into(), 3);
+        let two = crate::doc::to_string(&s, KIND, format_of(&s));
+        assert!(two.contains("\"format\": 2"), "{two}");
+        let back: Style = crate::doc::read(two.as_bytes(), FILE, KIND, FORMAT).unwrap();
+        assert_eq!(back, s);
+        s.lint.board.weights.clear();
+        assert_eq!(crate::doc::to_string(&s, KIND, format_of(&s)), one);
+    }
+
     #[test]
     fn a_style_reads_and_writes_canonically() {
         let s = read(json!({
@@ -1231,7 +1268,7 @@ mod tests {
             "title_block": {"title": "{design}", "number": "{doc_number}"}
         }));
         assert_eq!(s.rules[0].select.keys(), 2);
-        let text = crate::doc::to_string(&s, KIND, FORMAT);
+        let text = crate::doc::to_string(&s, KIND, format_of(&s));
         let back: Style = crate::doc::read(text.as_bytes(), FILE, KIND, FORMAT).unwrap();
         assert_eq!(back, s);
         assert!(

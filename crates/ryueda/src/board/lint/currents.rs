@@ -21,7 +21,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
 /// `per_connection_max` a connection (its pads less one). A rail's or a
 /// poured net's vias stitch, and a net with a `vias_max` is DRC's.
 fn vias(c: &Ctx) -> Vec<Finding> {
-    let (each, _) = c
+    let most = c
         .lint
         .param(&super::name(Code::PcbViasPerNet), "per_connection_max");
     let mut of: BTreeMap<&str, i64> = BTreeMap::new();
@@ -29,7 +29,8 @@ fn vias(c: &Ctx) -> Vec<Finding> {
         *of.entry(&v.net).or_default() += 1;
     }
     // Every net has a connection at the least.
-    of.retain(|n, k| *k > each && !n.starts_with("rail:"));
+    let least = most.least();
+    of.retain(|n, k| *k > least && !n.starts_with("rail:"));
     if of.is_empty() {
         return Vec::new();
     }
@@ -43,7 +44,7 @@ fn vias(c: &Ctx) -> Vec<Finding> {
     of.into_iter()
         .filter_map(|(net, vias)| {
             let connections = pads.get(net).map_or(1, |p| (p - 1).max(1));
-            let allowed = each * connections;
+            let allowed = most.value(|| c.subjects.net(net)) * connections;
             let ruled = || c.rules.vias_max_of(&c.rules.subject_net(Some(net)));
             if vias <= allowed || poured.contains(net) || ruled().is_some() {
                 return None;
@@ -180,8 +181,8 @@ fn widths(c: &Ctx) -> Vec<Finding> {
         return Vec::new();
     }
     let code = super::name(Code::PcbWidthForCurrent);
-    let (rise, _) = c.lint.param(&code, "rise_c");
-    let (margin, _) = c.lint.param(&code, "margin_per_mille");
+    let rises = c.lint.param(&code, "rise_c");
+    let margins = c.lint.param(&code, "margin_per_mille");
     let n = c.shapes.n();
     let th = pi::thicknesses(&c.stackup);
     let mut out = Vec::new();
@@ -193,6 +194,9 @@ fn widths(c: &Ctx) -> Vec<Finding> {
             };
             let l = t.layer.index(n).unwrap_or(0);
             let thick = th.get(l).copied().unwrap_or(35_000);
+            let me = format!("{}:track/{}", c.board, t.id);
+            let of = || c.subjects.object(&me).unwrap_or_default();
+            let (rise, margin) = (rises.value(of), margins.value(of));
             let need = width_for(amps, thick, rise as f64, l == 0 || l + 1 == n);
             let needed = (need * margin as f64 / 1000.0).ceil() as i64;
             if t.width_nm >= needed {

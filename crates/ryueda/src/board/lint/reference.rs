@@ -94,9 +94,10 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     if n < 4 {
         return Vec::new();
     }
-    let (most, _) = c
+    let longest_run = c
         .lint
         .param(&super::name(Code::PcbUnreferenced), "run_max_nm");
+    let least = longest_run.least();
     // Each net's outer tracks: a signal's, not one DRC judges.
     let poured: BTreeSet<&str> = s.pours.iter().map(|p| p.net.as_str()).collect();
     // Looked up by hash: only the nets long enough are put in order.
@@ -111,7 +112,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
     let mut by: BTreeMap<(&str, usize), (f64, NetItems)> = total
         .into_iter()
         .filter(|((net, _), len)| {
-            *len > most as f64
+            *len > least as f64
                 && !net.starts_with("rail:")
                 && !poured.contains(net)
                 && !c.rules.target_of.contains_key(*net)
@@ -171,6 +172,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
                 .first()
                 .and_then(|r| copper.get(r))
                 .expect("an outer layer's neighbour");
+            let most = longest_run.value(|| c.subjects.net(net));
             let mut out = Vec::new();
             for run in runs(s, of) {
                 let mut starts = Vec::with_capacity(run.len());

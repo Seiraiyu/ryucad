@@ -28,6 +28,30 @@ pub fn list<T: Serialize>(ops: Option<Ops<T>>) -> Option<Value> {
     ops.map(|o| Value::Array(crate::input::values(&o.0)))
 }
 
+/// Whose board lint preferences `board lint configure` sets (ryueda 16.I).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LintLayer {
+    #[default]
+    Board,
+    Project,
+    Org,
+}
+
+impl LintLayer {
+    pub fn is_board(&self) -> bool {
+        *self == LintLayer::Board
+    }
+
+    pub fn layer(self) -> crate::board::lint::Layer {
+        match self {
+            LintLayer::Board => crate::board::lint::Layer::Board,
+            LintLayer::Project => crate::board::lint::Layer::Project,
+            LintLayer::Org => crate::board::lint::Layer::Org,
+        }
+    }
+}
+
 /// A hole (`board hole add --ops`): unplated, or plated with its ring.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

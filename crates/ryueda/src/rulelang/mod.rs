@@ -202,9 +202,7 @@ pub fn check_faults(
                 return Some(fault);
             }
             let full = f.details["rule"].as_str().unwrap_or_default().to_owned();
-            let mandatory = layers.get(&full).is_some_and(|e| {
-                e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_))
-            });
+            let mandatory = layers.get(&full).is_some_and(|e| e.mandatory());
             let fault = match (mandatory, f.severity) {
                 (true, _) => Fault::error(Code::LintMandatory, f.message.clone()),
                 (false, rule::Severity::Error) => Fault::error(Code::LintRule, f.message.clone()),

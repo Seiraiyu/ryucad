@@ -174,8 +174,11 @@ fn detours(c: &Ctx, net: &str, of: &NetItems) -> Vec<Finding> {
         return Vec::new();
     }
     let code = super::name(Code::PcbDetour);
-    let (ratio, _) = c.lint.param(&code, "ratio_max");
-    let (least, _) = c.lint.param(&code, "min_nm");
+    let ratio = c
+        .lint
+        .param(&code, "ratio_max")
+        .value(|| c.subjects.net(net));
+    let least = c.lint.param(&code, "min_nm").value(|| c.subjects.net(net));
     let g = graph_with(c.shapes, &c.stackup, of, false);
     let mut out = Vec::new();
     for (a, b, routed) in connections(&g) {
@@ -377,8 +380,10 @@ struct Hit {
 /// run. A curve is no bend. The bends of a net tuned to a length are asked
 /// for, and aren't counted.
 fn corners(c: &Ctx, net: &str, of: &NetItems, asked: bool) -> Vec<Finding> {
-    let (most, _) = c.lint.param(&super::name(Code::PcbBends), "bends_max");
-    let (short_nm, _) = c.lint.param(&super::name(Code::PcbJog), "jog_max_nm");
+    let most =
+        (c.lint.param(&super::name(Code::PcbBends), "bends_max")).value(|| c.subjects.net(net));
+    let short_nm =
+        (c.lint.param(&super::name(Code::PcbJog), "jog_max_nm")).value(|| c.subjects.net(net));
     let mut right: BTreeMap<BTreeSet<usize>, Hit> = BTreeMap::new();
     let mut bends = right.clone();
     let mut jogs = right.clone();
@@ -512,11 +517,12 @@ fn corners(c: &Ctx, net: &str, of: &NetItems, asked: bool) -> Vec<Finding> {
 /// `pcb_offaxis_entry` (scoped): a track entering an SMD pad off its
 /// edge's normal by more than `off_max_mdeg`, where `smd_entry` allows it.
 fn entries(c: &Ctx) -> Vec<Finding> {
-    let (most, _) = c
+    let offs = c
         .lint
         .param(&super::name(Code::PcbOffaxisEntry), "off_max_mdeg");
     let mut out = Vec::new();
     smd::entries(c.shapes, c.board, &c.scope, |pd, t, e, refs| {
+        let most = offs.value(|| c.rules.subject_pad(pd));
         if e.off_mdeg <= most || smd::entry_ruled(c.rules, pd, t, e) {
             return;
         }

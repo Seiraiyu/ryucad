@@ -14,12 +14,15 @@ pub(crate) mod read;
 pub(crate) mod reference;
 pub(crate) mod routing;
 pub(crate) mod rows;
+pub mod scoped;
 pub(crate) mod silk;
 pub(crate) mod space;
 
+use super::drc::{BoardCheck, Finding};
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
 use ryusch::lint::{Rule, Severity};
+pub use scoped::{Layer, Lints, ScopedPref, Subject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,7 +30,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The board's lint preferences: `boards/<b>/lint.json`.
 pub const FILE: &str = "lint.json";
 pub const KIND: &str = "ryueda.board-lint";
-pub const FORMAT: u64 = 1;
+/// The newest format read; a file is written in 2 only when it holds what
+/// 1 couldn't ([`needs_2`]).
+pub const FORMAT: u64 = 2;
 
 /// Parts the score's points are spread over, at the least (question 1895).
 pub const NORMALISE_PER: u32 = 10;
@@ -42,6 +47,19 @@ pub struct Param {
     pub min: i64,
     pub max: i64,
     pub what: &'static str,
+    /// What of the rule's subjects it may be scoped by (ryueda 16.I).
+    pub of: Of,
+}
+
+/// What a threshold's scope is matched against (ryueda 16.I).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    /// Its rule's subject.
+    Rule,
+    /// One of its rule's subjects only.
+    Only(Subject),
+    /// The whole board: it can't be scoped.
+    Board,
 }
 
 /// A board lint rule: the schematic lint's shape and its thresholds.
@@ -49,6 +67,9 @@ pub struct Param {
 pub struct BoardRule {
     pub rule: Rule,
     pub params: &'static [Param],
+    /// What each of its findings is about, which a scope is matched
+    /// against (ryueda 16.I); none for a rule about the whole board.
+    pub of: &'static [Subject],
 }
 
 impl BoardRule {
@@ -78,7 +99,13 @@ const fn p(
         min,
         max,
         what,
+        of: Of::Rule,
     }
+}
+
+/// `p` scoped by `of` alone, or not at all.
+const fn by(p: Param, of: Of) -> Param {
+    Param { of, ..p }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -91,6 +118,7 @@ const fn r(
     fix: &'static str,
     evidence: &'static str,
     params: &'static [Param],
+    of: &'static [Subject],
 ) -> BoardRule {
     BoardRule {
         rule: Rule {
@@ -103,6 +131,7 @@ const fn r(
             evidence,
         },
         params,
+        of,
     }
 }
 
@@ -126,6 +155,7 @@ pub const RULES: [BoardRule; 27] = [
             100 * MM,
             "The longest loop without points.",
         )],
+        &[Subject::Part],
     ),
     r(
         "pcb_idiom_apart",
@@ -153,6 +183,7 @@ pub const RULES: [BoardRule; 27] = [
                 "The farthest a crystal's load capacitor stands from the crystal.",
             ),
         ],
+        &[Subject::Part],
     ),
     r(
         "pcb_rotation_mixed",
@@ -163,23 +194,30 @@ pub const RULES: [BoardRule; 27] = [
         "Turn it to the row's rotation.",
         "Design 1360; assembly practice (IPC-7351's orientation guidance) keeps like parts alike.",
         &[
-            p(
-                "row_tolerance_nm",
-                MM / 2,
-                "nm",
-                0,
-                10 * MM,
-                "How far across its line a part may sit and still be in the row.",
+            by(
+                p(
+                    "row_tolerance_nm",
+                    MM / 2,
+                    "nm",
+                    0,
+                    10 * MM,
+                    "How far across its line a part may sit and still be in the row.",
+                ),
+                Of::Board,
             ),
-            p(
-                "row_gap_nm",
-                5 * MM,
-                "nm",
-                0,
-                50 * MM,
-                "The farthest gap along a row.",
+            by(
+                p(
+                    "row_gap_nm",
+                    5 * MM,
+                    "nm",
+                    0,
+                    50 * MM,
+                    "The farthest gap along a row.",
+                ),
+                Of::Board,
             ),
         ],
+        &[Subject::Part],
     ),
     r(
         "pcb_pin1_inconsistent",
@@ -190,6 +228,7 @@ pub const RULES: [BoardRule; 27] = [
         "Turn it so its marked pad lies where its kind's do.",
         "Design 1360; IPC-7351's orientation guidance.",
         &[],
+        &[Subject::Part],
     ),
     r(
         "pcb_off_grid",
@@ -207,6 +246,7 @@ pub const RULES: [BoardRule; 27] = [
             1,
             "1 judges parts an import placed too.",
         )],
+        &[Subject::Part],
     ),
     r(
         "pcb_out_of_line",
@@ -217,6 +257,7 @@ pub const RULES: [BoardRule; 27] = [
         "Move it onto the row's line.",
         "Design 1360.",
         &[],
+        &[Subject::Part],
     ),
     r(
         "pcb_connector_inward",
@@ -234,6 +275,7 @@ pub const RULES: [BoardRule; 27] = [
             50 * MM,
             "The farthest a connector's courtyard stands from the edge.",
         )],
+        &[Subject::Part],
     ),
     r(
         "pcb_crowded",
@@ -244,16 +286,23 @@ pub const RULES: [BoardRule; 27] = [
         "Spread the parts.",
         "Design 1360.",
         &[
-            p("cell_nm", 5 * MM, "nm", MM, 50 * MM, "The cells' side."),
-            p(
-                "share_max",
-                600,
-                "per_mille",
-                0,
-                1000,
-                "The most of a cell courtyards cover.",
+            by(
+                p("cell_nm", 5 * MM, "nm", MM, 50 * MM, "The cells' side."),
+                Of::Board,
+            ),
+            by(
+                p(
+                    "share_max",
+                    600,
+                    "per_mille",
+                    0,
+                    1000,
+                    "The most of a cell courtyards cover.",
+                ),
+                Of::Board,
             ),
         ],
+        &[],
     ),
     r(
         "pcb_access_blocked",
@@ -271,6 +320,7 @@ pub const RULES: [BoardRule; 27] = [
             20 * MM,
             "The least gap to an access keepout.",
         )],
+        &[Subject::Part],
     ),
     // Routing.
     r(
@@ -299,6 +349,7 @@ pub const RULES: [BoardRule; 27] = [
                 "Shorter connections aren't judged: their detour is a fanout.",
             ),
         ],
+        &[Subject::Net],
     ),
     r(
         "pcb_bends",
@@ -316,6 +367,7 @@ pub const RULES: [BoardRule; 27] = [
             100,
             "The most turns a run takes without points.",
         )],
+        &[Subject::Net],
     ),
     r(
         "pcb_jog",
@@ -333,6 +385,7 @@ pub const RULES: [BoardRule; 27] = [
             10 * MM,
             "The longest segment that makes a jog.",
         )],
+        &[Subject::Net],
     ),
     r(
         "pcb_right_angle",
@@ -343,6 +396,7 @@ pub const RULES: [BoardRule; 27] = [
         "Chamfer the corner.",
         "Design 1360; common routing practice.",
         &[],
+        &[Subject::Net],
     ),
     r(
         "pcb_offaxis_entry",
@@ -360,6 +414,7 @@ pub const RULES: [BoardRule; 27] = [
             90_000,
             "The largest angle off the pad's axis without points.",
         )],
+        &[Subject::Pad],
     ),
     r(
         "pcb_under_part",
@@ -370,6 +425,7 @@ pub const RULES: [BoardRule; 27] = [
         "Route it around the part.",
         "Design 1360; ryueda 16.E's warning.",
         &[],
+        &[Subject::Part],
     ),
     r(
         "pcb_vias_per_net",
@@ -387,6 +443,7 @@ pub const RULES: [BoardRule; 27] = [
             100,
             "The most vias per connection without points.",
         )],
+        &[Subject::Net],
     ),
     r(
         "pcb_split_crossing",
@@ -397,6 +454,7 @@ pub const RULES: [BoardRule; 27] = [
         "Route it over unbroken reference, or stitch the split.",
         "Design 1360; ryueda 16.C.",
         &[],
+        &[Subject::Track],
     ),
     r(
         "pcb_unreferenced",
@@ -414,6 +472,7 @@ pub const RULES: [BoardRule; 27] = [
             500 * MM,
             "The longest run over a bare adjacent layer.",
         )],
+        &[Subject::Net],
     ),
     r(
         "pcb_width_for_current",
@@ -441,6 +500,7 @@ pub const RULES: [BoardRule; 27] = [
                 "The margin over IPC-2221's width.",
             ),
         ],
+        &[Subject::Track],
     ),
     // Planes.
     r(
@@ -459,6 +519,7 @@ pub const RULES: [BoardRule; 27] = [
             10 * MM,
             "The narrowest neck without points.",
         )],
+        &[Subject::Pour],
     ),
     r(
         "pcb_swiss_cheese",
@@ -476,6 +537,7 @@ pub const RULES: [BoardRule; 27] = [
             1000,
             "The most of a pour its voids take.",
         )],
+        &[Subject::Pour],
     ),
     r(
         "pcb_copper_imbalance",
@@ -485,14 +547,18 @@ pub const RULES: [BoardRule; 27] = [
         "Unbalanced copper warps the board in reflow.",
         "Pour the sparser layer, or thin the denser.",
         "Design 1360; fabricators' bow and twist guidance.",
-        &[p(
-            "ratio_max",
-            3000,
-            "per_mille",
-            1000,
-            100_000,
-            "The most the larger area may be, per mille of the smaller.",
+        &[by(
+            p(
+                "ratio_max",
+                3000,
+                "per_mille",
+                1000,
+                100_000,
+                "The most the larger area may be, per mille of the smaller.",
+            ),
+            Of::Board,
         )],
+        &[],
     ),
     r(
         "pcb_stitching_sparse",
@@ -503,23 +569,30 @@ pub const RULES: [BoardRule; 27] = [
         "Add ground vias.",
         "Design 1360.",
         &[
-            p(
-                "reach_nm",
-                MM,
-                "nm",
-                0,
-                20 * MM,
-                "The farthest a ground via stands from a fast net's via.",
+            by(
+                p(
+                    "reach_nm",
+                    MM,
+                    "nm",
+                    0,
+                    20 * MM,
+                    "The farthest a ground via stands from a fast net's via.",
+                ),
+                Of::Only(Subject::Via),
             ),
-            p(
-                "pitch_nm",
-                5 * MM,
-                "nm",
-                MM,
-                100 * MM,
-                "The longest unstitched run along a ground pour's edge.",
+            by(
+                p(
+                    "pitch_nm",
+                    5 * MM,
+                    "nm",
+                    MM,
+                    100 * MM,
+                    "The longest unstitched run along a ground pour's edge.",
+                ),
+                Of::Only(Subject::Pour),
             ),
         ],
+        &[Subject::Via, Subject::Pour],
     ),
     // Silk and documentation.
     r(
@@ -538,6 +611,7 @@ pub const RULES: [BoardRule; 27] = [
             50 * MM,
             "The farthest a designator stands from its courtyard.",
         )],
+        &[Subject::Part],
     ),
     r(
         "pcb_designator_style",
@@ -548,6 +622,7 @@ pub const RULES: [BoardRule; 27] = [
         "Give it the side's size.",
         "Design 1360.",
         &[],
+        &[Subject::Part],
     ),
     r(
         "pcb_polarity_mark_missing",
@@ -565,6 +640,7 @@ pub const RULES: [BoardRule; 27] = [
             20 * MM,
             "The farthest a mark stands from its pad.",
         )],
+        &[Subject::Part],
     ),
     r(
         "pcb_board_text_missing",
@@ -574,6 +650,7 @@ pub const RULES: [BoardRule; 27] = [
         "A board without its name and revision can't be told from its others.",
         "Add the text (`board draw text`).",
         "Design 1360.",
+        &[],
         &[],
     ),
 ];
@@ -614,6 +691,13 @@ pub const CODES: [Code; 27] = [
     Code::PcbBoardTextMissing,
 ];
 
+/// The rule named `code`'s code.
+pub(crate) fn code_of(code: &str) -> Option<Code> {
+    (RULES.iter().zip(CODES))
+        .find(|(r, _)| r.code() == code)
+        .map(|(_, c)| c)
+}
+
 /// Whether `code` is a board lint code.
 pub fn is_lint(code: Code) -> bool {
     CODES.contains(&code)
@@ -625,22 +709,6 @@ pub fn name(code: Code) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
-}
-
-/// Where a parameter's value came from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Default,
-    File,
-}
-
-impl Source {
-    pub fn word(self) -> &'static str {
-        match self {
-            Source::Default => "default",
-            Source::File => "lint.json",
-        }
-    }
 }
 
 /// The board's lint preferences (`boards/<b>/lint.json`): weights and
@@ -657,52 +725,24 @@ pub struct Prefs {
     pub params: BTreeMap<String, BTreeMap<String, i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normalise_per: Option<u32>,
+    /// Preferences by scope (ryueda 16.I), by ID.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub scoped: BTreeMap<crate::id::Id, ScopedPref>,
+    /// The rules whose findings are DRC errors too (ryueda 16.I): a
+    /// project's or an organisation's to say.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub mandatory: BTreeSet<String>,
 }
 
 impl Prefs {
-    /// A rule's weight: the file's, else the rule's.
-    pub fn weight(&self, code: &str) -> (i64, Source) {
-        match self.weights.get(code) {
-            Some(w) => (*w, Source::File),
-            None => (rule(code).map_or(0, |r| r.rule.weight), Source::Default),
-        }
-    }
-
-    /// A rule's severity: the file's, else a warning.
-    pub fn severity(&self, code: &str) -> (Severity, Source) {
-        match self.severity.get(code) {
-            Some(s) => (*s, Source::File),
-            None => (Severity::Warning, Source::Default),
-        }
-    }
-
-    /// A rule's threshold: the file's, else its default. Panics on a
-    /// parameter the rule doesn't have: a rule reads only its own.
-    pub fn param(&self, code: &str, name: &str) -> (i64, Source) {
-        if let Some(v) = self.params.get(code).and_then(|m| m.get(name)) {
-            return (*v, Source::File);
-        }
-        let p = rule(code)
-            .and_then(|r| r.param(name))
-            .unwrap_or_else(|| panic!("{code} has no parameter {name}"));
-        (p.default, Source::Default)
-    }
-
-    /// The parameters of `code` as a finding's details hold them.
-    pub fn params_json(&self, code: &str) -> Value {
-        let mut m = serde_json::Map::new();
-        if let Some(r) = rule(code) {
-            for p in r.params {
-                let (v, s) = self.param(code, p.name);
-                m.insert(p.name.into(), json!({"value": v, "source": s.word()}));
-            }
-        }
-        Value::Object(m)
-    }
-
-    pub fn normalise_per(&self) -> u32 {
-        self.normalise_per.unwrap_or(NORMALISE_PER)
-    }
+    pub const EMPTY: Prefs = Prefs {
+        weights: BTreeMap::new(),
+        severity: BTreeMap::new(),
+        params: BTreeMap::new(),
+        normalise_per: None,
+        scoped: BTreeMap::new(),
+        mandatory: BTreeSet::new(),
+    };
 
     /// Whether it holds nothing: the file is then deleted.
     pub fn is_empty(&self) -> bool {
@@ -710,17 +750,18 @@ impl Prefs {
             && self.severity.is_empty()
             && self.params.is_empty()
             && self.normalise_per.is_none()
-    }
-
-    /// The params alone, as the live state's rules key hashes them: only
-    /// they change what the rules find.
-    pub fn params_key(&self) -> String {
-        format!("{:?}", self.params)
+            && self.scoped.is_empty()
+            && self.mandatory.is_empty()
     }
 
     /// What's wrong with it: an unknown code or parameter, or a value out
     /// of its range, each an error naming `path`.
     pub fn check(&self, path: &str) -> Vec<Fault> {
+        self.check_in(scoped::Layer::Board, path, "")
+    }
+
+    /// [`Prefs::check`] of a layer's, which stand at `at` in their file.
+    pub fn check_in(&self, layer: scoped::Layer, path: &str, at: &str) -> Vec<Fault> {
         let mut out = Vec::new();
         let bad = |msg: String| Fault::error(Code::InvalidDocument, msg).with("path", path);
         let codes = self
@@ -757,6 +798,7 @@ impl Prefs {
         if self.normalise_per == Some(0) {
             out.push(bad("normalise_per must be at least 1".into()));
         }
+        out.extend((scoped::faults(self, layer, at).into_iter()).map(|f| f.with("path", path)));
         out
     }
 }
@@ -779,13 +821,15 @@ pub fn read(bytes: &[u8], path: &str) -> Result<Prefs> {
     crate::doc::read::<Prefs>(bytes, path, KIND, FORMAT)
 }
 
-/// The board's preferences: its file's, or the defaults when it has none
-/// or it doesn't read (its fault is the file's).
-pub fn prefs(b: &super::load::BoardFiles) -> Prefs {
-    match &b.lint {
-        Some(crate::library::Loaded { item: Ok(p), .. }) => p.clone(),
-        _ => Prefs::default(),
-    }
+/// Whether preferences hold what format 1 has no words for (ryueda 16.I).
+pub fn needs_2(v: &Value) -> bool {
+    ["scoped", "mandatory"].iter().any(|k| v.get(k).is_some())
+}
+
+/// The preferences board `b` is linted under: its own, its project's and
+/// its organisation's.
+pub fn prefs(p: &crate::project::Project, b: &super::load::BoardFiles) -> Lints {
+    Lints::of(p, b)
 }
 
 /// A finding of rule `code` (`board::lint`'s rules make theirs here):
@@ -811,22 +855,32 @@ pub(crate) fn found(
         "measured": measured,
         "limit": limit,
         "unit": unit,
-        "params": c.lint.params_json(&n),
+        "params": c.lint.params_json(&n, None),
     });
     if let (Some(m), Value::Object(x)) = (d.as_object_mut(), extra) {
         m.extend(x);
     }
-    super::drc::finding(
+    let mut f = super::drc::finding(
         code,
         crate::fault::Severity::Warning,
         c.board,
         refs,
         message,
         d,
-    )
+    );
+    said_params(&mut f, &c.lint, &c.subjects);
+    f
 }
 
-use super::drc::{BoardCheck, Finding};
+/// The thresholds a finding was judged by, where a scope decides one.
+fn said_params(f: &mut Finding, lints: &Lints, of: &scoped::Subjects) {
+    let n = name(f.code);
+    if rule(&n).is_some_and(|r| lints.scopes_params(r))
+        && let Some(v) = of.of(f, |s| lints.params_json(&n, Some(s)))
+    {
+        f.details["params"] = v;
+    }
+}
 
 /// A region of the board its own score is kept for: a room, or a
 /// schematic block's parts.
@@ -995,18 +1049,90 @@ const PRICED: [(Code, Code); 3] = [
     (Code::DrcReferenceVoid, Code::PcbUnreferenced),
 ];
 
+/// The DRC code lint rule `code` prices the findings of, when it does.
+pub(crate) fn priced_from(code: &str) -> Option<Code> {
+    (PRICED.iter())
+        .find(|(_, to)| name(*to) == code)
+        .map(|(from, _)| *from)
+}
+
+/// The `lint_mandatory` errors of `raw`'s findings (ryueda 16.I): one for
+/// each finding of a rule `must` names, with the layer that says so. Its ID
+/// is of the rule and what the finding names, so two rules' findings of one
+/// part are two, and a waiver holds one. The fills' necks, which only
+/// `board lint` finds, aren't among them.
+pub(crate) fn mandatory(
+    raw: &[std::sync::Arc<Finding>],
+    must: &[(Code, Layer)],
+    board: &str,
+) -> Vec<Finding> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for f in raw {
+        let code = (PRICED.iter())
+            .find(|(from, _)| *from == f.code)
+            .map_or(f.code, |(_, to)| *to);
+        let Some((_, layer)) = must.iter().find(|(c, _)| *c == code) else {
+            continue;
+        };
+        if !seen.insert(f.id.as_str()) {
+            continue;
+        }
+        let n = name(code);
+        let details = if is_lint(f.code) {
+            json!({
+                "rule": n, "code": n, "layer": layer.word(),
+                "measured": f.details["measured"],
+                "limit": f.details["limit"],
+                "unit": f.details["unit"],
+                "finding": f.details,
+            })
+        } else {
+            json!({
+                "rule": n, "code": n, "layer": layer.word(),
+                "finding": {"drc": f.id, "drc_details": f.details},
+            })
+        };
+        let who = if *layer == Layer::Org {
+            "the organisation"
+        } else {
+            "the project"
+        };
+        let mut made = super::drc::finding(
+            Code::LintMandatory,
+            crate::fault::Severity::Error,
+            board,
+            f.refs.clone(),
+            format!("{} ({who} makes {n} mandatory)", f.message),
+            details,
+        );
+        let mut of = f.refs.clone();
+        of.push(format!("rule:{n}"));
+        made.id = super::drc::finding_id(Code::LintMandatory, board, &of);
+        out.push(made);
+    }
+    out
+}
+
 /// Adds the fills' necks to `pcb_plane_fragmented`: each a unit of its
 /// pour's finding, which a pour in one piece gets for them.
-fn add_necks(c: &BoardCheck, prefs: &Prefs, board: &str, all: &mut Vec<Finding>) {
+fn add_necks(c: &BoardCheck, lints: &Lints, prices: &Prices, all: &mut Vec<Finding>) {
+    let board = prices.of.board();
     let code = Code::PcbPlaneFragmented;
     let n = name(code);
-    if prefs.severity(&n).0 == Severity::Off {
+    if lints
+        .severity(&n)
+        .0
+        .iter()
+        .all(|o| o.value == Severity::Off)
+    {
         return;
     }
-    let (least, _) = prefs.param(&n, "neck_min_nm");
-    for (pour, (layer, net, at)) in c.necks.get_or_init(|| planes::necks(c, prefs)) {
+    let least = lints.param(&n, "neck_min_nm");
+    for (pour, (layer, net, at)) in c.necks.get_or_init(|| planes::necks(c, lints)) {
         let id = pour.rsplit_once('/').map_or(pour.as_str(), |x| x.1);
         let k = at.len() as i64;
+        let least = least.value(|| prices.of.object(pour).unwrap_or_default());
         let places: Vec<[i64; 2]> = at.iter().map(|p| [p.x, p.y]).collect();
         let said = format!(
             "{k} neck{} under {} mm, the first at ({}, {}) mm",
@@ -1026,7 +1152,7 @@ fn add_necks(c: &BoardCheck, prefs: &Prefs, board: &str, all: &mut Vec<Finding>)
             f.details["necks"] = json!(places);
             continue;
         }
-        all.push(super::drc::finding(
+        let mut f = super::drc::finding(
             code,
             crate::fault::Severity::Warning,
             board,
@@ -1038,13 +1164,15 @@ fn add_necks(c: &BoardCheck, prefs: &Prefs, board: &str, all: &mut Vec<Finding>)
                 "measured": k,
                 "limit": 0,
                 "unit": "count",
-                "params": prefs.params_json(&n),
+                "params": lints.params_json(&n, None),
                 "pour": id,
                 "layer": layer,
                 "fragments": 0,
                 "necks": places,
             }),
-        ));
+        );
+        said_params(&mut f, lints, &prices.of);
+        all.push(f);
     }
 }
 
@@ -1057,7 +1185,7 @@ fn board_of(c: &BoardCheck) -> String {
 }
 
 /// The DRC findings lint prices, as its own, each once.
-fn priced(c: &BoardCheck, prefs: &Prefs, board: &str) -> Vec<Finding> {
+fn priced(c: &BoardCheck, lints: &Lints, of: &scoped::Subjects) -> Vec<Finding> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for f in c.raw.iter() {
@@ -1067,10 +1195,10 @@ fn priced(c: &BoardCheck, prefs: &Prefs, board: &str) -> Vec<Finding> {
         if !seen.insert(f.id.as_str()) {
             continue;
         }
-        out.push(super::drc::finding(
+        let mut made = super::drc::finding(
             *to,
             crate::fault::Severity::Warning,
-            board,
+            of.board(),
             f.refs.clone(),
             f.message.clone(),
             json!({
@@ -1079,27 +1207,79 @@ fn priced(c: &BoardCheck, prefs: &Prefs, board: &str) -> Vec<Finding> {
                 "measured": 1,
                 "limit": 0,
                 "unit": "count",
-                "params": prefs.params_json(&name(*to)),
+                "params": lints.params_json(&name(*to), None),
                 "drc": f.id,
                 "drc_details": f.details,
             }),
-        ));
+        );
+        said_params(&mut made, lints, of);
+        out.push(made);
     }
     out
 }
 
-/// A finding with its points and severity under `prefs`; `None` for a
-/// rule they turn off.
-fn price(mut f: Finding, prefs: &Prefs) -> Option<Finding> {
-    let n = name(f.code);
-    f.severity = match prefs.severity(&n).0 {
-        Severity::Off => return None,
+/// What a rule's findings cost: its weights and severities.
+type Offered<'a> = (scoped::Offers<'a, i64>, scoped::Offers<'a, Severity>);
+
+/// The prices of a check's findings: each rule's weights and severities
+/// looked up once, and a finding's subject made only for a rule some scope
+/// prices.
+struct Prices<'a> {
+    lints: &'a Lints,
+    of: scoped::Subjects<'a>,
+    by: std::cell::RefCell<Vec<(Code, std::rc::Rc<Offered<'a>>)>>,
+}
+
+/// A finding's price: its points, its severity, and what set that.
+struct Price<'a> {
+    points: i64,
+    severity: Severity,
+    by: scoped::Offer<'a, Severity>,
+}
+
+impl<'a> Prices<'a> {
+    fn new(c: &'a BoardCheck, lints: &'a Lints, board: &'a str) -> Prices<'a> {
+        Prices {
+            lints,
+            of: scoped::Subjects::new(&c.rules, &c.shapes, board),
+            by: Default::default(),
+        }
+    }
+
+    fn price(&self, f: &Finding) -> Price<'a> {
+        let held = (self.by.borrow().iter())
+            .find(|(c, _)| *c == f.code)
+            .map(|(_, o)| o.clone());
+        let o = held.unwrap_or_else(|| {
+            let n = name(f.code);
+            let o = std::rc::Rc::new((self.lints.weight(&n), self.lints.severity(&n)));
+            self.by.borrow_mut().push((f.code, o.clone()));
+            o
+        });
+        let (weight, severity) = &*o;
+        let (w, s) = if weight.scoped() || severity.scoped() {
+            (self.of)
+                .of(f, |s| (*weight.of(s), *severity.of(s)))
+                .unwrap_or((*weight.whole(), *severity.whole()))
+        } else {
+            (*weight.whole(), *severity.whole())
+        };
+        Price {
+            points: w.value * f.details["units"].as_i64().unwrap_or(1),
+            severity: s.value,
+            by: s,
+        }
+    }
+}
+
+/// A finding with its points and severity.
+fn at_price(mut f: Finding, points: i64, severity: Severity) -> Finding {
+    f.severity = match severity {
         Severity::Error => crate::fault::Severity::Error,
         _ => crate::fault::Severity::Warning,
     };
-    let units = f.details["units"].as_i64().unwrap_or(1);
-    f.details["points"] = json!(prefs.weight(&n).0 * units);
-    Some(f)
+    f.details["points"] = json!(points);
+    f
 }
 
 /// What a write's lint delta is judged from: a check's lint, held by
@@ -1109,33 +1289,23 @@ fn price(mut f: Finding, prefs: &Prefs) -> Option<Finding> {
 #[derive(Clone, Debug)]
 pub struct Sums {
     pub score: Score,
-    /// The findings no preference turns off, by ID, not yet priced.
-    found: BTreeMap<String, std::sync::Arc<Finding>>,
-    prefs: Prefs,
+    /// The findings no preference turns off, by ID, each with its points
+    /// and severity.
+    found: BTreeMap<String, (std::sync::Arc<Finding>, i64, Severity)>,
 }
 
 impl Sums {
-    pub fn of(c: &BoardCheck, prefs: &Prefs) -> Sums {
-        let mut rules = Vec::<(Code, Option<i64>)>::new();
+    pub fn of(c: &BoardCheck, lints: &Lints) -> Sums {
+        let board = board_of(c);
+        let prices = Prices::new(c, lints, &board);
         let mut found = BTreeMap::new();
         let mut points = 0;
-        let own = priced(c, prefs, &board_of(c));
-        for f in c
-            .lint
-            .iter()
-            .cloned()
-            .chain(own.into_iter().map(std::sync::Arc::new))
-        {
-            let held = rules.iter().find(|(c, _)| *c == f.code).map(|(_, w)| *w);
-            let weight = held.unwrap_or_else(|| {
-                let n = name(f.code);
-                let w = (prefs.severity(&n).0 != Severity::Off).then(|| prefs.weight(&n).0);
-                rules.push((f.code, w));
-                w
-            });
-            if let Some(w) = weight {
-                points += w * f.details["units"].as_i64().unwrap_or(1);
-                found.insert(f.id.clone(), f);
+        let own = priced(c, lints, &prices.of);
+        for f in (c.lint.iter().cloned()).chain(own.into_iter().map(std::sync::Arc::new)) {
+            let p = prices.price(&f);
+            if p.severity != Severity::Off {
+                points += p.points;
+                found.insert(f.id.clone(), (f, p.points, p.severity));
             }
         }
         // Its parts, as `Regions::of` counts them.
@@ -1152,17 +1322,15 @@ impl Sums {
             )
             .collect();
         Sums {
-            score: Score::of(points, parts.len(), prefs.normalise_per()),
+            score: Score::of(points, parts.len(), lints.normalise_per()),
             found,
-            prefs: prefs.clone(),
         }
     }
 
     /// The findings, priced, by ID.
     pub fn findings(&self) -> Vec<Finding> {
-        self.found
-            .values()
-            .filter_map(|f| price((**f).clone(), &self.prefs))
+        (self.found.values())
+            .map(|(f, p, s)| at_price((**f).clone(), *p, *s))
             .collect()
     }
 
@@ -1179,7 +1347,7 @@ impl Sums {
             .found
             .iter()
             .filter(|(id, _)| !had(id))
-            .filter_map(|(_, f)| price((**f).clone(), &self.prefs))
+            .map(|(_, (f, p, s))| at_price((**f).clone(), *p, *s))
             .collect();
         let removed: Vec<&str> = before
             .iter()
@@ -1209,26 +1377,26 @@ fn timed<T>(stage: &'static str, f: impl FnOnce() -> T) -> T {
 /// weight times its units with its severity, those a preference turns
 /// off left out and named; the score over the board's parts, and each
 /// region's over its own.
-pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
+pub fn lint(c: &BoardCheck, lints: &Lints, regions: &Regions) -> Linted {
     let _s = crate::profile::stage("lint.price");
     let mut all: Vec<Finding> = c.lint.iter().map(|f| (**f).clone()).collect();
     let board = board_of(c);
-    add_necks(c, prefs, &board, &mut all);
-    all.extend(priced(c, prefs, &board));
+    let prices = Prices::new(c, lints, &board);
+    add_necks(c, lints, &prices, &mut all);
+    all.extend(priced(c, lints, &prices.of));
     let mut off = BTreeSet::new();
     let mut findings = Vec::new();
     for f in all {
-        let code = f.code;
-        match price(f, prefs) {
-            Some(f) => findings.push(f),
-            None => {
-                off.insert(name(code));
-            }
+        let p = prices.price(&f);
+        if p.severity == Severity::Off {
+            off.insert(turned_off(&name(f.code), &p.by));
+        } else {
+            findings.push(at_price(f, p.points, p.severity));
         }
     }
     let points = |f: &Finding| f.details["points"].as_i64().unwrap_or(0);
     findings.sort_by(|a, b| points(b).cmp(&points(a)).then_with(|| a.id.cmp(&b.id)));
-    let norm = prefs.normalise_per();
+    let norm = lints.normalise_per();
     let total: i64 = findings.iter().map(points).sum();
     let per_region = regions
         .regions
@@ -1249,10 +1417,26 @@ pub fn lint(c: &BoardCheck, prefs: &Prefs, regions: &Regions) -> Linted {
         score: Score::of(total, regions.parts.len(), norm),
         findings,
         per_region,
-        notes: off
-            .into_iter()
-            .map(|n| format!("{n} is off (severity.{n} = off in lint.json)"))
-            .collect(),
+        notes: off.into_iter().collect(),
+    }
+}
+
+/// Which preference turned a finding's rule off, and where it holds.
+fn turned_off(n: &str, by: &scoped::Offer<Severity>) -> String {
+    use scoped::{Layer, Source};
+    let file = |l: Layer| match l {
+        Layer::Board => "lint.json",
+        Layer::Project => "the project's lint.json",
+        Layer::Org => "the organisation's style",
+    };
+    match by.source {
+        Source::Scoped(l, id) => format!(
+            "{n} is off where {} (scoped preference {id} in {})",
+            by.scope.map(|q| json!(q).to_string()).unwrap_or_default(),
+            file(l)
+        ),
+        Source::Of(l) => format!("{n} is off (severity.{n} = off in {})", file(l)),
+        Source::Default => format!("{n} is off"),
     }
 }
 
@@ -1382,24 +1566,33 @@ mod tests {
 
     #[test]
     fn prefs_read_their_values_and_defaults() {
+        use scoped::{Layer, Source};
         let mut p = Prefs::default();
-        assert_eq!(
-            p.param("pcb_decap_far", "loop_max_nm"),
-            (5_000_000, Source::Default)
-        );
-        assert_eq!(p.weight("pcb_decap_far"), (5, Source::Default));
+        let read = |p: &Prefs| {
+            let l = Lints::from(p.clone());
+            let (a, b) = (
+                l.param("pcb_decap_far", "loop_max_nm").whole().value,
+                l.weight("pcb_decap_far").whole().value,
+            );
+            assert_eq!(
+                l.weight("pcb_decap_far").whole().source,
+                if p.is_empty() {
+                    Source::Default
+                } else {
+                    Source::Of(Layer::Board)
+                }
+            );
+            (a, b)
+        };
+        assert_eq!(read(&p), (5_000_000, 5));
         p.params
             .entry("pcb_decap_far".into())
             .or_default()
             .insert("loop_max_nm".into(), 8_000_000);
         p.weights.insert("pcb_decap_far".into(), 9);
+        assert_eq!(read(&p), (8_000_000, 9));
         assert_eq!(
-            p.param("pcb_decap_far", "loop_max_nm"),
-            (8_000_000, Source::File)
-        );
-        assert_eq!(p.weight("pcb_decap_far"), (9, Source::File));
-        assert_eq!(
-            p.params_json("pcb_decap_far")["loop_max_nm"],
+            Lints::from(p.clone()).params_json("pcb_decap_far", None)["loop_max_nm"],
             json!({"value": 8_000_000, "source": "lint.json"})
         );
         assert!(p.check("b/lint.json").is_empty());
@@ -1437,8 +1630,9 @@ mod tests {
         .unwrap();
         let back: Prefs = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
         assert_eq!(p, back);
-        assert_eq!(p.severity("pcb_jog").0, Severity::Error);
-        assert_eq!(p.normalise_per(), 20);
+        let l = Lints::from(p.clone());
+        assert_eq!(l.severity("pcb_jog").whole().value, Severity::Error);
+        assert_eq!(l.normalise_per(), 20);
         assert!(Prefs::default().is_empty());
     }
     #[test]
@@ -1465,7 +1659,7 @@ mod tests {
         let c = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
         let r = Regions::of(&c);
         assert!(!r.parts.is_empty());
-        let l = lint(&c, &Prefs::default(), &r);
+        let l = lint(&c, &Lints::default(), &r);
         assert_eq!(l.score.parts, r.parts.len());
         let points: i64 = l
             .findings
@@ -1507,10 +1701,10 @@ mod tests {
         let (was, now) = (Regions::of(&bare), Regions::of(&c));
         assert_eq!(was.parts, now.parts);
         assert_eq!(was.regions, now.regions);
-        let l = lint(&c, &Prefs::default(), &now);
+        let l = lint(&c, &Lints::default(), &now);
         assert_eq!(l.score.parts, was.parts.len());
         assert_eq!(
-            Sums::of(&c, &Prefs::default()).score.parts,
+            Sums::of(&c, &Lints::default()).score.parts,
             l.score.parts,
             "a write's sum counts them alike"
         );

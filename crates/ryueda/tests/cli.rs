@@ -34110,12 +34110,282 @@ fn board_lint_configures_its_preferences() {
         assert!(v["error"]["message"].is_string(), "{v}");
         assert!(!there(), "{flag} {value}");
     }
-    let (code, v) = p.both_in(
+}
+
+/// Scoped preferences (ryueda 16.I Tasks 2 to 6) on the buck, at each
+/// layer: a board's by room, the project's and the organisation's by part,
+/// each set, changed, tried dry and taken out, with the file's format,
+/// what `--explain --ref` says won, and each refusal.
+#[test]
+fn board_lint_takes_scopes_and_layers() {
+    let p = Pair::buck_board();
+    p.ok(&["project", "edit", "--style-from", "passives"]);
+    let id = buck_board::BOARD;
+    let lint = ["board", "lint"];
+    let configure = |more: &[&str]| p.ok(&[&["board", "lint", "configure"], more].concat());
+    let refused = |more: &[&str], code: &str, says: &str| {
+        let e = p.fails(&[&["board", "lint", "configure"], more].concat(), code, 1);
+        assert!(e["message"].as_str().unwrap().contains(says), "{e}");
+        e
+    };
+    let read = |rel: &str| -> Option<Value> {
+        let [a, b] = [&p.direct, &p.daemon].map(|t| fs::read_to_string(t.join(rel)).ok());
+        assert_eq!(a, b, "{rel}");
+        a.map(|t| serde_json::from_str(&t).unwrap())
+    };
+    let own = format!("board/boards/{id}/lint.json");
+    let far = || {
+        let v = p.ok(&[&lint[..], &[id, "--code", "pcb_decap_far"]].concat());
+        v["findings"].as_array().unwrap().len()
+    };
+    let points = || p.ok(&[&lint[..], &[id]].concat())["score"]["points"].clone();
+    p.ok(&[
         "board",
-        &["board", "lint", "configure", id, "--scope", "region:input"],
+        "room",
+        "add",
+        id,
+        "--id",
+        "input",
+        "--rect",
+        "3,9,9,14",
+        "--parts",
+        r#"{"part": "C1"}"#,
+    ]);
+    let was = points();
+    assert_eq!(far(), 1, "C1's loop, 5 points");
+
+    // A room's threshold on the board, tried dry first.
+    let set = [
+        id,
+        "--id",
+        "input-loop",
+        "--scope",
+        r#"{"region": "input"}"#,
+        "--param",
+        "pcb_decap_far.loop_max=8mm",
+        "--label",
+        "a slow input",
+    ];
+    let dry = p.ok(&[&["board", "lint", "configure"], &set[..], &["--dry-run"]].concat());
+    assert_eq!(read(&own), None);
+    let v = configure(&set);
+    for k in ["score", "lint", "file"] {
+        assert_eq!(dry[k], v[k], "{k}");
+    }
+    let file = read(&own).unwrap();
+    assert_eq!(
+        (&file["format"], &file["scoped"]["input-loop"]),
+        (
+            &json!(2),
+            &json!({"priority": 1, "rule": "pcb_decap_far", "scope": {"region": "input"},
+                    "params": {"loop_max_nm": 8_000_000}, "label": "a slow input"})
+        )
     );
-    assert_ne!(code, 0);
-    assert!(v.to_string().contains("16.I"), "{v}");
+    assert_eq!(far(), 0, "{v}");
+    let e = p.ok(&[
+        &lint[..],
+        &[id, "--explain", "pcb_decap_far", "--ref", "C1"],
+    ]
+    .concat());
+    let q = &e["params"][0];
+    assert_eq!(
+        (&q["value"], &q["source"]),
+        (&json!(8_000_000), &json!("scoped:input-loop"))
+    );
+    assert_eq!(
+        q["offered"],
+        json!([
+            {"value": 8_000_000, "source": "scoped:input-loop", "scope": {"region": "input"},
+             "holds": true, "won": true},
+            {"value": 5_000_000, "source": "default"},
+        ])
+    );
+    let e = p.ok(&[
+        &lint[..],
+        &[id, "--explain", "pcb_decap_far", "--ref", "C8"],
+    ]
+    .concat());
+    assert_eq!(e["params"][0]["source"], "default", "{e}");
+    // Moving the room away judges C1 again, by the default.
+    p.ok(&["board", "room", "edit", id, "input", "--rect", "40,1,41,2"]);
+    assert_eq!(far(), 1);
+    p.ok(&["board", "room", "edit", id, "input", "--rect", "3,9,9,14"]);
+    assert_eq!(far(), 0);
+    // A weight joins it, one level up the priorities another scope.
+    configure(&[
+        id,
+        "--id",
+        "input-loop",
+        "--weight",
+        "pcb_decap_far=0",
+        "--param",
+        "pcb_decap_far.loop_max=default",
+    ]);
+    assert_eq!(points().as_i64(), was.as_i64().map(|w| w - 5));
+    let v = configure(&[
+        id,
+        "--id",
+        "c1",
+        "--scope",
+        r#"{"part": "C1"}"#,
+        "--severity",
+        "pcb_decap_far=off",
+    ]);
+    assert_eq!(v["file"]["scoped"]["c1"]["priority"], 2);
+    let v = p.ok(&[&lint[..], &[id]].concat());
+    assert!(v["notes"].to_string().contains("c1"), "{v}");
+    let v = configure(&[id, "--id", "c1", "--severity", "pcb_decap_far=error"]);
+    assert_eq!(v["score"]["before"], v["score"]["after"], "weight 0: {v}");
+    let hurt = p.ok(&[&lint[..], &[id]].concat());
+    assert_eq!(hurt["errors"], 1, "{hurt}");
+
+    for (more, code, says) in [
+        (
+            &["--id", "n", "--weight", "pcb_jog=1"][..],
+            "invalid_param",
+            "say where",
+        ),
+        (
+            &["--id", "n", "--scope", r#"{"net": "A"}"#, "--remove", "c1"],
+            "invalid_param",
+            "is new",
+        ),
+        (
+            &[
+                "--id",
+                "n",
+                "--scope",
+                r#"{"net": "A"}"#,
+                "--weight",
+                "pcb_jog=1",
+                "--weight",
+                "pcb_bends=1",
+            ],
+            "invalid_param",
+            "about one rule",
+        ),
+        (
+            &["--id", "c1", "--weight", "pcb_jog=1"],
+            "invalid_param",
+            "is about pcb_decap_far",
+        ),
+        (
+            &["--id", "c1", "--severity", "pcb_decap_far=default"],
+            "invalid_param",
+            "set nothing",
+        ),
+        (
+            &[
+                "--id",
+                "c1",
+                "--weight",
+                "pcb_decap_far=1",
+                "--priority",
+                "1",
+            ],
+            "invalid_param",
+            "priorities are unique",
+        ),
+        (
+            &["--remove", "nope"],
+            "not_found",
+            "there are c1, input-loop",
+        ),
+        (&["--mandatory", "pcb_jog"], "invalid_param", "a project"),
+        (
+            &[
+                "--id",
+                "n",
+                "--scope",
+                r#"{"region": "input"}"#,
+                "--weight",
+                "pcb_jog=1",
+            ],
+            "invalid_param",
+            "can't answer region",
+        ),
+        (
+            &[
+                "--id",
+                "n",
+                "--scope",
+                r#"{"region": "nowhere"}"#,
+                "--weight",
+                "pcb_off_grid=1",
+            ],
+            "board_room_not_found",
+            "nowhere",
+        ),
+        (
+            &[
+                "--id",
+                "n",
+                "--scope",
+                r#"{"class": "nope"}"#,
+                "--weight",
+                "pcb_jog=1",
+            ],
+            "board_class_not_found",
+            "nope",
+        ),
+    ] {
+        refused(&[&[id], more].concat(), code, says);
+    }
+    let v = configure(&[id, "--remove", "c1", "--remove", "input-loop"]);
+    assert_eq!((&v["file"], read(&own)), (&Value::Null, None));
+    assert_eq!((points(), far()), (was.clone(), 1));
+
+    // The project's, under every board, and only what any board can have.
+    let v = configure(&[
+        "--project",
+        "--id",
+        "c1",
+        "--scope",
+        r#"{"part": "C1"}"#,
+        "--weight",
+        "pcb_decap_far=7",
+    ]);
+    assert_eq!(
+        (&v["layer"], &v["path"]),
+        (&json!("project"), &json!("lint.json"))
+    );
+    assert_eq!(v["boards"][0]["board"], json!(format!("board/{id}")));
+    let project = read("board/lint.json").unwrap();
+    assert_eq!(
+        (
+            &project["format"],
+            &project["board"]["scoped"]["c1"]["weight"]
+        ),
+        (&json!(2), &json!(7))
+    );
+    assert_eq!(points().as_i64(), was.as_i64().map(|w| w + 2));
+    // Edited by hand, a running session sees it.
+    let mut hand = project.clone();
+    hand["board"]["scoped"]["c1"]["weight"] = json!(8);
+    p.write("board/lint.json", &hand.to_string());
+    assert_eq!(points().as_i64(), was.as_i64().map(|w| w + 3));
+    refused(
+        &[
+            "--project",
+            "--id",
+            "n",
+            "--scope",
+            r#"{"region": "input"}"#,
+            "--weight",
+            "pcb_off_grid=1",
+        ],
+        "invalid_param",
+        "of one board",
+    );
+    p.fails(
+        &[
+            &["board", "lint", "configure", id][..],
+            &["--project", "--weight", "pcb_jog=1"],
+        ]
+        .concat(),
+        "usage",
+        2,
+    );
 }
 
 /// A write's answer says what it did to the board's lint (ryueda 16.H
@@ -34445,4 +34715,225 @@ fn a_part_with_no_courtyard_moved_is_judged_as_a_fresh_check() {
         found += usize::from(e > 0);
     }
     assert!(found >= 4, "the moves put silk over pads: {found}");
+}
+
+/// An organisation's board lint, its locks, and mandatory rules (ryueda
+/// 16.I Tasks 5 and 7) on the buck: a value from its style names it; a
+/// locked one a project or a board can't set; a mandatory rule's findings
+/// are DRC errors that refuse the write adding one and the export, cost
+/// their points once, and can be waived until they get worse.
+#[test]
+fn an_organisation_and_mandatory_rules_hold_board_lint() {
+    let p = Pair::buck_board();
+    p.ok(&["project", "edit", "--style-from", "passives"]);
+    let id = buck_board::BOARD;
+    let configure = |more: &[&str]| p.ok(&[&["board", "lint", "configure"], more].concat());
+    let points = || {
+        p.ok(&["board", "lint", id])["score"]["points"]
+            .as_i64()
+            .unwrap()
+    };
+    let was = points();
+    let v = configure(&["--org", "--weight", "pcb_decap_far=9"]);
+    assert_eq!(
+        (&v["layer"], &v["path"]),
+        (&json!("org"), &json!("../passives/style.json"))
+    );
+    let score = &v["boards"][0]["score"];
+    assert!(score["after"].as_u64() < score["before"].as_u64(), "{v}");
+    assert_eq!(points(), was + 4);
+    let e = p.ok(&["board", "lint", id, "--explain", "pcb_decap_far"]);
+    assert_eq!(
+        (&e["weight_now"], &e["weight_source"]),
+        (&json!(9), &json!("org"))
+    );
+    // The board's own is nearer, until the organisation locks it.
+    configure(&[id, "--weight", "pcb_decap_far=6"]);
+    assert_eq!(points(), was + 1);
+    p.ok_in(
+        "passives",
+        &["style", "lock", "lint.board.weights.pcb_decap_far"],
+    );
+    assert_eq!(points(), was + 4);
+    let c = p.check_fails(&["check"]);
+    assert!(
+        c.to_string().contains("lint.board.weights.pcb_decap_far"),
+        "{c}"
+    );
+    for layer in [
+        &["--project"][..],
+        &[id, "--id", "a", "--scope", r#"{"part": "C1"}"#],
+    ] {
+        let set = [
+            &["board", "lint", "configure"],
+            layer,
+            &["--weight", "pcb_decap_far=1"],
+        ];
+        let e = p.fails(&set.concat(), "style_locked", 1);
+        assert_eq!(
+            e["details"]["lock"], "lint.board.weights.pcb_decap_far",
+            "{e}"
+        );
+    }
+    // Taking the board's out mends it.
+    configure(&[id, "--weight", "pcb_decap_far=default"]);
+    p.ok_in(
+        "passives",
+        &["style", "unlock", "lint.board.weights.pcb_decap_far"],
+    );
+    configure(&["--org", "--weight", "pcb_decap_far=default"]);
+    assert_eq!(points(), was);
+    // A library never tunes the built-in rules as a project does.
+    let (code, v) = p.both_in(
+        "passives",
+        &[
+            "board",
+            "lint",
+            "configure",
+            "--project",
+            "--weight",
+            "pcb_jog=1",
+        ],
+    );
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("invalid_param")),
+        "{v}"
+    );
+    p.write(
+        "passives/lint.json",
+        r#"{"kind": "ryueda.lint", "format": 2, "board": {"weights": {"pcb_jog": 1}}}"#,
+    );
+    let (_, v) = p.both_in("passives", &["check"]);
+    assert!(
+        v.to_string()
+            .contains("doesn't tune the built-in board rules"),
+        "{v}"
+    );
+    p.write(
+        "passives/lint.json",
+        r#"{"kind": "ryueda.lint", "format": 1}"#,
+    );
+
+    // Mandatory: with C1's loop allowed, nothing yet.
+    let clean = p.ok(&["board", "drc", id]);
+    assert_eq!(clean["errors"], 0, "{clean}");
+    configure(&[
+        "--project",
+        "--mandatory",
+        "pcb_decap_far",
+        "--param",
+        "pcb_decap_far.loop_max=8mm",
+    ]);
+    p.ok(&["board", "drc", id]);
+    let e = p.fails(
+        &[
+            "board",
+            "lint",
+            "configure",
+            id,
+            "--severity",
+            "pcb_decap_far=off",
+        ],
+        "style_locked",
+        1,
+    );
+    assert_eq!(
+        e["details"]["lock"], "lint.board.mandatory.pcb_decap_far",
+        "{e}"
+    );
+    let shown = p.ok(&["board", "show", id]);
+    let at = shown["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["refdes"] == "C1")
+        .unwrap()["placement"]["at"]
+        .clone();
+    let to = |dx: f64| {
+        let mm = |i: usize| at[i].as_f64().unwrap() / 1e6;
+        format!("{},{}", mm(0) - dx, mm(1))
+    };
+    let e = p.fails(
+        &["board", "place", id, "C1", "--at", &to(3.0)],
+        "route_blocked",
+        1,
+    );
+    let codes: Vec<&Value> = e["details"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["code"])
+        .collect();
+    assert!(codes.contains(&&json!("lint_mandatory")), "{e}");
+    // At its own 5 mm, C1's finding is DRC's as well as lint's, once each.
+    configure(&["--project", "--param", "pcb_decap_far.loop_max=default"]);
+    assert_eq!(points(), was, "its points once");
+    let d = p.fails(&["board", "drc", id], "check_failed", 1);
+    let found: Vec<Value> = d["details"]["report"]["findings"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{d}"))
+        .iter()
+        .filter(|f| f["code"] == "lint_mandatory")
+        .cloned()
+        .collect();
+    assert_eq!(found.len(), 1, "{d}");
+    let f = &found[0];
+    assert_eq!(
+        (
+            &f["severity"],
+            &f["details"]["rule"],
+            &f["details"]["code"],
+            &f["details"]["layer"]
+        ),
+        (
+            &json!("error"),
+            &json!("pcb_decap_far"),
+            &json!("pcb_decap_far"),
+            &json!("project")
+        )
+    );
+    p.fails(&["board", "export", id, "--out", "fab"], "drc_failed", 1);
+    let c = p.check_fails(&["check"]);
+    assert!(c.to_string().contains("lint_mandatory"), "{c}");
+    p.fails(
+        &["board", "rules", "severity", id, "lint_mandatory=warning"],
+        "invalid_param",
+        1,
+    );
+    // Waived with a reason it passes, until it is worse.
+    p.ok(&[
+        "board",
+        "waive",
+        id,
+        f["id"].as_str().unwrap(),
+        "--reason",
+        "a slow input",
+    ]);
+    p.ok(&["board", "drc", id]);
+    p.ok(&[
+        "board",
+        "place",
+        id,
+        "C1",
+        "--at",
+        &to(3.0),
+        "--allow-errors",
+    ]);
+    let d = p.fails(&["board", "drc", id], "check_failed", 1);
+    let worse = d["details"]["report"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == f["id"])
+        .unwrap();
+    assert!(
+        worse["details"]["waiver_exceeded"].is_object()
+            || !worse["details"]["waiver_exceeded"].is_null(),
+        "{worse}"
+    );
+    // An ordinary rule again: DRC has no error of it.
+    configure(&["--project", "--not-mandatory", "pcb_decap_far"]);
+    let (_, d) = p.both_in("board", &["board", "drc", id]);
+    assert!(!d.to_string().contains("lint_mandatory"), "{d}");
 }

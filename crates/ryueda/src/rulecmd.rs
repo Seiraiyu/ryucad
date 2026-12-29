@@ -272,7 +272,7 @@ pub fn show(p: &Project, full: &str) -> Result<Value> {
             "severity": e.severity.as_str(),
             "weight": e.weight,
             "locked": e.locked,
-            "mandatory": e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)),
+            "mandatory": e.mandatory(),
         },
     }))
 }
@@ -359,7 +359,7 @@ fn state(p: &Project, e: &crate::rulelang::Effective) -> &'static str {
     let own = p.lint.item.as_ref().ok();
     let set =
         own.is_some_and(|l| l.weights.contains_key(&e.full) || l.severity.contains_key(&e.full));
-    if e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)) {
+    if e.mandatory() {
         "mandatory"
     } else if e.locked {
         "locked"
@@ -513,7 +513,7 @@ pub fn explain(p: &Project, full: &str) -> Result<Value> {
         "weight_now": e.weight,
         "severity_now": e.severity.as_str(),
         "locked": e.locked,
-        "mandatory": e.rule.mandatory && matches!(e.layer, Layer::Org | Layer::Library(_)),
+        "mandatory": e.mandatory(),
         "revision": p.revision,
     }))
 }
