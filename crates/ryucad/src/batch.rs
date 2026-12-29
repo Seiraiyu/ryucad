@@ -551,19 +551,13 @@ fn failed_warnings(rebuilt: &Value) -> Vec<Value> {
             if f["ok"] != false {
                 continue;
             }
-            let e = &f["error"];
-            out.push(json!({
-                "code": "feature_failed",
-                "part": part,
-                "feature": f["id"],
-                "error": e,
-                "message": format!(
-                    "part {name}: feature {} failed in the batch's rebuild: {} (the batch \
-                     is written)",
-                    f["id"].as_str().unwrap_or_default(),
-                    e["message"].as_str().unwrap_or_default()
-                ),
-            }));
+            out.push(crate::rebuild::failed_warning(
+                part,
+                &f["id"],
+                &f["error"],
+                "failed in the batch's rebuild",
+                "the batch",
+            ));
         }
     }
     out

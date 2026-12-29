@@ -199,9 +199,10 @@ pub fn edit(session: &mut Session, change: Change, expected: Option<&str>) -> Re
                 .properties
                 .remove(name)
                 .ok_or_else(|| bad(&format!("no declared property {name:?}")))?;
+            ryupdm::props::removable::<crate::Plm>(&session.snapshot(), name)?;
         } else {
             let at = format!("/properties/{name}");
-            ryupdm::config::property_name(name, &at)?;
+            ryupdm::config::declare_name(&config, name, &at)?;
             let d = change
                 .declaration
                 .as_ref()
@@ -390,6 +391,71 @@ mod tests {
                 expected_revision: None,
             },
         )
+    }
+
+    /// #2261: a catalogue that declared `amount` or `role` before ryupdm had
+    /// one keeps its own; ours asks nothing of its items.
+    #[test]
+    fn a_catalogues_own_amount_is_kept_and_isnt_undeclared_while_used() {
+        let d = tempfile::tempdir().unwrap();
+        crate::server::init(d.path(), None).unwrap();
+        let mut s = Session::open(d.path()).unwrap();
+        let mut config = Config::read_in(&s.snapshot(), crate::catalogue::NAME)
+            .unwrap()
+            .to_json();
+        config["properties"] = json!({"amount": {"type": "string"}, "role": {"type": "string"}});
+        std::fs::write(
+            d.path().join("ryupdm.json"),
+            crate::canonical::to_string(&config),
+        )
+        .unwrap();
+        let id = ryu_doc::id::Id::parse("k3v9q2m8x4c1p", "item").unwrap();
+        let item = json!({"format": 1, "kind": crate::item::KIND, "number": "1", "unit": "m",
+                          "properties": {"amount": "a lot", "role": "reference"}});
+        let at = d.path().join(crate::ids::item_path(&id));
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(&at, crate::canonical::to_string(&item)).unwrap();
+        s.reload().unwrap();
+        let config = Config::read_in(&s.snapshot(), crate::catalogue::NAME).unwrap();
+        let faults = |s: &Session| {
+            let cat = s.catalogue();
+            let i = &cat.items[&id];
+            (
+                crate::judge::item_faults(cat, Some(&config), &id, i).len(),
+                crate::judge::item_properties(cat, &config, &id, i),
+                crate::judge::missing(cat, &config, &id),
+            )
+        };
+        assert_eq!(faults(&s), (0, Vec::new(), Vec::new()));
+        // A fault points where the item keeps the value, ours or its own.
+        let pointer = |config: &Config, name: &str| {
+            let mut i = crate::item::Item::clone(&s.catalogue().items[&id]);
+            i.properties = [(name.to_owned(), json!(5))].into_iter().collect();
+            let faults = crate::judge::item_properties(s.catalogue(), config, &id, &i);
+            faults[0].details["pointer"].clone()
+        };
+        for name in ["amount", "role"] {
+            let at = json!(format!("/properties/{name}"));
+            assert_eq!(pointer(&config, name), at);
+            assert_eq!(pointer(&Config::default(), name), at);
+        }
+        let undeclare = |name: &str| Change {
+            property: Some(name.into()),
+            remove: true,
+            ..Default::default()
+        };
+        for name in ["amount", "role"] {
+            let e = edit(&mut s, undeclare(name), None).unwrap_err();
+            assert_eq!(e.code, Code::PropertyInvalid, "{name}");
+            assert_eq!(e.details["parts"], json!([id]), "{name}");
+        }
+        let change = Change {
+            property: Some("role".into()),
+            declaration: Some(json!({"type": "text"})),
+            ..Default::default()
+        };
+        let v = edit(&mut s, change, None).unwrap();
+        assert_eq!(v["ryupdm"]["properties"]["role"]["type"], "text");
     }
 
     #[test]

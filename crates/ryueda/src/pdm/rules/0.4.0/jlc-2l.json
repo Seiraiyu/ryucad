@@ -1,0 +1,54 @@
+{
+  "annular_ring_min_nm": 200000,
+  "assembly": {
+    "bom": [
+      "Comment",
+      "Designator",
+      "Footprint",
+      "LCSC Part #"
+    ],
+    "bottom": "Bottom",
+    "bottom_rotation": {
+      "mirror": true,
+      "offset_mdeg": 0
+    },
+    "length_suffix": "mm",
+    "name": "jlc",
+    "pos": [
+      "Designator",
+      "Mid X",
+      "Mid Y",
+      "Layer",
+      "Rotation"
+    ],
+    "supplier": "LCSC",
+    "top": "Top"
+  },
+  "blind_vias": false,
+  "board_thickness_nm": 1600000,
+  "clearance_nm": 100000,
+  "copper_thickness_nm": 35000,
+  "default_track_width_nm": 250000,
+  "default_via_diameter_nm": 600000,
+  "default_via_drill_nm": 300000,
+  "drill_max_nm": 6300000,
+  "drill_min_nm": 150000,
+  "edge_clearance_nm": 200000,
+  "hole_spacing_nm": 450000,
+  "mask_bridge_nm": 100000,
+  "mask_expansion_nm": 0,
+  "mask_trace_clearance_nm": 90000,
+  "name": "jlc-2l",
+  "npth_drill_min_nm": 500000,
+  "npth_hole_clearance_nm": 200000,
+  "paste_margin_nm": 0,
+  "pth_hole_clearance_nm": 280000,
+  "silk_stroke_min_nm": 150000,
+  "silk_text_height_min_nm": 1000000,
+  "silk_to_mask_nm": 150000,
+  "track_width_min_nm": 100000,
+  "via_annular_ring_min_nm": 50000,
+  "via_diameter_min_nm": 250000,
+  "via_hole_clearance_nm": 200000,
+  "via_hole_spacing_nm": 200000
+}

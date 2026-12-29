@@ -31,3 +31,5 @@ design/app/png/** binary
 design/app/model/*.png binary
 crates/ryueda/tests/data/ipc2581/* -text
 crates/ryueda/tests/data/edif/* -text
+# Releases made by the published ryuedas (#2266): Git bundles, byte for byte.
+crates/ryueda/tests/data/old-releases/*.bundle binary
