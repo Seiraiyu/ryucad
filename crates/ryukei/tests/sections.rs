@@ -4,7 +4,7 @@
 use core::f64::consts::{PI, TAU};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Axis, Curve2, Frame, Line2, Plane, Point2, Point3, Rigid, Surface, Vector3};
-use ryukei::measure::{Entity, Properties, properties};
+use ryukei::measure::{Entity, MassOptions, Properties, mass, properties};
 use ryukei::name::OpKey;
 use ryukei::project::{Placed, Source, View, ViewOptions, Visibility, section, view};
 use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, revolve};
@@ -296,5 +296,260 @@ fn cuts_through_an_askew_drills_point_part_the_block() {
                 assert!(gap <= bound, "{turn} {k} {lean}: {gap} {bound}");
             }
         }
+    }
+}
+
+/// #2293: a cut holding a cone's axis was refused as uncertified when the
+/// cone is steeper than 45° and its tip is in the body: the two rulings
+/// it cuts were ordered about the tip by their directions square to one
+/// ruling's normal, where past 45° the other ruling points the wrong way.
+/// Any height, any way round, and as a hole: the two sides are halves.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_cut_along_a_cones_axis_halves_it_however_steep() {
+    let r = 0.01;
+    for h in [0.0005, 0.0099, 0.01, 0.0101, 0.0173, 0.2] {
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let (block, _) = primitive::block(
+            OpKey(2),
+            0.03,
+            0.03,
+            h + 0.01,
+            &Rigid::translation(Vector3::new(-0.015, -0.015, 0.0)),
+        )
+        .unwrap();
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &cone,
+            place: Rigid::IDENTITY,
+        };
+        let drilled = boolean(OpKey(3), BooleanOp::Subtract, &block, &[tool])
+            .unwrap()
+            .0;
+        let solid = PI * r * r * h / 3.0;
+        let bodies = [
+            (&cone, solid, r * h),
+            (
+                &drilled,
+                0.03 * 0.03 * (h + 0.01) - solid,
+                0.03 * (h + 0.01) - r * h,
+            ),
+        ];
+        for k in [0, 1, 3] {
+            // Along the cone's seam, between, and square to it.
+            let (s, c) = ryukei::math::sin_cos(PI * f64::from(k) / 6.0);
+            let square = k % 3 == 0;
+            for (b, whole, cap) in bodies {
+                for n in [Vector3::new(c, s, 0.0), Vector3::new(-c, -s, 0.0)] {
+                    let cut = section(OpKey(4), b, &plane(Point3::ORIGIN, n))
+                        .unwrap_or_else(|e| panic!("height {h}, turn {k}: {e}"));
+                    assert_eq!(check::check(&cut.body), []);
+                    let Properties::Body { volume, .. } =
+                        properties(&cut.body, Entity::Body).unwrap()
+                    else {
+                        panic!("a solid's section is a solid");
+                    };
+                    let (v, bound) = (volume.value(), volume.bound());
+                    assert!(bound < whole * 1e-2, "{h} {k}: {bound}");
+                    assert!(
+                        (v - whole / 2.0).abs() <= bound + 1e-15,
+                        "{h} {k}: {v} {whole}"
+                    );
+                    if square {
+                        let caps: f64 = cut.faces.iter().map(|&f| area(&cut.body, f)).sum();
+                        assert!((caps - cap).abs() < 1e-14, "{h} {k}: {caps} {cap}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same at the tip of a turned spline, a nose blunter and steeper
+/// than 45° there, cut along its seam and square to it: valid halves,
+/// each cap the profile and its mirror image.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_cut_along_a_turned_noses_axis_halves_it() {
+    use ryukei::geom::{KnotVector, NurbsCurve2};
+    for (h, lean) in [(0.01, 0.4), (0.03, 0.4)] {
+        let r = 0.01;
+        let kv = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
+        let pts = vec![
+            Point2::new(r, 0.0),
+            Point2::new(r * lean, h * 0.7),
+            Point2::new(0.0, h),
+        ];
+        let nose = Curve2::Nurbs2(std::sync::Arc::new(
+            NurbsCurve2::new(kv, pts, None).unwrap(),
+        ));
+        let line = |k: u128, a: Point2, b: Point2| Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+            t0: 0.0,
+            t1: a.distance(b),
+        };
+        let (o, base, tip) = (Point2::ORIGIN, Point2::new(r, 0.0), Point2::new(0.0, h));
+        let segments = vec![
+            line(1, o, base),
+            Segment {
+                key: SegmentKey(2),
+                curve: nose,
+                t0: 0.0,
+                t1: 1.0,
+            },
+            line(3, tip, o),
+        ];
+        let (x, z) = (Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+        let profile = ValidProfile::new(Profile {
+            frame: Frame::new(Point3::ORIGIN, x.cross(z), x).unwrap(),
+            loops: vec![Loop {
+                key: LoopKey(1),
+                segments,
+            }],
+        })
+        .unwrap();
+        let axis = Axis::new(Point3::ORIGIN, z).unwrap();
+        let b = revolve(OpKey(5), &profile, axis, 0.0, TAU).unwrap().0;
+        // The profile's area, twice: `r h (2/5 + lean/3)` each.
+        let want = 2.0 * r * h * (0.4 + lean / 3.0);
+        for turn in [0.0, PI / 2.0] {
+            let (s, c) = ryukei::math::sin_cos(turn);
+            for n in [Vector3::new(c, s, 0.0), Vector3::new(-c, -s, 0.0)] {
+                let cut = section(OpKey(6), &b, &plane(Point3::ORIGIN, n))
+                    .unwrap_or_else(|e| panic!("height {h}, lean {lean}, turn {turn}: {e}"));
+                assert_eq!(check::check(&cut.body), []);
+                let caps: f64 = cut.faces.iter().map(|&f| area(&cut.body, f)).sum();
+                assert!(
+                    (caps - want).abs() < 1e-9,
+                    "{h} {lean} {turn}: {caps} {want}"
+                );
+            }
+        }
+    }
+}
+
+/// A tolerant cone's tip vertex lies off the surface's tip, and may touch
+/// the cutting plane past its own tolerance, within the plane's: the cut
+/// gives a valid body or is refused, never an invalid one (#2314).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+#[allow(clippy::approx_constant)] // The issue's own turns, in radians.
+fn a_cut_through_a_tolerant_cones_tip_is_valid() {
+    use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
+    // The refusals left: a tip that only touches the plane, and rulings
+    // the split can't order.
+    for (h, seeds, most) in [(0.006, 77..89, 5), (0.02, 77..89, 8), (0.04, 0..24, 0)] {
+        let cone = primitive::cone(OpKey(1), 0.01, h, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let mut refused = 0;
+        for by in [1e-7, 1e-6, 1e-5] {
+            for seed in seeds.clone() {
+                let mut r = Lcg::new(seed);
+                let bytes: Vec<u8> = (0..256).map(|_| (r.next_u64() >> 56) as u8).collect();
+                let t =
+                    tolerant(OpKey(7), &cone, by, &mut euler_script::Bytes::new(&bytes)).unwrap();
+                assert_eq!(check::check(&t), []);
+                for turn in [0.0, 0.5236, 1.0472] {
+                    let (s, c) = ryukei::math::sin_cos(turn);
+                    for side in [1.0, -1.0] {
+                        let n = Vector3::new(c, s, 0.0) * side;
+                        let x = Vector3::new(-s, c, 0.0);
+                        let p = Plane::new(Frame::new(Point3::new(0.0, 0.0, h), n, x).unwrap());
+                        let at = format!("{h} by {by}, seed {seed}, turn {turn}, side {side}");
+                        match section(OpKey(9), &t, &p) {
+                            Ok(cut) => {
+                                assert_eq!(check::check(&cut.body), [], "{at}");
+                                // Half the cone, to what the edges moved.
+                                let coarse = MassOptions {
+                                    chord: Some(1e-5),
+                                    ..MassOptions::default()
+                                };
+                                let v = mass(&cut.body, 1.0, &coarse).unwrap().volume.value();
+                                let half = PI * 1e-4 * h / 6.0;
+                                let slack = 4e-4 * by.max(1e-7);
+                                assert!((v - half).abs() <= slack, "{at}: {v} against {half}");
+                            }
+                            Err(_) => refused += 1,
+                        }
+                    }
+                }
+            }
+        }
+        println!("{h}: {refused} refused");
+        assert!(refused <= most, "{h}: {refused} refused");
+    }
+}
+
+/// A vertex's tolerance grows only to its distance from a face it bounds,
+/// so cuts don't add up: the same cut again changes nothing, and planes
+/// turning about the tip or just missing it stay within how far off the
+/// tip the vertex is (#2314).
+#[test]
+#[allow(clippy::approx_constant)] // The issue's own turn, in radians.
+fn cutting_again_doesnt_widen_a_tip() {
+    use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
+    let h = 0.02;
+    let cone = primitive::cone(OpKey(1), 0.01, h, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    // The issue's twin, whose tip is 1.1e-8 m off the plane it is cut by.
+    let mut r = Lcg::new(81);
+    let bytes: Vec<u8> = (0..256).map(|_| (r.next_u64() >> 56) as u8).collect();
+    let t = tolerant(OpKey(7), &cone, 1e-7, &mut euler_script::Bytes::new(&bytes)).unwrap();
+    let own = t
+        .vertices()
+        .map(|v| t.vertex(v).unwrap().point)
+        .find(|p| p.z > h / 2.0)
+        .unwrap();
+    // The twin's tip vertex's tolerance, while a cut leaves it. (The
+    // vertex the rulings end at is another, clustered: #2319.)
+    let tip = |b: &Body| {
+        b.vertices()
+            .map(|v| b.vertex(v).unwrap())
+            .find(|v| v.point.distance(own) < 1e-12)
+            .map(|v| v.tolerance.get())
+    };
+    let cut = |b: &Body, k: u32, turn: f64, off: f64| {
+        let (s, c) = ryukei::math::sin_cos(turn);
+        let n = Vector3::new(c, s, 0.0);
+        let o = Point3::new(0.0, 0.0, h) + n * off;
+        let p = Plane::new(Frame::new(o, n, Vector3::new(-s, c, 0.0)).unwrap());
+        section(OpKey(100 + u128::from(k)), b, &p).unwrap().body
+    };
+    let first = cut(&t, 0, 0.5236, 0.0);
+    let was = tip(&first).unwrap();
+    // It grew to its distance from the plane, 1.118e-8 m.
+    assert!(was > 1.1e-8 && was < 1.2e-8, "{was:e}");
+    // Every plane through the axis is nearer the twin's tip than the
+    // cone's own tip is, whatever the turn: no growth passes that.
+    let most = own.distance(Point3::new(0.0, 0.0, h));
+    assert!(most < 5e-8, "{most:e}");
+    for (what, turn, step) in [
+        ("same", 0.0, 0.0),
+        ("turning", 0.1, 0.0),
+        ("missing", 0.0, 0.9e-8),
+    ] {
+        let mut b = first.clone();
+        for k in 1..=10 {
+            let i = f64::from(k);
+            b = cut(&b, k, 0.5236 + turn * i, step * i);
+            assert_eq!(check::check(&b), [], "{what} {k}");
+            match (what, tip(&b)) {
+                ("same", now) => assert_eq!(now, Some(was), "{k}"),
+                (_, now) => assert!(now.is_none_or(|t| t <= most), "{what} {k}: {now:?}"),
+            }
+        }
+    }
+    // Planes over the tip, each within the touch's reach were it to have
+    // grown for the last: none leaves a face, so none widens it.
+    let was = tip(&t);
+    let mut b = t;
+    for k in 1..=10 {
+        let o = Point3::new(0.0, 0.0, h + 0.9e-8 * f64::from(k));
+        let over = plane(o, Vector3::new(0.0, 0.0, 1.0));
+        b = section(OpKey(300 + k as u128), &b, &over).unwrap().body;
+        assert_eq!(tip(&b), was, "over {k}");
     }
 }

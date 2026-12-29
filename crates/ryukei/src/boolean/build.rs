@@ -246,6 +246,27 @@ fn lay_out(ops: &[Body], table: &Table, kept: &[Kept]) -> Layout {
             .collect(),
         ..Layout::default()
     };
+    // A vertex bounding a face reaches it: a touch accepts the face's
+    // tolerance besides the vertex's own (#2314). Only a vertex that
+    // bounds the touched face here grows, and only to its distance, so a
+    // near miss that leaves nothing widens nothing.
+    for &(g, f) in &table.off {
+        let bounds = |l: &Boundary| match l {
+            Boundary::Lone(x) => *x == g,
+            Boundary::Arcs(arcs) => arcs
+                .iter()
+                .any(|&(e, _)| table.edges[e].start == g || table.edges[e].end == g),
+        };
+        if kept
+            .iter()
+            .any(|k| k.piece.face == f && k.piece.loops.iter().any(bounds))
+        {
+            let b = &ops[f.op];
+            let v = &mut out.vertices[g];
+            let off = b.surfaces[b.faces[f.face].surface].distance(v.point);
+            v.tolerance = v.tolerance.max(off);
+        }
+    }
     let mut curves: BTreeMap<Member, usize> = BTreeMap::new();
     for e in &table.edges {
         let curve = *curves.entry(e.members[0]).or_insert_with(|| {

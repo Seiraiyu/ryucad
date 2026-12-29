@@ -202,3 +202,66 @@ fn a_plate_of_well_placed_holes_checks_clean() {
     assert_eq!(v["findings"], json!([]), "{v}");
     assert_eq!(v["passed"], true);
 }
+
+/// Walls just under, exactly at and just over the limit: only a face
+/// surely under it is reported, and one the measure can't tell from it is
+/// said to be undecided, never passed (#2286).
+#[test]
+fn a_wall_at_the_edge_limit_is_never_passed_unsaid() {
+    for (x, want) in [
+        (5.99, Some("hole_edge_distance")),
+        (6.0, Some("hole_cannot_check")),
+        (6.5, None),
+    ] {
+        let (_dir, mut s) = plate([40.0, 40.0, 12.0], &[[x, 20.0]]);
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": "e", "sketch": "t",
+                   "spec": "DIA 4 THRU", "targets": ["pl"]}),
+        );
+        let f = findings(&mut s, json!({"part": "p"}));
+        let codes: Vec<&str> = f.iter().filter_map(|f| f["code"].as_str()).collect();
+        assert_eq!(codes, Vec::from_iter(want), "at {x}: {f:?}");
+    }
+}
+
+/// The distances' kernel units, not the clock: each bore is measured to
+/// the few faces near it, each face meshed alone, and once where it is
+/// surely past the limit. So a hole costs about the same on a plate four
+/// times as long (#2286). With the whole body meshed for each pair the
+/// larger plate spent 297,828 a hole; with every pair refined to the
+/// measure's own bound it is past the limit here too.
+#[test]
+fn edge_distances_dont_cost_more_a_hole_on_a_larger_plate() {
+    let units = |rows: u32| {
+        let mut points = Vec::new();
+        for i in 0..12 {
+            for j in 0..rows {
+                if (i + j) % 2 == 0 {
+                    points.push([10.0 + 6.0 * f64::from(i), 10.0 + 6.0 * f64::from(j)]);
+                }
+            }
+        }
+        let size = [86.0, 14.0 + 6.0 * f64::from(rows), 12.0];
+        let (_dir, mut s) = plate(size, &points);
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "hole", "id": "g", "sketch": "t",
+                   "spec": "DIA 4 THRU", "targets": ["pl"]}),
+        );
+        // Diagonal neighbours are 4.5 mm apart, past the 4 mm limit, but
+        // their boxes only 2 mm: each pair is measured.
+        let v = must(&mut s, "holes.check", json!({"part": "p"}));
+        assert_eq!(v["findings"], json!([]), "{v}");
+        ryucad::hole::check::units() / u64::from(6 * rows)
+    };
+    let (small, large) = (units(4), units(16));
+    println!("{small} units a hole, then {large}");
+    assert!(
+        large <= small + small / 2,
+        "{small} units a hole, then {large}"
+    );
+    assert!(large <= 6_000, "{large} units a hole");
+}

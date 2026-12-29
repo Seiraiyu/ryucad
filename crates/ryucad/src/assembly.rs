@@ -1362,23 +1362,25 @@ impl Rebuild<'_> {
     /// `part` at `rev` as rebuilt, every part it places first: its files,
     /// its rebuild, and for a release label how the label resolved.
     pub fn node(&mut self, part: &Id, rev: &Rev) -> Result<(Part, PartResult, Option<Pin>)> {
-        let model = self.model(part, rev)?;
+        let pin = match rev {
+            Rev::Working => None,
+            _ => self.model(part, rev)?.pin.clone(),
+        };
+        let (p, result) = self.seen(part, rev)?;
+        Ok((p.clone(), result.clone(), pin))
+    }
+
+    /// [`Rebuild::node`]'s part and rebuild, not copied.
+    pub(crate) fn seen(&mut self, part: &Id, rev: &Rev) -> Result<(&Part, &PartResult)> {
+        self.model(part, rev)?;
         Ok(match rev {
-            Rev::Working => (
-                self.project.part(part)?.clone(),
-                self.result(part)?.clone(),
-                None,
-            ),
+            Rev::Working => (self.project.part(part)?, self.result(part)?),
             Rev::Label(_) | Rev::Foreign { .. } => {
                 let at = (part.clone(), rev.clone());
                 let Some(Ok(pinned)) = self.pins.get(&at) else {
                     unreachable!("the model was found")
                 };
-                (
-                    pinned.part.clone(),
-                    self.store.pinned[&at].1.clone(),
-                    model.pin.clone(),
-                )
+                (&pinned.part, &self.store.pinned[&at].1)
             }
         })
     }

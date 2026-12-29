@@ -29,7 +29,7 @@ use crate::rebuild::PartResult;
 use ryu_session::fresh::{Bytes, Fresh, Stamps, read_dir};
 use ryu_session::job::Job;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1248,36 +1248,56 @@ impl Session {
         part: &Id,
         rev: &Rev,
     ) -> Result<BTreeMap<(Id, Rev), (Part, PartResult, Option<crate::assembly::Pin>)>> {
+        let mut out = BTreeMap::new();
+        self.each_node(part, rev, |r, at| {
+            out.insert(at.clone(), r.node(&at.0, &at.1)?);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Runs `f` for `part` at `rev` and for every part and revision it
+    /// places, at any depth, each once, all in one rebuild. `f` reads it
+    /// with [`Rebuild::seen`], which copies nothing: a view of thousands of
+    /// parts looks at each this way.
+    pub(crate) fn each_node(
+        &mut self,
+        part: &Id,
+        rev: &Rev,
+        mut f: impl FnMut(&mut Rebuild, &crate::assembly::Node) -> Result<()>,
+    ) -> Result<()> {
         let extra = match rev {
             Rev::Working => Vec::new(),
             rev => vec![(part.clone(), rev.clone())],
         };
-        let mut out = BTreeMap::new();
         self.rebuild_with(extra, |r| {
+            let mut found = BTreeSet::from([(part.clone(), rev.clone())]);
             let mut todo = vec![(part.clone(), rev.clone())];
             while let Some(at) = todo.pop() {
-                if out.contains_key(&at) {
-                    continue;
-                }
-                let node = r.node(&at.0, &at.1)?;
-                for (_, f) in &node.1.features {
-                    match f {
+                let (_, result) = r.seen(&at.0, &at.1)?;
+                // Each part once, however many times it is placed here.
+                let mut placed = BTreeSet::new();
+                for (_, o) in &result.features {
+                    match o {
                         Ok(crate::rebuild::Output::Instance(p)) => {
-                            todo.push((p.part.clone(), p.rev.clone()));
+                            placed.insert((&p.part, &p.rev));
                         }
-                        Ok(crate::rebuild::Output::Copies(c)) => todo.extend(
-                            c.copies
-                                .iter()
-                                .map(|c| (c.placed.part.clone(), c.placed.rev.clone())),
-                        ),
+                        Ok(crate::rebuild::Output::Copies(c)) => {
+                            placed.extend(c.copies.iter().map(|c| (&c.placed.part, &c.placed.rev)));
+                        }
                         _ => {}
                     }
                 }
-                out.insert(at, node);
+                for (p, rev) in placed {
+                    let to = (p.clone(), rev.clone());
+                    if found.insert(to.clone()) {
+                        todo.push(to);
+                    }
+                }
+                f(r, &at)?;
             }
             Ok(())
-        })?;
-        Ok(out)
+        })
     }
 
     /// Runs `f` over an [`assembly::Rebuild`](crate::assembly::Rebuild)

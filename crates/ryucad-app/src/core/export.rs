@@ -374,13 +374,17 @@ impl Export {
 }
 
 /// Failing features as an export's answer or refusal lists them
-/// (`skipped`, `failing`): each `<part>/<feature> (<code>)`.
+/// (`skipped`, `failing`): each `<part>/<feature> (<code>)`, or
+/// `<part> (<code>)` for a part that can't be read.
 pub fn failing(v: &Value) -> Vec<String> {
     let s = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     v.as_array()
         .into_iter()
         .flatten()
-        .map(|f| format!("{}/{} ({})", s(&f["part"]), s(&f["feature"]), s(&f["code"])))
+        .map(|f| match f["feature"].as_str() {
+            Some(x) => format!("{}/{x} ({})", s(&f["part"]), s(&f["code"])),
+            None => format!("{} ({})", s(&f["part"]), s(&f["code"])),
+        })
         .collect()
 }
 
@@ -669,6 +673,11 @@ mod tests {
         assert_eq!(
             failing(&refused.details["failing"]),
             ["skipper/miss (operation_no_effect)"]
+        );
+        // A part that can't be read has no feature to name.
+        assert_eq!(
+            failing(&json!([{"part": "nut", "feature": null, "code": "invalid_json"}])),
+            ["nut (invalid_json)"]
         );
         e.choices.skip_failing = true;
         assert_eq!(requested(&e)["skip_failing"], true);
