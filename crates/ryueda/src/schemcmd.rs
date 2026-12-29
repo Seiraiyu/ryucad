@@ -892,7 +892,8 @@ impl Judged {
     ) -> Judged {
         let rules = crate::rulelang::block_findings(p, b, laid, personal);
         // Every fix tried by a dry run first, unless asked not to: those
-        // that don't hold aren't offered. One lint gives the findings and the scores (#1892).
+        // that don't hold aren't offered. One lint gives the findings and
+        // the scores (#1892).
         let (linted, scores) = crate::schem::lint(laid, prefs);
         let (findings, checked, withheld) =
             schem::checked_findings_of(laid, prefs, linted.clone(), tries);
