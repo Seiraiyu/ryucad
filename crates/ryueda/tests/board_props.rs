@@ -4394,9 +4394,14 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
         }
         Turn::Footprint => {
             let all = of(files, "library/footprints/");
-            let path = all[at(all.len(), r)].clone();
+            let which = at(6, r);
+            // One footprint's paste, so that what forbids it goes again.
+            let path = match which {
+                2 => "library/footprints/r_0603.json".to_owned(),
+                _ => all[at(all.len(), r)].clone(),
+            };
             let mut v = bare(files, &path);
-            match at(6, r) {
+            match which {
                 // No courtyard at all, then one that isn't closed.
                 0 => uncourt(&mut v),
                 1 => {
@@ -4404,7 +4409,11 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                         "start": [-MM, MM], "end": [MM, -MM], "width_nm": 50_000});
                 }
                 2 => {
-                    let use_ = ["forbidden", "none"][at(2, r)];
+                    let mut pads = v["pads"].as_object().unwrap().values();
+                    let use_ = match pads.any(|p| p["paste"] == "forbidden") {
+                        true => "none",
+                        false => "forbidden",
+                    };
                     for pad in v["pads"].as_object_mut().unwrap().values_mut() {
                         pad["paste"] = json!(use_);
                     }
@@ -5266,7 +5275,10 @@ fn session_run(seed: u64, steps: u32) -> Ran {
                 }
             }
             _ => {
-                turn(&mut files, t, &mut r);
+                // Three rules at a step: there are many forms to reach.
+                for _ in 0..if t == Turn::User { 3 } else { 1 } {
+                    turn(&mut files, t, &mut r);
+                }
                 if files != old {
                     undo.push(old.clone());
                     redo.clear();
