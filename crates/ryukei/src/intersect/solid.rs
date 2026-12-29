@@ -65,6 +65,19 @@ pub(crate) fn point_in_body_in(body: &Body, p: Point3, m: &Meter) -> Result<Incl
     point_in_faces(body, &faces, p, m)
 }
 
+/// Whether `p` is certified inside `body` and more than `depth` from all
+/// of its boundary. Faces are taken as far as their whole surfaces, so
+/// `false` may only mean that a surface runs near `p` outside its face.
+pub(crate) fn deep_in_body(body: &Body, p: Point3, depth: f64, m: &Meter) -> Result<bool, Failure> {
+    if point_in_body_in(body, p, m)? != Inclusion::Inside {
+        return Ok(false);
+    }
+    Ok(body.faces().all(|f| {
+        body.surfaces[body.faces[f].surface].distance(p) > depth
+            && on_boundary(body, f, p, depth).is_none()
+    }))
+}
+
 /// Where `p` lies against the closed shells made of `faces` of `body`, as
 /// for [`point_in_body`].
 pub(crate) fn point_in_faces(
