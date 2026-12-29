@@ -813,16 +813,20 @@ mod tests {
     use ryukei::check::check;
     use serde_json::json;
 
-    /// A 40 x 30 x 34.5 mm box cut across x, one vertex of which is off
-    /// its faces: the cut keeps it, and builds, but not a valid body.
-    #[test]
-    fn a_cut_the_kernel_made_invalid_fails_its_view() {
+    /// A 40 x 30 x 34.5 mm box's drawing, a front view of it and a section
+    /// across x: its plans, and which is the section.
+    fn boxed() -> (
+        tempfile::TempDir,
+        Session,
+        Vec<(super::super::Plan, Source)>,
+        usize,
+    ) {
         let views = json!({
             "v1": {"type": "base", "sheet": "s1", "orient": "front", "scale": "1:1"},
             "v2": {"type": "section", "sheet": "s1", "from": "v1", "label": "A",
                    "cut": {"origin": ["20 mm", 0, 0], "normal": [1, 0, 0]}}
         });
-        let (_dir, mut s) = crate::drawing::tests::drawn(40.0, 30.0, 34.5, views);
+        let (dir, mut s) = crate::drawing::tests::drawn(40.0, 30.0, 34.5, views);
         let part = Id::parse("p", "part").unwrap();
         let file =
             match &s.project().part(&part).unwrap().drawings[&Id::parse("d", "drawing").unwrap()] {
@@ -832,29 +836,73 @@ mod tests {
         let angle = file
             .standard_in(s.project().manifest.standard())
             .projection();
-        let mut plans = super::super::plans(&mut s, &part, &file, angle).unwrap();
+        let plans = super::super::plans(&mut s, &part, &file, angle).unwrap();
         let at = plans
             .iter()
             .position(|(p, _)| matches!(p.extra, super::super::Extra::Section(_)))
             .unwrap();
+        (dir, s, plans, at)
+    }
+
+    /// `body` with one coordinate of its file moved 1 um, each in turn.
+    fn moved(body: &Body) -> impl Iterator<Item = Body> {
+        let good = ryukei::codec::encode_body(body);
+        (0..good.len().saturating_sub(8))
+            .filter(|&i| good[i..i + 8] == 0.0345f64.to_le_bytes())
+            .filter_map(|i| {
+                let mut bytes = good.clone();
+                bytes[i..i + 8].copy_from_slice(&0.034501f64.to_le_bytes());
+                ryukei::codec::decode_body(&bytes).ok()
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// `sound` passes a valid body as it is, and refuses one with a vertex
+    /// off its faces with what the check found, which is the view's error.
+    #[test]
+    fn a_body_that_fails_its_check_is_not_sound() {
+        let (_dir, _s, plans, at) = boxed();
+        let body = &plans[at].1[0].0.body;
+        let Ok((same, _)) = sound(Ok((body.clone(), Vec::new()))) else {
+            panic!("a box is sound")
+        };
+        assert_eq!(same.dump(), body.dump());
+        let broken = moved(body)
+            .find(|b| !check(b).is_empty())
+            .expect("a box broken by a moved coordinate");
+        let Err(Refused::Invalid(faults)) = sound(Ok((broken.clone(), Vec::new()))) else {
+            panic!("a broken box isn't sound")
+        };
+        assert_eq!(faults, check(&broken));
+        let e = invalid_cut(&plans[at].0, &faults);
+        assert_eq!(e.code, Code::DrawingViewFailed);
+        assert_eq!(e.details["reason"], "invalid_body");
+        assert_eq!(e.details["view"], plans[at].0.key.to_string());
+        assert_eq!(e.details["faults"].as_array().unwrap().len(), faults.len());
+    }
+
+    /// The box cut, then cut again with one vertex off its faces: that cut
+    /// keeps it, and builds, but not a valid body.
+    #[test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "a debug build's boolean refuses the broken box it cuts: CI runs it in release"
+    )]
+    fn a_cut_the_kernel_made_invalid_fails_its_view() {
+        let (_dir, mut s, mut plans, at) = boxed();
         cut_all(&mut s, &mut plans).unwrap();
         assert!(plans[at].0.failed.is_none(), "{:?}", plans[at].0.failed);
 
-        // The box again, with one coordinate of its file moved 1 um: the
-        // first that breaks a body the kernel still cuts.
-        let mut plans = super::super::plans(&mut s, &part, &file, angle).unwrap();
+        let (_dir, mut s, mut plans, at) = boxed();
         let (b, pose, _) = plans[at].1[0].clone();
         let super::super::Extra::Section(c) = &plans[at].0.extra else {
             unreachable!()
         };
-        let good = ryukei::codec::encode_body(&b.body);
-        let broken = (0..good.len().saturating_sub(8))
-            .filter(|&i| good[i..i + 8] == 0.0345f64.to_le_bytes())
-            .find_map(|i| {
-                let mut bytes = good.clone();
-                bytes[i..i + 8].copy_from_slice(&0.034501f64.to_le_bytes());
+        let broken = moved(&b.body)
+            .find_map(|body| {
                 let mut built = (*b).clone();
-                built.body = ryukei::codec::decode_body(&bytes).ok()?;
+                built.body = body;
                 built.hash = "broken".into();
                 let work = ryukei::work::Work::unlimited();
                 let (cut, _) = cut_one(&built, &pose, &c.how, c.normal, 1.0, &work).ok()?;
