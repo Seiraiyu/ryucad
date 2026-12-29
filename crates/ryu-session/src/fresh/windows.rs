@@ -488,6 +488,125 @@ mod tests {
         drop(w);
     }
 
+    /// A folder inside the project renamed, written to under its new name,
+    /// and deleted while watched: each is named, and neither is refused
+    /// because of the watch.
+    #[test]
+    fn an_inner_folder_is_renamed_and_deleted() {
+        let (_d, root) = root();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/f"), b"x").unwrap();
+        let (_w, rx) = heard(&root);
+        for _ in 0..20 {
+            std::fs::rename(root.join("a"), root.join("c")).unwrap();
+            until(&rx, &root.join("c").display().to_string());
+            let f = root.join("c").join("b").join("f");
+            std::fs::write(&f, b"y").unwrap();
+            until(&rx, &f.display().to_string());
+            std::fs::remove_dir_all(root.join("c")).unwrap();
+            until(&rx, &root.join("c").display().to_string());
+            std::fs::create_dir_all(root.join("a/b")).unwrap();
+            std::fs::write(root.join("a/b/f"), b"x").unwrap();
+            until(
+                &rx,
+                &root.join("a").join("b").join("f").display().to_string(),
+            );
+        }
+    }
+
+    /// The project folder moved while watched: the watch doesn't stop the
+    /// move, and its drop ends.
+    #[test]
+    fn the_watched_folder_is_moved() {
+        let (_d, top) = root();
+        let project = top.join("p");
+        std::fs::create_dir(&project).unwrap();
+        let (w, rx) = heard(&project);
+        std::fs::rename(&project, top.join("q")).unwrap();
+        std::fs::write(top.join("q").join("f"), b"x").unwrap();
+        until(&rx, &project.join("f").display().to_string());
+        let t = Instant::now();
+        drop(w);
+        assert!(t.elapsed() < STOP_WAIT, "{:?}", t.elapsed());
+        std::fs::remove_dir_all(top.join("q")).unwrap();
+    }
+
+    /// Paths far past 260 characters.
+    #[test]
+    fn long_paths_are_named() {
+        let (_d, root) = root();
+        let deep = (0..5).fold(root.clone(), |p, k| {
+            p.join(format!("{k}{}", "d".repeat(90)))
+        });
+        std::fs::create_dir_all(&deep).unwrap();
+        for watched in [&root, &deep] {
+            let (_w, rx) = heard(watched);
+            let f = deep.join("f.json");
+            std::fs::write(&f, b"x").unwrap();
+            until(&rx, &f.display().to_string());
+        }
+    }
+
+    /// Through a drive letter `subst` made, and through a network share of
+    /// this machine where there is one (it says when there isn't).
+    #[test]
+    fn subst_and_network_drives_are_watched() {
+        let (d, root) = root();
+        let plain = d.path();
+        let subst = |args: &[&str]| std::process::Command::new("subst").args(args).status();
+        let letter = ('G'..='Z')
+            .map(|c| format!("{c}:"))
+            .find(|l| !Path::new(&format!("{l}\\")).exists())
+            .unwrap();
+        assert!(
+            subst(&[&letter, plain.to_str().unwrap()])
+                .unwrap()
+                .success()
+        );
+        let at = PathBuf::from(format!("{letter}\\"));
+        let (w, rx) = heard(&at);
+        std::fs::write(root.join("by_subst"), b"x").unwrap();
+        until(&rx, &at.join("by_subst").display().to_string());
+        drop(w);
+        assert!(subst(&[&letter, "/d"]).unwrap().success());
+
+        // `\\?\C:\x` is `\\localhost\C$\x`.
+        let local = root.to_str().unwrap().trim_start_matches(r"\\?\");
+        let share = PathBuf::from(format!(r"\\localhost\{}", local.replacen(':', "$", 1)));
+        if !share.is_dir() {
+            eprintln!("skipped: no share at {}", share.display());
+            return;
+        }
+        let (_w, rx) = heard(&share);
+        std::fs::write(root.join("by_share"), b"x").unwrap();
+        until(&rx, &share.join("by_share").display().to_string());
+    }
+
+    /// A watch started and dropped 500 times leaves no handle behind. The
+    /// other tests' handles come and go beside it, so half is allowed.
+    #[test]
+    fn restarts_leak_no_handles() {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+        let handles = || {
+            let mut n = 0u32;
+            // SAFETY: this process, and a count of its own.
+            assert_ne!(
+                unsafe { GetProcessHandleCount(GetCurrentProcess(), &mut n) },
+                0
+            );
+            n
+        };
+        let (_d, root) = root();
+        let before = handles();
+        for k in 0..500 {
+            let (w, _rx) = heard(&root);
+            std::fs::write(root.join("f"), k.to_string()).unwrap();
+            drop(w);
+        }
+        let after = handles();
+        assert!(after < before + 250, "{before} handles, then {after}");
+    }
+
     /// A folder that isn't there is refused, with its path.
     #[test]
     fn a_missing_folder_is_refused() {

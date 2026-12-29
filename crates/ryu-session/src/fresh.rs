@@ -1813,6 +1813,36 @@ mod tests {
         assert!(paths(w.changes()).is_empty());
     }
 
+    /// Far more changes than Windows holds between two reads (64 KB), made
+    /// while the event thread is held up: each is named, or every file is
+    /// checked. Under notify they were lost without a word on Windows.
+    #[test]
+    fn a_burst_past_the_buffer_is_never_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        let seen = Arc::clone(&w.seen);
+        let held = seen.0.lock().unwrap();
+        let names: Vec<String> = (0..2000)
+            .map(|k| format!("{}{k}.json", "n".repeat(80)))
+            .collect();
+        for n in &names {
+            fs::write(root.join(n), "1").unwrap();
+        }
+        drop(held);
+        if let Changes::Paths(p) = w.changes() {
+            let missed = names.iter().filter(|n| !p.contains(*n)).count();
+            assert_eq!(missed, 0, "of {} files", names.len());
+        }
+        // And it goes on naming single changes.
+        fs::write(root.join("after.json"), "1").unwrap();
+        if let Changes::Paths(p) = w.changes() {
+            assert!(p.contains("after.json"), "{p:?}");
+        }
+    }
+
     #[test]
     fn a_folder_that_isnt_there_cant_be_watched() {
         let dir = tempfile::tempdir().unwrap();
