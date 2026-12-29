@@ -1052,3 +1052,46 @@ fn a_small_face_is_built_as_before() {
     }
     assert_eq!(h, 0xa0a1_a0e3_7b4d_97db, "{h:#x}");
 }
+
+/// #1843: a local round adds to an edge's samples where it was asked and
+/// drops none.
+#[test]
+fn a_local_round_keeps_every_sample() {
+    let params = [0.0, 0.25, 0.5, 1.0];
+    let mut got = quartered(&params, [0.3, 0.75].into_iter());
+    got.sort_by(f64::total_cmp);
+    let want = [
+        0.0, 0.25, 0.3125, 0.375, 0.4375, 0.5, 0.625, 0.75, 0.875, 1.0,
+    ];
+    assert_eq!(got, want);
+    // Nothing is cut outside the edge.
+    assert_eq!(quartered(&params, [-1.0, 1.0].into_iter()), params);
+}
+
+/// #1843: where the local rounds don't settle, the mesh is the one the
+/// halving all along makes without them, bit for bit.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+fn local_rounds_that_dont_settle_leave_no_trace() {
+    let bytes = ryukei_testkit::thin_walls::thin_walls_bytes(20, 1e-5);
+    let b = crate::codec::decode_body(&bytes).unwrap();
+    let params = MeshParams::new(5e-6, 8f64.to_radians());
+    let run = |local: usize| {
+        let work = Work::unlimited();
+        let out = crate::work::run(&work, |m| {
+            tessellate_on(&b, &params, None, [ROUNDS, local], m)
+        });
+        (out.unwrap(), work.spent())
+    };
+    let ((halved, turns), alone) = run(0);
+    for local in [1, 2] {
+        let ((mesh, t), spent) = run(local);
+        assert!(spent > alone, "{local} local rounds ran: {spent} {alone}");
+        assert_eq!(mesh, halved, "{local}");
+        let bits = |t: &[f64]| t.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&t), bits(&turns), "{local}");
+    }
+    let ((settled, _), spent) = run(LOCAL_ROUNDS);
+    assert!(settled.faults.is_empty() && spent < alone);
+    assert!(settled.triangles.len() * 10 < halved.triangles.len());
+}
