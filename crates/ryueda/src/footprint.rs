@@ -763,20 +763,33 @@ pub(crate) fn segments_meet(a: Point, b: Point, c: Point, d: Point) -> bool {
 }
 
 /// Whether a closed polygon is simple: at least three points, and no two
-/// sides that aren't neighbours meet.
+/// sides that aren't neighbours meet. Only sides whose boxes meet are
+/// tested, found by a sweep in x: an imported pour's contour has tens of
+/// thousands of sides, and every load of its board judges it (ryueda 27.C).
 pub fn simple(points: &[Point]) -> bool {
     let n = points.len();
     if n < 3 {
         return false;
     }
-    for i in 0..n {
-        for j in i + 1..n {
-            let neighbours = j == i + 1 || (i == 0 && j == n - 1);
-            if neighbours {
+    let side = |i: usize| (points[i], points[(i + 1) % n]);
+    let span = |i: usize, axis: usize| {
+        let (a, b) = side(i);
+        (a[axis].min(b[axis]), a[axis].max(b[axis]))
+    };
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_unstable_by_key(|&i| span(i, 0).0);
+    for (at, &i) in order.iter().enumerate() {
+        let (right, (low, high)) = (span(i, 0).1, span(i, 1));
+        let (a, b) = side(i);
+        for &j in &order[at + 1..] {
+            if span(j, 0).0 > right {
+                break;
+            }
+            let (l, h) = span(j, 1);
+            if h < low || l > high || (i + 1) % n == j || (j + 1) % n == i {
                 continue;
             }
-            let (a, b) = (points[i], points[(i + 1) % n]);
-            let (c, d) = (points[j], points[(j + 1) % n]);
+            let (c, d) = side(j);
             if segments_meet(a, b, c, d) {
                 return false;
             }
@@ -1543,6 +1556,37 @@ pub(crate) mod tests {
         ] {
             assert!(!layer_known(l), "{l}");
         }
+    }
+
+    /// The sweep finds what testing every two sides does, over small grids
+    /// where sides touch, overlap, repeat and shrink to points.
+    #[test]
+    fn a_polygon_is_simple_as_every_two_sides_say() {
+        let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            i64::try_from(x % n).unwrap()
+        };
+        let every = |p: &[Point]| {
+            let n = p.len();
+            let apart = |i: usize, j: usize| j != i + 1 && !(i == 0 && j == n - 1);
+            (0..n).all(|i| {
+                (i + 1..n)
+                    .filter(|&j| apart(i, j))
+                    .all(|j| !segments_meet(p[i], p[(i + 1) % n], p[j], p[(j + 1) % n]))
+            })
+        };
+        let mut said = [0; 2];
+        for _ in 0..20_000 {
+            let n = 3 + next(5);
+            let grid = 3 + next(12).unsigned_abs();
+            let p: Vec<Point> = (0..n).map(|_| [next(grid), next(grid)]).collect();
+            assert_eq!(simple(&p), every(&p), "{p:?}");
+            said[usize::from(simple(&p))] += 1;
+        }
+        assert!(said.iter().all(|n| *n > 1000), "{said:?}");
     }
 
     #[test]
