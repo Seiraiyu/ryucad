@@ -1478,6 +1478,23 @@ mod tests {
                 );
             }
         }
+        if AREAS.with(|a| a.get()) && LABEL.with(|l| l.get()) {
+            b.drawings.insert(
+                Key::new("drawing", "label"),
+                Graphic {
+                    layer: "copper.top".into(),
+                    shape: Shape::Text {
+                        text: "REV".into(),
+                        at: [7_225_000, 2_500_000],
+                        rotation_mdeg: 0,
+                        size_nm: [1_000_000, 1_000_000],
+                        thickness_nm: 150_000,
+                        hidden: false,
+                        mirrored: None,
+                    },
+                },
+            );
+        }
         Ok((m, vec![path.to_path_buf()]))
     }
 
@@ -1493,6 +1510,9 @@ mod tests {
         static AREAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// Whether its GND pour is on the top, where the tapers lie.
         static GND_TOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether it draws a copper text of no net with its areas, as an
+        /// Altium board does (#2175).
+        static LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     /// A drawing of [`TAPERS`]'s path in the board's folder.
@@ -1693,6 +1713,54 @@ mod tests {
         // The tapers lie within the pour's clearance of their tracks.
         assert_eq!(came, ["taper1", "taper2"], "{a}");
         assert_eq!(a["conflicts"][0]["details"]["reason"], "would_short");
+    }
+
+    /// #2175: copper of no net, an Altium board's text, comes in over a
+    /// pour, the source's or the user's, which keeps clear of it; over the
+    /// user's own track it would short, and stays out.
+    #[test]
+    fn an_update_brings_in_a_copper_text_unless_it_lies_on_copper_here() {
+        use crate::board::file as bf;
+        let mine = crate::id::Id::parse("mine", "copper").unwrap();
+        let text_after = |edit: &dyn Fn(&Session, &crate::id::Id) -> Writes| {
+            LABEL.with(|l| l.set(true));
+            let (_, a, _dir, mut s) = tapers_after(edit);
+            LABEL.with(|l| l.set(false));
+            let b = s.project().boards.keys().next().unwrap().clone();
+            let came = s.root().join(taper(&b, "label")).exists();
+            (came, a, shorts(&mut s))
+        };
+        GND_TOP.with(|g| g.set(true));
+        let (came, a, n) = text_after(&|_, _| Writes::default());
+        GND_TOP.with(|g| g.set(false));
+        assert!(came && n == 0, "{a}");
+        let (came, a, n) = text_after(&|s, b| {
+            let l = s.project().boards[b].pours.values().next().unwrap();
+            let mut p = l.item.clone().unwrap();
+            p.layer = bf::CopperLayer::Top;
+            let mut w = Writes::default();
+            w.put(bf::route_path(b, bf::POURS, &mine), &p, bf::POUR_KIND);
+            w
+        });
+        assert!(came && n == 0, "{a}");
+        let (came, a, n) = text_after(&|s, b| {
+            let gnd = s.project().boards[b].pours.values().next().unwrap();
+            let t = bf::Track::straight(
+                gnd.item.as_ref().unwrap().net.clone(),
+                bf::CopperLayer::Top,
+                100_000,
+                vec![[5_000_000, 2_500_000], [9_000_000, 2_500_000]],
+            );
+            let mut w = Writes::default();
+            w.put(bf::route_path(b, bf::TRACKS, &mine), &t, bf::TRACK_KIND);
+            w
+        });
+        assert!(!came && n == 0, "{a}");
+        let c = &a["conflicts"][0]["details"];
+        assert_eq!(
+            (&c["reason"], &c["count"]),
+            (&json!("would_short"), &json!(1))
+        );
     }
 
     /// A part moved: the areas on its pads stay out.
