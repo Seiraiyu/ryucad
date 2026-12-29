@@ -432,18 +432,27 @@ impl<'a> FaceGeom<'a> {
             .face_loops(self.face)
             .flat_map(|l| b.loop_fins(l))
             .any(|fin| {
-                let v = b.edges[b.fins[fin].edge].start;
-                let end = b.edges[b.fins[fin].edge].end;
-                let tolerant =
-                    b.edges[b.fins[fin].edge].tolerance.get() > crate::tol::TOUCH_TOLERANCE;
-                [v, end].into_iter().any(|v| {
-                    let uv = g.invert(b.vertices[v].point).0;
-                    let on = g.on_row(b, v, uv);
-                    // A vertex moved onto a row, or a tolerant edge's
-                    // vertex on one, whose samples near it the second
-                    // try may run into the pole (`domain::into_pole`).
-                    (g.pole(uv).is_none() && on != uv) || (tolerant && g.pole(on).is_some())
-                })
+                let edge = &b.edges[b.fins[fin].edge];
+                let tolerant = edge.tolerance.get() > crate::tol::TOUCH_TOLERANCE;
+                let [t0, t1] = edge.interval;
+                [(edge.start, t0), (edge.end, t1)]
+                    .into_iter()
+                    .any(|(v, t)| {
+                        let uv = g.invert(b.vertices[v].point).0;
+                        let on = g.on_row(b, v, uv);
+                        // A vertex moved onto a row, or a tolerant edge's
+                        // vertex on one, whose samples near it the second
+                        // try may run into the pole (`domain::into_pole`).
+                        if (g.pole(uv).is_none() && on != uv) || (tolerant && g.pole(on).is_some())
+                        {
+                            return true;
+                        }
+                        // A vertex on a row whose edge stops short of it,
+                        // inside the vertex's tolerance: a ruling that starts
+                        // a resolution from its cone's apex.
+                        let end = g.invert(b.curves[edge.curve].point(t)).0;
+                        g.pole(end).is_none() && g.on_row(b, v, end) != end
+                    })
             });
         (moved || rows).then_some(g)
     }
