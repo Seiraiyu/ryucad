@@ -384,7 +384,7 @@ fn witness(d: &Dir, map: &Map, bins: &Bins, hold: &Hold, p: &[V; 3], e: f64, dia
     let n = (p[1] - p[0]).cross(p[2] - p[0]);
     let across = n.x.hypot(n.y);
     let wall = across > 0.5 * n.length();
-    let mut at = |x: f64, y: f64| {
+    let at = |x: f64, y: f64| {
         let c = V::new(x, y, 0.0);
         if p.iter().any(|q| (q.x - x).hypot(q.y - y) > r + SIDE - me) { return false; }
         match map.quick(x, y, t) { 1 => return true, -1 => return false, _ => {} }

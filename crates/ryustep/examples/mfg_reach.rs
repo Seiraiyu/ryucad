@@ -25,7 +25,7 @@ fn main() {
             let (load0, s, c) = (load::load1(), Instant::now(), load::cpu());
             if std::env::var("WHY").is_ok() { eprintln!("loaded, cpu {:.1}", load::cpu()); }
             // Twice as coarse a mesh once the grid itself is over 0.15 mm (parts over 150 mm).
-            let big = { let c = (b.vertices().map(|v| b.vertex(v).unwrap().point.get())).fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.x).min(p.y).min(p.z), a.1.max(p.x).max(p.y).max(p.z))); (c.1 - c.0) * 1e3 / most > 0.15 };
+            let big = { let c = (b.vertices().map(|v| b.vertex(v).unwrap().point)).fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.x).min(p.y).min(p.z), a.1.max(p.x).max(p.y).max(p.z))); (c.1 - c.0) * 1e3 / most > 0.15 };
             let m = reach::mesh(b, if big { 0.02 } else { 0.01 });
             if std::env::var("WHY").is_ok() { eprintln!("meshed {} cpu {:.1}", m.t.len(), load::cpu()); }
             let mesh_s = s.elapsed().as_secs_f64();
