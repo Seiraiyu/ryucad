@@ -1,0 +1,12 @@
+{
+  "features": [
+    "body",
+    "rib",
+    "pin",
+    "wedge-shape",
+    "wedge",
+    "rim"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}
