@@ -64,7 +64,10 @@ fn boundary_distance(b: &Body, q: Point3) -> f64 {
 /// E5-2650 and an AMD Opteron 6380 (120.6 and 138.6 s), so it stays
 /// listed; `offsets.rs`' `a_closing_edge_on_a_spline_offset_traces_quickly`
 /// bounds it in work units instead.
-const KNOWN_SLOW: &[u64] = &[3, 14];
+/// Seed 18 (#1980): 161 s on a Windows runner while cases shared the
+/// pool. Main no longer lists it; this branch does until a Windows gate
+/// has timed it on a pool of its own.
+const KNOWN_SLOW: &[u64] = &[3, 14, 18];
 
 /// How long a case may run before it is cancelled.
 const DEADLINE: Duration = Duration::from_secs(120);
