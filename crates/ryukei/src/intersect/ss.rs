@@ -200,7 +200,7 @@ fn exact_hit(
     for raw in raws {
         for piece in split_at_poles(raw, surfaces) {
             // A sliver the region clips off a curve is a point.
-            if let Some(p) = sliver(&piece, surfaces) {
+            if let Some(p) = sliver(&piece) {
                 points.push(p);
                 continue;
             }
@@ -887,7 +887,7 @@ fn cut_at(chains: Vec<Traced>, pole: Point3) -> Vec<Traced> {
 /// The points where a surface's parameterization collapses: a sphere's
 /// poles, a cone's apex, a revolution's poles (its curve's ends on the
 /// axis), a NURBS's collapsed boundary rows.
-pub(super) fn poles(s: &Surface) -> Vec<Point3> {
+fn poles(s: &Surface) -> Vec<Point3> {
     match s {
         Surface::Sphere(sp) => {
             let f = s.frame().expect("an analytic surface");
@@ -969,11 +969,8 @@ fn split_at_poles(raw: Raw, surfaces: [&Surface; 2]) -> Vec<Raw> {
 }
 
 /// The middle of a branch that stays within ten tolerances of it, which
-/// is a point by rule; the pole, for one that ends at a pole or apex of
-/// either surface. A ruling leaving a cone's apex away from a face is
-/// clipped by the region's slack to a stub, longer the steeper the cone:
-/// it is the apex's touch, and its middle was a vertex of its own (#2337).
-fn sliver(raw: &Raw, surfaces: [&Surface; 2]) -> Option<Point3> {
+/// is a point by rule.
+fn sliver(raw: &Raw) -> Option<Point3> {
     let [r0, r1] = raw.range;
     let mid = raw.curve.point((r0 + r1) / 2.0);
     (0..=8)
@@ -983,14 +980,7 @@ fn sliver(raw: &Raw, surfaces: [&Surface; 2]) -> Option<Point3> {
                 .distance(mid)
                 <= 10.0 * raw.tolerance
         })
-        .then(|| {
-            let ends = [r0, r1].map(|t| raw.curve.point(t));
-            surfaces
-                .into_iter()
-                .flat_map(poles)
-                .find(|p| ends.iter().any(|e| e.distance(*p) <= raw.tolerance))
-                .unwrap_or(mid)
-        })
+        .then_some(mid)
 }
 
 /// A branch with its pcurve on each surface: exact where it can be,

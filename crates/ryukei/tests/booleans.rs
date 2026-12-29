@@ -1373,3 +1373,67 @@ fn a_result_touching_itself_at_a_cones_tip_is_still_refused() {
         );
     }
 }
+
+/// A box so small that its cut at a cone's tip is within the touch rule's
+/// reach may be refused, but where it was, it is never lost unseen: a
+/// ruling leaving the box is dropped only where the cone is wider than
+/// that reach before the box ends (#2337).
+#[test]
+fn a_pocket_too_small_to_tell_at_a_cones_tip_is_not_lost() {
+    let r = 0.01;
+    for (h, w) in [
+        (0.0005, 1e-6),
+        (0.003, 1e-7),
+        (0.003, 3e-7),
+        (0.003, 1e-6),
+        (0.01, 1e-6),
+        (0.1, 3e-7),
+        (1.0, 3e-6),
+    ] {
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        // One edge on the axis, its floor under the tip.
+        let place = at(0.0, 0.0, h - 0.9 * w);
+        let (b, _) = primitive::block(OpKey(2), w, w, 1.9 * w, &Rigid::IDENTITY).unwrap();
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &b,
+            place,
+        };
+        if let Ok((cut, _)) = boolean(OpKey(9), BooleanOp::Subtract, &cone, &[tool]) {
+            assert_eq!(check(&cut), []);
+            assert!(cut.faces().count() > 2, "{h} high, {w} wide: lost");
+        }
+    }
+}
+
+/// A ball and a rod or cone of its radius, end disc through its centre:
+/// the rim is a great circle through both the ball's poles, where no edge
+/// cuts it, and stays whole.
+#[test]
+fn a_rim_through_both_of_a_balls_poles_is_kept() {
+    let r = 0.01;
+    let (ball, _) = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap();
+    let half = 2.0 * PI * r * r * r / 3.0;
+    for rim in [0.0, PI / 4.0, PI / 2.0] {
+        for spin in [0.0, 0.3, PI / 2.0] {
+            let ((sr, cr), (ss, cs)) = (ryukei::math::sin_cos(rim), ryukei::math::sin_cos(spin));
+            let axis = Vector3::new(cs, ss, 0.0);
+            // Where the rim's vertex is, from a pole to the equator.
+            let x = Vector3::new(-ss * sr, cs * sr, cr);
+            let place = Rigid::from_frame(&Frame::new(Point3::ORIGIN, axis, x).unwrap());
+            let (rod, _) = primitive::cylinder(OpKey(2), r, 0.03, &Rigid::IDENTITY).unwrap();
+            near(
+                volume(&run(BooleanOp::Subtract, &ball, &[(&rod, place)])),
+                half,
+            );
+            near(
+                volume(&run(BooleanOp::Intersect, &ball, &[(&rod, place)])),
+                half,
+            );
+            let (cone, _) = primitive::cone(OpKey(3), r, 0.03, &Rigid::IDENTITY).unwrap();
+            for op in [BooleanOp::Intersect, BooleanOp::Unite] {
+                assert_eq!(check(&run(op, &ball, &[(&cone, place)])), []);
+            }
+        }
+    }
+}
