@@ -362,6 +362,14 @@ impl<'a> Meter<'a> {
         self.spent.get() > self.cap.get()
     }
 
+    /// Whether `units` more pass neither the budget nor any cap: charging
+    /// them at once then leaves this meter where charging them one by one
+    /// would (ryukei 38.E).
+    pub(crate) fn has_room(&self, units: u64) -> bool {
+        let s = self.spent.get().saturating_add(units);
+        !self.halted.get() && s <= self.work.budget && s <= self.cap.get()
+    }
+
     /// What halted this meter (plan 23.C): `None` while it runs; the
     /// caller's cancel; or its budget, with what was spent.
     pub(crate) fn stop_cause(&self) -> Option<Error> {

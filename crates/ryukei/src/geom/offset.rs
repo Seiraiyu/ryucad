@@ -4,6 +4,7 @@
 use super::bound2::IVec3;
 use super::jet::{self, JVec, Jet, Num};
 use super::nurbs::memo::{Enclosures, NONE};
+use super::nurbs::surface::next_id;
 use super::sheet::{Sheet, extruded3, nearest};
 use super::{
     Box3, Frame, Mirror, NurbsSurface, ParamFlip, Point3, Projection, Rigid, Surface, SurfaceBound,
@@ -117,7 +118,7 @@ type Cell = [[f64; 2]; 2];
 /// built only where it is regular, certified over its whole box (see
 /// [`Offset::new`]): then its natural normal, along `O_u × O_v`, is its
 /// base's.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Offset {
     base: Surface,
     distance: f64,
@@ -136,6 +137,26 @@ pub struct Offset {
     /// of them ([`Offset::part_new`], ryukei 31.D); empty for every other
     /// offset.
     folds: Arc<[fold::Fold]>,
+    /// Tells offsets apart in an operation's table
+    /// ([`super::nurbs::memo`]); clones share it. Nothing about an offset
+    /// changes once its constructor has given it.
+    id: u64,
+}
+
+impl core::fmt::Debug for Offset {
+    // As derived before the id: the same text, which the goldens read.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Offset")
+            .field("base", &self.base)
+            .field("distance", &self.distance)
+            .field("domain", &self.domain)
+            .field("turn", &self.turn)
+            .field("cells", &self.cells)
+            .field("poles", &self.poles)
+            .field("bounds", &self.bounds)
+            .field("folds", &self.folds)
+            .finish()
+    }
 }
 
 impl PartialEq for Offset {
@@ -403,6 +424,11 @@ fn decide(
 }
 
 impl Offset {
+    /// This offset's id, shared by its clones alone.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The offset of `base` by `distance` along its natural normal over
     /// `domain`, a box of the base's parameters (cut to its domain; a
     /// periodic direction may run past its end and wraps).
@@ -546,6 +572,7 @@ impl Offset {
             poles,
             bounds: crate::tol::size_box(),
             folds: Arc::from([]),
+            id: next_id(),
         })
     }
 
@@ -1237,6 +1264,7 @@ impl Offset {
             poles: poles_within(&self.base.transformed(r), self.domain),
             bounds: moved_box(&self.bounds, |p| r.apply_point(p)),
             folds: self.folds.clone(),
+            id: next_id(),
         }
     }
 
@@ -1277,6 +1305,7 @@ impl Offset {
                     .collect::<Option<Vec<_>>>()
                     .ok_or(Error::Degenerate)?
                     .into(),
+                id: next_id(),
             },
             flip,
         ))

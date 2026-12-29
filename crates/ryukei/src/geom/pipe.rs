@@ -414,7 +414,6 @@ fn spine_jets<T: Num>(d: [[T; 3]; 4]) -> (JVec<T>, JVec<T>) {
 
 impl Pipe {
     /// This pipe's id, shared by its clones alone.
-    #[cfg(test)]
     pub(crate) fn id(&self) -> u64 {
         self.id
     }

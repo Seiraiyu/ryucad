@@ -2,7 +2,9 @@
 //! (plan 15.C), by surface id and the box's bits, and what an extrusion's
 //! offset and a pipe have in common along one parameter (ryukei 38.E). A
 //! value is what the surface itself gives, so a hit and a miss give the
-//! same bits, and clearing a full shard changes nothing but the time.
+//! same bits, and clearing a full shard changes nothing but the time. And
+//! which traces failed, with the units they spent
+//! ([`crate::intersect::general::trace`] says when it may use that).
 //!
 //! An operation's table holds at most 16 × 16,384 boxes (some 90 MB) and
 //! 16 × 1,024 strips of each kind (some 25 MB), before its maps' spare
@@ -29,6 +31,13 @@ pub(crate) type Wall = ([V3; 4], Option<JVec<Interval>>);
 /// A pipe's spine point and frame `(c, e₁, e₂)` over a range of its
 /// spine, whatever the angle; `None` where the frame isn't certified.
 pub(crate) type SpineFrame = Option<[JVec<Interval>; 3]>;
+
+/// The traces an operation has seen fail, by the two surfaces' ids in
+/// order and the region's bounds, and the units each spent.
+pub(crate) type TraceKey = ([u64; 2], [u64; 6]);
+
+/// The most failed traces held before they are forgotten.
+pub(crate) const FAILED_LIMIT: usize = 1 << 10;
 
 /// How many locks a table is split under.
 pub(crate) const SHARDS: usize = 16;
@@ -88,6 +97,7 @@ struct Tables {
     boxes: Shards<BoxKey, [V3; 6], SHARD_LIMIT>,
     walls: Shards<StripKey, Wall, STRIP_LIMIT>,
     frames: Shards<StripKey, SpineFrame, STRIP_LIMIT>,
+    failed: Mutex<HashMap<TraceKey, u64>>,
 }
 
 /// One operation's tables of enclosures, shared by every meter of the
@@ -113,6 +123,7 @@ impl Enclosures {
                 boxes: Shards::new(),
                 walls: Shards::new(),
                 frames: Shards::new(),
+                failed: Mutex::new(HashMap::new()),
             })),
         }
     }
@@ -145,6 +156,21 @@ impl Enclosures {
             Some(t) => t.frames.get((id, s.map(f64::to_bits)), f),
             None => f(),
         }
+    }
+
+    /// The units the trace at `key` spent before it failed, if it did.
+    pub(crate) fn failed(&self, key: &TraceKey) -> Option<u64> {
+        lock(&self.tables.as_ref()?.failed).get(key).copied()
+    }
+
+    /// Notes that the trace at `key` failed, having spent `units`.
+    pub(crate) fn note_failed(&self, key: TraceKey, units: u64) {
+        let Some(t) = &self.tables else { return };
+        let mut g = lock(&t.failed);
+        if g.len() >= FAILED_LIMIT {
+            g.clear();
+        }
+        g.insert(key, units);
     }
 
     #[cfg(test)]

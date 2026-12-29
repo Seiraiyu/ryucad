@@ -58,7 +58,7 @@ impl core::fmt::Debug for NurbsSurface {
     }
 }
 
-/// A new surface's id: distinct for every NURBS, extrusion and pipe made in this process,
+/// A new surface's id: distinct for every NURBS, extrusion, offset and pipe made in this process,
 /// shared by clones.
 pub(crate) fn next_id() -> u64 {
     static NEXT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(1);

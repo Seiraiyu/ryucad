@@ -215,6 +215,18 @@ impl Torus {
 }
 
 impl Surface {
+    /// The id of a surface that has one, for an operation's tables
+    /// ([`super::nurbs::memo`]): two surfaces of one id are clones.
+    pub(crate) fn id(&self) -> Option<u64> {
+        match self {
+            Self::Nurbs(s) => Some(s.id()),
+            Self::Extrusion(s) => Some(s.id()),
+            Self::Offset(s) => Some(s.id()),
+            Self::Pipe(s) => Some(s.id()),
+            _ => None,
+        }
+    }
+
     /// The frame an analytic surface sits in; a NURBS or a swept surface
     /// has none.
     pub fn frame(&self) -> Option<&Frame> {
