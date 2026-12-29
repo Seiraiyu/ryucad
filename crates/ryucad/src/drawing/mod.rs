@@ -691,15 +691,16 @@ fn plans(
                         &letter,
                     )?;
                     let frame = section::frame_of(c.normal, &p.frame)?;
-                    // Along its parent's row or column where it looks along
-                    // the parent's plane, as a projected view; else by its at.
+                    // By its at where it has one; else along its parent's
+                    // row or column where it looks along the parent's
+                    // plane, as a projected view.
                     let img = p.frame.image(c.normal);
                     let len = ryu_math::hypot(img[0], img[1]);
                     let along = c.normal[0] * p.frame.towards[0]
                         + c.normal[1] * p.frame.towards[1]
                         + c.normal[2] * p.frame.towards[2];
                     let flip = if angle == Angle::First { -1.0 } else { 1.0 };
-                    let place = if along.abs() < 1e-9 && len > 1e-9 {
+                    let place = if w.at.is_none() && along.abs() < 1e-9 && len > 1e-9 {
                         Place::Along {
                             parent: p.key,
                             dir: [flip * img[0] / len, flip * img[1] / len],
