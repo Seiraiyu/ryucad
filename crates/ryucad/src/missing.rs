@@ -3,18 +3,19 @@
 //! depth. An insert shows its source as far as it built and doesn't fail
 //! (`insert_source_failed` warns), so an answer that must be whole, a flat
 //! (#2246) or an export
-//! (#2256), looks here, not only at its own part's failures.
+//! (#2256), looks here, not only at its own part's failures. An answer that
+//! shows the last good shape instead warns of them ([`warnings`], #2255).
 
 use crate::doc::assembly::Rev;
-use crate::doc::files::Feature;
+use crate::doc::files::{Feature, PartKind};
 use crate::doc::id::Id;
 use crate::doc::project::Part;
-use crate::error::Result;
-use crate::rebuild::PartResult;
+use crate::error::{Code, Error, Result};
+use crate::rebuild::{Output, PartResult};
 use crate::session::Session;
 use crate::solid::Solids;
-use serde_json::Value;
-use std::collections::BTreeSet;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A part at a revision, and the one solid of it to look at (`None`: all
 /// it holds).
@@ -23,6 +24,9 @@ type At = (Id, Rev, Option<Id>);
 /// A failing feature: its part, that part's revision, and its ID.
 pub(crate) type Failed = (Id, Rev, Id);
 
+/// One, and why it fails.
+pub(crate) type Failure = (Failed, Error);
+
 /// The failing features solid `solid` of `part`, as `s` shows it, is
 /// missing, as an export's `failing` lists them: its part's in list order,
 /// then each inserted part's, by that part and the revision its insert
@@ -30,18 +34,212 @@ pub(crate) type Failed = (Id, Rev, Id);
 /// names it, and one whose file says nothing of what it acts on. What
 /// fails in a solid it reads nothing of isn't among them.
 pub(crate) fn from_solid(s: &mut Session, part: &Id, solid: &Id) -> Result<Vec<Value>> {
-    let from = (part.clone(), Rev::Working, Some(solid.clone()));
-    Ok(walk(s, from)?.into_iter().map(|(_, row)| row).collect())
+    Ok(of_solid(s, part, solid)?.iter().map(row).collect())
+}
+
+/// [`from_solid`]'s, each with its error.
+pub(crate) fn of_solid(s: &mut Session, part: &Id, solid: &Id) -> Result<Vec<Failure>> {
+    walk(s, (part.clone(), Rev::Working, Some(solid.clone())))
+}
+
+/// `failure` as an export's `failing` lists it.
+fn row(((part, rev, f), e): &Failure) -> Value {
+    crate::export::failing(part, &rev.to_json(), f, e)
 }
 
 /// The failing features of the parts `part` at `rev` inserts, at any
 /// depth, and `part`'s own: everything its solids would have been made or
 /// changed by. Each with its part, revision and feature.
 pub(crate) fn from_part(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<(Failed, Value)>> {
+    let failures = of_part(s, part, rev)?;
+    Ok(failures
+        .into_iter()
+        .map(|f| (f.0.clone(), row(&f)))
+        .collect())
+}
+
+/// [`from_part`]'s, each with its error.
+pub(crate) fn of_part(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<Failure>> {
     walk(s, (part.clone(), rev.clone(), None))
 }
 
-fn walk(s: &mut Session, from: At) -> Result<Vec<(Failed, Value)>> {
+/// The failing features of `part` at `rev` and of every part it places or
+/// inserts, at any depth: what a view of it, a part or an assembly, is
+/// missing.
+pub(crate) fn of_model(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<Failure>> {
+    let nodes = s.nodes(part, rev)?;
+    let (mut out, mut inserting) = (Vec::new(), Vec::new());
+    for ((id, rev), (_, r, _)) in &nodes {
+        for (f, o) in &r.features {
+            if let Err(e) = o {
+                out.push(((id.clone(), rev.clone(), f.clone()), e.clone()));
+            }
+        }
+        if r.features
+            .iter()
+            .any(|(_, o)| o.as_ref().is_ok_and(|o| o.inserted().is_some()))
+        {
+            inserting.push((id.clone(), rev.clone()));
+        }
+    }
+    // The part asked for, then the others by name.
+    out.sort_by_key(|((id, ..), _)| id != part);
+    for (id, rev) in inserting {
+        out.extend(of_part(s, &id, &rev)?);
+    }
+    Ok(out)
+}
+
+/// [`of_model`] of what `reference` names: a part or an assembly, an
+/// occurrence (`<asm>/<path>`), or a solid of either.
+pub(crate) fn of_reference(s: &mut Session, reference: &str) -> Result<Vec<Failure>> {
+    let mut steps = reference.split('/');
+    let mut part = crate::part::part_id(steps.next().unwrap_or_default())?;
+    let mut rev = Rev::Working;
+    let steps: Vec<&str> = steps.collect();
+    let mut rest = &steps[..];
+    while !rest.is_empty() {
+        let (p, r, _) = s.node(&part, &rev)?;
+        if crate::part::part_kind(&p) != PartKind::Assembly {
+            let solid = Id::solid_key(&rest.join("/"), "feature")?;
+            return walk(s, (part, rev, Some(solid)));
+        }
+        // An instance's step, or a pattern's copy's and its seed's.
+        let placed = r.features.iter().find_map(|(f, o)| match o.as_ref().ok()? {
+            Output::Instance(x) if rest[0] == f.as_str() => {
+                Some((1, x.part.clone(), x.rev.clone()))
+            }
+            Output::Copies(c) => c
+                .copies
+                .iter()
+                .find(|x| {
+                    rest.get(1) == Some(&x.seed.as_str()) && rest[0] == Id::copy(f, &x.key).as_str()
+                })
+                .map(|x| (2, x.placed.part.clone(), x.placed.rev.clone())),
+            _ => None,
+        });
+        let Some((took, to, at)) = placed else {
+            return Ok(Vec::new());
+        };
+        (part, rev, rest) = (to, at, &rest[took..]);
+    }
+    of_model(s, &part, &rev)
+}
+
+/// The failures that say why a part doesn't build, each with those that
+/// fail only because of it: `list` is features failing in one part, in its
+/// order, each with the feature its error blames ([`blamed`]). A failure
+/// blaming one not in the list is its own reason.
+pub(crate) fn roots(list: &[(&str, Option<&str>)]) -> Vec<(usize, Vec<usize>)> {
+    let mut out: Vec<(usize, Vec<usize>)> = Vec::new();
+    // Where in `out` each feature's reason is. A feature reads only those
+    // before it.
+    let mut at: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, (feature, blames)) in list.iter().enumerate() {
+        // An inserted solid's key blames its insert.
+        let of = blames.and_then(|b| at.get(b.split('/').next().unwrap_or(b)));
+        let k = match of {
+            Some(&k) => {
+                out[k].1.push(i);
+                k
+            }
+            None => {
+                out.push((i, Vec::new()));
+                out.len() - 1
+            }
+        };
+        at.insert(feature, k);
+    }
+    out
+}
+
+/// The feature a `dependency_failed` blames.
+fn blamed(e: &Error) -> Option<&str> {
+    (e.code == Code::DependencyFailed)
+        .then(|| e.details["dependency"].as_str())
+        .flatten()
+}
+
+/// How many of the features failing because of another a warning names.
+const NAMED: usize = 5;
+
+/// `feature_failed` for an answer that shows a part as far as it built
+/// (#2255): `batch`'s code and shape, once for each feature of each part
+/// that fails for its own reason, with `dependents`, how many fail because
+/// of it and the first few; `rev` for a part not read as it is worked on.
+/// `so` says what that makes of the answer.
+pub(crate) fn warnings(failures: Vec<Failure>, so: impl Fn(&Id) -> String) -> Vec<Value> {
+    let mut seen = BTreeSet::new();
+    // Each part's, in the order the parts came.
+    let mut parts: Vec<(&Failure, Vec<(&Id, &Error)>)> = Vec::new();
+    let mut index: BTreeMap<(&Id, &Rev), usize> = BTreeMap::new();
+    for x in &failures {
+        let ((part, rev, f), e) = x;
+        if !seen.insert(&x.0) {
+            continue;
+        }
+        let k = *index.entry((part, rev)).or_insert(parts.len());
+        if k == parts.len() {
+            parts.push((x, Vec::new()));
+        }
+        parts[k].1.push((f, e));
+    }
+    let mut out = Vec::new();
+    for (((part, rev, _), _), list) in &parts {
+        let blames: Vec<_> = list.iter().map(|(f, e)| (f.as_str(), blamed(e))).collect();
+        for (i, because) in roots(&blames) {
+            let (f, e) = list[i];
+            let at = rev.label().map(|l| format!(" at {l}")).unwrap_or_default();
+            let mut w = json!({"code": "feature_failed", "part": part, "feature": f, "error": e});
+            let mut more = String::new();
+            if !because.is_empty() {
+                let n = because.len();
+                let first: Vec<&str> = because
+                    .iter()
+                    .take(NAMED)
+                    .map(|k| list[*k].0.as_str())
+                    .collect();
+                w["dependents"] = json!({"count": n, "first": first});
+                let (rest, fail) = (
+                    if n > first.len() { ", …" } else { "" },
+                    if n == 1 { "fails" } else { "fail" },
+                );
+                more = format!(
+                    " ({n} more {fail} because of it: {}{rest})",
+                    first.join(", ")
+                );
+            }
+            w["message"] = json!(format!(
+                "part {part}{at}: feature {f} fails, {}: {}{more}",
+                so(part),
+                e.message
+            ));
+            if *rev != Rev::Working {
+                w["rev"] = rev.to_json();
+            }
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// [`warnings`] of a view: what the features make isn't in it.
+pub(crate) fn unseen(failures: Vec<Failure>) -> Vec<Value> {
+    warnings(failures, |_| "so what it makes is missing here".to_owned())
+}
+
+/// Adds `more` to the warnings `answer` has.
+pub(crate) fn warn(answer: &mut Value, more: Vec<Value>) {
+    if more.is_empty() {
+        return;
+    }
+    match answer.get_mut("warnings").and_then(Value::as_array_mut) {
+        Some(list) => list.extend(more),
+        None => answer["warnings"] = json!(more),
+    }
+}
+
+fn walk(s: &mut Session, from: At) -> Result<Vec<Failure>> {
     let (mut out, mut listed) = (Vec::new(), BTreeSet::new());
     let mut seen: BTreeSet<At> = BTreeSet::from([from.clone()]);
     let mut todo = std::collections::VecDeque::from([from]);
@@ -53,7 +251,7 @@ fn walk(s: &mut Session, from: At) -> Result<Vec<(Failed, Value)>> {
             if listed.insert(at.clone())
                 && let Some((_, Err(e))) = r.features.iter().find(|(x, _)| *x == f)
             {
-                out.push((at, crate::export::failing(&part, &rev.to_json(), &f, e)));
+                out.push((at, e.clone()));
             }
         }
         for at in inserted {
@@ -120,4 +318,28 @@ fn here(p: &Part, r: &PartResult, solid: Option<&Id>) -> (Vec<Id>, BTreeSet<At>)
         .map(|(f, _)| f.clone())
         .collect();
     (failing, inserted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::roots;
+
+    #[test]
+    fn a_failure_is_counted_under_the_one_that_caused_it() {
+        let list = [
+            ("r", None),
+            ("c1", Some("r")),
+            ("x", None),
+            ("c2", Some("c1")),
+            ("y", Some("x/u1")),
+            // Blames one that isn't in the list: its own reason here.
+            ("z", Some("gone")),
+            ("c3", Some("c2")),
+        ];
+        assert_eq!(
+            roots(&list),
+            [(0, vec![1, 3, 6]), (2, vec![4]), (5, vec![])]
+        );
+        assert!(roots(&[]).is_empty());
+    }
 }

@@ -41,3 +41,9 @@ The design is document 1606 in the Coxswain planning project `ryucad-ryukei`.
 - **The evidence.** A patch member cites the run URL and the summary's first line, `e2e <product> <tag> at <sha12> — PASS`. The coxswain's "CI e2e is green" means that line says PASS for the pre-release about to be made final. A FAIL is a `bug` in the patch's milestone, then a new pre-release.
 - **What agent e2e keeps.** Fixes that change what the app's window shows or how it behaves, and drawing on real GPUs. `--smoke` draws one offscreen frame on the runner's lavapipe, paravirtual Metal or WARP, and no more.
 - **Testing.** `crates/ryueda/tests/release.rs` (`e2e_*`) checks the wiring. `scripts/test-e2e-summary.sh` and `scripts/test-e2e-skills.sh`, run in full.yml beside shellcheck, check the summary and the skills rule.
+
+## Reads of a part that doesn't all build (#2255)
+
+- **The rule.** What shows a part as far as it built answers with that, never refuses, and warns `feature_failed` of what is missing (`missing::warnings`): `inspect` (of a feature, an entity's solid, a query or the whole), `sheet` and a folded `render`. A flat and an export refuse instead (#2246, #2256): something is made from them.
+- **What counts.** `missing::of_reference`: the failing features of the part shown, of every part it inserts and, for an assembly, of every part it places, each at its revision. An answer about one solid counts only what that solid is missing.
+- **Once per reason.** One warning for each feature that fails for its own reason, in each part, however many times the part is placed. `dependents` holds how many fail because of it (`dependency_failed` blaming it, through any others) and the first five (`missing::roots`). `rebuild` and `check` list every failure.
