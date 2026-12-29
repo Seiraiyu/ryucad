@@ -512,6 +512,12 @@ enum Command {
         /// Answer the result (its description) and write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Offer the findings' fixes untested, for a faster answer on a
+        /// large sheet: it and each finding with fixes say fixes_checked:
+        /// false, and a fix may then be refused, change nothing or cost
+        /// more than it saves. What is written and the scores are the same.
+        #[arg(long, conflicts_with = "list")]
+        skip_fix_trials: bool,
         /// Draw the dry run's result into FILE (svg or png, by --format or
         /// its extension), as render draws.
         #[arg(long, value_name = "FILE", requires = "dry_run")]
@@ -8453,6 +8459,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             instructions,
             moves,
             dry_run,
+            skip_fix_trials,
             render,
             format,
             scale,
@@ -8465,6 +8472,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             instructions: instructions.clone(),
             moves: moves.clone(),
             dry_run: *dry_run,
+            skip_fix_trials: *skip_fix_trials,
             expected_revision: expect.expect.clone(),
             render: match render {
                 None => None,
