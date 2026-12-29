@@ -792,18 +792,18 @@
     "radial-engine": {
       "check": {
         "codes": {
-          "drawing_view_uncertain": 6
+          "drawing_view_uncertain": 5
         },
         "errors": 0,
-        "warnings": 6
+        "warnings": 5
       },
       "drawings": {
         "crankcase/main": {
           "annotations": {},
           "findings": {
-            "drawing_view_uncertain": 4
+            "drawing_view_uncertain": 3
           },
-          "pdf": "bdc3d1151da717147ba75762188b7476b6d4c62df0014ff61e1b9ecc0959cd2b",
+          "pdf": "dc3d5cff3422ccc72ce343c99b8dfc91f56d045df0a1143ea3ead5d7fda2b1c6",
           "scores": {
             "s1": 100
           },
@@ -813,7 +813,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 37,
-                "visible": 517
+                "visible": 506
               },
               "scale": "1:2",
               "type": "base"
@@ -822,8 +822,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 17,
-                "visible": 293
+                "uncertain": 4,
+                "visible": 286
               },
               "scale": "1:2",
               "type": "projected"
@@ -832,8 +832,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 49,
-                "visible": 462
+                "uncertain": 0,
+                "visible": 441
               },
               "scale": "1:2",
               "type": "projected"
@@ -892,7 +892,7 @@
           "findings": {
             "drawing_view_uncertain": 1
           },
-          "pdf": "21d475363a14f3f75f7f6be4db27b83809ee22abcc30821450c4f4a4f91d3193",
+          "pdf": "9319639d02319c05a3fc8c82e2592cff6167d4f2a5342550c4cab5aa8209060c",
           "scores": {
             "s1": 100
           },
@@ -911,8 +911,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 10,
-                "visible": 965
+                "uncertain": 2,
+                "visible": 952
               },
               "scale": "1:5",
               "type": "projected"
