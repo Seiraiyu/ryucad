@@ -1120,7 +1120,7 @@ pub fn between(
     let mut v = diff_with(&sa, &sb, opts, &checks)?;
     // ryupdm's files, only when something there moved: a project without
     // PDM diffs as it always has.
-    if let Some(d) = crate::pdm::diff::pdm(sa.files, sb.files, &releases) {
+    if let Some(d) = crate::pdm::diff::pdm(session.root(), sa.files, sb.files, &releases) {
         v["pdm"] = d;
     }
     // Library labels (design 629): only when a pin or the lock moved.

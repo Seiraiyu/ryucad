@@ -42,8 +42,12 @@ pub fn official(
     let (repo, releases) = super::history(session)?;
     let label = match label {
         Some(l) => l.to_owned(),
-        None => match ryupdm::state::derive_for::<crate::Eda>(&session.snapshot(), part, &releases)
-            .status
+        None => match ryupdm::state::derive_for::<crate::Eda>(
+            &session.rooted(&session.snapshot()),
+            part,
+            &releases,
+        )
+        .status
         {
             ryupdm::state::Status::Released(l)
             | ryupdm::state::Status::Modified(l)
@@ -658,10 +662,13 @@ fn design_files(
     let snap = at.session().snapshot();
     let releases = super::releases_or_none(session);
     for b in boards {
-        let label = match ryupdm::state::derive_for::<crate::Eda>(&snap, &b, &releases).status {
-            ryupdm::state::Status::Released(l) => Some(l),
-            _ => None,
-        };
+        let label =
+            match ryupdm::state::derive_for::<crate::Eda>(&session.rooted(&snap), &b, &releases)
+                .status
+            {
+                ryupdm::state::Status::Released(l) => Some(l),
+                _ => None,
+            };
         let package = if with_children && label.is_some() {
             Some(
                 build(session, &b, label.as_deref(), None, built, false)?

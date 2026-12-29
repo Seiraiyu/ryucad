@@ -16,6 +16,7 @@ pub mod content;
 pub mod diff;
 pub mod package;
 pub mod release;
+pub mod rules;
 pub mod where_used;
 
 use crate::conn::{BLOCKS, CLASSES, DESIGNS, RAILS};
@@ -154,7 +155,8 @@ pub fn releases_or_none(session: &mut Session) -> ryupdm::history::Releases {
 /// A part's state, for `props.get`: in work outside a repository.
 pub fn state_of(session: &mut Session, part: &Id) -> Value {
     let releases = releases_or_none(session);
-    ryupdm::state::derive_for::<crate::Eda>(&session.snapshot(), part, &releases).to_json()
+    ryupdm::state::derive_for::<crate::Eda>(&session.rooted(&session.snapshot()), part, &releases)
+        .to_json()
 }
 
 /// Whether `id` looks like one `name::random` drew (10 base32
@@ -302,6 +304,15 @@ impl Product for crate::Eda {
         }
     }
 
+    /// By the rule of the ryueda version the record names ([`rules`]).
+    fn judged(
+        src: &dyn Source,
+        part: &Id,
+        record: &ryupdm::record::Release,
+    ) -> Result<ryupdm::product::Judged> {
+        rules::judged(src, part, record)
+    }
+
     /// A library component's `name` (its `value`), `description` and
     /// `make_buy` (`buy`: every library component is bought), and a
     /// design's `name`, where `properties/` doesn't set them (design 629).
@@ -352,7 +363,8 @@ impl Product for crate::Eda {
 /// ryucad's `role` (52.E) isn't ryueda's yet (#1990): ryueda's BOM lines
 /// don't read it, so a part marked a reference would release unnumbered
 /// and still be listed. `props.set` refuses it and a release holds it a
-/// problem until ryueda supports references.
+/// problem until ryueda supports references. A project's own declared
+/// `role` (#2261) is neither.
 pub(crate) fn role_unsupported(part: &Id) -> Error {
     Error::new(
         Code::PropertyInvalid,

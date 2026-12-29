@@ -4,7 +4,7 @@
 //! is GPL-3.0, never committed); skipped without it, unless
 //! `RYUCAD_REQUIRE_CORPUS=1` makes a missing one fail.
 
-use ryukei::mesh::{MeshParams, tessellate_with};
+use ryukei::mesh::{MeshParams, check_mesh, tessellate_with};
 use ryukei::work::Work;
 use std::path::{Path, PathBuf};
 
@@ -48,16 +48,19 @@ fn the_switchwire_toolhead_meshes_at_two_and_a_half_microns() {
     let (body, _, _) = opened.body(k, &opts).result.unwrap();
     assert_eq!(body.faces().count(), 718);
     let params = MeshParams::new(2.5e-6, 0.5);
-    // Within a budget: 7.6 M units. Its mesh took 43 s in release on
-    // cox-worker-4 once large faces' domains went in a batch (ryukei 36.F,
-    // #1810), against 215 s before, run alternately on that box; 1,581,528
-    // triangles against 1,582,186.
+    // Within a budget: 6.3 M units. Large faces' domains go in a batch
+    // (ryukei 36.F, #1810), and boundary requests cut only the segments
+    // they ask about (38.D, #1843). Before 38.D the mesh took 7.6 M units
+    // for 1,581,528 triangles, 219,902 of them on face 480 (19,496 now),
+    // whose boundary with face 518 was cut into 196,608.
     let w = Work::default().with_budget(20_000_000);
     let m = tessellate_with(&body, &params, &w).unwrap();
-    // One face is a BadDomain fault at every chord (not #1602's).
-    assert_eq!(m.faults.len(), 1, "{:?}", m.faults);
+    // Until 38.D face 518 was a BadDomain fault here and at 10 and 20 µm
+    // (not at 100), and left the mesh open.
+    assert!(m.faults.is_empty(), "{:?}", m.faults);
+    assert_eq!(check_mesh(&body, &m), Ok(()));
     let n = m.triangles.len() as f64;
-    assert!((n / 1_582_186.0 - 1.0).abs() < 0.01, "{n} triangles");
+    assert!((n / 1_367_216.0 - 1.0).abs() < 0.01, "{n} triangles");
     // A smaller budget stops it, in the round that passes it.
     let w = Work::default().with_budget(1_000_000);
     assert!(matches!(

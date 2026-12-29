@@ -16,7 +16,7 @@
 //! declaration, a number off the pattern and two parts with one number are
 //! faults of the part: it still rebuilds, but can't be released.
 
-use crate::config::{Config, Decl, Type};
+use crate::config::{Config, Decl, LATER, Type};
 use crate::product::Product;
 use ryu_doc::error::{Code, Error, Result};
 use ryu_doc::expr::{Expr, no_parameters};
@@ -25,7 +25,8 @@ use ryu_doc::source::Source;
 use ryu_doc::units::Unit;
 use ryu_doc::units::snap_origin;
 use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const KIND: &str = "ryupdm.properties";
 /// The newest format: 2 adds `amount`, 3 `role` (ryucad 52.E). A file
@@ -36,18 +37,48 @@ pub const FORMAT: u64 = 3;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Properties {
     pub values: BTreeMap<String, Value>,
+    /// The [`LATER`] core names the project declares itself: here they mean
+    /// what it says, not what ryupdm does (#2261). Not written.
+    pub own: BTreeSet<String>,
 }
 
 impl Properties {
+    /// `values` as a project with settings `config` means them.
+    pub fn of(values: BTreeMap<String, Value>, config: &Config) -> Properties {
+        Properties {
+            values,
+            own: own(config),
+        }
+    }
+
+    /// These as a project with settings `config` means them.
+    pub fn under(&self, config: &Config) -> Cow<'_, Properties> {
+        match own(config) {
+            own if own == self.own => Cow::Borrowed(self),
+            own => Cow::Owned(Properties {
+                values: self.values.clone(),
+                own,
+            }),
+        }
+    }
+
+    /// A core property's value: `None` where the project declares the name
+    /// itself.
+    pub fn core(&self, name: &str) -> Option<&Value> {
+        self.values.get(name).filter(|_| !self.own.contains(name))
+    }
+
+    /// The file, at the lowest format holding it. A name of the project's
+    /// own needs no newer one.
     pub fn to_json(&self) -> Value {
         let mut v: Map<String, Value> = self
             .values
             .iter()
             .map(|(k, x)| (k.clone(), x.clone()))
             .collect();
-        let format = if self.values.contains_key("role") {
+        let format = if self.core("role").is_some() {
             3
-        } else if self.values.contains_key("amount") {
+        } else if self.core("amount").is_some() {
             2
         } else {
             1
@@ -73,7 +104,10 @@ impl Properties {
             .filter(|(k, _)| *k != "format" && *k != "kind")
             .map(|(k, x)| (k.clone(), x.clone()))
             .collect();
-        Ok(Properties { values })
+        Ok(Properties {
+            values,
+            ..Properties::default()
+        })
     }
 
     /// The part number, when it is set to a string.
@@ -84,7 +118,7 @@ impl Properties {
     /// It is reference geometry (`role: reference`): no BOM line, no
     /// number needed, no required property.
     pub fn reference(&self) -> bool {
-        self.values.get("role").and_then(Value::as_str) == Some("reference")
+        self.core("role").and_then(Value::as_str) == Some("reference")
     }
 
     /// The unit of measure it is counted in: `each` unless set.
@@ -94,6 +128,55 @@ impl Properties {
             .and_then(Value::as_str)
             .unwrap_or("each")
     }
+}
+
+/// The [`LATER`] core names `config` declares itself.
+fn own(config: &Config) -> BTreeSet<String> {
+    LATER
+        .iter()
+        .filter(|n| config.properties.contains_key(**n))
+        .map(|n| (*n).to_owned())
+        .collect()
+}
+
+/// Refuses taking away the project's own declaration of `name` while a part
+/// still sets it, when ryupdm has a core property of that name: its values
+/// would turn into ours (`role: reference` would leave the BOMs) (#2261).
+/// `property_invalid`, `details.parts` naming every such part.
+pub fn removable<P: Product>(src: &dyn Source, name: &str) -> Result<()> {
+    if !LATER.contains(&name) {
+        return Ok(());
+    }
+    let mut parts = Vec::new();
+    for (id, _) in P::parts(src)? {
+        // A file that doesn't read may set it.
+        if read_raw::<P>(src, &id).map_or(true, |p| p.values.contains_key(name)) {
+            parts.push(id);
+        }
+    }
+    if parts.is_empty() {
+        return Ok(());
+    }
+    let mut list: Vec<&str> = parts
+        .iter()
+        .take(DUPLICATE_LISTED)
+        .map(Id::as_str)
+        .collect();
+    let more = format!("{} more", parts.len() - list.len());
+    if parts.len() > list.len() {
+        list.push(&more);
+    }
+    Err(Error::new(
+        Code::PropertyInvalid,
+        format!(
+            "{name} is still set, or can't be read, on {}: without this project's declaration those values would take {}'s own meaning of {name}. First declare a property under another name, copy each part's value to it, and clear {name} on each part; then remove the declaration",
+            list.join(", "),
+            P::NAME,
+        ),
+    )
+    .with("property", name)
+    .with("parts", &parts)
+    .with("pointer", format!("/properties/{name}")))
 }
 
 /// The units an `amount` may be written in for each unit of measure, with
@@ -201,6 +284,19 @@ pub fn read(src: &dyn Source, part: &Id) -> Result<Properties> {
 
 /// The part's properties in a project of `P`: none when it has no file.
 pub fn read_for<P: Product>(src: &dyn Source, part: &Id) -> Result<Properties> {
+    let mut p = read_raw::<P>(src, part)?;
+    // The settings are read only for a file they could change the meaning
+    // of; settings that don't read are their own fault.
+    if LATER.iter().any(|n| p.values.contains_key(*n))
+        && let Ok(c) = Config::read_in(src, P::NAME)
+    {
+        p.own = own(&c);
+    }
+    Ok(p)
+}
+
+/// [`read_for`], whatever names the project declares itself.
+fn read_raw<P: Product>(src: &dyn Source, part: &Id) -> Result<Properties> {
     let at = P::properties_path_in(src, part);
     match crate::read_json_in(src, &at, P::NAME)? {
         None => Ok(Properties::default()),
@@ -296,6 +392,7 @@ pub fn coerce(decl: &Decl, value: Value) -> Value {
 /// Numbers shared with other parts are [`duplicates`]'.
 pub fn check(config: &Config, unit: Unit, part: &Id, props: &Properties) -> Vec<Error> {
     let mut faults = Vec::new();
+    let props = &*props.under(config);
     for (name, value) in &props.values {
         let at = format!("/{name}");
         let Some(decl) = config.decl(name) else {
@@ -323,6 +420,7 @@ pub fn check(config: &Config, unit: Unit, part: &Id, props: &Properties) -> Vec<
             continue;
         }
         if name == "amount"
+            && config.is_core(name)
             && let Some(text) = value.as_str()
             && let Err(why) = amount(text, props.uom())
         {
@@ -364,6 +462,7 @@ pub fn check(config: &Config, unit: Unit, part: &Id, props: &Properties) -> Vec<
 /// under `config`, then `amount` for a part counted in anything but
 /// `each`; none for a reference, which no BOM lists.
 pub fn missing(config: &Config, props: &Properties) -> Vec<String> {
+    let props = &*props.under(config);
     if props.reference() {
         return Vec::new();
     }
@@ -373,7 +472,7 @@ pub fn missing(config: &Config, props: &Properties) -> Vec<String> {
         .filter(|(name, decl)| decl.required && !props.values.contains_key(name))
         .map(|(name, _)| name)
         .collect();
-    if props.uom() != "each" && !props.values.contains_key("amount") {
+    if config.is_core("amount") && props.uom() != "each" && !props.values.contains_key("amount") {
         out.push("amount".to_owned());
     }
     out
@@ -452,7 +551,10 @@ impl PartProperties {
         let file = self.file.as_ref().ok()?;
         let mut values = self.defaults.clone();
         values.extend(file.values.iter().map(|(k, v)| (k.clone(), v.clone())));
-        Some(Properties { values })
+        Some(Properties {
+            values,
+            own: file.own.clone(),
+        })
     }
 
     /// Whether `name`'s value comes from the product's files, not the
@@ -505,7 +607,10 @@ impl Pdm {
         let mut parts: BTreeMap<Id, PartProperties> = parts
             .into_iter()
             .map(|id| {
-                let file = read_for::<P>(src, &id);
+                let mut file = read_raw::<P>(src, &id);
+                if let (Ok(c), Ok(p)) = (&config, &mut file) {
+                    p.own = own(c);
+                }
                 let faults = match (&config, &file) {
                     (Ok(c), Ok(p)) => check(c, unit, &id, p),
                     _ => Vec::new(),
@@ -821,13 +926,111 @@ mod tests {
             missing(&config, &props(json!({"uom": "m", "role": "reference"}))),
             Vec::<String>::new()
         );
-        // A project can't declare its own role.
-        let e = Config::from_json(&json!({
-            "format": 1, "kind": "ryupdm.config",
-            "properties": {"role": {"type": "string"}}
-        }))
-        .unwrap_err();
+    }
+
+    /// Settings declaring `name` as the project's own string.
+    #[cfg(feature = "cad")]
+    fn owning(name: &str) -> Value {
+        json!({"format": 1, "kind": "ryupdm.config", "properties": {name: {"type": "string"}}})
+    }
+
+    /// #2261: a project that declared a name before we made it core keeps
+    /// its own meaning of it. Every such name is tried.
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_projects_own_property_wins_over_a_later_core_one() {
+        for name in LATER {
+            let mut a = json!({"format": 1, "kind": KIND, "number": "1", "uom": "m"});
+            // A value neither of our properties of that name takes.
+            a[name] = json!("left bracket");
+            let (p, src) = project(&[
+                ("ryupdm.json", owning(name)),
+                ("parts/a/properties.json", a.clone()),
+            ]);
+            let pdm = Pdm::read(&src, &p);
+            assert_eq!(pdm.faults(), [], "{name}");
+            let c = pdm.config.clone().unwrap();
+            assert!(!c.is_core(name) && c.is_core("number"));
+            assert_eq!(c.decl(name).unwrap().ty, Type::String, "{name}");
+            assert!(c.decl(name).unwrap().revising, "{name}: as declared");
+            let listed = c.decls().iter().filter(|(n, _)| n == name).count();
+            assert_eq!(listed, 1, "{name}");
+            // Written as it was read, no newer format asked of old readers.
+            let file = read(&src, &id("a")).unwrap();
+            assert_eq!(file.to_json(), a, "{name}");
+            assert_eq!(pdm.parts[&id("a")].file, Ok(file.clone()), "{name}");
+            assert!(crate::lines::columns(&c, &[]).contains(&name.to_owned()));
+            // Without the declaration it is ours again, and doesn't fit.
+            assert!(!check(&Config::default(), Unit::Mm, &id("a"), &file).is_empty());
+        }
+    }
+
+    /// The words of our `role` mean nothing of ours in such a project.
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_projects_own_role_makes_no_reference() {
+        let role = json!({"format": 1, "kind": KIND, "role": "reference"});
+        let (p, src) = project(&[
+            ("ryupdm.json", owning("role")),
+            ("parts/a/properties.json", role.clone()),
+        ]);
+        let pdm = Pdm::read(&src, &p);
+        let file = pdm.parts[&id("a")].effective().unwrap();
+        assert!(!file.reference());
+        assert_eq!(missing(pdm.config.as_ref().unwrap(), &file), ["number"]);
+        // Undeclared, the same file is a reference.
+        let (_, src) = project(&[("parts/a/properties.json", role)]);
+        assert!(read(&src, &id("a")).unwrap().reference());
+    }
+
+    /// #2261: files written with our `role` (format 3), then a declaration
+    /// by hand: they read, as the project's, and a write keeps the value.
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_role_declared_over_ours_keeps_its_values() {
+        let (p, src) = project(&[
+            ("ryupdm.json", owning("role")),
+            (
+                "parts/a/properties.json",
+                json!({"format": 3, "kind": KIND, "role": "reference", "number": "1"}),
+            ),
+        ]);
+        assert_eq!(Pdm::read(&src, &p).faults(), []);
+        let mut file = read(&src, &id("a")).unwrap();
+        assert!(!file.reference());
+        file.values.insert("name".into(), json!("A"));
+        assert_eq!(
+            file.to_json(),
+            json!({"format": 1, "kind": KIND, "role": "reference", "number": "1", "name": "A"})
+        );
+    }
+
+    #[cfg(feature = "cad")]
+    #[test]
+    fn a_declaration_in_use_isnt_removed_from_over_a_core_property() {
+        use crate::cad::Cad;
+        let set = json!({"format": 1, "kind": KIND, "role": "bracket", "finish": "bare"});
+        let (_, src) = project(&[
+            ("ryupdm.json", owning("role")),
+            ("parts/a/properties.json", set.clone()),
+            (
+                "parts/b/properties.json",
+                json!({"format": 1, "kind": KIND, "number": "2"}),
+            ),
+            ("parts/c/properties.json", set),
+        ]);
+        let e = removable::<Cad>(&src, "role").unwrap_err();
         assert_eq!(e.code, Code::PropertyInvalid);
+        assert_eq!(e.details["parts"], json!(["a", "c"]));
+        assert!(e.message.contains("on a, c:"), "{}", e.message);
+        assert!(
+            e.message.contains("copy each part's value"),
+            "{}",
+            e.message
+        );
+        removable::<Cad>(&src, "amount").unwrap();
+        // No core property has the name: it goes as it always did.
+        removable::<Cad>(&src, "finish").unwrap();
     }
 
     #[cfg(feature = "cad")]

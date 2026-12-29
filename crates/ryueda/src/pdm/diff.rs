@@ -3,6 +3,7 @@
 //! ryucad's `diff` gives them.
 
 use super::{NAME, PDM_CONFIG, PROPERTIES, RELEASES};
+use crate::source::Rooted;
 use ryu_session::fresh::Files;
 use ryupdm::config::Config;
 use ryupdm::history::Releases;
@@ -18,7 +19,7 @@ fn json_at(files: &Files, path: &str) -> Option<Value> {
 /// defaults filled in) and `parts` (each part's properties changed, with
 /// whether they are revising, records added, removed or changed, and its
 /// state on each side when they differ, read against `releases`).
-pub fn pdm(from: &Files, to: &Files, releases: &Releases) -> Option<Value> {
+pub fn pdm(root: &std::path::Path, from: &Files, to: &Files, releases: &Releases) -> Option<Value> {
     let settings = |f: &Files| match Config::read_in(f, NAME) {
         Ok(c) => Some(c.to_json()),
         Err(_) => json_at(f, PDM_CONFIG),
@@ -56,7 +57,7 @@ pub fn pdm(from: &Files, to: &Files, releases: &Releases) -> Option<Value> {
         .collect();
     let mut out = Map::new();
     for part in parts {
-        if let Some(v) = part_pdm(from, to, &part, &config, releases) {
+        if let Some(v) = part_pdm(root, from, to, &part, &config, releases) {
             out.insert(part, v);
         }
     }
@@ -72,6 +73,7 @@ pub fn pdm(from: &Files, to: &Files, releases: &Releases) -> Option<Value> {
 /// `added`, `removed` or `changed` (`{label, kind}`), and the part's
 /// release state on each side when they differ.
 fn part_pdm(
+    root: &std::path::Path,
     from: &Files,
     to: &Files,
     part: &str,
@@ -126,8 +128,11 @@ fn part_pdm(
         }
     }
     let state = crate::id::Id::parse(part, "part").ok().and_then(|id| {
-        let a = ryupdm::state::derive_for::<crate::Eda>(from, &id, releases).text();
-        let b = ryupdm::state::derive_for::<crate::Eda>(to, &id, releases).text();
+        let a =
+            ryupdm::state::derive_for::<crate::Eda>(&Rooted { root, files: from }, &id, releases)
+                .text();
+        let b = ryupdm::state::derive_for::<crate::Eda>(&Rooted { root, files: to }, &id, releases)
+            .text();
         (a != b).then(|| json!({"from": a, "to": b}))
     });
     if properties.is_empty()
@@ -299,7 +304,12 @@ mod tests {
     fn the_block_says_what_moved_in_settings_properties_and_records() {
         let a = board(ProjectKind::Design);
         assert_eq!(
-            pdm(&files(a.clone()), &files(a.clone()), &Default::default()),
+            pdm(
+                std::path::Path::new("/p"),
+                &files(a.clone()),
+                &files(a.clone()),
+                &Default::default()
+            ),
             None
         );
         let mut b = a.clone();
@@ -311,7 +321,13 @@ mod tests {
             "properties/d.json".into(),
             b"{\"format\": 1, \"kind\": \"ryupdm.properties\", \"number\": \"1\"}\n".to_vec(),
         );
-        let v = pdm(&files(a), &files(b), &Default::default()).unwrap();
+        let v = pdm(
+            std::path::Path::new("/p"),
+            &files(a),
+            &files(b),
+            &Default::default(),
+        )
+        .unwrap();
         assert_eq!(v["changes"][0]["key"], "revisions", "{v}");
         assert_eq!(v["parts"]["d"]["properties"]["number"]["to"], "1", "{v}");
         assert_eq!(v["parts"]["d"]["properties"]["number"]["revising"], true);

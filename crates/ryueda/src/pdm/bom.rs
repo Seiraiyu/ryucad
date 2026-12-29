@@ -535,11 +535,19 @@ fn board_lines(
                 .as_ref()
                 .map(|f| f.name.clone())
                 .unwrap_or_default();
-            let revision =
-                match ryupdm::state::derive_for::<crate::Eda>(files, &part, releases).status {
-                    ryupdm::state::Status::Released(l) => l,
-                    _ => "working".to_owned(),
-                };
+            let revision = match ryupdm::state::derive_for::<crate::Eda>(
+                &crate::source::Rooted {
+                    root: &p.root,
+                    files,
+                },
+                &part,
+                releases,
+            )
+            .status
+            {
+                ryupdm::state::Status::Released(l) => l,
+                _ => "working".to_owned(),
+            };
             let mut line = Line {
                 key: format!("board/{id}"),
                 part: format!("board/{id}"),

@@ -58,7 +58,10 @@ pub fn properties(item: &Item) -> Properties {
     if let Some(u) = &item.unit {
         values.insert("uom".into(), Value::from(u.clone()));
     }
-    Properties { values }
+    Properties {
+        values,
+        ..Properties::default()
+    }
 }
 
 /// The content an item's release names: its file without provenance,
@@ -140,7 +143,10 @@ pub fn document_properties(d: &crate::document::Document) -> Properties {
     if let Some(x) = &d.description {
         values.insert("description".into(), Value::from(x.clone()));
     }
-    Properties { values }
+    Properties {
+        values,
+        ..Properties::default()
+    }
 }
 
 /// The content a document's release names (`ryuplm.document.1`): its
