@@ -7,7 +7,7 @@
 
 use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
-use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, text_shape};
+use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_places, text_shape};
 
 /// Lines of a text are 5/3 of a character height apart: GB-CART256K-A's
 /// designer's own silkscreen Gerber has its two-line board text's
@@ -61,22 +61,19 @@ pub fn centred(
     let f = builtin_font();
     let (plain, bars) = overbars(string);
     let string = plain.as_str();
-    let n = string.chars().count() as i128;
-    if n == 0 {
-        return Ok(Shape::default());
-    }
     let [w, h] = size_nm;
-    // Each character advances (width + offset) scaled to w; the last has
-    // no offset after it.
-    let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
-    let drawn = i128::from(drawn_width(string, w));
+    let places = char_places(string, f, w);
+    let Some(last) = places.last() else {
+        return Ok(Shape::default());
+    };
+    let drawn = last.right;
     let turn = Place {
         at: Point::new(at[0], at[1]),
         rot: Mdeg::new(rotation_mdeg),
         mirror: mirrored,
         scale: None,
     };
-    let origin = turn.point(Point::new(-(drawn / 2) as i64, -h / 2));
+    let origin = turn.point(Point::new(-(drawn / 2), -h / 2));
     let text = Text {
         font: BUILTIN_FONT.into(),
         place: Place { at: origin, ..turn },
@@ -86,13 +83,13 @@ pub fn centred(
         string: string.to_owned(),
     };
     let mut shape = text_shape(&text, f)?;
-    // Each bar over its characters' boxes, a fifth of a height above them,
+    // Each bar over its characters' ink, a fifth of a height above them,
     // drawn with the text's line width.
     for (a, z) in bars {
-        let x0 = advance * a as i128 - drawn / 2;
-        let x1 = advance * (z as i128 - 1) + i128::from(w) - drawn / 2;
+        let x0 = places[a].left - drawn / 2;
+        let x1 = places[z - 1].right - drawn / 2;
         let y = h / 2 + h / 5;
-        let p = |x: i128| turn.point(Point::new(x as i64, y));
+        let p = |x: i64| turn.point(Point::new(x, y));
         shape.parts.push(ryu_board::shape::Part {
             polarity: ryu_board::model::Polarity::Positive,
             piece: ryu_board::shape::Piece::Stroke(ryu_board::geom::Stroke {
@@ -138,38 +135,20 @@ fn overbars(text: &str) -> (String, Vec<(usize, usize)>) {
 /// longest line's width and every line's height with the pitch between
 /// them (markup taken out).
 pub fn drawn_size(string: &str, size_nm: [i64; 2]) -> [i64; 2] {
-    let f = builtin_font();
     let [w, h] = size_nm;
-    let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
     let lines: Vec<&str> = string.split('\n').collect();
-    let width = lines
-        .iter()
-        .map(|l| {
-            let n = overbars(l).0.chars().count() as i128;
-            if n == 0 {
-                0
-            } else {
-                advance * (n - 1) + i128::from(w)
-            }
-        })
-        .max()
-        .unwrap_or(0);
+    let width = lines.iter().map(|l| drawn_width(l, w)).max().unwrap_or(0);
     let pitch = h * LINE_PITCH.0 / LINE_PITCH.1;
-    [width as i64, h + (lines.len() as i64 - 1) * pitch]
+    [width, h + (lines.len() as i64 - 1) * pitch]
 }
 
-/// How long `string` is drawn at character width `w`: each character
-/// advances (width + offset) scaled to `w`, the last without its offset
-/// (KiCad's overbar markup left out, as `centred` draws it).
+/// How long `string` is drawn at character width `w`: where its last
+/// character's ink ends, from the first's (KiCad's overbar markup left
+/// out, as `centred` draws it).
 pub fn drawn_width(string: &str, w: i64) -> i64 {
-    let f = builtin_font();
-    let (plain, _) = overbars(string);
-    let n = plain.chars().count() as i128;
-    if n == 0 {
-        return 0;
-    }
-    let advance = i128::from(f.width + f.offset) * i128::from(w) / i128::from(f.width);
-    (advance * (n - 1) + i128::from(w)) as i64
+    char_places(&overbars(string).0, builtin_font(), w)
+        .last()
+        .map_or(0, |c| c.right)
 }
 
 /// Where a string whose box's corner is `corner` is centred (#1685):
@@ -361,6 +340,35 @@ mod tests {
         for literal in ["A~B", "A~{B"] {
             let t = centred(literal, [0, 0], 0, size, 150_000, false).unwrap();
             assert!(t.bounds().unwrap().max.y <= ab.max.y, "{literal}");
+        }
+    }
+
+    /// #2190: a bar lies over its own characters' ink and no other's,
+    /// wide ones and narrow.
+    #[test]
+    fn an_overbar_covers_its_own_characters() {
+        let w = 800_000;
+        for (text, plain, a, z) in [
+            ("I~{1.W}I", "I1.WI", 1, 4),
+            ("~{W}ii", "Wii", 0, 1),
+            ("ii~{l1}", "iil1", 2, 4),
+        ] {
+            let bar = centred(text, [0, 0], 0, [w, w], 100, false).unwrap();
+            let bar = Shape {
+                parts: vec![bar.parts.last().unwrap().clone()],
+                ..Shape::default()
+            };
+            let b = bar.bounds().unwrap();
+            let at = char_places(plain, builtin_font(), w);
+            let half = drawn_width(text, w) / 2;
+            assert_eq!(drawn_width(text, w), at.last().unwrap().right, "{text}");
+            assert_eq!(
+                (b.min.x + 50, b.max.x - 50),
+                (at[a].left - half, at[z - 1].right - half),
+                "{text}"
+            );
+            assert!(a == 0 || at[a - 1].right < at[a].left);
+            assert!(z == at.len() || at[z - 1].right < at[z].left);
         }
     }
 
