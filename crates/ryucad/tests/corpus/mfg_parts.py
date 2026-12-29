@@ -97,13 +97,14 @@ def reach(p, part, undercut, deep, radius):
     pocket(p, b, "pocket", (22, 10, 30 - deep), (36, 30, 30), radius)
 
 
-def wall(p, part, rib, pin, wedge, long):
+def wall(p, part, rib, pin, wedge):
+    """`wedge` is the wedge's corners: its sharpest edge is its `edge_angle`."""
     b = p.part(part)
     p.add(b, "box", "body", {"x": 40, "y": 40, "z": 5})
     p.add(b, "box", "rib", {"x": 20, "y": rib, "z": 10}, ((5, 8, 5), Z, X), operation="join")
     p.add(b, "cylinder", "pin", {"radius": pin / 2, "height": 5}, ((32, 8, 5), Z, X),
           operation="join")
-    p.sketch(b, polygon([(0, 0), (long, 0), (long, long * math.tan(math.radians(wedge)))]),
+    p.sketch(b, polygon(wedge),
              fid="wedge-shape", place=((5, 20, 5), Z, X))
     p.add(b, "extrude", "wedge", sketch="wedge-shape", length="10 mm", operation="join")
     rim = p.edges(b, "body", lambda e: line_edge(e, "x")
@@ -115,12 +116,16 @@ def wall(p, part, rib, pin, wedge, long):
 def printed(p, part, overhang, vent):
     b = p.part(part)
     rise = 10 * math.tan(math.radians(overhang))
+    # Every other face that looks down is steep enough to print: the
+    # cavity's roof is a gable at 60 degrees, and the vent runs straight down.
     p.sketch(b, polygon([(0, 0), (20, 0), (20, 10), (30, 10 + rise), (30, 30), (0, 30)]),
              fid="side", place=((0, 20, 0), (0, -1, 0), X))
     p.add(b, "extrude", "body", sketch="side", length="20 mm")
-    box_cut(p, b, "cavity", (5, 5, 10), (15, 15, 20))
+    p.sketch(b, polygon([(5, 10), (15, 10), (15, 15), (10, 15 + 5 * math.tan(math.radians(60))), (5, 15)]),
+             fid="cavity-side", place=((0, 15, 0), (0, -1, 0), X))
+    p.add(b, "extrude", "cavity", sketch="cavity-side", length="10 mm", operation="cut")
     if vent:
-        p.add(b, "cylinder", "vent", {"radius": 2.5, "height": 7}, ((-1, 10, 15), X, Y),
+        p.add(b, "cylinder", "vent", {"radius": 2.5, "height": 12}, ((10, 10, -1), Z, X),
               operation="cut")
 
 
@@ -132,8 +137,8 @@ def build(p):
     block(p, "block-good", 4, 4, 5, 20, {"bottom": "118 deg"}, 4)
     reach(p, "reach-bad", True, 25, 1.5)
     reach(p, "reach-good", False, 8, 2)
-    wall(p, "wall-bad", 0.4, 0.6, 10, 12)
-    wall(p, "wall-good", 2, 4, 60, 4)
+    wall(p, "wall-bad", 0.4, 0.6, [(0, 0), (12, 0), (12, 12 * math.tan(math.radians(10)))])
+    wall(p, "wall-good", 2, 4, [(0, 0), (4, 0), (2, 2 * math.sqrt(3))])
     printed(p, "print-bad", 30, False)
     printed(p, "print-good", 60, True)
 

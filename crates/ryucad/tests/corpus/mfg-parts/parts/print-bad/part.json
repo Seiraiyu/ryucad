@@ -2,6 +2,7 @@
   "features": [
     "side",
     "body",
+    "cavity-side",
     "cavity"
   ],
   "format": 1,

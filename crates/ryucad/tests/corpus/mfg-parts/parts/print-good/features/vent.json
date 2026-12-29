@@ -3,24 +3,24 @@
   "kind": "ryucad.feature",
   "operation": "cut",
   "params": {
-    "height": "7 mm",
+    "height": "12 mm",
     "radius": "2.5 mm"
   },
   "placement": {
     "origin": [
-      "-1 mm",
       "10 mm",
-      "15 mm"
+      "10 mm",
+      "-1 mm"
     ],
     "x": [
-      0,
       1,
+      0,
       0
     ],
     "z": [
-      1,
       0,
-      0
+      0,
+      1
     ]
   },
   "targets": [

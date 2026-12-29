@@ -1,6 +1,6 @@
 {
   "kind": "ryumfg.truth",
-  "note": "What each part of mfg-parts measures, by arithmetic from mfg_parts.py's sizes. A row with no value is a decoy: a feature a careless check would report.",
+  "note": "What each part of mfg-parts measures, by arithmetic from mfg_parts.py's sizes. A row with no value is a decoy: a feature a careless check would report. `edge_angle` is the sharpest edge of the feature. In the print parts, a face that looks down and has no row is steeper than 45 degrees or lies on the bed.",
   "parts": {
     "block-bad": [
       {

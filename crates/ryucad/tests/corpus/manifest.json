@@ -665,16 +665,16 @@
         "print-bad": {
           "dependency_failed": 0,
           "failed": {},
-          "features": 3,
+          "features": 4,
           "kind": "part",
           "solids": {
             "body": {
               "counts": {
-                "edges": 30,
-                "faces": 14,
-                "vertices": 20
+                "edges": 33,
+                "faces": 15,
+                "vertices": 22
               },
-              "hash": "c8556f24246ddc7809e7bd8b5397aa29",
+              "hash": "4ef94ce21606b5d347072160a9d7af34",
               "shown": "cavity"
             }
           }
@@ -682,16 +682,16 @@
         "print-good": {
           "dependency_failed": 0,
           "failed": {},
-          "features": 4,
+          "features": 5,
           "kind": "part",
           "solids": {
             "body": {
               "counts": {
-                "edges": 32,
-                "faces": 15,
-                "vertices": 22
+                "edges": 35,
+                "faces": 16,
+                "vertices": 24
               },
-              "hash": "3eed5260167acc8265b9b6dcd7d6db56",
+              "hash": "9f8335284f63baf8d64b2ed1b0c4e9ad",
               "shown": "vent"
             }
           }
@@ -793,7 +793,7 @@
                 "faces": 18,
                 "vertices": 26
               },
-              "hash": "994a6ae65d39ac616cee85f927f8c3a4",
+              "hash": "f3e47a6181681b93d09c66f505b0f16e",
               "shown": "rim"
             }
           }
