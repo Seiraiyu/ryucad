@@ -67,7 +67,7 @@ pub use form::{
 pub use pattern::{BendLine, FlatPattern, PatternLoop, PatternSegment, redraw, redraw_with};
 pub use recognize::{recognize, recognize_with};
 pub use refold::refold;
-pub use unfold::unfold;
+pub use unfold::{blocked_ends, unfold};
 
 use crate::geom::{Frame, Plane, Rigid};
 use crate::name::{Journal, Name};

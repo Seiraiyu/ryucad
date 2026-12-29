@@ -92,6 +92,18 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 - **What holds it.** `crates/ryu-doc/tests/release_only.rs` checks that every crate is in exactly one debug part on each platform, and every release suite step in exactly one part on each, that macOS's two jobs keep their order and nothing can skip the first, and that it can read every matrix line. `ci.yml`'s clippy job runs `scripts/gate-test-list.py features`, which asks cargo for each part's features and fails if a crate has fewer than in the whole workspace, or if it can't read a matrix line.
 - **Changing the split.** Edit the matrix lines, run `python3 scripts/gate-test-list.py features`, then compare the tests themselves: `gate-test-list.py list --workspace > whole`, `list <a part's selection> > part1` for each part, and `compare whole part1 part2 …`. It names every test that is lost, or run twice. The lists build every test, so make them on each platform the split changes: some tests exist on only one.
 
+## No commit gated twice (decided in ryucad phase 58.C)
+
+- **The rule.** A tag doesn't run `full.yml` when the newest finished gate at the same commit passed it whole: any release workflow's run, or one of `nightly.yml` started by hand. Every `full tests / …` job of that run must have succeeded in its latest attempt; the rest of the run may be red. `scripts/full-gate-passed.py ask` decides, in each release's "full tests needed?" job.
+- **The newest gate decides**, by when its full tests ended, so a red gate after a green one runs the tests again. A run that is still going, skipped its gate, or was cancelled by somebody before any of its `full tests` jobs failed or timed out says nothing, and the next older one is asked.
+- **A timeout looks like a cancel.** GitHub calls a job past its time limit cancelled, and sometimes its run too (run 48005531778). Only the job's annotations tell them apart, so the gate job reads them (`checks: read`), and a cancelled job counts as red unless they say somebody cancelled the run.
+- **The same `full.yml`.** GitHub records the commit of the `full.yml` a run called (`referenced_workflows`), and it must be this one. Comparing the file with itself at one commit would always agree.
+- **When unsure, the tests run:** an API error, a page missing, an answer of another shape. A gate still running at the same commit isn't waited for. There is no age limit.
+- **A run started by hand always runs them** (Q2581): someone asked for it, often to look for a flaky test.
+- **It is plain to see.** The run's page and summary say "Full tests NOT run here" and link the run that ran them, never one that skipped them; "full tests" shows as skipped, never as passed.
+- **Held by** `release_only.rs`: the four releases' `gate`, `full` and `publish` conditions are the same text, and the script's `WORKFLOWS` is every workflow that calls `full.yml`. `GH_REPO=Seiraiyu/ryucad python3 scripts/full-gate-passed.py replay 2026-12-01` says what it would have answered for each recorded run: in December 2026, seven more gates skipped, and none of the 59 red or cancelled runs taken for a pass.
+- **Packages** are installed by `scripts/apt-install.sh` in every workflow (#2234); `release_only.rs` refuses an `apt-get install` of a workflow's own.
+
 ## The build's cost measured (decided in ryucad phase 51.F)
 
 - **The split was measured, not built.** Splitting Windows' build into a cad half and an eda half (`scripts/ci-split.py`, on the never-merged probe branch `cox/ryucad-51f-probe`) took 1,811 s and 1,613 s cold, against 1,713 s for the workspace (run 50710176575).
