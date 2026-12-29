@@ -224,3 +224,8 @@ The design is document 1524 (ryucad 52, Reference parts) in the Coxswain plannin
 - **BOMs.** `ryupdm::bom::tree` sets an assembly's reference children aside in `Row::references`, never expanded, so the indented and flat BOMs, their CSVs, `bom diff`, BOM findings and ryuplm's representation lines (`reps::cad_lines`, depth 1) leave them out; ryuplm's joined BOM never reports them `bom_unlinked`. `bom::references` totals them over every path (`bom.get`'s `references`: `[{part, rev, count, project?, dependency?}]`, in every answer and so in a release package's `bom/bom.json`). The root is never set aside: a reference's own BOM is itself.
 - **Releases.** A reference is released with its assembly as any part is: an assembly releases only releases, and a package's manifest still lists it among `children`, since its geometry is the assembly's.
 - **Not here.** An instance-level flag (every case in both issues is a part only used as reference) and ryueda's BOM lines (`lines.rs`).
+
+## Records judged by their own rule (decided in ryueda-release 4p1, #2266)
+
+- `Product::judged(src, part, record)` is a part's content hash by the rule the official `record` was written under, today's (`content`) by default. A product whose content hash changes for files already released overrides it, or every record it ever wrote turns to `release_hash_mismatch`. ryueda's are in `ryueda::pdm::rules` (ryueda-pdm.md); ryucad's and ryuplm's hashes have only gained pieces for files older versions didn't have.
+- Only official records: the check reads each from its official blob, a state uses it while the file is that blob (`record::is_blob`), and neither in a shallow clone's oldest commit. Proposals are always judged by today's rule.

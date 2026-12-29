@@ -266,8 +266,28 @@ pub fn of_for<P: Product>(
             changes: Vec::new(),
         };
     }
-    let changes = match (P::content(src, part), props::read_for::<P>(src, part)) {
-        (Ok(content), Ok(p)) => release.changes(&content, config, &p),
+    // By the rule the official record was written under (#2266); today's
+    // when this file isn't the official record, or a shallow clone can't
+    // say that it is.
+    let old_rule = releases
+        .official
+        .get(&latest.path)
+        .is_some_and(|o| !o.shallow && crate::record::is_blob(&latest.bytes, o.blob));
+    let judged = if old_rule {
+        P::judged(src, part, release)
+    } else {
+        P::content(src, part).map(crate::product::Judged::today)
+    };
+    let changes = match (judged, props::read_for::<P>(src, part)) {
+        (Ok(j), Ok(p)) => {
+            let mut c = release.changes(&j.content, config, &p);
+            // What the old rule left out was never released: the part is
+            // work towards its next revision, or it could never have one.
+            if j.left_out && c.first().is_none_or(|x| x != "content") {
+                c.insert(0, "content".to_owned());
+            }
+            c
+        }
         // A part that can't be read isn't what was released.
         _ => vec!["content".to_owned()],
     };

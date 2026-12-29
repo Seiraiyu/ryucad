@@ -81,6 +81,28 @@ impl PartKind {
     }
 }
 
+/// A part as a release record saw it ([`Product::judged`]): what the
+/// record's `content` is compared with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Judged {
+    /// The part's content hash, by the rule the record was written under.
+    pub content: String,
+    /// The part holds something that rule left out (a ryueda 0.2.0
+    /// design's boards): the record never covered it. A matching record is
+    /// sound, but the part isn't wholly what was released.
+    pub left_out: bool,
+}
+
+impl Judged {
+    /// By today's rule, which leaves nothing out.
+    pub fn today(content: String) -> Judged {
+        Judged {
+            content,
+            left_out: false,
+        }
+    }
+}
+
 /// A product whose projects ryupdm manages.
 pub trait Product: ryu_git::Layout {
     /// The folders below the project holding its parts' files, which a
@@ -113,6 +135,18 @@ pub trait Product: ryu_git::Layout {
     /// `part`'s content hash: what a release record says was released.
     /// A part that can't be read has none, the error saying which file.
     fn content(src: &dyn Source, part: &Id) -> Result<String>;
+
+    /// `part`'s content hash by the rule the official release `record` was
+    /// written under, when the product's rule has changed since (ryueda,
+    /// #2266); today's ([`Product::content`]) by default. One rule only:
+    /// the one the record's build used, or today's when the record can't
+    /// say which. Trying others until one matched would let a changed
+    /// record choose its judge. Only for records official on the release
+    /// branch: a proposal is always judged by today's rule.
+    fn judged(src: &dyn Source, part: &Id, record: &crate::record::Release) -> Result<Judged> {
+        let _ = record;
+        Self::content(src, part).map(Judged::today)
+    }
 
     /// What the manifest (as `read_json` read it) says; `None` when it
     /// doesn't read as the product's manifest.

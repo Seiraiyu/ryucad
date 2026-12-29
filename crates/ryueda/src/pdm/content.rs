@@ -1,6 +1,7 @@
 //! The `ryueda.content.1` hash of a design or a library component
 //! (design 629): what a release record says was released.
 
+use super::rules::{self, Rule};
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::libcomp::{LibComp, LibRef};
@@ -11,23 +12,29 @@ use crate::source::Source;
 pub const TAG: &str = "ryueda.content.1";
 
 /// BLAKE3 over length-prefixed pieces, as design 44's hash is built.
-pub(crate) struct Pieces(blake3::Hasher);
+pub(crate) struct Pieces {
+    hasher: blake3::Hasher,
+    rule: &'static Rule,
+    /// A file hashed is of a kind or a format the rule's versions don't
+    /// read, so none of them hashed it.
+    too_new: bool,
+}
 
 impl Pieces {
-    pub(crate) fn new() -> Pieces {
-        Pieces::with(TAG)
-    }
-
-    /// Pieces starting with `tag`.
-    pub(crate) fn with(tag: &str) -> Pieces {
-        let mut p = Pieces(blake3::Hasher::new());
+    /// Pieces starting with `tag`, hashed by `rule`.
+    pub(crate) fn with(tag: &str, rule: &'static Rule) -> Pieces {
+        let mut p = Pieces {
+            hasher: blake3::Hasher::new(),
+            rule,
+            too_new: false,
+        };
         p.piece(tag.as_bytes());
         p
     }
 
     pub(crate) fn piece(&mut self, b: &[u8]) {
-        self.0.update(&(b.len() as u64).to_le_bytes());
-        self.0.update(b);
+        self.hasher.update(&(b.len() as u64).to_le_bytes());
+        self.hasher.update(b);
     }
 
     /// The file at `path` as two pieces, its path and its bytes; `false`
@@ -37,6 +44,7 @@ impl Pieces {
             Some(b) => {
                 self.piece(path.as_bytes());
                 self.piece(&b);
+                self.too_new |= !self.rule.reads(&b);
                 Ok(true)
             }
             None => Ok(false),
@@ -52,9 +60,20 @@ impl Pieces {
         }
     }
 
-    pub(crate) fn finish(self) -> String {
-        self.0.finalize().to_hex().to_string()
+    pub(crate) fn finish(self) -> Hashed {
+        Hashed {
+            hash: self.hasher.finalize().to_hex().to_string(),
+            too_new: self.too_new,
+        }
     }
+}
+
+/// A content hash by some rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Hashed {
+    pub(crate) hash: String,
+    /// It covers a file no version of that rule could read.
+    pub(crate) too_new: bool,
 }
 
 /// Where a library object of this project lives.
@@ -107,6 +126,9 @@ pub(crate) fn objects(h: &mut Pieces, src: &dyn Source, id: &Id, c: &LibComp) ->
             src,
             &object_path(crate::library::FOOTPRINTS, local(&u.footprint, &what)?),
         )?;
+    }
+    if !h.rule.sims {
+        return Ok(());
     }
     if let Some(m) = c.sim.as_ref().and_then(|s| s.model.as_ref()) {
         for path in spice_files(src, &m.file)? {
@@ -165,8 +187,13 @@ pub(crate) fn spice_files(src: &dyn Source, file: &str) -> Result<Vec<String>> {
 /// pieces are the tag, the default unit, then the part's files, each as
 /// its path and its bytes.
 pub fn hash(src: &dyn Source, part: &Id) -> Result<String> {
+    hash_by(src, part, rules::today()).map(|h| h.hash)
+}
+
+/// [`hash`] by `rule`.
+pub(crate) fn hash_by(src: &dyn Source, part: &Id, rule: &'static Rule) -> Result<Hashed> {
     let m = crate::pdm::manifest(src)?;
-    let mut h = Pieces::new();
+    let mut h = Pieces::with(TAG, rule);
     h.piece(
         serde_json::to_string(&m.default_unit)
             .expect("a unit")
@@ -193,8 +220,13 @@ pub const BOARD_TAG: &str = "ryueda.board-content.1";
 /// order first placed: what its shapes and its fabrication read. A design
 /// that doesn't flatten gives that error.
 pub fn board_hash(src: &dyn Source, id: &Id) -> Result<String> {
+    board_hash_by(src, id, rules::today()).map(|h| h.hash)
+}
+
+/// [`board_hash`] by `rule`.
+pub(crate) fn board_hash_by(src: &dyn Source, id: &Id, rule: &'static Rule) -> Result<Hashed> {
     let m = crate::pdm::manifest(src)?;
-    let mut h = Pieces::with(BOARD_TAG);
+    let mut h = Pieces::with(BOARD_TAG, rule);
     h.piece(
         serde_json::to_string(&m.default_unit)
             .expect("a unit")
@@ -228,11 +260,9 @@ pub fn board_hash(src: &dyn Source, id: &Id) -> Result<String> {
         .get(&bid)
         .ok_or_else(|| Error::new(Code::NotFound, format!("no board {id}")).with("part", id))?;
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
-    let preset = crate::board::preset::resolve(&p, &file.preset)
-        .unwrap_or_else(|| std::sync::Arc::new(crate::board::preset::DEFAULT.clone()));
-    h.piece(
-        crate::canonical::to_string(&serde_json::to_value(&*preset).expect("a preset")).as_bytes(),
-    );
+    // Never the built-in presets' constants: they change between versions,
+    // and what a released board was hashed with may not (#2266).
+    h.piece(rule.preset(&p.presets, &file.preset).as_bytes());
     let (_, occs) = crate::board::occ::occurrences(&p, &file.design)?;
     let mut footprints: Vec<(&str, Option<&crate::footprint::Footprint>)> = Vec::new();
     for o in &occs {
@@ -252,10 +282,14 @@ pub fn board_hash(src: &dyn Source, id: &Id) -> Result<String> {
     for (r, f) in footprints {
         h.piece(r.as_bytes());
         match f {
-            Some(f) => h.piece(
-                crate::canonical::to_string(&serde_json::to_value(f).expect("a footprint"))
-                    .as_bytes(),
-            ),
+            Some(f) => {
+                h.piece(
+                    crate::canonical::to_string(&serde_json::to_value(f).expect("a footprint"))
+                        .as_bytes(),
+                );
+                h.too_new |=
+                    !rule.reads_format(crate::footprint::KIND, crate::footprint::format_of(f));
+            }
             None => h.piece(b"-"),
         }
     }
@@ -432,62 +466,73 @@ fn design(h: &mut Pieces, src: &dyn Source, m: &Manifest, part: &Id) -> Result<(
     }
     // Each board whose design is this one, in board ID order (design
     // 1035, plan 14.D): a design without boards keeps its hash.
-    if src.is_dir(crate::board::BOARDS)? {
-        let mut boards: Vec<Id> = Vec::new();
-        for (name, kind) in src.list(crate::board::BOARDS)? {
-            if kind != crate::source::Kind::Dir {
-                continue;
-            }
-            let at = format!(
-                "{}/{name}/{}",
-                crate::board::BOARDS,
-                crate::board::BOARD_FILE
-            );
-            let Some(bytes) = src.read(&at)? else {
-                continue;
-            };
-            let names_it = serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .is_some_and(|v| v["design"].as_str() == Some(part.as_str()));
-            if names_it && let Ok(id) = Id::parse(&name, "part") {
-                boards.push(id);
-            }
-        }
-        boards.sort();
-        for b in boards {
+    if h.rule.boards {
+        for b in boards_of(src, part)? {
             h.piece(b"board");
             h.piece(b.as_str().as_bytes());
-            h.piece(board_hash(src, &b)?.as_bytes());
+            let board = board_hash_by(src, &b, h.rule)?;
+            h.piece(board.hash.as_bytes());
+            h.too_new |= board.too_new;
         }
     }
     // Each testbench whose design is this one, by path (design 1144,
     // 12.C, Q3): a changed testbench is a new revision of its design,
     // and a design without testbenches keeps its hash.
-    let sims = crate::sim::bench::SIMS;
-    if src.is_dir(sims)? {
-        let mut paths: Vec<String> = Vec::new();
-        for (name, kind) in src.list(sims)? {
-            if kind != crate::source::Kind::File || !name.ends_with(".json") {
-                continue;
-            }
-            let at = format!("{sims}/{name}");
-            let Some(bytes) = src.read(&at)? else {
-                continue;
-            };
-            let names_it = serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .is_some_and(|v| v["design"].as_str() == Some(part.as_str()));
-            if names_it {
-                paths.push(at);
-            }
-        }
-        paths.sort();
-        for at in paths {
+    if h.rule.sims {
+        for at in sims_of(src, part)? {
             h.piece(b"sim");
             h.needed(src, &at)?;
         }
     }
     Ok(())
+}
+
+/// Whether the JSON file `bytes` names `part` as its `design`.
+fn names_design(bytes: &[u8], part: &Id) -> bool {
+    serde_json::from_slice::<serde_json::Value>(bytes)
+        .ok()
+        .is_some_and(|v| v["design"].as_str() == Some(part.as_str()))
+}
+
+/// The boards whose design is `part`, in ID order.
+pub(crate) fn boards_of(src: &dyn Source, part: &Id) -> Result<Vec<Id>> {
+    use crate::board::{BOARD_FILE, BOARDS};
+    let mut out: Vec<Id> = Vec::new();
+    if !src.is_dir(BOARDS)? {
+        return Ok(out);
+    }
+    for (name, kind) in src.list(BOARDS)? {
+        if kind == crate::source::Kind::Dir
+            && let Some(bytes) = src.read(&format!("{BOARDS}/{name}/{BOARD_FILE}"))?
+            && names_design(&bytes, part)
+            && let Ok(id) = Id::parse(&name, "part")
+        {
+            out.push(id);
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The testbenches whose design is `part`, as paths, sorted.
+pub(crate) fn sims_of(src: &dyn Source, part: &Id) -> Result<Vec<String>> {
+    let sims = crate::sim::bench::SIMS;
+    let mut out: Vec<String> = Vec::new();
+    if !src.is_dir(sims)? {
+        return Ok(out);
+    }
+    for (name, kind) in src.list(sims)? {
+        let at = format!("{sims}/{name}");
+        if kind == crate::source::Kind::File
+            && name.ends_with(".json")
+            && let Some(bytes) = src.read(&at)?
+            && names_design(&bytes, part)
+        {
+            out.push(at);
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// The content hash `ryueda.lock` (in `src`) holds for `project`'s

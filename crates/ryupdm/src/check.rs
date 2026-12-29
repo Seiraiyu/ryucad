@@ -141,17 +141,30 @@ pub struct History<'a> {
 
 /// Bytes equal once CRLF line endings are read as LF.
 fn same_text(a: &[u8], b: &[u8]) -> bool {
-    let lf = |x: &[u8]| -> Vec<u8> {
-        let mut out = Vec::with_capacity(x.len());
-        for (i, c) in x.iter().enumerate() {
-            if *c == b'\r' && x.get(i + 1) == Some(&b'\n') {
-                continue;
-            }
-            out.push(*c);
-        }
-        out
-    };
-    a == b || lf(a) == lf(b)
+    a == b || crate::record::lf(a) == crate::record::lf(b)
+}
+
+/// How a stale proposal's message ends when nothing but the build moved:
+/// the record is what its own build would write of the part, whose
+/// content hash this build works out by a newer rule (#2266). Only a
+/// hint: the proposal is stale either way.
+fn older_build<P: Product>(
+    src: &dyn Source,
+    part: &Id,
+    r: &crate::record::Release,
+    changes: &[String],
+) -> Option<String> {
+    if changes != ["content"] || r.built_with.product.as_deref() != Some(P::NAME) {
+        return None;
+    }
+    let j = P::judged(src, part, r).ok()?;
+    (j.content == r.content).then(|| {
+        format!(
+            "{} {} wrote it, and this version works out content hashes by a newer rule: withdraw it (delete the record) and propose it again with this version",
+            P::NAME,
+            r.built_with.ryucad
+        )
+    })
 }
 
 /// [`run_for`] for ryucad.
@@ -236,12 +249,15 @@ pub fn run_for<P: Product>(
                         "release_stale",
                         &part,
                         Some(&e.label),
-                        format!(
-                            "{} proposes {part} {} but the part has changed since ({}): propose it again",
-                            e.path,
-                            e.label,
-                            changes.join(", ")
-                        ),
+                        match older_build::<P>(src, &part, r, &changes) {
+                            Some(why) => format!("{} proposes {part} {}, but {why}", e.path, e.label),
+                            None => format!(
+                                "{} proposes {part} {} but the part has changed since ({}): propose it again",
+                                e.path,
+                                e.label,
+                                changes.join(", ")
+                            ),
+                        },
                     )
                     .with("path", &e.path)
                     .with("changes", &changes),
@@ -309,14 +325,35 @@ pub fn run_for<P: Product>(
             let Some(o) = official(e) else {
                 continue;
             };
+            // The record as it became official, not this file: what it says
+            // of its build picks the rule it is judged by (#2266), so an
+            // edited file can't pick another. (That it was edited is
+            // `release_modified`, above.)
+            let blob = h
+                .repo
+                .find_object(o.blob)
+                .map_err(crate::history::git_error)?;
+            let was = std::str::from_utf8(&blob.data)
+                .ok()
+                .and_then(|t| ryu_doc::canonical::parse(t).ok())
+                .and_then(|v| Record::from_json_in(&v, Kind::Release, P::NAME).ok());
             let then = crate::history::files_for::<P>(h.repo, &o.commit, h.prefix)?;
-            let content = P::content(&then, &part);
+            let content = match &was {
+                // The oldest commit a shallow clone holds needn't be where
+                // the record became official: an older rule isn't granted
+                // on its word.
+                Some(Record::Release(was)) if !o.shallow => {
+                    P::judged(&then, &part, was).map(|j| j.content)
+                }
+                _ => P::content(&then, &part),
+            };
             let changes = match (
+                &was,
                 &content,
                 Config::read_in(&then, P::NAME),
                 props::read_for::<P>(&then, &part),
             ) {
-                (Ok(c), Ok(cfg), Ok(p)) => r.changes(c, &cfg, &p),
+                (Some(Record::Release(was)), Ok(c), Ok(cfg), Ok(p)) => was.changes(c, &cfg, &p),
                 _ => vec!["content".to_owned()],
             };
             if !changes.is_empty() {
@@ -326,10 +363,15 @@ pub fn run_for<P: Product>(
                         &part,
                         Some(&e.label),
                         format!(
-                            "{} doesn't describe {part} as it was at {}, where it became official ({})",
+                            "{} doesn't describe {part} as it was at {}, where it became official ({}){}",
                             e.path,
                             short(&o.commit),
-                            changes.join(", ")
+                            changes.join(", "),
+                            if o.shallow {
+                                "; that is the oldest commit this shallow clone holds, so it may be no fault: fetch the whole history (`git fetch --unshallow`) and check again"
+                            } else {
+                                ""
+                            }
                         ),
                     )
                     .with("path", &e.path)
@@ -972,12 +1014,15 @@ pub fn staged_for<P: Product>(repo: &gix::Repository, prefix: &str) -> Result<Ve
                         "release_stale",
                         part,
                         Some(&e.label),
-                        format!(
-                            "{} proposes {part} {} but the part being committed differs ({}): withdraw the proposal (delete it) and propose again, or undo the change",
-                            e.path,
-                            e.label,
-                            changes.join(", ")
-                        ),
+                        match older_build::<P>(&src, part, rel, &changes) {
+                            Some(why) => format!("{} proposes {part} {}, but {why}", e.path, e.label),
+                            None => format!(
+                                "{} proposes {part} {} but the part being committed differs ({}): withdraw the proposal (delete it) and propose again, or undo the change",
+                                e.path,
+                                e.label,
+                                changes.join(", ")
+                            ),
+                        },
                     )
                     .with("path", &e.path)
                     .with("changes", &changes),
