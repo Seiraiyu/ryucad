@@ -532,6 +532,52 @@ mod tests {
         }
     }
 
+    /// The certified distance of a curve near an apex against 2,001 points
+    /// of it, and its parameter nearest the apex, where
+    /// the bound changes form: lines through the apex, past it on the other
+    /// nappe and missing it by 1e-1 to 1e-9, rulings turned off their cone
+    /// by as little, and circles through the apex. No sample is farther
+    /// than the bound.
+    #[test]
+    fn no_point_of_a_curve_near_an_apex_is_past_its_bound() {
+        let mut seed = 5u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        for angle in [0.05, 0.245, FRAC_PI_4, 1.0, 1.4] {
+            let s = Surface::Cone(Cone::new(frame(), 0.5, angle).unwrap());
+            let apex = s.point(0.0, -0.5 / crate::math::tan(angle));
+            for k in 0..18 {
+                let off = crate::math::pow(10.0, -f64::from(1 + k % 9));
+                let mut any = || Vector3::new(next(), next(), next());
+                let ruling = s.point(f64::from(k), 0.0) - apex;
+                let (a, b, c) = (any(), any(), any());
+                let origins = [apex, apex + a * off, apex, apex + b * off];
+                let ways = [a, b, ruling + c * off, ruling];
+                let mut curves: Vec<(Curve, [f64; 2])> = origins
+                    .into_iter()
+                    .zip(ways)
+                    .map(|(o, w)| (Curve::Line(Line::new(o, w).unwrap()), [-0.05, 0.3]))
+                    .collect();
+                let round = Frame::new(apex + a, a.cross(b), a * -1.0).unwrap();
+                let circle = Circle::new(round, a.length()).unwrap();
+                curves.push((Curve::Circle(circle), [-0.5, 1.0]));
+                for (n, (curve, [t0, t1])) in curves.iter().enumerate() {
+                    let bound = curve_distance(curve, [*t0, *t1], &s, 5e-9).unwrap();
+                    let near = curve.project(apex).param;
+                    let ts = (0..=2000)
+                        .map(|i| t0 + (t1 - t0) * f64::from(i) / 2000.0)
+                        .chain((t0..=t1).contains(&&near).then_some(near));
+                    for t in ts {
+                        let d = s.distance(curve.point(t));
+                        assert!(d <= bound, "{angle} {k} {n} at {t}: {d:e} past {bound:e}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Boxes about the apex, on it and past it: the bound holds for every
     /// point of the box.
     #[test]
