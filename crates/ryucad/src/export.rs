@@ -711,17 +711,22 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
         result["warnings"] = failing
             .iter()
             .map(|f| {
+                let part = f["part"].as_str().unwrap_or_default();
+                let code = f["code"].as_str().unwrap_or_default();
+                let message = match f["feature"].as_str() {
+                    Some(x) => {
+                        format!("{part}/{x} fails ({code}): what it makes is left out of the export")
+                    }
+                    None => format!(
+                        "part {part} can't be read ({code}): what it holds is left out of the export"
+                    ),
+                };
                 json!({
                     "code": "export_skipped",
                     "part": f["part"],
                     "rev": f["rev"],
                     "feature": f["feature"],
-                    "message": format!(
-                        "{}/{} fails ({}): what it makes is left out of the export",
-                        f["part"].as_str().unwrap_or_default(),
-                        f["feature"].as_str().unwrap_or_default(),
-                        f["code"].as_str().unwrap_or_default(),
-                    ),
+                    "message": message,
                 })
             })
             .collect();
@@ -2399,19 +2404,28 @@ fn appearance_left_out(s: &mut Session, walk: &Walk) -> Result<usize> {
 /// transfer (ryucad 37.A, #593): counted from the answer's `skipped`, so
 /// the two never disagree, and warned only by `export_skipped`.
 fn skipped_into_transfer(result: &mut Value) {
-    let n = result
-        .get("skipped")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+    let Some(skipped) = result.get("skipped").and_then(Value::as_array) else {
+        return;
+    };
+    let n = skipped.len();
     if n == 0 {
         return;
     }
+    let unread = skipped.iter().filter(|f| f["feature"].is_null()).count();
+    let mut left = Vec::new();
+    if n > unread {
+        left.push(format!("{} failing feature(s)", n - unread));
+    }
+    if unread > 0 {
+        left.push(format!("{unread} part(s) that can't be read"));
+    }
+    let left = left.join(" and ");
     if let Some(omitted) = result["transfer"]["omitted"].as_array_mut() {
         omitted.push(json!({
             "what": "features",
             "count": n,
             "summary": format!(
-                "{n} failing feature(s) left out: what they make isn't in the file (skip_failing)"
+                "{left} left out: what they make isn't in the file (skip_failing)"
             ),
         }));
     }

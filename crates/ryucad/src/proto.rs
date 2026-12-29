@@ -2318,7 +2318,8 @@ pub enum Request {
     /// (default `0.0001 mm`). The header's `file_name` (else `out`'s) and
     /// `time_stamp` are the caller's; the time stamp is else the commit's
     /// time when exporting a commit, else now. A feature failing in what
-    /// it places (for DXF, of the solid laid flat) is `export_failed`,
+    /// it places (for DXF, of the solid laid flat), or a part placed that
+    /// can't be read (`feature` null in `failing`), is `export_failed`,
     /// unless `skip_failing` (not DXF's): then the rest
     /// is written, and the answer lists what was left out (`skipped`, and
     /// an `export_skipped` warning each). A STEP export's answer gives

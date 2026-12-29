@@ -612,6 +612,17 @@ mod tests {
             out["skip_failing"] = json!(true);
             let v = call(&mut s, "export", out).unwrap();
             assert_eq!(v["skipped"][0]["part"], "plate", "{v}");
+            let said = v["warnings"][0]["message"].as_str().unwrap();
+            assert!(said.starts_with("part plate can't be read ("), "{said}");
+            let omitted = v["transfer"]["omitted"].as_array().unwrap();
+            let left = omitted.iter().find(|o| o["what"] == "features").unwrap();
+            assert!(
+                left["summary"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("1 part(s) that can't be read left out"),
+                "{left}"
+            );
         }
         std::fs::write(&file, good).unwrap();
         s.reload().unwrap();
