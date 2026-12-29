@@ -530,16 +530,10 @@ fn sound_beside(
     sources: &merge::Sources,
     m: &Meter,
 ) -> Result<(), Fail> {
-    let edges = if m.in_second_look() {
-        section_edges(sources, |g| {
-            let of = |m: &table::Member| matches!(m, table::Member::Stretch { .. });
-            table.edges[g].members.iter().any(of)
-        })
-    } else if table.suspect.is_empty() {
+    if table.suspect.is_empty() && !m.in_second_look() {
         return Ok(());
-    } else {
-        suspect_edges(table, sources)
-    };
+    }
+    let edges = watched_edges(table, sources, m);
     // A body of broken topology is refused for that after.
     if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
         return Ok(());
@@ -551,17 +545,12 @@ fn sound_beside(
     }
 }
 
-/// The body's edges any part of which is one of [`table::Table::suspect`].
-fn suspect_edges(table: &table::Table, sources: &merge::Sources) -> Vec<EdgeId> {
-    section_edges(sources, |g| table.suspect.contains(&g))
-}
-
-/// The body's edges any part of which is a global edge `wanted` takes.
-fn section_edges(sources: &merge::Sources, wanted: impl Fn(table::GeId) -> bool) -> Vec<EdgeId> {
+/// The body's edges any part of which is [`table::Table::watched`].
+fn watched_edges(table: &table::Table, sources: &merge::Sources, m: &Meter) -> Vec<EdgeId> {
     sources
         .edges
         .iter()
-        .filter(|(_, from)| from.iter().any(|&g| wanted(g)))
+        .filter(|(_, from)| from.iter().any(|&g| table.watched(g, m)))
         .map(|(&e, _)| e)
         .collect()
 }

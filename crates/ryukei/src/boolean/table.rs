@@ -134,6 +134,16 @@ pub(crate) struct Table {
     pub(crate) one: bool,
 }
 
+impl Table {
+    /// Whether an edge's cut is looked at again: a [`Table::suspect`] one,
+    /// or in a second look any where operands meet, since what that builds
+    /// stands in for a refusal, this one's perhaps (#2337).
+    pub(crate) fn watched(&self, g: GeId, m: &Meter) -> bool {
+        let met = |m: &Member| matches!(m, Member::Stretch { .. });
+        self.suspect.contains(&g) || (m.in_second_look() && self.edges[g].members.iter().any(met))
+    }
+}
+
 /// Two faces' meeting, as [`face_face`] gave it.
 struct Pair {
     a: FaceRef,

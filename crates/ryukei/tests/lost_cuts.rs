@@ -198,6 +198,109 @@ fn a_cut_whose_faces_would_cross_is_refused() {
     uncertain(cut(BooleanOp::Unite, pose), "steeper");
 }
 
+/// A box's floor or lid a nanometre to a micrometre off the height a side's
+/// plane touches the cone at: the sides' curves are found and the floor's
+/// isn't, so the section stays open and every piece of the box is taken for
+/// one in the cone. The unite dropped the box and the intersect kept the
+/// whole of it, sound bodies both; neither is returned now.
+#[test]
+fn a_section_left_open_is_refused() {
+    let poses: [Pose; 5] = [
+        (
+            [0.1, 0.04624173064532193],
+            [
+                0.0001659202751571061,
+                0.0001241938939150163,
+                0.006204897220011764,
+            ],
+            [
+                0.03274211394609792,
+                -2.483877878300326e-5,
+                0.03102448710005882,
+            ],
+        ),
+        (
+            [0.1, 0.023010208670266895],
+            [
+                0.0003437101904328223,
+                0.0006326435629442164,
+                0.0013288334009762858,
+            ],
+            [
+                0.07078142344007257,
+                -0.0003163217814721082,
+                0.006644197004881429,
+            ],
+        ),
+        (
+            [0.01, 0.002519340271858545],
+            [
+                0.0010662395738868127,
+                4.5001860764681135e-5,
+                8.270372937014658e-7,
+            ],
+            [
+                0.006717246562762436,
+                -4.5001860764681135e-5,
+                0.0008260372937014658,
+            ],
+        ),
+        (
+            [0.01, 0.0022870152536818133],
+            [
+                8.293332318407933e-5,
+                3.046536750917178e-5,
+                6.047259461181979e-7,
+            ],
+            [
+                0.00735582897777064,
+                -6.093073501834357e-6,
+                0.0006040812201720798,
+            ],
+        ),
+        (
+            [0.01, 0.0020578043345748625],
+            [
+                2.1898314275086267e-5,
+                2.3135433841140396e-5,
+                0.0003320364532836264,
+            ],
+            [
+                0.0019103654169065197,
+                -1.1567716920570198e-5,
+                0.001660187266418132,
+            ],
+        ),
+    ];
+    for (i, pose) in poses.into_iter().enumerate() {
+        for op in [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite] {
+            uncertain(cut(op, pose), &format!("{i} {op:?}"));
+        }
+    }
+}
+
+/// A lid 60 nm under that height, whose section closes: a stretch of the
+/// side's curve runs past the side itself, off its corner, so it cuts the
+/// cone nowhere and leaves the box's corner cut off as it should be.
+#[test]
+fn a_curve_past_a_sides_corner_is_no_open_section() {
+    let top = 0.03 * (1.0 - 0.8);
+    let l = 0.4 * top;
+    let size = [2.8e-3, 8e-4, l];
+    let pose = |op| {
+        let o = [0.08 - 2.8e-3, -1.6e-4, top - l - 6e-8];
+        cut(op, ([0.1, 0.03], size, o))
+    };
+    let kept = volume(&pose(BooleanOp::Intersect).unwrap());
+    let joined = volume(&pose(BooleanOp::Unite).unwrap());
+    let (solid, post) = (volume(&cone(0.1, 0.03).0), size[0] * size[1] * size[2]);
+    assert!(kept < post, "{kept:e} of {post:e}");
+    assert!(
+        (joined + kept - solid - post).abs() <= 1e-9 * solid,
+        "{joined:e} {kept:e}"
+    );
+}
+
 /// A box's side 1 um past the plane through the axis: the base's arc
 /// touches the box's edge 1 um from their corner and parts again, so the
 /// bottom face is pinched and meshes only at some chords. Refused where

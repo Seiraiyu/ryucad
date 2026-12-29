@@ -67,7 +67,7 @@ fn made(op: BooleanOp, tools: &[Body]) -> (Body, Vec<EdgeId>, merge::Sources, Ve
         .filter(|(ops, _)| ops.iter().any(|op| of.contains(op)))
         .map(|(_, s)| s)
         .collect();
-    let marked = suspect_edges(&table, &sources);
+    let marked = watched_edges(&table, &sources, m);
     (body, marked, sources, missed)
 }
 
@@ -147,11 +147,13 @@ fn an_edge_merged_from_two_is_marked() {
 
 /// A second look's body stands in for a refusal, so it is looked at along
 /// its whole section, with no curve the samples missed (#2337): this post's
-/// corner is 25 nm inside a slim cone, and the sides it is united by cross.
+/// floor is 50 nm under the height its side touches a slim cone at, and the
+/// samples see every curve found, but the section is open and the unite
+/// would drop the post.
 #[test]
 fn a_second_looks_body_is_looked_at_along_its_whole_section() {
     let (cone, _) = crate::primitive::cone(OpKey(1), 0.01, 0.05, &Rigid::IDENTITY).unwrap();
-    let post = block(2, [2.4, -0.35, 20.999975], [0.6, 1.0, 14.0]);
+    let post = block(2, [6.0, -1.0, 11.99995], [2.0, 2.0, 8.0]);
     let tool = [Tool {
         key: ToolKey(1),
         body: &post,
