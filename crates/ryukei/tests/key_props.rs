@@ -159,8 +159,10 @@ fn a_refusal_is_the_same_under_any_key() {
 const DEADLINE: Duration = Duration::from_secs(120);
 
 /// `f` under a cancel set at [`DEADLINE`] (`edit_props`'): a cancelled
-/// case is `Verdict::Stopped`, not counted.
-fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Error> {
+/// case is `Verdict::Stopped`, not counted. On a pool of its own, so the
+/// clock doesn't count waiting for this file's other tests (#1980).
+fn within_deadline<T: Send>(f: impl FnOnce(&Work) -> Result<T, Error> + Send) -> Result<T, Error> {
+    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
     let flag = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let start = Instant::now();
@@ -171,7 +173,7 @@ fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Er
             }
             flag.store(true, Ordering::Relaxed);
         });
-        let r = f(&Work::unlimited().with_cancel(&flag));
+        let r = pool.install(|| f(&Work::unlimited().with_cancel(&flag)));
         done.store(true, Ordering::Relaxed);
         r
     })
