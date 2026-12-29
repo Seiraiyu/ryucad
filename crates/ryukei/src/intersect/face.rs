@@ -535,6 +535,7 @@ pub(super) fn placed(
                     .into_iter()
                     .find_map(|far| leaves_at_a_tip(faces, [sa, sb], places, far))
                 && ends.iter().any(|p| p.distance(tip) <= reach)
+                && m.may_look_again()
             {
                 points.push(tip);
                 continue;
@@ -579,7 +580,8 @@ pub(super) fn placed(
             // vertex with the tip already is.
             let tip = apex([sa, sb])
                 .filter(|(q, _)| q.distance(p) > 2.0 * slack)
-                .and_then(|(q, _)| leaves_at_a_tip(faces, [sa, sb], places, q + (p - q) * 2.0));
+                .and_then(|(q, _)| leaves_at_a_tip(faces, [sa, sb], places, q + (p - q) * 2.0))
+                .filter(|_| m.may_look_again());
             contacts.push(Contact {
                 point: tip.unwrap_or(p),
                 places,

@@ -477,7 +477,11 @@ impl Context<'_> {
                         &mut budget,
                     );
                     // The whole piece's rounding may be what is uncertain,
-                    // not the curve: each part again by its own polynomial.
+                    // not the curve: each part again by its own polynomial,
+                    // in a refused boolean's second look.
+                    if found.is_none() && !self.meter.may_look_again() {
+                        return Err(Failure::Uncertain);
+                    }
                     let own = found.is_none().then(|| imp.coordinates(piece));
                     let near = match (found, &own) {
                         (Some(near), _) => near,
@@ -962,6 +966,16 @@ mod tests {
 
     use Side::{Beyond, Negative, Positive};
 
+    /// A search as a refused boolean's second look makes it, and that the
+    /// first look answers the same or not at all.
+    fn looked_again(c: &Curve, range: [f64; 2], s: &Surface) -> Result<Vec<CurveHit>, Failure> {
+        let m = Meter::free(); // unmetered: a test
+        let again = m.second_look(|| curve_surface_in(c, range, s, TOL, &m));
+        let (first, noted) = m.noting(|| curve_surface_in(c, range, s, TOL, &m));
+        assert!(first == again || (first == Err(Failure::Uncertain) && noted));
+        again
+    }
+
     /// #2343: a long edge through a cone's apex, along the axis, leaning
     /// or beside it, and one tangent to a ball, a cylinder or a torus: its
     /// polynomial's rounding left the tip uncertain from a quarter of a
@@ -1044,7 +1058,7 @@ mod tests {
         for (name, s, at, d, before, after) in &cases {
             for h in halves {
                 let l = Curve::Line(Line::new(*at + *d * -h, *d).unwrap());
-                let found = curve_surface(&l, [0.0, 2.0 * h], s, TOL);
+                let found = looked_again(&l, [0.0, 2.0 * h], s);
                 let right = match found.as_deref() {
                     Ok(
                         [
@@ -1090,7 +1104,7 @@ mod tests {
                 for l in [0.1, 0.2, 0.5, 1.0, 2.0, 10.0, 50.0, 100.0, 249.0, 499.0] {
                     let up = Vector3::new(0.0, 0.0, 1.0);
                     let line = Curve::Line(Line::new(Point3::new(off, 0.0, -l), up).unwrap());
-                    let found = curve_surface(&line, [0.0, 2.0 * l], &cone, TOL);
+                    let found = looked_again(&line, [0.0, 2.0 * l], &cone);
                     let right = matches!(found.as_deref(), Ok([CurveHit::Point {
                         point, before: Negative, after: Positive, ..
                     }]) if (point.z + off * h / r).abs() <= TOL);

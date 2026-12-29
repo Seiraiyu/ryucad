@@ -1325,7 +1325,9 @@ fn a_result_touching_itself_at_a_cones_tip_is_still_refused() {
             })
             .collect();
         match boolean(OpKey(9), op, target, &tools) {
-            Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::NonManifold { .. })) => {}
+            Err(ryukei::Error::InvalidBoolean(
+                ryukei::BooleanError::NonManifold { .. } | ryukei::BooleanError::Uncertain { .. },
+            )) => {}
             other => panic!("{what}: {:?}", other.map(|_| "a body")),
         }
     };
@@ -1436,6 +1438,50 @@ fn a_rim_through_both_of_a_balls_poles_is_kept() {
             let (cone, _) = primitive::cone(OpKey(3), r, 0.03, &Rigid::IDENTITY).unwrap();
             for op in [BooleanOp::Intersect, BooleanOp::Unite] {
                 assert_eq!(check(&run(op, &ball, &[(&cone, place)])), []);
+            }
+        }
+    }
+}
+
+/// #2337: only a refusal is looked at again, so a unite that always built
+/// isn't refused for the rule that lets the subtract beside it build; and
+/// what the second look gives in a refusal's place always meshes.
+#[test]
+fn a_leaning_box_through_a_cones_tip_builds_every_way_or_is_refused() {
+    use ryukei::geom::UnitVector3;
+    for (r, h) in [(0.001, 0.002), (0.01, 0.02), (0.1, 0.2)] {
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h)).unwrap();
+        let (whole, wide) = (PI * r * r * h / 3.0, 4.0 * (r + h));
+        let (b, _) = primitive::block(OpKey(2), wide, wide, 0.6, &Rigid::IDENTITY).unwrap();
+        for (axis, sign) in [
+            (UnitVector3::X, 1.0),
+            (UnitVector3::X, -1.0),
+            (UnitVector3::Y, 1.0),
+            (UnitVector3::Y, -1.0),
+        ] {
+            let lean = sign * 0.9 * ryukei::math::atan2(r, h);
+            let place = Rigid::rotation(axis, lean).then_after(&at(0.0, 0.0, -0.3));
+            let go = |op| {
+                let tool = Tool {
+                    key: ToolKey(1),
+                    body: &b,
+                    place,
+                };
+                boolean(OpKey(9), op, &cone, &[tool]).map(|x| x.0)
+            };
+            let what = format!("cone {r} {h}, {axis:?} {lean}");
+            // Built before the rule too, and still.
+            let both = go(BooleanOp::Unite).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&both), [], "{what}");
+            let common = coarse_volume(&go(BooleanOp::Intersect).unwrap());
+            match go(BooleanOp::Subtract) {
+                Ok(cut) => {
+                    assert_eq!(check(&cut), [], "{what}");
+                    let left = coarse_volume(&cut);
+                    assert!((left + common - whole).abs() <= 1e-6 * whole, "{what}");
+                }
+                // Its corner is too far off the tip for the cone to mesh.
+                Err(e) => assert!(axis == UnitVector3::X && sign < 0.0, "{what}: {e}"),
             }
         }
     }
