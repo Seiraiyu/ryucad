@@ -637,14 +637,18 @@ pub fn update_with(
     job.check()?;
     // ryueda 23.E (#1686): the source planned what the record says it
     // wrote, layouts aside (no check reads them), so the boards are as the
-    // record judged them: its findings are kept.
-    let findings =
-        if r.findings.is_some() && as_recorded(&src, &rec_text, &planned.blobs, &r.written) {
-            r.findings.clone()
-        } else {
-            let _s = crate::profile::stage("import.findings");
-            super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
-        };
+    // record judged them: its findings are kept, unless another ryueda
+    // judged them. Up to 0.4.0 a record could hold the user's own findings
+    // (#2334), and an update by this one judges them again, once.
+    let findings = if r.findings.is_some()
+        && r.ryueda == env!("CARGO_PKG_VERSION")
+        && as_recorded(&src, &rec_text, &planned.blobs, &r.written)
+    {
+        r.findings.clone()
+    } else {
+        let _s = crate::profile::stage("import.findings");
+        super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
+    };
     job.check()?;
     let rec = Record {
         findings,
@@ -658,6 +662,13 @@ pub fn update_with(
         written,
     };
     let moved = !w.0.is_empty() || !blobs.is_empty() || rec != r;
+    // Judged again for another ryueda's record (#2334): said once, since
+    // the new record is this one's.
+    let review = if r.ryueda == rec.ryueda {
+        Vec::new()
+    } else {
+        super::carried::waived_not_sources(session.project(), &id, &r, &rec)
+    };
     let rec_path = record::path_of(&id);
     let written_paths: std::collections::BTreeSet<String> =
         w.0.iter()
@@ -702,7 +713,7 @@ pub fn update_with(
     };
     let mut notes = model;
     notes.notes.extend(planned.notes.iter().cloned());
-    Ok(json!({
+    let mut answer = json!({
         "name": id,
         "dry_run": ask.dry_run,
         "revision": session.project().revision,
@@ -715,7 +726,11 @@ pub fn update_with(
         "conflicts": crate::fault::list(&conflicts),
         "notes": notes.notes_json(),
         "faults": crate::fault::list(&faults),
-    }))
+    });
+    if !review.is_empty() {
+        answer["waivers_to_review"] = json!(review);
+    }
+    Ok(answer)
 }
 
 /// An update's refusal `e`, saying which of the files kept as ours its
@@ -820,7 +835,7 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         (id, r.clone())
     };
     let Again { model, planned, .. } = again(session, &id, &r, job, read)?;
-    let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
+    let view = super::carried::source_view(session, &planned.writes, &planned.blobs)?;
     let now = session.project();
     let mut differs = Vec::new();
     if let Some(d) = &model.design {
@@ -1582,6 +1597,173 @@ mod tests {
             judged + 1,
             "a value changed: the planned boards judged"
         );
+    }
+
+    /// The import's record.
+    fn record_of(s: &Session) -> Record {
+        record::read(
+            &std::fs::read(s.root().join("imports/demo.json")).unwrap(),
+            "x",
+        )
+        .unwrap()
+    }
+
+    /// Commits one file of the user's own.
+    fn users(s: &mut Session, path: String, text: String) {
+        let mut w = Writes::default();
+        w.0.push((path, Some(text)));
+        commit(s, "the user's own", w).unwrap();
+    }
+
+    /// Each kind of file a user can add to an imported board, every one
+    /// making findings: with the source's copper (a track joining R1's pads,
+    /// a via in one, a pour of another net all within one's clearance, a
+    /// text over one), or alone (a part with no placement).
+    fn users_files(s: &Session, b: &crate::id::Id) -> Vec<(&'static str, String, String)> {
+        let board = &s.project().boards[b];
+        let gnd = &board.pours.values().next().unwrap().item;
+        let gnd = gnd.as_ref().unwrap().net.clone();
+        let mid = &board.tracks.values().next().unwrap().item;
+        let mid = mid.as_ref().unwrap().net.clone();
+        let mm = 1_000_000;
+        let at = |folder: &str| format!("boards/{b}/{folder}/mine1.json");
+        let track = json!({
+            "format": 1, "kind": "ryueda.track", "layer": "top", "net": mid,
+            "points": [[5 * mm - 510_000, 5 * mm], [5 * mm + 510_000, 5 * mm]], "width_nm": 250_000,
+        });
+        let via = json!({
+            "format": 1, "kind": "ryueda.via", "net": gnd,
+            "at": [5 * mm + 510_000, 5 * mm], "drill_nm": 300_000, "diameter_nm": 600_000,
+        });
+        let files = s.files();
+        let of = |folder: &str| {
+            let (p, text) = files.iter().find(|(p, _)| p.contains(folder)).unwrap();
+            (
+                p.rsplit_once('/').unwrap().0.to_owned(),
+                serde_json::from_slice::<Value>(text).unwrap(),
+            )
+        };
+        let (_, mut pour) = of("/pours/");
+        pour["net"] = json!(mid);
+        pour["layer"] = json!("top");
+        pour.as_object_mut().unwrap().remove("whole");
+        let (x, y) = (5 * mm - 510_000, 5 * mm);
+        let to = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+        pour["contour"] = json!({"start": [x, y], "edges": [
+            to(x + 50_000, y), to(x + 50_000, y + 50_000), to(x, y + 50_000), to(x, y),
+        ]});
+        let drawing = json!({
+            "format": 1, "kind": "ryueda.board-drawing", "layer": "silk.top", "type": "text",
+            "at": [5 * mm + 510_000, 5 * mm], "text": "MINE", "size_nm": [mm, mm],
+            "thickness_nm": 150_000, "rotation_mdeg": 0,
+        });
+        let (folder, mut c) = of("/components/");
+        c["refdes"] = json!("R9");
+        let part = format!("{folder}/mine1.json");
+        vec![
+            ("track", at("tracks"), track.to_string()),
+            ("via", at("vias"), via.to_string()),
+            ("pour", at("pours"), pour.to_string()),
+            ("drawing", at("drawings"), drawing.to_string()),
+            ("part", part, c.to_string()),
+        ]
+    }
+
+    /// #2334: what the user added to an imported board is never the
+    /// source's. An update that takes a source change records the findings,
+    /// and waives the vias in pads, it would with none of the user's files
+    /// there.
+    #[test]
+    fn an_update_never_records_the_users_findings() {
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        for unchecked in [false, true] {
+            UNCHECKED.with(|u| u.set(unchecked));
+            let update = |s: &mut Session, b: &crate::id::Id| {
+                EDIT.with(|e| e.set(1));
+                update_with(s, &up, None, &Job::default(), reader_edited).unwrap();
+                EDIT.with(|e| e.set(0));
+                let rules = format!("boards/{b}/{}", crate::board::RULES_FILE);
+                (
+                    record_of(s).findings.unwrap(),
+                    std::fs::read_to_string(s.root().join(rules)).ok(),
+                )
+            };
+            let (_dir, mut s, b) = imported_with(reader_edited);
+            let want = update(&mut s, &b);
+            let theirs = users_files(&s, &b);
+            let ids = |s: &mut Session| -> std::collections::BTreeSet<String> {
+                let c = s.board_check(&b).unwrap();
+                c.findings.iter().map(|f| f.id.clone()).collect()
+            };
+            let clean = ids(&mut s);
+            for (kind, path, text) in theirs {
+                let (_dir, mut s, b) = imported_with(reader_edited);
+                users(&mut s, path.clone(), text);
+                assert!(
+                    ids(&mut s).difference(&clean).next().is_some(),
+                    "{kind}: makes a finding"
+                );
+                let got = update(&mut s, &b);
+                assert_eq!(got, want, "{kind}, unchecked {unchecked}");
+                assert!(s.root().join(&path).is_file(), "{kind}: still there");
+            }
+        }
+        UNCHECKED.with(|u| u.set(false));
+    }
+
+    /// #2334: `import check` holds the project to the source alone, so a
+    /// short the user drew is one the source doesn't have.
+    #[test]
+    fn a_check_names_the_short_the_user_drew() {
+        let (_dir, mut s, b) = imported_board();
+        check_with(&s, "demo", &Job::default(), reader_board).unwrap();
+        let (_, path, text) = users_files(&s, &b).remove(0);
+        users(&mut s, path, text);
+        let e = check_with(&s, "demo", &Job::default(), reader_board).unwrap_err();
+        assert_eq!(e.code, Code::CheckFailed);
+        let shorts = &e.details["report"]["copper"]["shorts"];
+        assert_eq!(shorts.as_array().unwrap().len(), 1, "{shorts}");
+    }
+
+    /// #2334: a record another ryueda judged may hold the user's findings:
+    /// the first update judges the source's boards again, though the source
+    /// moved nothing, and the next keeps them.
+    #[test]
+    fn a_record_judged_by_another_ryueda_is_judged_again_once() {
+        let (_dir, mut s, b) = imported_board();
+        let clean = record_of(&s);
+        let (_, path, text) = users_files(&s, &b).remove(3);
+        users(&mut s, path, text);
+        let c = s.board_check(&b).unwrap();
+        let mut old = clean.clone();
+        old.ryueda = "0.4.0".into();
+        old.findings = Some(super::super::carried::carried_of(&c.findings));
+        assert_ne!(old.findings, clean.findings);
+        users(
+            &mut s,
+            "imports/demo.json".into(),
+            crate::doc::to_string(&old, KIND, record::FORMAT),
+        );
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        // Their text over the pad waived as the source's, by the old record.
+        crate::board::rulecmd::waive_import(&mut s, b.as_str(), "demo", &[], "me", None).unwrap();
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_board).unwrap();
+        assert_eq!(record_of(&s).findings, clean.findings);
+        let review = a["waivers_to_review"].as_array().unwrap();
+        assert!(!review.is_empty(), "{a}");
+        let theirs: Vec<&Value> = review.iter().map(|w| &w["finding"]).collect();
+        let source = clean.findings.as_ref().unwrap();
+        assert!(source.iter().all(|c| !theirs.contains(&&json!(c.id))));
+        let judged = super::super::carried::JUDGED.with(|c| c.get());
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_board).unwrap();
+        assert!(a["waivers_to_review"].is_null(), "said once: {a}");
+        assert_eq!(super::super::carried::JUDGED.with(|c| c.get()), judged);
     }
 
     #[test]

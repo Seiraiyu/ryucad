@@ -33,6 +33,82 @@ thread_local! {
     pub(crate) static JUDGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The project with each board and block `planned` writes as the plan
+/// alone has it (#2334): the files the project holds in their folders that
+/// the plan doesn't write (a track, via, pour, drawing, part or net the
+/// user added) are left out. [`crate::write::proposed_with`] alone keeps
+/// them, and a short the user drew was then the source's.
+pub fn source_view(
+    session: &crate::session::Session,
+    writes: &crate::write::Writes,
+    blobs: &[(String, Arc<[u8]>)],
+) -> Result<crate::project::Project> {
+    let mut writes = writes.clone();
+    let planned: std::collections::BTreeSet<&str> = writes
+        .0
+        .iter()
+        .filter(|(_, t)| t.is_some())
+        .map(|(p, _)| p.as_str())
+        .collect();
+    let folders: std::collections::BTreeSet<&str> =
+        planned.iter().filter_map(|p| owned_folder(p)).collect();
+    let held = session.files();
+    let theirs: std::collections::BTreeSet<String> = held
+        .keys()
+        .chain(session.dry_writes().iter().map(|(p, _)| p))
+        .filter(|p| {
+            !planned.contains(p.as_str()) && owned_folder(p).is_some_and(|f| folders.contains(f))
+        })
+        .cloned()
+        .collect();
+    for p in theirs {
+        writes.delete(p);
+    }
+    crate::write::proposed_with(session, &writes, blobs)
+}
+
+/// The waivers written with `--from-import` for findings record `was` held
+/// as import `id`'s source's and `now` doesn't (#2334): for the user to
+/// keep or delete, since nothing tells which they meant.
+pub fn waived_not_sources(
+    p: &crate::project::Project,
+    id: &Id,
+    was: &super::record::Record,
+    now: &super::record::Record,
+) -> Vec<serde_json::Value> {
+    let held = |r: &super::record::Record| -> std::collections::BTreeSet<String> {
+        let all = r.findings.iter().flatten();
+        all.map(|c| c.id.clone()).collect()
+    };
+    let (was, now) = (held(was), held(now));
+    let from = format!("({})", super::record::path_of(id));
+    let mut out = Vec::new();
+    for b in p.boards.values() {
+        let Some(Ok(rules)) = b.rules.as_ref().map(|r| r.item.as_ref()) else {
+            continue;
+        };
+        for (f, w) in &rules.waivers {
+            if was.contains(f) && !now.contains(f) && w.reason.ends_with(&from) {
+                out.push(serde_json::json!({
+                    "board": b.id, "finding": f, "code": w.code, "refs": w.refs,
+                }));
+            }
+        }
+    }
+    out
+}
+
+/// The board's or block's folder a path lies in: `boards/<id>` or
+/// `blocks/<id>`.
+fn owned_folder(path: &str) -> Option<&str> {
+    let (kind, rest) = path.split_once('/')?;
+    if !matches!(kind, "boards" | "blocks") {
+        return None;
+    }
+    let (id, _) = rest.split_once('/')?;
+    path.get(..kind.len() + 1 + id.len())
+}
+
 /// The findings of every board `planned` holds for import `name`, as the
 /// import writes them, sorted by ID; `None` for an import with no board.
 pub fn of_planned(
@@ -66,11 +142,7 @@ pub fn of_planned(
             continue;
         }
         if view.is_none() {
-            view = Some(crate::write::proposed_with(
-                session,
-                &planned.writes,
-                &planned.blobs,
-            )?);
+            view = Some(source_view(session, &planned.writes, &planned.blobs)?);
         }
         let view = view.as_ref().expect("built above");
         let Some(b) = view.boards.get(&bid) else {
@@ -87,7 +159,7 @@ pub fn of_planned(
 }
 
 /// Board `bid`'s rules file as `planned` writes it; `None` where the plan
-/// writes none (the project's, if any, stands).
+/// writes none.
 fn planned_rules(
     planned: &super::write::Planned,
     bid: &Id,
@@ -138,11 +210,7 @@ fn with_kept_waivers(
     let mut writes = planned.writes.clone();
     writes.0.retain(|(p, _)| *p != path);
     writes.put(path, &rules, crate::board::RULES_KIND);
-    Ok(Some(crate::write::proposed_with(
-        session,
-        &writes,
-        &planned.blobs,
-    )?))
+    Ok(Some(source_view(session, &writes, &planned.blobs)?))
 }
 
 /// What a record keeps of `findings`: every one but `waiver_unused`, in
@@ -273,11 +341,7 @@ pub fn via_in_pad(
         let waived =
             with_kept_waivers(session, planned, &bid)?.filter(|v| v.boards.contains_key(&bid));
         if waived.is_none() && view.is_none() {
-            view = Some(crate::write::proposed_with(
-                session,
-                &planned.writes,
-                &planned.blobs,
-            )?);
+            view = Some(source_view(session, &planned.writes, &planned.blobs)?);
         }
         let sv = match &waived {
             Some(v) => v,
@@ -307,11 +371,7 @@ pub fn via_in_pad(
             }
             None => {
                 if view.is_none() {
-                    view = Some(crate::write::proposed_with(
-                        session,
-                        &planned.writes,
-                        &planned.blobs,
-                    )?);
+                    view = Some(source_view(session, &planned.writes, &planned.blobs)?);
                 }
                 let view = view.as_ref().expect("built above");
                 let Some(b) = view.boards.get(&bid) else {
