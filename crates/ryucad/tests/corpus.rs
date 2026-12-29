@@ -32,13 +32,14 @@ fn corpus() -> PathBuf {
 }
 
 /// The committed projects, by folder.
-const PROJECTS: [&str; 6] = [
+const PROJECTS: [&str; 7] = [
     "radial-engine",
     "gearbox",
     "printer-frame",
     "enclosure",
     "infill-bracket",
     "flat-pack-card",
+    "mfg-parts",
 ];
 
 fn call(s: &mut Session, method: &str, params: Value) -> ryucad::error::Result<Value> {
@@ -258,6 +259,66 @@ fn the_committed_projects_build_as_the_manifest_says() {
             assert_eq!(&r["parts"][part], row, "{name}/{part}");
         }
         assert_eq!(r, n, "{name}");
+    }
+}
+
+/// A committed drawing's views stand on the sheet where its file says,
+/// whatever extents the kernel's pieces give them: a view placed by `at`
+/// at that point, one placed by `offset` that far from its parent. So a
+/// change to how a view is cut into pieces never moves a placed view
+/// (#2284, where the propeller's top view's box shrank by 0.7 mm).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a minute in a debug build")]
+fn placed_views_stand_where_their_file_says() {
+    let dir = tempfile::tempdir().unwrap();
+    copy(&corpus().join("radial-engine"), dir.path());
+    let file = dir.path().join("parts/propeller/drawings/main.json");
+    let mm = |v: &Value| -> f64 {
+        let text = v.as_str().unwrap();
+        text.strip_suffix(" mm").unwrap().parse().unwrap()
+    };
+    // As the file has it, and with its views moved.
+    for (dx, dy, more) in [(0.0, 0.0, 0.0), (5.25, -3.5, 1.625)] {
+        let mut told: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        for v in told["views"].as_object_mut().unwrap().values_mut() {
+            if v.get("at").is_some() {
+                let (x, y) = (mm(&v["at"][0]) + dx, mm(&v["at"][1]) + dy);
+                v["at"] = json!([format!("{x:.3} mm"), format!("{y:.3} mm")]);
+            } else {
+                v["offset"] = json!(format!("{:.3} mm", mm(&v["offset"]) + more));
+            }
+        }
+        std::fs::write(&file, canonical::to_string(&told)).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        let got = call(
+            &mut s,
+            "drawing.get",
+            json!({"part": "propeller", "drawing": "main"}),
+        )
+        .unwrap();
+        let views = got["sheets"][0]["views"].as_array().unwrap();
+        let told = told["views"].as_object().unwrap();
+        assert_eq!(views.len(), told.len());
+        for v in views {
+            let id = v["view"].as_str().unwrap();
+            let t = &told[id];
+            let want = if t.get("at").is_some() {
+                [mm(&t["at"][0]), mm(&t["at"][1])]
+            } else {
+                let from = &told[t["from"].as_str().unwrap()]["at"];
+                let (x, y, by) = (mm(&from[0]), mm(&from[1]), mm(&t["offset"]));
+                match t["side"].as_str().unwrap() {
+                    "top" => [x, y + by],
+                    "right" => [x + by, y],
+                    side => panic!("{id}: {side}"),
+                }
+            };
+            for (k, w) in want.into_iter().enumerate() {
+                let at = v["at_mm"][k].as_f64().unwrap();
+                assert!((at - w).abs() < 1e-6, "{id}: {} for {want:?}", v["at_mm"]);
+            }
+        }
     }
 }
 
@@ -504,6 +565,47 @@ fn the_scripts_make_the_committed_projects() {
         );
         for (path, bytes) in &want {
             assert!(got[path] == *bytes, "{name}/{}", path.display());
+        }
+    }
+}
+
+/// ryumfg's seeded faults (0.A): every part and feature the truth file
+/// names is in the project and every part is named, twins carry the same
+/// checks of the same features in the same order, and only a `-bad` part
+/// has faults, in every row but its decoys (those without a value).
+#[test]
+fn the_seeded_faults_name_what_the_project_has() {
+    let text = std::fs::read_to_string(corpus().join("mfg-parts.truth.json")).unwrap();
+    let truth: Value = serde_json::from_str(&text).unwrap();
+    let parts = truth["parts"].as_object().unwrap();
+    let root = corpus().join("mfg-parts/parts");
+    let folders: std::collections::BTreeSet<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(folders, parts.keys().cloned().collect());
+    let checks = |part: &str| -> Vec<Value> {
+        let rows = parts[part].as_array().unwrap().iter();
+        rows.map(|r| json!([r["check"], r["feature"], r["unit"]]))
+            .collect()
+    };
+    for (part, rows) in parts {
+        let stem = part
+            .strip_suffix("-bad")
+            .or_else(|| part.strip_suffix("-good"))
+            .unwrap();
+        let bad = part.ends_with("-bad");
+        let twin = format!("{stem}-{}", if bad { "good" } else { "bad" });
+        assert_eq!(checks(part), checks(&twin), "{part}");
+        for r in rows.as_array().unwrap() {
+            let feature = r["feature"].as_str().unwrap();
+            let file = root.join(format!("{part}/features/{feature}.json"));
+            assert!(file.is_file(), "{part} has no feature {feature}");
+            assert_eq!(
+                r["fault"],
+                json!(bad && !r["value"].is_null()),
+                "{part}: {r}"
+            );
         }
     }
 }

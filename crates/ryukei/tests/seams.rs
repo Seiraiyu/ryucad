@@ -1,5 +1,13 @@
 //! Bodies `heal::seamed` cuts open for export.
 
+use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::check::check;
+use ryukei::geom::{Rigid, Vector3};
+use ryukei::heal::{HealOptions, heal, seamed};
+use ryukei::name::OpKey;
+use ryukei::primitive;
+use ryukei::topo::Body;
+
 /// Issue #298: NIST STC 07 (AP242 edition 3) heals and checks, but
 /// heal::seamed couldn't cut its countersink cone (half-angle about 59
 /// degrees, a reversed face) open: the face is a lune between two rulings
@@ -39,4 +47,106 @@ fn a_loop_touching_itself_round_a_cylinder_is_seamed_for_usd() {
     assert_eq!(cut.faces.len(), whole.faces.len());
     let loops = |s: &ryukei::heal::Shape| s.faces.iter().map(|f| f.loops.len()).sum::<usize>();
     assert_eq!(loops(&cut), loops(&whole));
+}
+
+/// `b` as a file holds it, healed again: checked, and the same faces,
+/// edges and vertices, each within resolution (a file states no
+/// tolerances).
+fn comes_back(what: &str, b: &Body) {
+    let s = seamed(b, 1e-7).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let (h, ..) =
+        heal(OpKey(90), &s, &HealOptions::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert_eq!(check(&h), [], "{what}");
+    assert_eq!(h.counts(), b.counts(), "{what}");
+    for v in h.vertices() {
+        let t = h.vertex(v).unwrap().tolerance.get();
+        assert!(t < 1.5e-8, "{what}: a vertex's tolerance is {t:e}");
+    }
+    for e in h.edges() {
+        let t = h.edge(e).unwrap().tolerance.get();
+        assert!(t < 1.5e-8, "{what}: an edge's tolerance is {t:e}");
+    }
+}
+
+/// The tests' cone of base radius `r` and height `2 r`, its base on
+/// `z = 0`, with `flats` planed off its upper half: planes through its
+/// apex, `lean` out from its axis, stopping at half its height. Its
+/// base circle stays whole.
+fn planed_cone(r: f64, flats: &[f64], lean: f64) -> Body {
+    let (cone, _) = primitive::cone(OpKey(80), r, 2.0 * r, &Rigid::IDENTITY).unwrap();
+    // A block whose side `x = 0` is the flat, clear of the cone's others.
+    let (block, _) =
+        primitive::block(OpKey(81), 4.0 * r, 8.0 * r, 4.0 * r, &Rigid::IDENTITY).unwrap();
+    let apex = Vector3::new(0.0, 0.0, 2.0 * r);
+    let turned = |axis: Vector3, angle: f64| Rigid::rotation(axis.normalize().unwrap(), angle);
+    let (y, z) = (Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+    let tools: Vec<Tool> = flats
+        .iter()
+        .enumerate()
+        .map(|(i, &turn)| Tool {
+            key: ToolKey(i as u128 + 1),
+            body: &block,
+            place: Rigid::translation(apex)
+                .then_after(&turned(z, turn))
+                .then_after(&turned(y, -lean))
+                .then_after(&Rigid::translation(Vector3::new(0.0, -4.0 * r, -r))),
+        })
+        .collect();
+    let (b, _) = boolean(OpKey(82), BooleanOp::Subtract, &cone, &tools).unwrap();
+    assert_eq!(check(&b), []);
+    b
+}
+
+/// A cone cut to its apex from one side, its base circle left whole: the
+/// cone face has a loop through its apex and one winding round it, and
+/// no lone vertex since #2285 (#2320). `seamed` found it no seam, since it read
+/// the loop's angle at the apex, where there is none. Healing then took
+/// the rulings to lie off the cone by a 4,096th of their length, past
+/// the cap from 0.41 m on. At a part's size and past it, at every turn.
+#[test]
+fn a_cone_planed_to_its_apex_comes_back() {
+    for r in [0.01, 0.5] {
+        for turn in [0.0, 0.7, 2.0, 3.5, 5.0] {
+            for lean in [0.1, 0.3] {
+                let b = planed_cone(r, &[turn], lean);
+                comes_back(&format!("{r} m, {turn}, {lean}"), &b);
+            }
+        }
+    }
+}
+
+/// Two flats: the cone face meets its apex in two sectors, its loop
+/// passing the apex twice. The seam runs in one of them.
+#[test]
+fn a_cone_planed_twice_to_its_apex_comes_back() {
+    for turn in [0.0, 0.7, 2.0, 3.5, 5.0] {
+        let b = planed_cone(0.01, &[turn, turn + 2.0], 0.3);
+        comes_back(&format!("{turn}"), &b);
+    }
+}
+
+/// #2320: heal_props' boolean seed 300, here so a debug build runs it: a cone
+/// with another cut from it, their apexes at one point.
+#[test]
+fn a_cone_notched_by_a_cone_at_its_apex_comes_back() {
+    let mut g = ryukei_testkit::Lcg::new(300);
+    let d: Vec<u8> = (0..96).map(|_| (g.next_u64() >> 56) as u8).collect();
+    let case = ryukei_testkit::boolean_bytes::boolean_case(&d).unwrap();
+    let (b, _) = boolean(OpKey(9), case.op, &case.target, &case.tools()).unwrap();
+    comes_back("seed 300", &b);
+}
+
+/// heal_props' blend seed 178, here so a debug build runs it: a block
+/// with a steep cone (half-angle 0.245) lying on its top, their axis in
+/// the top's plane, and one edge chamfered. Main refused the union until
+/// #2293. The cone's face is half a cone, its two rulings 1.03 m long
+/// from the apex, which healing took to lie 0.25 mm off it (#2320).
+#[test]
+fn a_block_with_a_steep_cone_on_its_top_comes_back() {
+    let mut g = ryukei_testkit::Lcg::new(178);
+    let d: Vec<u8> = (0..96).map(|_| (g.next_u64() >> 56) as u8).collect();
+    let case = ryukei_testkit::blend_bytes::blend_case(&d).expect("the union builds (#2293)");
+    comes_back("seed 178's union", &case.body);
+    let (b, _) = ryukei::blend::blend(OpKey(9), &case.body, &case.blends).unwrap();
+    comes_back("seed 178", &b);
 }

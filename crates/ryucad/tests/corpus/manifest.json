@@ -620,6 +620,186 @@
         }
       }
     },
+    "mfg-parts": {
+      "check": {
+        "codes": {},
+        "errors": 0,
+        "warnings": 0
+      },
+      "drawings": {},
+      "parts": {
+        "block-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 9,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 64,
+                "faces": 28,
+                "vertices": 45
+              },
+              "hash": "432a35d9f56f1bcdcb16c0860bb42677",
+              "shown": "slot"
+            }
+          }
+        },
+        "block-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 10,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 76,
+                "faces": 32,
+                "vertices": 54
+              },
+              "hash": "521b6c31787698aa51fa288ed81a4d2e",
+              "shown": "slot"
+            }
+          }
+        },
+        "print-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 4,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 33,
+                "faces": 15,
+                "vertices": 22
+              },
+              "hash": "4ef94ce21606b5d347072160a9d7af34",
+              "shown": "cavity"
+            }
+          }
+        },
+        "print-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 5,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 35,
+                "faces": 16,
+                "vertices": 24
+              },
+              "hash": "9f8335284f63baf8d64b2ed1b0c4e9ad",
+              "shown": "vent"
+            }
+          }
+        },
+        "reach-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 5,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 60,
+                "faces": 23,
+                "vertices": 40
+              },
+              "hash": "51cb6c5c3495c59d240d7721e650a9e6",
+              "shown": "pocket-corners"
+            }
+          }
+        },
+        "reach-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 5,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 48,
+                "faces": 19,
+                "vertices": 32
+              },
+              "hash": "96b0e2c4174046c201990df839a3220e",
+              "shown": "pocket-corners"
+            }
+          }
+        },
+        "sheet-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 8,
+          "kind": "part",
+          "solids": {
+            "plate": {
+              "counts": {
+                "edges": 40,
+                "faces": 16,
+                "vertices": 28
+              },
+              "hash": "0a1aa6e19a2e2b822a25efdde74872d9",
+              "shown": "small"
+            }
+          }
+        },
+        "sheet-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 8,
+          "kind": "part",
+          "solids": {
+            "plate": {
+              "counts": {
+                "edges": 40,
+                "faces": 16,
+                "vertices": 28
+              },
+              "hash": "99ddd48af125a625035ba9ccbb02e497",
+              "shown": "small"
+            }
+          }
+        },
+        "wall-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 6,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 38,
+                "faces": 18,
+                "vertices": 26
+              },
+              "hash": "9a7c06f0dc0cb53f03950e56d220a24d",
+              "shown": "rim"
+            }
+          }
+        },
+        "wall-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 6,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 38,
+                "faces": 18,
+                "vertices": 26
+              },
+              "hash": "f3e47a6181681b93d09c66f505b0f16e",
+              "shown": "rim"
+            }
+          }
+        }
+      }
+    },
     "printer-frame": {
       "check": {
         "codes": {
@@ -816,18 +996,18 @@
     "radial-engine": {
       "check": {
         "codes": {
-          "drawing_view_uncertain": 6
+          "drawing_view_uncertain": 5
         },
         "errors": 0,
-        "warnings": 6
+        "warnings": 5
       },
       "drawings": {
         "crankcase/main": {
           "annotations": {},
           "findings": {
-            "drawing_view_uncertain": 4
+            "drawing_view_uncertain": 3
           },
-          "pdf": "ed872aff4b2cda20a2ec4a4b5b314e8bf782b002d940a1bd9fed709adb02be94",
+          "pdf": "057a26bd3a3ee7f43f1dae18e017dca62095e1f9500190e33d9bcbb5b4422d06",
           "scores": {
             "s1": 100
           },
@@ -837,7 +1017,7 @@
               "pieces": {
                 "hidden": 0,
                 "uncertain": 42,
-                "visible": 521
+                "visible": 510
               },
               "scale": "1:2",
               "type": "base"
@@ -846,8 +1026,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 17,
-                "visible": 290
+                "uncertain": 4,
+                "visible": 283
               },
               "scale": "1:2",
               "type": "projected"
@@ -856,8 +1036,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 51,
-                "visible": 462
+                "uncertain": 0,
+                "visible": 441
               },
               "scale": "1:2",
               "type": "projected"
@@ -916,7 +1096,7 @@
           "findings": {
             "drawing_view_uncertain": 1
           },
-          "pdf": "21d475363a14f3f75f7f6be4db27b83809ee22abcc30821450c4f4a4f91d3193",
+          "pdf": "9319639d02319c05a3fc8c82e2592cff6167d4f2a5342550c4cab5aa8209060c",
           "scores": {
             "s1": 100
           },
@@ -935,8 +1115,8 @@
               "failed": null,
               "pieces": {
                 "hidden": 0,
-                "uncertain": 10,
-                "visible": 965
+                "uncertain": 2,
+                "visible": 952
               },
               "scale": "1:5",
               "type": "projected"

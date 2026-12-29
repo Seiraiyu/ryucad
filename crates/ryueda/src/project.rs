@@ -629,6 +629,9 @@ struct MemoMaps {
     /// Each design's nets by every form that names them, from its
     /// netlist in `nets` (ryueda 25.A).
     index: BTreeMap<Id, Arc<crate::netref::Index>>,
+    /// Each design's nets' levels (ryueda 27.B, #1975): the one part a
+    /// write that only renames nets carries ([`Project::carry_levels`]).
+    levels: BTreeMap<Id, Arc<crate::netlist::DesignLevels>>,
 }
 
 impl Memo {
@@ -674,6 +677,14 @@ impl Memo {
 
     pub(crate) fn put_index(&self, design: &Id, x: Arc<crate::netref::Index>) {
         self.maps().index.insert(design.clone(), x);
+    }
+
+    pub(crate) fn levels(&self, design: &Id) -> Option<Arc<crate::netlist::DesignLevels>> {
+        self.maps().levels.get(design).cloned()
+    }
+
+    pub(crate) fn put_levels(&self, design: Id, l: Arc<crate::netlist::DesignLevels>) {
+        self.maps().levels.insert(design, l);
     }
 
     /// The same memo, shared: only for a project whose design is this
@@ -1228,6 +1239,103 @@ impl Project {
             Some(p) => Ok(p),
             None => Project::load_from(&self.root, src, aliases, pins),
         }
+    }
+
+    /// Takes `before`'s levels, where this project is `before` after
+    /// `written` and the write only renamed nets (ryueda 27.B, #1975): a
+    /// level comes from rails, pins and occurrences, never from a net's
+    /// name, so none can have changed. A block's drawing, laid out again
+    /// with the rename, holds none of them either. Anything else written,
+    /// a library read differently, or a design that has a fault now
+    /// carries nothing, and is worked out afresh when it's asked. The
+    /// netlists are never carried: they hold the names.
+    pub(crate) fn carry_levels(&self, before: &Project, written: &[&str]) {
+        let kept: Vec<_> = {
+            let m = before.memo.maps();
+            m.levels
+                .iter()
+                .map(|(d, l)| (d.clone(), Arc::clone(l)))
+                .collect()
+        };
+        if kept.is_empty()
+            || !written.iter().all(|w| self.renames_only(before, w))
+            || !self.same_libraries(before)
+        {
+            return;
+        }
+        for (design, levels) in kept {
+            if crate::netlist::faults(self, &design).is_empty() {
+                self.memo.put_levels(design, levels);
+            }
+        }
+    }
+
+    /// Whether the file `path` is a net both projects read, the same but
+    /// for its name, or a block's drawing.
+    fn renames_only(&self, before: &Project, path: &str) -> bool {
+        let mut parts = path.split('/');
+        let (Some(crate::conn::BLOCKS), Some(block)) = (parts.next(), parts.next()) else {
+            return false;
+        };
+        let Ok(block) = Id::parse(block, "block") else {
+            return false;
+        };
+        let (Some(was), Some(now)) = (before.conn.blocks.get(&block), self.conn.blocks.get(&block))
+        else {
+            return false;
+        };
+        if path == crate::schem::layout_path(&block) {
+            return true;
+        }
+        let (Some(crate::conn::NETS), Some(file), None) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let Some(id) = file
+            .strip_suffix(".json")
+            .and_then(|i| Id::parse(i, "net").ok())
+        else {
+            return false;
+        };
+        let read = |b: &crate::design::BlockFiles| {
+            b.nets.get(&id).and_then(|n| n.item.as_ref().ok()).cloned()
+        };
+        match (read(was), read(now)) {
+            (Some(was), Some(now)) => {
+                crate::conn::Net {
+                    name: now.name.clone(),
+                    ..was
+                } == now
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether every library and pinned component reads as `other`'s do.
+    fn same_libraries(&self, other: &Project) -> bool {
+        self.libraries.len() == other.libraries.len()
+            && self
+                .libraries
+                .iter()
+                .zip(other.libraries.iter())
+                .all(|(a, b)| {
+                    a.0 == b.0
+                        && match (a.1, b.1) {
+                            (Ok(a), Ok(b)) => a.revision == b.revision && a.base == b.base,
+                            (Err(a), Err(b)) => a == b,
+                            _ => false,
+                        }
+                })
+            && self.pinned.len() == other.pinned.len()
+            && self.pinned.iter().zip(other.pinned.iter()).all(|(a, b)| {
+                a.0 == b.0
+                    && match (a.1, b.1) {
+                        (Ok(a), Ok(b)) => a.commit == b.commit && a.content == b.content,
+                        (Err(a), Err(b)) => a == b,
+                        _ => false,
+                    }
+            })
     }
 
     /// Whether `other` holds this project's design as this one does,
