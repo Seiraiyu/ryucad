@@ -116,8 +116,11 @@ pub fn run(
     session.batching = true;
     let mut answers = Vec::with_capacity(calls.len());
     let ran = || -> Result<()> {
+        let stage = job.begin(ryu_session::job::Phase::Batch, "ops", ops.len());
         for (i, (op, call)) in ops.iter().zip(calls).enumerate() {
-            job.check().map_err(|e| at_op(e, i, &op.method))?;
+            stage
+                .step(|| op.method.clone())
+                .map_err(|e| at_op(e, i, &op.method))?;
             // Each op's board, the only one when it names none (ryueda 15.D).
             let mut req = call.req;
             crate::board::cmd::fill(&mut req, session.project())
