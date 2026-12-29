@@ -4654,7 +4654,8 @@ fn asked(files: &std::collections::BTreeMap<String, Vec<u8>>, r: &mut u64) -> se
 /// new session says, finding by finding (ryueda 27.A): the buck on disk
 /// under strict rules, some scoped by room and by pour, its board, rooms,
 /// rules, footprints and design edited, by hand and by request, undone and
-/// redone, dry runs between, and files that go missing and come back.
+/// redone, dry runs between, and files that go missing and come back. A
+/// release run is [`COVERED`], and says what it never reached.
 #[test]
 fn a_session_says_what_a_fresh_one_says() {
     let (seeds, steps) = if let Ok(n) = std::env::var("RYUEDA_SEEDS") {
@@ -4662,7 +4663,7 @@ fn a_session_says_what_a_fresh_one_says() {
     } else if cfg!(debug_assertions) {
         (2, 8)
     } else {
-        (20, 40)
+        COVERED
     };
     let first: u64 = std::env::var("RYUEDA_SEED").map_or(0, |s| s.parse().unwrap());
     // A thread a seed, each run on that one: seeds share nothing, and a
@@ -4712,19 +4713,32 @@ fn a_session_says_what_a_fresh_one_says() {
         stale.len(),
         stale.join("\n")
     );
-    if (seeds, steps, first) != (32, 40, 0) {
-        return;
+    if (seeds, steps) == COVERED && first == 0 {
+        let missed = uncovered(&seen, &turns);
+        assert!(missed.is_empty(), "not covered:\n{}", missed.join("\n"));
     }
-    // A property that never reaches a rule says nothing of it: over these
-    // seeds a finding of every rule an edit keeps comes, goes, and stands
-    // across a step that changed others.
-    let unreached: Vec<String> = (drc::kept_codes().iter())
+}
+
+/// The seeds, from the first, and the steps each that
+/// [`a_session_says_what_a_fresh_one_says`] runs in release, and over which
+/// [`uncovered`] must find nothing.
+const COVERED: (u64, u32) = (32, 40);
+
+/// What a run of the property never reached, a line each: a property that
+/// never reaches a rule says nothing of it. A finding of every rule an edit
+/// keeps comes, goes, and stands across a step that changed others; and
+/// everything those rules read is changed, by the steps that move it.
+fn uncovered(
+    seen: &std::collections::BTreeMap<String, [usize; 3]>,
+    turns: &std::collections::BTreeMap<Turn, usize>,
+) -> Vec<String> {
+    let mut out: Vec<String> = (drc::kept_codes().iter())
         .map(|c| format!("{c:?}"))
         .filter(|c| seen.get(c).is_none_or(|n| n.contains(&0)))
+        .map(|c| format!("{c} came, went, stayed: {:?}", seen.get(&c)))
         .collect();
-    assert!(unreached.is_empty(), "not reached: {unreached:?}");
-    // And everything those rules read is changed, by the steps that move it:
-    // an input added to the table is added here.
+    let few = |t: &Turn| turns.get(t).copied().unwrap_or(0) < 5;
+    // An input added to the table is added here.
     use Turn::*;
     let moves = |input: &str| -> &[Turn] {
         match input {
@@ -4742,13 +4756,52 @@ fn a_session_says_what_a_fresh_one_says() {
         }
     };
     for input in drc::kept_reads() {
-        for t in moves(&input) {
-            let n = turns.get(t).copied().unwrap_or(0);
-            assert!(n >= 5, "{input} by {t:?} only {n} times");
+        for t in moves(&input).iter().filter(|t| few(t)) {
+            out.push(format!("{input} by {t:?}: {:?} steps", turns.get(t)));
         }
     }
-    for t in [Undo, Dry, Written, Missing] {
-        assert!(turns.get(&t).is_some_and(|n| *n >= 5), "{t:?}: {turns:?}");
+    for t in [Undo, Dry, Written, Missing].iter().filter(|t| few(t)) {
+        out.push(format!("{t:?}: {:?} steps", turns.get(t)));
+    }
+    out
+}
+
+/// [`uncovered`] names a kept code that never came, or never went, and a
+/// step that was seldom made; and nothing when all are there.
+#[test]
+fn a_rule_the_property_never_reached_is_named() {
+    let codes: Vec<String> = (drc::kept_codes().iter())
+        .map(|c| format!("{c:?}"))
+        .collect();
+    assert!(!codes.is_empty());
+    let seen: std::collections::BTreeMap<String, [usize; 3]> =
+        codes.iter().map(|c| (c.clone(), [1, 1, 1])).collect();
+    use Turn::*;
+    let turns: std::collections::BTreeMap<Turn, usize> = [
+        Board, Via, Track, Footprint, Turned, Joint, Keepout, Pour, Design, Room, Rules, Lint,
+        Stackup, Named, Undo, Dry, Written, Missing,
+    ]
+    .into_iter()
+    .map(|t| (t, 5))
+    .collect();
+    assert_eq!(uncovered(&seen, &turns), Vec::<String>::new());
+    for c in &codes {
+        let mut none = seen.clone();
+        none.remove(c);
+        let mut stays = seen.clone();
+        stays.insert(c.clone(), [1, 0, 1]);
+        for part in [none, stays] {
+            let got = uncovered(&part, &turns);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!(got[0].starts_with(&format!("{c} came")), "{got:?}");
+        }
+    }
+    for t in turns.keys() {
+        let mut few = turns.clone();
+        few.insert(*t, 4);
+        let got = uncovered(&seen, &few);
+        assert!(!got.is_empty(), "{t:?}");
+        assert!(got.iter().all(|l| l.contains(&format!("{t:?}"))), "{got:?}");
     }
 }
 
