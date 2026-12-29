@@ -1470,7 +1470,8 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .unwrap()
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
-    let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let status = || ryueda(&["daemon", "status"]);
+    let read = reads_of(status);
     std::fs::write(&profile, "").unwrap();
     let start = Instant::now();
     let after = ryueda(&[
@@ -1493,7 +1494,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     // session's caches, neither read from Git nor laid out again; only
     // the working block was.
     assert_eq!(
-        ryueda(&["daemon", "status"])["session"]["reads"],
+        reads_of(status),
         read,
         "the redraw read or laid out HEAD again"
     );
@@ -1516,6 +1517,38 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     );
 }
 
+/// What `daemon status` counts as read afresh. Status never waits: while a
+/// request holds the session it answers `busy` and no counts, so it is
+/// asked again until they are there, for ten seconds (#1908).
+fn reads_of(status: impl Fn() -> serde_json::Value) -> serde_json::Value {
+    let start = Instant::now();
+    loop {
+        let s = status();
+        if s["session"]["reads"].is_object() {
+            return s["session"]["reads"].clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "daemon status never had its counts: {s}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_busy_daemon_is_asked_again_for_its_counts() {
+    let asked = std::cell::Cell::new(0);
+    let got = reads_of(|| {
+        asked.set(asked.get() + 1);
+        match asked.get() {
+            1 | 2 => serde_json::json!({"busy": true}),
+            _ => serde_json::json!({"session": {"reads": {"revisions": 1}}}),
+        }
+    });
+    assert_eq!(asked.get(), 3);
+    assert_eq!(got, serde_json::json!({"revisions": 1}));
+}
+
 /// `daemon status` counts what the compare caches read afresh (ryucad
 /// 51.D, #1679): the first compare against HEAD reads the revision from
 /// Git and lays its block out; after an edit, drawing a sheet of the
@@ -1531,7 +1564,7 @@ fn a_daemon_counts_the_revisions_it_reads_and_lays_out() {
     git(&board, &["init", "-q"]);
     git(&board, &["add", "."]);
     git(&board, &["commit", "-q", "-m", "twenty"]);
-    let reads = || ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let reads = || reads_of(|| ryueda(&["daemon", "status"]));
     let first = ryueda(&["scene", "--block", "ch", "--compare", "HEAD"]);
     let read = reads();
     assert!(read["revisions"].as_u64() >= Some(1), "{read}");
@@ -1855,8 +1888,9 @@ fn a_generated_board_checks_and_answers_a_write_within_its_bars() {
 /// pair rules by kind),
 /// inert, checked cold within 1.2 times the same board without them (the
 /// best of three each), and a track write's delta through a warm daemon
-/// within 5 ms of the plain board's (the worst of five each with
-/// `RYUEDA_BARS=1`, else the median).
+/// within 5 ms of the plain board's (ten times that without
+/// `RYUEDA_BARS=1`): the median difference of [`PAIRS`] writes made to the
+/// two in turn (ryueda 27.B, #2124).
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -1900,39 +1934,28 @@ fn scoped_rules_cost_little() {
         r.sort();
         r[r.len() / 2]
     };
-    let writes = |dir: &Path| {
-        let board = dir.join("board");
-        let run = dir.join("run");
-        let ryueda = warm(&board, &run, dir);
-        ryueda(&["board", "drc", "main"]);
-        let net = ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let mut each = Vec::new();
-        for i in 0..5 {
-            let y = format!("{}", 1 + i);
-            let t = Instant::now();
-            let v = ryueda(&[
-                "board",
-                "track",
-                "add",
-                "main",
-                "--net",
-                &net,
-                "--layer",
-                "bottom",
-                "--path",
-                &format!("1,{y}"),
-                &format!("2,{y}"),
-                "--id",
-                &format!("x{i}"),
-            ]);
-            each.push(t.elapsed());
-            assert_eq!(v["drc"]["errors"], i + 1, "{v}");
-        }
-        ryueda(&["daemon", "stop"]);
-        each
+    // The `i`th track write and its delta, asked of a board's warm daemon.
+    let write = |ryueda: &dyn Fn(&[&str]) -> serde_json::Value, net: &str, i: usize| {
+        let y = format!("{}", 1 + i);
+        let t = Instant::now();
+        let v = ryueda(&[
+            "board",
+            "track",
+            "add",
+            "main",
+            "--net",
+            net,
+            "--layer",
+            "bottom",
+            "--path",
+            &format!("1,{y}"),
+            &format!("2,{y}"),
+            "--id",
+            &format!("x{i}"),
+        ]);
+        let took = t.elapsed();
+        assert_eq!(v["drc"]["errors"], i + 1, "{v}");
+        took
     };
     let (plain, scoped) = (board_of(false), board_of(true));
     // ryueda 16.E: the scoped board carries its rooms and part classes,
@@ -1958,38 +1981,109 @@ fn scoped_rules_cost_little() {
         "Spec::bar() checked cold, medians of five: {pc:?} plain, {sc:?} with 64 scoped rules, 16 part classes, 8 rooms and a spacing matrix"
     );
     println!("cold rounds: plain {pr:?}, scoped {sr:?}");
-    let (pw, sw) = (writes(plain.path()), writes(scoped.path()));
-    let strict = strict();
-    let (pj, sj) = (judged(&pw, strict), judged(&sw, strict));
-    println!("a track write with its delta: {pj:?} plain, {sj:?} scoped (rounds {pw:?}, {sw:?})");
+    // One write to each in turn, each first every other time, so what else
+    // the machine does falls on both.
+    let paths = [plain.path(), scoped.path()].map(|d| (d.join("board"), d.join("run"), d));
+    let [on_plain, on_scoped] = [0, 1].map(|k| {
+        let (board, run, dir) = &paths[k];
+        warm(board, run, dir)
+    });
+    let nets = [&on_plain, &on_scoped].map(|ryueda| {
+        ryueda(&["board", "drc", "main"]);
+        ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let pairs: Vec<(Duration, Duration)> = (0..PAIRS)
+        .map(|i| {
+            if i % 2 == 0 {
+                let p = write(&on_plain, &nets[0], i);
+                (p, write(&on_scoped, &nets[1], i))
+            } else {
+                let s = write(&on_scoped, &nets[1], i);
+                (write(&on_plain, &nets[0], i), s)
+            }
+        })
+        .collect();
+    on_plain(&["daemon", "stop"]);
+    on_scoped(&["daemon", "stop"]);
+    let more = paired(&pairs);
+    let worst = |of: fn(&(Duration, Duration)) -> Duration| pairs.iter().map(of).max().unwrap();
+    println!(
+        "a track write with its delta, {PAIRS} pairs: {more:.2} ms more scoped at the median; worst {:?} plain, {:?} scoped (pairs {pairs:?})",
+        worst(|p| p.0),
+        worst(|p| p.1)
+    );
     // A ratio: both sides run on the same machine, so it isn't loosened
     // ten times off a quiet one, only given 10 ms of noise.
     let linux = cfg!(target_os = "linux");
-    let lines = [
-        scoped_judged(
-            "a cold check",
-            pc,
-            sc,
-            1.2,
-            Duration::from_millis(10),
-            linux,
-        ),
-        scoped_judged(
-            "a track write",
-            pj,
-            sj,
-            1.0,
-            if strict {
-                Duration::from_millis(5)
-            } else {
-                Duration::from_millis(50)
-            },
-            linux,
-        ),
-    ];
-    for line in lines.into_iter().flatten() {
+    let cold = scoped_judged(
+        "a cold check",
+        pc,
+        sc,
+        1.2,
+        Duration::from_millis(10),
+        linux,
+    );
+    let limit = if strict() { 5.0 } else { 50.0 };
+    let write = pairs_judged("a track write", more, limit, linux);
+    for line in cold.into_iter().chain(write) {
         println!("{line}");
     }
+}
+
+/// How many writes the scoped bar compares.
+const PAIRS: usize = 15;
+
+/// By how many milliseconds the second of each pair is slower, at the
+/// median of the pairs (ryueda 27.B, #2124). The worst of five of each
+/// side, compared, said which side the machine stalled.
+fn paired(pairs: &[(Duration, Duration)]) -> f64 {
+    let mut more: Vec<f64> = (pairs.iter())
+        .map(|(a, b)| (b.as_secs_f64() - a.as_secs_f64()) * 1e3)
+        .collect();
+    more.sort_by(f64::total_cmp);
+    more[more.len() / 2]
+}
+
+/// The scoped bar's writes: `more` milliseconds ([`paired`]) within
+/// `limit`. Asserted on Linux and printed elsewhere, as [`scoped_judged`].
+fn pairs_judged(what: &str, more: f64, limit: f64, linux: bool) -> Option<String> {
+    let says = format!("{what}: {more:.2} ms more scoped than plain ({limit} ms)");
+    if linux {
+        assert!(more <= limit, "{says}");
+        return None;
+    }
+    Some(format!(
+        "  indicative, not asserted off Linux: {says}, {}; judged on Linux, #1801",
+        if more <= limit { "met" } else { "missed" }
+    ))
+}
+
+#[test]
+fn the_scoped_writes_are_judged_by_their_median_pair() {
+    let ms = Duration::from_millis;
+    let pairs = |more: u64| -> Vec<(Duration, Duration)> {
+        (0..15).map(|i| (ms(10 + i), ms(10 + i + more))).collect()
+    };
+    let judge = |p: &[(Duration, Duration)]| {
+        std::panic::catch_unwind(|| pairs_judged("a write", paired(p), 5.0, true)).is_ok()
+    };
+    assert!(judge(&pairs(4)));
+    assert!(!judge(&pairs(6)));
+    // One stall, on either side, changes neither.
+    for (more, met) in [(4, true), (6, false)] {
+        let mut p = pairs(more);
+        p[3].1 += ms(200);
+        assert_eq!(judge(&p), met);
+        p[3].0 += ms(400);
+        assert_eq!(judge(&p), met);
+    }
+    // Faster scoped than plain is met, and off Linux a miss is printed.
+    assert!(judge(&[(ms(9), ms(3))]));
+    let line = pairs_judged("a write", 6.0, 5.0, false).unwrap();
+    assert!(line.contains("missed"), "{line}");
 }
 
 /// The scoped rules' bar (#1801): `scoped` within `ratio` of `plain` plus
@@ -3037,16 +3131,29 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     }
     // Asserted since ryueda 8.B (#1189): pours fill in waves, and the
     // state before a rebuild is kept for its undo.
+    // An undo reads the project again but leaves the board's check and
+    // fills to the next request that asks for them (#2303). So a rule
+    // change is timed both ways: straight after an undo, with that fill,
+    // and once a read has settled the undo (#1853).
     for i in 0..3 {
         let x = x0 + 4.0 + i as f64 * 0.5;
         let clearance = format!("clearance=0.{}mm", 25 + i);
+        let at = format!("{},{}", x0 + 1.1 + i as f64 * 0.5, y0 + 3.0);
+        ryueda(&["board", "place", id, "TP3", "--at", &at, "--allow-errors"]);
+        ryueda(&["undo"]);
+        time(
+            "rule changed straight after an undo",
+            &["board", "rules", "set", id, "--class", "power", &clearance],
+        );
+        ryueda(&["undo"]);
+        ryueda(&["board", "status", id]);
         time(
             "rule changed",
             &["board", "rules", "set", id, "--class", "power", &clearance],
         );
         time("undo", &["undo"]);
-        // The daemon takes an undo's files in on the next request: a read
-        // settles it, so the timed write starts warm.
+        // The next request that asks brings the board's check up to the
+        // undo: a read settles it, so the timed write starts warm.
         ryueda(&["board", "status", id]);
         time(
             "first write after its undo",

@@ -265,6 +265,9 @@ pub struct TrackInfo {
     pub shape: Arc<Shape>,
     /// Its shape's length ([`TrackInfo::length`]), its bits.
     length: u64,
+    /// Its two ends and how far a stub from one can run
+    /// ([`TrackInfo::ends`]).
+    ends: Option<([Point; 2], i64)>,
     /// Never moved by a shove (ryueda 8.B reads it).
     pub locked: bool,
 }
@@ -285,9 +288,11 @@ impl TrackInfo {
             width_nm,
             shape,
             length: 0,
+            ends: None,
             locked,
         };
         t.length = t.measured().to_bits();
+        t.ends = super::ends::ends_of(&t);
         t
     }
 
@@ -300,6 +305,17 @@ impl TrackInfo {
     pub fn length(&self) -> f64 {
         debug_assert_eq!(self.length, self.measured().to_bits(), "a shape changed");
         f64::from_bits(self.length)
+    }
+}
+
+impl TrackInfo {
+    /// Its first and last points and its edges' lengths together, each to
+    /// the nanometre; `None` where it has no edge, or its ends meet.
+    /// Kept as [`TrackInfo::length`] is: the antennae rule asks every
+    /// track's on every write (#2192).
+    pub(crate) fn ends(&self) -> Option<([Point; 2], i64)> {
+        debug_assert_eq!(self.ends, super::ends::ends_of(self), "a shape changed");
+        self.ends
     }
 }
 

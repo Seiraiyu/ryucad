@@ -10,16 +10,20 @@
 
 use super::drc::{Finding, Scope, finding};
 use super::grid::{Grid, grown};
+use super::layout::Key;
 use super::pairs::edges;
-use super::shapes::BoardShapes;
+use super::shapes::{BoardShapes, TrackInfo};
 use crate::error::Code;
 use crate::fault::Severity;
 use ryu_board::geom::{Arc, Dir, Edge, Pen, Point, Rect, Stroke};
 use ryu_board::model::Polarity;
 use ryu_board::shape::{Part, Piece, Shape};
+use ryu_copper::connect::Copper;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use serde_json::json;
+use std::borrow::Cow;
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 
 /// A track end no copper holds but its own track.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,8 +46,9 @@ pub struct OpenEnd {
 struct Item<'a> {
     net: Option<&'a str>,
     shape: &'a Shape,
-    track: Option<usize>,
-    via: Option<usize>,
+    /// The track or via it is, by ID.
+    track: Option<Cow<'a, str>>,
+    via: Option<Cow<'a, str>>,
     body: OnceCell<Body>,
     core: OnceCell<Body>,
 }
@@ -55,12 +60,35 @@ impl Item<'_> {
     }
 
     /// A track's centreline; anything else's copper.
-    fn core(&self, s: &BoardShapes) -> &Body {
+    fn core(&self) -> &Body {
         match self.track {
-            Some(k) => self.core.get_or_init(|| centreline(&edges(&s.tracks[k]))),
+            Some(_) => self.core.get_or_init(|| {
+                let path: Vec<Edge> = strokes(self.shape).copied().collect();
+                centreline(&path)
+            }),
             None => self.body(),
         }
     }
+}
+
+/// The edges a shape's strokes draw, read in place.
+fn strokes(shape: &Shape) -> impl Iterator<Item = &Edge> {
+    (shape.parts.iter())
+        .filter_map(|p| match &p.piece {
+            Piece::Stroke(s) => Some(s.path.iter()),
+            _ => None,
+        })
+        .flatten()
+}
+
+/// What [`TrackInfo::ends`] keeps, worked out.
+pub(super) fn ends_of(t: &TrackInfo) -> Option<([Point; 2], i64)> {
+    let ends = [
+        strokes(&t.shape).next()?.start(),
+        strokes(&t.shape).last()?.end(),
+    ];
+    // A closed loop holds itself.
+    (ends[0] != ends[1]).then(|| (ends, strokes(&t.shape).map(length).sum()))
 }
 
 fn centreline(path: &[Edge]) -> Body {
@@ -135,9 +163,9 @@ impl<'a> Index<'a> {
                     push(l, p.net.as_deref(), c, None, None);
                 }
             }
-            for (k, v) in s.vias.iter().enumerate() {
+            for v in &s.vias {
                 if let Some(c) = v.copper_on(l, n) {
-                    push(l, Some(v.net.as_str()), c, None, Some(k));
+                    push(l, Some(v.net.as_str()), c, None, Some(v.id.as_str().into()));
                 }
             }
         }
@@ -151,11 +179,57 @@ impl<'a> Index<'a> {
         for gr in s.copper_graphics.iter().filter(|g| g.layer < n) {
             push(gr.layer, None, &gr.shape, None, None);
         }
-        for (k, t) in s.tracks.iter().enumerate() {
+        for t in &s.tracks {
             if let Some(l) = t.layer.index(n) {
-                push(l, Some(t.net.as_str()), &t.shape, Some(k), None);
+                push(
+                    l,
+                    Some(t.net.as_str()),
+                    &t.shape,
+                    Some(t.id.as_str().into()),
+                    None,
+                );
             }
         }
+        Index::over(items, boxes)
+    }
+
+    /// The copper meeting `region`, found by the connectivity's own index
+    /// (#2192): an edit's check asks about a few places, and testing every
+    /// object of a big board was three quarters of the rule. At least what
+    /// [`Index::of`] holds for the region that a query inside it can see,
+    /// in another order, which no answer depends on.
+    fn within(n: usize, copper: &'a Copper<Key>, region: &[Rect]) -> Index<'a> {
+        let mut items: Vec<Vec<Item>> = (0..n).map(|_| Vec::new()).collect();
+        let mut boxes: Vec<Vec<Option<Rect>>> = (0..n).map(|_| Vec::new()).collect();
+        for l in 0..n {
+            // A little past each box: a body may stand off its shape.
+            let found: BTreeSet<Key> = (region.iter())
+                .flat_map(|b| copper.bodies().in_box(l, &grown(b, 1_000)))
+                .collect();
+            for k in &found {
+                let Some(it) = copper.item(k) else {
+                    continue;
+                };
+                let (track, via) = match k {
+                    Key::Track(id) => (Some(Cow::Owned(id.clone())), None),
+                    Key::Via(id, _) => (None, Some(Cow::Owned(id.clone()))),
+                    _ => (None, None),
+                };
+                items[l].push(Item {
+                    net: it.net.as_deref(),
+                    shape: &it.shape,
+                    track,
+                    via,
+                    body: OnceCell::new(),
+                    core: OnceCell::new(),
+                });
+                boxes[l].push(it.shape.bounds());
+            }
+        }
+        Index::over(items, boxes)
+    }
+
+    fn over(items: Vec<Vec<Item<'a>>>, boxes: Vec<Vec<Option<Rect>>>) -> Index<'a> {
         let grids = boxes
             .iter()
             .map(|on| {
@@ -217,29 +291,15 @@ fn wanted_ends(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Wanted> {
     for k in 0..s.tracks.len() {
         let t = &s.tracks[k];
         let Some(l) = t.layer.index(n) else { continue };
-        // The path read in place: only a wanted track's is copied (ryueda
-        // 16.D's bars; the same edges `edges` collects).
-        let path = || {
-            t.shape.parts.iter().filter_map(|p| match &p.piece {
-                ryu_board::shape::Piece::Stroke(s) => Some(s.path.iter()),
-                _ => None,
-            })
-        };
-        let (Some(first), Some(last)) = (path().flatten().next(), path().flatten().last()) else {
+        let Some((ends, whole)) = t.ends() else {
             continue;
         };
-        let ends = [first.start(), last.end()];
-        // A closed loop holds itself.
-        if ends[0] == ends[1] {
-            continue;
-        }
         // The stub is at most the whole track: an end farther from every
         // mark than that, its track clean, stands as it was.
         // (`Scope::judges`, its reference named only when no end is near.)
         let wanted_here = match scope {
             Scope::All => true,
             Scope::Dirty(_) => {
-                let whole: i64 = path().flatten().map(length).sum();
                 ends.iter()
                     .any(|&at| scope.near(at, whole + t.width_nm / 2))
                     || dirty.contains(t.id.as_str())
@@ -291,7 +351,7 @@ fn judge_ends(
         let Some(tb) = t.shape.bounds() else { continue };
         let around: Vec<&Item> = ix
             .near(l, &grown(&tb, 1))
-            .filter(|i| i.track != Some(k))
+            .filter(|i| i.track.as_deref() != Some(t.id.as_str()))
             .collect();
         let near: Vec<&Item> = around
             .iter()
@@ -320,7 +380,7 @@ fn judge_ends(
                 .iter()
                 .filter(|i| yes(measure::touches(i.body(), &own)))
                 .filter_map(|i| {
-                    first_touch(&walk, i.core(s)).or_else(|| first_touch(&walk, i.body()))
+                    first_touch(&walk, i.core()).or_else(|| first_touch(&walk, i.body()))
                 })
                 .min()
                 .unwrap_or_else(|| walk.iter().map(length).sum());
@@ -345,17 +405,10 @@ fn judge_ends(
 
 /// The board's antennae (ryueda 16.D): each open track end, its stub
 /// from the end to its last junction, and each via only one layer's
-/// copper of its net touches. Warnings; judged near `scope`'s edit.
-pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
+/// copper of its net touches. Warnings; judged near `scope`'s edit, whose
+/// copper `copper` finds.
+pub fn antennae(s: &BoardShapes, copper: &Copper<Key>, board: &str, scope: &Scope) -> Vec<Finding> {
     let n = s.n();
-    let names = super::stackup::names(n);
-    let lname = |l: usize| {
-        names
-            .get(l)
-            .map(|x| x.trim_start_matches("copper.").to_owned())
-            .unwrap_or_default()
-    };
-    let mm = crate::textconv::mm;
     let ends = wanted_ends(s, board, scope);
     // Vias joined on one layer only: a stub through the board.
     // `Scope::judges` on each via's reference, its dirty IDs read once
@@ -392,8 +445,41 @@ pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
         (v.from..=v.to.min(n.saturating_sub(1)))
             .filter_map(move |l| v.copper_on(l, n)?.bounds().map(|b| grown(&b, 1)))
     }));
-    let ix = Index::of(s, region(scope, boxes).as_deref());
-    let mut out: Vec<Finding> = judge_ends(s, board, scope, ends, &ix)
+    match region(scope, boxes) {
+        None => judge(s, board, scope, ends, vias, &Index::of(s, None)),
+        Some(boxes) => {
+            let ix = Index::within(n, copper, &boxes);
+            let out = judge(s, board, scope, ends.clone(), vias.clone(), &ix);
+            debug_assert_eq!(
+                out,
+                judge(s, board, scope, ends, vias, &Index::of(s, Some(&boxes))),
+                "the copper's index isn't the board's"
+            );
+            out
+        }
+    }
+}
+
+/// [`antennae`]'s findings: the wanted tracks' open ends and the wanted
+/// vias (by index) joined on one layer only.
+fn judge(
+    s: &BoardShapes,
+    board: &str,
+    scope: &Scope,
+    ends: Vec<Wanted>,
+    vias: Vec<usize>,
+    ix: &Index,
+) -> Vec<Finding> {
+    let n = s.n();
+    let names = super::stackup::names(n);
+    let lname = |l: usize| {
+        names
+            .get(l)
+            .map(|x| x.trim_start_matches("copper.").to_owned())
+            .unwrap_or_default()
+    };
+    let mm = crate::textconv::mm;
+    let mut out: Vec<Finding> = judge_ends(s, board, scope, ends, ix)
         .into_iter()
         .map(|e| {
             // Each end its own finding: the track, and which end.
@@ -431,7 +517,7 @@ pub fn antennae(s: &BoardShapes, board: &str, scope: &Scope) -> Vec<Finding> {
                     return false;
                 };
                 ix.near(l, &grown(&b, 1)).any(|i| {
-                    i.via != Some(k)
+                    i.via.as_deref() != Some(v.id.as_str())
                         && i.net.is_none_or(|net| net == v.net)
                         && yes(measure::touches(i.body(), &body))
                 })
