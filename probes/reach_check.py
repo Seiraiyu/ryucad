@@ -5,7 +5,7 @@ T = json.load(open(here + "/reach.truth.json")); bad = 0
 for part in ("reach-bad", "reach-good"):
     rows = [r for r in T["rows"] if r["part"] == part]
     f = tempfile.NamedTemporaryFile("w", suffix=".txt"); f.writelines(f"{r['at'][0]} {r['at'][1]} {r['at'][2]} {r['from']} {r['tool']}\n" for r in rows); f.flush()
-    outs = [subprocess.run([exe, n, "2048", f"{d}/mfg.{part}.step"], capture_output=True, text=True, env={"REACH_ASK": f.name, "BYTES": "1", "CELL": os.environ.get("CELL", "0.08")}).stdout for n in (sys.argv[3:] or ["4"])]
+    outs = [subprocess.run([exe, n, "1024", f"{d}/mfg.{part}.step"], capture_output=True, text=True, env={"REACH_ASK": f.name, "BYTES": "1", "CELL": os.environ.get("CELL", "0.05")}).stdout for n in (sys.argv[3:] or ["4"])]
     r = json.loads(outs[0])
     for t, got in zip(rows, r["asked"]):
         ok = got == t["verdict"]; bad += not ok

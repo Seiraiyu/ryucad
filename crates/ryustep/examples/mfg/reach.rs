@@ -60,6 +60,32 @@ fn rows(r: f64, all: bool) -> Vec<(isize, isize)> {
     }
     out
 }
+/// The greater of each cell and two others; no value is ever NaN.
+fn raise_any(o: &mut [f32], a: &[f32], b: &[f32]) {
+    for ((o, a), b) in o.iter_mut().zip(a).zip(b) { *o = o.max(*a).max(*b); }
+}
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn raise_avx(o: &mut [f32], a: &[f32], b: &[f32]) {
+    use core::arch::x86_64::*;
+    let n = o.len();
+    assert!(a.len() >= n && b.len() >= n);
+    let mut i = 0;
+    while i + 8 <= n {
+        unsafe {
+            let m = _mm256_max_ps(_mm256_loadu_ps(a.as_ptr().add(i)), _mm256_loadu_ps(b.as_ptr().add(i)));
+            let p = o.as_mut_ptr().add(i);
+            _mm256_storeu_ps(p, _mm256_max_ps(_mm256_loadu_ps(p), m));
+        }
+        i += 8;
+    }
+    raise_any(&mut o[i..], &a[i..n], &b[i..n]);
+}
+fn raise(o: &mut [f32], a: &[f32], b: &[f32]) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx") { return unsafe { raise_avx(o, a, b) }; }
+    raise_any(o, a, b)
+}
 /// The greatest value over the disc round each cell.
 fn dilate(g: &Grid, r: f64, all: bool) -> Grid {
     let rs = rows(r, all);
@@ -76,21 +102,23 @@ fn dilate(g: &Grid, r: f64, all: bool) -> Grid {
         let half = 1usize << (k - 1);
         let mut next = vec![LOW; stride * g.h];
         next.par_chunks_mut(stride).zip(m[k - 1].par_chunks(stride)).for_each(|(o, i)| {
-            for x in 0..stride - half { o[x] = i[x].max(i[x + half]); }
+            raise(&mut o[..stride - half], &i[..stride - half], &i[half..]);
             o[stride - half..].copy_from_slice(&i[stride - half..]);
         });
         m.push(next);
     }
     out.d.par_chunks_mut(g.w).enumerate().for_each(|(y, o)| {
-        for &(dy, w) in &rs {
-            let yy = y as isize + dy;
-            if yy < 0 || yy >= g.h as isize { continue; }
-            let len = 2 * w as usize + 1;
-            let k = (usize::BITS - 1 - len.leading_zeros()) as usize;
-            let row = &m[k][yy as usize * stride..(yy as usize + 1) * stride];
-            let a = &row[pad - w as usize..][..g.w];
-            let b = &row[pad + w as usize + 1 - (1 << k)..][..g.w];
-            for x in 0..g.w { o[x] = o[x].max(a[x]).max(b[x]); }
+        // Columns that stay in the cache across the disc's rows.
+        for (c, o) in o.chunks_mut(1024).enumerate() {
+            let c = c * 1024;
+            for &(dy, w) in &rs {
+                let yy = y as isize + dy;
+                if yy < 0 || yy >= g.h as isize { continue; }
+                let len = 2 * w as usize + 1;
+                let k = (usize::BITS - 1 - len.leading_zeros()) as usize;
+                let row = &m[k][yy as usize * stride..(yy as usize + 1) * stride];
+                raise(o, &row[pad - w as usize + c..], &row[pad + w as usize + 1 - (1 << k) + c..]);
+            }
         }
     });
     out
@@ -143,178 +171,372 @@ fn clip(poly: &mut Vec<V>, buf: &mut Vec<V>, axis: usize, sign: f64, d: f64) {
 }
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Area { pub reached: f64, pub blocked: f64, pub open: f64 }
-#[derive(Default, Debug, Clone)]
-pub struct Times { pub grid: f64, pub tool: f64, pub verdict: f64 }
+/// A window of cells: its first corner, its size and the cell.
+#[derive(Clone, Copy)]
+struct Win { ox: f64, oy: f64, w: usize, h: usize, s: f64 }
+/// One direction's triangles.
+struct Dir<'a> { m: &'a M, tri: Vec<[V; 3]>, up: Vec<f64> }
+/// The greatest height over each cell, as an upper and a lower bound, of
+/// the listed triangles: rows `j0..j1` of the window.
+fn raster(d: &Dir, list: &[u32], g: &Win, rows: std::ops::Range<usize>, top: &mut [f32], bot: &mut [f32]) {
+    let Win { ox, oy, w, s, .. } = *g;
+    let (mut strip, mut q, mut buf) = (vec![], vec![], vec![]);
+    for &i in list {
+        let p = &d.tri[i as usize];
+        let e = d.m.t[i as usize].e as f32 + 1e-4;
+        let (y0, y1) = (p[0].y.min(p[1].y).min(p[2].y), p[0].y.max(p[1].y).max(p[2].y));
+        let j0 = (((y0 - oy) / s).max(0.0) as usize).max(rows.start);
+        let j1 = (((y1 - oy) / s).floor() as isize).min(rows.end as isize - 1);
+        let n = (p[1] - p[0]).cross(p[2] - p[0]);
+        for j in j0 as isize..=j1 {
+            let j = j as usize;
+            let (l, u) = (oy + j as f64 * s, oy + (j + 1) as f64 * s);
+            strip.clear(); strip.extend_from_slice(p);
+            clip(&mut strip, &mut buf, 1, -1.0, -l);
+            if strip.is_empty() { continue; }
+            clip(&mut strip, &mut buf, 1, 1.0, u);
+            if strip.is_empty() { continue; }
+            let x0 = strip.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+            let x1 = strip.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+            if x1 < ox || x0 >= ox + w as f64 * s { continue; }
+            let (i0, i1) = (((x0 - ox) / s).max(0.0) as usize, (((x1 - ox) / s) as usize).min(w - 1));
+            let row = (j - rows.start) * w;
+            let mut put = |x: usize, z: f64| {
+                let z = z as f32;
+                if z + e > top[row + x] { top[row + x] = z + e; }
+                if z - e > bot[row + x] { bot[row + x] = z - e; }
+            };
+            if i0 == i1 && x0 >= ox { put(i0, strip.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max)); continue; }
+            let full = |y: f64| {
+                let mut r = (f64::INFINITY, f64::NEG_INFINITY);
+                for c in 0..3 {
+                    let (a, b) = (p[c], p[(c + 1) % 3]);
+                    if (a.y - y) * (b.y - y) <= 0.0 && a.y != b.y { let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y); r = (r.0.min(x), r.1.max(x)); }
+                }
+                r
+            };
+            let (ra, rb) = (full(l), full(u));
+            let (fa, fb) = (ra.0.max(rb.0), ra.1.min(rb.1));
+            for x in i0..=i1 {
+                let (cl, cu) = (ox + x as f64 * s, ox + (x + 1) as f64 * s);
+                if n.z.abs() > 1e-12 && cl >= fa && cu <= fb {
+                    let z = |x: f64, y: f64| p[0].z - (n.x * (x - p[0].x) + n.y * (y - p[0].y)) / n.z;
+                    put(x, z(cl, l).max(z(cu, l)).max(z(cl, u)).max(z(cu, u)));
+                    continue;
+                }
+                q.clear(); q.extend_from_slice(&strip);
+                clip(&mut q, &mut buf, 0, -1.0, -cl);
+                if q.is_empty() { continue; }
+                clip(&mut q, &mut buf, 0, 1.0, cu);
+                if !q.is_empty() { put(x, q.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max)); }
+            }
+        }
+    }
+}
+/// The holder's lowest tip heights on a coarse grid of its own: sure, and ever.
+struct Hold { g: Win, hi: Grid, lo: Grid }
+impl Hold {
+    /// The greatest over the cells a cell of another window touches.
+    fn at(&self, x: f64, y: f64, half: f64) -> (f32, f32) {
+        let c = |v: f64, o: f64, n: usize| (((v - o) / self.g.s).max(0.0) as usize).min(n - 1);
+        let (x0, x1, y0, y1) = (c(x - half, self.g.ox, self.g.w), c(x + half, self.g.ox, self.g.w), c(y - half, self.g.oy, self.g.h), c(y + half, self.g.oy, self.g.h));
+        // `hi` must hold everywhere under the cell; `lo` anywhere, so its least.
+        let (mut a, mut b) = (LOW, f32::INFINITY);
+        for y in y0..=y1 { for x in x0..=x1 { a = a.max(self.hi.d[y * self.g.w + x]); b = b.min(self.lo.d[y * self.g.w + x]); } }
+        (a, b)
+    }
+}
+/// What a tool surely gets down to near each cell, and the lowest it ever could.
+struct Map { g: Win, me: f64, sure: Pyr, unsure: Pyr, ever: Pyr, never: Pyr }
+impl Map {
+    fn of(g: Win, me: f64, top: &Grid, bot: &Grid, hold: &Hold, d: f64, len: f64) -> Map {
+        let (s, r, half) = (g.s, d * 0.5, core::f64::consts::FRAC_1_SQRT_2);
+        let mut hi = dilate(top, (r - ALLOW + me) / s, true);
+        let mut lo = dilate(bot, (r - me) / s - half, false);
+        let (lh, ll) = ((len + ALLOW) as f32, len as f32);
+        // Rows of the holder's own cells are far coarser: look each one up once.
+        hi.d.par_chunks_mut(g.w).zip(lo.d.par_chunks_mut(g.w)).enumerate().for_each(|(y, (a, b))| {
+            let cy = g.oy + (y as f64 + 0.5) * s;
+            let mut x = 0;
+            while x < g.w {
+                let run = 4.min(g.w - x);
+                let (p, q) = hold.at(g.ox + (x as f64 + run as f64 * 0.5) * s, cy, run as f64 * 0.5 * s);
+                for i in x..x + run { a[i] = -a[i].max(p - lh); b[i] = -b[i].max(q - ll); }
+                x += run;
+            }
+        });
+        let near = dilate(&hi, (r + SIDE - me) / s, false);
+        let ever = dilate(&lo, (r + me) / s + half, true);
+        let (best, never) = (near.neg(), ever.neg());
+        Map { g, me, sure: Pyr::max(best), unsure: Pyr::max(near), ever: Pyr::max(ever), never: Pyr::max(never) }
+    }
+    /// 1 reached, -1 blocked, 0 mixed, 2 nothing under it could be settled.
+    fn judge(&self, p: &[V; 3], e: f64) -> i8 {
+        let g = &self.g;
+        let (l, u) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+        let c = |x: f64, o: f64, n: usize| (((x - o) / g.s).max(0.0) as usize).min(n - 1);
+        let (x0, x1, y0, y1) = (c(l.x - self.me, g.ox, g.w), c(u.x + self.me, g.ox, g.w), c(l.y - self.me, g.oy, g.h), c(u.y + self.me, g.oy, g.h));
+        if self.sure.over(x0, x1, y0, y1) as f64 <= l.z - e + DOWN { return 1; }
+        if -self.ever.over(x0, x1, y0, y1) as f64 > u.z + e + 1e-3 { return -1; }
+        let may = -self.unsure.over(x0, x1, y0, y1) as f64 <= u.z - e + DOWN || self.never.over(x0, x1, y0, y1) as f64 > l.z + e + 1e-3;
+        if may { 0 } else { 2 }
+    }
+    /// Settles a piece as far as splitting to `least` goes; the rest is handed on.
+    fn settle(&self, p: [V; 3], ar: f64, e: f64, least: f64, a: &mut Area, rest: &mut dyn FnMut([V; 3], f64)) {
+        let mut stack = vec![(p, ar)];
+        while let Some((p, ar)) = stack.pop() {
+            let v = self.judge(&p, e);
+            if v == 1 { a.reached += ar; continue; }
+            if v == -1 { a.blocked += ar; continue; }
+            let l = [0, 1, 2].map(|i| (p[(i + 1) % 3] - p[i]).length());
+            let k = if l[0] >= l[1] && l[0] >= l[2] { 0 } else if l[1] >= l[2] { 1 } else { 2 };
+            if l[k] < least { rest(p, ar); continue; }
+            let q = (p[k] + p[(k + 1) % 3]) * 0.5;
+            stack.push(([p[k], q, p[(k + 2) % 3]], ar * 0.5));
+            stack.push(([q, p[(k + 1) % 3], p[(k + 2) % 3]], ar * 0.5));
+        }
+    }
+}
+/// Triangles by the ground they stand on, to test one tool position exactly.
+struct Bins { g: Win, at: Vec<Vec<u32>>, top: Vec<f64> }
+impl Bins {
+    fn of(d: &Dir, lo: V, hi: V, s: f64) -> Bins {
+        let g = full_window(lo, hi, s, s);
+        let mut b = Bins { g, at: vec![vec![]; g.w * g.h], top: vec![f64::NEG_INFINITY; g.w * g.h] };
+        for (i, p) in d.tri.iter().enumerate() {
+            if d.up[i] < -(d.m.t[i].h.sin() + 1e-3) { continue; }
+            let (l, u) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
+            let c = |v: f64, o: f64| ((v - o) / s) as usize;
+            for y in c(l.y, g.oy)..=c(u.y, g.oy) { for x in c(l.x, g.ox)..=c(u.x, g.ox) {
+                let k = y * g.w + x;
+                b.at[k].push(i as u32);
+                b.top[k] = b.top[k].max(u.z + d.m.t[i].e);
+            } }
+        }
+        b
+    }
+    /// Whether nothing stands above height `t` nearer than `r` to `c`.
+    fn clear(&self, d: &Dir, c: V, r: f64, t: f64) -> bool {
+        let g = &self.g;
+        let k = |v: f64, o: f64, n: usize| (((v - o) / g.s).max(0.0) as usize).min(n - 1);
+        for y in k(c.y - r, g.oy, g.h)..=k(c.y + r, g.oy, g.h) { for x in k(c.x - r, g.ox, g.w)..=k(c.x + r, g.ox, g.w) {
+            let b = y * g.w + x;
+            if self.top[b] <= t { continue; }
+            for &i in &self.at[b] {
+                let p = &d.tri[i as usize];
+                let h = t - d.m.t[i as usize].e;
+                if p[0].z.max(p[1].z).max(p[2].z) <= h { continue; }
+                if above(p, h, c) < r { return false; }
+            }
+        } }
+        true
+    }
+}
+/// How far, across, a point is from the part of a triangle above a height.
+fn above(p: &[V; 3], h: f64, c: V) -> f64 {
+    let mut q = [V::new(0.0, 0.0, 0.0); 4];
+    let mut n = 0;
+    for i in 0..3 {
+        let (a, b) = (p[i], p[(i + 1) % 3]);
+        if a.z >= h { q[n] = a; n += 1; }
+        if (a.z - h) * (b.z - h) < 0.0 { q[n] = a + (b - a) * ((h - a.z) / (b.z - a.z)); n += 1; }
+    }
+    let (mut best, mut pos, mut neg) = (f64::INFINITY, false, false);
+    for i in 0..n {
+        let (a, b) = (q[i], q[(i + 1) % n]);
+        let (ux, uy, vx, vy) = (b.x - a.x, b.y - a.y, c.x - a.x, c.y - a.y);
+        let l = ux * ux + uy * uy;
+        let s = if l > 0.0 { ((vx * ux + vy * uy) / l).clamp(0.0, 1.0) } else { 0.0 };
+        best = best.min((vx - ux * s).hypot(vy - uy * s));
+        let x = ux * vy - uy * vx;
+        pos |= x > 0.0; neg |= x < 0.0;
+    }
+    if n > 2 && pos != neg { 0.0 } else { best }
+}
+/// Whether one tool position, tried exactly, surely reaches a whole piece:
+/// against it, over it, and a radius off it eight ways.
+fn witness(d: &Dir, bins: &Bins, hold: &Hold, p: &[V; 3], e: f64, dia: f64, len: f64) -> bool {
+    let (r, me) = (dia * 0.5, d.m.e);
+    let c = (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+    let t = p[0].z.min(p[1].z).min(p[2].z) - e + DOWN;
+    let n = (p[1] - p[0]).cross(p[2] - p[0]);
+    let across = n.x.hypot(n.y);
+    let wall = across > 0.5 * n.length();
+    let mut at = |x: f64, y: f64| {
+        let c = V::new(x, y, 0.0);
+        if p.iter().any(|q| (q.x - x).hypot(q.y - y) > r + SIDE - me) { return false; }
+        if hold.at(x, y, 1e-6).0 as f64 - (len + ALLOW) > t { return false; }
+        bins.clear(d, c, r - ALLOW + me, t)
+    };
+    if across > 1e-9 && at(c.x + n.x / across * r, c.y + n.y / across * r) { return true; }
+    if wall { return false; }
+    if at(c.x, c.y) { return true; }
+    let k = core::f64::consts::FRAC_1_SQRT_2;
+    [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0), (k, k), (k, -k), (-k, k), (-k, -k)].iter().any(|u| at(c.x + u.0 * r * 0.98, c.y + u.1 * r * 0.98))
+}
+fn full_window(lo: V, hi: V, pad: f64, s: f64) -> Win {
+    let n = |a: f64, b: f64| (((b - a) * 0.5 + pad) / s).ceil() as usize * 2 + 1;
+    let (w, h) = (n(lo.x, hi.x), n(lo.y, hi.y));
+    Win { ox: (lo.x + hi.x) * 0.5 - w as f64 * 0.5 * s, oy: (lo.y + hi.y) * 0.5 - h as f64 * 0.5 * s, w, h, s }
+}
+/// A whole window's two grids, in bands of rows on every thread.
+fn grids(d: &Dir, g: &Win) -> (Grid, Grid) {
+    let band = 32usize;
+    let mut bins: Vec<Vec<u32>> = vec![vec![]; g.h.div_ceil(band)];
+    for (i, p) in d.tri.iter().enumerate() {
+        // A face that surely faces down lies under one that doesn't.
+        if d.up[i] < -(d.m.t[i].h.sin() + 1e-3) { continue; }
+        let (y0, y1) = (p[0].y.min(p[1].y).min(p[2].y), p[0].y.max(p[1].y).max(p[2].y));
+        for bin in &mut bins[((y0 - g.oy) / g.s) as usize / band..=((y1 - g.oy) / g.s) as usize / band] { bin.push(i as u32); }
+    }
+    let (mut top, mut bot) = (Grid::new(g.w, g.h, LOW), Grid::new(g.w, g.h, LOW));
+    top.d.par_chunks_mut(g.w * band).zip(bot.d.par_chunks_mut(g.w * band)).zip(&bins).enumerate().for_each(|(b, ((t, l), bin))| {
+        let rows = b * band..b * band + t.len() / g.w;
+        raster(d, bin, g, rows, t, l);
+    });
+    (top, bot)
+}
+
+pub static CLK: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+pub static CELLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub struct Ask { pub at: V, pub dir: usize, pub tool: usize }
+#[derive(Default, Debug, Clone)]
+pub struct Times { pub grid: f64, pub tool: f64, pub verdict: f64, pub fine: f64 }
+pub struct Out { pub area: Vec<Vec<Area>>, pub cells: (f64, f64), pub times: Times, pub asked: Vec<String>, pub why: [f64; 3], pub open_faces: Vec<(f64, u32, usize, usize)>, pub tiles: usize, pub sent: f64 }
 
-pub struct Out { pub area: Vec<Vec<Area>>, pub best: Vec<Area>, pub cell: f64, pub times: Times, pub asked: Vec<String>, pub why: [f64; 3], pub open_faces: Vec<(f64, u32, usize, usize)>, pub down: Vec<Vec<Area>> }
-
-/// `tools`: diameter and length. Areas by direction and tool.
-pub fn run(m: &M, tools: &[(f64, f64)], cell: f64, asks: &[Ask]) -> Out {
-    let s = cell;
+/// `tools`: diameter and length. Areas by direction and tool. A coarse grid
+/// over the whole part settles what it can; tiles of fine cells the rest.
+pub fn run(m: &M, tools: &[(f64, f64)], coarse: f64, fine: f64, asks: &[Ask]) -> Out {
     let nf = m.t.iter().map(|t| t.face).max().unwrap() as usize + 1;
-    let mut out = Out { area: vec![vec![Area::default(); tools.len()]; 6], best: vec![], cell: s, times: Times::default(), asked: vec![String::new(); asks.len()], why: [0.0; 3], open_faces: vec![], down: vec![vec![Area::default(); tools.len()]; 6] };
+    let mut out = Out { area: vec![vec![Area::default(); tools.len()]; 6], cells: (coarse, fine), times: Times::default(), asked: vec![String::new(); asks.len()], why: [0.0; 3], open_faces: vec![], tiles: 0, sent: 0.0 };
     let rmax = tools.iter().map(|t| t.0 * 0.5).fold(0.0, f64::max);
     for k in 0..6 {
         let t0 = Instant::now();
         let (a, b) = (turn(k, m.lo), turn(k, m.hi));
         let (lo, hi) = (a.min(b), a.max(b));
-        let pad = rmax + 0.2 + 3.0 * s;
-        // Cells are laid so their centres fall on the part's middle.
-        let (w, h) = ((((hi.x - lo.x) * 0.5 + pad) / s).ceil() as usize * 2 + 1, (((hi.y - lo.y) * 0.5 + pad) / s).ceil() as usize * 2 + 1);
-        let (ox, oy) = ((lo.x + hi.x) * 0.5 - w as f64 * 0.5 * s, (lo.y + hi.y) * 0.5 - h as f64 * 0.5 * s);
-        // The greatest height over each cell, in bands of rows.
-        let band = 32usize;
-        let mut bins: Vec<Vec<u32>> = vec![vec![]; h.div_ceil(band)];
-        let tri: Vec<[V; 3]> = m.t.iter().map(|t| t.p.map(|p| turn(k, p))).collect();
-        let up: Vec<f64> = m.t.iter().map(|t| turn(k, t.n).z).collect();
-        for (i, p) in tri.iter().enumerate() {
-            // A face that surely faces down lies under one that doesn't.
-            if up[i] < -(m.t[i].h.sin() + 1e-3) { continue; }
-            let (y0, y1) = (p[0].y.min(p[1].y).min(p[2].y), p[0].y.max(p[1].y).max(p[2].y));
-            let (j0, j1) = (((y0 - oy) / s) as usize / band, ((y1 - oy) / s) as usize / band);
-            for bin in &mut bins[j0..=j1] { bin.push(i as u32); }
-        }
-        let mut top = Grid::new(w, h, LOW);
-        let mut bot = Grid::new(w, h, LOW);
-        top.d.par_chunks_mut(w * band).zip(bot.d.par_chunks_mut(w * band)).zip(&bins).enumerate().for_each(|(bi, ((top, bot), bin))| {
-            let (mut strip, mut q, mut buf) = (vec![], vec![], vec![]);
-            for &i in bin {
-                let p = &tri[i as usize];
-                let e = m.t[i as usize].e as f32 + 1e-4;
-                let y0 = p[0].y.min(p[1].y).min(p[2].y);
-                let y1 = p[0].y.max(p[1].y).max(p[2].y);
-                let j0 = (((y0 - oy) / s) as usize).max(bi * band);
-                let j1 = (((y1 - oy) / s) as usize).min(bi * band + top.len() / w - 1);
-                let n = (p[1] - p[0]).cross(p[2] - p[0]);
-                for j in j0..=j1 {
-                    let (l, u) = (oy + j as f64 * s, oy + (j + 1) as f64 * s);
-                    strip.clear(); strip.extend_from_slice(p);
-                    clip(&mut strip, &mut buf, 1, -1.0, -l);
-                    if strip.is_empty() { continue; }
-                    clip(&mut strip, &mut buf, 1, 1.0, u);
-                    if strip.is_empty() { continue; }
-                    let x0 = strip.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
-                    let x1 = strip.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
-                    let (i0, i1) = (((x0 - ox) / s) as usize, (((x1 - ox) / s) as usize).min(w - 1));
-                    let row = (j - bi * band) * w;
-                    let mut put = |x: usize, z: f64| {
-                        let z = z as f32;
-                        if z + e > top[row + x] { top[row + x] = z + e; }
-                        if z - e > bot[row + x] { bot[row + x] = z - e; }
-                    };
-                    if i0 == i1 { put(i0, strip.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max)); continue; }
-                    // Cells the strip crosses whole take the plane's corners.
-                    let full = |y: f64| {
-                        let mut r = (f64::INFINITY, f64::NEG_INFINITY);
-                        for c in 0..3 {
-                            let (a, b) = (p[c], p[(c + 1) % 3]);
-                            if (a.y - y) * (b.y - y) <= 0.0 && a.y != b.y { let x = a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y); r = (r.0.min(x), r.1.max(x)); }
-                        }
-                        r
-                    };
-                    let (ra, rb) = (full(l), full(u));
-                    let (fa, fb) = (ra.0.max(rb.0), ra.1.min(rb.1));
-                    for x in i0..=i1 {
-                        let (cl, cu) = (ox + x as f64 * s, ox + (x + 1) as f64 * s);
-                        if n.z.abs() > 1e-12 && cl >= fa && cu <= fb {
-                            let z = |x: f64, y: f64| p[0].z - (n.x * (x - p[0].x) + n.y * (y - p[0].y)) / n.z;
-                            put(x, z(cl, l).max(z(cu, l)).max(z(cl, u)).max(z(cu, u)));
-                            continue;
-                        }
-                        q.clear(); q.extend_from_slice(&strip);
-                        clip(&mut q, &mut buf, 0, -1.0, -cl);
-                        if q.is_empty() { continue; }
-                        clip(&mut q, &mut buf, 0, 1.0, cu);
-                        if !q.is_empty() { put(x, q.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max)); }
-                    }
-                }
-            }
-        });
+        let d = Dir { m, tri: m.t.iter().map(|t| t.p.map(|p| turn(k, p))).collect(), up: m.t.iter().map(|t| turn(k, t.n).z).collect() };
+        let g = full_window(lo, hi, rmax + 0.2 + 3.0 * coarse, coarse);
+        let (top, bot) = grids(&d, &g);
+        let half = core::f64::consts::FRAC_1_SQRT_2;
+        let hg = full_window(lo, hi, rmax + 1.0 + 3.0 * coarse.max(0.25), coarse.max(0.25));
+        let (ht, hb) = grids(&d, &hg);
+        let hold = Hold { g: hg, hi: dilate(&ht, (HOLDER + m.e) / hg.s + half, true), lo: dilate(&hb, (HOLDER - m.e) / hg.s - half, false) };
         out.times.grid += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
-        // The holder, on cells eight times as wide.
-        let c8 = 8usize;
-        let coarse = |g: &Grid| {
-            let (cw, ch) = (w.div_ceil(c8), h.div_ceil(c8));
-            let mut o = Grid::new(cw, ch, LOW);
-            o.d.par_chunks_mut(cw).enumerate().for_each(|(y, o)| for yy in y * c8..((y + 1) * c8).min(h) { for x in 0..w { let v = g.d[yy * w + x]; if v > o[x / c8] { o[x / c8] = v; } } });
-            o
-        };
-        let half8 = core::f64::consts::FRAC_1_SQRT_2;
-        let hold_hi = dilate(&coarse(&top), (HOLDER + m.e) / (s * c8 as f64) + half8, true);
-        let hold_lo = dilate(&coarse(&bot), (HOLDER - m.e) / (s * c8 as f64) - half8, false);
-        let half = core::f64::consts::FRAC_1_SQRT_2;
-        let maps: Vec<(Pyr, Pyr, Pyr, Pyr)> = tools.iter().map(|&(d, len)| {
-            let r = d * 0.5;
-            // Where the tip may surely go, and the lowest it could ever go.
-            let mut hi = dilate(&top, (r - ALLOW + m.e) / s, true);
-            let mut lo = dilate(&bot, (r - m.e) / s - half, false);
-            let (lh, ll) = ((len + ALLOW) as f32, len as f32);
-            for (g, hold, l) in [(&mut hi, &hold_hi, lh), (&mut lo, &hold_lo, ll)] {
-                g.d.par_chunks_mut(w).enumerate().for_each(|(y, o)| for (x, v) in o.iter_mut().enumerate() {
-                    *v = -v.max(hold.d[(y / c8) * hold.w + x / c8] - l);
-                });
-            }
-            // The best position near each cell: negated, so a dilation.
-            let near = dilate(&hi, (r + SIDE - m.e) / s, false);
-            let ever = dilate(&lo, (r + m.e) / s + half, true);
-            // `max` of the height the tip surely gets down to; and, negated, of the lowest.
-            // The third is the least of the first: where nothing under a piece
-            // could settle it, splitting it is wasted.
-            let best = near.neg();
-            let never = ever.neg();
-            (Pyr::max(best), Pyr::max(ever), Pyr::max(near), Pyr::max(never))
-        }).collect();
+        let bins = Bins::of(&d, lo, hi, (coarse * 4.0).max(0.8));
+        let maps: Vec<Map> = tools.iter().map(|&(dia, len)| Map::of(g, m.e, &top, &bot, &hold, dia, len)).collect();
         out.times.tool += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
-        // One piece: 1 reached, -1 blocked, 0 neither.
-        let judge = |p: &[V; 3], e: f64, i: usize| -> i8 {
-            let (l, u) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
-            let c = |x: f64, o: f64, n: usize| (((x - o) / s).max(0.0) as usize).min(n - 1);
-            let (x0, x1, y0, y1) = (c(l.x - m.e, ox, w), c(u.x + m.e, ox, w), c(l.y - m.e, oy, h), c(u.y + m.e, oy, h));
-            if maps[i].0.over(x0, x1, y0, y1) as f64 <= l.z - e + DOWN { return 1; }
-            if -maps[i].1.over(x0, x1, y0, y1) as f64 > u.z + e + 1e-3 { return -1; }
-            let may_reach = -maps[i].2.over(x0, x1, y0, y1) as f64 <= u.z - e + DOWN;
-            let may_block = maps[i].3.over(x0, x1, y0, y1) as f64 > l.z + e + 1e-3;
-            if may_reach || may_block { 0 } else { 2 }
-        };
+        let tile = 16.0f64;
+        let mut todo: Vec<std::collections::BTreeMap<(i32, i32), Vec<(u32, [V; 3], f64)>>> = vec![Default::default(); tools.len()];
+        let mut by = vec![vec![0.0; nf]; tools.len()];
         for i in 0..tools.len() {
-            let got: Vec<(Area, bool)> = m.t.par_iter().enumerate().map(|(j, t)| {
+            let got: Vec<(Area, Vec<([V; 3], f64)>)> = m.t.par_iter().enumerate().map(|(j, t)| {
                 let mut a = Area::default();
                 let full = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).length() * 0.5;
-                if up[j] < -(t.h.sin() + 1e-6) { a.blocked = full; return (a, true); }
-                let mut stack = vec![(tri[j], full)];
-                while let Some((p, ar)) = stack.pop() {
-                    match judge(&p, t.e, i) { 1 => { a.reached += ar; continue; } -1 => { a.blocked += ar; continue; } 2 => { a.open += ar; continue; } _ => {} }
-                    let l = [0, 1, 2].map(|i| (p[(i + 1) % 3] - p[i]).length());
-                    let k = if l[0] >= l[1] && l[0] >= l[2] { 0 } else if l[1] >= l[2] { 1 } else { 2 };
-                    if l[k] < 2.0 * s { a.open += ar; continue; }
+                if d.up[j] < -(t.h.sin() + 1e-6) { a.blocked = full; return (a, vec![]); }
+                let mut rest = vec![];
+                // One tool position covers a strip about this wide, whatever its height.
+                let wide = 2.0 * (tools[i].0 * 0.5 * SIDE * 1.5).sqrt();
+                let least = std::env::var("LEAST").map_or(0.3, |v| v.parse().unwrap());
+                let mut hard = vec![(d.tri[j], full)];
+                while let Some((p, ar)) = hard.pop() {
+                    match maps[i].judge(&p, t.e) { 1 => { a.reached += ar; continue; } -1 => { a.blocked += ar; continue; } _ => {} }
+                    let l = [0, 1, 2].map(|i| { let e = p[(i + 1) % 3] - p[i]; (e.x.hypot(e.y), e.length()) });
+                    let big = |l: [f64; 3]| if l[0] >= l[1] && l[0] >= l[2] { 0 } else if l[1] >= l[2] { 1 } else { 2 };
+                    let mut k = big(l.map(|l| l.0));
+                    if l[k].0 <= wide {
+                        if witness(&d, &bins, &hold, &p, t.e, tools[i].0, tools[i].1) { a.reached += ar; continue; }
+                        k = big(l.map(|l| l.1));
+                        if l[k].1 < least { rest.push((p, ar)); continue; }
+                    }
                     let q = (p[k] + p[(k + 1) % 3]) * 0.5;
-                    stack.push(([p[k], q, p[(k + 2) % 3]], ar * 0.5));
-                    stack.push(([q, p[(k + 1) % 3], p[(k + 2) % 3]], ar * 0.5));
+                    hard.push(([p[k], q, p[(k + 2) % 3]], ar * 0.5));
+                    hard.push(([q, p[(k + 1) % 3], p[(k + 2) % 3]], ar * 0.5));
                 }
-                (a, false)
+                (a, rest)
             }).collect();
-            let o = &mut out.area[k][i];
-            let mut by = vec![0.0; nf];
-            for (j, (a, down)) in got.iter().enumerate() {
-                o.reached += a.reached; o.blocked += a.blocked; o.open += a.open;
-                by[m.t[j].face as usize] += a.open;
-                if *down { out.down[k][i].blocked += a.blocked; }
-                // Why it is open: a wall, a curved face, or a floor or slope.
-                out.why[if up[j].abs() < 0.17 { 0 } else if m.t[j].h > 0.1 { 1 } else { 2 }] += a.open;
+            for (j, (a, rest)) in got.into_iter().enumerate() {
+                let o = &mut out.area[k][i];
+                o.reached += a.reached; o.blocked += a.blocked;
+                for (p, ar) in rest {
+                    out.sent += ar;
+                    if fine <= 0.0 {
+                        o.open += ar; by[i][m.t[j].face as usize] += ar;
+                        out.why[if d.up[j].abs() < 0.17 { 0 } else if m.t[j].h > 0.1 { 1 } else { 2 }] += ar;
+                        continue;
+                    }
+                    let c = (p[0] + p[1] + p[2]) * (1.0 / 3.0);
+                    todo[i].entry(((c.x / tile).floor() as i32, (c.y / tile).floor() as i32)).or_default().push((j as u32, p, ar));
+                }
             }
-            for (f, a) in by.iter().enumerate() { if *a > 0.0 { out.open_faces.push((*a, f as u32, k, i)); } }
         }
-        for (q, a) in asks.iter().enumerate().filter(|a| a.1.dir == k) {
-            // The faces round the point: a face pointing away is blocked.
-            let p = turn(k, a.at);
-            let on: Vec<usize> = (0..tri.len()).filter(|&j| { let c = near(p, &tri[j]); (c - p).length() < 0.02 }).collect();
-            let down = !on.is_empty() && on.iter().all(|&j| up[j] < -(m.t[j].h.sin() + 1e-6));
-            out.asked[q] = if on.is_empty() { "no surface there" } else if down { "blocked" } else { match judge(&[p; 3], 0.0, a.tool) { 1 => "reached", -1 => "blocked", _ => "undecided" } }.into();
-        }
+        if fine <= 0.0 { for i in 0..tools.len() { for (f, a) in by[i].iter().enumerate() { if *a > 0.0 { out.open_faces.push((*a, f as u32, k, i)); } } } }
         out.times.verdict += t0.elapsed().as_secs_f64();
+        let t0 = Instant::now();
+        let here: Vec<(usize, &Ask)> = asks.iter().enumerate().filter(|a| a.1.dir == k).collect();
+        for (q, a) in &here {
+            let p = turn(k, a.at);
+            todo[a.tool].entry(((p.x / tile).floor() as i32, (p.y / tile).floor() as i32)).or_default().push((u32::MAX - *q as u32, [p; 3], 0.0));
+        }
+        for (i, todo) in todo.iter().enumerate() {
+            let r = tools[i].0 * 0.5;
+            let tiles: Vec<_> = todo.iter().collect();
+            out.tiles += tiles.len();
+            let got: Vec<Vec<(u32, Area, i8)>> = tiles.par_iter().map(|(_, ps)| {
+                // Just the ground the pieces cover, and the tool round them.
+                let (mut l, mut u) = (V::new(1e9, 1e9, 0.0), V::new(-1e9, -1e9, 0.0));
+                for (_, p, _) in ps.iter() { for q in p { l = l.min(*q); u = u.max(*q); } }
+                let c0 = Instant::now();
+                let pad = 2.0 * r + 0.3 + 4.0 * fine;
+                let n = |a: f64, b: f64| ((b - a + 2.0 * pad) / fine).ceil() as usize;
+                let w = Win { ox: l.x - pad, oy: l.y - pad, w: n(l.x, u.x), h: n(l.y, u.y), s: fine };
+                let (hx, hy) = (w.ox + w.w as f64 * fine, w.oy + w.h as f64 * fine);
+                let list: Vec<u32> = (0..d.tri.len() as u32).filter(|&j| {
+                    let p = &d.tri[j as usize];
+                    d.up[j as usize] >= -(m.t[j as usize].h.sin() + 1e-3)
+                        && p[0].x.max(p[1].x).max(p[2].x) >= w.ox && p[0].x.min(p[1].x).min(p[2].x) < hx
+                        && p[0].y.max(p[1].y).max(p[2].y) >= w.oy && p[0].y.min(p[1].y).min(p[2].y) < hy
+                }).collect();
+                let (mut top, mut bot) = (Grid::new(w.w, w.h, LOW), Grid::new(w.w, w.h, LOW));
+                raster(&d, &list, &w, 0..w.h, &mut top.d, &mut bot.d);
+                let c1 = Instant::now();
+                let map = Map::of(w, m.e, &top, &bot, &hold, tools[i].0, tools[i].1);
+                let c2 = Instant::now();
+                let got = ps.iter().map(|&(j, p, ar)| {
+                    if j as usize >= m.t.len() {
+                        return (j, Area::default(), map.judge(&p, 0.0));
+                    }
+                    let mut a = Area::default();
+                    let mut open = 0.0;
+                    map.settle(p, ar, m.t[j as usize].e, 2.0 * fine, &mut a, &mut |_, ar| open += ar);
+                    a.open = open;
+                    (j, a, 0)
+                }).collect();
+                for (c, v) in CLK.iter().zip([c1 - c0, c2 - c1, c2.elapsed()]) { c.fetch_add(v.as_micros() as u64, std::sync::atomic::Ordering::Relaxed); }
+                CELLS.fetch_add((w.w * w.h) as u64, std::sync::atomic::Ordering::Relaxed);
+                got
+            }).collect();
+            for (j, a, v) in got.into_iter().flatten() {
+                if j as usize >= m.t.len() {
+                    let q = (u32::MAX - j) as usize;
+                    // A face pointing away is blocked.
+                    let p = turn(k, asks[q].at);
+                    let on: Vec<usize> = (0..d.tri.len()).filter(|&j| (near(p, &d.tri[j]) - p).length() < 0.02).collect();
+                    let down = !on.is_empty() && on.iter().all(|&j| d.up[j] < -(m.t[j].h.sin() + 1e-6));
+                    out.asked[q] = if on.is_empty() { "no surface there" } else if down { "blocked" } else { match v { 1 => "reached", -1 => "blocked", _ => "undecided" } }.into();
+                    continue;
+                }
+                let j = j as usize;
+                let o = &mut out.area[k][i];
+                o.reached += a.reached; o.blocked += a.blocked; o.open += a.open;
+                by[i][m.t[j].face as usize] += a.open;
+                // Why it is open: a wall, a curved face, or a floor or slope.
+                out.why[if d.up[j].abs() < 0.17 { 0 } else if m.t[j].h > 0.1 { 1 } else { 2 }] += a.open;
+            }
+            if fine > 0.0 { for (f, a) in by[i].iter().enumerate() { if *a > 0.0 { out.open_faces.push((*a, f as u32, k, i)); } } }
+        }
+        out.times.fine += t0.elapsed().as_secs_f64();
     }
     out.open_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
     out
