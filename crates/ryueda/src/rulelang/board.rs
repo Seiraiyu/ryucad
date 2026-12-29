@@ -9,6 +9,7 @@ use super::require::{
 };
 use super::rule;
 use crate::board::connect::Connectivity;
+use crate::board::drc::{Dirty, DirtyRefs};
 use crate::board::file::EdgeSide;
 use crate::board::lint::routing;
 use crate::board::lint::scoped::Subjects;
@@ -23,7 +24,7 @@ use rayon::prelude::*;
 use ryu_board::geom::{Point, Rect};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
 /// What a rule judges on: a board as checked.
@@ -550,18 +551,175 @@ impl<'a> Others<'a> {
     }
 }
 
+/// What stands of a rule's last findings after an edit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// All: the edit touched nothing the rule selects or measures to.
+    All,
+    /// Those on what the edit left alone: its other things are judged again.
+    Rest,
+    /// None: the rule is judged whole.
+    None,
+}
+
+/// What an edit changed, as board rules ask it: which kinds of thing, and
+/// each thing by its reference or its net.
+pub(crate) struct Edited<'a> {
+    dirty: &'a Dirty,
+    refs: DirtyRefs<'a>,
+    /// The parts, by their place in [`Board::occs`].
+    parts: Vec<usize>,
+    kinds: BTreeSet<&'static str>,
+}
+
+impl<'a> Edited<'a> {
+    pub(crate) fn new(b: &Board<'_, '_>, dirty: &'a Dirty) -> Edited<'a> {
+        let mut by: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (k, o) in b.occs.iter().enumerate() {
+            by.entry(o.label()).or_default().push(k);
+        }
+        let (mut parts, mut kinds) = (Vec::new(), BTreeSet::new());
+        let names = (dirty.refs.iter()).filter_map(|r| r.strip_prefix(b.id)?.strip_prefix(':'));
+        for r in names {
+            let r = r.split_once('#').map_or(r, |(a, _)| a);
+            if let Some(of) = by.get(r) {
+                parts.extend(of);
+            }
+            let known = ["track", "via", "pour", "drawing", "hole", "keepout", "room"];
+            let kind = r.split_once('/').map(|(k, _)| k);
+            match kind.and_then(|k| known.into_iter().find(|x| *x == k)) {
+                // A part may be called so, and its pads then.
+                Some(k) if !by.contains_key(k) => kinds.insert(k),
+                Some(k) => kinds.insert(k) | kinds.insert("pad"),
+                None => kinds.insert("pad"),
+            };
+        }
+        Edited {
+            dirty,
+            refs: DirtyRefs::new(dirty),
+            parts,
+            kinds,
+        }
+    }
+
+    /// Whether some thing of `kind` may have changed.
+    fn touched(&self, kind: Kind) -> bool {
+        match kind {
+            Kind::Part => !self.parts.is_empty(),
+            Kind::Silk => !self.parts.is_empty() || self.kinds.contains("drawing"),
+            Kind::Track => self.kinds.contains("track"),
+            Kind::Via => self.kinds.contains("via"),
+            Kind::Pad | Kind::SmdPad | Kind::ThPad => self.kinds.contains("pad"),
+            Kind::Pour | Kind::Plane => self.kinds.contains("pour"),
+            Kind::Text => self.kinds.contains("drawing"),
+            Kind::Net => !self.dirty.nets.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Whether what `q` selects, or where any of it is, may have changed.
+    fn moves(&self, b: &Board, refs: &Refs, q: &Query) -> bool {
+        let kind = other_kind(q);
+        if kind != Kind::Part {
+            return self.touched(kind);
+        }
+        // What an edit changes of a part is where it is: a query that asks
+        // only what it is selects it now if it did before.
+        let mut fixed = true;
+        q.walk("", &mut |_, t| {
+            fixed &= matches!(
+                t,
+                Query::Kind(_)
+                    | Query::All(_)
+                    | Query::Any(_)
+                    | Query::Not(_)
+                    | Query::Everything(_)
+                    | Query::Part(_)
+                    | Query::Footprint(_)
+                    | Query::Category(_)
+                    | Query::PartClass(_)
+            );
+        });
+        self.parts.iter().any(|k| {
+            !fixed || {
+                let mut facts = b.subjects.part(&refs.parts[*k]);
+                facts.kind = Some(Kind::Part);
+                q.matches(&facts)
+            }
+        })
+    }
+
+    /// What stands of `e`'s last findings.
+    fn stands(&self, b: &Board, refs: &Refs, e: &Effective) -> Stands {
+        let Some(kind) = rule::kind_of(&e.rule.select) else {
+            return Stands::None;
+        };
+        let other = match &e.rule.require {
+            Require::Distance { of, .. } => Some(of),
+            Require::OnSide(OnSide::SameAs(q)) => Some(q),
+            Require::LinedUp { with, .. } => Some(with),
+            // The net's pours too, whose nets no edit names.
+            Require::Vias {
+                per: super::require::Per::Connection,
+                ..
+            } => return Stands::None,
+            Require::OnLayers(_) if kind == Kind::Net => return Stands::None,
+            // The thing alone, or its net's own copper.
+            Require::Rotation(_)
+            | Require::OnSide(_)
+            | Require::BoardEdge { .. }
+            | Require::OnLayers(_)
+            | Require::Reads(_)
+            | Require::TextHeight { .. }
+            | Require::Vias { .. }
+            | Require::LengthRatio { .. }
+            | Require::Corners { .. } => None,
+            // One that hasn't said what it reads.
+            _ => return Stands::None,
+        };
+        if other.is_some_and(|q| self.moves(b, refs, q)) {
+            Stands::None
+        } else if self.touched(kind) {
+            Stands::Rest
+        } else {
+            Stands::All
+        }
+    }
+
+    /// Whether the thing a reference names may have changed.
+    pub(crate) fn changed(&self, board: &str, reference: &str) -> bool {
+        let net = (reference.strip_prefix(board)).and_then(|r| r.strip_prefix(":net:"));
+        match net {
+            Some(n) => self.dirty.nets.contains(n),
+            None => self.refs.reference(reference),
+        }
+    }
+}
+
 /// Every board rule's findings, in the rules' order and each one's things'.
-pub(crate) fn judge(b: &Board, rules: &[&Effective]) -> Vec<(usize, Hit)> {
+/// After an edit, those its changes ask for again alone, and what stands of
+/// each rule's last.
+pub(crate) fn judge(
+    b: &Board,
+    rules: &[&Effective],
+    edit: Option<&Edited>,
+) -> (Vec<(usize, Hit)>, Vec<Stands>) {
     if rules.is_empty() {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
     let (refs, labels) = (Refs::of(b), b.rules.labels());
     let items = Items::new(b, &refs, &labels);
-    rules
-        .par_iter()
-        .enumerate()
-        .flat_map_iter(|(k, e)| one(&items, e).into_iter().map(move |h| (k, h)))
-        .collect()
+    let stands: Vec<Stands> = (rules.iter())
+        .map(|e| edit.map_or(Stands::None, |d| d.stands(b, &refs, e)))
+        .collect();
+    let hits = (rules.par_iter().zip(&stands).enumerate())
+        .filter(|(_, (_, s))| **s != Stands::All)
+        .flat_map_iter(|(k, (e, s))| {
+            let only = edit.filter(|_| *s == Stands::Rest);
+            one(&items, e, only).into_iter().map(move |h| (k, h))
+        })
+        .collect();
+    (hits, stands)
 }
 
 fn mm(nm: i64) -> String {
@@ -577,8 +735,8 @@ fn degrees(mdeg: i64) -> String {
     format!("{}°", t.trim_end_matches('0'))
 }
 
-/// `e`'s findings on the board.
-fn one(items: &Items, e: &Effective) -> Vec<Hit> {
+/// `e`'s findings on the board, or on what an edit changed of it.
+fn one(items: &Items, e: &Effective, only: Option<&Edited>) -> Vec<Hit> {
     let Some(kind) = rule::kind_of(&e.rule.select).filter(|_| e.rule.board()) else {
         return Vec::new();
     };
@@ -589,6 +747,9 @@ fn one(items: &Items, e: &Effective) -> Vec<Hit> {
     }
     if of.is_empty() {
         return Vec::new();
+    }
+    if let Some(d) = only {
+        of.retain(|i| d.changed(items.b.id, &i.reference));
     }
     let others = |q: &Query| Others::new(items.selected(other_kind(q), q));
     // A query that selects nothing says so once, never a silent pass.

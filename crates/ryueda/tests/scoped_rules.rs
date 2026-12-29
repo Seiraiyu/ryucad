@@ -716,6 +716,26 @@ fn copy(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
+/// Every board rule's explanation says what it judges (ryueda 16.I), which
+/// is what a scope on it may ask.
+#[test]
+fn every_explanation_says_what_its_rule_judges() {
+    use ryueda::board::lint;
+    let f = fixture("buck-board");
+    let lints = lint::prefs(&f.project, &f.board);
+    let mut whole = 0;
+    for r in &lint::RULES {
+        let v = lint::cmd::explain(&f.board, &lints, r.code(), None).unwrap();
+        let by: Vec<&str> = (v["judged_by"].as_array().unwrap().iter())
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert!(!by.is_empty(), "{v}");
+        assert_eq!(by == ["board"], r.of.is_empty(), "{v}");
+        whole += usize::from(r.of.is_empty());
+    }
+    assert!(whole > 0 && whole < lint::RULES.len());
+}
+
 /// Board lint's scoped thresholds (ryueda 16.I): each threshold a scope may
 /// set, at its ends and a unit either side of what its rule measured,
 /// under every scope its subject can answer and that scope's `not`. What

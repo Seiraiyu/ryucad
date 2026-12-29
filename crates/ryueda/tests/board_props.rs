@@ -4428,6 +4428,12 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     }
                 }
             }
+            // The other library's of the same name, alike: either half of
+            // the parts may be of it.
+            let twin = format!("parts/{path}");
+            if files.contains_key(&twin) {
+                put(files, twin, "ryueda.footprint", v.clone());
+            }
             put(files, path, "ryueda.footprint", v);
         }
         Turn::Joint => {
@@ -4683,7 +4689,8 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 ("u1", "rules"),
                 ("u2", "rules"),
                 ("u3", "org/library/rules"),
-            ][at(3, r)];
+                ("u4", "parts/library/rules"),
+            ][at(4, r)];
             let path = format!("{dir}/{id}.json");
             if files.contains_key(&path) && at(4, r) == 0 {
                 files.remove(&path);
@@ -4697,11 +4704,11 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 ),
                 (
                     json!({"all": [{"kind": "part"}, {"region": "a"}]}),
-                    json!({"rotation": [0, 90]}),
+                    json!({"rotation": [90, 180]}),
                 ),
                 (json!({"kind": "part"}), json!({"board_edge": {"min": far}})),
                 (
-                    json!({"all": [{"kind": "track"}, {"in_pour": true}]}),
+                    json!({"all": [{"kind": "track"}, {"not": {"in_pour": true}}]}),
                     json!({"on_layers": ["top"]}),
                 ),
                 (json!({"kind": "net"}), json!({"vias": {"max": at(4, r)}})),
@@ -4709,9 +4716,38 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     json!({"kind": "net"}),
                     json!({"corners": {"max": 1 + at(4, r)}}),
                 ),
-            ][at(6, r)]
+                (
+                    json!({"kind": "net"}),
+                    json!({"length_ratio": {"max": 1_000 + 200 * at(4, r)}}),
+                ),
+                (
+                    json!({"kind": "silk"}),
+                    json!({"text_height": {"min": far}}),
+                ),
+                // Measured to what moves, asked by where it is.
+                (
+                    json!({"kind": "part"}),
+                    json!({"on_side": {"same_as": {"side": "top"}}}),
+                ),
+                (
+                    json!({"kind": "part"}),
+                    json!({"lined_up": {"with": {"region": "a"}, "axis": "x", "within": "0.1mm"}}),
+                ),
+                (
+                    json!({"kind": "via"}),
+                    json!({"distance": {"of": {"kind": "track"}, "min": far, "by": "edge"}}),
+                ),
+                (
+                    json!({"kind": "track"}),
+                    json!({"distance": {"of": {"kind": "smd_pad"}, "max": "1mm", "by": "centre"}}),
+                ),
+                (
+                    json!({"kind": "part"}),
+                    json!({"distance": {"of": {"kind": "pour"}, "max": "0.5mm", "by": "edge"}}),
+                ),
+            ][at(13, r)]
             .clone();
-            let mut v = json!({"id": id, "what": "A drawn rule", "select": select,
+            let mut v = json!({"id": id, "what": format!("A drawn {} rule", form(&require)), "select": select,
                 "require": require, "weight": at(4, r)});
             if at(3, r) == 0 {
                 v["mandatory"] = json!(true);
@@ -4934,9 +4970,48 @@ fn reached() -> Vec<String> {
     ];
     (drc::kept_codes().iter())
         .map(|c| format!("{c:?}"))
-        .chain(["LintRule", "LintMandatory"].map(str::to_owned))
+        .chain(["LintMandatory".to_owned()])
         .chain(sources.map(|s| format!("by {s}")))
+        .chain(FORMS.map(|f| format!("a drawn {f} rule")))
+        .chain(["org", "lib", "project"].map(|l| format!("a rule of {l}")))
         .collect()
+}
+
+/// What the property's user rules require (ryueda 16.I), as [`form`] names
+/// each.
+const FORMS: [&str; 13] = [
+    "distance of part",
+    "rotation",
+    "board_edge",
+    "on_layers",
+    "vias",
+    "corners",
+    "length_ratio",
+    "text_height",
+    "on_side of top",
+    "lined_up of a",
+    "distance of track",
+    "distance of smd_pad",
+    "distance of pour",
+];
+
+/// What a drawn rule requires, and of what other thing.
+fn form(require: &serde_json::Value) -> String {
+    let (key, v) = require.as_object().unwrap().iter().next().unwrap();
+    let of = ["of", "with", "same_as"].iter().find_map(|k| v.get(k));
+    match of {
+        Some(q) => {
+            let q = (q.as_object().unwrap().iter()).map(|(k, v)| {
+                if k == "part" {
+                    "part"
+                } else {
+                    v.as_str().unwrap()
+                }
+            });
+            format!("{key} of {}", q.last().unwrap())
+        }
+        None => key.clone(),
+    }
 }
 
 /// The layers a finding's thresholds came from, as [`reached`] names them.
@@ -4953,6 +5028,16 @@ fn sources(f: &drc::Finding) -> std::collections::BTreeSet<String> {
     (f.details["params"].as_object().into_iter())
         .flat_map(|p| p.values().filter_map(of))
         .filter(|s| s != "by default")
+        .chain(
+            (f.code == ryueda::error::Code::LintRule)
+                .then(|| f.message.split_once(": "))
+                .flatten()
+                .map(|(what, _)| what.to_lowercase()),
+        )
+        .chain(
+            (f.code == ryueda::error::Code::LintRule)
+                .then(|| format!("a rule of {}", f.details["layer"].as_str().unwrap_or(""))),
+        )
         .collect()
 }
 
@@ -5057,6 +5142,7 @@ fn session_run(seed: u64, steps: u32) -> Ran {
     // its folder so that its files are edited as the rest are.
     let mut m: serde_json::Value = serde_json::from_slice(&files["ryueda.json"]).unwrap();
     m["libraries"]["org"] = serde_json::json!({"path": "org"});
+    m["libraries"]["parts"] = serde_json::json!({"path": "parts"});
     m["schematic"] = serde_json::json!({"style_from": "org"});
     files.insert(
         "ryueda.json".into(),
@@ -5068,8 +5154,32 @@ fn session_run(seed: u64, steps: u32) -> Ran {
         "org/ryueda.json".into(),
         ryueda::canonical::to_string(&org).into_bytes(),
     );
+    // Another library, which half the parts are of: its rules judge those
+    // alone.
+    let parts: Vec<(String, Vec<u8>)> = (files.iter())
+        .filter(|(k, _)| k.starts_with("library/"))
+        .map(|(k, v)| (format!("parts/{k}"), v.clone()))
+        .collect();
+    files.extend(parts);
+    let lib = serde_json::json!({"default_unit": "mm", "format": 1, "kind": "ryueda.project",
+        "project": "74e9231df4f6068d7bf2ad26a17a5995", "project_kind": "library"});
+    files.insert(
+        "parts/ryueda.json".into(),
+        ryueda::canonical::to_string(&lib).into_bytes(),
+    );
+    let of = files
+        .iter_mut()
+        .filter(|(k, _)| k.starts_with("blocks/buck/components/"));
+    for (_, v) in of.step_by(2) {
+        let mut c: serde_json::Value = serde_json::from_slice(v).unwrap();
+        assert!(c["of"].is_object(), "{c}");
+        c["of"]["library"] = serde_json::json!("parts");
+        *v = ryueda::canonical::to_string(&c).into_bytes();
+    }
     turn(&mut files, Turn::Layers, &mut r);
-    turn(&mut files, Turn::User, &mut r);
+    for _ in 0..4 {
+        turn(&mut files, Turn::User, &mut r);
+    }
     // Every track of the fans, so that one between two others can go at
     // once (#2183): built a step at a time, three seldom met.
     for n in 0..8 {

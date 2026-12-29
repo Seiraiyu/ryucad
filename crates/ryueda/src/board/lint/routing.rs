@@ -563,7 +563,7 @@ fn corners(c: &Ctx, net: &str, of: &NetItems, asked: bool) -> Vec<Finding> {
     };
     let place = |p: Point| {
         format!(
-            "({}, {}) mm",
+            "({}, {})",
             crate::textconv::mm(p.x),
             crate::textconv::mm(p.y)
         )

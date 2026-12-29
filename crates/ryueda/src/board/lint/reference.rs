@@ -200,7 +200,7 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
                     Code::PcbUnreferenced,
                     refs.into_iter().collect(),
                     format!(
-                        "net {net} runs {:.1} mm on {layer} from ({}, {}) mm with no copper under it, past lint's {:.1} mm",
+                        "net {net} runs {:.1} mm on {layer} from ({}, {}) with no copper under it, past lint's {:.1} mm",
                         len / 1e6,
                         crate::textconv::mm(from.x),
                         crate::textconv::mm(from.y),

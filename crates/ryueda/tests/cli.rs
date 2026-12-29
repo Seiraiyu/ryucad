@@ -35148,6 +35148,7 @@ fn board_lint_rules_are_written_listed_and_tried() {
         was["points"].as_i64().unwrap() + 15
     );
     let e = p.ok(&["board", "lint", id, "--explain", "user_caps_level"]);
+    assert_eq!(e["judged_by"], json!(["part"]), "{e}");
     assert_eq!(
         (&e["full"], &e["weight_now"]),
         (&json!("project:caps_level"), &json!(3))

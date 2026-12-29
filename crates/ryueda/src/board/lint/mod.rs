@@ -705,23 +705,65 @@ pub fn is_lint(code: Code) -> bool {
 }
 
 /// The findings of the organisation's, the libraries' and the project's
-/// own rules (ryueda 16.I), judged whole on every check: a rule may ask of
-/// anything on the board.
+/// own rules (ryueda 16.I). After an edit, those on what it changed, and
+/// every finding of a rule it changed what is measured to of; the rest
+/// stand ([`UserKept`]).
 pub(crate) fn user(c: &super::drc::Ctx) -> Vec<Finding> {
+    user_of(c, c.scope)
+}
+
+/// [`user`]'s findings judged whole, whatever the edit: what a debug build
+/// holds every kept answer to.
+#[cfg(debug_assertions)]
+pub(crate) fn user_whole(c: &super::drc::Ctx) -> Vec<Finding> {
+    user_of(c, super::drc::Scope::All)
+}
+
+fn user_of<'a>(c: &super::drc::Ctx<'a>, scope: super::drc::Scope<'a>) -> Vec<Finding> {
     let rules: Vec<&Effective> = c.lint.rules().iter().collect();
-    judged(
-        &crate::rulelang::board::Board {
-            id: c.board,
-            files: c.files,
-            occs: c.occs,
-            shapes: c.shapes,
-            conn: c.conn,
-            rules: c.rules,
-            stackup: &c.stackup,
-            subjects: &c.subjects,
-        },
-        &rules,
-    )
+    let b = crate::rulelang::board::Board {
+        id: c.board,
+        files: c.files,
+        occs: c.occs,
+        shapes: c.shapes,
+        conn: c.conn,
+        rules: c.rules,
+        stackup: &c.stackup,
+        subjects: &c.subjects,
+    };
+    let edit = match scope {
+        super::drc::Scope::Dirty(d) if !rules.is_empty() => {
+            Some(crate::rulelang::board::Edited::new(&b, d))
+        }
+        _ => None,
+    };
+    let (found, stands) = judged(&b, &rules, edit.as_ref());
+    if let Some(edit) = edit {
+        let by = rules.iter().map(|e| e.full.clone()).zip(stands).collect();
+        let _ = c.user.set(UserKept { edit, by });
+    }
+    found
+}
+
+/// Which of the user rules' last findings an edit leaves standing (ryueda
+/// 16.I), as [`user`] decided it.
+pub(crate) struct UserKept<'a> {
+    edit: crate::rulelang::board::Edited<'a>,
+    by: BTreeMap<String, crate::rulelang::board::Stands>,
+}
+
+impl UserKept<'_> {
+    pub(crate) fn keeps(&self, board: &str, f: &Finding) -> bool {
+        use crate::rulelang::board::Stands;
+        match f.details["rule"].as_str().and_then(|r| self.by.get(r)) {
+            Some(Stands::All) => true,
+            Some(Stands::Rest) => {
+                // One on the rule itself is said again.
+                (f.refs.first()).is_some_and(|r| !self.edit.changed(board, r))
+            }
+            Some(Stands::None) | None => false,
+        }
+    }
 }
 
 /// The lint points of a board as checked, a person's own rules' among them
@@ -783,7 +825,7 @@ pub(crate) fn asked(
         r.facts = std::sync::Arc::new(super::facts::of(r, &c.shapes, &board));
     }
     let subjects = scoped::Subjects::new(&own, &c.shapes, &board);
-    let mut out = judged(
+    let (mut out, _) = judged(
         &crate::rulelang::board::Board {
             id: &board,
             files: b,
@@ -795,6 +837,7 @@ pub(crate) fn asked(
             subjects: &subjects,
         },
         rules,
+        None,
     );
     for f in &mut out {
         let e = rules.iter().find(|e| f.details["rule"] == e.full.as_str());
@@ -810,8 +853,13 @@ pub(crate) fn asked(
 
 /// `rules`' findings on a board. An ID is of the rule and what it is
 /// about, so two rules' findings of one part are two.
-pub(crate) fn judged(b: &crate::rulelang::board::Board, rules: &[&Effective]) -> Vec<Finding> {
-    (crate::rulelang::board::judge(b, rules).into_iter())
+fn judged(
+    b: &crate::rulelang::board::Board,
+    rules: &[&Effective],
+    edit: Option<&crate::rulelang::board::Edited>,
+) -> (Vec<Finding>, Vec<crate::rulelang::board::Stands>) {
+    let (hits, stands) = crate::rulelang::board::judge(b, rules, edit);
+    let found = (hits.into_iter())
         .map(|(k, h)| {
             let e = rules[k];
             let what = &e.rule.what;
@@ -853,7 +901,8 @@ pub(crate) fn judged(b: &crate::rulelang::board::Board, rules: &[&Effective]) ->
             f.id = super::drc::finding_id(Code::LintRule, b.id, &of);
             f
         })
-        .collect()
+        .collect();
+    (found, stands)
 }
 
 /// The name a finding goes by: its code's, or a user rule's

@@ -221,10 +221,16 @@ pub fn sort(f: &mut [Finding]) {
 /// comparison was most of the merge). Regional findings of the same
 /// references go by place, then layer (ryueda 16.H): an edit keeps one of
 /// a track's slivers and judges the next again, so the order they were
-/// made in isn't a rebuild's.
+/// made in isn't a rebuild's. User rules' of one thing go by rule, for the
+/// same reason (ryueda 16.I).
 fn order(a: &Finding, b: &Finding) -> std::cmp::Ordering {
     if a.code == b.code {
         return a.refs.cmp(&b.refs).then_with(|| {
+            if a.code == Code::LintRule {
+                let of = |f: &Finding| f.details["limit"].as_i64();
+                return (a.details["rule"].as_str(), of(a))
+                    .cmp(&(b.details["rule"].as_str(), of(b)));
+            }
             if keep_of(a.code) != Some(Keep::Regional) {
                 return std::cmp::Ordering::Equal;
             }
@@ -5128,6 +5134,9 @@ pub(crate) enum Keep {
     /// Controlled impedance, by the nets judged again (ryueda 21.C,
     /// [`super::controlled::dirty_nets`]).
     Impedance,
+    /// A user's own rule, by what it selects and measures to (ryueda 16.I,
+    /// [`super::lint::UserKept`]).
+    User,
 }
 
 /// What a kept rule reads (ryueda 27.A), each of which an edit accounts
@@ -5341,6 +5350,14 @@ pub(crate) const KEPT: &[KeptRule] = {
             Code::DrcReferenceVoid,
             Impedance,
             &[NetCopper, Pours, Rules],
+        ),
+        // What a user writes a rule of: any thing against any other.
+        kept_rule(
+            Code::LintRule,
+            User,
+            &[
+                OwnCopper, OwnArt, Nearby, Pours, NetCopper, Rooms, InPour, Rules,
+            ],
         ),
     ]
 };
@@ -5950,8 +5967,8 @@ impl Kept {
                     || kept_exact(f, dirty, impedance)
             }
             Some(Keep::Impedance) => kept_exact(f, dirty, impedance),
-            // [`kept_split`]'s to say.
-            Some(Keep::Split) | None => false,
+            // [`kept_split`]'s and the user rules' own to say.
+            Some(Keep::Split | Keep::User) | None => false,
         }
     }
 }
@@ -6869,7 +6886,7 @@ fn corners_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -
                             "setback",
                             json!({"setback_nm": len, "setback_min_nm": least}),
                             format!(
-                                "chamfers {} mm at ({}, {}), under {} mm",
+                                "chamfers {} at ({}, {}), under {}",
                                 mm(len),
                                 mm(g.a.x),
                                 mm(g.a.y),
@@ -6891,7 +6908,7 @@ fn corners_in(find: &Find, n: usize, board: &str, rules: &Rules, scope: Scope) -
                             "radius",
                             json!({"radius_nm": radius, "radius_min_nm": least}),
                             format!(
-                                "bends at {} mm radius from ({}, {}), under {} mm",
+                                "bends at {} radius from ({}, {}), under {}",
                                 mm(radius),
                                 mm(a.start.x),
                                 mm(a.start.y),
@@ -7466,6 +7483,9 @@ pub(crate) struct Ctx<'a> {
     pub(crate) impedance: Option<BTreeSet<String>>,
     /// In a dirty scope, the tracks judged for splits again (ryueda 25.A).
     split_tracks: Option<BTreeSet<String>>,
+    /// In a dirty scope, what stands of the user rules' last findings, once
+    /// they are judged (ryueda 16.I).
+    pub(crate) user: std::sync::OnceLock<super::lint::UserKept<'a>>,
     /// The pour gaps clearance and hole clearance read and make (plan
     /// 1478 addendum 7).
     pours: PourCache,
@@ -8068,6 +8088,7 @@ fn check_by(
         impedance: dirty_set.map(|d| super::controlled::dirty_nets(&shapes, &rules, &board, d)),
         split_tracks: dirty_set
             .and_then(|d| super::controlled::split_dirty(&shapes, &rules, &board, d)),
+        user: Default::default(),
         pours: PourCache {
             last: std::sync::Mutex::new(last_gaps.unwrap_or_default()),
             measured: dirty_set.and_then(PourCache::measured),
@@ -8201,7 +8222,10 @@ fn check_by(
                 .into_iter()
                 .zip(old_index)
                 .filter(|(f, k)| {
-                    (k.keeps(f, &dirty, impedance, d) || kept_split(f, &dirty, split_judged))
+                    (k.keeps(f, &dirty, impedance, d)
+                        || kept_split(f, &dirty, split_judged)
+                        || (f.code == Code::LintRule
+                            && ctx.user.get().is_some_and(|u| u.keeps(&board, f))))
                         && !ctx.read.drops(f)
                         && (touched.is_empty()
                             || f.code != Code::DrcConnectOffCentre
@@ -8217,6 +8241,17 @@ fn check_by(
         }
         _ => (raw, index),
     };
+    #[cfg(debug_assertions)]
+    if dirty_set.is_some() && !ctx.lint.rules().is_empty() {
+        let mut whole = super::lint::user_whole(&ctx);
+        sort(&mut whole);
+        let user = raw.iter().filter(|f| f.code == Code::LintRule);
+        debug_assert!(
+            user.clone().map(|f| &**f).eq(whole.iter()),
+            "what an edit kept of the user rules' findings isn't what the board says:\n{:#?}\nwhole:\n{whole:#?}",
+            user.collect::<Vec<_>>(),
+        );
+    }
     let Merged {
         out,
         lint,

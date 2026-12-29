@@ -39,6 +39,9 @@ pub fn lint(
             }
             let mut v = crate::rulecmd::explain(p, &full)?;
             v["board"] = json!(format!("board/{id}"));
+            let select = all.get(&full).map(|e| &e.rule.select);
+            let kind = select.and_then(crate::rulelang::rule::kind_of);
+            v["judged_by"] = json!(kind.into_iter().collect::<Vec<_>>());
             return Ok(v);
         }
     }
@@ -311,9 +314,13 @@ pub fn explain(
     if let Some(full) = full {
         v["ref"] = json!(full);
     }
-    if !r.of.is_empty() {
-        v["judged_by"] = json!(r.of);
-    }
+    // What a scope on it may ask is what these answer; a rule of the whole
+    // board takes none.
+    v["judged_by"] = if r.of.is_empty() {
+        json!(["board"])
+    } else {
+        json!(r.of)
+    };
     Ok(v)
 }
 

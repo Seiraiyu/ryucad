@@ -9,7 +9,7 @@ ryueda board lint main --explain pcb_detour
 - **The answer.** `score` (`value` out of 100, `points`, `parts`, and `per_region` for rooms and schematic blocks) and `findings`, most points first. Each finding names its `refs` and, in `details`, what it `measured`, its `limit` and its `points`.
 - **The score.** `100 - round(points * 10 / max(normalise_per, parts))`, never under 0. A finding's points are its rule's weight times its units (a bend, a part, a via).
 - **Narrowing.** `--region input` takes a room or block; `--code` takes rules; `--brief` gives counts and the first five. `--code` narrows the findings listed, not the score.
-- **`--explain CODE`** gives a rule's what, why and fix, and its weight, severity and thresholds as they stand.
+- **`--explain CODE`** gives a rule's what, why and fix, and its weight, severity and thresholds as they stand. `judged_by` is what it judges (`part`, `net`, `board`…): a scope asks what that knows.
 
 ## The rules
 
