@@ -17,7 +17,7 @@ fn main() {
             let r = thick::run(b, t * 1e-3, opp);
             let (secs, cpu) = (s.elapsed().as_secs_f64(), load::cpu() - c);
             let mm = |v: ryukei::geom::Vector3| format!("[{:.3},{:.3},{:.3}]", v.x * 1e3, v.y * 1e3, v.z * 1e3);
-            let places: Vec<String> = r.places.iter().take(40).map(|p| format!("{{\"mm\":{:.5},\"lo\":{:.5},\"area\":{:.3},\"faces\":{:?},\"at\":[{},{}],\"mid\":\"{}\"}}",
+            let places: Vec<String> = r.places.iter().take(std::env::var("PLACES").map_or(40, |v| v.parse().unwrap())).map(|p| format!("{{\"mm\":{:.5},\"lo\":{:.5},\"area\":{:.3},\"faces\":{:?},\"at\":[{},{}],\"mid\":\"{}\"}}",
                 p.hi * 1e3, p.lo * 1e3, p.area * 1e6, p.faces.iter().collect::<Vec<_>>(), mm(p.at.0), mm(p.at.1), p.inside)).collect();
             let time = if quiet { String::new() } else { format!("\"threads\":{n},\"load\":{load0},\"s\":{secs:.3},\"cpu\":{cpu:.2},\"confirm_s\":{:.3},\"mesh_s\":{:.3},", r.confirm_s, r.mesh_s) };
             println!("{{\"body\":\"{}\",\"i\":{i},\"limit\":{t},\"opposed\":{},{time}\"area\":{:.4},\"thin_area\":{:.4},\"open_area\":{:.4},\"open_pct\":{:.3},\"tris\":{},\"rounds\":{},\"faults\":{},\"evals\":{},\"capped\":{},\"n\":{},\"places\":[{}],\"open_faces\":{:?}}}",

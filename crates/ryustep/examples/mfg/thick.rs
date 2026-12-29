@@ -10,7 +10,7 @@ pub const TINY: f64 = 2e-8;
 /// A wall is clear when it is surely no thinner than this much under the
 /// limit: walls drawn at the limit are common, and a bound on a curved one
 /// never reaches it.
-pub fn slack(t: f64) -> f64 { (t * 1e-2).max(TINY) }
+pub fn slack(t: f64) -> f64 { static S: std::sync::OnceLock<f64> = std::sync::OnceLock::new(); (t * *S.get_or_init(|| std::env::var("SLACK").map_or(1e-2, |v| v.parse().unwrap()))).max(TINY) }
 
 /// The line between opposed points is within 30 degrees of both normals
 /// (a ball touching both leaves at most 10): the cosine.
@@ -104,7 +104,9 @@ fn low(a: &Tri, b: &Tri, opp: f64, t: f64) -> f64 {
             let d = -s.n.dot(*q - *p);
             lo = lo.min(d); hi = hi.max(d); far = far.max((*q - *p).length());
         } }
-        let e = if s.flat { TINY * 0.25 } else { s.e } + if o.flat && opposed < 1e-9 { TINY * 0.25 } else { o.e };
+        // A plane's corners are on it, but for an edge looser than the default.
+        let off = |t: &Tri| if t.tol > 1e-8 { t.tol } else { TINY * 0.25 };
+        let e = if s.flat { off(s) } else { s.e } + if o.flat && opposed < 1e-9 { off(o) } else { o.e };
         let w = far * s.h.min(1.0) + e;
         (lo - w, hi + w)
     };
@@ -135,7 +137,7 @@ fn witness(a: &Pt, b: &Pt, opp: f64) -> Option<(f64, V, V)> {
     Some(((l + pe) / cosh2(phi), a.p, b.p))
 }
 fn at(t: &Tri, p: V) -> Pt {
-    if t.flat { Pt { p, n: t.n, pe: 0.0, ne: 0.0 } } else { Pt { p, n: t.n, pe: t.e, ne: t.h } }
+    if t.flat { Pt { p, n: t.n, pe: t.tol, ne: 0.0 } } else { Pt { p, n: t.n, pe: t.e, ne: t.h } }
 }
 fn witnesses(a: &Tri, b: &Tri, opp: f64) -> Option<(f64, V, V)> {
     let mut best: Option<(f64, V, V)> = None;
@@ -216,7 +218,7 @@ fn split(t: &Tri, turn: bool, on: &[Surface]) -> [Tri; 2] {
         // On the cylinder itself.
         let out = if (b.p - a.p).dot(b.n - a.n) >= 0.0 { 1.0 } else { -1.0 };
         m.p = m.p + m.n * (out * t.r * (1.0 - ryukei::math::cos(w * 0.5)));
-        m.pe = 1e-10;
+        m.pe = a.pe.max(b.pe) + 1e-10;
     }
     [[a, m, c], [m, b, c]].map(|v| {
         let n = unit(v[0].n + v[1].n + v[2].n);
@@ -267,7 +269,7 @@ impl Mesh {
             let r = if let Surface::Cylinder(c) = s { c.radius() } else { 0.0 };
             for t in &m.triangles[fm.triangles.start as usize..fm.triangles.end as usize] {
                 let c = t.map(|i| m.corners[i as usize]);
-                let v = c.map(|c| Pt { p: v3(m.positions[c.position as usize]), n: c.normal.get(), pe: 0.0, ne: 1e-12 });
+                let v = c.map(|c| Pt { p: v3(m.positions[c.position as usize]), n: c.normal.get(), pe: tol, ne: 1e-12 });
                 let n = unit(v[0].n + v[1].n + v[2].n);
                 let spread = v.iter().map(|x| ang(x.n, n)).fold(0.0, f64::max);
                 let h = if flat { 1e-12 } else if ruled { spread + 1e-12 } else { angle };
@@ -446,6 +448,10 @@ pub fn run(body: &Body, t: f64, opp: f64) -> Report {
                 eprintln!("open area {:.4} face {}-{} e {:.4} lo {:.5} hi {:.5} with {}-{} at {:?}", a * 1e6, m.face[i], kind(body, m.faces[m.face[i] as usize]), m.tris[i].e * 1e3, v[i].lo * 1e3, v[i].hi * 1e3, m.face[j], kind(body, m.faces[m.face[j] as usize]), v[i].at.map(|x| [x.0.x, x.0.y, x.0.z, x.1.x, x.1.y, x.1.z].map(|c| (c * 1e6).round() / 1e3)));
             }
             if v[i].open(t) { let a = v[i].open; open += a; *open_faces.entry(format!("{}-{}", m.face[i], kind(body, m.faces[m.face[i] as usize]))).or_insert(0.0) += a * 1e6; }
+            if v[i].thin(t) && std::env::var("THIN").is_ok_and(|f| f == m.face[i].to_string()) {
+                let j = v[i].with as usize; let x = v[i].at.unwrap();
+                eprintln!("thin area {:.3} lo {:.7} hi {:.7} with {}-{} at {:?} tri {:?}", a * 1e6, v[i].lo * 1e3, v[i].hi * 1e3, m.face[j], kind(body, m.faces[m.face[j] as usize]), [x.0, x.1].map(|p| [p.x * 1e3, p.y * 1e3, p.z * 1e3]), pts(&m.tris[i]).map(|p| [p.x * 1e3, p.y * 1e3, p.z * 1e3]));
+            }
             if v[i].thin(t) {
                 thin += a;
                 let r = root(&mut up, i);
