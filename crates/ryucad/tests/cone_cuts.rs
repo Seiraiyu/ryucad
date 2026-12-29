@@ -201,7 +201,7 @@ fn a_section_view_through_the_cut_is_hatched_less_the_notch() {
                  "value": {"type": "base", "sheet": "s1", "orient": "top"}},
                 {"op": "add", "kind": "view", "id": "v2",
                  "value": {"type": "section", "sheet": "s1", "from": "v1",
-                           "cut": {"plane": "xz", "offset": "0.5 mm"}}}]}),
+                           "cut": {"plane": "zx", "offset": "0.5 mm"}}}]}),
         );
         let get = must(
             &mut s,
