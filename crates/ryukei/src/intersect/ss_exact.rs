@@ -28,8 +28,9 @@ use crate::geom::{
     Box3, Circle, Cone, Curve, Ellipse, Frame, KnotVector, Line, NurbsCurve, Point3, Surface,
     Vector3,
 };
+use crate::interval::Interval;
 use crate::math;
-use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, in_size_box};
+use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, SIZE_BOX_HALF, in_size_box};
 use core::f64::consts::{FRAC_PI_4, PI, TAU};
 use std::sync::Arc;
 
@@ -45,7 +46,7 @@ pub(crate) fn exact(a: &Surface, b: &Surface, region: &Box3) -> Option<(Vec<Raw>
     let mut out = Out::new(region);
     if let Some(axis) = common_axis(a, b) {
         meridians(a, b, &axis, &mut out);
-        return Some(out.finish());
+        return out.finish();
     }
     let (fa, fb) = (a.frame()?, b.frame()?);
     match (a, b) {
@@ -77,7 +78,7 @@ pub(crate) fn exact(a: &Surface, b: &Surface, region: &Box3) -> Option<(Vec<Raw>
         (Surface::Cone(x), Surface::Cone(y)) => apex_cones(fa, x, fb, y, &mut out)?,
         _ => return None,
     }
-    Some(out.finish())
+    out.finish()
 }
 
 /// The order pairs are taken in: plane, cylinder, cone, sphere, torus.
@@ -99,21 +100,45 @@ fn tolerance(gap: f64) -> f64 {
 /// region.
 struct Out {
     region: Box3,
+    /// The region as given: what must be proven empty before a stretch is
+    /// left out.
+    within: Box3,
     branches: Vec<Raw>,
     points: Vec<Point3>,
+    /// A curve that may meet the region couldn't be built or placed: the
+    /// closed form is given up, never answered without it.
+    lost: bool,
 }
 
 impl Out {
     fn new(region: &Box3) -> Self {
         Self {
             region: region.grow(LINEAR_RESOLUTION),
+            within: *region,
             branches: Vec::new(),
             points: Vec::new(),
+            lost: false,
         }
     }
 
-    fn finish(self) -> (Vec<Raw>, Vec<Point3>) {
-        (self.branches, self.points)
+    /// What was found, or `None` where a curve was lost.
+    fn finish(self) -> Option<(Vec<Raw>, Vec<Point3>)> {
+        (!self.lost).then_some((self.branches, self.points))
+    }
+
+    /// The rational quadratic a stretch of a section makes.
+    fn conic(&mut self, curve: Option<NurbsCurve>) {
+        let Some(curve) = curve else {
+            self.lost = true;
+            return;
+        };
+        let domain = curve.domain();
+        self.branches.push(Raw {
+            curve: Curve::Nurbs(Arc::new(curve)),
+            range: domain,
+            tangent: false,
+            tolerance: LINEAR_RESOLUTION,
+        });
     }
 
     fn inside(&self, p: Point3) -> bool {
@@ -130,7 +155,10 @@ impl Out {
     /// The line through `origin` along `dir` (from `origin` on, for a
     /// ray), as far as it crosses the region.
     fn line(&mut self, origin: Point3, dir: Vector3, ray: bool, tangent: bool, gap: f64) {
-        let Some(dir) = dir.normalize() else { return };
+        let Some(dir) = dir.normalize() else {
+            self.lost = true;
+            return;
+        };
         let d = dir.get();
         let (lo, hi) = (self.region.min(), self.region.max());
         let (mut t0, mut t1) = (if ray { 0.0 } else { f64::NEG_INFINITY }, f64::INFINITY);
@@ -153,6 +181,7 @@ impl Out {
             return;
         }
         let Ok(line) = Line::new(origin + d * t0, d) else {
+            self.lost = true;
             return;
         };
         self.branches.push(Raw {
@@ -175,8 +204,9 @@ impl Out {
     }
 
     fn circle(&mut self, frame: Frame, r: f64, tangent: bool, gap: f64) {
-        if let Ok(c) = Circle::new(frame, r) {
-            self.closed(Curve::Circle(c), tangent, gap);
+        match Circle::new(frame, r) {
+            Ok(c) => self.closed(Curve::Circle(c), tangent, gap),
+            Err(_) => self.lost = true,
         }
     }
 }
@@ -347,6 +377,7 @@ fn cross_meridians(a: Meridian, b: Meridian) -> Vec<([f64; 2], bool, f64)> {
 /// points where they cross on the axis.
 fn meridians(a: &Surface, b: &Surface, axis: &Frame, out: &mut Out) {
     let (Some(ma), Some(mb)) = (meridian(a, axis), meridian(b, axis)) else {
+        out.lost = true;
         return;
     };
     for ([rho, z], tangent, gap) in cross_meridians(ma, mb) {
@@ -358,8 +389,9 @@ fn meridians(a: &Surface, b: &Surface, axis: &Frame, out: &mut Out) {
             out.point(centre);
             continue;
         }
-        if let Ok(frame) = Frame::new(centre, axis.z().get(), axis.x().get()) {
-            out.circle(frame, rho, tangent, gap);
+        match Frame::new(centre, axis.z().get(), axis.x().get()) {
+            Ok(frame) => out.circle(frame, rho, tangent, gap),
+            Err(_) => out.lost = true,
         }
     }
 }
@@ -396,6 +428,7 @@ fn plane_cylinder(f: &Frame, g: &Frame, r: f64, out: &mut Out) {
         }
         let w = math::sqrt(r * r - delta * delta);
         let Some(m) = n.cross(z).normalize() else {
+            out.lost = true;
             return;
         };
         out.line(foot + m.get() * w, z, false, false, 0.0);
@@ -437,8 +470,9 @@ fn plane_cylinder(f: &Frame, g: &Frame, r: f64, out: &mut Out) {
             .cross(z)
             .normalize()
             .map_or(g.x().get(), |m| n.cross(m.get()));
-        if let Ok(frame) = Frame::new(centre, n, x) {
-            out.circle(frame, r, false, gap);
+        match Frame::new(centre, n, x) {
+            Ok(frame) => out.circle(frame, r, false, gap),
+            Err(_) => out.lost = true,
         }
         return;
     }
@@ -449,15 +483,7 @@ fn plane_cylinder(f: &Frame, g: &Frame, r: f64, out: &mut Out) {
         None => {
             let section = Section::new(f, g, r);
             for run in section.runs(out) {
-                if let Some(curve) = section.nurbs(run) {
-                    let domain = curve.domain();
-                    out.branches.push(Raw {
-                        curve: Curve::Nurbs(Arc::new(curve)),
-                        range: domain,
-                        tangent: false,
-                        tolerance: LINEAR_RESOLUTION,
-                    });
-                }
+                out.conic(section.nurbs(run));
             }
         }
     }
@@ -641,8 +667,9 @@ fn crossing_cylinders(f: &Frame, r1: f64, g: &Frame, r2: f64, out: &mut Out) -> 
     let o = p + (q - p) * 0.5;
     for normal in [z1 - z2, z1 + z2] {
         let plane = Frame::new(o, normal, z1.cross(normal)).ok()?;
-        if let Some(e) = oblique_section(&plane, f, r1) {
-            out.closed(Curve::Ellipse(e), false, p.distance(q));
+        match oblique_section(&plane, f, r1) {
+            Some(e) => out.closed(Curve::Ellipse(e), false, p.distance(q)),
+            None => out.lost = true,
         }
     }
     Some(())
@@ -693,7 +720,7 @@ pub(crate) fn tube(a: &Surface, b: &Surface, region: &Box3) -> Option<(Vec<Raw>,
     found.circle(Frame::new(p, dir, n).ok()?, r, true, gap);
     let lp = tube_loop(p, n, dir, axis, big, r)?;
     found.closed(Curve::Nurbs(Arc::new(lp)), false, gap);
-    Some(found.finish())
+    found.finish()
 }
 
 /// The tube contact's loop (see [`tube`]): `p − r sin²α n + 2√(R r) sin α
@@ -831,16 +858,12 @@ fn plane_cone(f: &Frame, g: &Frame, cone: &Cone, out: &mut Out) {
         n,
         h,
     };
-    for run in conic.runs(range, out) {
-        if let Some(curve) = conic.nurbs(run) {
-            let domain = curve.domain();
-            out.branches.push(Raw {
-                curve: Curve::Nurbs(Arc::new(curve)),
-                range: domain,
-                tangent: false,
-                tolerance: LINEAR_RESOLUTION,
-            });
-        }
+    let Some(runs) = conic.runs(range, out) else {
+        out.lost = true;
+        return;
+    };
+    for run in runs {
+        out.conic(conic.nurbs(run));
     }
 }
 
@@ -886,6 +909,94 @@ struct Conic {
     h: f64,
 }
 
+/// The region's six walls as functions of an open section's angle: the
+/// section's point `P(u)` is on the inner side of a wall where
+/// `a + b cos u + c sin u` isn't negative. `P(u) - apex = d(u) h / (n·d(u))`
+/// and `n·d(u)` has the sign of `h` wherever the section runs, so the
+/// distance inside a wall times `|n·d(u)|` has that form.
+struct Walls([[Interval; 3]; 6]);
+
+/// The most parts of a section's angle [`Walls::find`] judges over one
+/// section: a stretch takes tens.
+const WALL_PARTS: usize = 1 << 13;
+
+impl Walls {
+    fn new(s: &Conic, region: &Box3) -> Self {
+        let p = Interval::point;
+        let coords = |v: Vector3| [v.x, v.y, v.z];
+        let (x, y, z) = (s.frame.x().get(), s.frame.y().get(), s.frame.z().get());
+        // The direction's coordinates, and its component along the normal,
+        // each over 1, cos u and sin u.
+        let (x, y, z, n) = (coords(x), coords(y), coords(z), coords(s.n));
+        let dir: [[Interval; 3]; 3] =
+            core::array::from_fn(|i| [p(z[i]) * p(s.ca), p(x[i]) * p(s.sa), p(y[i]) * p(s.sa)]);
+        let den: [Interval; 3] = core::array::from_fn(|k| {
+            dir[0][k] * p(n[0]) + dir[1][k] * p(n[1]) + dir[2][k] * p(n[2])
+        });
+        let apex = [s.apex.x, s.apex.y, s.apex.z];
+        // Nothing lies past the size box: a hair inside its walls, so a
+        // section leaving the region there is told from one coming back.
+        let most = SIZE_BOX_HALF - LINEAR_RESOLUTION;
+        let (lo, hi) = (region.min(), region.max());
+        let lo = [lo.x, lo.y, lo.z].map(|v| v.max(-most));
+        let hi = [hi.x, hi.y, hi.z].map(|v| v.min(most));
+        Self(core::array::from_fn(|w| {
+            let i = w / 2;
+            let (wall, inward) = if w % 2 == 0 {
+                (lo[i], 1.0)
+            } else {
+                (hi[i], -1.0)
+            };
+            let sign = p(inward * s.h.signum());
+            core::array::from_fn(|k| sign * (p(s.h) * dir[i][k] + (p(apex[i]) - p(wall)) * den[k]))
+        }))
+    }
+
+    /// Whether the section over `[a, b]` is certified past one wall: the
+    /// form at the middle, and its slope over the whole.
+    fn past(&self, [a, b]: [f64; 2]) -> bool {
+        let Some(whole) = Interval::new(a, b) else {
+            return false;
+        };
+        let mid = Interval::point(a + (b - a) / 2.0);
+        let off = whole - mid;
+        let (cm, sm) = (mid.cos(), mid.sin());
+        let (cw, sw) = (whole.cos(), whole.sin());
+        self.0
+            .iter()
+            .any(|&[k, c, s]| (k + c * cm + s * sm + (s * cw - c * sw) * off).hi() < 0.0)
+    }
+
+    /// An angle in `range` where the section is in the region (`inside`),
+    /// or `Some(None)` once it is proven to have none: parts certified
+    /// past a wall are left out, the rest halved. `None` where rounding or
+    /// the budget leaves a part undecided.
+    fn find(
+        &self,
+        range: [f64; 2],
+        inside: &dyn Fn(f64) -> bool,
+        budget: &mut usize,
+    ) -> Option<Option<f64>> {
+        let mut stack = vec![range];
+        while let Some([a, b]) = stack.pop() {
+            *budget = budget.checked_sub(1)?;
+            if self.past([a, b]) {
+                continue;
+            }
+            let m = a + (b - a) / 2.0;
+            if inside(m) {
+                return Some(Some(m));
+            }
+            if m <= a || m >= b {
+                return None;
+            }
+            stack.push([m, b]);
+            stack.push([a, m]);
+        }
+        Some(None)
+    }
+}
+
 /// Samples along an open section when cutting it to the region.
 const RUN_SAMPLES: usize = 1024;
 
@@ -910,7 +1021,15 @@ impl Conic {
     /// The stretches of `(u0, u1)` (open: the curve runs to infinity at
     /// its ends) where the curve is in the region, each widened by a
     /// sample and kept inside the size box.
-    fn runs(&self, [u0, u1]: [f64; 2], out: &Out) -> Vec<[f64; 2]> {
+    ///
+    /// The samples find the stretches a step long or more. Near its
+    /// asymptotes a step of the angle is a long way along the curve (a
+    /// tenth of a cone's radius near its rim), so a small region's whole
+    /// stretch can lie between two samples (#2344: a 2 mm box's cut into a
+    /// 100 mm cone came back as no curve at all). So what the samples leave
+    /// out is proven off the region ([`Walls::find`]), and a stretch found
+    /// there is kept. `None` where neither can be done.
+    fn runs(&self, [u0, u1]: [f64; 2], out: &Out) -> Option<Vec<[f64; 2]>> {
         let step = (u1 - u0) / RUN_SAMPLES as f64;
         let at = |k: usize| u0 + step * (k as f64 + 0.5);
         let inside: Vec<bool> = (0..RUN_SAMPLES)
@@ -936,7 +1055,40 @@ impl Conic {
                 self.widen(b, (u1 - b).min(step), out),
             ]);
         }
-        runs
+        let walls = Walls::new(self, &out.within);
+        let mut budget = WALL_PARTS;
+        let mut i = 0;
+        // Runs before `i` and what lies before them are settled.
+        while i <= runs.len() {
+            let from = if i == 0 { u0 } else { runs[i - 1][1] };
+            let to = runs.get(i).map_or(u1, |r| r[0]);
+            if from >= to {
+                i += 1;
+                continue;
+            }
+            let inside = |u: f64| {
+                let p = self.point(u);
+                out.inside(p) && in_size_box(p)
+            };
+            let Some(u) = walls.find([from, to], &inside, &mut budget)? else {
+                i += 1;
+                continue;
+            };
+            let (mut lo, mut hi) = (
+                self.widen(u, (u0 - u).max(-step), out),
+                self.widen(u, (u1 - u).min(step), out),
+            );
+            // Reaching a run beside it, it is that run's.
+            if i < runs.len() && hi >= to {
+                hi = runs.remove(i)[1];
+            }
+            if i > 0 && lo <= from {
+                i -= 1;
+                lo = runs.remove(i)[0];
+            }
+            runs.insert(i, [lo, hi]);
+        }
+        Some(runs)
     }
 
     /// `u + step`, from a point `u` in the region, or where the curve
@@ -1586,5 +1738,58 @@ mod tests {
         let met = super::super::ss::meet(&cone, &pin, &region, false, &m);
         assert!(matches!(met, Err(Failure::Uncertain)), "{met:?}");
         assert!(RULED_TRIED.with(|n| n.get()) > 0, "tried at the failed fit");
+    }
+
+    /// However small the region and wherever along the section it lies,
+    /// the stretch in it is found (#2344: a small box's lay between two of
+    /// the angle's samples, which a step apart are centimetres apart near
+    /// a cone's rim). Regions from 0.1 µm to 1 cm round points of seeded
+    /// open sections, some up to 100 m out along an asymptote.
+    #[test]
+    fn a_small_regions_stretch_of_a_section_is_never_lost() {
+        let mut seed = 1u64;
+        let mut next = || {
+            // SplitMix64.
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut between = |a: f64, b: f64| a + (b - a) * next();
+        let mut checked = 0;
+        for _ in 0..4000 {
+            let axis = (between(-1.0, 1.0), between(-1.0, 1.0), between(-1.0, 1.0));
+            let half = between(0.05, 1.5);
+            let cone = cone((0.01, -0.02, 0.03), axis, 0.01, half);
+            let Surface::Cone(c) = &cone else {
+                unreachable!()
+            };
+            let g = *cone.frame().unwrap();
+            let apex = g.origin() + g.z().get() * c.apex_v();
+            // A point on the cone, and a plane through it.
+            let out = math::exp(between(math::ln(1e-4), math::ln(100.0)));
+            let turn = between(0.0, TAU);
+            let (sa, ca) = math::sin_cos(half);
+            let p = apex + (g.z().get() * ca + g.radial(turn) * sa) * out;
+            let n = Vector3::new(between(-1.0, 1.0), between(-1.0, 1.0), between(-1.0, 1.0));
+            let plane = Surface::Plane(crate::geom::Plane::new(
+                Frame::new(p, n, Vector3::new(0.3, 0.5, 0.7)).unwrap(),
+            ));
+            let r = math::exp(between(math::ln(1e-7), math::ln(1e-2)));
+            let region = Box3::from_point(p).grow(r);
+            let (raws, _) = exact(&plane, &cone, &region)
+                .unwrap_or_else(|| panic!("given up: {plane:?} {cone:?} at {p:?}, {r:e}"));
+            let off = raws
+                .iter()
+                .map(|x| x.curve.distance(p))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                off <= LINEAR_RESOLUTION,
+                "{off:e} off: {plane:?} {cone:?}, {r:e}"
+            );
+            checked += usize::from(raws.iter().any(|x| matches!(x.curve, Curve::Nurbs(_))));
+        }
+        assert!(checked > 1000, "{checked} open sections");
     }
 }
