@@ -1470,7 +1470,8 @@ fn a_redraw_while_comparing_is_within_its_bar() {
         .unwrap()
         .to_owned();
     ryueda(&["component", "edit", &part, "--value", "22 kOhm"]);
-    let read = ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let status = || ryueda(&["daemon", "status"]);
+    let read = reads_of(status);
     std::fs::write(&profile, "").unwrap();
     let start = Instant::now();
     let after = ryueda(&[
@@ -1493,7 +1494,7 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     // session's caches, neither read from Git nor laid out again; only
     // the working block was.
     assert_eq!(
-        ryueda(&["daemon", "status"])["session"]["reads"],
+        reads_of(status),
         read,
         "the redraw read or laid out HEAD again"
     );
@@ -1516,6 +1517,38 @@ fn a_redraw_while_comparing_is_within_its_bar() {
     );
 }
 
+/// What `daemon status` counts as read afresh. Status never waits: while a
+/// request holds the session it answers `busy` and no counts, so it is
+/// asked again until they are there, for ten seconds (#1908).
+fn reads_of(status: impl Fn() -> serde_json::Value) -> serde_json::Value {
+    let start = Instant::now();
+    loop {
+        let s = status();
+        if s["session"]["reads"].is_object() {
+            return s["session"]["reads"].clone();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "daemon status never had its counts: {s}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_busy_daemon_is_asked_again_for_its_counts() {
+    let asked = std::cell::Cell::new(0);
+    let got = reads_of(|| {
+        asked.set(asked.get() + 1);
+        match asked.get() {
+            1 | 2 => serde_json::json!({"busy": true}),
+            _ => serde_json::json!({"session": {"reads": {"revisions": 1}}}),
+        }
+    });
+    assert_eq!(asked.get(), 3);
+    assert_eq!(got, serde_json::json!({"revisions": 1}));
+}
+
 /// `daemon status` counts what the compare caches read afresh (ryucad
 /// 51.D, #1679): the first compare against HEAD reads the revision from
 /// Git and lays its block out; after an edit, drawing a sheet of the
@@ -1531,7 +1564,7 @@ fn a_daemon_counts_the_revisions_it_reads_and_lays_out() {
     git(&board, &["init", "-q"]);
     git(&board, &["add", "."]);
     git(&board, &["commit", "-q", "-m", "twenty"]);
-    let reads = || ryueda(&["daemon", "status"])["session"]["reads"].clone();
+    let reads = || reads_of(|| ryueda(&["daemon", "status"]));
     let first = ryueda(&["scene", "--block", "ch", "--compare", "HEAD"]);
     let read = reads();
     assert!(read["revisions"].as_u64() >= Some(1), "{read}");
