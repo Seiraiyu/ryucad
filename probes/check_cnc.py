@@ -1,4 +1,4 @@
-import math, sys, os, shutil, tempfile
+import functools, math, sys, os, shutil, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *
 def run(project, part):
@@ -42,11 +42,14 @@ def run(project, part):
     return out
 def close_pairs(project, part, limit="2 mm"):
     """ryucad's thin-wall findings for one part, asked of a copy of the project at `limit`."""
+    return [f for f in pairs_of(project, limit) if f.get("part") == part and f["code"] == "faces_too_close"]
+@functools.lru_cache(None)
+def pairs_of(project, limit):
     with tempfile.TemporaryDirectory() as tmp:
         p = os.path.join(tmp, "p"); shutil.copytree(project, p)
         ask(p, "config", "set", "check.thin_wall", limit); a = call(p, "check", "--no-daemon")
         r = a["result"] if a["ok"] else a["error"]["details"]["report"]
-        return [f for f in r["findings"] if f.get("part") == part and f["code"] == "faces_too_close"]
+        return r["findings"]
 def num(d):
     if isinstance(d, (int, float)): return d
     for k in ("m", "nominal_m", "value_m", "diameter_m"):
