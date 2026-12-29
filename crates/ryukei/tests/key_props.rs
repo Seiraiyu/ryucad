@@ -34,12 +34,16 @@ type Case = Box<dyn Fn(OpKey) -> Result<(Body, Journal), Error> + Sync>;
 /// none.
 const KEYED: &[&str] = &[];
 
-/// Sweeps `cases` of `family` and holds it to `KEYED`.
+/// Sweeps `cases` of `family` and holds it to `KEYED`. On a pool of its
+/// own, so a case's [`DEADLINE`] doesn't count waiting for this file's
+/// other tests (#1980); the pool goes round the whole sweep, since names
+/// are recorded on the thread a case is called on.
 fn family(name: &str, cases: Vec<(String, Case)>) {
     let ks = keys(KEYS);
     let mut keyed = Vec::new();
+    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
     for (label, case) in &cases {
-        let verdicts = sweep(&ks, case);
+        let verdicts = pool.install(|| sweep(&ks, case));
         if !independent(&verdicts) {
             println!("{name} {label}: {verdicts:?}");
             keyed.push(label.clone());
@@ -159,10 +163,8 @@ fn a_refusal_is_the_same_under_any_key() {
 const DEADLINE: Duration = Duration::from_secs(120);
 
 /// `f` under a cancel set at [`DEADLINE`] (`edit_props`'): a cancelled
-/// case is `Verdict::Stopped`, not counted. On a pool of its own, so the
-/// clock doesn't count waiting for this file's other tests (#1980).
-fn within_deadline<T: Send>(f: impl FnOnce(&Work) -> Result<T, Error> + Send) -> Result<T, Error> {
-    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
+/// case is `Verdict::Stopped`, not counted.
+fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Error> {
     let flag = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let start = Instant::now();
@@ -173,7 +175,7 @@ fn within_deadline<T: Send>(f: impl FnOnce(&Work) -> Result<T, Error> + Send) ->
             }
             flag.store(true, Ordering::Relaxed);
         });
-        let r = pool.install(|| f(&Work::unlimited().with_cancel(&flag)));
+        let r = f(&Work::unlimited().with_cancel(&flag));
         done.store(true, Ordering::Relaxed);
         r
     })
