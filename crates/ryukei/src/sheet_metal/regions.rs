@@ -20,7 +20,7 @@ use crate::SheetMetalError;
 use crate::geom::{Frame, Point3, Rigid, Surface, Vector3};
 use crate::name::Name;
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where an entity of a flat lies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +310,7 @@ pub(super) fn classify(
                     _ => None,
                 })
                 .or_else(|| beside_every(b, e, &faces, &strips, &edge_points[&e], &near, &far, eps))
+                .or_else(|| ends_group(b, e, &faces))
                 .ok_or(SheetMetalError::Uncertain {
                     at: b.edges[e].name,
                 })?,
@@ -347,6 +348,26 @@ pub(super) fn classify(
         axes,
         sides,
     })
+}
+
+/// The group an edge between walls running across strips moves with by its
+/// ends ([`shape::ends_meet`]): a wall that runs on across a flange's
+/// return is known here by one strip only, perhaps one that isn't beside
+/// the edge (#2237).
+fn ends_group(b: &Body, e: EdgeId, faces: &BTreeMap<FaceId, Region>) -> Option<Region> {
+    let groups: BTreeSet<usize> = b
+        .vertex_edges(b.edges[e].start)
+        .iter()
+        .flat_map(|&x| shape::faces_of(b, x))
+        .filter_map(|f| match faces[&f] {
+            Region::Group(g) => Some(g),
+            _ => None,
+        })
+        .collect();
+    groups
+        .into_iter()
+        .map(Region::Group)
+        .find(|r| shape::ends_meet(b, e, |f| faces[&f] == *r))
 }
 
 /// The group an edge between walls running across different strips moves

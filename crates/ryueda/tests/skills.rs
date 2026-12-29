@@ -220,6 +220,15 @@ fn skills_run() {
                         }
                     }
                     _ if !ok => bad.push(format!("{path}:{}: {}: {text}", b.line, argv.join(" "))),
+                    // An import that names 3D models brings them in (#2212).
+                    _ if argv.iter().any(|x| x.ends_with(".3dshapes")) => {
+                        let m = &v["result"]["models"];
+                        let some = m["added"].as_array().is_some_and(|a| !a.is_empty())
+                            || m["reused"].as_u64() > Some(0);
+                        if !some {
+                            bad.push(format!("{path}:{}: no model came in: {m}", b.line));
+                        }
+                    }
                     _ => {}
                 }
             }

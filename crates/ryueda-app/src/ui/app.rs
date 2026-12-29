@@ -152,6 +152,8 @@ impl App {
                     ctx.copy_text(r.clone());
                 }
             }
+            // Esc under a drag puts the parts back, and only that.
+            "edit.clear_selection" if w.dragging() => w.cancel_drag(),
             "edit.clear_selection" => w.pick(None, false),
             "edit.undo" => w.undo(),
             "edit.redo" => w.redo(),
@@ -211,7 +213,26 @@ impl App {
             }
         }
         for id in fired {
+            // Escape closes an open box first, the selection kept.
+            if id == "edit.clear_selection" && self.close_box() {
+                continue;
+            }
             self.run(ctx, id);
+        }
+    }
+
+    /// Closes the box in front: the palette, Compare with or Find.
+    /// Whether one was open.
+    fn close_box(&mut self) -> bool {
+        if self.palette.take().is_some() || self.compare_with.take().is_some() {
+            return true;
+        }
+        match self.opened_mut() {
+            Some(w) if w.find.is_open() => {
+                w.find.close();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -589,12 +610,19 @@ impl App {
         let active = self.tree.active_tiles();
         let shows = |id| shell::find(&self.tree, id).is_some_and(|t| active.contains(&t));
         let board_active = shows("board") && !shows("canvas");
+        let tiles: Vec<_> = ["rules", "stackup", "library"]
+            .into_iter()
+            .filter(|id| shows(id))
+            .collect();
         if let Some(w) = self.opened_mut() {
             w.board_active(board_active);
             if regained {
                 w.focused();
             }
             w.pump();
+            for id in tiles {
+                w.tile_shown(id);
+            }
             w.set_dark(dark);
             if let Some(after) = w.tick(now) {
                 ctx.request_repaint_after(after);

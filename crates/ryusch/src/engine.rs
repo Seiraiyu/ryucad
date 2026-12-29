@@ -307,7 +307,9 @@ pub(crate) fn lay_out_with(block: &Block, at_once: bool) -> Result<Outcome, inst
             .copied()
             .filter(|p| !r.moved.contains(p))
             .collect();
-        if !again.is_empty() {
+        // Nor is any part over a move that names all it may move: one it
+        // leaves without room for its labels is refused below (`stands`).
+        if !again.is_empty() && r.exact.is_empty() {
             out = attempt(block, &r, 0, &again);
         }
     }
@@ -420,7 +422,7 @@ pub(crate) fn lay_out_with(block: &Block, at_once: bool) -> Result<Outcome, inst
                 .copied()
                 .filter(|p| !r2.moved.contains(p))
                 .collect();
-            if !again.is_empty() {
+            if !again.is_empty() && r2.exact.is_empty() {
                 tried = attempt(&without, &r2, 0, &again);
             }
         }
@@ -574,6 +576,135 @@ pub(crate) fn lay_out_with(block: &Block, at_once: bool) -> Result<Outcome, inst
             details: json!({"instructions": [id], "rule": v.rule}),
         });
     }
+    if !r.exact.is_empty() {
+        out = stands(block, &r, out, at_once)?;
+    }
+    Ok(out)
+}
+
+/// `out`, the layout of a batch with parts moved alone ([`instr::Resolved::exact`]),
+/// if it holds: each such part exactly where it was asked, on its sheet, no
+/// other part moved, and the next layout drawing the same. Else a refusal
+/// (`layout_rule`, its rule `alone`).
+fn stands(
+    block: &Block,
+    r: &instr::Resolved,
+    mut out: Outcome,
+    at_once: bool,
+) -> Result<Outcome, instr::Refusal> {
+    let alone = |m: &Instruction| matches!(m, Instruction::Shift { alone: true, .. });
+    let refused = |of: Option<usize>, why: String| {
+        let ids: Vec<String> = block
+            .moves
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                alone(m)
+                    && of.is_none_or(|p| {
+                        m.parts()
+                            .iter()
+                            .any(|s| instr::parts_named(block, s).contains(&p))
+                    })
+            })
+            .map(|(n, _)| format!("move {}", n + 1))
+            .collect();
+        instr::Refusal {
+            code: "layout_rule",
+            message: format!("{} {why}", ids.join(", ")),
+            details: json!({"instructions": ids, "rule": "alone"}),
+        }
+    };
+    let who = |keys: &[&String]| {
+        let names: Vec<String> = keys
+            .iter()
+            .filter_map(|k| block.part(k))
+            .map(|p| crate::lint::who(&block.parts[p]))
+            .collect();
+        names.join(", ")
+    };
+    // One the previous layout doesn't place, or that couldn't be kept
+    // there to be moved from, is never put elsewhere.
+    for (p, by) in &r.exact {
+        let key = &block.parts[*p].key;
+        let was = block.previous.as_ref().and_then(|l| l.placed.get(key));
+        let there = was
+            .zip(out.layout.placed.get(key))
+            .is_some_and(|(a, z)| a.sheet == z.sheet && z.at == [a.at[0] + by[0], a.at[1] + by[1]]);
+        if !there {
+            return Err(refused(
+                Some(*p),
+                format!(
+                    "can't move {} alone: {}",
+                    crate::lint::who(&block.parts[*p]),
+                    if was.is_none() {
+                        "the layout doesn't place it yet; lay the block out first"
+                    } else {
+                        "it doesn't keep its place in the layout to move from; lay the block out first, or give one instruction for it"
+                    }
+                ),
+            ));
+        }
+    }
+    // No other part goes anywhere, whatever lasting instruction ties it to
+    // one that did. Another move of the batch, or an instruction new in it,
+    // may move its own.
+    if let Some(prev) = &block.previous
+        && block.moves.iter().all(alone)
+        && block.instructions == prev.instructions
+    {
+        let gone: Vec<&String> = prev
+            .placed
+            .iter()
+            .filter(|(k, was)| {
+                block.part(k).is_some_and(|p| !r.exact.contains_key(&p))
+                    && out.layout.placed.get(*k).is_none_or(|z| {
+                        (&z.sheet, z.at, z.rotation, z.mirror)
+                            != (&was.sheet, was.at, was.rotation, was.mirror)
+                    })
+            })
+            .map(|(k, _)| k)
+            .collect();
+        if !gone.is_empty() {
+            return Err(refused(
+                None,
+                format!(
+                    "can't go alone: {} would move too; lay the block out first, or move them together",
+                    who(&gone)
+                ),
+            ));
+        }
+    }
+    // Laid out once more over itself, the drawing it comes to is the one
+    // written: about one move in seventy leaves a label the next layout
+    // draws otherwise, and a sheet would read as stale straight after a
+    // drop. A label left without room (it breaks no hard rule) has the next
+    // layout place its part again elsewhere: such a move wouldn't last.
+    let mut over = block.clone();
+    over.moves.clear();
+    over.restore.clear();
+    over.relayout = Relayout::None;
+    over.previous = Some(out.layout.clone());
+    let next = lay_out_with(&over, at_once)
+        .map_err(|e| refused(None, format!("wouldn't last: {}", e.message)))?;
+    let pushed: Vec<&String> = out
+        .layout
+        .placed
+        .iter()
+        .filter(|(k, x)| next.layout.placed.get(*k) != Some(*x))
+        .map(|(k, _)| k)
+        .collect();
+    if !pushed.is_empty() {
+        return Err(refused(
+            None,
+            format!(
+                "wouldn't last: it leaves no room for the labels at {}, which the next layout would place again elsewhere",
+                who(&pushed)
+            ),
+        ));
+    }
+    out.layout = next.layout;
+    out.fallbacks = next.fallbacks;
+    out.crowded = next.crowded;
     Ok(out)
 }
 
@@ -981,6 +1112,10 @@ fn attempt(block: &Block, r: &instr::Resolved, spread: Nm, again: &BTreeSet<usiz
             unkeep.extend(instr::parts_named(block, k));
         }
     }
+    // A part moved alone goes from where it stood to where it is asked:
+    // neither placed again nor pulled along, and it takes nothing with it.
+    soft.retain(|p| !r.exact.contains_key(p));
+    unkeep.retain(|p| !r.exact.contains_key(p));
     soft.retain(|p| !unkeep.contains(p));
     for i in &idioms {
         if i.anchor.is_some_and(|(a, _)| soft.contains(&a)) {
@@ -988,6 +1123,12 @@ fn attempt(block: &Block, r: &instr::Resolved, spread: Nm, again: &BTreeSet<usiz
         }
     }
     keep(&mut st, prev, fresh_sheet, &unkeep);
+    for (p, by) in &r.exact {
+        if let Some((s, pl, _)) = st.place[*p] {
+            let at = [pl.at[0] + by[0], pl.at[1] + by[1]];
+            st.place[*p] = Some((s, Place::new(at, pl.rotation, pl.mirror), true));
+        }
+    }
     restore(&mut st, &idioms, prev);
     named_regions(&mut st, r);
     pin_papers(&mut st, r);
@@ -1134,16 +1275,21 @@ fn attempt(block: &Block, r: &instr::Resolved, spread: Nm, again: &BTreeSet<usiz
         insert(&mut st, prev, &clusters, &fresh, &mixed, r, &hints);
     }
     // Shifts: each part nudged from where it stands, with the cluster it
-    // leads, before relative instructions are judged.
+    // leads, before relative instructions are judged. A follower named with
+    // its leader goes once (ryueda 25.D: it went twice).
     for (parts, side, steps) in &r.shift {
         let d = side.step();
         let by = [d[0] * Nm::from(*steps), d[1] * Nm::from(*steps)];
+        let mut gone: BTreeSet<usize> = BTreeSet::new();
         for &p in parts {
             let moving: Vec<usize> = clusters
                 .iter()
                 .find(|c| c.first() == p)
                 .map_or_else(|| vec![p], |c| c.members.iter().map(|(q, _)| *q).collect());
             for q in moving {
+                if !gone.insert(q) {
+                    continue;
+                }
                 if let Some((sh, pl, held)) = st.place[q] {
                     let at = [pl.at[0] + by[0], pl.at[1] + by[1]];
                     st.place[q] = Some((sh, Place::new(at, pl.rotation, pl.mirror), held));
@@ -7672,11 +7818,157 @@ mod tests {
             parts: vec![key.clone()],
             side: Side::Up,
             steps: 2,
+            alone: false,
         });
         let out = lay(&b);
         let now = &out.layout.placed[&key];
         assert_eq!(now.at, [was.at[0], was.at[1] + 2 * GRID]);
         assert!(now.held);
+    }
+
+    fn shift(parts: &[&str], side: Side, steps: u16, alone: bool) -> Instruction {
+        Instruction::Shift {
+            parts: parts.iter().map(|k| (*k).to_owned()).collect(),
+            side,
+            steps,
+            alone,
+        }
+    }
+
+    /// The parts whose place moved from `a` to `b`, each by how many steps.
+    fn steps_moved(a: &Layout, b: &Layout) -> BTreeMap<String, [Nm; 2]> {
+        a.placed
+            .iter()
+            .filter(|(k, x)| b.placed[*k].at != x.at || b.placed[*k].sheet != x.sheet)
+            .map(|(k, x)| {
+                let at = b.placed[k].at;
+                let by = [(at[0] - x.at[0]) / GRID, (at[1] - x.at[1]) / GRID];
+                (k.clone(), by)
+            })
+            .collect()
+    }
+
+    /// A seeded block laid out, with a part that leads another there: a
+    /// plain `shift` of it takes the other along.
+    fn led() -> (Block, String, String) {
+        for seed in 0..40 {
+            let mut b = seeded(seed, 3);
+            b.previous = Some(lay(&b).layout);
+            for p in 0..b.parts.len() {
+                let key = b.parts[p].key.clone();
+                let mut m = b.clone();
+                m.moves.push(shift(&[&key], Side::Right, 1, false));
+                let Ok(out) = lay_out(&m) else { continue };
+                let moved = steps_moved(b.previous.as_ref().unwrap(), &out.layout);
+                if moved.len() < 2 || moved.values().any(|by| *by != [1, 0]) {
+                    continue;
+                }
+                let with = moved.keys().find(|k| **k != key).unwrap().clone();
+                return (b, key, with);
+            }
+        }
+        panic!("no seeded part leads another");
+    }
+
+    /// ryueda 25.D: a follower named with its leader went twice as far.
+    #[test]
+    fn a_shift_moves_a_follower_named_with_its_leader_once() {
+        let (b, lead, with) = led();
+        for names in [[&lead, &with], [&with, &lead]] {
+            let mut m = b.clone();
+            m.moves
+                .push(shift(&[names[0], names[1]], Side::Right, 1, false));
+            let moved = steps_moved(b.previous.as_ref().unwrap(), &lay(&m).layout);
+            assert_eq!(moved[&lead], [1, 0], "{names:?}");
+            assert_eq!(moved[&with], [1, 0], "{names:?}");
+        }
+    }
+
+    /// ryueda 25.D: `shift … alone` takes nothing along, moves a leader
+    /// and its follower together when both are named, and adds up.
+    #[test]
+    fn a_shift_alone_moves_only_what_it_names() {
+        let (b, lead, with) = led();
+        let prev = b.previous.as_ref().unwrap();
+        let mut landed = 0;
+        for (side, by) in [
+            (Side::Right, [1, 0]),
+            (Side::Left, [-1, 0]),
+            (Side::Up, [0, 1]),
+            (Side::Down, [0, -1]),
+        ] {
+            for names in [vec![&*lead], vec![&*with], vec![&*lead, &*with]] {
+                let mut m = b.clone();
+                m.moves.push(shift(&names, side, 1, true));
+                let Ok(out) = lay_out(&m) else { continue };
+                landed += 1;
+                let want: BTreeMap<String, [Nm; 2]> =
+                    names.iter().map(|k| ((*k).to_owned(), by)).collect();
+                assert_eq!(steps_moved(prev, &out.layout), want);
+                assert!(names.iter().all(|k| out.layout.placed[*k].held));
+            }
+        }
+        assert!(landed >= 6, "only {landed} of 12 landed");
+        // There and back, in one batch: nothing moves.
+        let mut m = b.clone();
+        m.moves.push(shift(&[&lead], Side::Up, 3, true));
+        m.moves.push(shift(&[&lead], Side::Down, 3, true));
+        assert_eq!(steps_moved(prev, &lay(&m).layout), BTreeMap::new());
+    }
+
+    /// ryueda 25.D: a lasting instruction neither pulls a part moved alone
+    /// nor moves it later; a part with no place yet is refused.
+    #[test]
+    fn a_part_moved_alone_from_its_instruction_stays_there() {
+        use crate::testing::{net, resistor};
+        let mut b = Block {
+            parts: vec![
+                resistor("r1", "R1", "1k", [Some(0), Some(1)]),
+                resistor("r2", "R2", "1k", [Some(2), Some(3)]),
+            ],
+            nets: ["a", "b", "c", "d"]
+                .iter()
+                .map(|k| net(k, &k.to_uppercase(), NetKind::Signal))
+                .collect(),
+            sheet: [400_000_000, 277_000_000],
+            ..Block::default()
+        };
+        for ins in [
+            Instruction::Beside {
+                parts: vec!["r2".into()],
+                of: "r1".into(),
+                side: Side::Right,
+            },
+            Instruction::Align {
+                parts: vec!["r1".into(), "r2".into()],
+                axis: crate::layout::Axis::Row,
+            },
+        ] {
+            b.previous = None;
+            b.instructions = [("i1".to_owned(), ins.clone())].into();
+            b.moves = vec![shift(&["r2"], Side::Down, 1, true)];
+            let e = lay_out(&b).unwrap_err();
+            assert_eq!(
+                (e.code, &e.details["rule"]),
+                ("layout_rule", &json!("alone"))
+            );
+            b.moves.clear();
+            let first = lay(&b).layout;
+            b.previous = Some(first.clone());
+            b.moves = vec![
+                shift(&["r2"], Side::Right, 20, true),
+                shift(&["r2"], Side::Down, 12, true),
+            ];
+            let out = lay(&b).layout;
+            assert_eq!(
+                steps_moved(&first, &out),
+                [("r2".to_owned(), [20, -12])].into(),
+                "{ins:?}"
+            );
+            b.moves.clear();
+            b.previous = Some(out.clone());
+            assert_eq!(lay(&b).layout, out, "{ins:?}");
+        }
     }
 
     /// `align` lines parts up on their own sheet, moving each along the

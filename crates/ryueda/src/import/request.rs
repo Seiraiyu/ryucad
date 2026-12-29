@@ -719,11 +719,12 @@ pub fn update_with(
 }
 
 /// An update's refusal `e`, saying which of the files kept as ours its
-/// faults are in and the way past it (ryueda 25.C, #1396): a file edited
-/// here that needs something the source dropped (a component on nets the
-/// source no longer has). A file both sides changed can take the source's
-/// version, by the command given; one only edited here has none newer to
-/// take, and is edited. A refusal in no kept file is as it was.
+/// faults are in and the way past each (ryueda 25.C, #1396). One such file
+/// needs what the source dropped (a component on nets it no longer has),
+/// but any fault in a kept file comes here, so the text claims no cause. A
+/// file both sides changed can take the source's version, by the command
+/// given; one only edited here has none newer to take, and is edited. A
+/// refusal in no kept file is as it was.
 fn over_kept(e: Error, id: &Id, kept: &[String], conflicts: &[crate::fault::Fault]) -> Error {
     let at: std::collections::BTreeSet<&str> = e
         .details
@@ -764,7 +765,7 @@ fn over_kept(e: Error, id: &Id, kept: &[String], conflicts: &[crate::fault::Faul
     let mut out = Error::new(
         e.code,
         format!(
-            "{}; the source dropped what a file edited here and kept needs ({}): {}",
+            "{}; at fault are files edited here and kept ({}): {}",
             e.message,
             files.join(", "),
             ways.join("; ")

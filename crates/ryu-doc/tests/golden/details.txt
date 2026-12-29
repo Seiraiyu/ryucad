@@ -1486,6 +1486,11 @@ stackup_plane_empty exit 1 "Stackup plane empty"
   layer str The plane layer.
   net str The plane net with no pour on it.
 
+rule_scope_unreliable exit 1 "Rule scope unreliable"
+  rule str The scoped rule's ID.
+  settings arr Its settings that may not be applied where it says, as `board rules add` names them.
+  scopes arr The scope keys they don't honour yet: region, touching, in_pour.
+
 rule_below_preset exit 1 "Rule below preset"
   floor_nm num The preset's floor, in nanometres.
   max_nm num The preset's greatest drill, in nanometres.

@@ -105,6 +105,16 @@ jobs:
         run: |
           python3 -I scripts/gate-test-list.py self-test
           python3 -I scripts/gate-test-list.py features
+      # What a release asks before it skips the full tests (ryucad 58.C).
+      - if: matrix.os == 'ubuntu-latest'
+        name: a commit counts as passed only when its full tests did
+        run: python3 -I scripts/full-gate-passed.py self-test
+      # The Linux jobs' packages, from a slow mirror and from none (#2234).
+      - if: matrix.os == 'ubuntu-latest'
+        name: apt-install.sh leaves a slow mirror
+        run: |
+          shellcheck scripts/apt-install.sh scripts/test-apt-install.sh
+          sh scripts/test-apt-install.sh
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
@@ -171,7 +181,7 @@ jobs:
         with:
           tool: nextest@0.9.154
       - name: a software graphics adapter (lavapipe) for the apps' tests
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - uses: actions/download-artifact@v4
         with:
           name: nextest-linux-x64
@@ -254,7 +264,7 @@ jobs:
         with:
           tool: nextest@0.9.154
       - name: a software graphics adapter (lavapipe) for the apps' tests
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - uses: actions/download-artifact@v4
         with:
           name: nextest-linux-x64

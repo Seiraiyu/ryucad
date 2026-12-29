@@ -1,6 +1,7 @@
 //! The canvas tile (design 519, The window): the scene drawn as egui
 //! shapes, culled to the view; picking, hover, links; and marks.
 
+use crate::core::drag::{Offset, part_under};
 use crate::core::geom::{Cut, band, fit};
 use crate::core::paint::marks;
 use crate::core::pick::{pick, pick_ghost, pick_kept};
@@ -15,6 +16,9 @@ pub const REACH: f64 = 6.0;
 
 /// The PDF's layers in `ryusch::paint::Layer::ALL`'s order.
 pub const LAYERS: [&str; 4] = ["frames", "notes", "intent", "pin_numbers"];
+
+/// A drag's guide line, before [`crate::core::paint::on_paper`].
+const GUIDE: Color32 = Color32::from_rgb(214, 51, 132);
 
 /// Cut outlines, kept per scene and zoom band.
 #[derive(Default)]
@@ -106,10 +110,35 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
     };
     let reach = REACH / cam.zoom;
     let alt = ui.input(|i| i.modifiers.alt);
+    // Parts being dragged (ryueda 25.D): Esc puts them back, as does a
+    // button let go where this canvas couldn't see it.
+    if w.dragging()
+        && (ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+            || !(r.dragged_by(egui::PointerButton::Primary) || r.drag_stopped()))
+    {
+        w.cancel_drag();
+    }
+    let Some(sc) = w.scene.as_ref() else { return };
+    let pointer = r
+        .interact_pointer_pos()
+        .or(r.hover_pos())
+        .map(|p| to_sheet(&cam, p));
+    let offset: Option<Offset> = w.drag.as_ref().and_then(|h| match (h.dropped(), pointer) {
+        (Some(steps), _) => h.preview.then(|| Offset {
+            steps,
+            guides: Vec::new(),
+        }),
+        (None, Some(p)) => Some(h.drag.offset(p, cam.zoom, alt)),
+        (None, None) => Some(Offset::default()),
+    });
+    let dragging = w.dragging();
+    if dragging {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     // Hover and its tooltip: something working, else a ghost (what only
     // the compared revision draws).
     let read_only = sc.read_only();
-    let hovered_any = r.hover_pos().and_then(|p| {
+    let hovered_any = r.hover_pos().filter(|_| !dragging).and_then(|p| {
         let at = to_sheet(&cam, p);
         pick_kept(sc, at, reach, alt, &keep)
             .map(|x| (x, false))
@@ -233,17 +262,29 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             ));
         }
     }
+    // What a drag moves is faded where it was, and drawn below where it
+    // is.
+    let moves = w
+        .drag
+        .as_ref()
+        .filter(|_| offset.is_some())
+        .map(|h| &h.drag.owners);
+    let mut faded = painter.clone();
+    faded.set_opacity(0.25);
     for i in cut.visible(view) {
         let it = &sc.items[i];
         if !layer_on(w, it.layer.as_deref()) {
             continue;
         }
+        let gone = it
+            .owner
+            .is_some_and(|o| moves.is_some_and(|m| m.contains(&o)));
         let over = it
             .owner
             .and_then(|o| m.owners.get(o).copied().flatten())
             .map(|x| x.fill);
         paint_item(
-            &painter,
+            if gone { &faded } else { &painter },
             ui.ctx(),
             it,
             &cut.lines[i],
@@ -252,6 +293,38 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             over,
             &mut kept.textures,
         );
+    }
+    if let (Some(o), Some(owners)) = (&offset, moves) {
+        let by = o.mm();
+        let there = |p: P| screen([p[0] + by[0], p[1] + by[1]]);
+        for (it, line) in sc.items.iter().zip(&cut.lines) {
+            let Some(own) = it.owner.filter(|i| owners.contains(i)) else {
+                continue;
+            };
+            if !layer_on(w, it.layer.as_deref()) {
+                continue;
+            }
+            let over = m.owners.get(own).copied().flatten().map(|x| x.fill);
+            paint_item(
+                &painter,
+                ui.ctx(),
+                it,
+                line,
+                &there,
+                zoom,
+                over,
+                &mut kept.textures,
+            );
+        }
+        // The two pins a row or column was drawn in to.
+        let ink = crate::core::paint::on_paper(GUIDE, sc.paper.colour);
+        for g in &o.guides {
+            let ends = [screen(g.from), screen(g.to)];
+            painter.line_segment(ends, Stroke::new(1.5, ink));
+            for e in ends {
+                painter.circle_stroke(e, 4.0, Stroke::new(1.5, ink));
+            }
+        }
     }
     // A highlight's participant edges its owner's box.
     for (o, mk) in sc.owners.iter().zip(&m.owners) {
@@ -337,16 +410,30 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
             }
         }
     }
-    // A box dragged from empty space (ryueda 19.C): left to right holds
-    // what is inside it, right to left what it touches; Shift adds, Ctrl
-    // or Cmd takes away.
+    // A press on a part drags it (ryueda 25.D), unless Shift, Ctrl or Cmd
+    // is held. Else a box dragged from empty space (ryueda 19.C): left to
+    // right holds what is inside it, right to left what it touches; Shift
+    // adds, Ctrl or Cmd takes away.
     let mut boxed: Option<(Vec<String>, Mode)> = None;
+    let mut begun: Option<(String, P)> = None;
     if !crate::ui::comments::arming(w) {
         let start = ui.make_persistent_id("sheet box start");
         if r.drag_started_by(egui::PointerButton::Primary)
+            // Where the button went down, a few points back.
             && let Some(p) = ui.input(|i| i.pointer.press_origin())
         {
-            ui.data_mut(|d| d.insert_temp(start, p));
+            let at = to_sheet(&cam, p);
+            let held = ui.input(|i| i.modifiers.shift || i.modifiers.ctrl || i.modifiers.command);
+            let part = (!held)
+                .then(|| pick_kept(sc, at, reach, false, &keep))
+                .flatten()
+                .and_then(|x| part_under(sc, &x).map(str::to_owned));
+            match part {
+                Some(part) => begun = Some((part, at)),
+                None => {
+                    ui.data_mut(|d| d.insert_temp(start, p));
+                }
+            }
         }
         let from: Option<Pos2> = ui.data(|d| d.get_temp(start));
         if let (Some(a), Some(z)) = (from, r.interact_pointer_pos().or(r.hover_pos())) {
@@ -416,6 +503,21 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Kept, now: Instant) {
         w.hover = hover;
     }
     w.moved(cam);
+    if let Some((part, press)) = begun {
+        w.start_drag(&part, press);
+    }
+    if r.drag_stopped() && w.dragging() {
+        // Let go off the sheet's tile: put back.
+        let on = r.interact_pointer_pos().or(r.hover_pos());
+        let steps = on
+            .filter(|p| rect.contains(*p))
+            .zip(w.drag.as_ref())
+            .map(|(p, h)| h.drag.offset(to_sheet(&cam, p), cam.zoom, alt).steps);
+        match steps {
+            Some(steps) => w.drop_drag(steps),
+            None => w.cancel_drag(),
+        }
+    }
     if let Some((refs, mode)) = boxed {
         if read_only {
             w.toasts.note(
@@ -736,4 +838,234 @@ fn side_bar(ui: &mut egui::Ui, w: &mut Window, p: &crate::core::merge::Peek) {
             w.back_to_working();
         }
     });
+}
+
+/// Pointer events on the canvas with no window and no graphics adapter:
+/// these run everywhere.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::scene::tests::small;
+    use egui::{Event, Key, Modifiers, PointerButton, pos2};
+    use egui_kittest::Harness;
+    use serde_json::{Value, json};
+
+    type State = (Window, Kept);
+
+    /// [`small`] with a second part, r2, whose pin 1 (on r1's net) is ten
+    /// steps right of and one step above r1's.
+    fn two() -> Value {
+        let mut v = small();
+        v["owners"].as_array_mut().unwrap().push(json!(
+            {"ref": "top/r2", "kind": "component", "net": null, "box": [[15100000, 70000], [20500000, 3970000]], "hash": "h-r2"}
+        ));
+        v["items"].as_array_mut().unwrap().push(json!(
+            {"owner": 4, "type": "polyline", "points": [[15240000, 270000], [20320000, 270000], [20320000, 2270000], [15240000, 2270000], [15240000, 270000]],
+             "stroke": "#202020", "fill": "#ffffe0", "width": 250000, "dash": false}
+        ));
+        v["pins"].as_array_mut().unwrap().push(json!(
+            {"ref": "top/r2/1", "owner": 4, "at": [12700000, 1270000], "base": [15240000, 1270000], "number": "1", "name": "~", "type": "passive", "net": "top/sda", "nc": false}
+        ));
+        v
+    }
+
+    fn sheet(v: Value) -> Harness<'static, State> {
+        let mut w = Window::for_test();
+        w.answer_for_test("scene", v);
+        // Ten points a millimetre, r1 in the middle.
+        w.camera = Some(Camera {
+            centre: [0.0, 0.0],
+            zoom: 10.0,
+        });
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(800.0, 600.0))
+            .build_ui_state(
+                |ui, (w, k): &mut State| show(ui, w, k, Instant::now()),
+                (w, Kept::default()),
+            );
+        h.run_steps(2);
+        h.state_mut().0.sent_for_test();
+        h
+    }
+
+    /// Where a sheet point is on the screen.
+    fn on(h: &Harness<State>, p: P) -> Pos2 {
+        let r = h.ctx.content_rect();
+        let at = h.state().0.camera.unwrap();
+        // The canvas fills the harness's margin-less central area.
+        let q = at.to_screen(p, [f64::from(r.width()), f64::from(r.height())]);
+        pos2(r.left() + q[0] as f32, r.top() + q[1] as f32)
+    }
+
+    fn button(h: &mut Harness<State>, at: Pos2, pressed: bool, modifiers: Modifiers) {
+        h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+        h.step();
+    }
+
+    fn to(h: &mut Harness<State>, at: Pos2) {
+        h.event(Event::PointerMoved(at));
+        h.step();
+    }
+
+    /// Presses at `a` and moves to `b` in ten steps, the button held.
+    fn drag(h: &mut Harness<State>, a: P, b: P, modifiers: Modifiers) -> Pos2 {
+        let (a, b) = (on(h, a), on(h, b));
+        to(h, a);
+        h.event(Event::ModifiersChanged(modifiers));
+        button(h, a, true, modifiers);
+        for k in 1..=10 {
+            to(h, a + (b - a) * (k as f32 / 10.0));
+        }
+        b
+    }
+
+    fn placed(h: &mut Harness<State>) -> Vec<Value> {
+        h.state_mut()
+            .0
+            .sent_for_test()
+            .into_iter()
+            .filter(|a| a.method == "layout.place")
+            .map(|a| a.params["moves"].clone())
+            .collect()
+    }
+
+    /// From its body, its pin and its text, a part goes where the pointer
+    /// takes it, snapped; let go, that is written.
+    #[test]
+    fn a_part_drags_from_its_body_its_pin_and_its_text() {
+        for press in [[5.0, 0.0], [0.6, 0.0], [5.0, 2.3]] {
+            let mut h = sheet(two());
+            // Up 0.7 mm: r2's pin row, a step up, is 5.7 points off.
+            let end = drag(
+                &mut h,
+                press,
+                [press[0] - 2.5, press[1] + 0.7],
+                Modifiers::NONE,
+            );
+            assert!(h.state().0.dragging(), "{press:?}");
+            assert_eq!(h.state().0.selection, ["top/r1"]);
+            assert_eq!(placed(&mut h), Vec::<Value>::new(), "nothing yet");
+            button(&mut h, end, false, Modifiers::NONE);
+            assert_eq!(
+                placed(&mut h),
+                [json!([
+                    "shift component:r1 left 2 alone",
+                    "shift component:r1 up 1 alone"
+                ])],
+                "{press:?}"
+            );
+            // Held where it was dropped, and not dragged again meanwhile.
+            assert_eq!(h.state().0.drag.as_ref().unwrap().dropped(), Some([-2, 1]));
+            let end = drag(&mut h, [17.0, 1.2], [30.0, 1.2], Modifiers::NONE);
+            button(&mut h, end, false, Modifiers::NONE);
+            assert_eq!(placed(&mut h), Vec::<Value>::new());
+        }
+    }
+
+    #[test]
+    fn a_selected_part_takes_the_selection_with_it() {
+        let mut h = sheet(two());
+        h.state_mut()
+            .0
+            .select_refs(vec!["top/r2".into(), "top/r1".into()], Mode::Replace);
+        let end = drag(&mut h, [17.0, 1.2], [17.0 + 5.08, 1.2], Modifiers::NONE);
+        button(&mut h, end, false, Modifiers::NONE);
+        assert_eq!(
+            placed(&mut h),
+            [json!(["shift component:r1 component:r2 right 4 alone"])]
+        );
+        assert_eq!(h.state().0.selection, ["top/r2", "top/r1"]);
+    }
+
+    /// A box still starts on empty sheet, and on a part with Shift held.
+    #[test]
+    fn a_box_still_starts_on_empty_sheet_and_with_shift_on_a_part() {
+        let mut h = sheet(two());
+        let end = drag(&mut h, [-2.0, 8.0], [11.0, -4.0], Modifiers::NONE);
+        assert!(h.state().0.drag.is_none());
+        button(&mut h, end, false, Modifiers::NONE);
+        let held = h.state().0.selection.clone();
+        assert!(held.contains(&"top/r1".to_owned()), "{held:?}");
+        assert!(!held.contains(&"top/r2".to_owned()), "{held:?}");
+        let mut h = sheet(two());
+        let end = drag(&mut h, [5.0, 0.0], [30.0, 8.0], Modifiers::SHIFT);
+        assert!(h.state().0.drag.is_none());
+        button(&mut h, end, false, Modifiers::SHIFT);
+        assert_eq!(placed(&mut h), Vec::<Value>::new());
+        // The filter hides parts: a box again.
+        let mut h = sheet(two());
+        h.state_mut()
+            .0
+            .filter
+            .set(crate::core::filter::Canvas::Sheet, "part", false);
+        let end = drag(&mut h, [5.0, 0.0], [30.0, 8.0], Modifiers::NONE);
+        assert!(h.state().0.drag.is_none());
+        button(&mut h, end, false, Modifiers::NONE);
+        assert_eq!(placed(&mut h), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn esc_and_letting_go_off_the_sheet_put_the_part_back() {
+        let mut h = sheet(two());
+        let end = drag(&mut h, [5.0, 0.0], [12.0, 3.0], Modifiers::NONE);
+        h.event(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+        assert!(h.state().0.drag.is_none());
+        to(&mut h, end + egui::vec2(20.0, 0.0));
+        assert!(h.state().0.drag.is_none(), "it doesn't start again");
+        button(&mut h, end, false, Modifiers::NONE);
+        assert_eq!(placed(&mut h), Vec::<Value>::new());
+        assert_eq!(h.state().0.selection, ["top/r1"]);
+        // Off the tile.
+        drag(&mut h, [5.0, 0.0], [12.0, 3.0], Modifiers::NONE);
+        let off = pos2(-40.0, -40.0);
+        to(&mut h, off);
+        button(&mut h, off, false, Modifiers::NONE);
+        assert!(h.state().0.drag.is_none());
+        assert_eq!(placed(&mut h), Vec::<Value>::new());
+    }
+
+    #[test]
+    fn a_stale_sheet_and_a_revisions_start_no_drag() {
+        for (key, value) in [("stale", json!(true)), ("commit", json!("c0ffee"))] {
+            let mut v = two();
+            v[key] = value;
+            let mut h = sheet(v);
+            let end = drag(&mut h, [5.0, 0.0], [12.0, 3.0], Modifiers::NONE);
+            assert!(h.state().0.drag.is_none(), "{key}");
+            button(&mut h, end, false, Modifiers::NONE);
+            assert_eq!(placed(&mut h), Vec::<Value>::new());
+            assert_eq!(h.state().0.toasts.shown().len(), 1, "{key}: said once");
+        }
+    }
+
+    /// Sixty moves ask nothing but what the selection shows, and the
+    /// outlines are cut once.
+    #[test]
+    fn sixty_moves_send_nothing_and_cut_nothing_again() {
+        let mut h = sheet(two());
+        let a = on(&h, [5.0, 0.0]);
+        drag(&mut h, [5.0, 0.0], [6.0, 0.0], Modifiers::NONE);
+        h.state_mut().0.sent_for_test();
+        let kept = |h: &Harness<State>| h.state().1.cut.as_ref().unwrap().lines.as_ptr();
+        let before = kept(&h);
+        for k in 0..60 {
+            to(&mut h, a + egui::vec2(10.0 + k as f32, k as f32 / 2.0));
+        }
+        assert!(h.state().0.dragging());
+        let sent = h.state_mut().0.sent_for_test();
+        assert!(sent.is_empty(), "{sent:?}");
+        assert_eq!(kept(&h), before);
+    }
 }

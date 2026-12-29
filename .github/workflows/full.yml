@@ -40,7 +40,8 @@ jobs:
     # ubuntu-24.04-arm, and on Windows past GitHub's 360 (nightly
     # 51700048338). `tests` is what a part gives `cargo test`; part 1 is
     # everything but the other parts' crates, so a new crate lands there,
-    # and runs fmt and clippy too. macOS has two parts, not three: its
+    # and runs fmt and clippy too. Windows has three parts since 58.B: in
+    # two, its slower one took up to 212 minutes. macOS has two: its
     # runners are the scarce ones (five at once for the whole account).
     #
     # A part must build its crates with the features the whole workspace
@@ -61,8 +62,9 @@ jobs:
           - { os: ubuntu-24.04-arm, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
           - { os: macos-latest, part: 1, of: 2, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing" }
           - { os: macos-latest, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
-          - { os: windows-latest, part: 1, of: 2, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing" }
-          - { os: windows-latest, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
+          - { os: windows-latest, part: 1, of: 3, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad --exclude ryucad-app --features ryueda-parts/testing" }
+          - { os: windows-latest, part: 2, of: 3, tests: "-p ryueda -p ryueda-app" }
+          - { os: windows-latest, part: 3, of: 3, tests: "-p ryucad -p ryucad-app" }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -77,7 +79,7 @@ jobs:
           save-if: false
       - if: runner.os == 'Linux'
         name: a software graphics adapter (lavapipe) for ryucad-app's tests, and Xvfb for its window
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
       - if: matrix.part == 1
         run: cargo fmt --all --check
       - if: matrix.part == 1
@@ -126,37 +128,34 @@ jobs:
     # Beside the workspace's tests, not after them, so neither waits for
     # the other (issue #63: the Windows job ran them one after the other,
     # 43-54 min in all).
-    # Every platform runs them in two parts, side by side: in one job
+    # Every platform runs them in parts, side by side: in one job
     # they ran past GitHub's six hours on Windows and were cancelled
     # (#1107), to 306 minutes on ubuntu-latest (release run 52242866132)
     # and past the 330 min cap on macOS (#2116: release run
     # 51934024394; nightly 51888371161 took 5 h 21 min, its part 1 steps
     # 147 min, part 2's 146 and the macOS race 26). Part 1 is ryukei's and
-    # ryustep's suites (and macOS's race), part 2 the rest: each step's `if`
-    # names the part it is not in. A slow run fails at the timeout rather
-    # than being cancelled at six hours.
-    name: release suites on ${{ matrix.os }} (${{ matrix.part }}/2)
+    # ryustep's suites (and macOS's race), part 2 the rest. Windows has a
+    # part 3 (ryucad 58.B: part 2 took up to 215 minutes): ryukei's offset
+    # suites from part 1, and ryuplm's bar, ryusch, ryudfm and ryu-copper
+    # from part 2. Each step's `if` names its part, those as
+    # `(matrix.of == 3 && 3 || 1)`; release_only.rs checks that each runs
+    # in exactly one. A slow run fails at the timeout rather than being
+    # cancelled at six hours.
+    name: release suites on ${{ matrix.os }} (${{ matrix.part }}/${{ matrix.of }})
     timeout-minutes: 330
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            part: 1
-          - os: ubuntu-latest
-            part: 2
-          - os: ubuntu-24.04-arm
-            part: 1
-          - os: ubuntu-24.04-arm
-            part: 2
-          - os: windows-latest
-            part: 1
-          - os: windows-latest
-            part: 2
-          - os: macos-latest
-            part: 1
-          - os: macos-latest
-            part: 2
+          - { os: ubuntu-latest, part: 1, of: 2 }
+          - { os: ubuntu-latest, part: 2, of: 2 }
+          - { os: ubuntu-24.04-arm, part: 1, of: 2 }
+          - { os: ubuntu-24.04-arm, part: 2, of: 2 }
+          - { os: windows-latest, part: 1, of: 3 }
+          - { os: windows-latest, part: 2, of: 3 }
+          - { os: windows-latest, part: 3, of: 3 }
+          - { os: macos-latest, part: 1, of: 2 }
+          - { os: macos-latest, part: 2, of: 2 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -183,199 +182,199 @@ jobs:
       # merges on 64 seeded blocks, and ryudfm's a dense board read and drawn (here a seeded stand-in; the
       # devcontainer job times the pinned board): minutes in a debug build,
       # so they are ignored there and run in release.
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test boolean_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test booleans
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test general_booleans
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test general_boolean_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test pipe_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test mesh_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test general_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test blends
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test fillet_fixes
       # Its seeded placements whole (#1952): 99 fillets, minutes, so on
       # Linux x64 only; three cases of them run in the step above.
-      - if: matrix.os == 'ubuntu-latest' && matrix.part != 2
+      - if: matrix.os == 'ubuntu-latest' && matrix.part == 1
         timeout-minutes: 30
         run: cargo test -p ryukei --release --test fillet_fixes placed_rims_are_alike -- --ignored --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test chamfers
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test blend_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test corners
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test corner_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test blend_booleans
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test spline_blends
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tangent_crossings
-      - if: matrix.part != 2
+      - if: matrix.part == (matrix.of == 3 && 3 || 1)
         run: cargo test -p ryukei --release --test spline_offsets
-      - if: matrix.part != 2
+      - if: matrix.part == (matrix.of == 3 && 3 || 1)
         run: cargo test -p ryukei --release --test offsets
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test drafts
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         name: Text unions (release; the 100 ms bar loose, strict on bars.yml)
         run: cargo test -p ryukei --release --test unite_glyphs -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         name: Tweak properties (release)
         run: cargo test -p ryukei --release --test tweak_props -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         name: Edit properties (release)
         run: cargo test -p ryukei --release --test edit_props -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         name: Key independence (release)
         run: cargo test -p ryukei --release --test key_props -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test work -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test silhouettes
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test projection_props -- --nocapture
       # The cusp and silhouette-end regression test (release only).
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test hidden_lines
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test heal_props
       # Every race body as a BrepArray passing the schema's checks (#469).
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryuformats --release --test usd
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test sheet_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test sheet_boolean_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test sheet_metal_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test sheet_metal_bar -- --nocapture
       # Beads (ryucad 42.D): a bead's tools take minutes in debug (#1541),
       # so its integration tests are ignored there and run here (its unit
       # tests in the release-only job's whole library).
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test sheet_metal
-      - if: matrix.part != 2
+      - if: matrix.part == (matrix.of == 3 && 3 || 1)
         run: cargo test -p ryukei --release --test thicken_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test sheet_blend_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test fill_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test mirror
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test along
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test loft
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test measure_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test extent_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         # Timing bars out of this gate (release 13, the owner's choice A):
         # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
         run: cargo test -p ryukei --release --test fuzz_regressions -- --exact --skip offset_past_curvature_stops_soon_after_its_cancel
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test snug_fits
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tangent_unions
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tolerant_boolean_props
-      - if: matrix.part != 2
+      - if: matrix.part == (matrix.of == 3 && 3 || 1)
         name: Global offset properties (release)
         run: cargo test -p ryukei --release --test global_offset_props -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == (matrix.of == 3 && 3 || 1)
         name: Fold offset gate (release)
         # Every case but the census's 17 slow ones; the whole census is
         # RYUKEI_FOLD_CENSUS=1 on bars.yml until #2073.
         run: cargo test -p ryukei --release --test fold_offset_props -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tolerant_blends
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tolerant_blend_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test self_union_props
-      - if: matrix.part != 2
+      - if: matrix.part == (matrix.of == 3 && 3 || 1)
         run: cargo test -p ryukei --release --test global_offsets
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test seam_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryukei --release --test mesh_regressions
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test round_trip_props
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test write
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test drill
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test defeature -- --nocapture
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test checks
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test reference
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test mass
-      - if: matrix.part != 2
+      - if: matrix.part == 1
         run: cargo test -p ryustep --release --test cancel
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test fuzz_regressions -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test sheet_metal_flat_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --no-fail-fast --test forms --test form_drawings
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test forms_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test drawing_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test assembly_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test fastener_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test motion_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryupdm --release --test api -- --nocapture
       # One test at a time: the census and styles bars time a fraction of a
       # second against the race's import and export running beside them,
       # which on a 3-core macOS runner made the census +313% (#1111).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test step_bar -- --nocapture --test-threads 1
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         name: reference bar
         run: cargo test -p ryucad --release --test reference_bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test step
       # Sweeps along paths: the spring, the twisted square and the thread
       # take minutes in a debug build (plan 14.A).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test sweeps_along
       # Lofts: the closed ring of six takes minutes in a debug build (plan
       # 14.B).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test lofts
       # step-hunt over the committed corpus through the real ryucad: every
       # finding must be in crates/step-hunt/known.txt (and no line there
       # fixed), and one job and four find the same; the splitter's promise.
       # Linux x64 only: the other platforms' release suites are the longest
       # jobs already (#63).
-      - if: (matrix.os == 'ubuntu-latest') && matrix.part != 1
+      - if: (matrix.os == 'ubuntu-latest') && matrix.part == 2
         run: cargo test -p step-hunt --release --no-fail-fast --test hunt --test split -- --nocapture
       # ryucad's corpus: the committed projects made through the CLI, rebuilt and
       # checked against their manifest, and made again by their scripts
       # (python3 is on every runner).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --test corpus -- --nocapture
         env:
           RYUCAD_REQUIRE_PYTHON: "1"
@@ -383,27 +382,27 @@ jobs:
       # gate's miniature), and the field bars: the field feature's rebuild
       # (1.B) and the gate's (1.C), ten times looser here, the peak heap at
       # its bar; the strict ones are bars.yml's, on the self-hosted runner.
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryufield --release
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --release --no-fail-fast --test fields --test infill_bar -- --nocapture
       # Design 192's bars over a 1,000-part benchmark project, ten times
       # looser than recorded (the 10,000-part run is by hand).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --features bench --release --test scale_bar -- --ignored --nocapture
         env:
           RYUCAD_SCALE_PARTS: "1000"
       # A whole project's rebuild answer as text, never a Value tree
       # (#533): its bytes held, counted over a 1,000-part project.
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad --features bench --release --test answer_peak -- --nocapture
       # The ryucad beside ryueda's tests, the 3D board's mesher, built here
       # with the command support/ryucad.rs::ryucad_exe() would run, so no
       # bar test builds it while the others are timed (#2101: on macOS's
       # three cores that build ran under every timed test).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo build -p ryucad --bin ryucad --release
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         # Timing bars out of this gate (release 13, the owner's choice A):
         # they stay strict on bars.yml (cpp-v3-runner-1); skipped by name.
         run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip the_bucks_queries_and_swap_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars --skip the_round_2_band_is_within_its_bar
@@ -411,30 +410,30 @@ jobs:
           RYUCAD_TEST_PREBUILT: "1"
       # Plan 8.D: the RP2040's board replayed both ways, clean and exported
       # (release only: over nextest's 300 s on GitHub's runners in ci.yml).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test cli the_rp2040_board_is_routed_clean_and_exports
       # Plan 19.D: the RP2040's stackup solves its 90 Ω pairs, and a plane
       # In1 drops that layer (release only, as the board's replay is).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
       # Plan 24.A: route's search across the RP2040's board, and over a
       # plane --search-layers names (release only, as the board's replay is).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane
       # Plan 24.B: round 2's seven nets as one band of lanes, and two nets
       # laid with their entries and exits across the board.
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test cli -- the_round_2_band_is_one_command a_band_with_ends_routes_two_nets_across_the_rp2040
       # Plan 12.F: design review on the RP2040, clean and with the review
       # round's eight seeded faults (release only, as the board's replay is).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test design_review
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
       # operation, and ten 100,000-item tests at once on a 3-core runner
       # measure each other (#1044), as bars.yml runs them.
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
       # ryucad 47 (#1389): the cross-process race at length on macOS, shapes
       # 0-7 with no pause between noise writes, with a marker made by
@@ -442,42 +441,42 @@ jobs:
       # Each run prints its misses, a missed round's trace and what a check
       # took. It reports and fails nothing: macos-latest's runners missed
       # nothing in ryucad 39, so they can't prove a barrier either way.
-      - if: runner.os == 'macOS' && matrix.part != 2
+      - if: runner.os == 'macOS' && matrix.part == 1
         run: |
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=create cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 RYU_SESSION_RACE_SHAPES=01234567 RYU_SESSION_RACE_MARK=both cargo test -p ryu-session --release --lib fresh::race::the_race_at_length -- --ignored --nocapture
           # ryucad 52.G (#1750): a writing check, with no barrier, names every
           # outside write made just before it; a miss fails.
           RYU_SESSION_RACE_N=30000 RYU_SESSION_RACE_LOAD_US=0 cargo test -p ryu-session --release --lib fresh::race::the_writing_race_at_length -- --ignored --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryusch --release --test layout_props
       # Plan 2.G: the schematic fuzz case over 400 seeded inputs (#664, #665).
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryusch --release --test seeded_sweep
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test schematic_corpus the_corpus_from_nothing
       # Plan 4.D: two branches of each corpus circuit merged through Git
       # and settled by their first repairs, and the buck's board (plan 14.C).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryucad-app --release --test open_memory -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryudfm --release --test bar -- --nocapture
       # Design 1144's bar: a 1,000-element RC ladder's transient (ten
       # times looser without RYUSPICE_BARS).
-      - if: matrix.part != 1
+      - if: matrix.part == 2
         run: cargo test -p ryu-spice --release --test bar -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryudfm --release --test copper_corpus -- --nocapture
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryu-copper --release --test index_props
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryu-copper --release --test poly_props
-      - if: matrix.part != 1
+      - if: matrix.part == (matrix.of == 3 && 3 || 2)
         run: cargo test -p ryu-copper --release --test connect_props
 
   release-only:
@@ -493,9 +492,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &release_only_steps
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         name: room on the disk
@@ -551,6 +550,20 @@ jobs:
       # to 49 minutes on ubuntu, 43 to 47 on arm and 64 to 114 on windows.
       - if: ${{ !cancelled() && matrix.os != 'macos-latest' }}
         run: cargo bench --workspace --no-run
+
+  release-only-macos:
+    # `release-only` on macOS, the same steps: a job of its own only so
+    # that `installers-macos` can wait for it. No `if` and no `needs`: a
+    # skipped job doesn't fail the gate, so nothing may skip this one
+    # (crates/ryu-doc/tests/release_only.rs checks it).
+    name: release-only tests on ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps: *release_only_steps
 
   kicad-corpus:
     # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
@@ -624,20 +637,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Under the 6 h cap, so a slow run fails with its log (release 10.B).
     timeout-minutes: 345
-    # The workspace's debug tests in two parts, as the Windows job's
-    # (#2098): in one they took 182 to 340 min of the 345 over seven
+    # The workspace's debug tests in the three parts ubuntu-latest has
+    # (ryucad 58.B): in one they took 182 to 340 min of the 345 over seven
     # nightlies (51888371161: 340, every binary about 1.45 times
-    # 51840862796's, the runner's doing). Per crate in those two runs,
-    # ryueda, ryueda-app and ryucad-app took 100 and 149 min, the rest 103
-    # and 155. Part 1 runs the rest and ryudfm's pinned boards; part 2
-    # ryueda and the apps. Nothing runs twice.
+    # 51840862796's, the runner's doing), in two up to 185. Part 1 runs
+    # ryudfm's pinned boards too. Nothing runs twice.
     strategy:
       fail-fast: false
       matrix:
         # As `native`'s: `tests` is what the part gives `cargo test`.
         include:
-          - { os: ubuntu-latest, part: 1, of: 2, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing" }
-          - { os: ubuntu-latest, part: 2, of: 2, tests: "-p ryueda -p ryueda-app -p ryucad-app" }
+          - { os: ubuntu-latest, part: 1, of: 3, tests: "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad --exclude ryucad-app --features ryueda-parts/testing" }
+          - { os: ubuntu-latest, part: 2, of: 3, tests: "-p ryueda -p ryueda-app" }
+          - { os: ubuntu-latest, part: 3, of: 3, tests: "-p ryucad -p ryucad-app" }
     steps:
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
@@ -955,9 +967,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &installers_steps
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
@@ -978,7 +990,7 @@ jobs:
       - if: runner.os == 'Linux'
         name: the desktop entry and MIME type the installer registers
         run: |
-          sudo apt-get update && sudo apt-get install -y desktop-file-utils libxml2-utils
+          sh scripts/apt-install.sh desktop-file-utils libxml2-utils
           desktop-file-validate packaging/linux/ryucad.desktop
           xmllint --noout packaging/linux/ryucad.xml
           desktop-file-validate packaging/linux/ryueda.desktop
@@ -993,7 +1005,7 @@ jobs:
           osacompile -o "$RUNNER_TEMP/ryuplm.app" packaging/macos/ryuplm.applescript
       - if: runner.os == 'Linux'
         name: a software graphics adapter for the app's smoke run
-        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - name: ryueda's smoke test
         shell: bash
         run: |
@@ -1101,3 +1113,19 @@ jobs:
         name: Defender scan
         shell: pwsh
         run: scripts/defender-scan.ps1 target/release/ryucad.exe target/release/ryucad-app.exe target/release/ryueda.exe target/release/ryueda-app.exe target/release/ryudfm.exe target/release/ryuplm.exe target/release/ryuplm-app.exe
+
+  installers-macos:
+    # `installers` on macOS, the same steps, after macOS's release-only
+    # tests: the account has five macOS runners and a gate more macOS jobs
+    # than that, so when this short one (about 30 min) went first, a long
+    # one waited for it (ryucad 58.B). It runs when those tests are red
+    # too; the gate is red all the same.
+    name: installers on ${{ matrix.os }}
+    needs: release-only-macos
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps: *installers_steps

@@ -3000,6 +3000,14 @@ fn queries_on_the_buck_answer_alike_both_ways() {
     // A net's copper on one inner layer: GND's vias reach in1.
     let gnd_in1 = q("kind=via net=rail:gnd layer=in1");
     assert!(gnd_in1["count"].as_u64().unwrap() > 0, "{gnd_in1}");
+    assert!(gnd_in1.get("warnings").is_none(), "{gnd_in1}");
+    // A rail named as its label reads says how its net is written (#2204).
+    let by_name = q("kind=via net=GND");
+    assert_eq!(by_name["count"], 0, "{by_name}");
+    assert_eq!(
+        by_name["warnings"],
+        json!(["GND is a rail, and a rail's net goes by its ID: write net=rail:gnd"])
+    );
     // Parts by designator pattern and value; pads inherit their part's.
     let caps = q("kind=part part=C#");
     assert!(
@@ -33715,6 +33723,133 @@ fn board_export_names_the_corrected_footprints() {
     assert!(line.ends_with(",0,top"), "{line}");
 }
 
+/// ryueda 25.D: `shift … alone` moves exactly the parts it names, by one
+/// write undone by one undo; where it can't it is refused, naming the rule,
+/// and writes nothing. Plain `shift` still takes the parts a part leads.
+#[test]
+fn shift_alone_moves_exactly_what_it_names() {
+    let p = Pair::breakout();
+    p.ok(&["layout"]);
+    let file = p.direct.join("board/blocks/breakout/layout.json");
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        l["placed"].clone()
+    };
+    let moved = |a: &Value, b: &Value| -> Vec<String> {
+        a.as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, x)| b[*k]["at"] != x["at"])
+            .map(|(k, _)| k.clone())
+            .collect()
+    };
+    let refused = |args: &[&str]| -> Value {
+        let (code, v) = p.both_in("board", args);
+        assert_ne!(code, 0, "{args:?}: {v}");
+        v["error"].clone()
+    };
+    let (before, text) = (placed(), fs::read(&file).unwrap());
+    // The daemon's project undoes its write; the one served in process
+    // has no session to undo in and is put back by hand.
+    let undone = || {
+        let (code, v) = p.run_in(&p.daemon, "board", &["undo"]);
+        assert_eq!(code, 0, "{v}");
+        let theirs = p.daemon.join("board/blocks/breakout/layout.json");
+        assert_eq!(fs::read(theirs).unwrap(), text, "one undo puts it back");
+        fs::write(&file, &text).unwrap();
+    };
+    let v = p.ok(&[
+        "place",
+        "breakout",
+        "--move",
+        "shift U2 right 2 alone",
+        "--move",
+        "shift U2 up 1.27mm alone",
+    ]);
+    assert_eq!(v["notes"], json!([]), "{v}");
+    let after = placed();
+    assert_eq!(moved(&before, &after), ["u2"]);
+    let at = |v: &Value, i: usize| v["u2"]["at"][i].as_i64().unwrap();
+    assert_eq!(
+        [
+            at(&after, 0) - at(&before, 0),
+            at(&after, 1) - at(&before, 1)
+        ],
+        [2_540_000, 1_270_000]
+    );
+    assert_eq!(after["u2"]["held"], true);
+    undone();
+    p.ok(&["place", "breakout", "--move", "shift U2 right 2"]);
+    assert!(
+        moved(&before, &placed()).len() > 1,
+        "plain shift takes its cluster"
+    );
+    undone();
+    // Off the sheet: refused, nothing written.
+    let far = ["--move", "shift U2 left 40 alone"].repeat(8);
+    let mut args = vec!["place", "breakout"];
+    args.extend(far);
+    let e = refused(&args);
+    assert_eq!(e["code"], "layout_rule", "{e}");
+    assert_eq!(e["details"]["rule"], "inside", "{e}");
+    assert_eq!(fs::read(&file).unwrap(), text);
+    // A move only, and in its place in the words.
+    for (args, words) in [
+        (
+            vec!["place", "breakout", "shift U2 up 1 alone"],
+            "is a move",
+        ),
+        (
+            vec!["place", "breakout", "--move", "shift U2 up alone"],
+            "[alone]",
+        ),
+    ] {
+        let e = refused(&args);
+        assert_eq!(e["code"], "invalid_param", "{e}");
+        assert!(e.to_string().contains(words), "{e}");
+    }
+}
+
+/// ryueda 25.D: `component:<id>` names a component by its ID, or a unit of
+/// it, and nothing else: here U2's ID is also the ID of the block's instance.
+#[test]
+fn component_names_the_component_and_not_the_instance_of_its_id() {
+    let p = Pair::breakout();
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("board/blocks/breakout/components");
+        fs::rename(at.join("u2.json"), at.join("s1.json")).unwrap();
+    }
+    p.ok(&["layout"]);
+    let file = p.direct.join("board/blocks/breakout/layout.json");
+    let placed = || -> Value {
+        let l: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        l["placed"].clone()
+    };
+    let before = placed();
+    for (name, moved) in [("component:s1", "s1"), ("instance:s1", "instance:s1")] {
+        let was = placed();
+        let text = format!("shift {name} right 1 alone");
+        p.ok(&["place", "breakout", "--move", &text]);
+        let now = placed();
+        let gone: Vec<&String> = was
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, x)| now[*k]["at"] != x["at"])
+            .map(|(k, _)| k)
+            .collect();
+        assert_eq!(gone, [moved], "{name}");
+    }
+    assert_ne!(before, placed());
+    // By ID alone: no designator, no other kind, no unit there isn't.
+    for name in ["component:U2", "component:u2", "component:s1:9"] {
+        let text = format!("shift {name} right 1 alone");
+        let (code, v) = p.both_in("board", &["place", "breakout", "--move", &text]);
+        assert_ne!(code, 0, "{name}: {v}");
+        assert_eq!(v["error"]["code"], "not_found", "{name}: {v}");
+    }
+}
+
 /// Board lint's placement rules on the buck (ryueda 16.H Task 4): every
 /// decoupling loop PI measures between lint's 5 mm and PI's 10 mm is
 /// `pcb_decap_far`, with PI's very halves (C1's 6.56 mm), and none other
@@ -34089,4 +34224,225 @@ fn board_lint_is_in_write_answers_and_check() {
             .contains("pcb_decap_far"),
         "{v}"
     );
+}
+
+/// #2214: a rule scoped by a room or a pour, for a setting that doesn't
+/// honour one yet, is said to be unreliable wherever its board is judged:
+/// as it is added, by `board drc`, by `check` and by `board export`. It
+/// blocks none of them, even where it is waived.
+#[test]
+fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_unreliable";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    // One it honours says nothing.
+    let quiet = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "fine",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"region":"all"}"#,
+        "layers_allowed=top,bottom",
+    ]);
+    assert!(of(&quiet["drc"]["added"]).is_empty(), "{quiet}");
+    let r = ok(&["board", "export", board, "--out", "fab0"]);
+    assert!(r.get("warnings").is_none(), "{r}");
+    let added = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "2",
+        "--scope",
+        r#"{"all":[{"kind":"track"},{"not":{"region":"all"}}]}"#,
+        "track_width=0.2mm",
+        "layers_allowed=top,bottom",
+    ]);
+    let w = of(&added["drc"]["added"]);
+    assert_eq!(w.len(), 1, "{added}");
+    assert_eq!(w[0]["severity"], "warning");
+    assert_eq!(w[0]["details"]["rule"], "wide");
+    assert_eq!(w[0]["details"]["settings"], json!(["track_width"]));
+    assert_eq!(w[0]["details"]["scopes"], json!(["region"]));
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    let exported = ok(&["board", "export", board, "--out", "fab"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+    // Its severity isn't the board's to change, and a waiver doesn't
+    // keep it from the export's answer.
+    let (exit, v) = p.both_in(
+        "board",
+        &[
+            "board",
+            "rules",
+            "severity",
+            board,
+            "rule_scope_unreliable=off",
+        ],
+    );
+    assert_ne!(exit, 0, "{v}");
+    let id = w[0]["id"].as_str().unwrap();
+    ok(&["board", "waive", board, id, "--reason", "read by hand"]);
+    let exported = ok(&["board", "export", board, "--out", "fab2"]);
+    assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
+}
+
+/// A scoped rule's hole clearance finds what the same value found as the
+/// board's default, whole and after an edit, fresh and through a daemon.
+/// It was looked for only as far as the preset, the board and the classes
+/// asked, so a wider scoped one found nothing and said nothing.
+#[test]
+fn a_scoped_hole_clearance_finds_what_the_boards_does() {
+    let board = "mi637mewmf";
+    let found = |rule: &[&str]| -> Vec<Vec<Value>> {
+        let p = Pair::buck_board();
+        let run = |args: &[&str]| {
+            let (exit, v) = p.both_in("board", args);
+            assert_eq!(exit, 0, "{args:?}: {v}");
+        };
+        let refs = || -> Vec<Value> {
+            let (_, v) = p.both_in("board", &["board", "drc", board]);
+            let report = if v["ok"] == true {
+                &v["result"]
+            } else {
+                &v["error"]["details"]["report"]
+            };
+            let mut of: Vec<Value> = report["findings"]
+                .as_array()
+                .unwrap_or_else(|| panic!("{v}"))
+                .iter()
+                .filter(|f| f["code"] == "drc_hole_clearance")
+                .map(|f| json!([f["refs"], f["details"]["distance_nm"]]))
+                .collect();
+            of.sort_by_key(Value::to_string);
+            of
+        };
+        run(&[rule, &["hole_clearance=0.5mm", "--allow-errors"]].concat());
+        let whole = refs();
+        // The via's hole made wider in its file, so its wall is nearer
+        // the track: the daemon judges what changed.
+        for top in [&p.direct, &p.daemon] {
+            let file = top
+                .join("board/boards")
+                .join(board)
+                .join("vias/2cakkkl6es.json");
+            let mut v: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+            v["drill_nm"] = json!(350_000);
+            fs::write(&file, ryueda::canonical::to_string(&v)).unwrap();
+        }
+        vec![whole, refs()]
+    };
+    let default = found(&["board", "rules", "set", board]);
+    let counts: Vec<usize> = default.iter().map(Vec::len).collect();
+    assert_eq!(counts, [3, 3], "{default:?}");
+    assert_ne!(default[0], default[1]);
+    for scope in [r#"{"everything":true}"#, r#"{"net":"*"}"#] {
+        let add = ["board", "rules", "add", board, "holes", "--priority", "1"];
+        let scoped = found(&[&add[..], &["--scope", scope]].concat());
+        assert_eq!(scoped, default, "{scope}");
+    }
+}
+
+/// #1913: a part whose footprint draws no courtyard is judged again when
+/// its designator, then the part, moves: a daemon that holds the board
+/// finds what a fresh check finds, and exports only what one exports. It
+/// kept the moved silk's last findings, so a `silk_over_pad` error was
+/// missed and the board exported.
+#[test]
+fn a_part_with_no_courtyard_moved_is_judged_as_a_fresh_check() {
+    let p = Pair::buck_board();
+    for top in [&p.direct, &p.daemon] {
+        for project in ["board", "passives"] {
+            let dir = top.join(project).join("library/footprints");
+            for f in fs::read_dir(&dir).into_iter().flatten() {
+                let path = f.unwrap().path();
+                let mut v: Value =
+                    serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+                if let Some(g) = v["graphics"].as_object_mut() {
+                    g.retain(|_, g| !g["layer"].as_str().unwrap().starts_with("courtyard."));
+                }
+                fs::write(&path, ryueda::canonical::to_string(&v)).unwrap();
+            }
+        }
+    }
+    let board = "mi637mewmf";
+    // Alike both ways, or `both_in` fails. The errors the check found.
+    let errors = || -> usize {
+        let (_, v) = p.both_in("board", &["board", "drc", board]);
+        let r = &v["result"];
+        let r = if r.is_null() {
+            &v["error"]["details"]["report"]
+        } else {
+            r
+        };
+        r["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no findings: {v}"))
+            .iter()
+            .filter(|f| f["severity"] == "error" && f["code"] == "silk_over_pad")
+            .count()
+    };
+    let exports = || {
+        p.both_in("board", &["board", "export", board, "--out", "fab"])
+            .0
+            == 0
+    };
+    assert_eq!(errors(), 0, "clean to begin with");
+    assert!(exports(), "and exports");
+    let mut found = 0;
+    for ask in [
+        ["--ref-at", "0,2.5"],
+        ["--ref-at", "2.5,0"],
+        ["--ref-at", "1.5,0"],
+        ["--at", "9.4,12.1"],
+        ["--at", "9.4,11.6"],
+        ["--ref-at", "0,-2"],
+    ] {
+        p.ok(&[
+            "board",
+            "place",
+            board,
+            "C3",
+            ask[0],
+            ask[1],
+            "--allow-errors",
+        ]);
+        let e = errors();
+        assert!(e == 0 || !exports(), "{ask:?}: {e} errors, and exported");
+        found += usize::from(e > 0);
+    }
+    assert!(found >= 4, "the moves put silk over pads: {found}");
 }

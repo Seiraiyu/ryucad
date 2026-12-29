@@ -1265,6 +1265,24 @@ pub fn hit_triangle(ray: &Ray, t: [[f64; 3]; 3]) -> Option<f64> {
     (d >= 0.0).then_some(d)
 }
 
+/// How often `rings` go round `q`, counter-clockwise as positive.
+fn winding(rings: &[Vec<[f32; 2]>], q: [f64; 2]) -> i32 {
+    let mut n = 0;
+    for r in rings {
+        for (i, a) in r.iter().enumerate() {
+            let a = a.map(f64::from);
+            let b = r[(i + 1) % r.len()].map(f64::from);
+            let side = (b[0] - a[0]) * (q[1] - a[1]) - (q[0] - a[0]) * (b[1] - a[1]);
+            if a[1] <= q[1] && b[1] > q[1] && side > 0.0 {
+                n += 1;
+            } else if a[1] > q[1] && b[1] <= q[1] && side < 0.0 {
+                n -= 1;
+            }
+        }
+    }
+    n
+}
+
 /// `p` through column-major `m`.
 fn apply(m: &[[f32; 4]; 4], p: V3) -> [f64; 3] {
     [0, 1, 2].map(|i| {
@@ -1298,14 +1316,40 @@ impl Board3d {
         tris
     }
 
+    /// Where `ray` first meets the bare board: a face where the rings'
+    /// winding is nonzero (so not in a hole or past the outline), or a
+    /// wall.
+    fn hit_board(&self, ray: &Ray) -> Option<f64> {
+        let face = |z: f64| {
+            if ray.dir[2] == 0.0 {
+                return None;
+            }
+            let t = (z - ray.origin[2]) / ray.dir[2];
+            let at = add(ray.origin, mul(ray.dir, t));
+            (t >= 0.0 && winding(&self.rings, [at[0], at[1]]) != 0).then_some(t)
+        };
+        let wall = |q: &Quad| {
+            let [a, b, c, d] = q.corners.map(|p| p.map(f64::from));
+            hit_triangle(ray, [a, b, c]).or_else(|| hit_triangle(ray, [a, c, d]))
+        };
+        [face(0.0), face(-f64::from(self.thickness))]
+            .into_iter()
+            .flatten()
+            .chain(self.walls.iter().filter_map(|(_, q)| wall(q)))
+            .min_by(f64::total_cmp)
+    }
+
     /// The nearest part `ray` meets: by its box first, then its
-    /// triangles. Its reference, `<board>:R1`.
+    /// triangles. Its reference, `<board>:R1`. A `solid` board hides the
+    /// parts behind it, but for what a hole shows.
     pub fn pick<'m>(
         &self,
         ray: &Ray,
         meshes: &dyn Fn(&str) -> Option<&'m MeshGeom>,
         keep: &dyn Fn(&Part3d) -> bool,
+        solid: bool,
     ) -> Option<String> {
+        let board = solid.then(|| self.hit_board(ray)).flatten();
         let mut best: Option<(f64, &Part3d)> = None;
         for p in self.parts.iter().filter(|p| keep(p)) {
             let tris = Board3d::triangles_of(p, meshes);
@@ -1332,7 +1376,8 @@ impl Board3d {
                 best = Some((d, p));
             }
         }
-        best.map(|(_, p)| p.reference.clone())
+        best.filter(|(d, _)| board.is_none_or(|b| *d <= b))
+            .map(|(_, p)| p.reference.clone())
     }
 
     /// The scene's box: the board and every part's placeholder, through
@@ -1580,17 +1625,65 @@ pub(crate) mod tests {
         o.view(View::Top);
         o.target = [0.005, 0.0, 0.0];
         let down = o.ray([0.0, 0.0], 1.0);
-        assert_eq!(b.pick(&down, &meshes, &|_| true).as_deref(), Some("b1:R2"));
+        assert_eq!(
+            b.pick(&down, &meshes, &|_| true, false).as_deref(),
+            Some("b1:R2")
+        );
         o.view(View::Bottom);
         o.target = [0.005, 0.0, -0.01];
         let up = o.ray([0.0, 0.0], 1.0);
-        assert_eq!(b.pick(&up, &meshes, &|_| true).as_deref(), Some("b1:R1"));
+        assert_eq!(
+            b.pick(&up, &meshes, &|_| true, false).as_deref(),
+            Some("b1:R1")
+        );
         // Hidden parts aren't picked.
         assert_eq!(
-            b.pick(&down, &meshes, &|p| p.reference != "b1:R2")
+            b.pick(&down, &meshes, &|p| p.reference != "b1:R2", false)
                 .as_deref(),
             Some("b1:R1")
         );
+    }
+
+    /// A part over the board isn't picked from below through the board,
+    /// as it isn't seen; through a hole it is.
+    #[test]
+    fn a_solid_board_hides_the_part_behind_it() {
+        let slab = MeshGeom::of(vec![
+            [
+                [-0.002, -0.002, 0.001],
+                [0.002, -0.002, 0.001],
+                [0.002, 0.002, 0.001],
+            ],
+            [
+                [-0.002, -0.002, 0.001],
+                [0.002, 0.002, 0.001],
+                [-0.002, 0.002, 0.001],
+            ],
+        ]);
+        let meshes = |k: &str| (k == "k1").then_some(&slab);
+        let mut v = answer(false);
+        // Over the hole, which is 1 mm across.
+        v["parts"][0]["models"][0]["pose"]["t"] = json!([0.005, 0.005, 0.0]);
+        let b = Board3d::build(&v).unwrap();
+        let ray = |x: f64, z: f64| Ray {
+            origin: [x, 0.0, z],
+            dir: [0.0, 0.0, if z > 0.0 { -1.0 } else { 1.0 }],
+        };
+        let pick = |r: Ray, solid| b.pick(&r, &meshes, &|_| true, solid);
+        assert_eq!(pick(ray(-0.0038, 0.1), true).as_deref(), Some("b1:R1"));
+        assert_eq!(pick(ray(-0.0038, -0.1), true), None, "through the board");
+        assert_eq!(pick(ray(-0.0047, -0.1), true).as_deref(), Some("b1:R1"));
+        // A translucent board hides nothing.
+        assert_eq!(pick(ray(-0.0038, -0.1), false).as_deref(), Some("b1:R1"));
+        // Edge on, the board's wall is in the way.
+        let mut low = v.clone();
+        low["parts"][0]["models"][0]["pose"]["t"] = json!([0.005, 0.005, -0.002]);
+        let b = Board3d::build(&low).unwrap();
+        let along = Ray {
+            origin: [-0.1, 0.0003, -0.0005],
+            dir: [1.0, 0.0, -0.005],
+        };
+        assert!(b.hit_board(&along).is_some_and(|d| (d - 0.09).abs() < 1e-6));
     }
 
     #[test]
@@ -1600,13 +1693,16 @@ pub(crate) mod tests {
             origin: [1.0, 1.0, 1.0],
             dir: [0.0, 0.0, -1.0],
         };
-        assert_eq!(b.pick(&ray, &|_| None, &|_| true), None);
+        assert_eq!(b.pick(&ray, &|_| None, &|_| true, true), None);
         // The placeholder's prism is picked from below.
         let ray = Ray {
             origin: [-0.006, -0.001, -0.1],
             dir: [0.0, 0.0, 1.0],
         };
-        assert_eq!(b.pick(&ray, &|_| None, &|_| true).as_deref(), Some("b1:U1"));
+        assert_eq!(
+            b.pick(&ray, &|_| None, &|_| true, true).as_deref(),
+            Some("b1:U1")
+        );
     }
 
     #[test]

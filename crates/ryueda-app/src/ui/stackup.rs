@@ -30,6 +30,11 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window) {
     }
     let greyed = w.stackup.error.is_some();
     ui.add_enabled_ui(!greyed, |ui| {
+        // What is wrong as it's typed. Its one line is there with nothing
+        // to say, so typing moves no row (as the Rules tile's, #2152).
+        let fault = w.stackup.fault.as_deref().unwrap_or(" ");
+        let colour = ui.visuals().error_fg_color;
+        ui.add(egui::Label::new(egui::RichText::new(fault).color(colour)).truncate());
         // Narrower than the section and the table: a shorter section
         // above the page, so the page's fields stay inside the tile.
         if ui.available_width() < SECTION_WIDTH + TABLE_WIDTH {
@@ -171,7 +176,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                     String::new()
                 });
                 if l.copper {
-                    egui::ComboBox::from_id_salt(("role", i))
+                    let r = egui::ComboBox::from_id_salt(("role", i))
                         .selected_text(l.role.clone())
                         .show_ui(ui, |ui| {
                             for r in ["signal", "plane", "mixed"] {
@@ -179,6 +184,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                                     ui.selectable_value(&mut l.role, r.to_owned(), r).changed();
                             }
                         });
+                    named_combo(&r.response, "Role", &l.role);
                     // A hint, so the field shows while empty (#1752's e2e).
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut l.nets)
@@ -193,7 +199,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                     ui.label("");
                     ui.label("");
                 } else {
-                    egui::ComboBox::from_id_salt(("form", i))
+                    let r = egui::ComboBox::from_id_salt(("form", i))
                         .selected_text(if l.form.is_empty() { "—" } else { &l.form })
                         .show_ui(ui, |ui| {
                             for f in ["", "core", "prepreg"] {
@@ -206,6 +212,7 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
                                     .changed();
                             }
                         });
+                    named_combo(&r.response, "Form", &l.form);
                     edited |= named_field(ui, &mut l.material, "Material", i, 120.0);
                     edited |= named_field(ui, &mut l.er, "εr", i, 50.0);
                     edited |= named_field(ui, &mut l.loss, "Loss tangent", i, 50.0);
@@ -261,7 +268,10 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
     }
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(w.stackup.dirty(), egui::Button::new("Apply"))
+            .add_enabled(
+                w.stackup.dirty() && w.stackup.fault.is_none(),
+                egui::Button::new("Apply"),
+            )
             .clicked()
         {
             w.apply_stackup();
@@ -316,6 +326,16 @@ fn choice(ui: &mut egui::Ui, label: &str, value: &mut String, options: &[&str]) 
         });
     r.response.labelled_by(l.id);
     changed
+}
+
+/// Names a table's combo for a screen reader: its column's heading is no
+/// label of its own.
+fn named_combo(r: &egui::Response, label: &str, value: &str) {
+    r.widget_info(|| {
+        let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label);
+        i.current_text_value = Some(value.to_owned());
+        i
+    });
 }
 
 /// A copper thickness typed in µm as its weight in ounces.

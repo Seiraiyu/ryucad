@@ -184,7 +184,9 @@ pub(crate) fn board_problems(session: &mut Session, part: &Id, out: &mut Vec<Val
     };
     // The board's check first: a board that doesn't check is that one
     // error (#1561), not again through PI's and each SI channel's check.
-    match session.board_check(&bid) {
+    // From scratch, whatever the session keeps, as an export's is
+    // (#2170); SI and PI below read the state this leaves.
+    match session.board_check_whole(&bid) {
         Err(e) => {
             out.push(json!(e));
             return;
@@ -1248,6 +1250,31 @@ mod tests {
         let p = property_problems(&pdm, &d, &Config::default());
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].to_string().contains("\"role\""), "{p:?}");
+    }
+
+    /// #2170: a proposal judges its board from scratch, so a kept check
+    /// that lost its errors can't release it.
+    #[test]
+    fn a_proposal_never_trusts_an_edited_board_check() {
+        let (_d, mut s) = crate::board::document::cmd::tests::session_with_board();
+        crate::pdm::cmd::init(&mut s).unwrap();
+        in_git(&mut s);
+        let b = id("b");
+        let errors = s.board_check(&b).unwrap().errors();
+        assert!(errors > 0, "the fixture's board has errors");
+        s.lives[0].2.lose_findings();
+        assert_eq!(s.board_check(&b).unwrap().errors(), 0, "it is stale");
+        let e = propose(&mut s, "agent", &one("b"), false, None, None, false).unwrap_err();
+        assert_eq!(e.code, Code::ReleaseNotReady);
+        let of_the_board = e.details["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["code"] == "board_drc_error" || p["code"] == "board_unplaced")
+            .count();
+        assert!(of_the_board >= errors, "{of_the_board} of {errors}: {e:?}");
+        // SI and PI read the state it leaves: the fresh one.
+        assert_eq!(s.board_check(&b).unwrap().errors(), errors);
     }
 
     #[test]

@@ -541,26 +541,47 @@ fn job<'a>(workflow: &'a str, job: &str) -> Vec<&'a str> {
         .collect()
 }
 
+/// The entries of `name`'s `include:` list, one a line.
+fn entries<'a>(workflow: &'a str, name: &str) -> Vec<&'a str> {
+    let depth = |l: &str| l.len() - l.trim_start().len();
+    let mut lines = job(workflow, name)
+        .into_iter()
+        .skip_while(|l| l.trim() != "include:");
+    let Some(list) = lines.next() else {
+        return Vec::new();
+    };
+    lines
+        .take_while(|l| depth(l) > depth(list))
+        .map(str::trim)
+        .filter(|l| l.starts_with("- "))
+        .collect()
+}
+
+/// One entry, `- { os: …, part: …, of: …, tests: "…" }`, or `None` for
+/// any other shape.
+fn part(entry: &str) -> Option<Part> {
+    let mut fields = entry
+        .strip_prefix("- { os: ")?
+        .strip_suffix(" }")?
+        .splitn(4, ", ");
+    Some(Part {
+        os: fields.next()?.to_string(),
+        part: fields.next()?.strip_prefix("part: ")?.parse().ok()?,
+        of: fields.next()?.strip_prefix("of: ")?.parse().ok()?,
+        tests: fields
+            .next()?
+            .strip_prefix("tests: \"")?
+            .strip_suffix('"')
+            .filter(|t| !t.contains('"'))?
+            .to_string(),
+    })
+}
+
 /// The parts `name`'s matrix lists.
 fn parts(workflow: &str, name: &str) -> Vec<Part> {
-    job(workflow, name)
+    entries(workflow, name)
         .into_iter()
-        .filter_map(|line| {
-            let (fields, tests) = line
-                .trim()
-                .strip_prefix("- { os: ")?
-                .split_once(", tests: \"")?;
-            let mut fields = fields.split(", ");
-            let os = fields.next()?.to_string();
-            let part = fields.next()?.strip_prefix("part: ")?.parse().ok()?;
-            let of = fields.next()?.strip_prefix("of: ")?.parse().ok()?;
-            Some(Part {
-                os,
-                part,
-                of,
-                tests: tests.split_once('"')?.0.to_string(),
-            })
-        })
+        .filter_map(part)
         .collect()
 }
 
@@ -603,6 +624,12 @@ fn split_faults(workflow: &str, crates: &[String]) -> Vec<String> {
         ),
         ("devcontainer", &["ubuntu-latest"][..]),
     ] {
+        faults.extend(
+            entries(workflow, name)
+                .into_iter()
+                .filter(|e| part(e).is_none())
+                .map(|e| format!("{name}: can't read the part {e}")),
+        );
         let all = parts(workflow, name);
         for os in platforms {
             let here: Vec<&Part> = all.iter().filter(|p| p.os == *os).collect();
@@ -631,34 +658,75 @@ fn split_faults(workflow: &str, crates: &[String]) -> Vec<String> {
     faults
 }
 
-/// What is wrong with the release suites' two parts: every platform has
-/// both, and every cargo step is in exactly one.
-fn suite_faults(workflow: &str) -> Vec<String> {
-    let lines = job(workflow, "release-suites");
-    let mut faults = Vec::new();
-    for os in [
-        "ubuntu-latest",
-        "ubuntu-24.04-arm",
-        "macos-latest",
-        "windows-latest",
-    ] {
-        let at = format!("- os: {os}");
-        let mut numbers: Vec<&str> = lines
-            .windows(2)
-            .filter(|w| w[0].trim() == at)
-            .map(|w| w[1].trim())
-            .collect();
-        numbers.sort();
-        if numbers != ["part: 1", "part: 2"] {
-            faults.push(format!("release-suites on {os}: its parts are {numbers:?}"));
+/// Whether a release suite step whose `if:` is `when` runs in part
+/// `part` of `of` on `os`; `None` where it doesn't say which part it is
+/// in, in a form this knows.
+fn suite_runs(when: &str, os: &str, part: usize, of: usize) -> Option<bool> {
+    let (platform, own) = when.split_at(when.find("matrix.part")?);
+    let here = match platform.strip_suffix(" && ") {
+        None if platform.is_empty() => true,
+        Some("runner.os == 'macOS'") => os.starts_with("macos"),
+        Some(p) => {
+            os == p
+                .trim_matches(['(', ')'])
+                .strip_prefix("matrix.os == '")?
+                .strip_suffix('\'')?
         }
+        None => return None,
+    };
+    let own = match own.strip_prefix("matrix.part == ")? {
+        "1" => 1,
+        "2" => 2,
+        "(matrix.of == 3 && 3 || 1)" => [1, 3][usize::from(of == 3)],
+        "(matrix.of == 3 && 3 || 2)" => [2, 3][usize::from(of == 3)],
+        _ => return None,
+    };
+    Some(here && part == own)
+}
+
+/// What is wrong with the release suites' split: each platform has its
+/// parts (three on Windows, two elsewhere), and every cargo step runs in
+/// exactly one of them on each platform it runs on.
+fn suite_faults(workflow: &str) -> Vec<String> {
+    let platforms = [
+        ("ubuntu-latest", 2),
+        ("ubuntu-24.04-arm", 2),
+        ("windows-latest", 3),
+        ("macos-latest", 2),
+    ];
+    let mut want: Vec<String> = platforms
+        .iter()
+        .flat_map(|(os, of)| {
+            (1..=*of).map(move |part| format!("- {{ os: {os}, part: {part}, of: {of} }}"))
+        })
+        .collect();
+    let mut have = entries(workflow, "release-suites");
+    want.sort();
+    have.sort();
+    let mut faults = Vec::new();
+    if have != want {
+        faults.push(format!("release-suites: its parts are {have:?}"));
     }
     for (when, what) in steps(workflow, "release-suites") {
-        let first = when.ends_with("matrix.part != 2");
-        let second = when.ends_with("matrix.part != 1");
-        if what.contains("cargo ") && first == second {
+        if !what.contains("cargo ") {
+            continue;
+        }
+        let ran: Vec<Option<usize>> = platforms
+            .iter()
+            .map(|(os, of)| {
+                (1..=*of)
+                    .map(|part| suite_runs(&when, os, part, *of).map(usize::from))
+                    .sum()
+            })
+            .collect();
+        // A step for one platform runs on no other; every other step on all.
+        let one = when.contains(".os == ");
+        let total: Option<usize> = ran.iter().copied().sum();
+        if ran.iter().any(|n| n.is_none_or(|n| n > 1))
+            || total != Some(if one { 1 } else { platforms.len() })
+        {
             faults.push(format!(
-                "release-suites: a step in no one part (if: {when:?}): {what}"
+                "release-suites: a step not in exactly one part (if: {when:?}): {what}"
             ));
         }
     }
@@ -696,6 +764,66 @@ fn once_faults(workflow: &str) -> Vec<String> {
     faults
 }
 
+/// What is wrong with macOS's order (ryucad 58.B): `release-only` and
+/// `installers` each leave macOS to a job of its own, which runs the same
+/// steps, and the installers' waits for the release-only tests', so a
+/// short job never takes one of the five macOS runners from a long one.
+fn order_faults(workflow: &str) -> Vec<String> {
+    let mut faults = Vec::new();
+    // A job's own lines, less its steps.
+    let head = |name: &str| -> Vec<String> {
+        job(workflow, name)
+            .into_iter()
+            .filter(|l| l.starts_with("    ") && !l.starts_with("      - "))
+            .take_while(|l| !l.starts_with("    steps: &"))
+            .map(|l| l.trim().to_string())
+            .collect()
+    };
+    let has = |name: &str, line: &str| job(workflow, name).iter().any(|l| l.trim() == line);
+    for (name, others, anchor) in [
+        (
+            "release-only",
+            "os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]",
+            "release_only_steps",
+        ),
+        (
+            "installers",
+            "os: [ubuntu-latest, windows-latest]",
+            "installers_steps",
+        ),
+    ] {
+        let mac = format!("{name}-macos");
+        for (job, line) in [
+            (name, others.to_string()),
+            (name, format!("steps: &{anchor}")),
+            (&mac, "os: [macos-latest]".to_string()),
+            (&mac, format!("steps: *{anchor}")),
+        ] {
+            if !has(job, &line) {
+                faults.push(format!("{job} has no line `{line}`"));
+            }
+        }
+    }
+    // Skipped, the tests would leave the gate green: nothing may skip
+    // them. Red, they don't stop the installers, and the gate is red.
+    for (name, want) in [
+        ("release-only-macos", &[][..]),
+        (
+            "installers-macos",
+            &["needs: release-only-macos", "if: ${{ !cancelled() }}"][..],
+        ),
+    ] {
+        let have: Vec<String> = head(name)
+            .into_iter()
+            .filter(|l| l.starts_with("if:") || l.starts_with("needs:"))
+            .collect();
+        if have != want {
+            faults.push(format!("{name} waits and runs on {have:?}, not {want:?}"));
+        }
+    }
+    faults
+}
+
 fn crates() -> Vec<String> {
     packages().into_iter().map(|(_, name)| name).collect()
 }
@@ -712,6 +840,24 @@ fn every_crate_runs_in_exactly_one_debug_part() {
         workflow("ci.yml").contains("scripts/gate-test-list.py features"),
         "ci.yml no longer checks the parts' features"
     );
+}
+
+/// How many parts each platform's debug tests are in: three where one
+/// job was the longest, two on ARM, and on macOS, whose runners are the
+/// scarce ones (ryucad 58.B).
+#[test]
+fn the_longest_platforms_have_three_parts() {
+    let full = workflow("full.yml");
+    let count = |name: &str, os: &str| parts(&full, name).iter().filter(|p| p.os == os).count();
+    for (name, os, want) in [
+        ("native", "ubuntu-latest", 3),
+        ("native", "windows-latest", 3),
+        ("native", "ubuntu-24.04-arm", 2),
+        ("native", "macos-latest", 2),
+        ("devcontainer", "ubuntu-latest", 3),
+    ] {
+        assert_eq!(count(name, os), want, "{name} on {os}");
+    }
 }
 
 #[test]
@@ -731,7 +877,13 @@ fn clippy_and_the_burst_run_once_a_platform() {
     assert!(faults.is_empty(), "full.yml:\n  {}", faults.join("\n  "));
 }
 
-/// The three checks above, each on a full.yml broken for it.
+#[test]
+fn macos_installers_wait_for_the_release_only_tests() {
+    let faults = order_faults(&workflow("full.yml"));
+    assert!(faults.is_empty(), "full.yml:\n{}", faults.join("\n"));
+}
+
+/// The checks above, each on a full.yml broken for it.
 #[test]
 fn a_broken_split_is_caught() {
     let full = workflow("full.yml");
@@ -761,19 +913,192 @@ fn a_broken_split_is_caught() {
     // A part gone.
     let gone = split_faults(&broken("part: 1, of: 3", "part: 2, of: 3"), &crates);
     assert!(gone.iter().any(|f| f.contains("not 1 to `of`")), "{gone:?}");
+    // A part this can't read is named, not skipped: a field after
+    // `tests`, and no `tests`.
+    let line = entries(&full, "devcontainer")[1];
+    for bad in [
+        line.replace("\" }", "\", extra: 1 }"),
+        format!("{} }}", line.split_once(", tests").unwrap().0),
+    ] {
+        let unread = split_faults(&full.replace(line, &bad), &crates);
+        assert!(
+            unread.contains(&format!("devcontainer: can't read the part {bad}")),
+            "{unread:?}"
+        );
+    }
     // A suite's step in both parts, and a platform with one part.
     let both = suite_faults(&broken(
-        "      - if: matrix.part != 2\n        run: cargo test -p ryukei --release --test booleans\n",
+        "      - if: matrix.part == 1\n        run: cargo test -p ryukei --release --test booleans\n",
         "      - run: cargo test -p ryukei --release --test booleans\n",
     ));
     assert!(
         both.len() == 1 && both[0].contains("--test booleans"),
         "{both:?}"
     );
-    let one =
-        suite_faults(&full.replace("          - os: macos-latest\n            part: 2\n", ""));
-    assert!(one.len() == 1 && one[0].contains("macos-latest"), "{one:?}");
+    // Left as before there was a third part, when `!= 2` meant part 1.
+    let left = suite_faults(&broken(
+        "matrix.part == 1\n        run: cargo test -p ryukei --release --test booleans\n",
+        "matrix.part != 2\n        run: cargo test -p ryukei --release --test booleans\n",
+    ));
+    assert!(
+        left.len() == 1 && left[0].contains("--test booleans"),
+        "{left:?}"
+    );
+    // In Windows' third part and in no other platform's.
+    let nowhere = suite_faults(&broken(
+        "matrix.part == (matrix.of == 3 && 3 || 1)",
+        "matrix.part == 3",
+    ));
+    assert_eq!(nowhere.len(), 1, "{nowhere:?}");
+    // A platform's part gone, and one in a shape this can't read.
+    let third = "          - { os: windows-latest, part: 3, of: 3 }\n";
+    for to in ["", "          - os: windows-latest\n            part: 3\n"] {
+        let gone = suite_faults(&broken(third, to));
+        assert!(
+            gone.len() == 1 && gone[0].contains("its parts are"),
+            "{gone:?}"
+        );
+    }
     // Clippy in every part but the second, as before there was a third.
     let clippy = once_faults(&broken("if: matrix.part == 1", "if: matrix.part != 2"));
     assert_eq!(clippy.len(), 1, "{clippy:?}");
+    // macOS's release-only tests that something could skip, and its
+    // installers no longer waiting for them.
+    for (from, to) in [
+        (
+            "  release-only-macos:\n",
+            "  release-only-macos:\n    if: inputs.macos\n",
+        ),
+        ("    needs: release-only-macos\n", ""),
+    ] {
+        let order = order_faults(&broken(from, to));
+        assert!(
+            order.len() == 1 && order[0].contains("waits and runs on"),
+            "{order:?}"
+        );
+    }
+}
+
+/// What a release's `gate` job is: it may only read, and it asks
+/// scripts/full-gate-passed.py from the tagged commit.
+const GATE: &str = "    name: full tests needed?
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      full: ${{ steps.g.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/full-gate-passed.py ask";
+
+/// The full tests run unless `gate` said this commit passed them.
+const FULL: &str = "    name: full tests
+    needs: gate
+    if: needs.gate.outputs.full == 'true'
+    uses: ./.github/workflows/full.yml";
+
+/// Nothing is published unless they passed, or were skipped because
+/// `gate` said so.
+const PUBLISH: &str = "    if: >-
+      always() && github.ref_type == 'tag'
+      && needs.version.result == 'success' && needs.build.result == 'success'
+      && needs.gate.result == 'success'
+      && (needs.full.result == 'success'
+          || (needs.full.result == 'skipped' && needs.gate.outputs.full == 'false'))
+    needs: [version, build, gate, full]";
+
+/// Every workflow's file name and text.
+fn workflows() -> Vec<(String, String)> {
+    let mut out: Vec<_> = std::fs::read_dir(root().join(".github/workflows"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .map(|name| (name.clone(), workflow(&name)))
+        .collect();
+    out.sort();
+    out
+}
+
+/// What is wrong with how a release asks whether its commit passed.
+fn gate_faults(workflow: &str) -> Vec<String> {
+    let text = |name: &str| job(workflow, name).join("\n").trim_end().to_string();
+    let mut faults = Vec::new();
+    for (name, want) in [("gate", GATE), ("full", FULL)] {
+        if text(name) != want {
+            faults.push(format!("{name} is not\n{want}\nbut\n{}", text(name)));
+        }
+    }
+    if !text("publish").contains(PUBLISH) {
+        faults.push(format!("publish doesn't hold\n{PUBLISH}"));
+    }
+    faults
+}
+
+/// No commit is gated twice (ryucad 58.C): every release asks the same
+/// question the same way, and the script knows every workflow that runs
+/// the full tests.
+#[test]
+fn every_release_asks_whether_its_commit_passed() {
+    let callers: Vec<_> = workflows()
+        .into_iter()
+        .filter(|(_, w)| w.contains("uses: ./.github/workflows/full.yml"))
+        .collect();
+    let script = std::fs::read_to_string(root().join("scripts/full-gate-passed.py")).unwrap();
+    let known: Vec<&str> = script
+        .lines()
+        .skip_while(|l| *l != "WORKFLOWS = [")
+        .skip(1)
+        .take_while(|l| *l != "]")
+        .map(|l| l.trim().trim_matches(['"', ',']))
+        .collect();
+    let names: Vec<&str> = callers.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        known, names,
+        "full-gate-passed.py's WORKFLOWS, against the workflows that call full.yml"
+    );
+    let releases: Vec<_> = callers.iter().filter(|(n, _)| n != "nightly.yml").collect();
+    assert_eq!(releases.len(), 4, "{names:?}");
+    for (name, text) in releases {
+        let faults = gate_faults(text);
+        assert!(faults.is_empty(), "{name}: {}", faults.join("\n"));
+        // Each way to publish without the tests is caught.
+        for (from, to) in [
+            ("outputs.full == 'true'", "outputs.full == 'yes'"),
+            ("&& needs.gate.result == 'success'", ""),
+            (
+                "|| (needs.full.result == 'skipped' && needs.gate.outputs.full == 'false'))",
+                "|| needs.full.result == 'skipped')",
+            ),
+            ("full-gate-passed.py ask", "full-gate-passed.py ask || true"),
+        ] {
+            let broken = text.replacen(from, to, 1);
+            assert_ne!(&broken, text, "{name} has no {from}");
+            assert!(!gate_faults(&broken).is_empty(), "{name}: {to} passes");
+        }
+    }
+}
+
+/// Packages are installed through scripts/apt-install.sh, which leaves a
+/// slow mirror (#2234).
+#[test]
+fn no_workflow_installs_packages_by_itself() {
+    let mut own = Vec::new();
+    for (name, text) in workflows() {
+        for line in text.lines() {
+            if !line.trim_start().starts_with('#') && line.contains("apt-get install") {
+                own.push(format!("{name}: {}", line.trim()));
+            }
+        }
+    }
+    assert!(
+        own.is_empty(),
+        "use scripts/apt-install.sh:\n{}",
+        own.join("\n")
+    );
 }
