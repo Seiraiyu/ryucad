@@ -322,3 +322,4 @@ titan's last 57 differing pins (#1396) had two causes, and both are the reader's
 - **Record format 4** is written only when a record holds `footprints` or `texts`; 0.4.0 refuses it as too new.
 - **KiCad's character width counts the gap** after a character, ryueda's doesn't, so 8/11 of it is written (`kicad::footprint::char_width`, #2190). Heights and line widths are KiCad's. An update takes the new width, but for a text edited here (`import_conflict`).
 - **`justify`** comes in for a text of several lines KiCad aligns left or right (#2191).
+- **A contour is judged by a sweep** (#2345). `footprint::simple` tested every two sides, and every load of a board judges its pours: BeagleBone's took 56 s of a 57 s load, six loads an import. It sweeps in x and tests only sides whose boxes meet, with the pairwise answer: the import took 31 s for 310 s, the check 10 s for 121 s.
