@@ -144,3 +144,29 @@ fn an_edge_merged_from_two_is_marked() {
     marks_hold(&body, &marked, &missed);
     assert!(marked.iter().any(|e| sources.edges[e].len() > 1));
 }
+
+/// A second look's body stands in for a refusal, so it is looked at along
+/// its whole section, with no curve the samples missed (#2337): this post's
+/// corner is 25 nm inside a slim cone, and the sides it is united by cross.
+#[test]
+fn a_second_looks_body_is_looked_at_along_its_whole_section() {
+    let (cone, _) = crate::primitive::cone(OpKey(1), 0.01, 0.05, &Rigid::IDENTITY).unwrap();
+    let post = block(2, [2.4, -0.35, 20.999975], [0.6, 1.0, 14.0]);
+    let tool = [Tool {
+        key: ToolKey(1),
+        body: &post,
+        place: Rigid::IDENTITY,
+    }];
+    // unmetered: a unit test
+    let m = &Meter::free();
+    let look = || boolean_look_in(OpKey(100), BooleanOp::Unite, &cone, &tool, None, &[], m);
+    let refused = m.second_look(look);
+    assert!(
+        matches!(
+            refused,
+            Err(Error::InvalidBoolean(BooleanError::Uncertain { .. }))
+        ),
+        "{:?}",
+        refused.map(|(body, _)| crate::check::check_intersections(&body))
+    );
+}
