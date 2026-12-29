@@ -17,6 +17,7 @@
 
 mod geometry;
 mod intersect;
+mod marked;
 mod topology;
 
 pub(crate) use geometry::{curved_orientation, outside_size_box};
@@ -24,6 +25,8 @@ pub use intersect::{check_intersections, check_intersections_with, check_overlap
 pub(crate) use intersect::{
     check_intersections_in, check_overlaps_in, check_pairs_in, first_fault_in,
 };
+
+pub(crate) use marked::first_fault_beside;
 
 use crate::name::Name;
 use crate::topo::{Body, EdgeId, EntityId, FaceId, FinId, LoopId, RegionId, ShellId, VertexId};
