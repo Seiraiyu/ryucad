@@ -92,6 +92,7 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::import::record::KIND if v.get("footprints").is_some() => return 4,
         crate::import::record::KIND if v.get("findings").is_some() => return 3,
         crate::dreview::record::KIND => crate::dreview::record::needs_2(v),
         crate::import::record::KIND => v["options"].get("scope").is_some(),

@@ -33,8 +33,120 @@ thread_local! {
     pub(crate) static JUDGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Each part's footprint, by its reference in findings (`<board>:R1`).
+pub type Footprints = BTreeMap<String, String>;
+
+/// The source's findings, and the footprints of the parts they name.
+pub type Judged = (Vec<Carried>, Footprints);
+
+/// What a record holds of `judged`: no footprints where its findings name
+/// no part, so its format stays 3.
+pub fn recorded(judged: Option<Judged>) -> (Option<Vec<Carried>>, Option<Footprints>) {
+    match judged {
+        Some((f, parts)) => (Some(f), Some(parts).filter(|p| !p.is_empty())),
+        None => (None, None),
+    }
+}
+
+/// The parts of board `b` as `p` has it, each with its footprint.
+pub fn footprints(p: &crate::project::Project, b: &crate::board::load::BoardFiles) -> Footprints {
+    let Ok(f) = &b.board.item else {
+        return Footprints::new();
+    };
+    let Ok((_, occs)) = crate::board::occ::occurrences(p, &f.design) else {
+        return Footprints::new();
+    };
+    occs.iter()
+        .filter_map(|o| Some((format!("{}:{}", b.id, o.label()), o.footprint_ref.clone()?)))
+        .collect()
+}
+
+/// The part in `parts` a finding's reference names, itself or one of its
+/// pads or graphics (`b:R1`, `b:R1/2`, `b:R1#graphic/3`), with its
+/// footprint. The longest name wins: an occurrence's may hold a `/`.
+fn part_of<'a>(r: &str, parts: &'a Footprints) -> Option<(&'a String, &'a String)> {
+    let mut end = r.len();
+    loop {
+        if let Some(found) = parts.get_key_value(&r[..end]) {
+            return Some(found);
+        }
+        end = r[..end].rfind(['/', '#'])?;
+    }
+}
+
+/// The entries of `parts` that `findings` name.
+fn named(findings: &[Carried], parts: &Footprints) -> Footprints {
+    findings
+        .iter()
+        .flat_map(|c| &c.refs)
+        .filter_map(|r| part_of(r, parts))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+
+/// The IDs of the findings that name a part whose footprint is another now
+/// than the one the source's board placed (#1918): not the source's any
+/// longer, though an ID, made of a finding's code and references, says
+/// they are the same.
+pub fn swapped(
+    carried: &[Carried],
+    was: Option<&Footprints>,
+    now: &Footprints,
+) -> std::collections::BTreeSet<String> {
+    let Some(was) = was else {
+        return Default::default();
+    };
+    carried
+        .iter()
+        .filter(|c| {
+            c.refs
+                .iter()
+                .filter_map(|r| part_of(r, was))
+                .any(|(part, f)| now.get(part).is_some_and(|n| n != f))
+        })
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// A record's own `findings`, kept because the source planned what it had
+/// (ryueda 23.E), with their parts' footprints: read from the plan for a
+/// record from before it held them.
+pub fn kept(
+    session: &crate::session::Session,
+    findings: &[Carried],
+    footprints_then: Option<&Footprints>,
+    planned: &super::write::Planned,
+) -> Result<Judged> {
+    let parts = match footprints_then {
+        Some(f) => f.clone(),
+        // Copper, holes and pours alone: no part to look up.
+        None if findings.iter().all(|c| c.refs.iter().all(|r| is_copper(r))) => Footprints::new(),
+        None => {
+            let view = crate::write::proposed_with(session, &planned.writes, &planned.blobs)?;
+            let all: Footprints = view
+                .boards
+                .values()
+                .flat_map(|b| footprints(&view, b))
+                .collect();
+            named(findings, &all)
+        }
+    };
+    Ok((findings.to_vec(), parts))
+}
+
+/// Whether a finding's reference is a track's, via's, hole's, pour's or
+/// drawing's, by [`crate::board::layout::Built::reference`]'s forms.
+fn is_copper(r: &str) -> bool {
+    r.split_once(':').is_some_and(|(_, r)| {
+        ["track/", "via/", "hole/", "pour/", "drawing/"]
+            .iter()
+            .any(|k| r.starts_with(k))
+    })
+}
+
 /// The findings of every board `planned` holds for import `name`, as the
-/// import writes them, sorted by ID; `None` for an import with no board.
+/// import writes them, sorted by ID, with the footprints of the parts they
+/// name; `None` for an import with no board.
 pub fn of_planned(
     session: &mut crate::session::Session,
     name: &Id,
@@ -42,7 +154,7 @@ pub fn of_planned(
     opts: &Options,
     planned: &super::write::Planned,
     mut built: Built,
-) -> Result<Option<Vec<Carried>>> {
+) -> Result<Option<Judged>> {
     if m.boards.is_empty() {
         return Ok(None);
     }
@@ -50,6 +162,16 @@ pub fn of_planned(
     JUDGED.with(|c| c.set(c.get() + 1));
     let mut view = None;
     let mut out = Vec::new();
+    let mut parts = Footprints::new();
+    let mut place = |bid: &Id, rules: &crate::board::rules::Rules| {
+        // Each part as `Occ::label` names it.
+        for (occ, f) in &rules.parts {
+            if let Some(fp) = &f.footprint {
+                let label = f.refdes.as_ref().unwrap_or(occ);
+                parts.insert(format!("{bid}:{label}"), fp.clone());
+            }
+        }
+    };
     for (n, k) in m.boards.keys().enumerate() {
         let bid = super::write::board_id(name, k, n, opts)?;
         // A fork differs from the plan only in its waivers, which no rule
@@ -58,6 +180,7 @@ pub fn of_planned(
         if let Some(Prepared::Fork(live)) = built.get(&bid)
             && let Some(rules) = planned_rules(planned, &bid)?
         {
+            place(&bid, &live.check().rules);
             out.extend(carried_of(&crate::board::drc::findings_with(
                 live.check(),
                 &rules,
@@ -77,13 +200,20 @@ pub fn of_planned(
             continue;
         };
         match planned_check(session, view, b, built.remove(&bid))? {
-            Planned::Carried(live) => out.extend(carried_of(&live.check().findings)),
-            Planned::Whole(check) => out.extend(carried_of(&check.findings)),
+            Planned::Carried(live) => {
+                place(&bid, &live.check().rules);
+                out.extend(carried_of(&live.check().findings));
+            }
+            Planned::Whole(check) => {
+                place(&bid, &check.rules);
+                out.extend(carried_of(&check.findings));
+            }
         }
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
-    Ok(Some(out))
+    let parts = named(&out, &parts);
+    Ok(Some((out, parts)))
 }
 
 /// Board `bid`'s rules file as `planned` writes it; `None` where the plan
@@ -387,10 +517,18 @@ pub struct Tally {
 
 /// Marks `list` by one record's findings: `from_source: true` where the
 /// record holds a finding's ID and it is no worse than recorded,
-/// `from_source: false` with `was` where it got worse.
-pub fn mark_with(carried: &[Carried], list: &mut [crate::board::drc::Finding]) -> Tally {
-    let by_id: std::collections::BTreeMap<&str, &Carried> =
-        carried.iter().map(|c| (c.id.as_str(), c)).collect();
+/// `from_source: false` with `was` where it got worse. The [`swapped`]
+/// ones aren't marked, and count as cleared.
+pub fn mark_with(
+    carried: &[Carried],
+    swapped: &std::collections::BTreeSet<String>,
+    list: &mut [crate::board::drc::Finding],
+) -> Tally {
+    let by_id: std::collections::BTreeMap<&str, &Carried> = carried
+        .iter()
+        .filter(|c| !swapped.contains(&c.id))
+        .map(|c| (c.id.as_str(), c))
+        .collect();
     let mut t = Tally::default();
     let mut seen = std::collections::BTreeSet::new();
     for f in list.iter_mut() {
@@ -432,6 +570,7 @@ pub fn mark(
     list: &mut [crate::board::drc::Finding],
 ) -> std::collections::BTreeMap<String, Tally> {
     let mut out = std::collections::BTreeMap::new();
+    let mut now: Option<Footprints> = None;
     for (name, l) in &p.imports {
         let Ok(r) = &l.item else {
             continue;
@@ -447,7 +586,19 @@ pub fn mark(
         if mine.is_empty() {
             continue;
         }
-        out.insert(name.to_string(), mark_with(&mine, list));
+        let swapped = match &r.footprints {
+            Some(_) => {
+                let now = now.get_or_insert_with(|| {
+                    p.boards
+                        .get(board)
+                        .map(|b| footprints(p, b))
+                        .unwrap_or_default()
+                });
+                swapped(&mine, r.footprints.as_ref(), now)
+            }
+            None => Default::default(),
+        };
+        out.insert(name.to_string(), mark_with(&mine, &swapped, list));
     }
     out
 }
@@ -506,7 +657,7 @@ mod tests {
             },
         ];
         let mut list = vec![near, worse, mine];
-        let tally = mark_with(&carried, &mut list);
+        let tally = mark_with(&carried, &Default::default(), &mut list);
         assert_eq!(list[0].from_source, Some(true));
         assert_eq!(
             (list[1].from_source, list[1].was),
@@ -516,5 +667,45 @@ mod tests {
         assert_eq!((tally.count, tally.cleared, tally.worse), (1, 1, 1));
         let text = serde_json::to_string(&list[2]).unwrap();
         assert!(!text.contains("from_source"), "{text}");
+    }
+
+    /// #1918: a finding naming a part whose footprint is another now is
+    /// the source's no longer, whichever of its parts it is; swapped back
+    /// it is again.
+    #[test]
+    fn a_swapped_footprint_takes_its_findings_from_the_source() {
+        let c = |id: &str, refs: &[&str]| Carried {
+            id: id.into(),
+            code: Code::DrcClearance,
+            refs: refs.iter().map(|r| (*r).to_owned()).collect(),
+            measured: None,
+        };
+        let carried = [
+            c("one", &["b:R1/1", "b:track/x"]),
+            c("two", &["b:R2/1@p3", "b:R1#graphic/2"]),
+            c("other", &["b:R10/1", "b:R2"]),
+            c("deep", &["b:ch_a/r1/2"]),
+            c("copper", &["b:via/x"]),
+        ];
+        let parts = |r1: &str, deep: &str| -> Footprints {
+            [
+                ("b:R1", r1),
+                ("b:R2", "r0603"),
+                ("b:R10", "r0603"),
+                ("b:ch_a/r1", deep),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into()
+        };
+        let was = named(&carried, &parts("r0603", "r0603"));
+        assert_eq!(was, parts("r0603", "r0603"));
+        let gone = |now: &Footprints| -> Vec<String> {
+            swapped(&carried, Some(&was), now).into_iter().collect()
+        };
+        assert!(gone(&parts("r0603", "r0603")).is_empty());
+        assert_eq!(gone(&parts("r0805", "r0603")), ["one", "two"]);
+        assert_eq!(gone(&parts("r0603", "r0805")), ["deep"]);
+        // A record from before it held them says nothing.
+        assert!(swapped(&carried, None, &parts("r0805", "r0805")).is_empty());
     }
 }

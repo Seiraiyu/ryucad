@@ -361,8 +361,10 @@ pub fn design_with(
         super::carried::of_planned(session, &name, &model, &opts, &planned, built)?
     };
     job.check()?;
+    let (findings, footprints) = super::carried::recorded(findings);
     let rec = Record {
         findings,
+        footprints,
         source: model.kind,
         files,
         options: opts,
@@ -639,16 +641,26 @@ pub fn update_with(
     // ryueda 23.E (#1686): the source planned what the record says it
     // wrote, layouts aside (no check reads them), so the boards are as the
     // record judged them: its findings are kept.
-    let findings =
-        if r.findings.is_some() && as_recorded(&src, &rec_text, &planned.blobs, &r.written) {
-            r.findings.clone()
-        } else {
-            let _s = crate::profile::stage("import.findings");
-            super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
-        };
+    let findings = if let Some(f) = r
+        .findings
+        .as_ref()
+        .filter(|_| as_recorded(&src, &rec_text, &planned.blobs, &r.written))
+    {
+        Some(super::carried::kept(
+            session,
+            f,
+            r.footprints.as_ref(),
+            &planned,
+        )?)
+    } else {
+        let _s = crate::profile::stage("import.findings");
+        super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
+    };
     job.check()?;
+    let (findings, footprints) = super::carried::recorded(findings);
     let rec = Record {
         findings,
+        footprints,
         source: r.source,
         files,
         options: Options {
@@ -955,7 +967,12 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
     // cleared, and the findings new since the import; `ok` doesn't judge
     // them (DRC does).
     if let Some(carried) = &r.findings {
-        super::carried::mark_with(carried, &mut here_all);
+        let mut parts = super::carried::Footprints::new();
+        for b in now.boards.values() {
+            parts.extend(super::carried::footprints(now, b));
+        }
+        let swapped = super::carried::swapped(carried, r.footprints.as_ref(), &parts);
+        super::carried::mark_with(carried, &swapped, &mut here_all);
         let ids = |pred: &dyn Fn(&crate::board::drc::Finding) -> bool| -> Vec<String> {
             let mut v: Vec<String> = here_all
                 .iter()
@@ -970,7 +987,7 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
             here_all.iter().map(|f| f.id.as_str()).collect();
         let mut cleared: Vec<String> = carried
             .iter()
-            .filter(|c| !present.contains(c.id.as_str()))
+            .filter(|c| !present.contains(c.id.as_str()) || swapped.contains(&c.id))
             .map(|c| c.id.clone())
             .collect();
         cleared.sort();
@@ -1240,6 +1257,7 @@ mod tests {
         std::fs::write(dir.path().join("src/demo.kicad_pro"), "{}").unwrap();
         let r = Record {
             findings: None,
+            footprints: None,
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),

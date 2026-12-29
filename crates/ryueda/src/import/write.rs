@@ -1672,6 +1672,7 @@ pub(crate) mod tests {
         crate::write::commit_with(&mut s, "t", first.writes.clone(), first.blobs.clone()).unwrap();
         let rec = crate::import::record::Record {
             findings: None,
+            footprints: None,
             source: crate::import::record::SourceKind::Kicad,
             files: Default::default(),
             options: Options::default(),

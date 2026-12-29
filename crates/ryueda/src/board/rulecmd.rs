@@ -1876,7 +1876,14 @@ pub fn waive_import(
     let mut f = file_of(b)?;
     let c = session.board_check(&id)?;
     let mut list = c.findings.clone();
-    crate::import::carried::mark_with(&carried, &mut list);
+    // One on a part whose footprint was swapped since isn't the source's
+    // (#1918).
+    let swapped = {
+        let p = session.project();
+        let now = crate::import::carried::footprints(p, &p.boards[&id]);
+        crate::import::carried::swapped(&carried, rec.footprints.as_ref(), &now)
+    };
+    crate::import::carried::mark_with(&carried, &swapped, &mut list);
     let (mut waived, mut skipped) = (Vec::new(), Vec::new());
     for x in list
         .iter()

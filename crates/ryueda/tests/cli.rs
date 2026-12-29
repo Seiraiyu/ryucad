@@ -27945,7 +27945,7 @@ fn record_of(p: &Pair, name: &str) -> Value {
 }
 
 /// #1552: an import records the DRC findings its source's board carries
-/// (ryueda 22.C): format 3, sorted by ID, each its code, references and
+/// (ryueda 22.C): sorted by ID, each its code, references and
 /// measurement; a clean board's record says so with an empty list.
 #[test]
 fn an_import_records_the_findings_its_source_carried() {
@@ -27953,7 +27953,11 @@ fn an_import_records_the_findings_its_source_carried() {
     let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let name = a["name"].as_str().unwrap().to_owned();
     let rec = record_of(&p, &name);
-    assert_eq!(rec["format"], 3, "{rec}");
+    assert_eq!(rec["format"], 4, "{rec}");
+    // The parts they name, each with its footprint (ryueda 27.C).
+    let parts = rec["footprints"].as_object().unwrap();
+    let r3 = parts.keys().find(|k| k.ends_with(":R3")).unwrap();
+    assert_eq!(parts[r3], "lib/self/footprint/ryu_test_r_0402", "{rec}");
     let f = rec["findings"].as_array().unwrap();
     assert!(
         f.iter()
@@ -28158,6 +28162,116 @@ fn import_check_says_what_the_source_carried_and_what_is_new() {
         .collect();
     assert_eq!(c["findings"]["carried"], json!(ids), "{c}");
     assert_eq!(c["findings"]["new"], json!([]), "{c}");
+}
+
+/// #1918: a part's footprint swapped, a finding on it has the same ID (its
+/// code and references), but isn't the source's any longer: `board drc`
+/// doesn't mark it, `import check` says it is new, and `--from-import`
+/// leaves it. An update keeps the swap, and swapped back it is the
+/// source's again.
+#[test]
+fn a_finding_on_a_swapped_footprint_isnt_the_sources() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let root = p.direct.join("board");
+    // TP1's own silk lies over its pad, in the source and on a wider twin
+    // of its footprint.
+    let over_pad = |p: &Pair| -> Value {
+        let r = report_of(p, &["board", "drc", &board]);
+        let f = r["findings"].as_array().unwrap().iter();
+        let f = f.clone().find(|f| f["code"] == "silk_over_pad").unwrap();
+        json!([f["id"], f["from_source"], r["from_source"][&name]])
+    };
+    let was = over_pad(&p);
+    assert_eq!(was[1], true, "{was}");
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(root.join(path)).unwrap()).unwrap()
+    };
+    let mut big = read("library/footprints/ryu_test_tp.json");
+    big["name"] = json!("TP big");
+    big["pads"]["p1"]["size"] = json!([1_100_000, 1_100_000]);
+    let of = "library/components/ryu_test_tp_generated.json";
+    let mut tp = read(of);
+    tp["footprints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"footprint": {"id": "tp_big"}}));
+    p.write(
+        "board/library/footprints/tp_big.json",
+        &ryueda::canonical::to_string(&big),
+    );
+    p.write(&format!("board/{of}"), &ryueda::canonical::to_string(&tp));
+    let part = {
+        let at = |k: &str| root.join("blocks").join(k);
+        let mut found = Vec::new();
+        for b in fs::read_dir(at("")).unwrap() {
+            let b = b.unwrap().file_name().into_string().unwrap();
+            for c in fs::read_dir(at(&b).join("components"))
+                .into_iter()
+                .flatten()
+            {
+                let c = c.unwrap().path();
+                if fs::read_to_string(&c).unwrap().contains("\"TP1\"") {
+                    let id = c.file_stem().unwrap().to_str().unwrap().to_owned();
+                    found.push(format!("{b}/{id}"));
+                }
+            }
+        }
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    };
+    p.ok(&["component", "edit", &part, "--footprint", "tp_big"]);
+    let now = over_pad(&p);
+    assert_eq!(now[0], was[0], "its ID is its code and references");
+    assert_eq!(now[1], Value::Null, "{now}");
+    // Both of TP1's findings are cleared for the import.
+    assert_eq!(now[2]["cleared"], 2, "{now}");
+    assert_eq!(now[2]["count"], 2, "{now}");
+    let c = report_of(&p, &["import", "check", &name]);
+    for k in ["cleared", "new"] {
+        let ids = c["findings"][k].as_array().unwrap();
+        assert!(ids.contains(&was[0]), "{k}: {c}");
+    }
+    assert!(
+        !c["findings"]["carried"]
+            .as_array()
+            .unwrap()
+            .contains(&was[0])
+    );
+    let w = p.ok(&["board", "waive", &board, "--from-import", &name]);
+    let waived = w["waived"].as_array().unwrap();
+    assert!(!waived.is_empty() && !waived.contains(&was[0]), "{w}");
+    // An update keeps the user's part, and what the record says it had.
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(over_pad(&p)[1], Value::Null);
+    p.ok(&["component", "edit", &part, "--footprint", "ryu_test_tp"]);
+    let back = over_pad(&p);
+    assert_eq!((&back[0], &back[1]), (&was[0], &was[1]));
+}
+
+/// A record from before ryueda 27.C holds no footprints: it marks as it
+/// did, and the next update writes them, its findings kept.
+#[test]
+fn an_older_record_gains_its_footprints_on_update() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    let mut old = rec.clone();
+    old["format"] = json!(3);
+    old.as_object_mut().unwrap().remove("footprints").unwrap();
+    p.write(
+        &format!("board/imports/{name}.json"),
+        &ryueda::canonical::to_string(&old),
+    );
+    let drc = report_of(&p, &["board", "drc", &only_board(&p)]);
+    assert_eq!(drc["from_source"][&name]["count"], 4, "{drc}");
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(record_of(&p, &name), rec);
 }
 
 /// #1552, question 1928: `board waive --from-import` waives what the
