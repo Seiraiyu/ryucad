@@ -1742,7 +1742,7 @@ mod tests {
     /// kernel's queue (`max_queued_events`, 16,384 by default) at 20,000
     /// folders, two events a folder: every full check caused the next.
     /// Reading the project must raise no event at all.
-    // Linux's own watcher (`linux`); notify's elsewhere.
+    // Linux's own watcher (`linux`); macOS's and Windows's own elsewhere.
     #[cfg(target_os = "linux")]
     #[test]
     fn listing_and_reading_every_folder_raises_no_event() {
@@ -1780,7 +1780,7 @@ mod tests {
 
     /// A folder made, moved within the project, and written into in its
     /// new place is still heard, and its old place not taken for it.
-    // Linux's own watcher (`linux`); notify's elsewhere.
+    // Linux's own watcher (`linux`); macOS's and Windows's own elsewhere.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_folder_moved_inside_the_project_is_watched_where_it_went() {
