@@ -15,7 +15,6 @@ use crate::geom::pipe::least_span;
 use crate::geom::{
     Circle, Curve, Cylinder, Frame, NurbsCurve, Pipe, Point3, Revolution, Surface, Torus,
 };
-use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::Sense;
 use std::sync::Arc;
 
@@ -210,7 +209,6 @@ fn band(c: &Circle, r: f64, feet: [Point3; 2]) -> Result<Surface, SurfaceFail> {
     use core::f64::consts::{PI, TAU};
     let f = c.frame();
     let rho = c.radius();
-    let (x, z) = (f.x().get(), f.z().get());
     // A foot's angle about the section's centre, in its meridian plane.
     let angle = |p: Point3| {
         let q = f.to_local(p);
@@ -218,35 +216,9 @@ fn band(c: &Circle, r: f64, feet: [Point3; 2]) -> Result<Surface, SurfaceFail> {
     };
     let a = angle(feet[0]);
     let to = a + (angle(feet[1]) - a + PI).rem_euclid(TAU) - PI;
-    let (lo, hi) = (a.min(to), a.max(to));
-    let passes_pi = (lo..=hi).contains(&PI) || (lo..=hi).contains(&-PI);
-    let least = if passes_pi {
-        rho - r
-    } else {
-        rho + r * crate::math::cos(lo).min(crate::math::cos(hi))
-    };
-    if least <= 100.0 * LINEAR_RESOLUTION {
-        return Err(SurfaceFail::TooLarge);
-    }
-    // The section circle in the frame's xz half-plane, counterclockwise
-    // from x to z, its start (the NURBS's seam) opposite the arc's middle.
-    let mid = 0.5 * (lo + hi);
-    let seam = -(x * crate::math::cos(mid) + z * crate::math::sin(mid));
-    let frame =
-        Frame::new(f.origin() + x * rho, -f.y().get(), seam).map_err(|_| SurfaceFail::TooLarge)?;
-    let (n, _) = Circle::new(frame, r)
-        .and_then(|s| s.to_nurbs())
-        .map_err(|_| SurfaceFail::TooLarge)?;
-    let at = |phi: f64| {
-        f.origin() + x * (rho + r * crate::math::cos(phi)) + z * (r * crate::math::sin(phi))
-    };
-    let (s0, s1) = (n.project(at(lo)).param, n.project(at(hi)).param);
-    let arc = n
-        .part([s0.min(s1), s0.max(s1)])
-        .map_err(|_| SurfaceFail::TooLarge)?;
-    Revolution::new(*f, Curve::Nurbs(Arc::new(arc)))
+    Revolution::torus_band(f, rho, r, [a, to])
         .map(|s| Surface::Revolution(Arc::new(s)))
-        .map_err(|_| SurfaceFail::TooLarge)
+        .ok_or(SurfaceFail::TooLarge)
 }
 
 /// How far, as a fraction of the radius, a banded pipe's feet may lie

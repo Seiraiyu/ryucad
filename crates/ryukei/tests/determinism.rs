@@ -1455,6 +1455,58 @@ fn fillet_fixes_section(golden: &mut Golden) {
     }
 }
 
+/// ryukei 38.C (#1826): fillets at their arcs' own radius, the ball
+/// standing still at each corner: a plate's rim, here and far off askew,
+/// a pocket's floor, and the chain round a cube's one rounded edge. The
+/// body, its journal's length and its mesh.
+fn fillets_at_the_arcs_radius_section(golden: &mut Golden) {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    use ryukei::topo::Body;
+    use ryukei_testkit::blend_bytes::still_case;
+    let mut s = golden.section("fillets_at_the_arcs_radius");
+    let key = OpKey(0x3843);
+    let mut record = |b: &Body, blends: &[EdgeBlend]| {
+        let (r, journal) = blend(key, b, blends).unwrap();
+        s.str(&r.dump());
+        s.u64(journal.events().len() as u64);
+        hash_mesh(
+            &mut s,
+            &tessellate(&r, &MeshParams::new(2e-2, 0.5)).unwrap(),
+        );
+    };
+    let axis = Vector3::new(1.0, -2.0, 0.5).normalize().unwrap();
+    let far = Rigid::translation(Vector3::new(12.5, -3.25, 100.0))
+        .then_after(&Rigid::rotation(axis, 2.5));
+    for pocket in 0..2u8 {
+        // A radius of 0.25, runs of 0.25 and 1.25, twice as high.
+        let case = still_case(&[0, 1, 0, 0, 0, 3, 0, 0, 0, pocket]).unwrap();
+        record(&case.body, &case.blends);
+        if pocket == 0 {
+            record(&case.body.transformed(&far).unwrap(), &case.blends);
+        }
+    }
+    let cube = primitive::block(key, 1.0, 1.0, 1.0, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let rounded = |b: &Body, f: &dyn Fn([Point3; 2]) -> bool| -> Vec<EdgeBlend> {
+        b.edges()
+            .map(|e| b.edge(e).unwrap())
+            .filter(|e| f([e.start, e.end].map(|v| b.vertex(v).unwrap().point)))
+            .map(|e| EdgeBlend {
+                edge: e.name,
+                kind: BlendKind::Fillet { radius: 0.25 },
+            })
+            .collect()
+    };
+    let upright = rounded(&cube, &|p| p.iter().all(|p| p.x > 0.9 && p.y > 0.9));
+    let (b, _) = blend(OpKey(0x3844), &cube, &upright).unwrap();
+    let chain = rounded(&b, &|p| {
+        p.iter().all(|p| p.z > 0.9 && (p.x > 0.999 || p.y > 0.999))
+    });
+    assert_eq!((upright.len(), chain.len()), (1, 3));
+    record(&b, &chain);
+}
+
 /// ryukei 32.B's blends (design 1531, #1786): a prism whose side is kinked
 /// 1e-6 rad, its top's edges filleted, the kink taken as tangent; and a
 /// rounded prism notched from below, the notch's bottom edge filleted,
@@ -4598,6 +4650,7 @@ sections! {
     fillet_ends => fillet_ends_section,
     fillet_trims => fillet_trims_section,
     fillet_pipe_bands => fillet_pipe_bands_section,
+    fillets_at_the_arcs_radius => fillets_at_the_arcs_radius_section,
     corners => corners_section,
     blend_booleans => blend_booleans_section,
     heal => heal_section,

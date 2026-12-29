@@ -5,13 +5,14 @@
 use super::bound2::CurveBound;
 use super::bound2::SLACK;
 use super::{
-    Box3, Curve, Frame, NurbsCurve, Point3, Projection, Reparam, Rigid, SurfaceBound, SurfaceEval,
-    UnitVector3, Vector3, polar_angle,
+    Box3, Circle, Curve, Frame, NurbsCurve, Point3, Projection, Reparam, Rigid, SurfaceBound,
+    SurfaceEval, UnitVector3, Vector3, polar_angle,
 };
 use crate::Error;
 use crate::math;
 use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 /// `S(u, v) = C(u) + v d`: a planar curve `C` moved along a unit direction
 /// `d` that is not in the curve's plane.
@@ -694,6 +695,39 @@ impl Revolution {
             poles: self.poles,
             bounds,
         }
+    }
+
+    /// The band a ball of radius `r` rolls round a circle of radius `rho`
+    /// in `f`'s xy plane about its z: the section arc between the angles
+    /// `ends` (from `f`'s x towards z, about the ball's centre), turned
+    /// about the axis. Its natural normal points away from the ball's
+    /// centre. `None` where the arc comes within `100 × LINEAR_RESOLUTION`
+    /// of the axis, so a spindle torus gives its outer sheet only.
+    pub(crate) fn torus_band(f: &Frame, rho: f64, r: f64, ends: [f64; 2]) -> Option<Self> {
+        let (lo, hi) = (ends[0].min(ends[1]), ends[0].max(ends[1]));
+        // ρ + r cos φ is least at an end, or at φ = π where the arc
+        // passes it.
+        let passes_pi = (lo..=hi).contains(&PI) || (lo..=hi).contains(&-PI);
+        let least = if passes_pi {
+            rho - r
+        } else {
+            rho + r * math::cos(lo).min(math::cos(hi))
+        };
+        if least <= 100.0 * LINEAR_RESOLUTION {
+            return None;
+        }
+        let (x, z) = (f.x().get(), f.z().get());
+        let out = |phi: f64| x * math::cos(phi) + z * math::sin(phi);
+        let centre = f.origin() + x * rho;
+        // The section circle in the frame's xz half-plane, counterclockwise
+        // from x to z, its start (the NURBS's seam) opposite the arc's
+        // middle.
+        let frame = Frame::new(centre, -f.y().get(), -out(0.5 * (lo + hi))).ok()?;
+        let (n, _) = Circle::new(frame, r).ok()?.to_nurbs().ok()?;
+        let at = |phi: f64| f.origin() + x * (rho + r * math::cos(phi)) + z * (r * math::sin(phi));
+        let (s0, s1) = (n.project(at(lo)).param, n.project(at(hi)).param);
+        let arc = n.part([s0.min(s1), s0.max(s1)]).ok()?;
+        Self::new(*f, Curve::Nurbs(Arc::new(arc))).ok()
     }
 }
 

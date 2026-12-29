@@ -596,33 +596,8 @@ fn band(
     let (fa, fb) = (angle(local(pa)), angle(local(pb)));
     // The shorter way from the first rail to the second.
     let to = fa + (fb - fa + PI).rem_euclid(TAU) - PI;
-    // ρ = R + r cos φ is least at an end, or at φ = π where the arc
-    // passes it.
-    let (lo_phi, hi_phi) = (fa.min(to), fa.max(to));
-    let passes_pi = (lo_phi..=hi_phi).contains(&PI) || (lo_phi..=hi_phi).contains(&-PI);
-    let least = if passes_pi {
-        big_r - r
-    } else {
-        big_r + r * crate::math::cos(fa).min(crate::math::cos(to))
-    };
-    if least <= 100.0 * LINEAR_RESOLUTION {
-        return None;
-    }
+    let surface = Surface::Revolution(Arc::new(Revolution::torus_band(f, big_r, r, [fa, to])?));
     let mid = 0.5 * (fa + to);
-    let x = f.x().get();
-    // The section circle in the frame's xz half-plane, its seam opposite
-    // the arc's middle.
-    let dir = -(x * crate::math::cos(mid) + z * crate::math::sin(mid));
-    let frame = crate::geom::Frame::new(f.origin() + x * big_r, -f.y().get(), dir).ok()?;
-    let (n, _) = Circle::new(frame, r).ok()?.to_nurbs().ok()?;
-    let at = |phi: f64| {
-        f.origin() + x * (big_r + r * crate::math::cos(phi)) + z * (r * crate::math::sin(phi))
-    };
-    let (s0, s1) = (n.project(at(fa)).param, n.project(at(to)).param);
-    let part = n.part([s0.min(s1), s0.max(s1)]).ok()?;
-    let surface = Surface::Revolution(Arc::new(
-        Revolution::new(*f, Curve::Nurbs(Arc::new(part))).ok()?,
-    ));
     // The sense whose normal points as the torus fill's would: away from
     // the edge for `Forward`.
     let p = e_pt + (rad * crate::math::cos(mid) + z * crate::math::sin(mid)) * r;

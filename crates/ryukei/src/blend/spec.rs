@@ -37,6 +37,8 @@ pub(crate) fn supported(s: &Surface) -> bool {
 /// the first refusal in that order: a name that is not an edge's, an
 /// edge named twice, a bad size, a chamfer naming a face the edge does
 /// not bound, or a face the blend can't lie on (two pipes, or a sweep).
+/// A fillet within the resolution of the radius of an arc its ball stands
+/// still at takes that radius ([`super::still::settle`]).
 pub(crate) fn resolve(body: &Body, blends: &[EdgeBlend]) -> Result<Vec<Spec>, Error> {
     let mut sorted: Vec<&EdgeBlend> = blends.iter().collect();
     sorted.sort_by_key(|b| b.edge);
@@ -92,6 +94,7 @@ pub(crate) fn resolve(body: &Body, blends: &[EdgeBlend]) -> Result<Vec<Spec>, Er
             faces,
         });
     }
+    super::still::settle(body, &mut out);
     Ok(out)
 }
 

@@ -673,9 +673,10 @@ const ARC_CLEARANCE: f64 = 1e-6;
 
 /// What to say of a fillet refused as too large on `edge`, an arc no
 /// larger than the fillet's radius plus [`ARC_CLEARANCE`] (#1782): a
-/// fillet along an arc builds up to the arc's radius less that, and one
-/// of the arc's own radius (a sphere) isn't built yet. `None` for any
-/// other edge.
+/// fillet along an arc builds up to the arc's radius less that, and at
+/// the arc's own radius, within `LINEAR_RESOLUTION`, where its ball stands
+/// still between two edges it runs along (#1826). `None` for any other
+/// edge.
 fn arc_hint(
     built: &Built,
     listed: &[(ryukei::blend::EdgeBlend, &str)],
@@ -691,13 +692,29 @@ fn arc_hint(
     let ryukei::blend::BlendKind::Fillet { radius } = b.kind else {
         return None;
     };
-    (radius + ARC_CLEARANCE >= c.radius()).then(|| {
+    let arc = c.radius();
+    if radius + ARC_CLEARANCE < arc {
+        return None;
+    }
+    let (r, a) = (mm(radius), mm(arc));
+    Some(if (radius - arc).abs() <= ryukei::tol::LINEAR_RESOLUTION {
         format!(
-            "the fillet's radius ({} mm) reaches this arc's ({} mm): a fillet along an arc \
-             builds up to the arc's radius less 0.001 mm, and one of the arc's own radius \
-             (a sphere) isn't built yet",
-            mm(radius),
-            mm(c.radius())
+            "the fillet's radius is this arc's ({a} mm): that is built only where the arc \
+             lies between a flat face and one cylinder, square to each other, and runs on \
+             tangentially at both ends into edges of the same fillet that aren't arcs of \
+             that radius; otherwise use {} mm or less",
+            mm(arc - 2.0 * ARC_CLEARANCE)
+        )
+    } else if radius < arc {
+        format!(
+            "the fillet's radius ({r} mm) is within 0.001 mm of this arc's ({a} mm): use \
+             exactly {a} mm, or {} mm or less",
+            mm(arc - 2.0 * ARC_CLEARANCE)
+        )
+    } else {
+        format!(
+            "the fillet's radius ({r} mm) is larger than this arc's ({a} mm): a fillet \
+             along an arc is at most the arc's radius"
         )
     })
 }
