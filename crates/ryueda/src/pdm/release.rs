@@ -546,8 +546,11 @@ impl ryupdm::check::Results for Again {
         src: &dyn ryu_doc::source::Source,
         part: &Id,
         _content: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>> {
-        results(&self.root, src, part, &self.pins)
+    ) -> Result<ryupdm::check::Rebuilt> {
+        Ok(ryupdm::check::Rebuilt {
+            bodies: results(&self.root, src, part, &self.pins)?,
+            ..Default::default()
+        })
     }
 }
 

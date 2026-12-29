@@ -744,7 +744,7 @@ impl ryupdm::check::Results for Rebuilds<'_> {
         src: &dyn crate::doc::source::Source,
         part: &Id,
         content: &str,
-    ) -> Result<std::collections::BTreeMap<String, String>> {
+    ) -> Result<ryupdm::check::Rebuilt> {
         if let Some(b) = self.session.caches().release_result(content) {
             return Ok(b.clone());
         }
@@ -753,15 +753,27 @@ impl ryupdm::check::Results for Rebuilds<'_> {
         // looked up and its source built, where a part rebuilt alone has
         // no children and every insert would fail.
         let built = self.session.rebuilt_as(project.part(part)?.clone())?;
-        let bodies: std::collections::BTreeMap<String, String> = built
-            .features
-            .iter()
-            .filter_map(|(fid, r)| Some((fid.to_string(), r.as_ref().ok()?.body()?.hash.clone())))
-            .collect();
-        self.session
-            .caches_mut()
-            .put_release_result(content.to_owned(), bodies.clone());
-        Ok(bodies)
+        let mut out = ryupdm::check::Rebuilt::default();
+        for (fid, r) in &built.features {
+            match r {
+                Ok(f) => {
+                    if let Some(b) = f.body() {
+                        out.bodies.insert(fid.to_string(), b.hash.clone());
+                    }
+                }
+                Err(e) => {
+                    out.failed.insert(fid.to_string(), e.message.clone());
+                }
+            }
+        }
+        // A failure may be mended outside the content (a dependency
+        // fetched), so it is tried again.
+        if out.failed.is_empty() {
+            self.session
+                .caches_mut()
+                .put_release_result(content.to_owned(), out.clone());
+        }
+        Ok(out)
     }
 }
 
@@ -1151,6 +1163,108 @@ pub(crate) mod tests {
             .filter(|f| f["code"] == "release_result_changed")
             .collect();
         assert!(changed.is_empty(), "{v}");
+    }
+
+    /// The `release_result_changed` findings of `p`, numbered, released as
+    /// A and committed: `edit` changes its record's text first.
+    fn results_of_a(
+        dir: &std::path::Path,
+        s: &mut Session,
+        edit: impl Fn(&str) -> String,
+    ) -> Vec<Value> {
+        git(dir, &["init", "-q", "-b", "main"]);
+        call(
+            s,
+            "props.set",
+            json!({"part": "p", "properties": {"number": "100"}}),
+        )
+        .unwrap();
+        propose(s).unwrap();
+        let record = dir.join("releases/p/A.json");
+        let text = std::fs::read_to_string(&record).unwrap();
+        std::fs::write(&record, edit(&text)).unwrap();
+        git(dir, &["add", "."]);
+        git(dir, &["commit", "-q", "-m", "release A"]);
+        s.reload().unwrap();
+        let v = call(s, "release.check", json!({"results": true})).unwrap();
+        let mut found = v["findings"].as_array().unwrap().clone();
+        found.retain(|f| f["code"] == "release_result_changed");
+        found
+    }
+
+    /// The record with the first of its results another hash.
+    fn another(text: &str) -> String {
+        let v: Value = serde_json::from_str(text).unwrap();
+        let hash = v["results"].as_object().unwrap().values().next().unwrap();
+        let hash = hash.as_str().unwrap();
+        text.replace(hash, &"0".repeat(hash.len()))
+    }
+
+    /// #2327: a released part's imported files and fonts are read at its
+    /// commit, so nothing changed is no finding, and a body that does
+    /// differ from its record is one.
+    #[test]
+    fn a_released_imports_results_are_its_records_until_a_body_differs() {
+        use crate::doc::import::Mode;
+        let bytes = crate::import::tests::occt("box_ap214.stp");
+        for mode in [Mode::Reference, Mode::Solid] {
+            let part = || {
+                crate::import::tests::with_import_as(&bytes, Some(("part 2", "part 2")), Some(mode))
+            };
+            let (dir, mut s) = part();
+            let found = results_of_a(dir.path(), &mut s, str::to_owned);
+            assert_eq!(found, Vec::<Value>::new(), "{mode:?}");
+            let (dir, mut s) = part();
+            let found = results_of_a(dir.path(), &mut s, another);
+            assert_eq!(found.len(), 1, "{mode:?}: {found:?}");
+            assert_eq!(found[0]["details"]["features"], json!(["i"]));
+            assert_eq!(found[0]["details"]["failed"], Value::Null);
+        }
+    }
+
+    /// #2327: text in one of the project's fonts, extruded.
+    #[test]
+    fn a_released_texts_font_is_read_at_its_commit() {
+        let (dir, _) = fresh();
+        let root = dir.path();
+        let font = ryu_draw::font::outline::Bundled::InterRegular.bytes();
+        let write = |path: &str, bytes: &[u8]| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        };
+        write("fonts/inter.ttf", font);
+        let sketch = json!({
+            "format": crate::doc::sketch::TEXT_FORMAT, "kind": "ryucad.feature",
+            "type": "sketch", "plane": "xy", "constraints": {},
+            "entities": {
+                "p1": {"type": "point", "m": [0, 0]},
+                "t1": {"type": "text", "text": "L", "height": "3 mm", "at": "p1",
+                       "font": {"file": "fonts/inter.ttf",
+                                "blake3": blake3::hash(font).to_hex().to_string()}}}});
+        let mut s = Session::open(root).unwrap();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        write(
+            "parts/p/features/t.json",
+            crate::doc::canonical::to_string(&sketch).as_bytes(),
+        );
+        let list = json!({"features": ["t"], "format": 1, "kind": "ryucad.part"});
+        write(
+            "parts/p/part.json",
+            crate::doc::canonical::to_string(&list).as_bytes(),
+        );
+        s.reload().unwrap();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "extrude", "id": "e", "sketch": "t",
+            "extent": {"type": "blind", "length": "1 mm"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            results_of_a(root, &mut s, str::to_owned),
+            Vec::<Value>::new()
+        );
     }
 
     #[test]
