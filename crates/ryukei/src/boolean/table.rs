@@ -120,6 +120,9 @@ pub(crate) struct Table {
     pub(crate) coincident: Vec<Coincidence>,
     /// The faces of each pair intersected, in pair order.
     pub(crate) pairs: Vec<(FaceRef, FaceRef)>,
+    /// Each vertex put on a face its tolerance may not reach: where it
+    /// bounds what is kept of that face, `build` widens it to.
+    pub(crate) off: Vec<(GvId, FaceRef)>,
     /// Built for one body's listed pairs (a self-union), not operands.
     pub(crate) one: bool,
 }
@@ -158,6 +161,9 @@ struct Touch {
     vertex: VertexRef,
     face: FaceRef,
     place: Place,
+    /// The vertex's distance from the face's surface: up to both their
+    /// tolerances, so it may pass the vertex's own.
+    off: f64,
 }
 
 /// Two stretches of one pair crossing: where the faces' surfaces touch
@@ -705,6 +711,16 @@ pub(crate) fn build_capped(
             }
         }
     }
+    // A touch allows the face's tolerance besides the vertex's, so a vertex
+    // may be on a face its own tolerance doesn't reach (#2314).
+    for t in &touches {
+        let g = vertex_gv[&t.vertex];
+        let v = &table.vertices[g];
+        let at = ops[t.vertex.op].vertices[t.vertex.vertex].point;
+        if t.off + v.point.distance(at) > v.tolerance {
+            table.off.push((g, t.face));
+        }
+    }
     for t in &touches {
         if let Place::OnEdge(e) = t.place {
             let c = edge_carrier[&EdgeRef {
@@ -1166,7 +1182,8 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
     let (vb, fb) = (&ops[v.op], &ops[f.op]);
     let x = &vb.vertices[v.vertex];
     let surface = &fb.surfaces[fb.faces[f.face].surface];
-    if surface.distance(x.point) > x.tolerance.get() + face_tolerance(fb, f.face) {
+    let off = surface.distance(x.point);
+    if off > x.tolerance.get() + face_tolerance(fb, f.face) {
         return Ok(None);
     }
     let (u, w) = surface.project(x.point).param;
@@ -1180,6 +1197,7 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
         vertex: v,
         face: f,
         place,
+        off,
     }))
 }
 
