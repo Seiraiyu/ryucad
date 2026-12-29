@@ -513,3 +513,27 @@ fn cones_mesh_within_the_planes_rounding_at_any_scale() {
         }
     }
 }
+
+/// Issue #1843: curved walls about as tall as the chord (a 10 µm raised
+/// logo on a 38 mm label) kept asking for samples on their long edges, and
+/// the mesher halved every segment of those edges each round: 50 samples
+/// became 3,841 to 10,241, and the plate's big planes took them all. The
+/// first three made 46,722, 145,074 and 70,702 triangles.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+fn walls_as_tall_as_the_chord_mesh_in_thousands() {
+    for (sides, height) in [(100, 1e-5), (20, 1e-5), (100, 6e-6), (10, 1e-5)] {
+        let body = ryukei_testkit::thin_walls::thin_walls(sides, height);
+        let work = ryukei::work::Work::unlimited();
+        let params = MeshParams::new(5e-6, 8f64.to_radians());
+        let m = ryukei::mesh::tessellate_with(&body, &params, &work).unwrap();
+        assert!(m.faults.is_empty(), "{sides} {height}: {:?}", m.faults);
+        check_mesh(&body, &m).unwrap();
+        let n = m.welded_triangles().count();
+        println!(
+            "{sides} sides {height} m: {n} triangles, {} units",
+            work.spent()
+        );
+        assert!(n <= 6_000, "{sides} sides, {height} m: {n} triangles");
+    }
+}
