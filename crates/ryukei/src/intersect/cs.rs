@@ -140,6 +140,7 @@ fn search(
                 t: [t, t],
                 simple: None,
                 tangent: None,
+                alone: false,
             });
         }
     }
@@ -342,6 +343,9 @@ struct Candidate {
     /// the surface: the parameter of the tangency, the one simple root of
     /// the derivative there.
     tangent: Option<f64>,
+    /// Found by the parts' own polynomials, where the whole piece's
+    /// rounding left the stretch undecided (#2343).
+    alone: bool,
 }
 
 /// Touching stretches made one.
@@ -420,6 +424,7 @@ impl Context<'_> {
                 t: piece.range,
                 simple: None,
                 tangent: None,
+                alone: false,
             });
             return Ok(());
         }
@@ -441,6 +446,7 @@ impl Context<'_> {
                     t: [t, t],
                     simple: None,
                     tangent: Some(t),
+                    alone: false,
                 });
             }
         }
@@ -455,6 +461,7 @@ impl Context<'_> {
                         t: [t, t],
                         simple: Some(rising),
                         tangent: None,
+                        alone: false,
                     });
                 }
                 Root::Unresolved { lo: l0, hi: h0 } => {
@@ -462,22 +469,52 @@ impl Context<'_> {
                     // what lies on a cone's other nappe (where `f`
                     // vanishes too); anything else is uncertain.
                     let mut budget = MAX_PARTS;
-                    let near = self
-                        .near_parts(
-                            &poly.part(l0, h0),
-                            &part(piece, l0, h0),
-                            [l0, h0],
-                            wd,
-                            &mut budget,
-                        )
-                        .ok_or(Failure::Uncertain)?;
+                    let found = self.near_parts(
+                        &poly.part(l0, h0),
+                        &part(piece, l0, h0),
+                        [l0, h0],
+                        wd,
+                        &mut budget,
+                    );
+                    // The whole piece's rounding may be what is uncertain,
+                    // not the curve: each part again by its own polynomial.
+                    let own = found.is_none().then(|| imp.coordinates(piece));
+                    let near = match (found, &own) {
+                        (Some(near), _) => near,
+                        (None, Some(own)) => {
+                            let zone = own.each_ref().map(|c| c.part(l0, h0));
+                            self.near_parts_alone(&zone, [l0, h0], &mut { MAX_PARTS })
+                                .ok_or(Failure::Uncertain)?
+                        }
+                        (None, None) => return Err(Failure::Uncertain),
+                    };
                     for [lo, hi] in merge_runs(near) {
+                        // One crossing, by its part's own polynomial, is a
+                        // simple root like any other, and placed as one.
+                        if let Some(own) = &own
+                            && let Some(rising) = self.one_crossing(chain, i, own, [lo, hi])
+                        {
+                            let t = self.polish([chain.param(i, lo), chain.param(i, hi)], rising);
+                            if !imp.beyond_apex(self.curve.point(t)) {
+                                out.push(Candidate {
+                                    t: [t, t],
+                                    simple: Some(rising),
+                                    tangent: None,
+                                    alone: true,
+                                });
+                            }
+                            continue;
+                        }
                         // A double root leaves a stretch rounding can't
                         // sign, but the derivative's root inside it is
                         // simple.
                         let pad = (hi - lo).max(width);
                         let (a, b) = ((lo - pad).max(0.0), (hi + pad).min(1.0));
-                        let slope = poly.part(a, b).deriv().roots(width / (b - a));
+                        let around = match &own {
+                            Some(own) => imp.composed(&own.each_ref().map(|c| c.part(a, b))),
+                            None => poly.part(a, b),
+                        };
+                        let slope = around.deriv().roots(width / (b - a));
                         let tangent = match slope[..] {
                             [Root::Simple { lo: l, hi: h, .. }] => {
                                 let s = a + (b - a) * (l + h) / 2.0;
@@ -489,6 +526,7 @@ impl Context<'_> {
                             t: [chain.param(i, lo), chain.param(i, hi)],
                             simple: None,
                             tangent,
+                            alone: own.is_some(),
                         });
                     }
                 }
@@ -506,8 +544,11 @@ impl Context<'_> {
         let mut out: Vec<Candidate> = Vec::with_capacity(found.len());
         for c in found {
             if let Some(last) = out.last_mut()
-                && (c.t[0] <= last.t[1] || self.gap_within(chain, [last.t[1], c.t[0]]))
+                && (c.t[0] <= last.t[1]
+                    || self.gap_within(chain, [last.t[1], c.t[0]])
+                    || ((last.alone || c.alone) && self.gap_alone(chain, [last.t[1], c.t[0]])))
             {
+                last.alone |= c.alone;
                 last.t[1] = last.t[1].max(c.t[1]);
                 last.simple = None;
                 last.tangent = last.tangent.or(c.tangent);
@@ -534,6 +575,22 @@ impl Context<'_> {
             let (poly, w) = self.imp.on_piece(piece);
             let wd = (0..self.imp.degree()).fold(1.0, |x, _| x * w);
             self.within(&poly.part(s0, s1), &part(piece, s0, s1), wd, &mut budget)
+        })
+    }
+
+    /// [`Context::gap_within`] by each part's own polynomial.
+    fn gap_alone(&self, chain: &Chain3, [a, b]: [f64; 2]) -> bool {
+        chain.pieces.iter().enumerate().all(|(i, piece)| {
+            let [p0, p1] = piece.range;
+            if p1 <= a || p0 >= b {
+                return true;
+            }
+            let (s0, s1) = (chain.local(i, a.max(p0)), chain.local(i, b.min(p1)));
+            if s1 <= s0 {
+                return true;
+            }
+            let own = self.imp.coordinates(piece).map(|c| c.part(s0, s1));
+            self.within_alone((chain, i), &own, [s0, s1], &mut { MAX_PARTS })
         })
     }
 
@@ -592,6 +649,118 @@ impl Context<'_> {
         let mut out = self.near_parts(&p0, &c0, [lo, mid], wd, budget)?;
         out.extend(self.near_parts(&p1, &c1, [mid, hi], wd, budget)?);
         Some(out)
+    }
+
+    /// [`Context::near_parts`] by each part's own polynomial, where the
+    /// whole piece's leaves one undecided. `f`'s coefficients over a piece
+    /// of length `L` are of the order of `L^d`, and so is their rounding:
+    /// beside a double root (a line through a cone's apex, or tangent to a
+    /// ball) a long edge's can neither sign `f` nor bound it within the
+    /// tolerance (#2343). The coordinates' rounding is only of the order
+    /// of `L`. So they are halved, in interval arithmetic, and `f` formed
+    /// from a part's own: every enclosure still holds the piece's exact
+    /// values, as the whole piece's does, and the tolerance rule is the
+    /// same bound. A part where `f` has one certified sign holds no root,
+    /// the rule [`Bernstein::roots`] leaves parts out by.
+    fn near_parts_alone(
+        &self,
+        own: &[Bernstein; 4],
+        [lo, hi]: [f64; 2],
+        budget: &mut u32,
+    ) -> Option<Vec<[f64; 2]>> {
+        self.meter.charge(1).ok()?;
+        let (f, local, distance) = self.bound_alone(own)?;
+        if self.imp.box_beyond_apex(local) {
+            return Some(Vec::new());
+        }
+        if distance <= self.tolerance {
+            return Some(vec![[lo, hi]]);
+        }
+        if f.sign().is_some_and(|s| s != Sign::Zero) {
+            return Some(Vec::new());
+        }
+        *budget = budget.checked_sub(2)?;
+        let mid = (lo + hi) / 2.0;
+        let halves = own.each_ref().map(|c| c.split(0.5));
+        let mut out =
+            self.near_parts_alone(&halves.each_ref().map(|h| h.0.clone()), [lo, mid], budget)?;
+        out.extend(self.near_parts_alone(&halves.map(|h| h.1), [mid, hi], budget)?);
+        Some(out)
+    }
+
+    /// Whether `f` has exactly one root over `[lo, hi]` of piece `i`, a
+    /// simple one, and rises there: its derivative there has one certified
+    /// sign, and `f` opposite certified signs at the ends.
+    fn one_crossing(
+        &self,
+        chain: &Chain3,
+        i: usize,
+        own: &[Bernstein; 4],
+        [lo, hi]: [f64; 2],
+    ) -> Option<bool> {
+        let poly = self.imp.composed(&own.each_ref().map(|c| c.part(lo, hi)));
+        let slope = poly.deriv().range().sign()?;
+        let end = |s: f64| {
+            let q = self.curve.point(chain.param(i, s));
+            self.imp.value_at(q).sign()
+        };
+        match (slope, end(lo)?, end(hi)?) {
+            (Sign::Positive, Sign::Negative, Sign::Positive) => Some(true),
+            (Sign::Negative, Sign::Positive, Sign::Negative) => Some(false),
+            _ => None,
+        }
+    }
+
+    /// `W^d f` over a part of a piece given by its coordinates, its local
+    /// box, and a bound on its distance from the surface.
+    fn bound_alone(&self, own: &[Bernstein; 4]) -> Option<(Interval, [Interval; 3], f64)> {
+        let [x, y, z, w] = own;
+        // The hull of the part's control points.
+        let over = |c: &Bernstein| -> Option<Interval> {
+            c.coefficients()
+                .iter()
+                .zip(w.coefficients())
+                .map(|(&a, &b)| a.checked_div(b))
+                .reduce(|a, b| Some(a?.hull(b?)))?
+        };
+        let local = [over(x)?, over(y)?, over(z)?];
+        let f = self.imp.composed(own).range();
+        let w_min = w.range().lo();
+        let wd = (0..self.imp.degree()).fold(1.0, |a: f64, _| (a * w_min).next_down());
+        (wd > 0.0).then(|| {
+            let f_max = (f.mag() / wd).next_up();
+            (f, local, self.imp.distance_bound(f_max, local))
+        })
+    }
+
+    /// [`Context::within`] by each part's own polynomial, the part of
+    /// piece `i` over `[lo, hi]`.
+    fn within_alone(
+        &self,
+        (chain, i): (&Chain3, usize),
+        own: &[Bernstein; 4],
+        [lo, hi]: [f64; 2],
+        budget: &mut u32,
+    ) -> bool {
+        if self.meter.charge(1).is_err() {
+            return false;
+        }
+        if self
+            .bound_alone(own)
+            .is_some_and(|(_, _, d)| d <= self.tolerance)
+        {
+            return true;
+        }
+        let mid = (lo + hi) / 2.0;
+        let at = self.curve.point(chain.param(i, mid));
+        if *budget < 2 || self.surface.distance(at) > 2.0 * self.tolerance {
+            return false;
+        }
+        *budget -= 2;
+        let halves = own.each_ref().map(|c| c.split(0.5));
+        let first = halves.each_ref().map(|h| h.0.clone());
+        self.within_alone((chain, i), &first, [lo, mid], budget)
+            && self.within_alone((chain, i), &halves.map(|h| h.1), [mid, hi], budget)
     }
 
     /// A simple root's bracket `[a, b]` narrowed by bisection on the
@@ -792,6 +961,152 @@ mod tests {
     }
 
     use Side::{Beyond, Negative, Positive};
+
+    /// #2343: a long edge through a cone's apex, along the axis, leaning
+    /// or beside it, and one tangent to a ball, a cylinder or a torus: its
+    /// polynomial's rounding left the tip uncertain from a quarter of a
+    /// metre each side. One contact, where the short edge's is, with the
+    /// same sides.
+    #[test]
+    fn a_long_line_touches_as_a_short_one_does() {
+        let halves = [
+            0.05, 0.1, 0.2, 0.25, 0.3, 0.5, 1.0, 2.0, 10.0, 50.0, 200.0, 499.0,
+        ];
+        let mut cases: Vec<(String, Surface, Point3, Vector3, Side, Side)> = Vec::new();
+        let up = |lean: f64| Vector3::new(0.0, crate::math::sin(lean), crate::math::cos(lean));
+        for (r, h) in [
+            (0.001, 0.002),
+            (0.01, 0.005),
+            (0.01, 0.02),
+            (0.01, 0.1),
+            (0.1, 0.2),
+        ] {
+            let slant = crate::math::hypot(r, h);
+            let half = crate::math::atan2(r, h);
+            // Its apex at the origin, opening down.
+            let down = Frame::new(
+                Point3::new(0.0, 0.0, -h),
+                Vector3::new(0.0, 0.0, -1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let cone = Surface::Cone(Cone::new(down, r, half).unwrap());
+            assert!(cone.distance(Point3::ORIGIN) <= 1e-15 * slant.max(1.0));
+            for lean in [0.0, 1e-9, 1e-6, 0.3 * half, 0.9 * half] {
+                cases.push((
+                    format!("cone {r} {h} leaning {lean}"),
+                    cone.clone(),
+                    Point3::ORIGIN,
+                    up(lean),
+                    Negative,
+                    Positive,
+                ));
+            }
+            // Past the ruling it only touches the tip.
+            cases.push((
+                format!("cone {r} {h} touched"),
+                cone,
+                Point3::ORIGIN,
+                up(half + 0.5 * (PI / 2.0 - half)),
+                Positive,
+                Positive,
+            ));
+        }
+        for r in [0.001, 0.01, 0.1] {
+            let at = Point3::new(r, 0.0, 0.0);
+            for (name, s) in [
+                (
+                    "ball",
+                    Surface::Sphere(Sphere::new(Frame::WORLD, r).unwrap()),
+                ),
+                (
+                    "torus",
+                    Surface::Torus(Torus::new(Frame::WORLD, 0.75 * r, 0.25 * r).unwrap()),
+                ),
+            ] {
+                cases.push((format!("{name} {r}"), s, at, up(0.0), Positive, Positive));
+            }
+            let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, r).unwrap());
+            cases.push((
+                format!("cylinder {r}"),
+                s,
+                at,
+                up(PI / 2.0),
+                Positive,
+                Positive,
+            ));
+        }
+        // One contact, all of it within the tolerance of the surface (a
+        // graze is placed no better than that), and with the short line's
+        // sides.
+        let on = |s: &Surface, p: Point3| s.distance(p) <= TOL * 1.05;
+        let mut wrong = Vec::new();
+        for (name, s, at, d, before, after) in &cases {
+            for h in halves {
+                let l = Curve::Line(Line::new(*at + *d * -h, *d).unwrap());
+                let found = curve_surface(&l, [0.0, 2.0 * h], s, TOL);
+                let right = match found.as_deref() {
+                    Ok(
+                        [
+                            CurveHit::Point {
+                                point,
+                                before: b,
+                                after: a,
+                                ..
+                            },
+                        ],
+                    ) => on(s, *point) && point.distance(*at) <= 1e-4 && (b, a) == (before, after),
+                    _ => false,
+                };
+                if !right {
+                    wrong.push(format!("{name}, {h} m each side: {found:?}"));
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// #2343: beside the axis a long line crosses the cone just below its
+    /// tip. Its place is held along the line, not only to the surface: a
+    /// contact placed within the tolerance of a slim cone can be forty
+    /// tolerances along the line from the crossing, and the cut is lost.
+    #[test]
+    fn a_long_line_beside_a_cones_axis_crosses_where_a_short_one_does() {
+        let mut wrong = Vec::new();
+        for (r, h) in [(0.001, 0.1), (0.01, 0.1), (0.01, 0.02), (0.01, 0.005)] {
+            let down = Frame::new(
+                Point3::new(0.0, 0.0, -h),
+                Vector3::new(0.0, 0.0, -1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let cone = Surface::Cone(Cone::new(down, r, crate::math::atan2(r, h)).unwrap());
+            for off in [3e-8, 1e-7, 1e-6, 1e-5, 1e-4] {
+                for l in [0.1, 0.2, 0.5, 1.0, 2.0, 10.0, 50.0, 100.0, 249.0, 499.0] {
+                    let up = Vector3::new(0.0, 0.0, 1.0);
+                    let line = Curve::Line(Line::new(Point3::new(off, 0.0, -l), up).unwrap());
+                    let found = curve_surface(&line, [0.0, 2.0 * l], &cone, TOL);
+                    let right = matches!(found.as_deref(), Ok([CurveHit::Point {
+                        point, before: Negative, after: Positive, ..
+                    }]) if (point.z + off * h / r).abs() <= TOL);
+                    if !right {
+                        wrong.push(format!("{r} {h} off {off}, {l} m each side: {found:?}"));
+                    }
+                }
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} wrong:\n{}",
+            wrong.len(),
+            wrong.join("\n")
+        );
+    }
 
     #[test]
     fn a_line_through_a_sphere() {
