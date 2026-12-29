@@ -1880,8 +1880,8 @@ pub fn waive_import(
     // (#1918).
     let swapped = {
         let p = session.project();
-        let now = crate::import::carried::footprints(p, &p.boards[&id]);
-        crate::import::carried::swapped(&carried, rec.footprints.as_ref(), &now)
+        let now = crate::import::carried::parts_now(p, &p.boards[&id]);
+        crate::import::carried::swapped(&carried, rec.footprints.as_ref(), &now, &list)
     };
     crate::import::carried::mark_with(&carried, &swapped, &mut list);
     let (mut waived, mut skipped) = (Vec::new(), Vec::new());

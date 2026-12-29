@@ -977,11 +977,11 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
     // cleared, and the findings new since the import; `ok` doesn't judge
     // them (DRC does).
     if let Some(carried) = &r.findings {
-        let mut parts = super::carried::Footprints::new();
+        let mut parts = super::carried::PartsNow::new();
         for b in now.boards.values() {
-            parts.extend(super::carried::footprints(now, b));
+            parts.extend(super::carried::parts_now(now, b));
         }
-        let swapped = super::carried::swapped(carried, r.footprints.as_ref(), &parts);
+        let swapped = super::carried::swapped(carried, r.footprints.as_ref(), &parts, &here_all);
         super::carried::mark_with(carried, &swapped, &mut here_all);
         let ids = |pred: &dyn Fn(&crate::board::drc::Finding) -> bool| -> Vec<String> {
             let mut v: Vec<String> = here_all
