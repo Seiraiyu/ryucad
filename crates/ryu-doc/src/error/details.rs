@@ -500,6 +500,7 @@ details! {
         key("part", Str, "The part it is on."),
         key("value", Any, "The value given."),
         key("missing", Any, "What is missing."),
+        key("parts", Arr, "The parts still setting it, when its declaration can't be removed."),
     ],
     ProfileInvalid => [
         key("entities", Arr, "The sketch entities at fault."),
