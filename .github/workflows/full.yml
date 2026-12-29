@@ -241,6 +241,9 @@ jobs:
         run: cargo test -p ryukei --release --test work -- --nocapture
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test silhouettes
+      # Cuts along a cone's axis, minutes in debug (#2293).
+      - if: matrix.part == 1
+        run: cargo test -p ryukei --release --test sections
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test projection_props -- --nocapture
       # The cusp and silhouette-end regression test (release only).
