@@ -19,6 +19,7 @@ use ryukei::work::Work;
 use ryukei_testkit::Lcg;
 use ryukei_testkit::offset_bytes::{Op, offset_case};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 /// The distance from `q` to `b`'s boundary: each face's nearest point
@@ -69,6 +70,17 @@ const KNOWN_SLOW: &[u64] = &[3, 14];
 /// How long a case may run before it is cancelled.
 const DEADLINE: Duration = Duration::from_secs(120);
 
+/// Held whole by [`offsets_lie_at_their_distance`] and shared by this
+/// file's other tests, so nothing here runs beside the timed seeds
+/// (#1980: seed 36 took 243 s in a gate beside them). A test that panics
+/// doesn't fail the rest: the lock guards no data.
+static ALONE: RwLock<()> = RwLock::new(());
+
+/// This test's share of [`ALONE`].
+fn beside_the_untimed() -> RwLockReadGuard<'static, ()> {
+    ALONE.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// `f` under a cancel set at [`DEADLINE`], on a pool of its own, so the
 /// clock doesn't count waiting for other tests. This file's tests run at
 /// once, and on the shared pool a case's jobs wait until a worker has
@@ -104,6 +116,7 @@ fn a_case_runs_on_its_own_pool() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn offsets_lie_at_their_distance() {
+    let _alone = ALONE.write().unwrap_or_else(PoisonError::into_inner);
     let mut rng = Lcg::new(0x14d);
     let (mut built, mut refused) = (0, 0);
     let mut slow = Vec::new();
@@ -179,6 +192,7 @@ fn offsets_lie_at_their_distance() {
 fn spline_rings_shrunk_past_their_corners() {
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::rings::{Ring, ring};
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x1a21);
     for seed in 0..12u64 {
         let r = Ring {
@@ -231,6 +245,7 @@ fn spline_cylinders_past_their_radius() {
     use ryukei::geom::Rigid;
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::prisms::{grown_volume, spline_cylinder};
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x29a1);
     for seed in 0..6u64 {
         let r = rng.next_f64(0.03, 0.3);
@@ -283,6 +298,7 @@ fn spline_cylinders_past_their_radius() {
 fn spline_domes_through_their_pole() {
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::domes::{dome, dome_grown, dome_shrunk};
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x29b1);
     for seed in 0..4u64 {
         let r = rng.next_f64(0.1, 0.5);
@@ -331,6 +347,7 @@ fn spline_domes_through_their_pole() {
 fn spline_rimmed_cylinders_against_their_twins() {
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::domes::rimmed_cylinder;
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x29b2);
     for seed in 0..3u64 {
         let r = rng.next_f64(0.2, 0.5);
