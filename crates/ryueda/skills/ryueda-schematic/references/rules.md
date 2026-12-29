@@ -64,6 +64,8 @@ ryueda lint --explain org:active_low
 
 A mandatory rule (or one the organisation's `style.json` locks with `lint.rules.org:<id>`) keeps the organisation's severity and weight. A project's `lint.json` setting it is refused with `style_locked`. Otherwise `lint configure --weight org:<id>=5` and `--severity` tune any rule by its full ID.
 
+A rule whose `select` is a thing on a board (`part`, `pad`, `track`, `via`, `pour`, `net` with a board's requirement, `silk`) judges the boards instead: see the board skill's [board lint](../../ryueda-board/references/board-lint.md).
+
 ## Testing a rule
 
 Give a rule cases: each is a project under `rules/<id>.test/<case>/` with an `expect.json` listing the findings it should give.
