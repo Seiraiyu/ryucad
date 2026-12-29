@@ -447,14 +447,34 @@ impl<'a> FaceGeom<'a> {
                         {
                             return true;
                         }
-                        // A vertex on a row whose edge stops short of it,
-                        // inside the vertex's tolerance: a ruling that starts
-                        // a resolution from its cone's apex.
-                        let end = g.invert(b.curves[edge.curve].point(t)).0;
-                        g.pole(end).is_none() && g.on_row(b, v, end) != end
+                        g.short(b, v, b.curves[edge.curve].point(t))
                     })
             });
         (moved || rows).then_some(g)
+    }
+
+    /// Whether an edge that ends at vertex `v`, its curve's end at `end`,
+    /// stops short of a collapsed row the vertex's tolerance reaches: a
+    /// ruling that starts a resolution from its cone's apex (#2311).
+    fn short(&self, b: &Body, v: crate::topo::VertexId, end: Point3) -> bool {
+        let uv = self.invert(end).0;
+        self.pole(uv).is_none() && self.on_row(b, v, uv) != uv
+    }
+
+    /// [`Self::reseamed`], only for a face an edge of which stops short of
+    /// a collapsed row ([`Self::short`]).
+    pub(crate) fn reseamed_if_short(&self, b: &Body) -> Option<Self> {
+        let g = self.reseamed(b)?;
+        b.face_loops(self.face)
+            .flat_map(|l| b.loop_fins(l))
+            .any(|fin| {
+                let e = &b.edges[b.fins[fin].edge];
+                let [t0, t1] = e.interval;
+                [(e.start, t0), (e.end, t1)]
+                    .into_iter()
+                    .any(|(v, t)| g.short(b, v, b.curves[e.curve].point(t)))
+            })
+            .then_some(g)
     }
 
     /// The parameters `uv` of vertex `v`, on the collapsed row its point
@@ -463,7 +483,9 @@ impl<'a> FaceGeom<'a> {
     /// its tolerance of its true place: a vertex sewing left a few microns
     /// off a sphere's pole, the corner where its loop passes through the
     /// pole, is that pole, and a loop through it doesn't wind round it
-    /// (issue #348).
+    /// (issue #348). So is one whose tolerance reaches the whole circle
+    /// round a cone there, however far down a slim cone from its apex
+    /// that is: which way round the vertex lies means nothing (#2311).
     pub(crate) fn on_row(&self, b: &Body, v: crate::topo::VertexId, uv: Point2) -> Point2 {
         if !self.tube_rows {
             return uv;
@@ -478,12 +500,25 @@ impl<'a> FaceGeom<'a> {
                 let mut x = [uv.x, uv.y];
                 x[k] = self.domain[k][end];
                 let row = self.surface.point(x[0], x[1]);
-                if row.distance(vertex.point) <= reach {
+                if row.distance(vertex.point) <= reach || self.around(vertex.point, uv, k) <= reach
+                {
                     return Point2::new(x[0], x[1]);
                 }
             }
         }
         uv
+    }
+
+    /// The farthest point of a cone's circle through `uv` from `p`, where
+    /// the direction `k` runs along the cone's rulings; past any
+    /// tolerance on other surfaces, whose poles their own points tell.
+    fn around(&self, p: Point3, uv: Point2, k: usize) -> f64 {
+        let (Surface::Cone(_), Some(f), V) = (self.surface, self.surface.frame(), k) else {
+            return f64::INFINITY;
+        };
+        let centre = f.origin() + f.z().get() * uv.y;
+        let radius = self.surface.point(uv.x, uv.y).distance(centre);
+        p.distance(centre) + radius
     }
 
     /// `uv`, the parameters of vertex `v` at an end of one of its edges,

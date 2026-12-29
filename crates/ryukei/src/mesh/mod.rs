@@ -287,6 +287,32 @@ pub(crate) fn tessellate_faces_in(
     .map(|(mesh, _)| mesh)
 }
 
+/// Whether each of `faces` meshes on its own, in the order given, by
+/// the rounds and second tries the body's mesh gives it, in at most
+/// [`FACE_TRIANGLES`] triangles a face. For a boolean that must not give
+/// a face no display can draw (#2311).
+pub(crate) fn faces_mesh_in(
+    body: &Body,
+    faces: &[FaceId],
+    params: &MeshParams,
+    m: &Meter,
+) -> Result<Vec<bool>, Error> {
+    let params = MeshParams {
+        max_triangles: FACE_TRIANGLES * faces.len() as u64,
+        ..*params
+    };
+    let (mesh, _) = tessellate_on(body, &params, Some(faces), [ROUNDS, LOCAL_ROUNDS], m)?;
+    Ok(faces
+        .iter()
+        .map(|&f| mesh.faults.iter().all(|x| x.face != f))
+        .collect())
+}
+
+/// The triangles [`faces_mesh_in`] allows a face. One that meshes takes
+/// about ten thousand; one that never settles is halved into millions,
+/// gigabytes and many seconds, which this ends.
+const FACE_TRIANGLES: u64 = 1 << 17;
+
 /// The rounds of boundary requests [`tessellate_faces_in`] allows: three
 /// past the first halving all along. Three left 160 pairs of two
 /// Switchwire bodies unchecked (faces still asking at a 0.3 mm chord),
@@ -381,6 +407,9 @@ fn tessellate_on(
     // have begun: they run once.
     let mut saved: Option<Saved<'_>> = None;
     let mut tried = local == 0;
+    // Faces given their second try early, on trial, each with the geometry
+    // it had.
+    let mut trial: Vec<(FaceId, Option<FaceGeom>)> = Vec::new();
     while round <= last {
         if m.halted() {
             return Err(Error::Cancelled);
@@ -493,6 +522,21 @@ fn tessellate_on(
             {
                 break;
             }
+            // Still asking for samples along a ruling that stops short of
+            // its cone's tip, a face would be halved to millions of
+            // triangles: it takes its second try first (#2311).
+            let asking: Vec<FaceId> = todo
+                .iter()
+                .copied()
+                .filter(|f| {
+                    local == LOCAL_ROUNDS
+                        && trial.is_empty()
+                        && !reseamed[f.index()]
+                        && work[f.index()]
+                            .as_ref()
+                            .is_some_and(|w| w.fault.is_none() && !w.requests.is_empty())
+                })
+                .collect();
             for (k, x) in s.samples {
                 samples[k] = x;
             }
@@ -505,6 +549,27 @@ fn tessellate_on(
             (round, last, todo) = (s.round, s.last, s.todo);
             (requests, moved) = (s.requests, s.moved);
             (extras, split, reseamed) = (s.extras, s.split, s.reseamed);
+            // Where that didn't settle either, they go on as if it had not
+            // been tried.
+            let back = std::mem::take(&mut trial);
+            for (f, g) in back {
+                reseamed[f.index()] = false;
+                geoms[f.index()] = g;
+                moved.extend(face_edges(body, f));
+            }
+            for f in asking {
+                let Some(g) = geoms[f.index()]
+                    .as_ref()
+                    .and_then(|g| g.reseamed_if_short(body))
+                else {
+                    continue;
+                };
+                reseamed[f.index()] = true;
+                trial.push((f, geoms[f.index()].replace(g)));
+                moved.extend(face_edges(body, f));
+                // Its local rounds are begun again.
+                tried = false;
+            }
         } else if settled || round == last {
             break;
         }
@@ -607,6 +672,12 @@ fn tessellate_on(
         &work,
         weld.as_deref().map(|w| &w[..]),
     ))
+}
+
+/// The edges of `f`'s loops.
+fn face_edges(body: &Body, f: FaceId) -> impl Iterator<Item = EdgeId> + '_ {
+    body.face_loops(f)
+        .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge))
 }
 
 /// The body's vertices that coincide, within [`crate::tol::LINEAR_RESOLUTION`],
