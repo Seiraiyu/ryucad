@@ -62,7 +62,7 @@ ryueda board lint configure --project --not-mandatory pcb_decap_far
 
 - `--project` sets every board of the project (`lint.json`); `--org` sets the organisation's library (`style.json`) for every project that names it as `schematic.style_from`. The nearest wins: the board, then the project, then the organisation, each layer's scoped preferences before its plain ones.
 - `ryueda style lock lint.board.weights.CODE`, in the organisation's library, keeps its value: a board or project that sets it is refused with `style_locked`.
-- A `--mandatory` rule's findings are DRC errors as well (`lint_mandatory`): `board drc`, `check` and `board export` fail until they are mended or waived. Lower layers can't change its weight or severity, but can still change its thresholds.
+- A `--mandatory` rule's findings are DRC errors as well (`lint_mandatory`): `board drc`, `check` and `board export` fail until they are mended or waived. Lower layers can't change its weight, severity or thresholds, by scope or otherwise: that is `style_locked`. The layer that makes it mandatory can still set thresholds by scope.
 - A pour's narrow necks are only looked for by `board lint`, so a mandatory `pcb_plane_fragmented` doesn't count them.
 
 ## Your own rules

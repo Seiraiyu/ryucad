@@ -7,8 +7,9 @@
 //! value is, first to last: the organisation's where it locks the setting;
 //! the board's scoped ones by priority, then its own; the project's
 //! likewise; the organisation's; the rule's default. A rule a layer calls
-//! mandatory keeps that layer's weight and severity: those of the layers
-//! below aren't read.
+//! mandatory is that layer's whole: the weights, severities and thresholds
+//! of the layers below aren't read, since a threshold loosened far enough
+//! is the rule off.
 //!
 //! A scope the rule can't follow is a fault, never ignored: every rule says
 //! what it is about ([`Subject`]), and a query may ask only what that knows.
@@ -423,14 +424,11 @@ impl Lints {
         &self.layers[l as usize]
     }
 
-    /// Whether the organisation locks a setting, or the layer that keeps a
-    /// rule's weight and severity by calling it mandatory.
+    /// The layer whose word on a setting is the last: the organisation where
+    /// it locks it, or the one that calls the rule mandatory.
     fn held_by(&self, code: &str, s: Setting) -> Option<Layer> {
         if !self.locks.is_empty() && self.locks.contains(&s.lock(code)) {
             return Some(Layer::Org);
-        }
-        if matches!(s, Setting::Param(_)) {
-            return None;
         }
         self.mandatory(code)
     }
@@ -677,7 +675,7 @@ impl Lints {
         Some((
             format!("lint.board.mandatory.{code}"),
             format!(
-                "{who} makes {code} mandatory: its weight and severity are {who}'s, and a finding is waived in rules.json"
+                "{who} makes {code} mandatory: its weight, severity and thresholds are {who}'s, and a finding is waived in rules.json"
             ),
         ))
     }
@@ -1150,6 +1148,13 @@ mod tests {
     }
 
     /// A rule's subjects are said, or it is one of the whole-board rules.
+    fn net(n: &'static str) -> Facts<'static> {
+        Facts {
+            net: Some(n),
+            ..Facts::default()
+        }
+    }
+
     #[test]
     fn every_rule_says_what_it_is_about() {
         let whole: Vec<&str> = (RULES.iter())
@@ -1344,10 +1349,6 @@ mod tests {
                 "other": {"priority": 3, "rule": "pcb_bends", "scope": {"net": "AB"}, "weight": 99}});
             v
         };
-        let net = |n: &'static str| Facts {
-            net: Some(n),
-            ..Facts::default()
-        };
         let read = |l: &Lints, n: &'static str| {
             let (w, p) = (l.weight("pcb_jog"), l.param("pcb_jog", "jog_max_nm"));
             let (w, p) = (*w.of(&net(n)), *p.of(&net(n)));
@@ -1428,10 +1429,12 @@ mod tests {
                 ]
             );
         }
-        // Mandatory holds the weight and the severity, not the threshold.
+        // Mandatory holds the threshold as it does the weight and severity.
         let l = layers(
             set.clone(),
-            json!({"mandatory": ["pcb_jog"], "weights": {"pcb_jog": 7}}),
+            json!({"mandatory": ["pcb_jog"], "weights": {"pcb_jog": 7},
+                "scoped": {"p": {"priority": 1, "rule": "pcb_jog", "scope": {"net": "B"},
+                                 "params": {"jog_max_nm": 5}}}}),
             json!({}),
             &[],
         );
@@ -1439,11 +1442,28 @@ mod tests {
         let said: Vec<String> = l.broken(Layer::Board).into_iter().map(|x| x.0).collect();
         assert_eq!(
             said,
-            ["/weights/pcb_jog", "/severity/pcb_jog", "/scoped/s/weight"]
+            [
+                "/weights/pcb_jog",
+                "/severity/pcb_jog",
+                "/params/pcb_jog/jog_max_nm",
+                "/scoped/s/weight",
+                "/scoped/s/params/jog_max_nm",
+            ]
         );
         assert_eq!(l.weight("pcb_jog").whole().value, 7);
         assert_eq!(l.severity("pcb_jog").whole().value, Severity::Warning);
-        assert_eq!(l.param("pcb_jog", "jog_max_nm").whole().value, 1);
+        // The project's own scopes still tune it; the board's don't.
+        let jog = l.param("pcb_jog", "jog_max_nm");
+        let default = rule("pcb_jog")
+            .unwrap()
+            .param("jog_max_nm")
+            .unwrap()
+            .default;
+        assert_eq!(jog.whole().value, default);
+        assert_eq!(
+            (jog.of(&net("A")).value, jog.of(&net("B")).value),
+            (default, 5)
+        );
         assert_eq!(l.mandatories(), [(Code::PcbJog, Layer::Project)]);
         assert!(lock_ok("weights.pcb_jog") && lock_ok("params.pcb_jog.jog_max_nm"));
         for no in [

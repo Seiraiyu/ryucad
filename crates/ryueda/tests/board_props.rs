@@ -4565,7 +4565,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     "points": [[14_775_000, 12_300_000], [16_500_000, 12_800_000]]})
             } else {
                 // From C5's pad to C6's, the long way.
-                let wide = [250_000, 6 * MM][at(2, r)];
+                let wide = [250_000, 14 * MM][at(2, r)];
                 let mut points = vec![[21_625_000, 7_300_000], [21_625_000, MM]];
                 // In teeth, sometimes.
                 if at(2, r) == 0 {
@@ -4586,11 +4586,17 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     let mut v = bare(files, &net);
                     v["impedance"] = json!("50 Ohm");
                     put(files, net, "ryueda.net", v);
-                    // Over a dielectric with an εr: with none, no model asks.
+                    // Over 0.5 mm of dielectric with an εr: with none, no
+                    // model asks, and one holds to 20 times its height.
                     let board = format!("{b}/board.json");
                     let mut v = bare(files, &board);
                     let st = ryueda::board::stackup::even(&ryueda::board::preset::JLC_2L, 4);
                     v["stackup"] = serde_json::to_value(st.unwrap()).unwrap();
+                    for l in v["stackup"]["layers"].as_array_mut().unwrap() {
+                        if l["kind"] == "dielectric" {
+                            l["er_ppm"] = json!(4_400_000);
+                        }
+                    }
                     put(files, board, "ryueda.board", v);
                 }
                 json!({"layer": "top", "net": "comp",

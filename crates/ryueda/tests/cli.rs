@@ -34830,6 +34830,79 @@ fn an_organisation_and_mandatory_rules_hold_board_lint() {
         r#"{"kind": "ryueda.lint", "format": 1}"#,
     );
 
+    // Mandatory for the organisation: a project or a board can't switch it
+    // off, nor weigh it, nor loosen it, by scope or for the whole.
+    configure(&["--org", "--mandatory", "pcb_decap_far"]);
+    let drcs = |v: &Value| {
+        (v["details"]["report"]["findings"].as_array().into_iter())
+            .flatten()
+            .filter(|f| f["code"] == "lint_mandatory")
+            .map(|f| (f["refs"].clone(), f["severity"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let said = drcs(&p.fails(&["board", "drc", id], "check_failed", 1));
+    assert_eq!(said.len(), 1, "C1's");
+    let all = r#"{"part": "C*"}"#;
+    let far = ["--param", "pcb_decap_far.loop_max=100mm"];
+    for (layer, set) in [
+        (&["--project"][..], far),
+        (&[id], far),
+        (&["--project", "--id", "a", "--scope", all], far),
+        (&[id, "--id", "a", "--scope", all], far),
+        (&["--project"], ["--weight", "pcb_decap_far=1"]),
+        (&[id], ["--severity", "pcb_decap_far=off"]),
+    ] {
+        let e = p.fails(
+            &[&["board", "lint", "configure"], layer, &set].concat(),
+            "style_locked",
+            1,
+        );
+        assert_eq!(
+            e["details"]["lock"], "lint.board.mandatory.pcb_decap_far",
+            "{e}"
+        );
+    }
+    // Written by hand it is ignored, and said.
+    let far = r#""params": {"pcb_decap_far": {"loop_max_nm": 100000000}}"#;
+    let off = r#""severity": {"pcb_decap_far": "off"}"#;
+    let scope = format!(
+        r#""scoped": {{"a": {{"priority": 1, "rule": "pcb_decap_far", "scope": {all},
+            "params": {{"loop_max_nm": 100000000}}, "severity": "off"}}}}"#
+    );
+    let own = format!("board/boards/{id}/lint.json");
+    let had = std::fs::read_to_string(p.tops()[0].join("board/lint.json")).ok();
+    for (path, head, tail) in [
+        (
+            "board/lint.json",
+            r#"{"kind": "ryueda.lint", "format": 2, "board": {"#,
+            "}}",
+        ),
+        (
+            own.as_str(),
+            r#"{"kind": "ryueda.board-lint", "format": 2, "#,
+            "}",
+        ),
+    ] {
+        p.write(path, &format!("{head}{far}, {off}, {scope}{tail}"));
+        let d = p.fails(&["board", "drc", id], "check_failed", 1);
+        assert_eq!(drcs(&d), said, "{path}");
+        let c = p.check_fails(&["check"]);
+        let locked: std::collections::BTreeSet<&str> = (c["faults"].as_array().unwrap())
+            .iter()
+            .filter(|f| f["code"] == "style_locked")
+            .map(|f| f["details"]["pointer"].as_str().unwrap())
+            .collect();
+        assert_eq!(locked.len(), 4, "{path}: {c}");
+        assert!(c.to_string().contains("lint_mandatory"), "{c}");
+        for t in p.tops() {
+            std::fs::remove_file(t.join(path)).unwrap();
+        }
+    }
+    if let Some(had) = had {
+        p.write("board/lint.json", &had);
+    }
+    configure(&["--org", "--not-mandatory", "pcb_decap_far"]);
+
     // Mandatory: with C1's loop allowed, nothing yet.
     let clean = p.ok(&["board", "drc", id]);
     assert_eq!(clean["errors"], 0, "{clean}");
