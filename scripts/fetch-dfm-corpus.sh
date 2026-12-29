@@ -67,7 +67,7 @@ grep -E '^(fetch|commit) ' "$list" | while read -r kind name repo commit board l
         echo "fetching $name ($repo at $commit)"
         rm -rf "$src"
         mkdir -p "$src"
-        curl -fsSL -o "$src.tar.gz.part" "https://github.com/$repo/archive/$commit.tar.gz"
+        curl -fsSL --retry 3 --retry-all-errors -o "$src.tar.gz.part" "https://github.com/$repo/archive/$commit.tar.gz"
         tar -xzf "$src.tar.gz.part" -C "$src" --strip-components=1
         rm -f "$src.tar.gz.part"
         if [ ! -f "$pcb" ]; then

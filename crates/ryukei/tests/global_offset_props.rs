@@ -19,6 +19,7 @@ use ryukei::work::Work;
 use ryukei_testkit::Lcg;
 use ryukei_testkit::offset_bytes::{Op, offset_case};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 /// The distance from `q` to `b`'s boundary: each face's nearest point
@@ -64,15 +65,36 @@ fn boundary_distance(b: &Body, q: Point3) -> f64 {
 /// E5-2650 and an AMD Opteron 6380 (120.6 and 138.6 s), so it stays
 /// listed; `offsets.rs`' `a_closing_edge_on_a_spline_offset_traces_quickly`
 /// bounds it in work units instead.
-/// Seed 18 (#1980): 4 to 40 s on macOS and ARM runners, 161 s on a
-/// Windows runner (v0.13.0's gate, release 13).
-const KNOWN_SLOW: &[u64] = &[3, 14, 18];
+/// Seed 18 (#1980): 161 s on a Windows runner while cases shared the
+/// pool. Main no longer lists it; this branch does until a Windows gate
+/// has timed it on a pool of its own.
+/// Seed 36 (#1980): slow by itself, 392 work units in 68 s on
+/// cox-worker-2 and 75 s on cox-worker-4, each on a pool of its own, and
+/// 225 s with other work beside it. Listed on this branch only; main
+/// keeps it off the list, for ryukei 38.E to fix.
+const KNOWN_SLOW: &[u64] = &[3, 14, 18, 36];
 
 /// How long a case may run before it is cancelled.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// `f` under a cancel set at [`DEADLINE`].
-fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Error> {
+/// Held whole by [`offsets_lie_at_their_distance`] and shared by this
+/// file's other tests, so nothing here runs beside the timed seeds
+/// (#1980: seed 36 took 243 s in a gate beside them). A test that panics
+/// doesn't fail the rest: the lock guards no data.
+static ALONE: RwLock<()> = RwLock::new(());
+
+/// This test's share of [`ALONE`].
+fn beside_the_untimed() -> RwLockReadGuard<'static, ()> {
+    ALONE.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `f` under a cancel set at [`DEADLINE`], on a pool of its own, so the
+/// clock doesn't count waiting for other tests. This file's tests run at
+/// once, and on the shared pool a case's jobs wait until a worker has
+/// nothing left of another test's to do: an empty job waited 27 s, and a
+/// seed that takes 0.2 s passed the deadline on a Windows runner (#1980).
+fn within_deadline<T: Send>(f: impl FnOnce(&Work) -> Result<T, Error> + Send) -> Result<T, Error> {
+    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
     let flag = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let start = Instant::now();
@@ -83,15 +105,25 @@ fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Er
             }
             flag.store(true, Ordering::Relaxed);
         });
-        let r = f(&Work::unlimited().with_cancel(&flag));
+        let r = pool.install(|| f(&Work::unlimited().with_cancel(&flag)));
         done.store(true, Ordering::Relaxed);
         r
     })
 }
 
+/// #1980: a case runs on a worker of its own pool. On the test's thread
+/// its jobs would go to the shared pool, behind the other tests'.
+#[test]
+fn a_case_runs_on_its_own_pool() {
+    assert_eq!(rayon::current_thread_index(), None);
+    let on = within_deadline(|_| Ok(rayon::current_thread_index()));
+    assert!(matches!(on, Ok(Some(_))), "{on:?}");
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn offsets_lie_at_their_distance() {
+    let _alone = ALONE.write().unwrap_or_else(PoisonError::into_inner);
     let mut rng = Lcg::new(0x14d);
     let (mut built, mut refused) = (0, 0);
     let mut slow = Vec::new();
@@ -167,6 +199,7 @@ fn offsets_lie_at_their_distance() {
 fn spline_rings_shrunk_past_their_corners() {
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::rings::{Ring, ring};
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x1a21);
     for seed in 0..12u64 {
         let r = Ring {
@@ -219,6 +252,7 @@ fn spline_cylinders_past_their_radius() {
     use ryukei::geom::Rigid;
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::prisms::{grown_volume, spline_cylinder};
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x29a1);
     for seed in 0..6u64 {
         let r = rng.next_f64(0.03, 0.3);
@@ -271,6 +305,7 @@ fn spline_cylinders_past_their_radius() {
 fn spline_domes_through_their_pole() {
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::domes::{dome, dome_grown, dome_shrunk};
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x29b1);
     for seed in 0..4u64 {
         let r = rng.next_f64(0.1, 0.5);
@@ -319,6 +354,7 @@ fn spline_domes_through_their_pole() {
 fn spline_rimmed_cylinders_against_their_twins() {
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei_testkit::domes::rimmed_cylinder;
+    let _shared = beside_the_untimed();
     let mut rng = Lcg::new(0x29b2);
     for seed in 0..3u64 {
         let r = rng.next_f64(0.2, 0.5);
