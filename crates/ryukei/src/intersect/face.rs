@@ -408,8 +408,10 @@ pub(super) fn placed(
             }
         }
     }
+    let poles: Vec<Point3> = [sa, sb].into_iter().flat_map(super::ss::poles).collect();
     let mut stretches = Vec::new();
     let mut contacts = Vec::new();
+    let mut points = points;
     for br in branches {
         let reach = br.tolerance + slack;
         let [r0, r1] = br.range;
@@ -524,6 +526,25 @@ pub(super) fn placed(
                     && beside_edge(faces[k], &br.curve, [s0, s1], tolerance)
             }) {
                 continue;
+            }
+            // A stretch along an edge is cut where the edge leaves the
+            // other surface, or ends. One on an edge from a pole or apex
+            // to where the region clips it, with no cut there, is no
+            // stretch along the edge: the edge crosses the surface at the
+            // pole, and a steep cone's ruling leaves it so slowly that all
+            // the region's slack holds of it is within the edge's
+            // tolerance (#2337). It is the edge's touch at the pole.
+            if places.iter().any(|p| matches!(p, Place::OnEdge(_))) {
+                let [p0, p1] = [s0, s1].map(|t| br.curve.point(t));
+                let clipped =
+                    |p: Point3| !cuts.iter().any(|&(c, tube)| c.distance(p) <= short + tube);
+                let pole = poles.iter().find(|q| {
+                    q.distance(p0) <= reach && clipped(p1) || q.distance(p1) <= reach && clipped(p0)
+                });
+                if let Some(&q) = pole {
+                    points.push(q);
+                    continue;
+                }
             }
             // A stretch a few tolerances long at a corner of both faces
             // (its middle on an edge of each) is a sliver: within the

@@ -1159,3 +1159,217 @@ fn a_pin_grazing_or_crossing_a_conical_bore_is_cut() {
         }
     }
 }
+
+/// A box's corner quarter, its vertical edge on the axis (`z`) of a body
+/// placed by `pose` and turned `turn` about it, cut from `target`.
+fn quarter(
+    op: BooleanOp,
+    target: &Body,
+    turn: f64,
+    pose: &Rigid,
+    h: f64,
+) -> Result<Body, ryukei::Error> {
+    use ryukei::geom::UnitVector3;
+    let (b, _) = primitive::block(OpKey(20), 0.1, 0.1, h + 0.02, &Rigid::IDENTITY).unwrap();
+    let place = pose
+        .then_after(&Rigid::rotation(UnitVector3::Z, turn))
+        .then_after(&at(0.0, 0.0, -0.01));
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &b,
+        place,
+    };
+    boolean(OpKey(21), op, target, &[tool]).map(|(b, _)| b)
+}
+
+/// A sound body's volume from its mass at a coarse chord: its value is
+/// the closed form's to rounding for these, its bound far wider.
+fn coarse_volume(b: &Body) -> f64 {
+    let options = ryukei::measure::MassOptions {
+        chord: Some(1e-4),
+        ..Default::default()
+    };
+    ryukei::measure::mass(b, 1.0, &options)
+        .unwrap()
+        .volume
+        .value()
+}
+
+/// #2337: a box's edge exactly on a cone's axis meets the cone at its tip
+/// alone, but the plane of each side also cuts the ruling opposite, which
+/// a steep cone keeps within the box's tolerance for many times it: a
+/// stub taken for a vertex of its own, or an edge, and the cut refused.
+fn quarters_of_a_cone(r: f64, ratio: f64, turns: u32, poses: &[Rigid]) {
+    let h = r * ratio;
+    let whole = PI * r * r * h / 3.0;
+    for (i, pose) in poses.iter().enumerate() {
+        let (cone, _) = primitive::cone(OpKey(1), r, h, pose).unwrap();
+        for k in 0..turns {
+            let turn = 2.0 * PI * f64::from(k) / f64::from(turns);
+            for (op, part) in [(BooleanOp::Subtract, 0.75), (BooleanOp::Intersect, 0.25)] {
+                let what = format!("radius {r}, {ratio} times, pose {i}, turn {k}, {op:?}");
+                let cut =
+                    quarter(op, &cone, turn, pose, h).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(check(&cut), [], "{what}");
+                assert_eq!(check_intersections(&cut), [], "{what}");
+                // Measuring takes most of the time, seconds for a needle.
+                if i == 0 && ratio <= 10.0 && k % (turns / 4) <= 1 {
+                    let v = coarse_volume(&cut);
+                    let want = whole * part;
+                    assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} {want}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_box_cornered_on_a_cones_axis_cuts_a_quarter() {
+    for ratio in [0.5, 2.0, 5.0, 20.0] {
+        quarters_of_a_cone(0.01, ratio, 8, &[Rigid::IDENTITY]);
+    }
+}
+
+/// The same at every five degrees, three radii, twelve heights, and moved
+/// and turned as a whole.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_box_cornered_on_a_cones_axis_cuts_a_quarter_however_steep_and_turned() {
+    use ryukei::geom::UnitVector3;
+    let askew = at(0.013, -0.02, 0.007)
+        .then_after(&Rigid::rotation(UnitVector3::X, 0.3))
+        .then_after(&Rigid::rotation(UnitVector3::Z, 0.7));
+    std::thread::scope(|s| {
+        for r in [0.005, 0.01, 0.02] {
+            s.spawn(move || {
+                for ratio in [
+                    0.1, 0.5, 1.02, 1.75, 1.8, 2.0, 5.0, 7.0, 10.0, 20.0, 50.0, 300.0,
+                ] {
+                    quarters_of_a_cone(r, ratio, 72, &[Rigid::IDENTITY, askew]);
+                }
+            });
+        }
+    });
+}
+
+/// The same with the cone a hole, and with the box's edge leaning through
+/// the tip: the two sides make up the whole.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_box_cornered_on_a_conical_hole_or_leaning_through_a_tip() {
+    use ryukei::geom::UnitVector3;
+    let r = 0.01;
+    for ratio in [0.5, 2.0, 10.0, 20.0] {
+        let h = r * ratio;
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let slab = primitive::block(OpKey(3), 0.06, 0.06, h + 0.01, &at(-0.03, -0.03, 0.0))
+            .unwrap()
+            .0;
+        let holed = run(BooleanOp::Subtract, &slab, &[(&cone, Rigid::IDENTITY)]);
+        let half = ryukei::math::atan2(1.0, ratio);
+        let sides = |what: String, body: &Body, turn: f64, pose: &Rigid, z: f64| {
+            let parts = [BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
+                let b = quarter(op, body, turn, pose, z)
+                    .unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"));
+                assert_eq!(check(&b), [], "{what}, {op:?}");
+                assert_eq!(check_intersections(&b), [], "{what}, {op:?}");
+                coarse_volume(&b)
+            });
+            (parts, coarse_volume(body))
+        };
+        for k in 0..12 {
+            let turn = PI * f64::from(k) / 6.0;
+            let what = format!("a hole {ratio} times, turn {k}");
+            let ([a, b], whole) = sides(what.clone(), &holed, turn, &Rigid::IDENTITY, h);
+            assert!(
+                (a + b - whole).abs() <= 1e-9 * whole,
+                "{what}: {a} {b} {whole}"
+            );
+        }
+        for lean in [1e-9, 1e-6, 0.3 * half] {
+            // About the tip, the box from below its base to past it.
+            let pose = at(0.0, 0.0, h)
+                .then_after(&Rigid::rotation(UnitVector3::X, lean))
+                .then_after(&at(0.0, 0.0, -h));
+            for k in [0, 1, 4] {
+                let turn = PI * f64::from(k) / 12.0;
+                let what = format!("leaning {lean}, {ratio} times, turn {k}");
+                let ([a, b], whole) = sides(what.clone(), &cone, turn, &pose, h);
+                // Its sides' ellipses are fitted.
+                assert!(
+                    (a + b - whole).abs() <= 1e-6 * whole,
+                    "{what}: {a} {b} {whole}"
+                );
+            }
+        }
+    }
+}
+
+/// What really touches itself at a tip, or along an axis, is still
+/// refused at every height (#2337).
+#[test]
+fn a_result_touching_itself_at_a_cones_tip_is_still_refused() {
+    use ryukei::geom::UnitVector3;
+    let r = 0.01;
+    let refused = |what: &str, op: BooleanOp, target: &Body, tools: &[(&Body, Rigid)]| {
+        let tools: Vec<Tool> = tools
+            .iter()
+            .enumerate()
+            .map(|(i, (b, place))| Tool {
+                key: ToolKey(i as u128 + 1),
+                body: b,
+                place: *place,
+            })
+            .collect();
+        match boolean(OpKey(9), op, target, &tools) {
+            Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::NonManifold { .. })) => {}
+            other => panic!("{what}: {:?}", other.map(|_| "a body")),
+        }
+    };
+    for ratio in [0.5, 1.8, 5.0, 10.0, 20.0, 300.0] {
+        let h = r * ratio;
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let (b, _) = primitive::block(OpKey(2), 0.1, 0.1, h + 0.02, &Rigid::IDENTITY).unwrap();
+        let (other, _) = primitive::cone(OpKey(3), r, h, &Rigid::IDENTITY).unwrap();
+        for turn in [0.0, PI / 12.0] {
+            let g = Rigid::rotation(UnitVector3::Z, turn);
+            let down = at(0.0, 0.0, -0.01);
+            let near = g.then_after(&down);
+            let far = g
+                .then_after(&Rigid::rotation(UnitVector3::Z, PI))
+                .then_after(&down);
+            // Two opposite quarters away: the rest meet along the axis.
+            refused(
+                &format!("{ratio}: opposite quarters"),
+                BooleanOp::Subtract,
+                &cone,
+                &[(&b, near), (&b, far)],
+            );
+            // A box standing on the tip by an edge.
+            refused(
+                &format!("{ratio}: a tip on an edge"),
+                BooleanOp::Unite,
+                &cone,
+                &[(
+                    &b,
+                    at(0.0, 0.0, h)
+                        .then_after(&g)
+                        .then_after(&at(-0.05, 0.0, 0.0)),
+                )],
+            );
+        }
+        refused(
+            &format!("{ratio}: a tip on a corner"),
+            BooleanOp::Unite,
+            &cone,
+            &[(&b, at(0.0, 0.0, h))],
+        );
+        let over = at(0.0, 0.0, 2.0 * h).then_after(&Rigid::rotation(UnitVector3::X, PI));
+        refused(
+            &format!("{ratio}: tip to tip"),
+            BooleanOp::Unite,
+            &cone,
+            &[(&other, over)],
+        );
+    }
+}
