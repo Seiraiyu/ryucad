@@ -303,7 +303,8 @@ enum Command {
         #[arg(long, value_name = "LENGTH")]
         pipe_tolerance: Option<String>,
         /// Write what built when a feature of what the part places fails (a body
-        /// that didn't heal), listing what was left out, rather than refuse.
+        /// that didn't heal) or a part it places can't be read, listing what was
+        /// left out, rather than refuse.
         #[arg(long)]
         skip_failing: bool,
         /// STEP: write no colours or transparency (by default the

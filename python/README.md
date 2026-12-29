@@ -55,6 +55,11 @@ with ryucad.connect("~/work/fixture") as cad:
     print(len(stl.data), "bytes of STL")
 ```
 
+- A write is kept even when a feature then doesn't build. `batch`,
+  `feature.add`, `feature.edit`, `inspect`, `sheet`, `render` and `mass`
+  answer one `feature_failed` in `warnings` for each feature that fails for
+  its own reason. To count what fails, add each one's
+  `dependents["count"]` (absent when nothing else fails because of it).
 - `cad.call(method, params=None, **params)` sends any request by name and
   returns its `result` as a dict; an answer that carries bytes has them in
   `.data`. A param named like a Python keyword (`from`) goes in the dict.
