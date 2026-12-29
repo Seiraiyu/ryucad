@@ -5010,14 +5010,14 @@ fn form(require: &serde_json::Value) -> String {
     let of = ["of", "with", "same_as"].iter().find_map(|k| v.get(k));
     match of {
         Some(q) => {
-            let q = (q.as_object().unwrap().iter()).map(|(k, v)| {
+            let mut q = (q.as_object().unwrap().iter()).map(|(k, v)| {
                 if k == "part" {
                     "part"
                 } else {
                     v.as_str().unwrap()
                 }
             });
-            format!("{key} of {}", q.last().unwrap())
+            format!("{key} of {}", q.next_back().unwrap())
         }
         None => key.clone(),
     }
