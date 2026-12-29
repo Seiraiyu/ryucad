@@ -737,6 +737,77 @@ fn a_package_builds_when_its_design_pins_a_sibling_library() {
     );
 }
 
+/// #2270: what a release is judged as doesn't depend on the folder ryueda
+/// runs in. Files held in memory (a session's, a commit's) didn't say
+/// where their project is, so its sibling library was looked for from the
+/// process's folder: anywhere but the project's own, a sound release read
+/// `release_hash_mismatch` and nothing could be proposed.
+#[test]
+fn a_release_reads_alike_from_every_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let (top, run) = (d.path().join("repo"), d.path().join("run"));
+    std::fs::create_dir_all(&top).unwrap();
+    let board = pinned_board_released(&top, &run);
+    let b = breakout_board::BOARD;
+    let elsewhere = d.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let project = board.to_str().unwrap();
+    // The project's own folder, the repository's top, a folder below the
+    // project, which finds it, and one outside the repository.
+    let folders: [(PathBuf, Vec<&str>); 4] = [
+        (board.clone(), vec![]),
+        (top.clone(), vec!["-C", "board"]),
+        (board.join("boards"), vec![]),
+        (elsewhere, vec!["-C", project]),
+    ];
+    let reads: [&[&str]; 5] = [
+        &["release", "check"],
+        &["release", "list"],
+        &["props", "show", b],
+        &["diff", "--from", "HEAD~1"],
+        &["bom"],
+    ];
+    let record = board.join(format!("releases/{b}/B.json"));
+    let mut want: Option<(Vec<Value>, Value)> = None;
+    for (i, (from, dir)) in folders.iter().enumerate() {
+        for daemon in [false, true] {
+            // A daemon of its own, started in that folder.
+            let run = d.path().join(format!("run{i}"));
+            let say = |args: &[&str]| {
+                let args: Vec<&str> = dir.iter().chain(args).copied().collect();
+                let v = ok(from, &run, daemon, &args);
+                (args.join(" "), v)
+            };
+            let got: Vec<Value> = reads.iter().map(|r| say(r).1).collect();
+            assert_eq!(got[0]["errors"], 0, "{from:?} {daemon}: {}", got[0]);
+            assert!(!got[1].to_string().contains("modified"), "{}", got[1]);
+            // Its next revision, proposed: the same record.
+            say(&["props", "set", b, "number=PCB-2270"]);
+            say(&["release", "propose", b]);
+            let content = json_of(&record)["content"].clone();
+            assert_eq!(say(&["release", "check"]).1["errors"], 0);
+            if daemon {
+                say(&["daemon", "stop"]);
+            }
+            git(&top, &["checkout", "-q", "."]);
+            git(&top, &["clean", "-q", "-f", "-d", "board/releases"]);
+            match &want {
+                None => want = Some((got, content)),
+                Some((g, c)) => {
+                    for (r, (a, b)) in reads.iter().zip(g.iter().zip(&got)) {
+                        assert_eq!(a, b, "{r:?} from {from:?}, daemon {daemon}");
+                    }
+                    assert_eq!(c, &content, "proposed from {from:?}, daemon {daemon}");
+                }
+            }
+        }
+    }
+}
+
+fn json_of(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
 /// The breakout in `top/board`, placing `top/lib`'s first resistor pinned
 /// at its label, its board laid out, numbered, proposed and committed
 /// through the guard from `top` (official: main is the release branch).

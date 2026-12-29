@@ -117,6 +117,19 @@ impl Pair {
         self.ok_from("", args)
     }
 
+    /// [`Pair::ok`] for an edit that leaves `feature` of `part` failing for
+    /// `why`: the answer warns of it, and of nothing else (#2254).
+    fn ok_failing(&self, args: &[&str], part: &str, feature: &str, why: &str) -> Value {
+        let (code, v) = self.both_from("", args);
+        assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{args:?}: {v}");
+        let w = v["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 1, "{args:?}: {v}");
+        let text = w[0].as_str().unwrap();
+        let says = format!("part {part}: feature {feature} fails after this edit: ");
+        assert!(text.starts_with(&says) && text.contains(why), "{text}");
+        v["result"].clone()
+    }
+
     fn ok_from(&self, sub: &str, args: &[&str]) -> Value {
         let (code, v) = self.both_from(sub, args);
         assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{args:?}: {v}");
@@ -3950,6 +3963,18 @@ fn releases_from_the_cli() {
     let v = p.ok(&["release", "check", "--results"]);
     assert_eq!((&v["schema"], &v["findings"]), (&json!(1), &json!([])));
     assert_eq!(p.ok(&["props", "show", "p"])["state"]["text"], "released A");
+    // The same from a folder below, and from one outside the project (#2270).
+    for root in [&p.direct, &p.daemon] {
+        let at = root.to_str().unwrap();
+        for (from, dir) in [("parts", vec![]), ("..", vec!["-C", at])] {
+            let say = |args: &[&str]| {
+                let args: Vec<&str> = dir.iter().chain(args).copied().collect();
+                p.run_in(root, from, &args).1["result"].clone()
+            };
+            assert_eq!(say(&["release", "check"])["findings"], json!([]), "{from}");
+            assert_eq!(say(&["props", "show", "p"])["state"]["text"], "released A");
+        }
+    }
     // An edit is work towards B; a stale proposal fails the checks.
     p.ok(&["feature", "edit", "p", "b", "--param", "x=12"]);
     assert_eq!(p.ok(&["props", "show", "p"])["state"]["text"], "A modified");
@@ -5865,17 +5890,22 @@ fn drafts_from_the_cli() {
     assert_eq!(d["angles"].as_array().unwrap().len(), 4, "{d}");
     // A parting line replaces the neutral plane.
     let rim = format!("box/base/{}", base["edges"][0]["name"].as_str().unwrap());
-    p.ok(&[
-        "feature",
-        "edit",
+    p.ok_failing(
+        &[
+            "feature",
+            "edit",
+            "box",
+            "d",
+            "--parting",
+            &rim,
+            "--pull",
+            "z",
+            "--no-flip",
+        ],
         "box",
         "d",
-        "--parting",
-        &rim,
-        "--pull",
-        "z",
-        "--no-flip",
-    ]);
+        "the parting line isn't one chain",
+    );
     let shown = p.ok(&["feature", "show", "box", "d"]);
     assert!(
         shown.get("neutral").is_none() || shown["neutral"].is_null(),
@@ -5982,16 +6012,21 @@ fn direct_edits_from_the_cli() {
         "change",
     ]);
     assert_eq!(r["feature"]["topology"], "change", "{r}");
-    p.ok(&[
-        "feature",
-        "edit",
+    p.ok_failing(
+        &[
+            "feature",
+            "edit",
+            "plate",
+            "lean",
+            "--topology",
+            "keep",
+            "--blends",
+            "rebuild",
+        ],
         "plate",
         "lean",
-        "--topology",
-        "keep",
-        "--blends",
-        "rebuild",
-    ]);
+        "the edge would vanish",
+    );
     let shown = p.ok(&["feature", "show", "plate", "lean"]);
     assert_eq!(
         (shown["topology"].as_str(), shown["blends"].as_str()),
@@ -6398,17 +6433,22 @@ fn sheet_metal_from_the_cli() {
     let relief = format!("{corner}=tear,0.5mm");
     p.ok(&["feature", "edit", "p", "f", "--end-relief", &relief]);
     p.ok(&["rebuild", "p"]);
-    p.ok(&[
-        "feature",
-        "edit",
+    p.ok_failing(
+        &[
+            "feature",
+            "edit",
+            "p",
+            "f",
+            "--no-ends",
+            "--setback",
+            "5mm",
+            "--relief",
+            "none",
+        ],
         "p",
         "f",
-        "--no-ends",
-        "--setback",
-        "5mm",
-        "--relief",
-        "none",
-    ]);
+        "needs a relief",
+    );
     let (code, v) = p.both_from("", &["rebuild", "p"]);
     assert_eq!(
         (code, v["error"]["code"].as_str()),
@@ -11048,9 +11088,14 @@ fn blend_edits_from_the_cli() {
         &face,
     ]);
     assert_eq!(r["feature"]["groups"][0]["radius"]["value"], "4 mm", "{r}");
-    p.ok(&[
-        "feature", "edit", "box", "bigger", "--form", "equal", "--d", "2mm",
-    ]);
+    p.ok_failing(
+        &[
+            "feature", "edit", "box", "bigger", "--form", "equal", "--d", "2mm",
+        ],
+        "box",
+        "bigger",
+        "can't be made again",
+    );
     let shown = p.ok(&["feature", "show", "box", "bigger"]);
     assert_eq!(shown["groups"][0]["form"], "equal", "{shown}");
     assert!(shown["groups"][0].get("radius").is_none(), "{shown}");

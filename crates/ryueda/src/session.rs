@@ -762,6 +762,15 @@ impl Session {
         &self.root
     }
 
+    /// `files` as this project's, its relative paths (a library's
+    /// `../lib`) resolved from its folder wherever this process runs.
+    pub fn rooted<'a>(&'a self, files: &'a dyn crate::source::Source) -> crate::source::Rooted<'a> {
+        crate::source::Rooted {
+            root: &self.root,
+            files,
+        }
+    }
+
     /// The session's footprint models' meshes (ryueda 19.F): the user's
     /// cache, meshed by the ryucad `mesher::find` finds when first asked.
     pub fn models(&self) -> &crate::board::meshcache::Models {
