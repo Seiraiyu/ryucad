@@ -11,7 +11,8 @@ def run(project, part, up=(0, 0, 1)):
             z = s.normal(n)
             if z is None: continue
             c = -dot(z, up); a = math.degrees(math.acos(max(-1, min(1, c))))
-            if c > 1e-9 and a > 1e-6 and a < 90 - 1e-6: F("overhang_angle", [n], a, {"generic_filament": 45.0})
+            on_bed = min(dot(q, up) for q in s.corners(n)) <= low + 1e-6 if s.corners(n) else False
+            if c > 1e-9 and not on_bed and a < 90 - 1e-6: F("overhang_angle", [n], a, {"generic_filament": 45.0})
         for n, d, hole in s.full_cylinders():
             F("hole_diameter" if hole else "pin_diameter", [n], d, {"jlc3dp": 1.5 if hole else 2.0, "generic": .8})
     for f in close_pairs(project, part):

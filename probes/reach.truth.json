@@ -1,0 +1,336 @@
+{
+ "allowance": 0.1,
+ "holder": 25,
+ "lengths": {
+  "3": 15,
+  "6": 30
+ },
+ "rows": [
+  {
+   "part": "reach-bad",
+   "what": "slot floor",
+   "at": [
+    10,
+    20,
+    16
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "floor under a lip",
+   "at": [
+    5,
+    20,
+    16
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "lip underside",
+   "at": [
+    6,
+    20,
+    22
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "lip underside, 20 in",
+   "at": [
+    6,
+    20,
+    22
+   ],
+   "from": "-y",
+   "tool": 3,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "lip underside, 5 in",
+   "at": [
+    6,
+    5,
+    22
+   ],
+   "from": "-y",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "wall under a lip, 5 in",
+   "at": [
+    4,
+    5,
+    19
+   ],
+   "from": "-y",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket floor",
+   "at": [
+    29,
+    20,
+    5
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket wall",
+   "at": [
+    22,
+    20,
+    20
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket corner at z 20",
+   "at": [
+    22.4393,
+    10.4393,
+    20
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket corner at z 8",
+   "at": [
+    22.4393,
+    10.4393,
+    8
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-good",
+   "what": "slot floor",
+   "at": [
+    5,
+    20,
+    16
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-good",
+   "what": "pocket floor",
+   "at": [
+    29,
+    20,
+    22
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-good",
+   "what": "pocket corner at z 25",
+   "at": [
+    22.5858,
+    10.5858,
+    25
+   ],
+   "from": "+z",
+   "tool": 3,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "slot floor",
+   "at": [
+    10,
+    20,
+    16
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "floor under a lip",
+   "at": [
+    5,
+    20,
+    16
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "lip underside",
+   "at": [
+    6,
+    20,
+    22
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "lip underside, 20 in",
+   "at": [
+    6,
+    20,
+    22
+   ],
+   "from": "-y",
+   "tool": 6,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "lip underside, 5 in",
+   "at": [
+    6,
+    5,
+    22
+   ],
+   "from": "-y",
+   "tool": 6,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "wall under a lip, 5 in",
+   "at": [
+    4,
+    5,
+    19
+   ],
+   "from": "-y",
+   "tool": 6,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket floor",
+   "at": [
+    29,
+    20,
+    5
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket wall",
+   "at": [
+    22,
+    20,
+    20
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket corner at z 20",
+   "at": [
+    22.4393,
+    10.4393,
+    20
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-bad",
+   "what": "pocket corner at z 8",
+   "at": [
+    22.4393,
+    10.4393,
+    8
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "blocked"
+  },
+  {
+   "part": "reach-good",
+   "what": "slot floor",
+   "at": [
+    5,
+    20,
+    16
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-good",
+   "what": "pocket floor",
+   "at": [
+    29,
+    20,
+    22
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "reached"
+  },
+  {
+   "part": "reach-good",
+   "what": "pocket corner at z 25",
+   "at": [
+    22.5858,
+    10.5858,
+    25
+   ],
+   "from": "+z",
+   "tool": 6,
+   "verdict": "blocked"
+  }
+ ],
+ "lips_from_top_blocked": [
+  232,
+  240
+ ],
+ "lips_all_directions_reached": {
+  "3": {
+   "touch": 90.0,
+   "allow": 126.189
+  },
+  "6": {
+   "touch": 0.0,
+   "allow": 62.482
+  }
+ }
+}
