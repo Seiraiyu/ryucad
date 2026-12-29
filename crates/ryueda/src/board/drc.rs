@@ -3560,15 +3560,15 @@ pub struct Dirty {
 impl Dirty {
     /// Takes in what the edit changed for a rule without changing it
     /// (ryueda 27.A): each input of [`Reads`] an edit can move from beyond
-    /// the objects it wrote. `rooms` are the last check's, `rules` this
-    /// one's, and `poured` names those whose `in_pour` answer changed.
+    /// the objects it wrote. `rooms` and `poured` name those whose
+    /// rooms and whose `in_pour` answer changed.
     pub(crate) fn widen(
         &mut self,
         conn: &Connectivity,
         s: &BoardShapes,
         board: &str,
         rules: &Rules,
-        rooms: &super::room::Membership,
+        rooms: &[String],
         poured: &BTreeSet<String>,
     ) {
         let mut more = BTreeSet::new();
@@ -3594,7 +3594,7 @@ impl Dirty {
                 Reads::Served => {}
                 Reads::Joints => more.extend(self.joined(conn, s, board)),
                 Reads::Chain => more.extend(self.chained(s, rules)),
-                Reads::Rooms => more.extend(rooms.changed(&rules.rooms)),
+                Reads::Rooms => more.extend(rooms.iter().cloned()),
                 Reads::InPour => more.extend(poured.iter().cloned()),
             }
         }
@@ -7969,9 +7969,17 @@ pub(crate) fn check_edit(
         }
     };
     // The rooms each item lies in, from this check's shapes (ryueda
-    // 16.E): never the held rules' last.
-    let rooms = Arc::new(super::room::membership(&shapes));
-    let last_rooms = std::mem::replace(&mut rules.rooms, rooms);
+    // 16.E): the held rules hold the last check's, which an edit carries.
+    let asking = crate::profile::stage("check.rooms");
+    let last = std::mem::take(&mut rules.rooms);
+    let (rooms, moved_rooms) = super::room::after(&shapes, last, dirty_set.as_deref());
+    rules.rooms = Arc::new(rooms);
+    drop(asking);
+    debug_assert_eq!(
+        *rules.rooms,
+        super::room::membership(&shapes),
+        "what an edit carried of who is in a room isn't what the board says"
+    );
     let board = b.id.to_string();
     // What 16.F's `in_pour` and `via_style` ask, likewise from this
     // check's shapes, and only when some scope asks.
@@ -7979,7 +7987,9 @@ pub(crate) fn check_edit(
     let last = dirty_set
         .as_deref()
         .map(|d| (std::mem::take(&mut rules.facts), d));
+    let asking = crate::profile::stage("check.facts");
     let (facts, poured) = super::facts::after(&rules, &shapes, &board, last);
+    drop(asking);
     rules.facts = Arc::new(facts);
     debug_assert_eq!(
         *rules.facts,
@@ -7988,7 +7998,7 @@ pub(crate) fn check_edit(
     );
     if let Some(d) = dirty_set.as_deref_mut() {
         let _s = crate::profile::stage("check.widen");
-        d.widen(&conn, &shapes, &board, &rules, &last_rooms, &poured);
+        d.widen(&conn, &shapes, &board, &rules, &moved_rooms, &poured);
     }
     let dirty_set = dirty_set.map(|d| &*d);
     // Topology's drivers and terminators (ryueda 16.F), from the netlist.
