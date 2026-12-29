@@ -225,6 +225,11 @@ The design is document 1524 (ryucad 52, Reference parts) in the Coxswain plannin
 - **Releases.** A reference is released with its assembly as any part is: an assembly releases only releases, and a package's manifest still lists it among `children`, since its geometry is the assembly's.
 - **Not here.** An instance-level flag (every case in both issues is a part only used as reference) and ryueda's BOM lines (`lines.rs`).
 
+## Records judged by their own rule (decided in ryueda-release 4p1, #2266)
+
+- `Product::judged(src, part, record)` is a part's content hash by the rule the official `record` was written under, today's (`content`) by default. A product whose content hash changes for files already released overrides it, or every record it ever wrote turns to `release_hash_mismatch`. ryueda's are in `ryueda::pdm::rules` (ryueda-pdm.md); ryucad's and ryuplm's hashes have only gained pieces for files older versions didn't have.
+- Only official records: the check reads each from its official blob, a state uses it while the file is that blob (`record::is_blob`), and neither in a shallow clone's oldest commit. A proposal must hold by today's rule and by its own (`check::proposal_changes`), so none is accepted that would fail once official.
+
 ## A project's own property under a core name (#2261)
 
 - **The rule.** The names in `config::LATER` (`amount`, `role`) became core after projects could declare properties. Where `ryupdm.json` declares one, the project's declaration wins everywhere and ours is hidden: `Config::is_core` is false for it, `Config::decl` gives the project's, `pdm.config` lists it under `properties` and not `core`, and its values mean nothing of ours (`role: reference` makes no reference, `amount` is no quantity and isn't asked for). The first six core names can never be declared.

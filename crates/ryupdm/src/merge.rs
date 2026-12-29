@@ -270,7 +270,8 @@ fn faults<P: Product>(src: &dyn Source, releases: &Releases) -> BTreeMap<Key, Fa
             if official(&e.path) {
                 continue;
             }
-            let changes = rel.changes(&content, &config, &props);
+            let (changes, why) =
+                crate::check::proposal_changes::<P>(src, &part, rel, &content, &config, &props);
             if changes.is_empty() {
                 continue;
             }
@@ -282,12 +283,14 @@ fn faults<P: Product>(src: &dyn Source, releases: &Releases) -> BTreeMap<Key, Fa
                     path: e.path.clone(),
                     property: None,
                     label: Some(e.label.clone()),
-                    message: format!(
+                    message: match why {
+                        Some(why) => format!("{} proposes {part} {}, but {why}", e.path, e.label),
+                        None => format!(
                         "{} proposes {part} {} but the merged part isn't what it describes ({}): withdraw it and propose the part again",
                         e.path,
                         e.label,
                         changes.join(", ")
-                    ),
+                    )},
                     details: json!({"path": e.path, "changes": changes}),
                     withdraw: true,
                     depends: {
