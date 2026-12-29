@@ -240,7 +240,19 @@ mod tests {
     use std::path::Path;
 
     /// A project with block `b` and rail `vin`, and its daemon's state.
+    /// Says where a test is, on stderr: a test that hangs is killed with
+    /// its output printed, so the last line names the call it hung in
+    /// (#2264, #1778).
+    fn at(step: &str) {
+        let t = std::thread::current();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        eprintln!("#2264: {now} {}: {step}", t.name().unwrap_or("?"));
+    }
+
     fn project() -> (tempfile::TempDir, Option<Session>, Live<Eda>) {
+        at("init");
         let dir = tempfile::tempdir().unwrap();
         crate::server::init(dir.path(), Some(crate::units::Unit::Mm), false).unwrap();
         let mut slot = None;
@@ -273,7 +285,12 @@ mod tests {
         job: &Job,
     ) -> Result<Value> {
         let c = Call::from_rpc(method, Some(params))?;
-        crate::server::handle_call(slot, Some(live), None, root, c, job).map(|a| a.result)
+        // Its first call opens the session and starts its file watch.
+        let opens = if slot.is_none() { ", opening" } else { "" };
+        at(&format!("{method}{opens}"));
+        let r = crate::server::handle_call(slot, Some(live), None, root, c, job);
+        at(&format!("{method} answered"));
+        r.map(|a| a.result)
     }
 
     /// Every project file and its bytes.
