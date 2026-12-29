@@ -28,7 +28,7 @@ for p in ("print-1/body", "print-1/lid"):
     for c in ("closed_cavities", "hole_diameter"): r(p, c, "clear", evidence="check_print.py")
     r(p, "overhang_angle", "not_applicable", evidence="PA12 powder needs no supports")
 r("print-1/lid", "pin_diameter", "clear", evidence="check_print.py")
-r("print-1/lid", "snap_thickness", "clear", 1.5, "JLC3DP 1.5 (says over 1.5)", evidence="by hand: notes.md, hooks 7 x 1.5; exactly at the limit")
+r("print-1/lid", "snap_thickness", "cannot_say", 1.5, "JLC3DP over 1.5", evidence="by hand: notes.md, hooks 7 x 1.5, exactly at the limit")
 r("print-1/lid", "fit_clearance", "clear", 0.3, "JLC3DP 0.2 apart", evidence="notes.md, agent's ryucad clearance: 0.3 fits; button slot 0.8 against 0.6 moving")
 CC = "check_cnc.py"
 G = "block-1/block"
@@ -40,5 +40,30 @@ r(G, "tool_reach", "clear", evidence="by hand: pocket R2.5 takes a 5 mm tool 14.
 G = "block-1/cover"
 for c in ("hole_depth_ratio", "drill_diameter"): r(G, c, "clear", evidence=CC)
 r(G, "wall_thickness", "clear", 0.6, "JLC 0.5 least; 0.8 advised faults", 8, 1, "no", CC + ": countersinks near the plate's edge")
+G = "block-2/block"
+r(G, "inner_corner_radius", "clear", 2.5, "JLC 1.95 for the pocket, 3.7 for the outside corners; generic depth/5 (2.9 and 6.4) faults both", 7, 2, "no", CC + ": counted at fault on the generic profile only")
+r(G, "hole_depth_ratio", "clear", 11.1, "JLC gives none; generic 10 faults it", 1, 1, "no", CC + ": the gallery, 44.5 deep and 4 across; the agent's notes say 11:1")
+for c in ("drill_diameter", "slot_width", "thread_depth"): r(G, c, "clear", evidence=CC)
+r(G, "hole_bottom_angle", "not_applicable", 180, evidence="the motor pilot, a flat counterbore by design; the rule must leave pilots out")
+r(G, "wall_thickness", "clear", 1.5, "JLC 0.5 least, 0.8 advised", evidence=CC)
+r(G, "tool_reach", "clear", evidence="by hand: pocket R2.5 takes a 5 mm tool 16.5 mm down; R4 corners take an 8 mm tool (40)")
+G = "block-2/cover"
+for c in ("hole_depth_ratio", "drill_diameter"): r(G, c, "clear", evidence=CC)
+r(G, "wall_thickness", "clear", 0.65, "JLC 0.5 least; 0.8 advised faults", 4, 1, "no", CC + ": countersinks near the plate's edge")
+CP = "check_print.py"
+r("print-2/housing-body", "wall_thickness", "fault", 0.3, JW, 160, 5, "no", CP + ": clip tips 0.3 (also under generic), post flats 0.85, catches and USB recess 1.0, ribs and low walls 1.2, rounded corners 1.24 to 1.41")
+r("print-2/housing-lid", "wall_thickness", "fault", 0.6, JW, 147, 5, "no", CP + ": beside the stop post 0.6 (also under generic), notch and stop 1.0 to 1.1, grille, ribs and lip 1.2, rounded corners 1.36, beside hooks 1.48")
+for p in ("print-2/housing-body", "print-2/housing-lid"):
+    for c in ("closed_cavities", "hole_diameter"): r(p, c, "clear", evidence=CP)
+    r(p, "overhang_angle", "not_applicable", evidence="PA12 powder needs no supports")
+r("print-2/housing-lid", "pin_diameter", "clear", evidence=CP)
+r("print-2/housing-lid", "snap_thickness", "clear", 1.6, "JLC3DP over 1.5", evidence="by hand: notes.md, hooks 7 x 1.6")
+r("print-2/housing-lid", "fit_clearance", "clear", 0.25, "JLC3DP 0.2 apart, 0.6 moving", evidence="by hand: notes.md, lip gap 0.25, button slot 0.8")
+for g in ("sheet-1/base", "sheet-1/cover", "sheet-2/base", "sheet-2/cover"): r(g, "flat_overlap", "clear", evidence="flat.get answers")
+CO = "corpus, ryucad 0.13.3; "
+r("gearbox/housing", "inner_corner_radius", "fault", 0, "JLC 11.9, generic 22.8 at 114 mm deep", 4, 1, "no", CO + CC + ": the cavity's upright corners are sharp")
+r("gearbox/housing", "wall_thickness", "clear", 0.5, "JLC 0.5 least; 0.8 advised faults", 72, 1, "no: check.thin_wall is off", CO + CC + ": bolt holes near the shell")
+r("radial-engine/cyl-1", "slot_width", "fault", 0.8, "JLC 2 for milling", 37, 1, "no", CO + CC + ": cooling fins; a lathe cuts them, so the rule needs to know turning")
+r("infill-bracket/bracket", "closed_cavities", "fault", 1, "powder needs a way out", 1, 1, "no", CO + CP + ": a fault for powder, meant for filament")
 if __name__ == "__main__":
     json.dump({"schema": 1, "ryucad": "0.13.4", "rows": rows}, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "round.json"), "w"), indent=1); print(len(rows))

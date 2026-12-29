@@ -489,13 +489,13 @@
   {
    "part": "print-1/lid",
    "check": "snap_thickness",
-   "verdict": "clear",
+   "verdict": "cannot_say",
    "value": 1.5,
-   "limit": "JLC3DP 1.5 (says over 1.5)",
+   "limit": "JLC3DP over 1.5",
    "raw": 1,
    "folded": 1,
    "reported_today": "",
-   "evidence": "by hand: notes.md, hooks 7 x 1.5; exactly at the limit"
+   "evidence": "by hand: notes.md, hooks 7 x 1.5, exactly at the limit"
   },
   {
    "part": "print-1/lid",
@@ -628,6 +628,336 @@
    "folded": 1,
    "reported_today": "no",
    "evidence": "check_cnc.py: countersinks near the plate's edge"
+  },
+  {
+   "part": "block-2/block",
+   "check": "inner_corner_radius",
+   "verdict": "clear",
+   "value": 2.5,
+   "limit": "JLC 1.95 for the pocket, 3.7 for the outside corners; generic depth/5 (2.9 and 6.4) faults both",
+   "raw": 7,
+   "folded": 2,
+   "reported_today": "no",
+   "evidence": "check_cnc.py: counted at fault on the generic profile only"
+  },
+  {
+   "part": "block-2/block",
+   "check": "hole_depth_ratio",
+   "verdict": "clear",
+   "value": 11.1,
+   "limit": "JLC gives none; generic 10 faults it",
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "no",
+   "evidence": "check_cnc.py: the gallery, 44.5 deep and 4 across; the agent's notes say 11:1"
+  },
+  {
+   "part": "block-2/block",
+   "check": "drill_diameter",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_cnc.py"
+  },
+  {
+   "part": "block-2/block",
+   "check": "slot_width",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_cnc.py"
+  },
+  {
+   "part": "block-2/block",
+   "check": "thread_depth",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_cnc.py"
+  },
+  {
+   "part": "block-2/block",
+   "check": "hole_bottom_angle",
+   "verdict": "not_applicable",
+   "value": 180,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "the motor pilot, a flat counterbore by design; the rule must leave pilots out"
+  },
+  {
+   "part": "block-2/block",
+   "check": "wall_thickness",
+   "verdict": "clear",
+   "value": 1.5,
+   "limit": "JLC 0.5 least, 0.8 advised",
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_cnc.py"
+  },
+  {
+   "part": "block-2/block",
+   "check": "tool_reach",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "by hand: pocket R2.5 takes a 5 mm tool 16.5 mm down; R4 corners take an 8 mm tool (40)"
+  },
+  {
+   "part": "block-2/cover",
+   "check": "hole_depth_ratio",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_cnc.py"
+  },
+  {
+   "part": "block-2/cover",
+   "check": "drill_diameter",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_cnc.py"
+  },
+  {
+   "part": "block-2/cover",
+   "check": "wall_thickness",
+   "verdict": "clear",
+   "value": 0.65,
+   "limit": "JLC 0.5 least; 0.8 advised faults",
+   "raw": 4,
+   "folded": 1,
+   "reported_today": "no",
+   "evidence": "check_cnc.py: countersinks near the plate's edge"
+  },
+  {
+   "part": "print-2/housing-body",
+   "check": "wall_thickness",
+   "verdict": "fault",
+   "value": 0.3,
+   "limit": "JLC3DP 1.5 for a part of 50 to 100 mm; generic 0.7",
+   "raw": 160,
+   "folded": 5,
+   "reported_today": "no",
+   "evidence": "check_print.py: clip tips 0.3 (also under generic), post flats 0.85, catches and USB recess 1.0, ribs and low walls 1.2, rounded corners 1.24 to 1.41"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "wall_thickness",
+   "verdict": "fault",
+   "value": 0.6,
+   "limit": "JLC3DP 1.5 for a part of 50 to 100 mm; generic 0.7",
+   "raw": 147,
+   "folded": 5,
+   "reported_today": "no",
+   "evidence": "check_print.py: beside the stop post 0.6 (also under generic), notch and stop 1.0 to 1.1, grille, ribs and lip 1.2, rounded corners 1.36, beside hooks 1.48"
+  },
+  {
+   "part": "print-2/housing-body",
+   "check": "closed_cavities",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_print.py"
+  },
+  {
+   "part": "print-2/housing-body",
+   "check": "hole_diameter",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_print.py"
+  },
+  {
+   "part": "print-2/housing-body",
+   "check": "overhang_angle",
+   "verdict": "not_applicable",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "PA12 powder needs no supports"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "closed_cavities",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_print.py"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "hole_diameter",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_print.py"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "overhang_angle",
+   "verdict": "not_applicable",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "PA12 powder needs no supports"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "pin_diameter",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "check_print.py"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "snap_thickness",
+   "verdict": "clear",
+   "value": 1.6,
+   "limit": "JLC3DP over 1.5",
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "by hand: notes.md, hooks 7 x 1.6"
+  },
+  {
+   "part": "print-2/housing-lid",
+   "check": "fit_clearance",
+   "verdict": "clear",
+   "value": 0.25,
+   "limit": "JLC3DP 0.2 apart, 0.6 moving",
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "by hand: notes.md, lip gap 0.25, button slot 0.8"
+  },
+  {
+   "part": "sheet-1/base",
+   "check": "flat_overlap",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "flat.get answers"
+  },
+  {
+   "part": "sheet-1/cover",
+   "check": "flat_overlap",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "flat.get answers"
+  },
+  {
+   "part": "sheet-2/base",
+   "check": "flat_overlap",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "flat.get answers"
+  },
+  {
+   "part": "sheet-2/cover",
+   "check": "flat_overlap",
+   "verdict": "clear",
+   "value": null,
+   "limit": null,
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "",
+   "evidence": "flat.get answers"
+  },
+  {
+   "part": "gearbox/housing",
+   "check": "inner_corner_radius",
+   "verdict": "fault",
+   "value": 0,
+   "limit": "JLC 11.9, generic 22.8 at 114 mm deep",
+   "raw": 4,
+   "folded": 1,
+   "reported_today": "no",
+   "evidence": "corpus, ryucad 0.13.3; check_cnc.py: the cavity's upright corners are sharp"
+  },
+  {
+   "part": "gearbox/housing",
+   "check": "wall_thickness",
+   "verdict": "clear",
+   "value": 0.5,
+   "limit": "JLC 0.5 least; 0.8 advised faults",
+   "raw": 72,
+   "folded": 1,
+   "reported_today": "no: check.thin_wall is off",
+   "evidence": "corpus, ryucad 0.13.3; check_cnc.py: bolt holes near the shell"
+  },
+  {
+   "part": "radial-engine/cyl-1",
+   "check": "slot_width",
+   "verdict": "fault",
+   "value": 0.8,
+   "limit": "JLC 2 for milling",
+   "raw": 37,
+   "folded": 1,
+   "reported_today": "no",
+   "evidence": "corpus, ryucad 0.13.3; check_cnc.py: cooling fins; a lathe cuts them, so the rule needs to know turning"
+  },
+  {
+   "part": "infill-bracket/bracket",
+   "check": "closed_cavities",
+   "verdict": "fault",
+   "value": 1,
+   "limit": "powder needs a way out",
+   "raw": 1,
+   "folded": 1,
+   "reported_today": "no",
+   "evidence": "corpus, ryucad 0.13.3; check_print.py: a fault for powder, meant for filament"
   }
  ]
 }
