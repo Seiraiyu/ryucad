@@ -72,8 +72,14 @@ pub fn all(src: &dyn Source, cat: &Catalogue, cx: &Context) -> Vec<Fault> {
 }
 
 /// The per-item findings [`all`] gives `id` first: its AML, class,
-/// declarations and cost (errors), and a missing amount (a warning).
-pub(crate) fn item_faults(cat: &Catalogue, id: &Id, item: &Item) -> Vec<Fault> {
+/// declarations and cost (errors), and a missing amount (a warning), unless
+/// `config` declares an `amount` of the catalogue's own.
+pub(crate) fn item_faults(
+    cat: &Catalogue,
+    config: Option<&Config>,
+    id: &Id,
+    item: &Item,
+) -> Vec<Fault> {
     let mut v: Vec<Fault> = crate::aml::judge(id, &item.aml)
         .into_iter()
         .map(err)
@@ -81,7 +87,9 @@ pub(crate) fn item_faults(cat: &Catalogue, id: &Id, item: &Item) -> Vec<Fault> {
     v.extend(class(cat, id).into_iter().map(err));
     v.extend(crate::compliance::judge_item(cat, id).into_iter().map(err));
     v.extend(crate::cost::judge_item(cat, id).into_iter().map(err));
-    v.extend(amount(cat, id).into_iter().map(warn));
+    if config.is_none_or(|c| c.is_core("amount")) {
+        v.extend(amount(cat, id).into_iter().map(warn));
+    }
     v
 }
 
@@ -140,9 +148,10 @@ pub(crate) fn item_properties(
     let props = crate::pdm::properties(item);
     for mut e in ryupdm::props::check(config, unit, id, &props) {
         // ryupdm names the property by its pointer in a properties
-        // file; an item keeps declared ones under /properties.
+        // file; an item keeps some under /properties, whether `amount`
+        // and `role` are ryupdm's or the catalogue's own.
         if let Some(name) = e.details["property"].as_str().map(str::to_owned)
-            && ryupdm::config::core(&name).is_none()
+            && (item.properties.contains_key(&name) || !config.is_core(&name))
         {
             e = e.with("pointer", format!("/properties/{name}"));
         }
@@ -206,9 +215,7 @@ pub fn missing(cat: &Catalogue, config: &Config, id: &Id) -> Vec<String> {
         .and_then(|c| c.properties.clone());
     ryupdm::props::missing(config, &crate::pdm::properties(item))
         .into_iter()
-        .filter(|n| {
-            ryupdm::config::core(n).is_some() || allowed.as_ref().is_none_or(|a| a.contains(n))
-        })
+        .filter(|n| config.is_core(n) || allowed.as_ref().is_none_or(|a| a.contains(n)))
         .collect()
 }
 
