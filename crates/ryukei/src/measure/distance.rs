@@ -31,7 +31,7 @@ use crate::intersect::{
     CurveHit, FaceMeet, Failure, Inclusion, Place, curve_surface_in, face_box, face_face_in,
     point_in_body_in, point_in_face,
 };
-use crate::mesh::{BodyMesh, MeshParams, tessellate_in};
+use crate::mesh::{BodyMesh, MeshParams, tessellate_faces_in, tessellate_in};
 use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION};
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
@@ -45,6 +45,11 @@ pub struct DistanceOptions {
     /// Closed forms only: anything that would be meshed is `Unsupported`
     /// (the app's hover preview, design 1087).
     pub closed_only: bool,
+    /// A measure whose certified lower bound is beyond this ends there:
+    /// the caller only asks what lies within it, and the answer's bound is
+    /// as wide as the round that settled it left it (#2286). A pair whose
+    /// lower bound isn't beyond it is refined as ever.
+    pub clear_of: Option<f64>,
 }
 
 impl Default for DistanceOptions {
@@ -52,6 +57,7 @@ impl Default for DistanceOptions {
         Self {
             tolerance: 1e-4,
             closed_only: false,
+            clear_of: None,
         }
     }
 }
@@ -452,16 +458,14 @@ pub fn distance_with(
     opts: &DistanceOptions,
     work: &Work,
 ) -> Result<Distance, Error> {
-    crate::work::run(work, |m| distance_in(a, b, opts, None, m))
+    crate::work::run(work, |m| distance_in(a, b, opts, m))
 }
 
-/// [`distance`] with a meter. Past `clear_of`, a mesh round whose lower
-/// bound is already beyond it ends the measure there.
+/// [`distance`] with a meter.
 pub(super) fn distance_in(
     a: (&Body, Entity, &Rigid),
     b: (&Body, Entity, &Rigid),
     opts: &DistanceOptions,
-    clear_of: Option<f64>,
     meter: &Meter,
 ) -> Result<Distance, Error> {
     let (a, b) = (Side::new(a)?, Side::new(b)?);
@@ -493,7 +497,7 @@ pub(super) fn distance_in(
             chord,
             size,
             target,
-            clear_of,
+            clear_of: opts.clear_of,
             meets: true,
         };
         let (pa, pb) = (
@@ -697,8 +701,12 @@ impl Round {
     }
 }
 
-/// The entity's body meshed at `chord`, unless it is a vertex. A mesh
-/// that would be too large or leaves faces out is `Unsupported`.
+/// The entity meshed at `chord`, unless it is a vertex. A face is meshed
+/// alone, its edges sampled from every face they bound (#2286): its
+/// triangles are as close to it as the whole body's are, and the cost no
+/// longer grows with the body. The whole body is meshed for a body, for an
+/// edge, and for a face that doesn't mesh whole alone. A mesh that would
+/// be too large or leaves faces out is `Unsupported`.
 pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<BodyMesh>, Error> {
     if matches!(s.entity, Entity::Vertex(_)) {
         return Ok(None);
@@ -707,6 +715,12 @@ pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<
         max_triangles: MAX_TRIANGLES,
         ..MeshParams::new(chord, 0.5)
     };
+    if let Entity::Face(f) = s.entity
+        && let Ok(m) = tessellate_faces_in(s.body, &[f], &params, meter)
+        && m.faults.is_empty()
+    {
+        return Ok(Some(m));
+    }
     let m = tessellate_in(s.body, &params, meter).map_err(|_| MeasureError::Unsupported)?;
     let faces = s.faces();
     if m.faults
@@ -1030,6 +1044,204 @@ mod tests {
 
     fn opts() -> DistanceOptions {
         DistanceOptions::default()
+    }
+
+    /// A block `n` bores long, each 6 mm across and 10 mm from the next,
+    /// the first's axis 4 mm from the block's near side.
+    fn bored(n: usize) -> Body {
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        let long = 0.01 * n as f64 + 0.002;
+        let target = primitive::block(OpKey(1), long, 0.02, 0.01, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tool = primitive::cylinder(OpKey(2), 0.003, 0.02, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tools: Vec<Tool> = (0..n)
+            .map(|i| Tool {
+                key: ToolKey(i as u128 + 1),
+                body: &tool,
+                place: at(0.004 + 0.01 * i as f64, 0.01, -0.005),
+            })
+            .collect();
+        boolean(OpKey(3), BooleanOp::Subtract, &target, &tools)
+            .unwrap()
+            .0
+    }
+
+    fn curved(b: &Body) -> Vec<FaceId> {
+        b.faces()
+            .filter(|&f| matches!(b.surfaces[b.faces[f].surface], Surface::Cylinder(_)))
+            .collect()
+    }
+
+    /// The planar face whose box is flat at `x`.
+    fn side_at(b: &Body, x: f64) -> FaceId {
+        b.faces()
+            .find(|&f| {
+                let q = face_box(b, f);
+                (q.min().x - x).abs() < 1e-6 && (q.max().x - x).abs() < 1e-6
+            })
+            .expect("a side")
+    }
+
+    /// Every pair of `b`'s faces measured with each face meshed alone,
+    /// against a round over the whole body's mesh: the certified ranges
+    /// meet and the values agree, and faces that share a vertex are 0
+    /// apart. (Closed forms mesh nothing.)
+    fn alone_as_whole(b: &Body) {
+        let id = Rigid::IDENTITY;
+        let faces: Vec<FaceId> = b.faces().collect();
+        let meter = Meter::free();
+        let corners = |f: FaceId| -> std::collections::BTreeSet<VertexId> {
+            b.face_loops(f)
+                .flat_map(|l| b.loop_fins(l).map(|fin| b.fins[fin].edge))
+                .flat_map(|e| [b.edges[e].start, b.edges[e].end])
+                .collect()
+        };
+        for (i, &f) in faces.iter().enumerate() {
+            for &g in &faces[i + 1..] {
+                let got = distance(
+                    (b, Entity::Face(f), &id),
+                    (b, Entity::Face(g), &id),
+                    &opts(),
+                )
+                .unwrap()
+                .distance;
+                if !corners(f).is_disjoint(&corners(g)) {
+                    assert_eq!(got.value(), 0.0, "{f:?} {g:?} share a vertex");
+                    continue;
+                }
+                let (x, y) = (
+                    Side::new((b, Entity::Face(f), &id)).unwrap(),
+                    Side::new((b, Entity::Face(g), &id)).unwrap(),
+                );
+                if closed_form(&x, &y).is_some() {
+                    continue;
+                }
+                let all = x.bbox().union(&y.bbox());
+                let size = (all.max() - all.min()).length();
+                let chord = 1e-3 * size / 16.0;
+                let params = MeshParams {
+                    max_triangles: MAX_TRIANGLES,
+                    ..MeshParams::new(chord, 0.5)
+                };
+                let whole = tessellate_in(b, &params, &meter).unwrap();
+                assert!(whole.faults.is_empty());
+                let round = Round {
+                    chord,
+                    size,
+                    target: 0.0,
+                    clear_of: None,
+                    meets: true,
+                };
+                let (px, py) = (
+                    Prep::of(&x, Some(&whole), None),
+                    Prep::of(&y, Some(&whole), None),
+                );
+                let (Step::Done(d) | Step::Again(d)) =
+                    round.step(&x, &y, &px, &py, &meter).unwrap();
+                let want = d.distance;
+                assert!(
+                    got.value() - got.bound() <= want.value() + 1e-12
+                        && want.value() - want.bound() <= got.value() + 1e-12,
+                    "{f:?} {g:?}: {got:?} alone, {want:?} whole"
+                );
+                assert!(
+                    (got.value() - want.value()).abs() <= 1e-9,
+                    "{f:?} {g:?}: {got:?} alone, {want:?} whole"
+                );
+            }
+        }
+    }
+
+    /// Trimmed faces, faces sharing an edge, and nearest points on edges:
+    /// a bore's wall to a side it stops short of, two bores (#2286).
+    #[test]
+    fn a_face_meshed_alone_measures_as_in_its_body() {
+        alone_as_whole(&bored(2));
+    }
+
+    /// The same where every edge and vertex is off its faces by 10 µm.
+    #[test]
+    fn a_face_with_tolerant_edges_measures_as_in_its_body() {
+        use crate::heal::{HealOptions, heal, seamed};
+        let by = Vector3::new(1e-5, 0.0, 0.0);
+        let mut s = seamed(&bored(1), 1e-7).unwrap();
+        for e in 0..s.edges.len() {
+            let moved = s.curves[s.edges[e].curve].transformed(&Rigid::translation(by));
+            s.curves.push(moved);
+            s.edges[e].curve = s.curves.len() - 1;
+        }
+        for v in &mut s.vertices {
+            v.point += by * 0.5;
+        }
+        let options = HealOptions {
+            tighten: false,
+            ..HealOptions::default()
+        };
+        let b = heal(OpKey(9), &s, &options).unwrap().0;
+        assert!(b.edges().any(|e| b.edges[e].tolerance.get() >= 1e-5));
+        alone_as_whole(&b);
+    }
+
+    /// Two faces' distance costs the same however many others their body
+    /// has (#2286): it meshed all of them, every round.
+    #[test]
+    fn a_face_pairs_distance_doesnt_pay_for_the_rest_of_its_body() {
+        let id = Rigid::IDENTITY;
+        let units = |n: usize| {
+            let b = bored(n);
+            let near = |f: &FaceId| face_box(&b, *f).min().x < 0.002;
+            let wall = curved(&b).into_iter().find(near).unwrap();
+            let work = Work::unlimited();
+            let d = distance_with(
+                (&b, Entity::Face(wall), &id),
+                (&b, Entity::Face(side_at(&b, 0.0)), &id),
+                &opts(),
+                &work,
+            )
+            .unwrap();
+            assert!((d.distance.value() - 0.001).abs() < 1e-9, "{d:?}");
+            work.spent()
+        };
+        let (two, twelve) = (units(2), units(12));
+        assert!(twelve <= two + two / 2, "{two} units, then {twelve}");
+    }
+
+    /// `clear_of` ends a measure once its lower bound is beyond it, and
+    /// changes nothing where it isn't: under the distance, and at it
+    /// exactly (#2286).
+    #[test]
+    fn clear_of_ends_only_a_measure_surely_beyond_it() {
+        let id = Rigid::IDENTITY;
+        let b = bored(1);
+        let wall = curved(&b)[0];
+        let side = side_at(&b, 0.0);
+        let run = |clear_of| {
+            let work = Work::unlimited();
+            let o = DistanceOptions { clear_of, ..opts() };
+            let d = distance_with(
+                (&b, Entity::Face(wall), &id),
+                (&b, Entity::Face(side), &id),
+                &o,
+                &work,
+            )
+            .unwrap();
+            (d, work.spent())
+        };
+        let (full, cost) = run(None);
+        let v = full.distance;
+        assert!((v.value() - 0.001).abs() < 1e-9, "{v:?}");
+        // Its lower bound never passes these: refined as ever.
+        for c in [0.001, v.value(), 0.0011, 0.01] {
+            assert_eq!(run(Some(c)), (full, cost), "clear of {c}");
+        }
+        // Well short of it: one round settles it, and the bound still holds.
+        let (d, less) = run(Some(0.0005));
+        assert!(less < cost, "{less} units against {cost}");
+        assert!(d.distance.value() - d.distance.bound() > 0.0005, "{d:?}");
+        assert!(d.distance.holds(0.001, 1e-12), "{d:?}");
     }
 
     #[test]
