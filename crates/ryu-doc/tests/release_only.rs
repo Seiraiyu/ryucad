@@ -330,6 +330,12 @@ const TIMING_BARS: &[(&str, &str, &str, &str)] = &[
         "RYUEDA_BARS",
     ),
     (
+        "ryueda",
+        "bar",
+        "testpoints_at_scale_under_their_bar",
+        "RYUEDA_BARS",
+    ),
+    (
         "ryukei",
         "fuzz_regressions",
         "offset_past_curvature_stops_soon_after_its_cancel",
