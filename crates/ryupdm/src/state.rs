@@ -455,6 +455,43 @@ pub(crate) mod tests {
         assert_eq!(derive(&f, &id("p"), &ab).next.as_deref(), Some("C"));
     }
 
+    /// #2261: a release cut by a build that had no core `role`, of a part
+    /// setting the project's own, is still that release; the record is as
+    /// that build wrote it.
+    #[test]
+    fn a_release_pinning_the_projects_own_role_is_still_it() {
+        let mut f = project();
+        let mut put = |p: &str, v: Value| {
+            f.insert(p.to_owned(), canonical::to_string(&v).into_bytes());
+        };
+        put(
+            "ryupdm.json",
+            json!({"format": 1, "kind": "ryupdm.config", "properties": {"role": {"type": "string"}}}),
+        );
+        put(
+            "parts/p/properties.json",
+            json!({"format": 1, "kind": "ryupdm.properties", "number": "100", "role": "bracket"}),
+        );
+        let mut r = release_now(&f, "A", None).to_json();
+        r["properties"] = json!({"number": "100", "role": "bracket"});
+        let bytes = canonical::to_string(&r).into_bytes();
+        f.insert("releases/p/A.json".into(), bytes.clone());
+        let a = official(&["releases/p/A.json"]);
+        assert_eq!(text(&f, &a), "released A");
+        // Cut again now, it is the same record, byte for byte.
+        let again = release_now(&f, "A", None).to_json();
+        assert_eq!(canonical::to_string(&again).into_bytes(), bytes);
+        // Its value revises, as the project declared.
+        f.insert(
+            "parts/p/properties.json".into(),
+            canonical::to_string(
+                &json!({"format": 1, "kind": "ryupdm.properties", "number": "100", "role": "clip"}),
+            )
+            .into_bytes(),
+        );
+        assert_eq!(derive(&f, &id("p"), &a).changes, ["role"]);
+    }
+
     #[test]
     fn obsolete_until_released_again() {
         let mut f = project();

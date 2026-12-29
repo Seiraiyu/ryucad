@@ -66,7 +66,7 @@ pub(crate) fn custom(config: &Config) -> Vec<String> {
         .decls()
         .into_iter()
         .map(|(n, _)| n)
-        .filter(|n| !crate::config::CORE.contains(&n.as_str()))
+        .filter(|n| !config.is_core(n))
         .collect()
 }
 

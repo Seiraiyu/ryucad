@@ -185,7 +185,10 @@ impl Product for Inline {
         if let Some(Value::Object(p)) = v.get("props") {
             values.extend(p.iter().map(|(k, x)| (k.clone(), x.clone())));
         }
-        Some(Ok(crate::props::Properties { values }))
+        Some(Ok(crate::props::Properties {
+            values,
+            ..Default::default()
+        }))
     }
 }
 
