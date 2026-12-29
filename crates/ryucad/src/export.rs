@@ -1628,7 +1628,8 @@ pub(crate) fn failing(part: &Id, rev: &Value, feature: &Id, e: &Error) -> Value 
 }
 
 impl Walk {
-    /// `part` at `rev` rebuilt, its failing features noted.
+    /// `part` at `rev` rebuilt, its failing features noted, and those of
+    /// the parts it inserts, which an insert doesn't fail for (#2256).
     fn node(&mut self, s: &mut Session, part: &Id, rev: &Rev) -> Result<(Part, PartResult)> {
         let at = (part.clone(), rev.clone());
         let (p, result, pin) = match self.built.get(&at) {
@@ -1643,6 +1644,13 @@ impl Walk {
                 self.failing
                     .entry((part.clone(), rev.text(), fid.clone()))
                     .or_insert_with(|| failing(part, &rev.to_json(), fid, e));
+            }
+        }
+        let inserts =
+            |r: &crate::error::Result<Output>| r.as_ref().is_ok_and(|o| o.inserted().is_some());
+        if result.features.iter().any(|(_, r)| inserts(r)) {
+            for ((part, rev, fid), row) in crate::missing::from_part(s, part, rev)? {
+                self.failing.entry((part, rev.text(), fid)).or_insert(row);
             }
         }
         for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &result) {
@@ -3386,6 +3394,87 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(v["warnings"].as_array().unwrap().len(), 1);
         assert!(v["products"][0]["triangles"].as_u64().is_some());
+    }
+
+    /// #2256: an insert shows its source as far as it built and doesn't
+    /// fail, so what failed in it, one part away or two, refuses the
+    /// export as it refuses its own part's; skipped, it is listed.
+    #[test]
+    fn what_fails_in_an_inserted_part_refuses_the_export() {
+        use crate::assembly::tests::insert_in;
+        let (dir, mut s) = project();
+        for (part, of) in [("box", "bolt"), ("crate", "box")] {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            insert_in(dir.path(), part, "ins", of, json!("working"));
+        }
+        place_in(
+            dir.path(),
+            "frame",
+            "b",
+            "crate",
+            json!("working"),
+            [0.0; 3],
+        );
+        s.refresh().unwrap();
+        let formats = ["step", "stl", "3mf", "usda", "usdz"];
+        for part in ["box", "crate", "frame"] {
+            for format in formats {
+                let ask = json!({"part": part, "format": format, "skip_failing": true});
+                let (v, _) = exported(&mut s, ask).unwrap();
+                assert!(v.get("skipped").is_none(), "{part} {format}: {v}");
+            }
+        }
+        add(
+            &mut s,
+            "bolt",
+            json!({"type": "box", "id": "miss", "operation": "cut", "targets": ["shank"],
+                   "params": {"x": 100, "y": 100, "z": 100}, "placement": {"origin": [-50, -50, -50]}}),
+        );
+        let own = exported(&mut s, json!({"part": "bolt"})).unwrap_err();
+        assert_eq!(own.details["failing"][0]["part"], "bolt");
+        assert_eq!(own.details["failing"][0]["feature"], "miss");
+        for part in ["box", "crate", "frame"] {
+            for format in formats {
+                let ask = json!({"part": part, "format": format});
+                let e = exported(&mut s, ask).expect_err(&format!("{part} {format}"));
+                assert_eq!(e.code, Code::ExportFailed, "{part} {format}: {e:?}");
+                assert_eq!(
+                    e.details["failing"], own.details["failing"],
+                    "{part} {format}"
+                );
+                let ask = json!({"part": part, "format": format, "skip_failing": true});
+                let (v, bytes) = exported(&mut s, ask).unwrap();
+                assert_eq!(v["skipped"], own.details["failing"], "{part} {format}");
+                let warnings = v["warnings"].as_array().unwrap();
+                assert_eq!(warnings.len(), 1, "{part} {format}: {v}");
+                assert_eq!(warnings[0]["code"], "export_skipped");
+                assert_eq!(warnings[0]["part"], "bolt");
+                assert!(!bytes.is_empty());
+            }
+        }
+    }
+
+    /// #2256: the revision an insert names is the one judged.
+    #[test]
+    fn an_export_is_judged_by_the_revision_inserted() {
+        let (_dir, mut s) = crate::insert::tests::released_board();
+        add(
+            &mut s,
+            "pcb",
+            json!({"type": "box", "id": "gone", "operation": "cut", "targets": ["board"],
+                   "params": {"x": 100, "y": 100, "z": 100}, "placement": {"origin": [-50, -50, -50]}}),
+        );
+        exported(&mut s, json!({"part": "enclosure"})).unwrap();
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "enclosure", "id": "pcb", "rev": "working"}),
+        )
+        .unwrap();
+        let e = exported(&mut s, json!({"part": "enclosure"})).unwrap_err();
+        assert_eq!(e.code, Code::ExportFailed);
+        assert_eq!(e.details["failing"][0]["part"], "pcb");
+        assert_eq!(e.details["failing"][0]["feature"], "gone");
     }
 
     #[test]

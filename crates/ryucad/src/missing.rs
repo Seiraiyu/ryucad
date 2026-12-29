@@ -2,7 +2,8 @@
 //! made or changed by, in its part and in every part it inserts, at any
 //! depth. An insert shows its source as far as it built and doesn't fail
 //! (`insert_source_failed` warns), so an answer that must be whole, a flat
-//! (#2246), looks here, not only at its own part's failures.
+//! (#2246) or an export
+//! (#2256), looks here, not only at its own part's failures.
 
 use crate::doc::assembly::Rev;
 use crate::doc::files::Feature;
@@ -19,6 +20,9 @@ use std::collections::BTreeSet;
 /// it holds).
 type At = (Id, Rev, Option<Id>);
 
+/// A failing feature: its part, that part's revision, and its ID.
+pub(crate) type Failed = (Id, Rev, Id);
+
 /// The failing features solid `solid` of `part`, as `s` shows it, is
 /// missing, as an export's `failing` lists them: its part's in list order,
 /// then each inserted part's, by that part and the revision its insert
@@ -26,10 +30,18 @@ type At = (Id, Rev, Option<Id>);
 /// names it, and one whose file says nothing of what it acts on. What
 /// fails in a solid it reads nothing of isn't among them.
 pub(crate) fn from_solid(s: &mut Session, part: &Id, solid: &Id) -> Result<Vec<Value>> {
-    walk(s, (part.clone(), Rev::Working, Some(solid.clone())))
+    let from = (part.clone(), Rev::Working, Some(solid.clone()));
+    Ok(walk(s, from)?.into_iter().map(|(_, row)| row).collect())
 }
 
-fn walk(s: &mut Session, from: At) -> Result<Vec<Value>> {
+/// The failing features of the parts `part` at `rev` inserts, at any
+/// depth, and `part`'s own: everything its solids would have been made or
+/// changed by. Each with its part, revision and feature.
+pub(crate) fn from_part(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<(Failed, Value)>> {
+    walk(s, (part.clone(), rev.clone(), None))
+}
+
+fn walk(s: &mut Session, from: At) -> Result<Vec<(Failed, Value)>> {
     let (mut out, mut listed) = (Vec::new(), BTreeSet::new());
     let mut seen: BTreeSet<At> = BTreeSet::from([from.clone()]);
     let mut todo = std::collections::VecDeque::from([from]);
@@ -37,10 +49,11 @@ fn walk(s: &mut Session, from: At) -> Result<Vec<Value>> {
         let (p, r, _) = s.node(&part, &rev)?;
         let (failing, inserted) = here(&p, &r, solid.as_ref());
         for f in failing {
-            if listed.insert((part.clone(), rev.clone(), f.clone()))
+            let at = (part.clone(), rev.clone(), f.clone());
+            if listed.insert(at.clone())
                 && let Some((_, Err(e))) = r.features.iter().find(|(x, _)| *x == f)
             {
-                out.push(crate::export::failing(&part, &rev.to_json(), &f, e));
+                out.push((at, crate::export::failing(&part, &rev.to_json(), &f, e)));
             }
         }
         for at in inserted {
