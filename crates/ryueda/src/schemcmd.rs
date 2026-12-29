@@ -315,6 +315,7 @@ fn distinct(fixes: &mut Vec<Vec<String>>) {
 
 /// `layout.place`: a batch of instructions (lasting, by text), moves
 /// (applied once, their results held) and releases, all or nothing.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
     session: &mut Session,
     block: &str,
