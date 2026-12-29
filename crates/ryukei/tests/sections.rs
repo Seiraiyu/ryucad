@@ -4,7 +4,7 @@
 use core::f64::consts::{PI, TAU};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Axis, Curve2, Frame, Line2, Plane, Point2, Point3, Rigid, Surface, Vector3};
-use ryukei::measure::{Entity, Properties, properties};
+use ryukei::measure::{Entity, MassOptions, Properties, mass, properties};
 use ryukei::name::OpKey;
 use ryukei::project::{Placed, Source, View, ViewOptions, Visibility, section, view};
 use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, revolve};
@@ -426,5 +426,56 @@ fn a_cut_along_a_turned_noses_axis_halves_it() {
                 );
             }
         }
+    }
+}
+
+/// A tolerant cone's tip vertex lies off the surface's tip, and may touch
+/// the cutting plane past its own tolerance, within the plane's: the cut
+/// gives a valid body or is refused, never an invalid one (#2314).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_cut_through_a_tolerant_cones_tip_is_valid() {
+    use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
+    // The refusals left: a tip that only touches the plane, and rulings
+    // the split can't order.
+    for (h, most) in [(0.006, 3), (0.02, 7)] {
+        let cone = primitive::cone(OpKey(1), 0.01, h, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let mut refused = 0;
+        for by in [1e-7, 1e-6, 1e-5] {
+            for seed in 77..89 {
+                let mut r = Lcg::new(seed);
+                let bytes: Vec<u8> = (0..256).map(|_| (r.next_u64() >> 56) as u8).collect();
+                let t =
+                    tolerant(OpKey(7), &cone, by, &mut euler_script::Bytes::new(&bytes)).unwrap();
+                assert_eq!(check::check(&t), []);
+                for turn in [0.0, 0.5236, 1.0472] {
+                    let (s, c) = ryukei::math::sin_cos(turn);
+                    for side in [1.0, -1.0] {
+                        let n = Vector3::new(c, s, 0.0) * side;
+                        let x = Vector3::new(-s, c, 0.0);
+                        let p = Plane::new(Frame::new(Point3::new(0.0, 0.0, h), n, x).unwrap());
+                        let at = format!("{h} by {by}, seed {seed}, turn {turn}, side {side}");
+                        match section(OpKey(9), &t, &p) {
+                            Ok(cut) => {
+                                assert_eq!(check::check(&cut.body), [], "{at}");
+                                // Half the cone, to what the edges moved.
+                                let coarse = MassOptions {
+                                    chord: Some(1e-5),
+                                    ..MassOptions::default()
+                                };
+                                let v = mass(&cut.body, 1.0, &coarse).unwrap().volume.value();
+                                let half = PI * 1e-4 * h / 6.0;
+                                let slack = 4e-4 * by.max(1e-7);
+                                assert!((v - half).abs() <= slack, "{at}: {v} against {half}");
+                            }
+                            Err(_) => refused += 1,
+                        }
+                    }
+                }
+            }
+        }
+        assert!(refused <= most, "{h}: {refused} refused");
     }
 }

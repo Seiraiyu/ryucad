@@ -158,6 +158,9 @@ struct Touch {
     vertex: VertexRef,
     face: FaceRef,
     place: Place,
+    /// The vertex's distance from the face's surface: up to both their
+    /// tolerances, so it may pass the vertex's own.
+    off: f64,
 }
 
 /// Two stretches of one pair crossing: where the faces' surfaces touch
@@ -705,6 +708,18 @@ pub(crate) fn build_capped(
             }
         }
     }
+    // A vertex on a face is a vertex of what the face becomes, so its
+    // tolerance covers its distance from the face's surface, which a touch
+    // allows to pass it (#2314).
+    for t in &touches {
+        let v = &mut table.vertices[vertex_gv[&t.vertex]];
+        let at = ops[t.vertex.op].vertices[t.vertex.vertex].point;
+        if t.off + v.point.distance(at) > v.tolerance {
+            let fb = &ops[t.face.op];
+            let surface = &fb.surfaces[fb.faces[t.face.face].surface];
+            v.tolerance = v.tolerance.max(surface.distance(v.point));
+        }
+    }
     for t in &touches {
         if let Place::OnEdge(e) = t.place {
             let c = edge_carrier[&EdgeRef {
@@ -1166,7 +1181,8 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
     let (vb, fb) = (&ops[v.op], &ops[f.op]);
     let x = &vb.vertices[v.vertex];
     let surface = &fb.surfaces[fb.faces[f.face].surface];
-    if surface.distance(x.point) > x.tolerance.get() + face_tolerance(fb, f.face) {
+    let off = surface.distance(x.point);
+    if off > x.tolerance.get() + face_tolerance(fb, f.face) {
         return Ok(None);
     }
     let (u, w) = surface.project(x.point).param;
@@ -1180,6 +1196,7 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
         vertex: v,
         face: f,
         place,
+        off,
     }))
 }
 
