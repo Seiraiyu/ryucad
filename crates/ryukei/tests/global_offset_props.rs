@@ -64,15 +64,21 @@ fn boundary_distance(b: &Body, q: Point3) -> f64 {
 /// E5-2650 and an AMD Opteron 6380 (120.6 and 138.6 s), so it stays
 /// listed; `offsets.rs`' `a_closing_edge_on_a_spline_offset_traces_quickly`
 /// bounds it in work units instead.
-/// Seed 18 (#1980): 4 to 40 s on macOS and ARM runners, 161 s on a
-/// Windows runner (v0.13.0's gate, release 13).
+/// Seed 18 (#1980): 161 s on a Windows runner while cases shared the
+/// pool. Main no longer lists it; this branch does until a Windows gate
+/// has timed it on a pool of its own.
 const KNOWN_SLOW: &[u64] = &[3, 14, 18];
 
 /// How long a case may run before it is cancelled.
 const DEADLINE: Duration = Duration::from_secs(120);
 
-/// `f` under a cancel set at [`DEADLINE`].
-fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Error> {
+/// `f` under a cancel set at [`DEADLINE`], on a pool of its own, so the
+/// clock doesn't count waiting for other tests. This file's tests run at
+/// once, and on the shared pool a case's jobs wait until a worker has
+/// nothing left of another test's to do: an empty job waited 27 s, and a
+/// seed that takes 0.2 s passed the deadline on a Windows runner (#1980).
+fn within_deadline<T: Send>(f: impl FnOnce(&Work) -> Result<T, Error> + Send) -> Result<T, Error> {
+    let pool = rayon::ThreadPoolBuilder::new().build().unwrap();
     let flag = AtomicBool::new(false);
     let done = AtomicBool::new(false);
     let start = Instant::now();
@@ -83,10 +89,19 @@ fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Er
             }
             flag.store(true, Ordering::Relaxed);
         });
-        let r = f(&Work::unlimited().with_cancel(&flag));
+        let r = pool.install(|| f(&Work::unlimited().with_cancel(&flag)));
         done.store(true, Ordering::Relaxed);
         r
     })
+}
+
+/// #1980: a case runs on a worker of its own pool. On the test's thread
+/// its jobs would go to the shared pool, behind the other tests'.
+#[test]
+fn a_case_runs_on_its_own_pool() {
+    assert_eq!(rayon::current_thread_index(), None);
+    let on = within_deadline(|_| Ok(rayon::current_thread_index()));
+    assert!(matches!(on, Ok(Some(_))), "{on:?}");
 }
 
 #[test]
