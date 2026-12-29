@@ -439,13 +439,13 @@ fn a_cut_through_a_tolerant_cones_tip_is_valid() {
     use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
     // The refusals left: a tip that only touches the plane, and rulings
     // the split can't order.
-    for (h, most) in [(0.006, 5), (0.02, 8)] {
+    for (h, seeds, most) in [(0.006, 77..89, 5), (0.02, 77..89, 8), (0.04, 0..24, 0)] {
         let cone = primitive::cone(OpKey(1), 0.01, h, &Rigid::IDENTITY)
             .unwrap()
             .0;
         let mut refused = 0;
         for by in [1e-7, 1e-6, 1e-5] {
-            for seed in 77..89 {
+            for seed in seeds.clone() {
                 let mut r = Lcg::new(seed);
                 let bytes: Vec<u8> = (0..256).map(|_| (r.next_u64() >> 56) as u8).collect();
                 let t =
@@ -477,6 +477,7 @@ fn a_cut_through_a_tolerant_cones_tip_is_valid() {
                 }
             }
         }
+        println!("{h}: {refused} refused");
         assert!(refused <= most, "{h}: {refused} refused");
     }
 }
