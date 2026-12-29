@@ -9,13 +9,355 @@ use crate::board::file as bf;
 use crate::board::layout::Key;
 use crate::board::load::BoardFiles;
 use crate::board::pour::Pour;
-use crate::error::Result;
+use crate::error::{Code, Result};
+use crate::id::Id;
+use crate::import::model::Note;
+use crate::import::write::Planned;
 use crate::library::Loaded;
 use crate::project::Project;
+use crate::session::Session;
+use crate::write::Writes;
 use rayon::prelude::*;
 use ryu_copper::connect::Node;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A planned copper drawing in the outline of a pour of its own net.
+#[derive(Clone, Debug)]
+pub(crate) struct InPour {
+    pub board: Id,
+    /// The source file it is from.
+    pub source: String,
+    pub drawing: Id,
+    pub net: String,
+}
+
+impl InPour {
+    fn path(&self) -> String {
+        bf::route_path(&self.board, bf::DRAWINGS, &self.drawing)
+    }
+}
+
+/// `writes` with every file the project added to a board deleted: the
+/// source's boards alone, none of the user's copper among theirs.
+pub(crate) fn boards_alone(session: &Session, writes: &Writes) -> Writes {
+    let plans = super::write::final_state(writes);
+    let boards = format!("{}/", bf::BOARDS);
+    let mut out = writes.clone();
+    for p in session.files().keys() {
+        if p.starts_with(&boards) && p.matches('/').count() > 2 && !plans.contains_key(p) {
+            out.delete(p.clone());
+        }
+    }
+    out
+}
+
+/// How far an area may stick out of the copper its net has without it and
+/// still add nothing: twice the bound fills and flattened arcs are held to.
+pub const COVERED_NM: i64 = 2 * ryu_copper::fill::BOUND;
+
+/// Rounds in which the nearest area to each piece a net gained goes out,
+/// before all those kept on the board do.
+const SPLIT_ROUNDS: usize = 4;
+
+/// What becomes of a small area in a pour of its own net.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Fate {
+    /// Over a void of the fill: copper the board would lose.
+    Kept,
+    /// On its net's own copper: it adds none.
+    Covered,
+    /// Over a void, on another net's pads, tracks or vias: the source drew
+    /// their clearance.
+    Shorts,
+    /// Over a void, and the clearance the pour keeps from it cuts its net.
+    Opens,
+}
+
+impl Fate {
+    fn reason(self) -> &'static str {
+        match self {
+            Fate::Kept => "kept",
+            Fate::Covered => "in_pour",
+            Fate::Shorts => "would_short",
+            Fate::Opens => "would_open",
+        }
+    }
+}
+
+/// Takes out of the plan each drawing in a pour of its own net that adds
+/// no copper: within [`COVERED_NM`], all of it lies on what its net has
+/// there without it, the pours as they fill, pads, tracks and vias. One
+/// over a void of the fill is kept, being copper the board would lose,
+/// unless it lies on another net's copper. A pour keeps its clearance from
+/// a drawing, which holds no net, so the pours are filled again round
+/// those kept: one no longer covered is kept too, and where a net falls
+/// into more pieces than without them, the nearest goes out. Says how many
+/// went, each reason apart, and how many stayed.
+pub(crate) fn add_nothing(session: &Session, out: &mut Planned) -> Result<()> {
+    let marked = std::mem::take(&mut out.in_pours);
+    if marked.is_empty() {
+        return Ok(());
+    }
+    let _s = crate::profile::stage("import.plan.in_pours");
+    let view =
+        crate::write::proposed_with(session, &boards_alone(session, &out.writes), &out.blobs)?;
+    let mut fates: Vec<(&InPour, Fate)> = marked.iter().map(|a| (a, Fate::Covered)).collect();
+    fates.sort_by_key(|(a, _)| (&a.board, &a.drawing));
+    for of in fates.chunk_by_mut(|a, b| a.0.board == b.0.board) {
+        if let Some(b) = view.boards.get(&of[0].0.board) {
+            settle(&view, b, of);
+        }
+    }
+    let gone: BTreeSet<String> = fates
+        .iter()
+        .filter(|(_, f)| *f != Fate::Kept)
+        .map(|(a, _)| a.path())
+        .collect();
+    let mut said: BTreeMap<(&str, Fate), usize> = BTreeMap::new();
+    for (a, f) in &fates {
+        *said.entry((&a.source, *f)).or_default() += 1;
+    }
+    for ((source, fate), n) in said {
+        let why = match fate {
+            Fate::Kept => {
+                out.notes.push(
+                    Note::warning(
+                        Code::ImportIgnored,
+                        source,
+                        "areas in pours",
+                        &format!("{n} of the small copper areas lie in a pour of their own net but over a void in its fill: kept as copper drawings, which the pour keeps its clearance from"),
+                    )
+                    .with("fields", ["area.pour"])
+                    .with("count", n),
+                );
+                continue;
+            }
+            Fate::Covered => {
+                "lie on copper their own net has there, a pour's fill among it: left out, as they add none"
+            }
+            Fate::Shorts => {
+                "lie over a void of their own net's pour and on another net's copper: left out, as they would short the two"
+            }
+            Fate::Opens => {
+                "lie over a void of their own net's pour, whose clearance from them would cut a net apart: left out"
+            }
+        };
+        out.notes.push(
+            Note::warning(
+                Code::ImportFeatureDropped,
+                source,
+                &format!("{} features", fate.reason()),
+                &format!("{n} of the small copper areas {why}"),
+            )
+            .with("layer", "copper")
+            .with("reason", fate.reason())
+            .with("count", n),
+        );
+    }
+    out.writes
+        .0
+        .retain(|(p, t)| t.is_none() || !gone.contains(p));
+    Ok(())
+}
+
+/// Settles one board's areas, every one left out to begin with.
+fn settle(view: &Project, b: &BoardFiles, of: &mut [(&InPour, Fate)]) {
+    let connected = |of: &[(&InPour, Fate)]| {
+        let mut b = b.clone();
+        for (a, f) in of {
+            if *f != Fate::Kept {
+                b.drawings.remove(&a.drawing);
+            }
+        }
+        crate::board::shapes::build(view, &b).map(|s| connect(b.id.as_str(), &s))
+    };
+    let graphic = |a: &InPour| {
+        b.drawings
+            .get(&a.drawing)
+            .and_then(|l| l.item.as_ref().ok())
+    };
+    // A board that can't be built is judged by the writes' check.
+    let Ok(first) = connected(of) else {
+        return;
+    };
+    of.par_iter_mut().for_each(|(a, f)| {
+        if let Some(g) = graphic(a)
+            && !on_copper(g, &a.net, &first.built)
+        {
+            *f = if on_another(g, &a.net, &first) {
+                Fate::Shorts
+            } else {
+                Fate::Kept
+            };
+        }
+    });
+    let mut round = 0;
+    while of.iter().any(|(_, f)| *f == Fate::Kept) {
+        let Ok(now) = connected(of) else {
+            return;
+        };
+        let bared: Vec<bool> = of
+            .par_iter()
+            .map(|(a, f)| {
+                *f == Fate::Covered && graphic(a).is_some_and(|g| !on_copper(g, &a.net, &now.built))
+            })
+            .collect();
+        let split = cut_off(&first, &now);
+        if split.is_empty() && !bared.contains(&true) {
+            return;
+        }
+        round += 1;
+        let mut out: BTreeSet<usize> = BTreeSet::new();
+        for piece in &split {
+            let kept = of.iter().enumerate().filter(|(_, x)| x.1 == Fate::Kept);
+            if round > SPLIT_ROUNDS {
+                out.extend(kept.map(|(i, _)| i));
+            } else {
+                out.extend(
+                    kept.filter_map(|(i, (a, _))| Some((away(graphic(a)?, piece)?, i)))
+                        .min()
+                        .map(|(_, i)| i),
+                );
+            }
+        }
+        for (x, bare) in of.iter_mut().zip(bared) {
+            if bare {
+                x.1 = Fate::Kept;
+            }
+        }
+        for i in out {
+            of[i].1 = Fate::Opens;
+        }
+    }
+}
+
+/// The pieces nets have in `now` beyond those they had in `first`: where
+/// one island's points are now on several, the points of each but the
+/// largest.
+fn cut_off(first: &Connectivity, now: &Connectivity) -> Vec<Vec<ryu_board::geom::Point>> {
+    let was: BTreeMap<&str, _> = first
+        .report
+        .opens
+        .iter()
+        .map(|o| (o.net.as_str(), o))
+        .collect();
+    let at: BTreeMap<&Key, _> = now
+        .built
+        .layout
+        .points
+        .iter()
+        .map(|p| (&p.key, p.at))
+        .collect();
+    let mut out = Vec::new();
+    for o in &now.report.opens {
+        let had = was.get(o.net.as_str());
+        if had.is_some_and(|w| w.islands.len() >= o.islands.len()) {
+            continue;
+        }
+        let before = |k: &Key| {
+            had.and_then(|w| w.islands.iter().position(|(_, ks)| ks.contains(k)))
+                .unwrap_or(0)
+        };
+        let mut from: BTreeMap<usize, Vec<&Vec<Key>>> = BTreeMap::new();
+        for (_, ks) in &o.islands {
+            if let Some(k) = ks.first() {
+                from.entry(before(k)).or_default().push(ks);
+            }
+        }
+        for mut parts in from.into_values() {
+            parts.sort_by_key(|ks| std::cmp::Reverse(ks.len()));
+            out.extend(
+                parts[1..]
+                    .iter()
+                    .map(|ks| ks.iter().filter_map(|k| at.get(k).copied()).collect()),
+            );
+        }
+    }
+    out
+}
+
+/// How far drawing `g`'s box is from the nearest of `points`, squared.
+fn away(g: &crate::footprint::Graphic, points: &[ryu_board::geom::Point]) -> Option<i128> {
+    let at = crate::board::drawing::shape(g)?.0.bounds()?;
+    let gap = |p: i64, lo: i64, hi: i64| i128::from((lo - p).max(p - hi).max(0));
+    points
+        .iter()
+        .map(|p| gap(p.x, at.min.x, at.max.x).pow(2) + gap(p.y, at.min.y, at.max.y).pow(2))
+        .min()
+}
+
+/// Whether drawing `g` touches a pad, track or via of a net but `net`.
+fn on_another(g: &crate::footprint::Graphic, net: &str, c: &Connectivity) -> bool {
+    let Some(layer) = c.built.layers.iter().position(|l| *l == g.layer) else {
+        return false;
+    };
+    let Some((shape, _)) = crate::board::drawing::shape(g) else {
+        return false;
+    };
+    let body = Body::of_shape(&shape, &BodyOptions::default());
+    c.copper
+        .bodies()
+        .near_body(layer, &body, 1)
+        .into_iter()
+        .filter(|x| !matches!(x.key, Key::Pour { .. }))
+        .filter(|x| {
+            c.built
+                .layout
+                .items
+                .get(&x.key)
+                .and_then(|i| i.net.as_deref())
+                .is_some_and(|n| n != net)
+        })
+        .any(|x| {
+            c.copper
+                .bodies()
+                .body(&x.key)
+                .is_some_and(|b| measure::touches(b, &body) != Verdict::No)
+        })
+}
+
+/// Whether drawing `g` lies on the copper `net` has in `b`, within
+/// [`COVERED_NM`].
+fn on_copper(g: &crate::footprint::Graphic, net: &str, b: &crate::board::layout::Built) -> bool {
+    use ryu_copper::poly::{self, FlattenOptions};
+    let opts = FlattenOptions::new(ryu_copper::fill::BOUND);
+    let Some(layer) = b.layers.iter().position(|l| *l == g.layer) else {
+        return false;
+    };
+    let Some((shape, _)) = crate::board::drawing::shape(g) else {
+        return false;
+    };
+    let me = poly::shrink(
+        &poly::merge_layer(&poly::flatten_shape(&shape, &opts), &[]),
+        COVERED_NM,
+        &opts,
+    );
+    let Some(at) = me.bounds() else {
+        return true;
+    };
+    let beside: Vec<_> = b
+        .layout
+        .items
+        .values()
+        .filter(|i| i.layer == layer && i.net.as_deref() == Some(net))
+        .filter(|i| {
+            i.shape.bounds().is_some_and(|x| {
+                x.min.x <= at.max.x
+                    && at.min.x <= x.max.x
+                    && x.min.y <= at.max.y
+                    && at.min.y <= x.max.y
+            })
+        })
+        .collect();
+    let had = beside.iter().fold(poly::Polygons::default(), |all, i| {
+        poly::union(
+            &all,
+            &poly::merge_layer(&poly::flatten_shape(&i.shape, &opts), &[]),
+        )
+    });
+    poly::difference(&me, &had).is_empty()
+}
 
 /// The source's copper it touches isn't here as the source has it.
 pub const EDITED: &str = "copper_edited";

@@ -1359,6 +1359,7 @@ mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            in_pours: BTreeMap::new(),
             via_in_pad_from: None,
         }
     }

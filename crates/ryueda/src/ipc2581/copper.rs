@@ -784,17 +784,18 @@ fn outlines(lname: &str, net: &str, contour: &AreaContour, c: Contour) -> Vec<(K
         .collect()
 }
 
-/// A small copper area as filled polygons, or none where they wouldn't be
-/// the copper the file draws: a hatched or hollow area, and one with
-/// holes, which a drawing would fill.
-fn small_area(d: &Drawn) -> Vec<crate::footprint::Shape> {
+/// A small copper area as filled polygons, or why it stays out: with a
+/// hole (`area_hole`), which a drawing would fill, or hatched or of no
+/// extent (`small_area`).
+fn small_area(d: &Drawn) -> Result<Vec<crate::footprint::Shape>, &'static str> {
     match d {
+        Drawn::Area { contour, .. } if !contour.holes.is_empty() => Err("area_hole"),
         Drawn::Area {
-            contour,
-            fill: Fill::Solid,
-            ..
-        } if contour.holes.is_empty() => shapes_of(d),
-        _ => Vec::new(),
+            fill: Fill::Solid, ..
+        } => Some(shapes_of(d))
+            .filter(|m| !m.is_empty())
+            .ok_or("small_area"),
+        _ => Err("small_area"),
     }
 }
 
@@ -874,7 +875,7 @@ pub fn shapes(
                             - pts.iter().map(|p| p[k]).min().unwrap_or(0)
                     };
                     if s.pads.is_empty() && side(0) <= SMALL_AREA_NM && side(1) <= SMALL_AREA_NM {
-                        small.push((&f.layer, layer, net, contour, d));
+                        small.push((&f.layer, layer, net, nr, contour, d));
                         continue;
                     }
                     pours.pour(b, (&f.layer, layer), (net, nr), contour, c);
@@ -908,31 +909,34 @@ pub fn shapes(
             }
         }
     }
-    // Each copper layer's small areas kept as drawings (#2118). One
-    // wholly inside a pour of its own net adds no copper, and as a drawing,
-    // which holds no net, it would have that pour's clearance cut round
-    // it: left out.
+    // Each copper layer's small areas kept as drawings (#2118). One in
+    // the outline of a pour of its own net is marked: the planner leaves
+    // it out where it adds nothing to the copper there.
     let mut drawn: BTreeMap<String, usize> = BTreeMap::new();
     let small: Vec<_> = small
         .into_par_iter()
-        .map(|(lname, layer, net, contour, d)| {
+        .map(|(lname, layer, net, nr, contour, d)| {
             let own = pours.own.get(&(lname.clone(), net.clone()));
-            if own.is_some_and(|own| lies_in(contour, own)) {
-                return (lname, layer, true, Vec::new());
-            }
-            (lname, layer, false, small_area(d))
+            let inside = own.is_some_and(|own| lies_in(contour, own));
+            (lname, layer, inside.then_some(nr), small_area(d))
         })
         .collect();
     for (lname, layer, inside, made) in small {
-        if made.is_empty() {
-            let why = if inside { "in_pour" } else { "small_area" };
-            *dropped.entry(why.into()).or_default() += 1;
-            continue;
-        }
+        let made = match made {
+            Ok(made) => made,
+            Err(why) => {
+                *dropped.entry(why.into()).or_default() += 1;
+                continue;
+            }
+        };
         *drawn.entry(lname.clone()).or_default() += 1;
         for shape in made {
+            let key = drawing_key(lname, &shape);
+            if let Some(nr) = inside {
+                b.in_pours.insert(key.clone(), nr.clone());
+            }
             b.drawings.insert(
-                drawing_key(lname, &shape),
+                key,
                 crate::footprint::Graphic {
                     layer: format!("copper.{}", layer.short()),
                     shape,
@@ -971,7 +975,7 @@ pub fn shapes(
                 source,
                 &layer,
                 &format!(
-                    "{n} small copper areas on {layer} came in as copper drawings: a drawing holds no net of its own, only the net of the copper it touches"
+                    "{n} small copper areas on {layer} are copper drawings: a drawing holds no net of its own, only the net of the copper it touches"
                 ),
             )
             .with("fields", ["area.net"])
@@ -1035,6 +1039,7 @@ mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            in_pours: BTreeMap::new(),
             via_in_pad_from: None,
         }
     }
@@ -1392,27 +1397,22 @@ mod tests {
         assert!(b.pours.is_empty() && b.drawings.is_empty());
         let n = notes
             .iter()
-            .find(|n| n.0.error.details["reason"] == "small_area")
+            .find(|n| n.0.error.details["reason"] == "area_hole")
             .expect("said");
         assert_eq!(n.0.error.details["count"], 1);
     }
 
     #[test]
-    fn a_small_area_inside_a_pour_of_its_own_net_is_left_out() {
-        // It adds no copper, and a pour keeps its clearance from a
-        // drawing, which holds no net: 59 areas of the BeagleBone's would
-        // each cut a ring in their own plane. Written before the pour or
-        // after; one across the pour's edge, or apart from it, is drawn.
+    fn a_small_area_in_a_pour_of_its_own_net_is_marked() {
+        // For the planner, which knows the fill. Written before the pour
+        // or after; one across the pour's edge, or apart, isn't.
         let zone = area(4.0, 4.0, 1.0, "");
-        for (x, drawings) in [(4.4, 0), (4.96, 1), (5.1, 1)] {
+        for (x, marked) in [(4.4, 1), (4.96, 0), (5.1, 0)] {
             let small = area(x, 4.4, 0.08, "");
             for sets in [format!("{zone}{small}"), format!("{small}{zone}")] {
-                let (b, notes) = shapes_with(&sets);
-                assert_eq!((b.pours.len(), b.drawings.len()), (1, drawings), "{x}");
-                let said = notes
-                    .iter()
-                    .any(|n| n.0.error.details["reason"] == "in_pour");
-                assert_eq!(said, drawings == 0);
+                let (b, _) = shapes_with(&sets);
+                assert_eq!((b.pours.len(), b.drawings.len()), (1, 1), "{x}");
+                assert_eq!(b.in_pours.len(), marked, "{x}");
             }
         }
     }

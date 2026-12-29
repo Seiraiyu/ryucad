@@ -749,18 +749,7 @@ fn leave_out_areas(
         return Ok(());
     }
     let _s = crate::profile::stage("import.areas");
-    // The source's boards alone: files the project added to them are the
-    // user's, not copper of the source's.
-    let mut theirs = planned.writes.clone();
-    let plans = super::write::final_state(&planned.writes);
-    let boards = format!("{}/", crate::board::file::BOARDS);
-    let mine = |p: &&String| p.starts_with(&boards) && !plans.contains_key(*p);
-    let session_files = session.files();
-    for p in session_files.keys().filter(mine) {
-        if p.matches('/').count() > 2 {
-            theirs.delete(p.clone());
-        }
-    }
+    let theirs = super::areas::boards_alone(session, &planned.writes);
     let source = crate::write::proposed_with(session, &theirs, &planned.blobs)?;
     let without = Writes(
         o.writes

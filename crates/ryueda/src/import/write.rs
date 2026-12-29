@@ -41,6 +41,9 @@ pub struct Planned {
     pub tally: BTreeMap<&'static str, (Vec<String>, usize)>,
     pub models: (Vec<String>, usize),
     pub notes: Vec<Note>,
+    /// The planned drawings in the outlines of their own nets' pours,
+    /// till `import::areas::add_nothing` judges them.
+    pub(crate) in_pours: Vec<super::areas::InPour>,
 }
 
 /// The ID of a design or board object.
@@ -132,6 +135,7 @@ pub fn plan_over(
         if !m.boards.is_empty() {
             let _s = crate::profile::stage("import.plan.boards");
             plan_boards(session, name, d, m, opts, &mut out)?;
+            super::areas::add_nothing(session, &mut out)?;
         }
     }
     Ok(out)
@@ -482,6 +486,16 @@ fn plan_boards(
         }
         for (k, folder, v) in routes {
             let id = id_of(name, k);
+            if folder == bf::DRAWINGS
+                && let Some(net) = b.in_pours.get(k).and_then(net_of)
+            {
+                out.in_pours.push(super::areas::InPour {
+                    board: bid.clone(),
+                    source: bk.key.clone(),
+                    drawing: id.clone(),
+                    net,
+                });
+            }
             out.objects.insert(k.clone(), id.clone());
             out.writes.0.push((
                 bf::route_path(&bid, folder, &id),
@@ -1756,6 +1770,7 @@ pub(crate) mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            in_pours: BTreeMap::new(),
             via_in_pad_from: None,
         };
         b.class_rules.insert(

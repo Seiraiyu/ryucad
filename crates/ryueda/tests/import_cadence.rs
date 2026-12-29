@@ -246,19 +246,7 @@ fn a_neck_joined_by_small_areas_is_one_piece_of_copper() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("necked.xml");
     let islands = |text: &str| {
-        std::fs::write(&source, text).unwrap();
-        let root = tempfile::tempdir().unwrap();
-        ryueda::server::init(root.path(), None, false).unwrap();
-        let mut s = ryueda::session::Session::open(root.path()).unwrap();
-        let ask = request::Ask {
-            path: source.clone(),
-            ..Default::default()
-        };
-        request::design(&mut s, &ask, None, &Job::default()).unwrap();
-        let b = s.project().boards.values().next().unwrap();
-        let c = ryueda::board::drc::check(s.project(), b).unwrap();
-        let opens: usize = c.conn.report.opens.iter().map(|o| o.islands.len()).sum();
-        let drawn = b.drawings.len();
+        let (s, opens, drawn, _, root) = imported(&source, text);
         (s, opens, drawn, root)
     };
     let (_, before, plain, _r) = islands(&text);
@@ -279,4 +267,86 @@ fn a_neck_joined_by_small_areas_is_one_piece_of_copper() {
     let a = request::update(&mut s, &up, None, &Job::default()).unwrap();
     assert_eq!((&a["added"], &a["changed"]), (&json!([]), &json!([])));
     assert_eq!(s.project().revision, at);
+}
+
+/// `text` imported from `source` into a new project: the session, its
+/// board's opens (their islands), its drawings and the import's answer.
+fn imported(
+    source: &Path,
+    text: &str,
+) -> (
+    ryueda::session::Session,
+    usize,
+    usize,
+    Value,
+    tempfile::TempDir,
+) {
+    use ryueda::import::request;
+    std::fs::write(source, text).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    ryueda::server::init(root.path(), None, false).unwrap();
+    let mut s = ryueda::session::Session::open(root.path()).unwrap();
+    let ask = request::Ask {
+        path: source.to_owned(),
+        ..Default::default()
+    };
+    let a = request::design(&mut s, &ask, None, &Job::default()).unwrap();
+    let b = s.project().boards.values().next().unwrap();
+    let c = ryueda::board::drc::check(s.project(), b).unwrap();
+    let opens: usize = c.conn.report.opens.iter().map(|o| o.islands.len()).sum();
+    let drawn = b.drawings.len();
+    (s, opens, drawn, a, root)
+}
+
+/// Small areas in the outline of their own net's pour, judged by its
+/// fill, not that outline: one on filled copper adds none and is left out;
+/// one over a void, here the clearance about J1's SIG pad, is copper the
+/// board would lose, so it stays, and its net stays joined. One over a
+/// void that lies on the pad itself would short the two, and one across
+/// the thermal spokes of J1's GND pad would cut it off its net, a pour
+/// keeping its clearance from a drawing: both are left out, each said.
+#[test]
+fn a_small_area_over_a_void_in_its_own_pour_is_kept() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581");
+    let text = std::fs::read_to_string(data.join("allegro-small.xml")).unwrap();
+    let bottom = r#"<LayerFeature layerRef="BOTTOM">"#;
+    let area = |[x, y, r, t]: [f64; 4]| {
+        format!(
+            r#"<Set net="GND"><Features><Contour><Polygon><PolyBegin x="{x}" y="{y}"/><PolyStepSegment x="{r}" y="{y}"/><PolyStepSegment x="{r}" y="{t}"/><PolyStepSegment x="{x}" y="{t}"/><PolyStepSegment x="{x}" y="{y}"/></Polygon></Contour></Features></Set>"#
+        )
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("poured.xml");
+    // The notes' counts: in_pour, would_short, would_open, kept.
+    let said = |a: &Value| {
+        let count = |key: &str, of: &str| -> u64 {
+            let notes = a["notes"]["list"].as_array().unwrap().iter();
+            notes
+                .map(|n| &n["details"])
+                .filter(|d| d[key] == *of || d[key][0] == *of)
+                .map(|d| d["count"].as_u64().unwrap())
+                .sum()
+        };
+        [
+            count("reason", "in_pour"),
+            count("reason", "would_short"),
+            count("reason", "would_open"),
+            count("fields", "area.pour"),
+        ]
+    };
+    let (_, opens, plain, _, _r) = imported(&source, &text);
+    for (name, at, drawn, notes) in [
+        ("on the fill", [0.3, 0.2, 0.35, 0.25], 0, [1, 0, 0, 0]),
+        ("over a void", [1.49, 0.783, 1.5, 0.8], 1, [0, 0, 0, 1]),
+        ("on SIG's pad", [1.49, 0.77, 1.5, 0.8], 0, [0, 1, 0, 0]),
+        ("on the spokes", [1.6, 0.7, 1.65, 0.75], 0, [0, 0, 1, 0]),
+    ] {
+        let with = text.replacen(bottom, &format!("{bottom}{}", area(at)), 1);
+        let (_, o, n, a, _r) = imported(&source, &with);
+        assert_eq!(
+            (o, n, said(&a)),
+            (opens, plain + drawn, notes),
+            "{name}: {a}"
+        );
+    }
 }
