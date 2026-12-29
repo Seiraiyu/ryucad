@@ -296,16 +296,7 @@ impl FaceIndex {
             edges
                 .iter()
                 .enumerate()
-                .map(|(k, &e)| {
-                    let edge = &body.edges[e];
-                    let bx = body.curves[edge.curve].bounds(edge.interval);
-                    let scale = 1.0
-                        + bx.max()
-                            .to_vector()
-                            .length()
-                            .max(bx.min().to_vector().length());
-                    (bx.grow(edge.tolerance.get() + 1e-9 * scale), k)
-                })
+                .map(|(k, &e)| (edge_reach(body, e), k))
                 .collect(),
         );
         let loops = loops(body, face);
@@ -423,10 +414,26 @@ pub(crate) fn on_boundary(body: &Body, face: FaceId, p: Point3, slack: f64) -> O
         .into_iter()
         .find(|&e| {
             let edge = &body.edges[e];
-            edge_distance(&body.curves[edge.curve], edge.interval, p)
-                <= edge.tolerance.get() + slack
+            // Most edges of a face with many are nowhere near.
+            edge_reach(body, e)
+                .grow(slack)
+                .intersects(&Box3::from_point(p))
+                && edge_distance(&body.curves[edge.curve], edge.interval, p)
+                    <= edge.tolerance.get() + slack
         })
         .map(Place::OnEdge)
+}
+
+/// A box no point within an edge's tolerance of its curve lies outside.
+fn edge_reach(body: &Body, e: EdgeId) -> Box3 {
+    let edge = &body.edges[e];
+    let bx = body.curves[edge.curve].bounds(edge.interval);
+    let scale = 1.0
+        + bx.max()
+            .to_vector()
+            .length()
+            .max(bx.min().to_vector().length());
+    bx.grow(edge.tolerance.get() + 1e-9 * scale)
 }
 
 /// The distance from `p` to a curve over `[t0, t1]`: its nearest point if

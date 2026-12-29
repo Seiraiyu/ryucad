@@ -826,6 +826,13 @@ pub(crate) fn render_scene(
     if let Some((id, name)) = &ask.hidden_from {
         warnings.extend(window_hides(&ask.hidden, &parts, id, name));
     }
+    // A model is drawn as far as it built: what the image is missing is
+    // said (#2255).
+    let mut failed = Vec::new();
+    for part in &parts {
+        failed.extend(crate::missing::of_reference(session, part.as_str())?);
+    }
+    warnings.extend(crate::missing::unseen(failed));
     let exploded: Option<Exploded> = match &ask.explode {
         None => None,
         // A window's explode of an assembly not drawn draws nothing.

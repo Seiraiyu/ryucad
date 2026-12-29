@@ -2056,7 +2056,8 @@ pub enum Request {
     /// density, mass and the inertia tensor about the centre with its
     /// principal moments and axes; per part, its solids, material and
     /// mass. `tolerance` is the relative agreement the integration
-    /// reaches (1e-9).
+    /// reaches (1e-9). A part with a failing feature is weighed as the last
+    /// shape that built, with a `feature_failed` warning.
     #[serde(rename = "mass")]
     Mass {
         of: String,
@@ -2317,7 +2318,8 @@ pub enum Request {
     /// (default `0.0001 mm`). The header's `file_name` (else `out`'s) and
     /// `time_stamp` are the caller's; the time stamp is else the commit's
     /// time when exporting a commit, else now. A feature failing in what
-    /// it places (for DXF, of the solid laid flat) is `export_failed`,
+    /// it places (for DXF, of the solid laid flat), or a part placed that
+    /// can't be read (`feature` null in `failing`), is `export_failed`,
     /// unless `skip_failing` (not DXF's): then the rest
     /// is written, and the answer lists what was left out (`skipped`, and
     /// an `export_skipped` warning each). A STEP export's answer gives
@@ -2380,6 +2382,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A part's or an assembly's shape as far as it built, with a
+    /// `feature_failed` warning for each feature that fails for its own
+    /// reason (`dependents`: how many fail because of it), and
+    /// `part_failed` for a part that can't be read. `sheet`, `render` and
+    /// `mass` warn alike.
     #[serde(rename = "inspect")]
     Inspect {
         part: String,
