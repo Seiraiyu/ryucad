@@ -105,7 +105,7 @@ pub(crate) fn global_in(
         })
         .map(|e| body.edges[e].name)
         .collect();
-    let plan = Plan::with_ways(body, spec, Mode::Envelope, &ways)?;
+    let plan = Plan::with_ways(body, spec, Mode::Envelope, &ways, m)?;
     let geo = super::edges::curves(&plan, m)?;
     let vgeo = super::vertices::vertices(&plan, &geo, m)?;
     let (envelope, built) = super::build::build(

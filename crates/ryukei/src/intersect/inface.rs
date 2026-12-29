@@ -24,6 +24,7 @@ use crate::geom::{Box3, Curve, Curve2, Line2, Point2, Point3, Vector2};
 use crate::interval::Interval;
 use crate::predicates::Sign;
 use crate::topo::{Body, EdgeId, FaceId, Sense, VertexId};
+use core::cell::Cell;
 
 /// Where a point lies against a face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +64,7 @@ pub(crate) fn point_in_face_near(
         // Only lone vertices, or no loops at all: the whole surface.
         return Ok(Place::Inside);
     };
-    l.locate(uv, &targets(&l.chains), None)
+    l.locate(uv, &targets(&l.chains), None, &Cell::new(0))
 }
 
 /// Where a tolerant loop turns at a tolerant vertex: the end of one
@@ -222,6 +223,7 @@ impl Loops {
         uv: Point2,
         targets: &[Point2],
         tree: Option<&BoxTree>,
+        tested: &Cell<u64>,
     ) -> Result<Place, Failure> {
         // A corner holding the point itself is no reason to doubt a ray:
         // every ray would start in it.
@@ -237,6 +239,7 @@ impl Loops {
             corners: &corners,
             periods: self.periods,
             tree,
+            tested,
         };
         for &target in targets {
             if let Some(left) = ray.first_crossing(uv, target) {
@@ -343,23 +346,24 @@ impl FaceIndex {
     pub(crate) fn place(&self, body: &Body, uv: Point2, slack: f64) -> Result<Place, Failure> {
         match self.on_boundary(body, uv, slack)? {
             Some(near) => Ok(near),
-            None => self.by_loops(uv),
+            None => self.by_loops(uv, &Cell::new(0)),
         }
     }
 
     /// Whether [`FaceIndex::place`] says `Outside` with no slack. The
     /// loops are asked first: a search leaves out the parts outside the
     /// face, most of them far from it or inside it, and finding the
-    /// nearest point of each edge costs more than a ray (#2189).
-    pub(crate) fn is_outside(&self, body: &Body, uv: Point2) -> bool {
-        matches!(self.by_loops(uv), Ok(Place::Outside))
+    /// nearest point of each edge costs more than a ray (#2189). `tested`
+    /// counts the boundary pieces the rays read.
+    pub(crate) fn is_outside(&self, body: &Body, uv: Point2, tested: &Cell<u64>) -> bool {
+        matches!(self.by_loops(uv, tested), Ok(Place::Outside))
             && matches!(self.on_boundary(body, uv, 0.0), Ok(None))
     }
 
     /// Where the loops alone put the point at `uv`.
-    fn by_loops(&self, uv: Point2) -> Result<Place, Failure> {
+    fn by_loops(&self, uv: Point2, tested: &Cell<u64>) -> Result<Place, Failure> {
         match &self.loops {
-            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree)),
+            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree), tested),
             Ok(None) => Ok(Place::Inside),
             Err(e) => Err(*e),
         }
@@ -612,6 +616,9 @@ struct Rays<'a> {
     /// A tree over the chains' boxes: on a face with no period, only the
     /// chains whose box meets the ray's are read (plan 17.C).
     tree: Option<&'a BoxTree>,
+    /// Counts the pieces in the ray's box, each read against its line:
+    /// what a ray's time goes by on a long boundary.
+    tested: &'a Cell<u64>,
 }
 
 impl Rays<'_> {
@@ -690,6 +697,7 @@ impl Rays<'_> {
                         continue;
                     }
                     crate::timing::count_ray(crate::timing::Ray::InBox);
+                    self.tested.set(self.tested.get() + 1);
                     if to_one_side(plo, phi, p, n) {
                         continue;
                     }
@@ -1023,6 +1031,7 @@ mod tests {
             corners: &[],
             periods: [Some(2.0 * PI), None],
             tree: None,
+            tested: &Cell::new(0),
         };
         let from = Point2::new(PI, -2e-4);
         assert_eq!(rays.first_crossing(from, Point2::new(PI, 0.0)), None);
@@ -1060,6 +1069,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         // Through the gap, it meets the bottom from above: read inside.
         assert_eq!(open.first_crossing(from, target), Some(true));
@@ -1071,6 +1081,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         assert_eq!(rays.first_crossing(from, target), None);
         // Aimed at the right side's middle, it crosses it from outside.
@@ -1109,6 +1120,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         // Through the fold, it meets the gap from the face's side: read
         // inside.
@@ -1127,6 +1139,7 @@ mod tests {
             corners: &[corner],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         assert_eq!(rays.first_crossing(from, target), None);
         // Aimed at the right side's middle, it crosses it from outside.
@@ -1179,6 +1192,7 @@ mod tests {
             corners: &corners,
             periods,
             tree: None,
+            tested: &Cell::new(0),
         };
         // From outside on the bottom's line, aimed at the middle: it
         // crosses the right side from outside 0.017 up, clear of both
@@ -1192,6 +1206,7 @@ mod tests {
             corners: &[],
             periods,
             tree: None,
+            tested: &Cell::new(0),
         };
         assert_eq!(bare.first_crossing(from, middle), Some(false));
     }
@@ -1417,7 +1432,7 @@ mod tests {
             }
             for uv in uvs {
                 assert_eq!(
-                    index.is_outside(&plate, uv),
+                    index.is_outside(&plate, uv, &Cell::new(0)),
                     index.place(&plate, uv, 0.0) == Ok(Place::Outside),
                     "face {f:?} at {uv:?}"
                 );

@@ -12,6 +12,7 @@ use super::{
 };
 use crate::Error;
 use crate::interval::Interval;
+use crate::work::Meter;
 use std::sync::Arc;
 
 /// The deepest a cell is halved while certifying an offset regular.
@@ -29,8 +30,7 @@ const MAX_CELLS: usize = 1 << 14;
 const MIXED_CELLS: usize = 1 << 12;
 
 /// The most cells a fold's survey ([`Want::Survey`]) or a part's
-/// certificate ([`Want::Part`]) reads. Neither polls a cancel, so this is
-/// their bound. The most read by any that builds is 19,456, a spline
+/// certificate ([`Want::Part`]) reads. The most read by any that builds is 19,456, a spline
 /// ellipsoid's, both ways; `global_offsets` 10,592, the fold census 378
 /// (ryukei 31.D). Out of cells, a face's folds aren't traced and it is
 /// left whole, and a part fails `Degenerate`.
@@ -56,6 +56,53 @@ enum Stop {
     Fold,
     /// Out of cells or depth, at the cell given, or no cell certified.
     Unsettled(Option<Cell>),
+    /// The operation was cancelled or is out of work ([`Watch`]).
+    Halted,
+}
+
+/// The meter a certificate looks at before each cell (ryukei 38.E): with
+/// none, a cell takes a fifth of a millisecond on a spline and a
+/// certificate reads thousands, so neither a cancel nor a budget stopped
+/// one (`global_offset_props`' seed 36 ran 94 s past its deadline).
+#[derive(Clone, Copy)]
+pub(crate) struct Watch<'a, 'w> {
+    meter: &'a Meter<'w>,
+    /// Whether cells are charged, or only the cancel is looked at.
+    charged: bool,
+}
+
+impl<'a, 'w> Watch<'a, 'w> {
+    /// Each enclosure charged as its sheet costs ([`Sheet::cost`]).
+    pub(crate) fn charging(meter: &'a Meter<'w>) -> Self {
+        Self {
+            meter,
+            charged: true,
+        }
+    }
+
+    /// The cancel only.
+    pub(crate) fn polling(meter: &'a Meter<'w>) -> Self {
+        Self {
+            meter,
+            charged: false,
+        }
+    }
+
+    /// No meter: a unit test's.
+    #[cfg(test)]
+    pub(crate) fn of_a_test() -> Watch<'static, 'static> {
+        // unmetered: a unit test
+        Watch::polling(Box::leak(Box::new(Meter::free())))
+    }
+
+    fn look(&self, units: u64) -> Result<(), Stop> {
+        if self.charged {
+            self.meter.charge(units)
+        } else {
+            self.meter.poll()
+        }
+        .map_err(|_| Stop::Halted)
+    }
 }
 
 /// What [`Offset::certify`] asks of the cells.
@@ -446,7 +493,9 @@ impl Offset {
     /// principal curvatures, so the offset never folds or turns inside
     /// out.
     pub fn new(base: Surface, distance: f64, domain: Cell) -> Result<Self, Error> {
-        Self::build(base, distance, domain, false)
+        // unmetered: a public constructor takes no meter.
+        let free = Meter::free();
+        Self::regular_in(base, distance, domain, Watch::polling(&free))
     }
 
     /// [`Offset::new`], but also where the offset passes its base's focal
@@ -456,12 +505,40 @@ impl Offset {
     /// [`Offset::turned`]. A box where the signs change folds in part,
     /// and fails `Degenerate` as in [`Offset::new`].
     pub(crate) fn inverted_new(base: Surface, distance: f64, domain: Cell) -> Result<Self, Error> {
-        Self::build(base, distance, domain, true)
+        // unmetered: readers of a stored offset take no meter.
+        Self::inverted_in(base, distance, domain, Watch::polling(&Meter::free()))
+    }
+
+    /// [`Offset::inverted_new`] under `watch`. Halted, it fails, and the
+    /// meter says why.
+    pub(crate) fn inverted_in(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        watch: Watch,
+    ) -> Result<Self, Error> {
+        Self::build(base, distance, domain, true, watch)
+    }
+
+    /// [`Offset::new`] under `watch`.
+    pub(crate) fn regular_in(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        watch: Watch,
+    ) -> Result<Self, Error> {
+        Self::build(base, distance, domain, false, watch)
     }
 
     /// [`Offset::new`] (`any` false: regular only) or
     /// [`Offset::inverted_new`] (`any` true).
-    fn build(base: Surface, distance: f64, domain: Cell, any: bool) -> Result<Self, Error> {
+    fn build(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        any: bool,
+        watch: Watch,
+    ) -> Result<Self, Error> {
         if !distance.is_finite() || domain.iter().flatten().any(|x| x.is_nan()) {
             return Err(Error::NonFinite);
         }
@@ -478,7 +555,7 @@ impl Offset {
             } else {
                 o.distance + distance
             };
-            let out = Self::build(o.base.clone(), sum, cut, true)?;
+            let out = Self::build(o.base.clone(), sum, cut, true, watch)?;
             // Regular against the first offset is the first's own turn
             // against the base: the factors multiply.
             if !any && out.turn() != o.turn() {
@@ -488,7 +565,7 @@ impl Offset {
         }
         let s = Self::cut_to(base, distance, domain)?;
         let want = Want::One { any };
-        let read = match s.certify(want, Pass::Plain, None) {
+        let read = match s.certify(want, Pass::Plain, None, watch) {
             Ok(x) => x,
             // The second pass reads first the way down to the cell where
             // the first stopped: where it can't settle that either, it
@@ -496,9 +573,9 @@ impl Offset {
             // order its cells are read in (one way, bounds by min and
             // max), and the first pass's order is its own.
             Err(Stop::Unsettled(at)) => s
-                .certify(want, Pass::Centred, at)
+                .certify(want, Pass::Centred, at, watch)
                 .map_err(|_| Error::Degenerate)?,
-            Err(Stop::Fold) => return Err(Error::Degenerate),
+            Err(Stop::Fold | Stop::Halted) => return Err(Error::Degenerate),
         };
         if !any && read.way != Turn::Regular {
             return Err(Error::Degenerate);
@@ -619,8 +696,9 @@ impl Offset {
         distance: f64,
         domain: Cell,
         way: Turn,
+        watch: Watch,
     ) -> Result<Self, Error> {
-        match Self::build(base.clone(), distance, domain, true) {
+        match Self::build(base.clone(), distance, domain, true, watch) {
             Ok(o) if o.turn == way => return Ok(o),
             Ok(_) => return Err(Error::Degenerate),
             Err(Error::NonFinite) => return Err(Error::NonFinite),
@@ -631,18 +709,24 @@ impl Offset {
         }
         let mut s = Self::prepared(base, distance, domain)?;
         let survey = s
-            .certify(Want::Survey, Pass::Centred, None)
+            .certify(Want::Survey, Pass::Centred, None, watch)
             .map_err(|_| Error::Degenerate)?;
         if !survey.mixed && survey.unsettled.is_empty() {
             return Err(Error::Degenerate);
         }
-        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
+        let folds = fold::trace(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            watch.meter,
+        )?;
         if folds.is_empty() {
             return Err(Error::Degenerate);
         }
         let want = Want::Part { way, folds: &folds };
         let read = s
-            .certify(want, Pass::Centred, None)
+            .certify(want, Pass::Centred, None, watch)
             .map_err(|_| Error::Degenerate)?;
         s.folds = folds.into();
         Ok(s.finished(read))
@@ -657,16 +741,30 @@ impl Offset {
         distance: f64,
         domain: Cell,
         level: f64,
+        watch: Watch,
     ) -> Result<(Vec<fold::Fold>, Vec<fold::Fold>), Error> {
         let s = Self::prepared(base, distance, domain)?;
         let survey = s
-            .certify(Want::Survey, Pass::Centred, None)
+            .certify(Want::Survey, Pass::Centred, None, watch)
             .map_err(|_| Error::Degenerate)?;
         if !survey.mixed && survey.unsettled.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
-        let beside = fold::trace_beside(&s.base, s.distance, s.domain, &survey.unsettled, level)?;
+        let folds = fold::trace(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            watch.meter,
+        )?;
+        let beside = fold::trace_beside(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            level,
+            watch.meter,
+        )?;
         Ok((folds, beside))
     }
 
@@ -685,7 +783,7 @@ impl Offset {
     /// Whether `base` offset by `distance` over `domain` folds in part:
     /// certified two ways over its cells, within [`MIXED_CELLS`]. Ask only
     /// where [`Offset::inverted_new`] failed.
-    pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell) -> bool {
+    pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell, watch: Watch) -> bool {
         let Ok(s) = Self::prepared(base.clone(), distance, domain) else {
             return false;
         };
@@ -693,7 +791,10 @@ impl Offset {
         // ways change would stop a one-way certificate before it saw it.
         // Out of cells, the box is called one way, and its face is left
         // whole (refused as before 31.D).
-        matches!(s.certify(Want::Mixed, Pass::Centred, None), Err(Stop::Fold))
+        matches!(
+            s.certify(Want::Mixed, Pass::Centred, None, watch),
+            Err(Stop::Fold)
+        )
     }
 
     pub fn base(&self) -> &Surface {
@@ -738,8 +839,17 @@ impl Offset {
     /// [`Stop::Fold`]; so is any way but regular unless `any`. Out of
     /// cells or depth, or with no cell certified, it is
     /// [`Stop::Unsettled`], and [`Offset::build`] runs the second pass.
-    /// The cells holding `first`, if any, are read first.
-    fn certify(&self, want: Want, pass: Pass, first: Option<Cell>) -> Result<Read, Stop> {
+    /// The cells holding `first`, if any, are read first. `watch` is
+    /// looked at before every cell, which costs two enclosures of the base
+    /// (its box along the axes and turned to its middle), and two more
+    /// where the centred form is tried ([`Stop::Halted`]).
+    fn certify(
+        &self,
+        want: Want,
+        pass: Pass,
+        first: Option<Cell>,
+        watch: Watch,
+    ) -> Result<Read, Stop> {
         let cap = match (want, pass) {
             (Want::One { .. }, Pass::Plain) => MAX_CELLS,
             (Want::Mixed, _) => MIXED_CELLS,
@@ -753,6 +863,7 @@ impl Offset {
             [pu, pv]
         };
         let sheet = Sheet::of(&self.base);
+        let cost = 2 * sheet.cost();
         let mut stack: Vec<(Cell, u32)> = self.cells.iter().map(|&c| (c, 0)).collect();
         // The stack is read from its end.
         let holds = |c: &Cell, f: &Cell| (0..2).all(|k| c[k][0] <= f[k][0] && f[k][1] <= c[k][1]);
@@ -770,6 +881,7 @@ impl Offset {
             if seen > cap {
                 return Err(Stop::Unsettled(Some(cell)));
             }
+            watch.look(cost)?;
             let pole = self.poles.iter().find(|p| p.touches(cell));
             let d = match pole {
                 // Halving reads `H`'s derivatives here: `S_u` vanishes.
@@ -790,6 +902,7 @@ impl Offset {
                     match plain {
                         Some(Over::Is(t)) => Some(Over::Is(t)),
                         _ if pass == Pass::Centred => {
+                            watch.look(cost)?;
                             let o = match self.centred_pole(cell) {
                                 Some((o, p)) => {
                                     by = Some(p);

@@ -248,7 +248,7 @@ pub(crate) fn face_beside_skipping(
                 .jet_box_in(c, m.enclosures())
                 .is_some_and(|j| skip.iter().any(|s| within(&image_box(&j), s)))
     };
-    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c);
+    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c, m);
     run(
         surface,
         other,
@@ -287,7 +287,7 @@ pub(crate) fn face_keeps_off(
     let surface = &body.surfaces[body.faces[face].surface];
     let boundary = boundary_of(body, face).ok_or(Failure::Uncertain)?;
     let periods = surface.periods();
-    let keep = |c: Cell| !outside(body, face, &boundary, periods, c);
+    let keep = |c: Cell| !outside(body, face, &boundary, periods, c, m);
     run(
         surface,
         other,
@@ -375,7 +375,7 @@ fn rails_in(
             (0..3).all(|k| p[k].v.lo() <= hi[k] && p[k].v.hi() >= lo[k])
         })
     };
-    let keep = |c: Cell| reaches(c) && !outside(body, face, &boundary, periods, c);
+    let keep = |c: Cell| reaches(c) && !outside(body, face, &boundary, periods, c, m);
     run(
         surface,
         other,
@@ -484,7 +484,7 @@ pub(crate) fn face_off_ball(
     .map_err(|_| Failure::Uncertain)?;
     let ball = Surface::Sphere(crate::geom::Sphere::new(frame, r).map_err(|_| Failure::Uncertain)?);
     let periods = surface.periods();
-    let keep = |c: Cell| !outside(body, face, &boundary, periods, c);
+    let keep = |c: Cell| !outside(body, face, &boundary, periods, c, m);
     let [negative, _] = run(
         surface,
         &ball,
@@ -567,7 +567,7 @@ pub(crate) fn face_boxes(body: &Body, face: FaceId, m: &Meter) -> Option<Vec<Box
                 [at(u0, u1, i), at(u0, u1, i + 1)],
                 [at(v0, v1, j), at(v0, v1, j + 1)],
             ];
-            if outside(body, face, &boundary, periods, c) {
+            if outside(body, face, &boundary, periods, c, m) {
                 continue;
             }
             out.push(image_box(&sheet.jet_box_in(c, m.enclosures())?));
@@ -694,7 +694,7 @@ pub(crate) fn normal_cones(
                     .into_iter()
                     .filter(|&i| bx.intersects(&nears[i]))
                     .collect();
-                if near.is_empty() || outside(body, face, &boundary, periods, c) {
+                if near.is_empty() || outside(body, face, &boundary, periods, c, m) {
                     continue;
                 }
                 let finest = near.iter().map(|&i| fine[i]).fold(f64::INFINITY, f64::min);
@@ -787,24 +787,38 @@ pub(crate) fn sine_apart(a: &[Interval; 3], b: &[Interval; 3]) -> f64 {
     sum.sqrt().map_or(0.0, |r| r.lo().max(0.0))
 }
 
+/// How many boundary pieces a ray reads for one unit (#1954, #2189): a
+/// tilted rim's plane fillets have loops of thousands, whose rays took
+/// most of its check's time and counted nothing. A face of few pieces
+/// charges nothing, as before 38.E.
+const PIECES_A_UNIT: u64 = 64;
+
 /// Whether a part of a face's parameter plane is certified outside the
 /// face: its boundary doesn't pass through the part, and the part's
-/// middle is outside it.
+/// middle is outside it. A unit is charged for every [`PIECES_A_UNIT`]
+/// boundary pieces the rays read; past the budget the answer stands, and
+/// the search's own next charge stops it.
 fn outside(
     body: &Body,
     face: FaceId,
     boundary: &Rim<'_>,
     periods: (Option<f64>, Option<f64>),
     c: Cell,
+    m: &Meter,
 ) -> bool {
     let crossed = (0..boundary.curves.len()).any(|k| boundary.meets(k, c, periods));
     let [[u0, u1], [v0, v1]] = c;
     let middle = Point2::new((u0 + u1) / 2.0, (v0 + v1) / 2.0);
-    !crossed
-        && boundary
-            .index
-            .get_or_init(|| FaceIndex::new(body, face))
-            .is_outside(body, middle)
+    if crossed {
+        return false;
+    }
+    let tested = core::cell::Cell::new(0);
+    let out = boundary
+        .index
+        .get_or_init(|| FaceIndex::new(body, face))
+        .is_outside(body, middle, &tested);
+    let _ = m.charge(tested.get() / PIECES_A_UNIT);
+    out
 }
 
 /// The most parts [`box_off_face`] examines over one search's calls: a
@@ -869,7 +883,7 @@ pub(crate) fn box_off_face(
         // its spine) is quartered like one that meets the box.
         let p = sheet.jet_box_in(c, m.enclosures());
         if p.is_some_and(|p| !image_box(&p).intersects(bx))
-            || outside(body, face, &boundary, periods, c)
+            || outside(body, face, &boundary, periods, c, m)
         {
             continue;
         }
@@ -1021,8 +1035,8 @@ pub(crate) fn faces_apart(
             _ => false,
         };
     }
-    let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c);
-    let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c);
+    let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c, m);
+    let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c, m);
     super::general::apart_within(sa, ra, sb, Some(rb), &skip_a, &skip_b, budget, m) == Some(true)
 }
 
@@ -1765,7 +1779,7 @@ pub(crate) fn face_cover(
             cover.apart += 1;
             continue;
         }
-        if outside(body, a, &boundary, periods, c) {
+        if outside(body, a, &boundary, periods, c, m) {
             cover.outside_a += 1;
             continue;
         }
@@ -2940,7 +2954,8 @@ mod rim_tests {
                     [a, a + w]
                 });
                 let n = count();
-                let got = outside(&b, f, &rim, periods, c);
+                // unmetered: a unit test
+                let got = outside(&b, f, &rim, periods, c, &Meter::free());
                 let m = count();
                 assert_eq!(got, outside_afresh(&b, f, periods, c), "{f:?} {c:?}");
                 let after = count();

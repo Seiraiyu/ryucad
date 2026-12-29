@@ -70,11 +70,35 @@ const KNOWN_SLOW: &[u64] = &[3, 14];
 /// How long a case may run before it is cancelled.
 const DEADLINE: Duration = Duration::from_secs(120);
 
+/// How long after [`DEADLINE`] a cancelled case may take to stop: far more
+/// than the longest stretch between two looks at the cancel, so past it
+/// some loop doesn't look (ryukei 38.E: seed 36's folds were found 94 s
+/// after its deadline, and its answer counted as in time).
+const OVERRUN: Duration = Duration::from_secs(15);
+
 /// Held whole by [`offsets_lie_at_their_distance`] and shared by this
 /// file's other tests, so nothing here runs beside the timed seeds
 /// (#1980: seed 36 took 243 s in a gate beside them). A test that panics
 /// doesn't fail the rest: the lock guards no data.
 static ALONE: RwLock<()> = RwLock::new(());
+
+/// Says `what` at once: the harness holds a failed test's own output until
+/// every test of the file is done, minutes later.
+fn say_now(what: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{what}");
+}
+
+/// Names the seed whose assertion fails, as it fails.
+struct Seed(u64);
+
+impl Drop for Seed {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            say_now(format_args!("seed {} failed", self.0));
+        }
+    }
+}
 
 /// This test's share of [`ALONE`].
 fn beside_the_untimed() -> RwLockReadGuard<'static, ()> {
@@ -120,6 +144,7 @@ fn offsets_lie_at_their_distance() {
     let mut rng = Lcg::new(0x14d);
     let (mut built, mut refused) = (0, 0);
     let mut slow = Vec::new();
+    let mut overran = Vec::new();
     for seed in 0..48 {
         let bytes: Vec<u8> = (0..64).map(|_| (rng.next_u64() >> 56) as u8).collect();
         let Some(case) = offset_case(&bytes) else {
@@ -137,13 +162,19 @@ fn offsets_lie_at_their_distance() {
         let got = within_deadline(|w| {
             offset_body_with(OpKey(0x14d0 + seed as u128), &case.body, &spec, w)
         });
+        let took = started.elapsed();
+        let _named = Seed(seed);
         println!(
             "seed {seed}: {} faces by {d:.4}: {:.2} s",
             case.body.counts().faces,
-            started.elapsed().as_secs_f64()
+            took.as_secs_f64()
         );
+        if took > DEADLINE + OVERRUN {
+            say_now(format_args!("seed {seed} missed the cancel: {took:.1?}"));
+            overran.push((seed, took));
+        }
         if matches!(got, Err(Error::Cancelled)) {
-            println!("seed {seed}: past the deadline");
+            say_now(format_args!("seed {seed} past the deadline: {took:.1?}"));
             slow.push(seed);
             continue;
         }
@@ -181,6 +212,8 @@ fn offsets_lie_at_their_distance() {
     for s in &slow {
         assert!(KNOWN_SLOW.contains(s), "seed {s} past the deadline");
     }
+    // Whatever it answered, and whether known slow or not.
+    assert!(overran.is_empty(), "missed the cancel: {overran:?}");
 }
 
 /// #421 (plan 17.A): seeded rings whose rounded corners are revolutions

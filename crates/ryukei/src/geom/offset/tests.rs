@@ -842,10 +842,10 @@ fn an_offset_is_regular_up_to_its_fold() {
         Offset::inverted_new(tube.clone(), -0.45, cell),
         Err(Error::Degenerate)
     );
-    assert!(Offset::folds_over(&tube, -0.45, cell));
-    assert!(!Offset::folds_over(&tube, -0.3, cell));
+    assert!(Offset::folds_over(&tube, -0.45, cell, Watch::of_a_test()));
+    assert!(!Offset::folds_over(&tube, -0.3, cell, Watch::of_a_test()));
     for way in [Turn::Regular, Turn::Turned] {
-        let o = Offset::part_new(tube.clone(), -0.45, cell, way).unwrap();
+        let o = Offset::part_new(tube.clone(), -0.45, cell, way, Watch::of_a_test()).unwrap();
         assert_eq!(o.turn(), way);
         assert_eq!(o.folds().len(), 4);
         assert!(o.has_folds());
@@ -856,8 +856,10 @@ fn an_offset_is_regular_up_to_its_fold() {
 fn a_part_holds_its_way() {
     let tube = fold::tests::elliptic_tube();
     let cell = [[0.0, TAU], [0.0, 1.0]];
-    let regular = Offset::part_new(tube.clone(), -0.45, cell, Turn::Regular).unwrap();
-    let turned = Offset::part_new(tube.clone(), -0.45, cell, Turn::Turned).unwrap();
+    let regular =
+        Offset::part_new(tube.clone(), -0.45, cell, Turn::Regular, Watch::of_a_test()).unwrap();
+    let turned =
+        Offset::part_new(tube.clone(), -0.45, cell, Turn::Turned, Watch::of_a_test()).unwrap();
     // On the minor axis it is regular; on the major one, turned.
     for (o, u, sign) in [(&regular, PI / 2.0, 1.0), (&turned, 0.0, -1.0)] {
         let n = tube.normal(u, 0.5).unwrap().get();
@@ -878,7 +880,7 @@ fn an_unsettled_cell_off_the_folds_refuses() {
         folds: &[],
     };
     assert!(matches!(
-        s.certify(want, Pass::Centred, None),
+        s.certify(want, Pass::Centred, None, Watch::of_a_test()),
         Err(Stop::Unsettled(_))
     ));
 }
@@ -887,7 +889,8 @@ fn an_unsettled_cell_off_the_folds_refuses() {
 fn a_part_where_nothing_folds_is_the_offset() {
     for (base, cell, [a, b]) in cases() {
         for d in [a, b] {
-            let o = Offset::part_new(base.clone(), d, cell, Turn::Regular).unwrap();
+            let o =
+                Offset::part_new(base.clone(), d, cell, Turn::Regular, Watch::of_a_test()).unwrap();
             assert_eq!(o, Offset::new(base.clone(), d, cell).unwrap());
             assert!(!o.has_folds());
             assert_eq!(

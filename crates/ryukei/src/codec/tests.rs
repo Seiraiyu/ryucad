@@ -145,12 +145,13 @@ fn offsets_past_their_focal_surface_round_trip() {
 /// rebuilt up to their folds with their way.
 #[test]
 fn offsets_up_to_their_folds_round_trip() {
-    use crate::geom::offset::Turn;
+    use crate::geom::offset::{Turn, Watch};
     let tube = crate::geom::offset::fold::tests::elliptic_tube();
     let cell = [[0.0, core::f64::consts::TAU], [0.0, 1.0]];
     let mut b = tetrahedron();
     for way in [Turn::Regular, Turn::Turned] {
-        let o = crate::geom::Offset::part_new(tube.clone(), -0.45, cell, way).unwrap();
+        let o = crate::geom::Offset::part_new(tube.clone(), -0.45, cell, way, Watch::of_a_test())
+            .unwrap();
         assert!(o.has_folds());
         b.add_surface(Surface::Offset(Arc::new(o)));
     }

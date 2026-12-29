@@ -226,6 +226,11 @@ impl Scope {
 /// enclosures now cost 8). Plan 15.A's were trace 2,866,615, search
 /// 65,515, fit 1,005,613 and beside 191,434, under caps of `1 << 26`,
 /// `1 << 21`, `1 << 24` and `1 << 23`.
+///
+/// The fold census's largest trace that ends certified spends 45,436,795
+/// units (star seed 4 at 0.9). The rule would raise the cap 16 times over
+/// it, and every trace that fails would run that much longer; it stays
+/// where that trace still fits (question 2592, ryukei 38.E).
 const TRACE: u64 = 1 << 26;
 const SEARCH: u64 = 1 << 23;
 const FIT: u64 = 1 << 25;
@@ -331,6 +336,11 @@ impl<'a> Meter<'a> {
             enclosures,
             first_build: Cell::new(false),
         }
+    }
+
+    /// The operation's bounds, for a meter of another thread's own.
+    pub(crate) fn work(&self) -> &'a Work<'a> {
+        self.work
     }
 
     /// The operation's table of enclosures: what it gives is what
