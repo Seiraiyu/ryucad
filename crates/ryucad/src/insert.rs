@@ -798,6 +798,36 @@ pub(crate) mod tests {
         })
     }
 
+    /// #2246: a flat is judged by the revision its insert names: whole at a
+    /// release while the working source fails, refused once it is inserted
+    /// as it is now.
+    #[test]
+    fn a_flat_is_judged_by_the_revision_inserted() {
+        let (_dir, mut s) = released_board();
+        // A cut that leaves nothing fails.
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "pcb", "type": "box", "id": "gone", "operation": "cut",
+                   "targets": ["board"], "params": {"x": "50 mm", "y": "50 mm", "z": "50 mm"},
+                   "placement": {"origin": ["-10 mm", "-10 mm", "-20 mm"]}}),
+        )
+        .unwrap();
+        let flat = json!({"part": "enclosure", "solid": "pcb/board"});
+        call(&mut s, "flat.get", flat.clone()).unwrap();
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "enclosure", "id": "pcb", "rev": "working"}),
+        )
+        .unwrap();
+        let e = call(&mut s, "flat.get", flat).unwrap_err();
+        assert_eq!(e.code, Code::ExportFailed, "{e:?}");
+        assert_eq!(e.details["failing"][0]["part"], "pcb");
+        assert_eq!(e.details["failing"][0]["feature"], "gone");
+        assert_eq!(e.details["failing"][0]["rev"], "working");
+    }
+
     /// The reference text of some edge of shown solid `key` of `part`.
     fn an_edge_of(s: &mut crate::session::Session, part: &str, key: &str) -> String {
         let (insert, _) = key.split_once('/').unwrap();

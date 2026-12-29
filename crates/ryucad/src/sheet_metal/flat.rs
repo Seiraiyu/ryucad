@@ -97,9 +97,49 @@ fn invalid(pointer: &str, message: String) -> Error {
     Error::new(Code::InvalidParam, message).with("pointer", pointer)
 }
 
+/// Refuses a solid shown without what a failing feature would have made
+/// of it, in its part or in one it inserts (`export_failed`, `failing` as
+/// an export lists it): a sheet is cut from its flat (#2246). What fails
+/// in another solid leaves this one whole ([`crate::missing::from_solid`]).
+fn whole(s: &mut Session, part: &Id, solid: &Id) -> Result<()> {
+    let failing = crate::missing::from_solid(s, part, solid)?;
+    if failing.is_empty() {
+        return Ok(());
+    }
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    let list: Vec<String> = failing
+        .iter()
+        .map(|f| {
+            let at = f["rev"]["label"].as_str().map(|l| format!(" at {l}"));
+            format!(
+                "{}/{}{} ({})",
+                text(&f["part"]),
+                text(&f["feature"]),
+                at.unwrap_or_default(),
+                text(&f["code"])
+            )
+        })
+        .collect();
+    let (fail, makes) = match list.len() {
+        1 => ("fails", "it makes"),
+        _ => ("fail", "they make"),
+    };
+    Err(Error::new(
+        Code::ExportFailed,
+        format!(
+            "{part}/{solid} has no whole flat pattern: {} {fail}, so what {makes} would be missing from it",
+            list.join(", "),
+        ),
+    )
+    .with("part", part)
+    .with("solid", solid)
+    .with("failing", failing))
+}
+
 /// The flat of `part`'s solid (`solid`, else its one sheet metal solid)
 /// as it shows at `rev` (a Git revision, else the working files), and the
-/// commit read. Refusals: the solid's choice as `sheet.get` refuses it,
+/// commit read. Refusals: the solid's choice as `sheet.get` refuses it, a
+/// solid missing what a failing feature makes (`export_failed`),
 /// `fixed` or `bends` given while an unfold is in force or naming no face
 /// of the right kind (`invalid_param` at its pointer), a bend with no
 /// allowance where no base flange founded the solid (`invalid_param` at
@@ -117,6 +157,7 @@ pub fn of(
     let solids = Solids::of(&p);
     let r = s.rebuilt(&pid)?.clone();
     let (solid, feature, built) = super::report::pick(&p, &r, &solids, solid)?;
+    whole(s, &pid, &solid)?;
     let founder = super::founder(&p, &solid);
     let in_force = super::unfold::in_force(&p, &solids, &solid, &feature, &r);
     // Allowances by value: an expression's text stays while the
