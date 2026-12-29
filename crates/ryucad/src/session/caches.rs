@@ -69,7 +69,7 @@ pub struct Caches {
     states: Option<crate::release::States>,
     /// Bodies of released content as this build rebuilds them, by content
     /// hash, for `release_result_changed`.
-    release_results: BTreeMap<String, BTreeMap<String, String>>,
+    release_results: BTreeMap<String, ryupdm::check::Rebuilt>,
     /// Parts read at commits for BOMs and where-used, by commit and part.
     structure: ryupdm::structure::Cache,
     /// How many project files each worktree's working files change from
@@ -262,11 +262,11 @@ impl Caches {
 
     /// Released content's bodies as this build rebuilds them, by its
     /// content hash.
-    pub(crate) fn release_result(&self, content: &str) -> Option<&BTreeMap<String, String>> {
+    pub(crate) fn release_result(&self, content: &str) -> Option<&ryupdm::check::Rebuilt> {
         self.release_results.get(content)
     }
 
-    pub(crate) fn put_release_result(&mut self, content: String, bodies: BTreeMap<String, String>) {
+    pub(crate) fn put_release_result(&mut self, content: String, bodies: ryupdm::check::Rebuilt) {
         self.release_results.insert(content, bodies);
     }
 
@@ -366,7 +366,7 @@ mod tests {
             (c.worktree_changes("w"), c.worktree_changes("x")),
             (Some(3), None)
         );
-        c.put_release_result("h".into(), BTreeMap::new());
+        c.put_release_result("h".into(), Default::default());
         assert!(c.release_result("h").is_some() && c.release_result("g").is_none());
         c.put_states(states("k"));
         assert!(c.kept_states("other").is_empty(), "another key kept states");
@@ -405,7 +405,7 @@ mod tests {
         c.put_merge_status("a".into(), json!(1));
         c.put_worktree_changes("w".into(), 1);
         c.put_preview("p".into(), json!(0));
-        c.put_release_result("x".into(), BTreeMap::new());
+        c.put_release_result("x".into(), Default::default());
         for m in [Moved::Files, Moved::Budget, Moved::Fetched] {
             c.changed(m);
         }

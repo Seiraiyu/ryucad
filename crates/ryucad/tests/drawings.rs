@@ -116,6 +116,57 @@ fn a_full_section_through_the_hole_hatches_the_plate_less_it() {
     assert!((area - 300.0).abs() < 300.0 * 0.05, "{area}");
 }
 
+/// A section looking along its parent's plane stands on the parent's row
+/// by its offset, or anywhere by an `at`; an edit giving one takes the
+/// other out (issue #2283).
+#[test]
+fn a_section_is_placed_by_its_at_or_its_offset() {
+    let (_d, mut s) = project();
+    plate(&mut s);
+    let get = drawing(
+        &mut s,
+        "p",
+        json!({
+            "v1": {"type": "base", "sheet": "s1", "orient": "top"},
+            "v2": {"type": "section", "sheet": "s1", "from": "v1",
+                   "cut": {"plane": "yz", "offset": "20 mm"}, "at": ["300 mm", "100 mm"]}
+        }),
+    );
+    assert_eq!(view(&get, "v2")["at_mm"], json!([300.0, 100.0]));
+    assert_eq!(view(&get, "v2")["placed"], false);
+    let written = &get["file"]["views"]["v2"];
+    assert_eq!(written["at"], json!(["300 mm", "100 mm"]));
+    assert!(written.get("offset").is_none(), "{written}");
+    let mut edit = |op: Value| {
+        must(
+            &mut s,
+            "drawing.edit",
+            json!({"part": "p", "drawing": "d", "ops": [op]}),
+        );
+        must(
+            &mut s,
+            "drawing.get",
+            json!({"part": "p", "drawing": "d", "items": true}),
+        )
+    };
+    // Moved by an offset: back on its parent's row, that far along it.
+    let get = edit(json!({"op": "move", "id": "v2", "offset": "100 mm"}));
+    let (a, b) = (&view(&get, "v1")["at_mm"], &view(&get, "v2")["at_mm"]);
+    assert_eq!(a[1], b[1]);
+    assert!((b[0].as_f64().unwrap() - a[0].as_f64().unwrap() - 100.0).abs() < 1e-9);
+    assert!(get["file"]["views"]["v2"].get("at").is_none());
+    // And by an at again, moved or set.
+    let get = edit(json!({"op": "move", "id": "v2", "at": ["310 mm", "90 mm"]}));
+    assert_eq!(view(&get, "v2")["at_mm"], json!([310.0, 90.0]));
+    edit(json!({"op": "set", "id": "v2", "fields": {"offset": "100 mm"}}));
+    let get = edit(json!({"op": "set", "id": "v2", "fields": {"at": ["300 mm", "100 mm"]}}));
+    assert_eq!(view(&get, "v2")["at_mm"], json!([300.0, 100.0]));
+    // Its place taken out, ryucad chooses one on the row again.
+    let get = edit(json!({"op": "set", "id": "v2", "fields": {"at": null}}));
+    assert_eq!(view(&get, "v1")["at_mm"][1], view(&get, "v2")["at_mm"][1]);
+    assert!(get["file"]["views"]["v2"]["offset"].is_string());
+}
+
 #[test]
 fn an_offset_section_through_two_holes_hatches_both_steps() {
     let (_d, mut s) = project();

@@ -1,0 +1,11 @@
+{
+  "features": [
+    "body",
+    "slot",
+    "under",
+    "pocket",
+    "pocket-corners"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

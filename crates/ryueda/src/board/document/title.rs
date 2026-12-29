@@ -17,7 +17,11 @@ pub fn revision(s: &Status) -> String {
 /// `board`'s revision and its release's date, read through the session.
 pub fn of(session: &mut crate::session::Session, board: &crate::id::Id) -> (String, String) {
     let releases = crate::pdm::releases_or_none(session);
-    let state = ryupdm::state::derive_for::<crate::Eda>(&session.snapshot(), board, &releases);
+    let state = ryupdm::state::derive_for::<crate::Eda>(
+        &session.rooted(&session.snapshot()),
+        board,
+        &releases,
+    );
     let rev = revision(&state.status);
     let date = match &state.status {
         Status::Released(l) => releases

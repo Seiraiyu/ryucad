@@ -12,7 +12,7 @@
 //! | `release_sequence` | error | A label isn't the scheme's next after `supersedes`, `supersedes` isn't the part's previous release, or an obsolete record names no release |
 //! | `release_project_mismatch` | error | A record's `project` isn't the manifest's |
 //! | `release_part_deleted` | error | A part folder is gone while its latest official release isn't obsolete |
-//! | `release_result_changed` | warning | This build rebuilds an official release's content to other body hashes |
+//! | `release_result_changed` | warning | This build rebuilds an official release's content to other body hashes, or can't rebuild it |
 //! | `release_tag_missing` | warning | An official release has no tag |
 //! | `release_tag_clash` | warning | An official release with no tag can't be tagged: another project's tag is a leading path of its name, or below it (#844) |
 //! | `release_tag_moved` | warning | A tag points away from its release's official commit |
@@ -120,15 +120,59 @@ impl Finding {
 
 /// Rebuilds old content for `release_result_changed`: the body hash of
 /// each feature of `part` that makes a body, rebuilt by this build from
-/// `src`, the project as a release's official commit has it. `content` is
+/// `src`, the project as a release's official commit has it, its
+/// [`Product::RESULT_FOLDERS`] read from Git once asked for. `content` is
 /// that part's content hash, by which results may be cached.
 pub trait Results {
-    fn bodies(
-        &mut self,
-        src: &dyn Source,
-        part: &Id,
-        content: &str,
-    ) -> Result<BTreeMap<String, String>>;
+    fn bodies(&mut self, src: &dyn Source, part: &Id, content: &str) -> Result<Rebuilt>;
+}
+
+/// What a release's content rebuilt to.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Rebuilt {
+    /// Each result's hash, by its name: a feature's body, for ryucad.
+    pub bodies: BTreeMap<String, String>,
+    /// Each feature that failed, with why.
+    pub failed: BTreeMap<String, String>,
+}
+
+/// A commit's files and, once one is asked for, those under the folders
+/// `dirs`: imported files may be hundreds of megabytes, and a release
+/// whose results are cached reads none.
+struct AtCommit<'a> {
+    files: &'a dyn Source,
+    dirs: &'static [&'static str],
+    repo: &'a gix::Repository,
+    commit: &'a str,
+    prefix: &'a str,
+    more: std::cell::OnceCell<BTreeMap<String, Vec<u8>>>,
+}
+
+impl AtCommit<'_> {
+    /// Where `path`'s files are.
+    fn of(&self, path: &str) -> Result<&dyn Source> {
+        let top = path.split('/').next().unwrap_or(path);
+        if !self.dirs.contains(&top) {
+            return Ok(self.files);
+        }
+        if self.more.get().is_none() {
+            let read = crate::history::folders_at(self.repo, self.commit, self.prefix, self.dirs)?;
+            let _ = self.more.set(read);
+        }
+        Ok(self.more.get().expect("just read"))
+    }
+}
+
+impl Source for AtCommit<'_> {
+    fn list(&self, dir: &str) -> Result<Vec<(String, ryu_doc::source::Kind)>> {
+        self.of(dir)?.list(dir)
+    }
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.of(path)?.read(path)
+    }
+    fn root(&self) -> Option<std::path::PathBuf> {
+        self.files.root()
+    }
 }
 
 /// The repository a project is in, where it sits there (ending in `/`
@@ -353,20 +397,29 @@ pub fn run_for<P: Product>(
                 .and_then(|t| ryu_doc::canonical::parse(t).ok())
                 .and_then(|v| Record::from_json_in(&v, Kind::Release, P::NAME).ok());
             let then = crate::history::files_for::<P>(h.repo, &o.commit, h.prefix)?;
+            // The commit's files, in this project's folder (#2270).
+            let root = src.root();
+            let rooted = root
+                .as_deref()
+                .map(|root| ryu_doc::source::Rooted { root, files: &then });
+            let then: &dyn Source = match &rooted {
+                Some(r) => r,
+                None => &then,
+            };
             let content = match &was {
                 // The oldest commit a shallow clone holds needn't be where
                 // the record became official: an older rule isn't granted
                 // on its word.
                 Some(Record::Release(was)) if !o.shallow => {
-                    P::judged(&then, &part, was).map(|j| j.content)
+                    P::judged(then, &part, was).map(|j| j.content)
                 }
-                _ => P::content(&then, &part),
+                _ => P::content(then, &part),
             };
             let changes = match (
                 &was,
                 &content,
-                Config::read_in(&then, P::NAME),
-                props::read_for::<P>(&then, &part),
+                Config::read_in(then, P::NAME),
+                props::read_for::<P>(then, &part),
             ) {
                 (Some(Record::Release(was)), Ok(c), Ok(cfg), Ok(p)) => was.changes(c, &cfg, &p),
                 _ => vec!["content".to_owned()],
@@ -471,12 +524,42 @@ pub fn run_for<P: Product>(
                 }
             }
             if let (Some(res), Ok(c)) = (results.as_deref_mut(), &content) {
-                let rebuilt = res.bodies(&then, &part, c)?;
-                if rebuilt != r.results {
-                    let differ: Vec<&String> = rebuilt
+                let at = AtCommit {
+                    files: then,
+                    dirs: P::RESULT_FOLDERS,
+                    repo: h.repo,
+                    commit: &o.commit,
+                    prefix: h.prefix,
+                    more: std::cell::OnceCell::new(),
+                };
+                let Rebuilt { bodies, failed } = res.bodies(&at, &part, c)?;
+                if !failed.is_empty() {
+                    let names: Vec<&String> = failed.keys().collect();
+                    out.push(
+                        Finding::new(
+                            "release_result_changed",
+                            &part,
+                            Some(&e.label),
+                            format!(
+                                "this build can't rebuild {part} {}, which {} did: {}",
+                                e.label,
+                                r.built_with.ryucad,
+                                failed
+                                    .values()
+                                    .map(String::as_str)
+                                    .collect::<Vec<_>>()
+                                    .join("; ")
+                            ),
+                        )
+                        .with("features", &names)
+                        .with("failed", &failed)
+                        .with("built_with", &r.built_with.ryucad),
+                    );
+                } else if bodies != r.results {
+                    let differ: Vec<&String> = bodies
                         .keys()
                         .chain(r.results.keys())
-                        .filter(|f| rebuilt.get(*f) != r.results.get(*f))
+                        .filter(|f| bodies.get(*f) != r.results.get(*f))
                         .collect::<std::collections::BTreeSet<_>>()
                         .into_iter()
                         .collect();
@@ -1257,15 +1340,13 @@ mod tests {
     struct Fixed(BTreeMap<String, String>, usize);
 
     impl Results for Fixed {
-        fn bodies(
-            &mut self,
-            _: &dyn Source,
-            _: &Id,
-            content: &str,
-        ) -> Result<BTreeMap<String, String>> {
+        fn bodies(&mut self, _: &dyn Source, _: &Id, content: &str) -> Result<Rebuilt> {
             assert_eq!(content.len(), 64);
             self.1 += 1;
-            Ok(self.0.clone())
+            Ok(Rebuilt {
+                bodies: self.0.clone(),
+                ..Rebuilt::default()
+            })
         }
     }
 
@@ -1295,6 +1376,23 @@ mod tests {
         assert_eq!(codes(&found), [("release_result_changed", "A".into())]);
         assert_eq!(found[0].severity(), "warning");
         assert_eq!(found[0].details["features"], json!(["a"]));
+        // A feature that fails says so, with why.
+        struct Fails;
+        impl Results for Fails {
+            fn bodies(&mut self, _: &dyn Source, _: &Id, _: &str) -> Result<Rebuilt> {
+                Ok(Rebuilt {
+                    failed: [("a".to_owned(), "its file is missing".to_owned())].into(),
+                    ..Rebuilt::default()
+                })
+            }
+        }
+        let found = run(&src, Some(h()), Some(&mut Fails)).unwrap();
+        assert_eq!(codes(&found), [("release_result_changed", "A".into())]);
+        assert_eq!(
+            found[0].details["failed"],
+            json!({"a": "its file is missing"})
+        );
+        assert!(found[0].message.contains("its file is missing"));
     }
 
     /// Stages everything in `dir` and runs the guard.

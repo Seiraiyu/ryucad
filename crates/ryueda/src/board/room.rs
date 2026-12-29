@@ -2,8 +2,10 @@
 //! the sides it holds, the parts that belong in it, and whether anything
 //! else may enter. A room is also a rule scope, `{"region": ID}`.
 
+use super::drc::Dirty;
 use super::file::{Contour, CopperLayer, PlacementSide};
-use super::shapes::{BoardShapes, RoomInfo};
+use super::layout::Key;
+use super::shapes::{BoardShapes, Obj, RoomInfo};
 use crate::fault::Fault;
 use crate::query::Query;
 use ryu_board::geom::{Pen, Rect, Stroke};
@@ -12,7 +14,8 @@ use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 pub const ROOM_KIND: &str = "ryueda.room";
 pub const ROOM_FORMAT: u64 = 1;
@@ -68,16 +71,36 @@ pub struct Rooms {
 
 /// The rooms each item of a board lies in, by the item's reference: a
 /// part by its owner (`<board>:<label>`), a pad, track or via by its own
-/// (`<board>:track/<id>`). Built once a check; empty on a board with no
-/// rooms.
+/// (`<board>:track/<id>`), and a pour by its (`<board>:pour/<id>`), every
+/// piece of its fill together. Built once a check; empty where no room
+/// holds or touches anything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Membership {
+    /// Whether it was worked out: an item it doesn't name is then in no
+    /// room, not in rooms nobody knows (ryueda 27.A), so a rule scoped by
+    /// `not` a room judges it even where no room holds anything.
+    pub known: bool,
     pub by: BTreeMap<String, Rooms>,
 }
 
 impl Membership {
     pub fn is_empty(&self) -> bool {
         self.by.is_empty()
+    }
+
+    /// The references whose rooms aren't `now`'s (ryueda 27.A).
+    pub(crate) fn changed(&self, now: &Membership) -> Vec<String> {
+        let one = |a: &Membership, b: &Membership| -> Vec<String> {
+            (a.by.iter().filter(|(k, v)| b.by.get(*k) != Some(*v)))
+                .map(|(k, _)| k.clone())
+                .collect()
+        };
+        if self == now {
+            return Vec::new();
+        }
+        let mut out = one(self, now);
+        out.extend(one(now, self));
+        out
     }
 }
 
@@ -149,9 +172,76 @@ fn holds_sides(r: &RoomInfo, sides: [bool; 2]) -> bool {
 /// pad's, track's, via's or drawing's copper, on the sides it is on (an inner
 /// layer's copper is on both).
 pub fn membership(s: &BoardShapes) -> Membership {
-    let mut out = Membership::default();
+    judged(s, None).0
+}
+
+/// [`membership`], given the last check's and what the edit since changed,
+/// and every reference whose rooms aren't the last one's (ryueda 27.B,
+/// #2124). An item's rooms are its own shape's, side's and the rooms', so
+/// only the items the edit names and the pours whose copper it changed are
+/// asked again. An edit of a room is checked whole (`live`), with no last.
+pub(crate) fn after(
+    s: &BoardShapes,
+    last: Arc<Membership>,
+    edit: Option<&Dirty>,
+) -> (Membership, Vec<String>) {
+    match edit {
+        Some(d) if last.known => judged(s, Some((Arc::unwrap_or_clone(last), d))),
+        _ => {
+            let now = membership(s);
+            let changed = last.changed(&now);
+            (now, changed)
+        }
+    }
+}
+
+/// What an edit asks again: the references it names, and those of the
+/// tracks, vias and pours by ID (no reference is made of each of the
+/// board's to ask).
+struct Asked<'a> {
+    refs: &'a BTreeSet<String>,
+    tracks: BTreeSet<&'a str>,
+    vias: BTreeSet<&'a str>,
+    pours: BTreeSet<&'a str>,
+}
+
+impl<'a> Asked<'a> {
+    fn of(d: &'a Dirty, board: &str) -> Asked<'a> {
+        let ids = |kind: &str| -> BTreeSet<&'a str> {
+            (d.refs.iter())
+                .filter_map(|r| r.strip_prefix(board)?.strip_prefix(kind))
+                .collect()
+        };
+        let mut out = Asked {
+            refs: &d.refs,
+            tracks: ids(":track/"),
+            vias: ids(":via/"),
+            pours: ids(":pour/"),
+        };
+        for o in &d.objs {
+            match o {
+                Obj::Track(id) => out.tracks.insert(id.as_str()),
+                Obj::Via(id) => out.vias.insert(id.as_str()),
+                _ => continue,
+            };
+        }
+        out.pours.extend(d.keys.iter().filter_map(|k| match k {
+            Key::Pour { id, .. } => Some(id.as_str()),
+            _ => None,
+        }));
+        out
+    }
+}
+
+fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, Vec<String>) {
+    let mut out = Membership {
+        known: true,
+        ..Membership::default()
+    };
     if s.rooms.is_empty() {
-        return out;
+        // No room is left: each item the last check had in one is changed.
+        let was = last.map(|(l, _)| l.by.into_keys().collect());
+        return (out, was.unwrap_or_default());
     }
     let opts = BodyOptions::default();
     let areas: Vec<(&RoomInfo, Area)> = s
@@ -165,6 +255,25 @@ pub fn membership(s: &BoardShapes) -> Membership {
         .map_or("", |(b, _)| b)
         .to_owned();
     let n = s.n();
+    // What the edit asks again leaves the last answers, to be put back
+    // below by whatever still has rooms.
+    let mut was: BTreeMap<String, Rooms> = BTreeMap::new();
+    let asked = last.map(|(l, d)| {
+        out.by = l.by;
+        let a = Asked::of(d, &board);
+        let named = (a.refs.iter().cloned())
+            .chain(a.tracks.iter().map(|i| format!("{board}:track/{i}")))
+            .chain(a.vias.iter().map(|i| format!("{board}:via/{i}")))
+            .chain(a.pours.iter().map(|i| format!("{board}:pour/{i}")));
+        for r in named {
+            if let Some((k, v)) = out.by.remove_entry(&r) {
+                was.insert(k, v);
+            }
+        }
+        a
+    });
+    let mut now: BTreeMap<String, Rooms> = BTreeMap::new();
+    let again = |r: &str| asked.as_ref().is_none_or(|a| a.refs.contains(r));
     let mut judge = |reference: String, shape: &Shape, sides: [bool; 2]| {
         let mut got = Rooms::default();
         let mut body: Option<Body> = None;
@@ -181,16 +290,18 @@ pub fn membership(s: &BoardShapes) -> Membership {
             }
         }
         if !got.touching.is_empty() {
-            out.by.insert(reference, got);
+            now.insert(reference, got);
         }
     };
-    for c in &s.courtyards {
+    for c in s.courtyards.iter().filter(|c| again(&c.owner)) {
         judge(c.owner.clone(), &c.shape, [!c.bottom, c.bottom]);
     }
-    for p in &s.pads {
+    for p in s.pads.iter().filter(|p| again(&p.reference)) {
         judge(p.reference.clone(), &p.copper, [!p.bottom, p.bottom]);
     }
-    for t in &s.tracks {
+    let asks = |ids: Option<&BTreeSet<&str>>, id: &str| ids.is_none_or(|i| i.contains(id));
+    let tracks = asked.as_ref().map(|a| &a.tracks);
+    for t in s.tracks.iter().filter(|t| asks(tracks, t.id.as_str())) {
         let sides = match t.layer {
             CopperLayer::Top => [true, false],
             CopperLayer::Bottom => [false, true],
@@ -198,7 +309,8 @@ pub fn membership(s: &BoardShapes) -> Membership {
         };
         judge(format!("{board}:track/{}", t.id), &t.shape, sides);
     }
-    for v in &s.vias {
+    let vias = asked.as_ref().map(|a| &a.vias);
+    for v in s.vias.iter().filter(|v| asks(vias, v.id.as_str())) {
         let (top, bottom) = (v.from == 0, v.to + 1 >= n);
         let sides = if top || bottom {
             [top, bottom]
@@ -210,7 +322,7 @@ pub fn membership(s: &BoardShapes) -> Membership {
     // A board drawing's copper (ryueda 25.B); a part's graphics are its
     // part's.
     for g in &s.copper_graphics {
-        if g.occurrence().is_none() {
+        if g.occurrence().is_none() && again(&g.reference) {
             let sides = match g.layer {
                 0 => [true, false],
                 l if l + 1 >= n => [false, true],
@@ -219,7 +331,59 @@ pub fn membership(s: &BoardShapes) -> Membership {
             judge(g.reference.clone(), &g.shape, sides);
         }
     }
-    out
+    // A pour's fill (ryueda 27.A): in a room when every piece of it is,
+    // touching when any is.
+    let pours = asked.as_ref().map(|a| &a.pours);
+    for f in s.pours.iter().filter(|f| asks(pours, f.id.as_str())) {
+        let sides = match f.layer {
+            0 => [true, false],
+            l if l + 1 >= n => [false, true],
+            _ => [true, true],
+        };
+        let mut got = Rooms::default();
+        for (r, a) in &areas {
+            if f.regions.is_empty() || !holds_sides(r, sides) {
+                continue;
+            }
+            let (mut inside, mut touching) = (true, false);
+            for p in &f.regions {
+                if !inside && touching {
+                    break;
+                }
+                if !a.near(p) {
+                    inside = false;
+                    continue;
+                }
+                let b = Body::of_shape(p, &opts);
+                if inside && a.holds(&b) {
+                    touching = true;
+                } else {
+                    inside = false;
+                    touching = touching || a.touches(&b);
+                }
+            }
+            if inside {
+                got.inside.push(r.id.clone());
+            }
+            if touching {
+                got.touching.push(r.id.clone());
+            }
+        }
+        if !got.touching.is_empty() {
+            now.insert(format!("{board}:pour/{}", f.id), got);
+        }
+    }
+    let changed = if asked.is_some() {
+        let (was, now) = (&was, &now);
+        (was.keys().filter(|r| !now.contains_key(*r)))
+            .chain((now.iter()).filter_map(|(r, v)| (was.get(r) != Some(v)).then_some(r)))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    out.by.append(&mut now);
+    (out, changed)
 }
 
 /// `room_outside` and `room_intruder` (ryueda 16.E): a part a room's
@@ -401,6 +565,67 @@ mod tests {
         assert_eq!(intruders, ["b:R1", "b:U2", "b:U3"], "{f:#?}");
     }
 
+    /// ryueda 27.B: given an edit, only what it names is asked again, the
+    /// rest keeps its rooms, and what changed is named: a track moved out,
+    /// a via moved in, a part gone, and a pour whose fill went.
+    #[test]
+    fn an_edit_carries_the_rooms_of_what_it_left() {
+        let draw = |edited: bool| {
+            let mut s = board(30 * MM, 20 * MM);
+            let (track, via) = if edited { (20, 5) } else { (2, 20) };
+            s.room("hv", (0, 0, 10 * MM, 10 * MM), json!({"part": "U*"}), false)
+                .smd("r1", "1", (3 * MM, 3 * MM), (MM, MM), Some("a"))
+                .courtyard("U1", (5 * MM, 5 * MM), (4 * MM, 4 * MM), false)
+                .track(
+                    "still",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(MM, 8 * MM), (4 * MM, 8 * MM)],
+                )
+                .track(
+                    "moved",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(track * MM, 2 * MM), ((track + 3) * MM, 2 * MM)],
+                )
+                .via("v", "a", (via * MM, 5 * MM), 300 * UM, 600 * UM);
+            if edited {
+                s.courtyards.clear();
+            }
+            s
+        };
+        let (was, now) = (membership(&draw(false)), membership(&draw(true)));
+        let mut d = Dirty::default();
+        d.objs
+            .insert(Obj::Track(crate::id::Id::parse("moved", "track").unwrap()));
+        d.refs = ["b:via/v".to_owned(), "b:U1".to_owned()].into();
+        let (mut last, mut want) = (was, now.clone());
+        // A pour that was in the room and has no copper now; and an answer
+        // the edit doesn't name, which stands, whatever it says.
+        let there = Rooms {
+            inside: vec!["hv".into()],
+            touching: vec!["hv".into()],
+        };
+        last.by.insert("b:pour/p".into(), there.clone());
+        d.keys.insert(Key::Pour {
+            id: "p".into(),
+            tile: (0, 0),
+            n: 0,
+        });
+        last.by.insert("b:track/unasked".into(), there.clone());
+        want.by.insert("b:track/unasked".into(), there);
+        let (got, mut changed) = after(&draw(true), Arc::new(last), Some(&d));
+        changed.sort();
+        assert_eq!(got, want);
+        assert_eq!(changed, ["b:U1", "b:pour/p", "b:track/moved", "b:via/v"]);
+        assert!(got.by.contains_key("b:track/still"));
+        // A last that was never worked out carries nothing.
+        let (got, changed) = after(&draw(true), Default::default(), Some(&d));
+        assert_eq!((got.clone(), changed.len()), (now, got.by.len()));
+    }
+
     fn of_code(f: &[crate::board::drc::Finding], c: Code) -> Vec<String> {
         f.iter()
             .filter(|x| x.code == c)
@@ -433,6 +658,29 @@ mod tests {
             "a top part isn't in a bottom room"
         );
         assert!(membership(&board(10 * MM, 10 * MM)).is_empty());
+    }
+
+    /// ryueda 27.A: where no room holds anything, or there is none, an item
+    /// is in no room; before rooms are worked out, nobody knows.
+    #[test]
+    fn an_item_is_in_no_room_once_rooms_are_known() {
+        let q: crate::query::Query =
+            serde_json::from_value(json!({"not": {"region": "hv"}})).unwrap();
+        let mut rules = Rules::plain(&crate::board::preset::JLC_2L);
+        let ask = |rules: &Rules| {
+            let mut s = crate::query::Subject::default();
+            rules.in_rooms(&mut s, "b:track/t");
+            q.eval(&s)
+        };
+        assert_eq!(ask(&rules), None);
+        let mut s = board(30 * MM, 20 * MM);
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        assert_eq!(ask(&rules), Some(true));
+        let all = json!({"everything": true});
+        s.room("hv", (0, 0, 10 * MM, 10 * MM), all, false);
+        rules.rooms = std::sync::Arc::new(membership(&s));
+        assert!(rules.rooms.is_empty());
+        assert_eq!(ask(&rules), Some(true));
     }
 
     #[test]
@@ -520,6 +768,122 @@ mod tests {
         let f = crate::board::drc::clearance(&conn, &rules, Scope::All);
         assert_eq!(f.len(), 1, "{f:#?}");
         assert_eq!(f[0].details["rule"], "rule:hv");
+    }
+
+    /// ryueda 27.A: a pour is in the rooms its fill is in, and its
+    /// clearances follow them. The gap it is filled with doesn't yet
+    /// (#2216), so a wider rule finds its neighbours too close.
+    #[test]
+    fn a_pour_is_in_the_rooms_its_fill_is_in() {
+        use crate::board::file::{Contour, Op};
+        use crate::board::pour::{Pour, fill_all};
+        let mut s = board(40 * MM, 20 * MM);
+        s.room(
+            "hv",
+            (0, 0, 20 * MM, 20 * MM),
+            json!({"everything": true}),
+            false,
+        );
+        // Filled in several tiles each: wholly in the room, across its
+        // edge, and outside it, each with a track of another net beside.
+        let pour = |x0: i64, x1: i64| Pour {
+            whole: false,
+            contour: Some(Contour {
+                start: [x0, 2 * MM],
+                edges: [[x1, 2 * MM], [x1, 14 * MM], [x0, 14 * MM], [x0, 2 * MM]]
+                    .map(|to| Op::Line { to })
+                    .to_vec(),
+            }),
+            islands: crate::board::pour::Islands::Keep,
+            ..Pour::whole("gnd", CopperLayer::Top)
+        };
+        for (id, x) in [("tin", 2 * MM), ("tacross", 17 * MM), ("tout", 30 * MM)] {
+            let y = 8 * MM;
+            s.track(
+                id,
+                "sig",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x + MM, y), (x + 5 * MM, y)],
+            );
+        }
+        let id = |x: &str| crate::id::Id::parse(x, "pour").unwrap();
+        s.pours = fill_all(
+            &[
+                (id("in"), pour(MM, 14 * MM)),
+                (id("across"), pour(16 * MM, 26 * MM)),
+                (id("out"), pour(28 * MM, 38 * MM)),
+            ],
+            &s,
+            &rules_for(json!({}), &[]),
+            &crate::board::preset::JLC_2L,
+            &[],
+        );
+        assert!(s.pours.iter().all(|p| p.regions.len() > 1), "in tiles");
+        let m = membership(&s);
+        let rooms = |r: &str| m.by.get(r).cloned().unwrap_or_default();
+        assert_eq!(rooms("b:pour/in").inside, ["hv"]);
+        assert_eq!(rooms("b:pour/in").touching, ["hv"]);
+        assert!(rooms("b:pour/across").inside.is_empty());
+        assert_eq!(rooms("b:pour/across").touching, ["hv"]);
+        assert_eq!(rooms("b:pour/out"), Rooms::default());
+
+        // Both rules, by what a plane or a pour is: the whole pour's is
+        // asked against a pad or a via.
+        let found = |s: &BoardShapes, scope: &serde_json::Value, set: &str| -> Vec<String> {
+            let mut rules = rules_for(
+                json!({"scoped": {"x": {"priority": 1,
+                    "scope": {"all": [{"kind": "pour"}, scope]}, "set": {set: MM}}}}),
+                &[],
+            );
+            rules.rooms = std::sync::Arc::new(membership(s));
+            let conn = crate::board::connect::connect("b", s);
+            let mut v: Vec<String> = crate::board::drc::clearance(&conn, &rules, Scope::All)
+                .into_iter()
+                .flat_map(|f| f.refs)
+                .filter_map(|r| r.strip_prefix("b:pour/").map(str::to_owned))
+                .collect();
+            v.sort();
+            v
+        };
+        for (scope, want) in [
+            (json!({"region": "hv"}), &["in"][..]),
+            (json!({"not": {"region": "hv"}}), &["across", "out"]),
+            (json!({"touching": "hv"}), &["across", "in"]),
+            (json!({"not": {"touching": "hv"}}), &["out"]),
+        ] {
+            assert_eq!(found(&s, &scope, "clearance_nm"), want, "{scope}");
+        }
+
+        // A plane inside one room and across the edge of another.
+        let mut s = board(40 * MM, 20 * MM);
+        let all = json!({"everything": true});
+        s.room("half", (0, 0, 20 * MM, 20 * MM), all.clone(), false)
+            .room("wide", (-MM, -MM, 41 * MM, 21 * MM), all, false)
+            .via("v", "sig", (9 * MM, 9 * MM), 300 * UM, 600 * UM);
+        s.pours = fill_all(
+            &[(
+                id("plane"),
+                Pour {
+                    islands: crate::board::pour::Islands::Keep,
+                    ..Pour::whole("gnd", CopperLayer::Top)
+                },
+            )],
+            &s,
+            &rules_for(json!({}), &[]),
+            &crate::board::preset::JLC_2L,
+            &[],
+        );
+        for (scope, holds) in [
+            (json!({"region": "wide"}), true),
+            (json!({"not": {"region": "wide"}}), false),
+            (json!({"region": "half"}), false),
+            (json!({"touching": "half"}), true),
+            (json!({"not": {"touching": "half"}}), false),
+        ] {
+            let got = found(&s, &scope, "plane_clearance_nm");
+            assert_eq!(got.len(), usize::from(holds), "{scope}: {got:?}");
+        }
     }
 
     #[test]

@@ -107,6 +107,8 @@ RYUEDA_REQUIRE_IPC2581=1 RYUEDA_REQUIRE_EDIF=1 cargo test -p ryueda --release --
 RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture   # the import fixture read by kicad-cli, its nets and pads against ryueda's; devcontainer only
 UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism   # after a deliberate change to ryueda's netlists, ERC or imports
 cargo test -p ryueda --release --test design_review        # design review on the RP2040: its review data clean, then the review round's eight seeded faults in its brief
+RYUEDA_CHECK_KEPT=1 cargo test -p ryueda --release --test cli   # every board check a session keeps held to a fresh one, once a state: it panics with what differs
+RYUEDA_SEED=1000 RYUEDA_SEEDS=300 cargo test -p ryueda --release --test board_props a_session_says   # more seeds of a session's checks against fresh ones (32 by default, which must also reach every kept rule)
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --nocapture   # design 157's bars: 10,000 occurrences loaded, flattened and checked, and a warm daemon's write (ten times looser without RYUEDA_BARS)
 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test gerbv -- --ignored --nocapture   # ryueda's fabrication packages read by gerbv, its rasters against ryu-board's; devcontainer only
 cargo build -p ryueda --release && RYUEDA_EXE=target/release/ryueda RYUEDA_REQUIRE_NGSPICE=1 cargo test -p ryueda-bench --features ngspice --release --test ngspice -- --nocapture   # ryu-spice's circuits and the corpus's testbenches against ngspice, every margin printed; devcontainer only
@@ -263,6 +265,7 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence, the gate
 - `docs/claude/ryueda-agents.md` — ryueda for agents: skills, `ryueda docs`, `skills install`, the help pointer, the drift tests
 - `docs/claude/ryufield.md` — the field kernel: nodes, tapes, certified intervals, the octree, the mesher, simplification
+- `docs/claude/ryumfg.md` — design for manufacturing of mechanical parts: verdicts, sources, thickness and tool access, the seeded parts and the agent round
 
 When a plan records what it decided, it edits or adds only its area's file under `docs/claude/`. It doesn't touch CLAUDE.md, except to add one import line here for a new area, and it never writes project status anywhere in the repo.
 

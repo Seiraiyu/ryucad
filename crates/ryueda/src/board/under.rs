@@ -331,6 +331,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
                 &c.owner,
                 &t.net,
                 labels.get_or_init(|| rules.labels()),
+                c.bottom,
             ));
             let Some(sev) = level.severity() else {
                 continue;
@@ -367,6 +368,7 @@ pub fn findings(s: &BoardShapes, rules: &Rules, board: &str, scope: Scope) -> Ve
                 &c.owner,
                 &v.net,
                 labels.get_or_init(|| rules.labels()),
+                c.bottom,
             ));
             let Some(sev) = level.severity() else {
                 continue;

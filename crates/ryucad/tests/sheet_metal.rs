@@ -2348,3 +2348,66 @@ fn an_unfold_in_force_with_a_failing_cut_is_refused() {
     assert_eq!(e.code, Code::ExportFailed, "{e:?}");
     assert_eq!(e.details["failing"][0]["feature"], "all");
 }
+
+/// #2282: a back wall whose ends lie in the planes of the two side
+/// flanges' outer faces, behind notches that part it from them, builds and
+/// unfolds.
+#[test]
+fn a_flange_ends_in_line_with_two_others_outer_faces() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "sk",
+        "xy",
+        &[
+            [-1.5, 0.0],
+            [10.5, 0.0],
+            [10.5, 1.2],
+            [96.5, 1.2],
+            [96.5, 0.0],
+            [108.5, 0.0],
+            [108.5, 71.2],
+            [105.0, 71.2],
+            [105.0, 72.7],
+            [108.5, 72.7],
+            [108.5, 76.0],
+            [-1.5, 76.0],
+            [-1.5, 72.7],
+            [2.0, 72.7],
+            [2.0, 71.2],
+            [-1.5, 71.2],
+        ],
+        true,
+    );
+    base(
+        &mut s,
+        "body",
+        "sk",
+        json!({"radius": "1.5 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    let b = body(&mut s, "body");
+    let right = edge(&b, "body", [108.5, 0.0, 1.5], [108.5, 71.2, 1.5]);
+    let left = edge(&b, "body", [-1.5, 0.0, 1.5], [-1.5, 71.2, 1.5]);
+    let back = edge(&b, "body", [-1.5, 76.0, 1.5], [108.5, 76.0, 1.5]);
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "sides", "edges": [right, left], "angle": "90 deg",
+               "length": "31 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "back", "edges": [back], "angle": "90 deg",
+               "length": "51 mm"}),
+    );
+    let v = must(&mut s, "flat.get", json!({"part": "p"}));
+    assert_eq!(v["bend_lines"].as_array().unwrap().len(), 3, "{v}");
+    // The outline less the bends' trims, plus each flange's strip.
+    let loops = v["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 1, "{v}");
+    let ba = Q * (1.5 + 0.44 * 1.5);
+    let want = 110.0 * 76.0 - 86.0 * 1.2 - 2.0 * 3.5 * 1.5
+        + 2.0 * 71.2 * (-3.0 + ba + 28.0)
+        + 110.0 * (-3.0 + ba + 48.0);
+    let got = loops[0]["area_mm2"].as_f64().unwrap();
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
+}
