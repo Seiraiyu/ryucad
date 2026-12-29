@@ -39,20 +39,42 @@ mod ruled;
 pub(crate) use ruled::TRIED as RULED_TRIED;
 pub(crate) use ruled::ruled;
 
-/// The closed form for this pair, if it has one: its branches and
-/// points.
-pub(crate) fn exact(a: &Surface, b: &Surface, region: &Box3) -> Option<(Vec<Raw>, Vec<Point3>)> {
-    let (a, b) = if rank(a) <= rank(b) { (a, b) } else { (b, a) };
+/// What a pair's closed form gives.
+#[derive(Debug)]
+pub(crate) enum Exact {
+    /// Its branches and points.
+    Meet(Vec<Raw>, Vec<Point3>),
+    /// The pair has one, given up because a curve that may meet the
+    /// region couldn't be built or placed.
+    Lost,
+    /// The pair has none.
+    None,
+}
+
+/// The closed form for this pair, if it has one.
+pub(crate) fn exact(a: &Surface, b: &Surface, region: &Box3) -> Exact {
     let mut out = Out::new(region);
+    match closed_form(a, b, &mut out) {
+        None => Exact::None,
+        Some(()) => match out.finish() {
+            Some((branches, points)) => Exact::Meet(branches, points),
+            None => Exact::Lost,
+        },
+    }
+}
+
+/// [`exact`] into `out`: `None` where the pair has no closed form.
+fn closed_form(a: &Surface, b: &Surface, out: &mut Out) -> Option<()> {
+    let (a, b) = if rank(a) <= rank(b) { (a, b) } else { (b, a) };
     if let Some(axis) = common_axis(a, b) {
-        meridians(a, b, &axis, &mut out);
-        return out.finish();
+        meridians(a, b, &axis, out);
+        return Some(());
     }
     let (fa, fb) = (a.frame()?, b.frame()?);
     match (a, b) {
-        (Surface::Plane(_), Surface::Plane(_)) => plane_plane(fa, fb, &mut out),
-        (Surface::Plane(_), Surface::Cylinder(c)) => plane_cylinder(fa, fb, c.radius(), &mut out),
-        (Surface::Plane(_), Surface::Cone(c)) => plane_cone(fa, fb, c, &mut out),
+        (Surface::Plane(_), Surface::Plane(_)) => plane_plane(fa, fb, out),
+        (Surface::Plane(_), Surface::Cylinder(c)) => plane_cylinder(fa, fb, c.radius(), out),
+        (Surface::Plane(_), Surface::Cone(c)) => plane_cone(fa, fb, c, out),
         (Surface::Plane(_), Surface::Torus(t)) => {
             let n = fa.z();
             let through = n.dot(fb.z()).abs() <= ANGULAR_RESOLUTION
@@ -70,15 +92,15 @@ pub(crate) fn exact(a: &Surface, b: &Surface, region: &Box3) -> Option<(Vec<Raw>
         }
         (Surface::Cylinder(x), Surface::Cylinder(y)) => {
             if parallel(fa.z(), fb.z()) {
-                parallel_cylinders(fa, x.radius(), fb, y.radius(), &mut out);
+                parallel_cylinders(fa, x.radius(), fb, y.radius(), out);
             } else {
-                crossing_cylinders(fa, x.radius(), fb, y.radius(), &mut out)?;
+                crossing_cylinders(fa, x.radius(), fb, y.radius(), out)?;
             }
         }
-        (Surface::Cone(x), Surface::Cone(y)) => apex_cones(fa, x, fb, y, &mut out)?,
+        (Surface::Cone(x), Surface::Cone(y)) => apex_cones(fa, x, fb, y, out)?,
         _ => return None,
     }
-    out.finish()
+    Some(())
 }
 
 /// The order pairs are taken in: plane, cylinder, cone, sphere, torus.
@@ -127,7 +149,8 @@ impl Out {
     }
 
     /// The rational quadratic a stretch of a section makes.
-    fn conic(&mut self, curve: Option<NurbsCurve>) {
+    /// `unsampled`: see [`Raw::unsampled`].
+    fn conic(&mut self, curve: Option<NurbsCurve>, unsampled: bool) {
         let Some(curve) = curve else {
             self.lost = true;
             return;
@@ -138,6 +161,7 @@ impl Out {
             range: domain,
             tangent: false,
             tolerance: LINEAR_RESOLUTION,
+            unsampled,
         });
     }
 
@@ -189,6 +213,7 @@ impl Out {
             range: [0.0, t1 - t0],
             tangent,
             tolerance: tolerance(gap),
+            unsampled: false,
         });
     }
 
@@ -199,6 +224,7 @@ impl Out {
                 range: [0.0, TAU],
                 tangent,
                 tolerance: tolerance(gap),
+                unsampled: false,
             });
         }
     }
@@ -483,7 +509,7 @@ fn plane_cylinder(f: &Frame, g: &Frame, r: f64, out: &mut Out) {
         None => {
             let section = Section::new(f, g, r);
             for run in section.runs(out) {
-                out.conic(section.nurbs(run));
+                out.conic(section.nurbs(run), false);
             }
         }
     }
@@ -862,8 +888,8 @@ fn plane_cone(f: &Frame, g: &Frame, cone: &Cone, out: &mut Out) {
         out.lost = true;
         return;
     };
-    for run in runs {
-        out.conic(conic.nurbs(run));
+    for (run, unsampled) in runs {
+        out.conic(conic.nurbs(run), unsampled);
     }
 }
 
@@ -1028,8 +1054,9 @@ impl Conic {
     /// stretch can lie between two samples (#2344: a 2 mm box's cut into a
     /// 100 mm cone came back as no curve at all). So what the samples leave
     /// out is proven off the region ([`Walls::find`]), and a stretch found
-    /// there is kept. `None` where neither can be done.
-    fn runs(&self, [u0, u1]: [f64; 2], out: &Out) -> Option<Vec<[f64; 2]>> {
+    /// there is kept, marked (see [`Raw::unsampled`]). `None` where neither
+    /// can be done.
+    fn runs(&self, [u0, u1]: [f64; 2], out: &Out) -> Option<Vec<([f64; 2], bool)>> {
         let step = (u1 - u0) / RUN_SAMPLES as f64;
         let at = |k: usize| u0 + step * (k as f64 + 0.5);
         let inside: Vec<bool> = (0..RUN_SAMPLES)
@@ -1050,18 +1077,21 @@ impl Conic {
             // the section runs off to infinity and beyond them it is on
             // the other nappe.
             let (a, b) = (at(first), at(k - 1));
-            runs.push([
-                self.widen(a, (u0 - a).max(-step), out),
-                self.widen(b, (u1 - b).min(step), out),
-            ]);
+            runs.push((
+                [
+                    self.widen(a, (u0 - a).max(-step), out),
+                    self.widen(b, (u1 - b).min(step), out),
+                ],
+                false,
+            ));
         }
         let walls = Walls::new(self, &out.within);
         let mut budget = WALL_PARTS;
         let mut i = 0;
         // Runs before `i` and what lies before them are settled.
         while i <= runs.len() {
-            let from = if i == 0 { u0 } else { runs[i - 1][1] };
-            let to = runs.get(i).map_or(u1, |r| r[0]);
+            let from = if i == 0 { u0 } else { runs[i - 1].0[1] };
+            let to = runs.get(i).map_or(u1, |r| r.0[0]);
             if from >= to {
                 i += 1;
                 continue;
@@ -1080,13 +1110,13 @@ impl Conic {
             );
             // Reaching a run beside it, it is that run's.
             if i < runs.len() && hi >= to {
-                hi = runs.remove(i)[1];
+                hi = runs.remove(i).0[1];
             }
             if i > 0 && lo <= from {
                 i -= 1;
-                lo = runs.remove(i)[0];
+                lo = runs.remove(i).0[0];
             }
-            runs.insert(i, [lo, hi]);
+            runs.insert(i, ([lo, hi], true));
         }
         Some(runs)
     }
@@ -1563,7 +1593,7 @@ mod tests {
         let t = torus((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 3.0, 1.0);
         let c = cylinder((3.0, 0.0, 0.0), (0.0, 1.0, 0.0), 1.0);
         // Not a pair `exact` takes: only the fallback does (plan 20.B).
-        assert!(exact(&c, &t, &region()).is_none());
+        assert!(matches!(exact(&c, &t, &region()), Exact::None));
         for (a, b) in [(&c, &t), (&t, &c)] {
             let (raws, points) = tube(a, b, &region()).expect("a tube contact");
             assert!(points.is_empty());
@@ -1778,8 +1808,9 @@ mod tests {
             ));
             let r = math::exp(between(math::ln(1e-7), math::ln(1e-2)));
             let region = Box3::from_point(p).grow(r);
-            let (raws, _) = exact(&plane, &cone, &region)
-                .unwrap_or_else(|| panic!("given up: {plane:?} {cone:?} at {p:?}, {r:e}"));
+            let Exact::Meet(raws, _) = exact(&plane, &cone, &region) else {
+                panic!("given up: {plane:?} {cone:?} at {p:?}, {r:e}")
+            };
             let off = raws
                 .iter()
                 .map(|x| x.curve.distance(p))

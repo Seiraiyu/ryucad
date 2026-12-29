@@ -157,6 +157,70 @@ fn a_large_block_nearly_on_the_axis_plane_is_cut() {
     }
 }
 
+/// Cone, box and its corner in metres.
+type Pose = ([f64; 2], [f64; 3], [f64; 3]);
+
+fn cut(op: BooleanOp, ([r, h], [w, d, l], o): Pose) -> Result<Body, ryukei::Error> {
+    let solid = cone(r, h).0;
+    let tool = primitive::block(OpKey(2), w, d, l, &at(o[0], o[1], o[2]));
+    run(op, &solid, &tool.unwrap().0)
+}
+
+fn uncertain(got: Result<Body, ryukei::Error>, what: &str) {
+    use ryukei::{BooleanError, Error};
+    assert!(
+        matches!(
+            got,
+            Err(Error::InvalidBoolean(BooleanError::Uncertain { .. }))
+        ),
+        "{what}: {got:?}"
+    );
+}
+
+/// A lid tens of nanometres under the height its side's plane touches the
+/// cone at (#2352): the body the steps after the cut would make has two
+/// flat faces crossing, or a flat face whose outline crosses itself, which
+/// `check` and `check_intersections` pass (#2353). Refused, not returned.
+#[test]
+fn a_cut_whose_faces_would_cross_is_refused() {
+    let steep = |e: f64| -> Pose {
+        let (size, z) = ([1.6e-3, 8e-4, 4e-3], 6e-3 + e);
+        ([0.01, 0.05], size, [6.4e-3, -1.6e-4, z])
+    };
+    for op in [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite] {
+        uncertain(cut(op, steep(-3e-8)), &format!("{op:?}"));
+    }
+    let pose = (
+        [0.01, 0.1],
+        [1.6e-3, 8e-4, 8e-3],
+        [6.4e-3, -1.6e-4, 0.012 - 5e-8],
+    );
+    uncertain(cut(BooleanOp::Unite, pose), "steeper");
+}
+
+/// A box's side 1 um past the plane through the axis: the base's arc
+/// touches the box's edge 1 um from their corner and parts again, so the
+/// bottom face is pinched and meshes only at some chords. Refused where
+/// that face is kept, and right where it isn't.
+#[test]
+fn a_face_pinched_beside_a_corner_is_refused() {
+    let pose = ([0.1, 0.1], [0.02, 0.05, 0.085], [0.06, -1e-6, 0.02]);
+    let solid = cone(pose.0[0], pose.0[1]).0;
+    let [w, d, l] = pose.1;
+    let tool = primitive::block(OpKey(2), w, d, l, &at(pose.2[0], pose.2[1], pose.2[2]));
+    let tool = tool.unwrap().0;
+    uncertain(run(BooleanOp::Unite, &solid, &tool), "unite");
+    uncertain(run(BooleanOp::Subtract, &tool, &solid), "box less cone");
+    let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+    let left = volume(&run(BooleanOp::Subtract, &solid, &tool).unwrap());
+    let whole = volume(&solid);
+    assert!(
+        (kept + left - whole).abs() <= 1e-9 * whole,
+        "{kept:e} {left:e}"
+    );
+    assert!((kept / 5.640335243725394e-6 - 1.0).abs() < 1e-3, "{kept:e}");
+}
+
 /// A row of the issue's table: boxes of `widths` standing `rho` from the
 /// axis, square to the radius and turned about their own axis. In a debug
 /// build the first two widths, square.
