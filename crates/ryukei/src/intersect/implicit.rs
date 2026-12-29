@@ -309,7 +309,9 @@ impl Implicit {
     /// `cos α |ρ - q|`, `q = r + z tan α`, and `|f| = |ρ - q| (ρ + q)`, so
     /// where `q > 0` it is at most `cos α min(|f| / (ρ + q), sqrt|f|)`; a
     /// box reaching the apex or past it is bounded by its distance from
-    /// the apex, which is on the surface. Each denominator takes the
+    /// the apex, which is on the surface, or if less by the greater of
+    /// `cos α sqrt|f|` and how far it goes past the apex: a ruling is on
+    /// its cone right up to there (#2320). Each denominator takes the
     /// least value the box allows.
     pub(crate) fn distance_bound(&self, f_max: f64, [x, y, z]: [Interval; 3]) -> f64 {
         let rho2 = x.square() + y.square();
@@ -336,7 +338,18 @@ impl Implicit {
                 } else {
                     let apex = -r * cos / sin;
                     let dz = z - p(apex);
-                    math::sqrt((rho2 + dz.square()).hi())
+                    let from_apex = math::sqrt((rho2 + dz.square()).hi());
+                    // Up to the apex (q >= 0), as above, by f alone:
+                    // (rho - q)^2 <= |rho^2 - q^2|. Past it (q < 0) the
+                    // apex is within the hypotenuse of rho, at most
+                    // sqrt(f + q^2), and the depth |q| / tan.
+                    let up_to = cos * math::sqrt(f_max);
+                    let q2 = p(q.lo()).square();
+                    let depth2 = q2
+                        .checked_div(tan(sin, cos).square())
+                        .map_or(f64::INFINITY, |d| d.hi());
+                    let past = math::sqrt((p(f_max) + q2 + p(depth2)).hi());
+                    from_apex.min(up_to.max(past))
                 }
             }
         };
@@ -494,6 +507,112 @@ mod tests {
         let apex = Point3::new(0.0, 0.0, -1.0);
         let (f, local) = at(&i, apex);
         assert!(i.distance_bound(f, local) <= 2.0 * SLACK);
+    }
+
+    /// A ruling starts at the apex and lies on its cone however long it is:
+    /// its bound isn't the length of the last piece halving leaves there.
+    /// One carried on past the apex, onto the other nappe, is as far off as
+    /// it goes.
+    #[test]
+    fn a_ruling_from_the_apex_lies_on_its_cone() {
+        for angle in [0.05, 0.245, FRAC_PI_4, 1.4] {
+            let f = frame();
+            let s = Surface::Cone(Cone::new(f, 2.0, angle).unwrap());
+            let apex = s.point(0.0, -2.0 / crate::math::tan(angle));
+            for u in [0.0, 1.0, 2.5, 4.0] {
+                let end = s.point(u, 0.5);
+                let line = Curve::Line(Line::new(apex, end - apex).unwrap());
+                let length = (end - apex).length();
+                let on = curve_distance(&line, [0.0, length], &s, 5e-9).unwrap();
+                assert!(on <= 5e-9, "{angle} {u}: {on:e}");
+                let past = curve_distance(&line, [-0.1, length], &s, 5e-9).unwrap();
+                let far = s.distance(line.point(-0.1));
+                assert!(past >= far && far > 1e-3, "{angle} {u}: {past} {far}");
+            }
+        }
+    }
+
+    /// The certified distance of a curve near an apex against 2,001 points
+    /// of it, and its parameter nearest the apex, where
+    /// the bound changes form: lines through the apex, past it on the other
+    /// nappe and missing it by 1e-1 to 1e-9, rulings turned off their cone
+    /// by as little, and circles through the apex. No sample is farther
+    /// than the bound.
+    #[test]
+    fn no_point_of_a_curve_near_an_apex_is_past_its_bound() {
+        let mut seed = 5u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+        };
+        for angle in [0.05, 0.245, FRAC_PI_4, 1.0, 1.4] {
+            let s = Surface::Cone(Cone::new(frame(), 0.5, angle).unwrap());
+            let apex = s.point(0.0, -0.5 / crate::math::tan(angle));
+            for k in 0..18 {
+                let off = crate::math::pow(10.0, -f64::from(1 + k % 9));
+                let mut any = || Vector3::new(next(), next(), next());
+                let ruling = s.point(f64::from(k), 0.0) - apex;
+                let (a, b, c) = (any(), any(), any());
+                let origins = [apex, apex + a * off, apex, apex + b * off];
+                let ways = [a, b, ruling + c * off, ruling];
+                let mut curves: Vec<(Curve, [f64; 2])> = origins
+                    .into_iter()
+                    .zip(ways)
+                    .map(|(o, w)| (Curve::Line(Line::new(o, w).unwrap()), [-0.05, 0.3]))
+                    .collect();
+                let round = Frame::new(apex + a, a.cross(b), a * -1.0).unwrap();
+                let circle = Circle::new(round, a.length()).unwrap();
+                curves.push((Curve::Circle(circle), [-0.5, 1.0]));
+                for (n, (curve, [t0, t1])) in curves.iter().enumerate() {
+                    let bound = curve_distance(curve, [*t0, *t1], &s, 5e-9).unwrap();
+                    let near = curve.project(apex).param;
+                    let ts = (0..=2000)
+                        .map(|i| t0 + (t1 - t0) * f64::from(i) / 2000.0)
+                        .chain((t0..=t1).contains(&&near).then_some(near));
+                    for t in ts {
+                        let d = s.distance(curve.point(t));
+                        assert!(d <= bound, "{angle} {k} {n} at {t}: {d:e} past {bound:e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Boxes about the apex, on it and past it: the bound holds for every
+    /// point of the box.
+    #[test]
+    fn the_distance_bound_holds_in_boxes_about_an_apex() {
+        let mut seed = 11u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        for angle in [0.1, 0.5, FRAC_PI_4, 1.3] {
+            let s = Surface::Cone(Cone::new(Frame::WORLD, 1.0, angle).unwrap());
+            let i = Implicit::of(&s).unwrap();
+            let apex = -1.0 / crate::math::tan(angle);
+            for k in 0..300 {
+                let size = crate::math::pow(10.0, -f64::from(k % 9));
+                let mut point = || {
+                    Point3::new(0.0, 0.0, apex)
+                        + Vector3::new(next() - 0.5, next() - 0.5, next() - 0.5) * size
+                };
+                let points = [point(), point(), point()];
+                let mut local = i.local(points[0].to_vector());
+                let mut f: f64 = 0.0;
+                for q in points {
+                    let l = i.local(q.to_vector());
+                    f = f.max(i.value(l).mag());
+                    for d in 0..3 {
+                        local[d] = local[d].hull(l[d]);
+                    }
+                }
+                let bound = i.distance_bound(f, local);
+                for q in points {
+                    assert!(bound >= s.distance(q), "{angle} {k}: {bound} at {q:?}");
+                }
+            }
+        }
     }
 
     #[test]
