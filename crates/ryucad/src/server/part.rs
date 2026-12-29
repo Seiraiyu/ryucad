@@ -242,33 +242,25 @@ pub(crate) fn rebuild(
         text.push_str(&object_text(&report, occurrences));
     }
     text.push(']');
-    // One assembly's rebuild takes in what fails in every assembly it
-    // places, at any depth (issue #158), as `placed`: each such assembly
-    // with its failing features. The whole project's lists them already.
+    // One assembly's rebuild takes in what fails in every part and assembly
+    // it places, at any depth (#158, #2294), as `placed`: each one that
+    // fails, once, with its failing features. The whole project's lists
+    // them already.
     if let Some(top) = part {
-        let top = part_id(top)?;
+        let ids = crate::assembly::placed_parts(session.project(), &part_id(top)?);
         let mut placed = Vec::new();
-        for a in crate::assembly::placed_assemblies(session.project(), &top) {
-            let p = session.project().part(&a)?.clone();
-            let r = match session.rebuilt(&a) {
-                Ok(r) => r,
-                Err(e) if e.code == Code::Cancelled => return Err(e),
-                Err(_) => continue,
-            };
-            let features: Vec<Value> = r
-                .features
+        for (id, failing) in session.failing_of(&ids)? {
+            let p = session.project().part(&id)?;
+            let features: Vec<Value> = failing
                 .iter()
-                .filter_map(|(fid, res)| {
-                    let e = res.as_ref().err()?;
-                    let ty = p.features.get(fid)?.as_ref().ok().map(Feature::type_name);
-                    Some(json!({"id": fid, "type": ty, "ok": false, "error": e}))
+                .map(|(fid, e)| {
+                    let f = p.features.get(fid).and_then(|f| f.as_ref().ok());
+                    json!({"id": fid, "type": f.map(Feature::type_name), "ok": false, "error": e})
                 })
                 .collect();
-            if !features.is_empty() {
-                failed += features.len();
-                placed.push(json!({"part": a, "revision": p.revision,
-                                   "failed": features.len(), "features": features}));
-            }
+            failed += features.len();
+            placed.push(json!({"part": id, "revision": p.revision,
+                               "failed": features.len(), "features": features}));
         }
         if !placed.is_empty() {
             let mut placed = json!(placed);

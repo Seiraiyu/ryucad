@@ -1300,6 +1300,31 @@ impl Session {
         })
     }
 
+    /// The failing features of each of `parts` that has any, each part's in
+    /// its list order, all in one rebuild. They are read from the parts'
+    /// models, which are kept where the budget lets a part's rebuild go, so
+    /// none is built again for them (#2294). A part no model is made of is
+    /// passed over.
+    pub(crate) fn failing_of(&mut self, parts: &[Id]) -> Result<Vec<(Id, Vec<(Id, Error)>)>> {
+        let mut out = Vec::new();
+        self.rebuild(|r| {
+            for id in parts {
+                match r.model(id, &Rev::Working) {
+                    Ok(m) => out.extend(m.failing.clone().map(|f| (id.clone(), f))),
+                    Err(e) if e.code == crate::error::Code::Cancelled => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            Ok(())
+        })?;
+        for (id, failing) in &mut out {
+            for (_, e) in failing {
+                *e = self.explain(id, e.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// Runs `f` over an [`assembly::Rebuild`](crate::assembly::Rebuild)
     /// holding this session's results and caches, and keeps what it
     /// built: each part it rebuilt with its errors explained and its names

@@ -68,9 +68,12 @@ pub struct Model {
     pub occurrences: Vec<Occurrence>,
     pub hash: String,
     pub pin: Option<Pin>,
-    /// A part's failed features, when any failed: what an insert of it
-    /// warns of (`insert_source_failed`). Not in the hash.
-    pub failing: Option<Vec<String>>,
+    /// Its failed features and why each did, in list order, when any
+    /// failed: what an insert of it warns of (`insert_source_failed`), and
+    /// what the `rebuild` and `check` of an assembly over it fail with
+    /// (#2294), without its rebuild, which the budget may have let go. Not
+    /// in the hash.
+    pub failing: Option<Vec<(Id, Error)>>,
     /// Whether it is an assembly's model, which nothing inserts.
     pub assembly: bool,
     /// Over its occurrences' places: what an assembly with a following
@@ -198,12 +201,6 @@ impl Model {
                 _ => None,
             })
             .collect();
-        let failing: Vec<String> = result
-            .features
-            .iter()
-            .filter(|(_, r)| r.is_err())
-            .map(|(id, _)| id.to_string())
-            .collect();
         let mut m = Model::new(
             vec![Occurrence {
                 path: Vec::new(),
@@ -217,7 +214,7 @@ impl Model {
             }],
             Vec::new(),
         );
-        m.failing = (!failing.is_empty()).then_some(failing);
+        m.failing = failing_in(result);
         m
     }
 
@@ -274,7 +271,9 @@ impl Model {
                 _ => {}
             }
         }
-        Model::new(out, frames)
+        let mut m = Model::new(out, frames);
+        m.failing = failing_in(result);
+        m
     }
 
     /// How many occurrences [`Model::of_assembly`] gathers from `result`,
@@ -295,6 +294,16 @@ impl Model {
             })
             .sum()
     }
+}
+
+/// [`Model::failing`] of a part rebuilt as `result`.
+fn failing_in(result: &PartResult) -> Option<Vec<(Id, Error)>> {
+    let failing: Vec<(Id, Error)> = result
+        .features
+        .iter()
+        .filter_map(|(id, r)| Some((id.clone(), r.as_ref().err()?.clone())))
+        .collect();
+    (!failing.is_empty()).then_some(failing)
 }
 
 /// The bits of a pose's rotation and translation, for hashing.
@@ -1487,53 +1496,56 @@ pub fn shown_parts(project: &Project) -> Vec<Id> {
 /// can't be read, in ID order: an instance of one builds, and holds
 /// nothing (#2278).
 pub(crate) fn placed_unread(project: &Project, part: &Id) -> Vec<Id> {
-    let mut over = placed_assemblies(project, part);
-    over.push(part.clone());
-    let placed: BTreeSet<&Id> = over
-        .iter()
-        .filter_map(|a| project.parts.get(a))
-        .flat_map(|p| p.order().iter().filter_map(|f| p.features.get(f)))
-        .filter_map(|f| match f {
-            Ok(Feature::Instance(i)) if i.rev == Rev::Working => Some(&i.part),
-            _ => None,
-        })
-        .collect();
-    placed
-        .into_iter()
-        .filter(|id| project.parts.get(*id).is_some_and(|p| p.file.is_err()))
-        .cloned()
-        .collect()
+    let mut out = placed_parts(project, part);
+    out.retain(|id| project.parts.get(id).is_some_and(|p| p.file.is_err()));
+    out.sort();
+    out
 }
 
-/// The assemblies assembly `part` places at `working`, at any depth,
-/// each once, as a depth-first walk of the instances in list order meets
-/// them. Instances at a label are left out: a release was rebuilt clean
-/// when it was made. A part that isn't there is passed over, and a cycle
-/// is walked once.
+/// The assemblies assembly `part` places at `working`, at any depth
+/// ([`placed_parts`]).
 pub fn placed_assemblies(project: &Project, part: &Id) -> Vec<Id> {
-    fn walk(project: &Project, at: &Id, root: &Id, out: &mut Vec<Id>) {
-        let Some(p) = project.parts.get(at) else {
-            return;
-        };
-        for fid in p.order() {
-            let Some(Ok(Feature::Instance(i))) = p.features.get(fid) else {
+    let mut out = placed_parts(project, part);
+    out.retain(|id| {
+        project
+            .parts
+            .get(id)
+            .is_some_and(|p| crate::part::part_kind(p) == PartKind::Assembly)
+    });
+    out
+}
+
+/// The parts and assemblies assembly `part` places at `working`, at any
+/// depth, each once however often it is placed, as a depth-first walk of
+/// the instances in list order meets them. Instances at a label are left
+/// out: a release was rebuilt clean when it was made. A part that isn't
+/// there is passed over, and a cycle is walked once.
+pub(crate) fn placed_parts(project: &Project, part: &Id) -> Vec<Id> {
+    fn walk<'p>(
+        project: &'p Project,
+        at: &'p Part,
+        seen: &mut BTreeSet<&'p Id>,
+        out: &mut Vec<Id>,
+    ) {
+        for fid in at.order() {
+            let Some(Ok(Feature::Instance(i))) = at.features.get(fid) else {
                 continue;
             };
-            if i.rev != Rev::Working || i.part == *root || out.contains(&i.part) {
+            if i.rev != Rev::Working || seen.contains(&i.part) {
                 continue;
             }
-            let assembly = project
-                .parts
-                .get(&i.part)
-                .is_some_and(|c| crate::part::part_kind(c) == PartKind::Assembly);
-            if assembly {
-                out.push(i.part.clone());
-                walk(project, &i.part, root, out);
-            }
+            let Some(p) = project.parts.get(&i.part) else {
+                continue;
+            };
+            seen.insert(&i.part);
+            out.push(i.part.clone());
+            walk(project, p, seen, out);
         }
     }
     let mut out = Vec::new();
-    walk(project, part, part, &mut out);
+    if let Some(p) = project.parts.get(part) {
+        walk(project, p, &mut BTreeSet::from([&p.id]), &mut out);
+    }
     out
 }
 
@@ -3275,6 +3287,32 @@ pub(crate) mod tests {
         s.trim();
         assert_eq!(s.budget_status()["parts_held"], 2);
         assert_eq!(s.budget_status()["evictions"], 0);
+    }
+
+    /// #2294: what an assembly's rebuild says of the parts it places comes
+    /// from their models: a part whose rebuild the budget let go isn't
+    /// built again for it.
+    #[test]
+    fn a_placed_parts_failures_are_said_without_building_it_again() {
+        let (dir, mut s) = project();
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "plate", "type": "box", "id": "c", "params": {"x": 5, "y": 5, "z": 9}}),
+        )
+        .unwrap();
+        for (at, part) in [("b1", "bolt"), ("p1", "plate")] {
+            place_in(dir.path(), "frame", at, part, json!("working"), [0.0; 3]);
+        }
+        std::fs::write(dir.path().join("parts/plate/features/c.json"), "{").unwrap();
+        let mut s = Session::open(dir.path()).unwrap().with_budget(1);
+        let first = call(&mut s, "rebuild", json!({"part": "frame"})).unwrap_err();
+        assert_eq!(first.details["placed"][0]["part"], "plate", "{first:?}");
+        s.trim();
+        assert_eq!(s.budget_status()["parts_held"], 0);
+        let again = call(&mut s, "rebuild", json!({"part": "frame"})).unwrap_err();
+        assert_eq!(again.details["placed"], first.details["placed"]);
+        assert_eq!(s.budget_status()["parts_held"], 0);
     }
 
     #[test]
