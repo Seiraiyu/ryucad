@@ -1013,7 +1013,11 @@ pub(crate) fn build_capped(
             .collect();
         w.interior.retain(|g| !on.contains(g));
     }
-    // A touching vertex at the end of an arc of the face is not on its own.
+    // A vertex at the end of an arc of the face is not on its own, whether
+    // another operand touches the face there or it is the face's own lone
+    // loop: a cone's apex a cut's rulings run into is on those rulings
+    // (#2285). Kept, the loop went to one of the pieces either side by
+    // where the cone's seam lay, a vertex and an arc's end at once.
     let edges = &table.edges;
     for w in table.faces.values_mut() {
         let ends: BTreeSet<GvId> = w
@@ -1027,6 +1031,8 @@ pub(crate) fn build_capped(
             .flat_map(|g| [edges[g].start, edges[g].end])
             .collect();
         w.nodes.retain(|g| !ends.contains(g));
+        w.loops
+            .retain(|l| !matches!(l, Boundary::Lone(g) if ends.contains(g)));
     }
     pcurves(ops, &pairs, &mut table, m)?;
     Ok(table)
