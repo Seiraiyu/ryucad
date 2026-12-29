@@ -1092,6 +1092,7 @@ mod tests {
     fn alone_as_whole(b: &Body) {
         let id = Rigid::IDENTITY;
         let faces: Vec<FaceId> = b.faces().collect();
+        // unmetered: a test compares two answers, whatever they cost.
         let meter = Meter::free();
         let corners = |f: FaceId| -> std::collections::BTreeSet<VertexId> {
             b.face_loops(f)
