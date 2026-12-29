@@ -13,7 +13,7 @@
 
 use super::table::{Boundary, Ge, GeId, Member, Table};
 use super::{FaceRef, Fail, face_tolerance};
-use crate::geom::{Box3, Point2, Point3, Surface, Vector2};
+use crate::geom::{Box3, Point2, Point3, Surface, Vector2, Vector3};
 use crate::intersect::{Inclusion, Place, face_box, far_in_body, point_in_body_in, point_in_face};
 use crate::split::Piece;
 use crate::tol::{LINEAR_RESOLUTION, Tolerance};
@@ -99,7 +99,87 @@ pub(crate) fn classify_with(
         }
         out[i] = c;
     }
+    sides_differ(ops, table, pieces, &out, m)?;
     Ok(out)
+}
+
+/// The sine of the least angle two faces are taken to cross at in
+/// [`sides_differ`]: under it they may only touch.
+const CROSSING: f64 = 1e-3;
+
+/// Refuses classes a [`Table::watched`] edge contradicts (#2344). Where two
+/// operands' faces cross along an edge inside both, each face goes from out
+/// of the other operand to in it there, so the pieces of it either side
+/// differ. They come out alike where the section isn't closed: a box whose
+/// floor is a nanometre off the height its side touches a cone at has its
+/// sides cut and its floor not, so every piece of the box is joined round
+/// the floor into one group, all in the cone, and a unite drops the box.
+fn sides_differ(
+    ops: &[Body],
+    table: &Table,
+    pieces: &[Piece],
+    classes: &[Vec<Option<Class>>],
+    m: &Meter,
+) -> Result<(), Fail> {
+    if table.suspect.is_empty() && !m.in_second_look() {
+        return Ok(());
+    }
+    // The pieces either side of each such edge, on each face.
+    let mut sides: BTreeMap<(GeId, FaceRef), Vec<usize>> = BTreeMap::new();
+    for (i, p) in pieces.iter().enumerate() {
+        for l in &p.loops {
+            if let Boundary::Arcs(a) = l {
+                for &(g, _) in a.iter().filter(|a| table.watched(a.0, m)) {
+                    sides.entry((g, p.face)).or_default().push(i);
+                }
+            }
+        }
+    }
+    for (g, e) in table.edges.iter().enumerate() {
+        // An operand's own edge may touch a face and go no further.
+        if !table.watched(g, m) || e.members.iter().any(|m| matches!(m, Member::Edge(_))) {
+            continue;
+        }
+        for &member in &e.members {
+            let Member::Stretch { pair, .. } = member else {
+                continue;
+            };
+            let (a, b) = table.pairs[pair];
+            let mid = e.curve.point((e.interval[0] + e.interval[1]) / 2.0);
+            if !cross(ops, a, b, mid) {
+                continue;
+            }
+            // Two uses on a face: the edge is inside it, not its boundary.
+            let either = |f: FaceRef| match sides.get(&(g, f)).map(Vec::as_slice) {
+                Some(&[i, j]) => Some([i, j]),
+                _ => None,
+            };
+            let (Some(on_a), Some(on_b)) = (either(a), either(b)) else {
+                continue;
+            };
+            for ([i, j], other) in [(on_a, b), (on_b, a)] {
+                let of = |i: usize| classes[i][other.op];
+                if of(i).is_some() && of(i) == of(j) {
+                    return Err(Fail::Uncertain(pieces[i].face, other));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two faces' surfaces cross at `p`, at an angle past
+/// [`CROSSING`].
+fn cross(ops: &[Body], a: FaceRef, b: FaceRef, p: Point3) -> bool {
+    let normal = |f: FaceRef| {
+        let surface = &ops[f.op].surfaces[ops[f.op].faces[f.face].surface];
+        let (u, v) = surface.project(p).param;
+        surface.normal(u, v)
+    };
+    match (normal(a), normal(b)) {
+        (Some(x), Some(y)) => Vector3::from(x).cross(Vector3::from(y)).length() > CROSSING,
+        _ => false,
+    }
 }
 
 /// Each piece's group, as the least piece index in it.
