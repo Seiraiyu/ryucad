@@ -1158,6 +1158,18 @@ pub(crate) mod tests {
             .map(|l| (l.part.to_string(), l.quantity))
             .collect();
         assert_eq!(got, [("bolt".into(), 4)]);
+        // #2261: where the linked project declares its own `role`, its word
+        // "reference" isn't ours, whatever the catalogue declares.
+        fs::write(
+            mech.join("ryupdm.json"),
+            crate::canonical::to_string(&serde_json::json!(
+                {"format": 1, "kind": "ryupdm.config", "properties": {"role": {"type": "string"}}}
+            )),
+        )
+        .unwrap();
+        let mut cache = ryupdm::structure::Cache::new();
+        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &crusher).unwrap();
+        assert_eq!(lines.len(), 3);
     }
 
     #[cfg(feature = "cad")]

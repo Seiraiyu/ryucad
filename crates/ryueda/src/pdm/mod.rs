@@ -352,7 +352,8 @@ impl Product for crate::Eda {
 /// ryucad's `role` (52.E) isn't ryueda's yet (#1990): ryueda's BOM lines
 /// don't read it, so a part marked a reference would release unnumbered
 /// and still be listed. `props.set` refuses it and a release holds it a
-/// problem until ryueda supports references.
+/// problem until ryueda supports references. A project's own declared
+/// `role` (#2261) is neither.
 pub(crate) fn role_unsupported(part: &Id) -> Error {
     Error::new(
         Code::PropertyInvalid,
