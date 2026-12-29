@@ -522,7 +522,13 @@ fn cones_mesh_within_the_planes_rounding_at_any_scale() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
 fn walls_as_tall_as_the_chord_mesh_in_thousands() {
-    for (sides, height) in [(100, 1e-5), (20, 1e-5), (100, 6e-6), (10, 1e-5)] {
+    // The units are twice what each spends.
+    for (sides, height, units) in [
+        (100, 1e-5, 67_000),
+        (20, 1e-5, 103_000),
+        (100, 6e-6, 41_000),
+        (10, 1e-5, 51_000),
+    ] {
         let body = ryukei_testkit::thin_walls::thin_walls(sides, height);
         let work = ryukei::work::Work::unlimited();
         let params = MeshParams::new(5e-6, 8f64.to_radians());
@@ -535,5 +541,7 @@ fn walls_as_tall_as_the_chord_mesh_in_thousands() {
             work.spent()
         );
         assert!(n <= 6_000, "{sides} sides, {height} m: {n} triangles");
+        let spent = work.spent();
+        assert!(spent <= units, "{sides} sides, {height} m: {spent} units");
     }
 }
