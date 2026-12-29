@@ -14,9 +14,11 @@ use crate::board::file::{Contour, CopperLayer, Hole, Op, Track, Via};
 use crate::board::pour::{Islands, Pour};
 use crate::error::Code;
 use crate::import::model::{Board, Key, NetRef, Note};
+use rayon::prelude::*;
+use ryu_copper::poly;
 use ryu_ipc2581::parse::Doc;
 use ryu_ipc2581::parse::dict::{Fill, LineEnd, Primitive};
-use ryu_ipc2581::parse::geom::{Drawn, Path, Point, Step};
+use ryu_ipc2581::parse::geom::{Contour as AreaContour, Drawn, Path, Point, Step};
 use ryu_ipc2581::parse::step::{Function, Set};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -657,6 +659,145 @@ pub fn pin_holes(doc: &Doc, placed: &[(Point, String)]) -> BTreeSet<usize> {
 /// The largest side of a copper area left out rather than poured: 3 mm.
 const SMALL_AREA_NM: i64 = 3_000_000;
 
+/// A drawing's key: its layer and its shape.
+fn drawing_key(layer: &str, shape: &crate::footprint::Shape) -> Key {
+    Key::new(
+        "drawing",
+        format!(
+            "{layer}:{}",
+            serde_json::to_string(shape).unwrap_or_default()
+        ),
+    )
+}
+
+/// The areas poured, and what was left out of them.
+#[derive(Default)]
+struct Pours {
+    left: Left,
+    /// Each poured area, by its layer and net.
+    own: BTreeMap<(String, String), Vec<AreaContour>>,
+}
+
+impl Pours {
+    /// Pours an area of a net on a layer, its outline `c`.
+    fn pour(
+        &mut self,
+        b: &mut Board,
+        (lname, layer): (&str, CopperLayer),
+        (net, nr): (&str, &NetRef),
+        contour: &AreaContour,
+        c: Contour,
+    ) {
+        let made = outlines(lname, net, contour, c);
+        if made.is_empty() {
+            self.left.add("contour");
+            return;
+        }
+        self.own
+            .entry((lname.to_owned(), net.to_owned()))
+            .or_default()
+            .push(contour.clone());
+        for (key, c) in made {
+            let pour = Pour {
+                contour: Some(c),
+                whole: false,
+                priority: 1,
+                islands: Islands::Keep,
+                ..Pour::whole("", layer)
+            };
+            if b.pours.insert(key, (nr.clone(), pour)).is_some() {
+                self.left.add("duplicate");
+            }
+        }
+    }
+}
+
+/// An area's outline alone, its holes filled (as a pour's are).
+fn outline_alone(contour: &AreaContour) -> poly::Polygons {
+    let whole = AreaContour {
+        outer: contour.outer.clone(),
+        holes: Vec::new(),
+    };
+    let shape = contours_shape(std::slice::from_ref(&whole));
+    poly::merge_layer(
+        &poly::flatten_shape(&shape, &poly::FlattenOptions::default()),
+        &[],
+    )
+}
+
+/// Whether an area lies wholly within these pours' outlines.
+fn lies_in(contour: &AreaContour, pours: &[AreaContour]) -> bool {
+    let span = |c: &AreaContour| {
+        let pts = corners(&c.outer);
+        [0, 1].map(|k| {
+            let v = || pts.iter().map(move |p| p[k]);
+            (v().min().unwrap_or(0), v().max().unwrap_or(0))
+        })
+    };
+    // Its corners inside one pour's, before the outlines are cut.
+    let (me, mine) = (span(contour), corners(&contour.outer));
+    pours.iter().any(|p| {
+        let at = span(p);
+        let ring = corners(&p.outer);
+        (0..2).all(|k| at[k].0 <= me[k].0 && me[k].1 <= at[k].1)
+            && mine.iter().any(|q| inside(*q, &ring))
+            && poly::difference(&outline_alone(contour), &outline_alone(p)).is_empty()
+    })
+}
+
+/// An area's outline `c` as pours' contours by key. An outline touching
+/// itself (KiCad's zone fills run in to each hole and back along a slit)
+/// is its region's outer rings, a pour each: a pour's holes are filled
+/// again, as a contour's cutouts are.
+fn outlines(lname: &str, net: &str, contour: &AreaContour, c: Contour) -> Vec<(Key, Contour)> {
+    let key = Key::new(
+        "pour",
+        format!(
+            "{lname}:{net}:{},{}:{}",
+            c.start[0],
+            c.start[1],
+            c.edges.len()
+        ),
+    );
+    if crate::altium::board::contour_ok(&c) {
+        return vec![(key, c)];
+    }
+    let whole = AreaContour {
+        outer: contour.outer.clone(),
+        holes: Vec::new(),
+    };
+    let mut holes = 0;
+    rings(&contours_shape(std::slice::from_ref(&whole)), &mut holes)
+        .into_iter()
+        .enumerate()
+        .filter(|(_, r)| r.len() >= 3)
+        .map(|(i, r)| {
+            let edges = r[1..]
+                .iter()
+                .chain(std::iter::once(&r[0]))
+                .map(|&to| Op::Line { to })
+                .collect();
+            let k = Key::new("pour", format!("{}#{i}", key.key));
+            (k, Contour { start: r[0], edges })
+        })
+        .filter(|(_, c)| crate::altium::board::contour_ok(c))
+        .collect()
+}
+
+/// A small copper area as filled polygons, or none where they wouldn't be
+/// the copper the file draws: a hatched or hollow area, and one with
+/// holes, which a drawing would fill.
+fn small_area(d: &Drawn) -> Vec<crate::footprint::Shape> {
+    match d {
+        Drawn::Area {
+            contour,
+            fill: Fill::Solid,
+            ..
+        } if contour.holes.is_empty() => shapes_of(d),
+        _ => Vec::new(),
+    }
+}
+
 /// Copper areas as pours, the features ryueda doesn't hold left out and
 /// said, and silkscreen and document layers' drawings (Task 18).
 pub fn shapes(
@@ -667,9 +808,11 @@ pub fn shapes(
     source: &str,
     notes: &mut Vec<Note>,
 ) {
-    let mut left = Left::default();
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut poured: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut pours = Pours::default();
+    // The small areas of sets with no pads (#2118), held till every pour
+    // is known.
+    let mut small = Vec::new();
     let function: BTreeMap<&str, (&Function, &str)> = doc
         .layers
         .iter()
@@ -704,23 +847,25 @@ pub fn shapes(
                         _ => continue,
                     };
                     let Some(net) = &s.net else {
-                        left.add("free_copper");
+                        pours.left.add("free_copper");
                         continue;
                     };
                     let Some(nr) = refs.get(net) else {
-                        left.add("no_pad");
+                        pours.left.add("no_pad");
                         continue;
                     };
                     let Some(c) = contour_of(&contour.outer) else {
-                        left.add("degenerate");
+                        pours.left.add("degenerate");
                         continue;
                     };
                     // A small area in a set with no pads is a pad's or a
-                    // teardrop's copper drawn beside its tracks (Zuken,
-                    // Allegro and Cadence write thousands so): its pads and
-                    // tracks join it, so it is counted, not poured. A set
-                    // with pads (a net's vias, KiCad's way) holds a zone's
-                    // fill, however small, and it is poured (#1534).
+                    // taper's copper drawn beside its tracks (Zuken,
+                    // Allegro and Cadence write thousands so): a copper
+                    // drawing of its outline, not a pour (#2118: Zuken
+                    // joins its tracks and their necks by them alone). A
+                    // set with pads (a net's vias, KiCad's way) holds a
+                    // zone's fill, however small, and it is poured
+                    // (#1534).
                     let pts: Vec<Point> = std::iter::once(contour.outer.start)
                         .chain(contour.outer.steps.iter().map(Step::to))
                         .collect();
@@ -729,64 +874,10 @@ pub fn shapes(
                             - pts.iter().map(|p| p[k]).min().unwrap_or(0)
                     };
                     if s.pads.is_empty() && side(0) <= SMALL_AREA_NM && side(1) <= SMALL_AREA_NM {
-                        *dropped.entry("small_area".into()).or_default() += 1;
+                        small.push((&f.layer, layer, net, contour, d));
                         continue;
                     }
-                    let key = Key::new(
-                        "pour",
-                        format!(
-                            "{}:{net}:{},{}:{}",
-                            f.layer,
-                            c.start[0],
-                            c.start[1],
-                            c.edges.len()
-                        ),
-                    );
-                    // An outline touching itself (KiCad's zone fills run
-                    // in to each hole and back along a slit) is its
-                    // region's outer rings, a pour each: a pour's holes
-                    // are filled again, as a contour's cutouts are.
-                    let outlines = if crate::altium::board::contour_ok(&c) {
-                        vec![(key, c)]
-                    } else {
-                        let whole = ryu_ipc2581::parse::geom::Contour {
-                            outer: contour.outer.clone(),
-                            holes: Vec::new(),
-                        };
-                        let mut holes = 0;
-                        rings(&contours_shape(std::slice::from_ref(&whole)), &mut holes)
-                            .into_iter()
-                            .enumerate()
-                            .filter(|(_, r)| r.len() >= 3)
-                            .map(|(i, r)| {
-                                let edges = r[1..]
-                                    .iter()
-                                    .chain(std::iter::once(&r[0]))
-                                    .map(|&to| Op::Line { to })
-                                    .collect();
-                                let k = Key::new("pour", format!("{}#{i}", key.key));
-                                (k, Contour { start: r[0], edges })
-                            })
-                            .filter(|(_, c)| crate::altium::board::contour_ok(c))
-                            .collect()
-                    };
-                    if outlines.is_empty() {
-                        left.add("contour");
-                        continue;
-                    }
-                    poured.insert((f.layer.clone(), net.clone()));
-                    for (key, c) in outlines {
-                        let pour = Pour {
-                            contour: Some(c),
-                            whole: false,
-                            priority: 1,
-                            islands: Islands::Keep,
-                            ..Pour::whole("", layer)
-                        };
-                        if b.pours.insert(key, (nr.clone(), pour)).is_some() {
-                            left.add("duplicate");
-                        }
-                    }
+                    pours.pour(b, (&f.layer, layer), (net, nr), contour, c);
                 }
             }
             continue;
@@ -806,16 +897,8 @@ pub fn shapes(
         for s in f.sets.iter().filter(|s| s.component.is_none()) {
             for d in &s.features {
                 for shape in shapes_of(d) {
-                    let key = Key::new(
-                        "drawing",
-                        format!(
-                            "{}:{}",
-                            f.layer,
-                            serde_json::to_string(&shape).unwrap_or_default()
-                        ),
-                    );
                     b.drawings.insert(
-                        key,
+                        drawing_key(&f.layer, &shape),
                         crate::footprint::Graphic {
                             layer: layer.clone(),
                             shape,
@@ -825,10 +908,42 @@ pub fn shapes(
             }
         }
     }
-    left.notes(source, "copper shapes", notes);
+    // Each copper layer's small areas kept as drawings (#2118). One
+    // wholly inside a pour of its own net adds no copper, and as a drawing,
+    // which holds no net, it would have that pour's clearance cut round
+    // it: left out.
+    let mut drawn: BTreeMap<String, usize> = BTreeMap::new();
+    let small: Vec<_> = small
+        .into_par_iter()
+        .map(|(lname, layer, net, contour, d)| {
+            let own = pours.own.get(&(lname.clone(), net.clone()));
+            if own.is_some_and(|own| lies_in(contour, own)) {
+                return (lname, layer, true, Vec::new());
+            }
+            (lname, layer, false, small_area(d))
+        })
+        .collect();
+    for (lname, layer, inside, made) in small {
+        if made.is_empty() {
+            let why = if inside { "in_pour" } else { "small_area" };
+            *dropped.entry(why.into()).or_default() += 1;
+            continue;
+        }
+        *drawn.entry(lname.clone()).or_default() += 1;
+        for shape in made {
+            b.drawings.insert(
+                drawing_key(lname, &shape),
+                crate::footprint::Graphic {
+                    layer: format!("copper.{}", layer.short()),
+                    shape,
+                },
+            );
+        }
+    }
+    pours.left.notes(source, "copper shapes", notes);
     // One note a layer: its pours' nets.
     let mut by_layer: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (layer, net) in &poured {
+    for (layer, net) in pours.own.keys() {
         by_layer.entry(layer).or_default().push(net);
     }
     for (layer, nets) in by_layer {
@@ -847,6 +962,21 @@ pub fn shapes(
                 .with("net", nets[0])
                 .with("layer", l.short())
                 .with("count", nets.len()),
+        );
+    }
+    for (layer, n) in drawn {
+        notes.push(
+            Note::warning(
+                Code::ImportIgnored,
+                source,
+                &layer,
+                &format!(
+                    "{n} small copper areas on {layer} came in as copper drawings: a drawing holds no net of its own, only the net of the copper it touches"
+                ),
+            )
+            .with("fields", ["area.net"])
+            .with("layer", layers.copper[&layer].short())
+            .with("count", n),
         );
     }
     for (reason, n) in dropped {
@@ -1187,26 +1317,104 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_small_area_in_a_set_with_no_pads_is_counted() {
-        // A 2 mm square of ZEROCROSS at (2, 2) inch in a set of no pads
-        // (Zuken, Allegro and Cadence draw pad copper so): counted, not
-        // poured, wherever it lies.
+    /// The sets sample with these sets drawn on TOP, its shapes read.
+    fn shapes_with(sets: &str) -> (Board, Vec<Note>) {
         let text = samples::SETS_DOC.replace(
             "</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">",
-            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="2" y="2"/><PolyStepSegment x="2.08" y="2"/><PolyStepSegment x="2.08" y="2.08"/><PolyStepSegment x="2" y="2"/></Polygon></Contour></Features></Set></LayerFeature>
-        <LayerFeature layerRef="DRILL_1-6">"#,
+            &format!("{sets}</LayerFeature>\n        <LayerFeature layerRef=\"DRILL_1-6\">"),
         );
         let (doc, layers, refs) = board(&text);
         let mut b = empty();
         let mut notes = Vec::new();
         shapes(&doc, &layers, &refs, &mut b, "b.xml", &mut notes);
+        (b, notes)
+    }
+
+    /// An area of ZEROCROSS in a set of no pads, from `(x, y)` to
+    /// `(x + w, y + w)` inches.
+    fn area(x: f64, y: f64, w: f64, more: &str) -> String {
+        let (r, t) = (x + w, y + w);
+        format!(
+            r#"<Set net="ZEROCROSS"><Features><Contour><Polygon><PolyBegin x="{x}" y="{y}"/><PolyStepSegment x="{r}" y="{y}"/><PolyStepSegment x="{r}" y="{t}"/><PolyStepSegment x="{x}" y="{t}"/><PolyStepSegment x="{x}" y="{y}"/></Polygon>{more}</Contour></Features></Set>"#
+        )
+    }
+
+    #[test]
+    fn a_small_area_in_a_set_with_no_pads_is_a_copper_drawing() {
+        // A 2 mm square of ZEROCROSS at (2, 2) inch in a set of no pads,
+        // as Zuken draws the taper between a track and its neck (#2118):
+        // copper drawn where it lies, neither poured nor left out.
+        let (b, notes) = shapes_with(&area(2.0, 2.0, 0.08, ""));
         assert!(b.pours.is_empty());
+        let drawn: Vec<_> = b.drawings.values().collect();
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0].layer, "copper.top");
+        let crate::footprint::Shape::Polygon {
+            points,
+            width_nm: 0,
+            fill: true,
+        } = &drawn[0].shape
+        else {
+            panic!("{:?}", drawn[0].shape)
+        };
+        let mut at = points.clone();
+        at.sort();
+        assert_eq!(
+            at,
+            [
+                [50_800_000, 50_800_000],
+                [50_800_000, 52_832_000],
+                [52_832_000, 50_800_000],
+                [52_832_000, 52_832_000]
+            ]
+        );
+        let n = notes
+            .iter()
+            .find(|n| n.0.error.details["fields"][0] == "area.net")
+            .expect("said");
+        assert_eq!(n.0.error.code, Code::ImportIgnored);
+        assert_eq!(
+            (&n.0.error.details["count"], &n.0.error.details["layer"]),
+            (&serde_json::json!(1), &serde_json::json!("top"))
+        );
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] != "small_area")
+        );
+    }
+
+    #[test]
+    fn a_small_area_with_a_hole_is_left_out_and_counted() {
+        // A drawing would fill the hole.
+        let hole = r#"<Cutout><PolyBegin x="2.02" y="2.02"/><PolyStepSegment x="2.04" y="2.02"/><PolyStepSegment x="2.04" y="2.04"/><PolyStepSegment x="2.02" y="2.02"/></Cutout>"#;
+        let (b, notes) = shapes_with(&area(2.0, 2.0, 0.08, hole));
+        assert!(b.pours.is_empty() && b.drawings.is_empty());
         let n = notes
             .iter()
             .find(|n| n.0.error.details["reason"] == "small_area")
-            .unwrap();
+            .expect("said");
         assert_eq!(n.0.error.details["count"], 1);
+    }
+
+    #[test]
+    fn a_small_area_inside_a_pour_of_its_own_net_is_left_out() {
+        // It adds no copper, and a pour keeps its clearance from a
+        // drawing, which holds no net: 59 areas of the BeagleBone's would
+        // each cut a ring in their own plane. Written before the pour or
+        // after; one across the pour's edge, or apart from it, is drawn.
+        let zone = area(4.0, 4.0, 1.0, "");
+        for (x, drawings) in [(4.4, 0), (4.96, 1), (5.1, 1)] {
+            let small = area(x, 4.4, 0.08, "");
+            for sets in [format!("{zone}{small}"), format!("{small}{zone}")] {
+                let (b, notes) = shapes_with(&sets);
+                assert_eq!((b.pours.len(), b.drawings.len()), (1, drawings), "{x}");
+                let said = notes
+                    .iter()
+                    .any(|n| n.0.error.details["reason"] == "in_pour");
+                assert_eq!(said, drawings == 0);
+            }
+        }
     }
 
     #[test]
