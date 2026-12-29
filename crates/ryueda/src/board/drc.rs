@@ -3555,6 +3555,10 @@ pub struct Dirty {
     /// where it is, by layer (ryueda 27.A): where who is whose neighbour
     /// may have changed.
     pub(crate) corners: BTreeSet<(super::file::CopperLayer, ryu_board::geom::Point)>,
+    /// Whether some layer's pours aren't the last check's by net and
+    /// clearance (#2323): how wide a hole a via cuts there is by all of
+    /// them, wherever they are.
+    pub(crate) planes: bool,
 }
 
 impl Dirty {
@@ -3735,6 +3739,7 @@ impl Clone for Dirty {
             moved: self.moved.clone(),
             nets: self.nets.clone(),
             corners: self.corners.clone(),
+            planes: self.planes,
         }
     }
 }

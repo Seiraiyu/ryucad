@@ -932,7 +932,8 @@ fn widest_cut(s: &BoardShapes, rules: &Rules) -> i64 {
 /// tracks' box, grown by the furthest reference plane, [`MARGIN`] and
 /// [`widest_cut`], meets a box the copper edit marked (any item's body or
 /// hole before or after, on any layer: a reference plane's refill, a via's
-/// move).
+/// move). All of them, when a layer's pours cut a via's hole there by other
+/// terms ([`Dirty::planes`](super::drc::Dirty)).
 pub fn dirty_nets(
     s: &BoardShapes,
     rules: &Rules,
@@ -941,6 +942,9 @@ pub fn dirty_nets(
 ) -> BTreeSet<String> {
     if rules.target_of.is_empty() || rules.lines.is_empty() {
         return BTreeSet::new();
+    }
+    if d.planes {
+        return rules.target_of.keys().cloned().collect();
     }
     let reach = rules
         .lines
@@ -1616,6 +1620,10 @@ pub(crate) mod tests {
         let far = Point::new(50_000_000, 50_000_000);
         d.marks = vec![Rect::new(far, Point::new(far.x + 1, far.y + 1))];
         assert!(dirty_nets(&s, &rules, "b", &d).is_empty());
+        // A pour far off, of another clearance, widens every hole on its
+        // layer.
+        d.planes = true;
+        assert_eq!(dirty_nets(&s, &rules, "b", &d), sig);
     }
 
     #[test]
