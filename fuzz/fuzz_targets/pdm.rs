@@ -35,6 +35,31 @@ const SETTINGS: &str = r#"{"format": 1, "kind": "ryupdm.config",
     "h": {"type": "boolean"}, "t": {"type": "text"}
   }}"#;
 
+/// Settings declaring `amount` and `role` themselves, as a project could
+/// before they were ryupdm's (#2261).
+const OWN: &str = r#"{"format": 1, "kind": "ryupdm.config",
+  "properties": {"amount": {"type": "text"}, "role": {"type": "string"}}}"#;
+
+/// `p` in a project of [`OWN`]: written at format 1 with every value, and
+/// meaning nothing of ryupdm's.
+fn owned(p: &Properties) {
+    let settings = Config::from_json(&canonical::parse(OWN).unwrap()).unwrap();
+    let part = Id::parse("p", "part").unwrap();
+    let own = Properties::of(p.values.clone(), &settings);
+    let v = own.to_json();
+    assert_eq!(v["format"], 1);
+    assert_eq!(Properties::from_json(&v).unwrap().values, p.values);
+    assert!(!own.reference());
+    assert!(!missing(&settings, &own).contains(&"amount".to_owned()));
+    for e in check(&settings, Unit::Mm, &part, &own) {
+        let name = e.details["property"].as_str().unwrap();
+        if name == "amount" || name == "role" {
+            let decl = settings.decl(name).unwrap();
+            assert!(fits(&decl, &own.values[name], Unit::Mm).is_some(), "{e:?}");
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     package_bytes(data);
     let Ok(text) = std::str::from_utf8(data) else {
@@ -85,6 +110,7 @@ fuzz_target!(|data: &[u8]| {
         let part = Id::parse("p", "part").unwrap();
         let faults = check(&settings, Unit::Mm, &part, &p);
         assert!(faults.iter().all(|e| e.details["part"] == "p"));
+        owned(&p);
         for (name, value) in &p.values {
             if let Some(d) = settings.decl(name) {
                 let typed = coerce(&d, value.clone());
@@ -227,10 +253,14 @@ fn amounts(text: &str) {
         let mut values = std::collections::BTreeMap::new();
         values.insert("uom".to_owned(), serde_json::json!(uom));
         values.insert("amount".to_owned(), serde_json::json!(text));
-        let p = Properties { values };
+        let p = Properties {
+            values,
+            ..Properties::default()
+        };
         let v = p.to_json();
         assert_eq!(v["format"], 2);
         assert_eq!(Properties::from_json(&v).unwrap(), p);
+        owned(&p);
         let faults = check(&settings, Unit::Mm, &part, &p);
         let judged = faults.iter().any(|e| e.details["property"] == "amount");
         // Judged unsound when it isn't one line of text, or not an amount.

@@ -38,6 +38,8 @@ fn no_file_outside_a_connector_names_it() {
         // A fabricator's process (design 732's board preset), not a
         // parts connector.
         "board/preset.rs",
+        // The same presets as earlier versions held them (#2266).
+        "pdm/rules.rs",
     ];
     for f in files.iter().filter(|f| {
         !allowed

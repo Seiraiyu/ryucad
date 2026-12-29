@@ -310,6 +310,7 @@ property_invalid exit 1 "Property invalid"
   part str The part it is on.
   value any The value given.
   missing any What is missing.
+  parts arr The parts still setting it, when its declaration can't be removed.
 
 operation_no_effect exit 1 "Operation no effect"
   part str The part of the feature that would change nothing.

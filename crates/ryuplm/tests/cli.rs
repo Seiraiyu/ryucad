@@ -1907,6 +1907,30 @@ fn an_official_release_record_is_never_undone() {
     assert_eq!(v["error"]["details"]["files"], json!([path]), "{v}");
     assert!(record.is_file(), "the official record stays");
     assert_eq!(run(&["item", "show", "P-1"])["state"]["state"], "released");
+    // The same from the repository's top, a folder below the catalogue and
+    // one outside them, in process and through the daemon (#2270).
+    let at = root.to_str().unwrap();
+    let (above, below) = (root.parent().unwrap(), root.join("items"));
+    for (from, dir) in [
+        (root.as_path(), vec![]),
+        (above, vec!["-C", at]),
+        (below.as_path(), vec![]),
+        (std::env::temp_dir().as_path(), vec!["-C", at]),
+    ] {
+        for direct in [false, true] {
+            let say = |args: &[&str]| {
+                let mut cmd = ryuplm(&p.run);
+                cmd.current_dir(from).args(&dir).args(args);
+                if direct {
+                    cmd.env("RYUPLM_NO_DAEMON", "1");
+                }
+                parse(cmd.output().unwrap(), &p.daemon).1["result"].clone()
+            };
+            assert_eq!(say(&["release", "check"])["errors"], 0, "{from:?}");
+            let v = say(&["item", "show", "P-1"]);
+            assert_eq!(v["state"]["state"], "released", "{from:?}");
+        }
+    }
     // Deleted by hand, both checks fail.
     fs::remove_file(&record).unwrap();
     let (code, v) = p.run_in(&p.daemon, &["release", "check"]);

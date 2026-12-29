@@ -798,7 +798,9 @@ pub fn jlc_4l_templates() -> Vec<Template> {
 /// The preset a new board takes.
 pub const DEFAULT: &Preset = &JLC_2L;
 
-/// Every preset this ryueda knows.
+/// Every preset this ryueda knows. Released boards' content hashes hold
+/// their values: change one only with a new rule in `pdm::rules` (#2266),
+/// which a test there asks for.
 pub const ALL: [&Preset; 2] = [&JLC_2L, &JLC_4L];
 
 /// The built-in preset a board of `copper` layers starts from (an

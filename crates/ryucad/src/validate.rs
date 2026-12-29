@@ -1734,6 +1734,9 @@ fn set_property(
                 Error::new(Code::ConflictNotFound, format!("{path} isn't readable now"))
             })?,
     };
+    if let Ok(c) = ryupdm::config::Config::read(files) {
+        props = ryupdm::props::Properties::of(props.values, &c);
+    }
     if x.is_null() {
         props.values.remove(name);
     } else {
