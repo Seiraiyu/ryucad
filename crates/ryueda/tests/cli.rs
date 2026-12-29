@@ -228,6 +228,11 @@ impl Pair {
         fs::write(dir.join("preferences.json"), v.to_string()).unwrap();
     }
 
+    /// Both folders, in process and through the daemon.
+    fn tops(&self) -> [&Path; 2] {
+        [&self.direct, &self.daemon]
+    }
+
     fn write(&self, rel: &str, text: &str) {
         for top in [&self.direct, &self.daemon] {
             let p = top.join(rel);
@@ -30850,7 +30855,7 @@ fn lint_rule_writes_in_each_layer() {
         "rule_invalid",
         1,
     );
-    assert_eq!(e["details"]["pointer"], "/select", "{e}");
+    assert_eq!(e["details"]["pointer"], "/require/name", "{e}");
     p.fails(&["lint", "rule", "show", "project:nope"], "not_found", 1);
     // A person's: their preferences, never the project's files.
     let mine = p.ok(&[
@@ -30942,7 +30947,7 @@ fn check_carries_rule_findings_as_lint_rule_and_never_personal_ones() {
             f["details"]["path"].clone(),
             f["details"]["pointer"].clone()
         ),
-        (json!("rules/bad.json"), json!("/select"))
+        (json!("rules/bad.json"), json!("/require/name"))
     );
     fs::remove_file(p.direct.join("board/rules/bad.json")).unwrap();
     fs::remove_file(p.daemon.join("board/rules/bad.json")).unwrap();
@@ -34119,6 +34124,11 @@ fn board_lint_configures_its_preferences() {
 #[test]
 fn board_lint_takes_scopes_and_layers() {
     let p = Pair::buck_board();
+    // A style's library holds one.
+    p.write(
+        "passives/style.json",
+        r#"{"kind": "ryueda.style", "format": 1}"#,
+    );
     p.ok(&["project", "edit", "--style-from", "passives"]);
     let id = buck_board::BOARD;
     let lint = ["board", "lint"];
@@ -34725,6 +34735,11 @@ fn a_part_with_no_courtyard_moved_is_judged_as_a_fresh_check() {
 #[test]
 fn an_organisation_and_mandatory_rules_hold_board_lint() {
     let p = Pair::buck_board();
+    // A style's library holds one.
+    p.write(
+        "passives/style.json",
+        r#"{"kind": "ryueda.style", "format": 1}"#,
+    );
     p.ok(&["project", "edit", "--style-from", "passives"]);
     let id = buck_board::BOARD;
     let configure = |more: &[&str]| p.ok(&[&["board", "lint", "configure"], more].concat());
@@ -34823,7 +34838,7 @@ fn an_organisation_and_mandatory_rules_hold_board_lint() {
         "--mandatory",
         "pcb_decap_far",
         "--param",
-        "pcb_decap_far.loop_max=8mm",
+        "pcb_decap_far.loop_max=6.6mm",
     ]);
     p.ok(&["board", "drc", id]);
     let e = p.fails(
@@ -34855,7 +34870,7 @@ fn an_organisation_and_mandatory_rules_hold_board_lint() {
         format!("{},{}", mm(0) - dx, mm(1))
     };
     let e = p.fails(
-        &["board", "place", id, "C1", "--at", &to(3.0)],
+        &["board", "place", id, "C1", "--at", &to(0.2)],
         "route_blocked",
         1,
     );
@@ -34917,7 +34932,7 @@ fn an_organisation_and_mandatory_rules_hold_board_lint() {
         id,
         "C1",
         "--at",
-        &to(3.0),
+        &to(0.2),
         "--allow-errors",
     ]);
     let d = p.fails(&["board", "drc", id], "check_failed", 1);
@@ -34927,13 +34942,528 @@ fn an_organisation_and_mandatory_rules_hold_board_lint() {
         .iter()
         .find(|x| x["id"] == f["id"])
         .unwrap();
-    assert!(
-        worse["details"]["waiver_exceeded"].is_object()
-            || !worse["details"]["waiver_exceeded"].is_null(),
-        "{worse}"
-    );
-    // An ordinary rule again: DRC has no error of it.
+    assert!(!worse["details"]["waiver_exceeded"].is_null(), "{worse}");
+    // An ordinary rule again: DRC has nothing of it but the waiver left over.
     configure(&["--project", "--not-mandatory", "pcb_decap_far"]);
-    let (_, d) = p.both_in("board", &["board", "drc", id]);
-    assert!(!d.to_string().contains("lint_mandatory"), "{d}");
+    let d = p.ok(&["board", "drc", id]);
+    let codes: Vec<&Value> = (d["findings"].as_array().unwrap().iter())
+        .map(|f| &f["code"])
+        .collect();
+    assert_eq!(codes, [&json!("waiver_unused")], "{d}");
+}
+
+/// ryueda 16.I: `board lint rule` writes a board rule as `lint rule` does,
+/// and lists and tries it on a board; a dry run and a test write nothing.
+/// A person's own is said beside the score and never in `check`.
+#[test]
+fn board_lint_rules_are_written_listed_and_tried() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let score = || p.ok(&["board", "lint", id])["score"].clone();
+    let was = score();
+    let body = r#"{"id": "caps_level", "what": "Capacitors lie level",
+        "select": {"all": [{"kind": "part"}, {"part": "C*"}]}, "require": {"rotation": [0, 180]},
+        "weight": 3}"#;
+    let caps = json!(["C1", "C2", "C3", "C8", "C9"].map(|c| format!("{id}:{c}")));
+    let refs = |all: &Value| {
+        let mut v: Vec<Value> = (all.as_array().unwrap().iter())
+            .map(|f| f["refs"][0].clone())
+            .collect();
+        v.sort_by_key(Value::to_string);
+        json!(v)
+    };
+
+    let written = || {
+        p.tops().map(|t| {
+            let rules = std::fs::read_dir(t.join("board/rules"));
+            rules.into_iter().flatten().count()
+        })
+    };
+
+    // Tried before it is written: as JSON, and as the write's dry run.
+    let files = written();
+    let t = p.ok(&["board", "lint", "rule", "test", body]);
+    assert_eq!(refs(&t["findings"]), caps, "{t}");
+    let after = &t["boards"][0]["score"]["after"];
+    assert!(after.as_i64() < was["value"].as_i64(), "{t}");
+    let d = p.ok(&["--dry-run", "board", "lint", "rule", "add", "--json", body]);
+    assert_eq!(&d["boards"][0]["score"]["after"], after, "{d}");
+    assert_eq!(d["boards"][0]["lint"]["added_count"], 5, "{d}");
+    assert_eq!(written(), files, "a dry run wrote");
+
+    let a = p.ok(&["board", "lint", "rule", "add", "--json", body]);
+    assert_eq!(
+        (&a["full"], &a["path"]),
+        (
+            &json!("project:caps_level"),
+            &json!("rules/caps_level.json")
+        )
+    );
+    for top in p.tops() {
+        let text = std::fs::read_to_string(top.join("board/rules/caps_level.json")).unwrap();
+        assert!(text.contains("\"format\": 2"), "{text}");
+    }
+    let l = p.ok(&["board", "lint", id, "--code", "user_caps_level"]);
+    assert_eq!(refs(&l["findings"]), caps);
+    assert_eq!(l["by_code"], json!({"user_caps_level": 5}));
+    assert_eq!(&l["score"]["value"], after);
+    assert_eq!(
+        l["score"]["points"].as_i64().unwrap(),
+        was["points"].as_i64().unwrap() + 15
+    );
+    let e = p.ok(&["board", "lint", id, "--explain", "user_caps_level"]);
+    assert_eq!(
+        (&e["full"], &e["weight_now"]),
+        (&json!("project:caps_level"), &json!(3))
+    );
+    let list = p.ok(&["board", "lint", "rule", "list"]);
+    let layers = list["layers"].as_array().unwrap();
+    assert_eq!(layers[0]["rules"].as_array().unwrap().len(), 27, "{list}");
+    let own = &layers[1]["rules"][0];
+    assert_eq!(
+        (&own["full"], &own["findings"], &own["state"]),
+        (&json!("project:caps_level"), &json!(5), &json!("on"))
+    );
+    // `lint rule` takes and lists it too.
+    let list = p.ok(&["lint", "rule", "list"]);
+    let project = (list["layers"].as_array().unwrap().iter())
+        .find(|l| l["layer"] == "project")
+        .unwrap();
+    assert_eq!(project["rules"][0]["findings"], 5, "{project}");
+    let t = p.ok(&["lint", "rule", "test", "project:caps_level"]);
+    assert_eq!(refs(&t["findings"]), caps);
+
+    // A write's delta has the finding it mends and the one it brings back.
+    let c = p.ok(&["check"]);
+    assert!(!c.to_string().contains("lint_mandatory"), "{c}");
+    let turned = |by: &str| {
+        // Its neighbours are too near for either turn.
+        p.ok(&[
+            "--allow-errors",
+            "board",
+            "place",
+            id,
+            "C8",
+            "--rotation",
+            by,
+        ])["lint"]
+            .clone()
+    };
+    let of = |all: &Value| -> Vec<Value> {
+        (all.as_array().unwrap().iter())
+            .filter(|f| f["refs"][0] == format!("{id}:C8"))
+            .filter(|f| f["details"]["rule"] == "project:caps_level")
+            .map(|f| f["id"].clone())
+            .collect()
+    };
+    let c8 = of(&p.ok(&["board", "lint", id])["findings"]);
+    assert_eq!(c8.len(), 1);
+    let mended = turned("0");
+    assert!(
+        mended["removed"].as_array().unwrap().contains(&c8[0]),
+        "{mended}"
+    );
+    assert!(of(&mended["added"]).is_empty(), "{mended}");
+    let back = turned("270");
+    assert_eq!(of(&back["added"]), c8, "{back}");
+
+    // Edited to an error, `check` fails; off, it says nothing.
+    p.ok(&[
+        "board",
+        "lint",
+        "rule",
+        "edit",
+        "project:caps_level",
+        "--severity",
+        "error",
+    ]);
+    let c = p.check_fails(&["check"]);
+    assert!(c.to_string().contains("user_caps_level"), "{c}");
+    p.ok(&[
+        "board",
+        "lint",
+        "rule",
+        "edit",
+        "project:caps_level",
+        "--severity",
+        "off",
+    ]);
+    p.ok(&["check"]);
+    assert_eq!(score()["points"], was["points"]);
+    p.ok(&["board", "lint", "rule", "remove", "project:caps_level"]);
+    p.fails(
+        &["board", "lint", id, "--code", "user_caps_level"],
+        "not_found",
+        1,
+    );
+
+    // A sheet's rule isn't a board's.
+    let sheet = r#"{"id": "s", "what": "x", "select": {"kind": "component"},
+        "require": {"position": {"of": {"name": "U1"}, "side": "left"}}}"#;
+    p.fails(&["board", "lint", "rule", "test", sheet], "usage", 2);
+}
+
+/// ryueda 16.I: a rule from a comment asks for what the comment is pinned
+/// to, and stands when the comment goes.
+#[test]
+fn a_board_rule_starts_from_a_comment() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let said = |pin: &[&str], text: &str| -> String {
+        let v = p.ok(&[&["comment", "add"], pin, &["--text", text]].concat());
+        v["comment"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{v}"))
+            .to_owned()
+    };
+    let (c4, c5) = (format!("{id}:C4"), format!("{id}:C5"));
+    let parts = said(&[&c4, &c5], "Stand these up");
+    let from = format!("comment/{parts}");
+    let e = p.fails(
+        &["board", "lint", "rule", "add", "--from-comment", &from],
+        "usage",
+        2,
+    );
+    assert!(e["message"].as_str().unwrap().contains("rotation"), "{e}");
+    let a = p.ok(&[
+        "board",
+        "lint",
+        "rule",
+        "add",
+        "--from-comment",
+        &from,
+        "--require",
+        r#"{"rotation": [90]}"#,
+    ]);
+    assert_eq!(a["full"], "project:stand_these_up");
+    assert_eq!(a["rule"]["evidence"], json!([from]));
+    for top in p.tops() {
+        std::fs::remove_file(top.join(format!("board/comments/{parts}.json"))).unwrap();
+    }
+    let l = p.ok(&["board", "lint", id, "--code", "user_stand_these_up"]);
+    assert_eq!(l["findings"].as_array().unwrap().len(), 2, "{l}");
+
+    let net = said(&[&format!("{id}:net:rail:gnd")], "Fewer vias here");
+    let from = format!("comment/{net}");
+    let a = p.ok(&[
+        "board",
+        "lint",
+        "rule",
+        "add",
+        "--from-comment",
+        &from,
+        "--require",
+        r#"{"vias": {"max": 1}}"#,
+    ]);
+    assert_eq!(a["rule"]["select"]["all"][0], json!({"kind": "net"}), "{a}");
+    let area = format!("{id}:2,2,6,6");
+    let area = said(&["--area", &area], "Too crowded");
+    let e = p.fails(
+        &[
+            "board",
+            "lint",
+            "rule",
+            "add",
+            "--from-comment",
+            &format!("comment/{area}"),
+            "--require",
+            r#"{"rotation": [90]}"#,
+        ],
+        "invalid_param",
+        1,
+    );
+    assert!(e["message"].as_str().unwrap().contains("area"), "{e}");
+}
+
+/// ryueda 16.I: a person's board rule is said beside the score in `board
+/// lint`, and is in nobody's score, delta, DRC or `check`.
+#[test]
+fn a_persons_board_rule_is_theirs_alone() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let was = p.ok(&["board", "lint", id]);
+    assert!(was.get("personal").is_none(), "{was}");
+    p.personal_rules(
+        r#"{"caps_level":{"what":"Capacitors lie level","severity":"error","weight":3,
+            "select":{"all": [{"kind": "part"}, {"part": "C*"}]},"require":{"rotation":[0,180]}}}"#,
+    );
+    let l = p.ok(&["board", "lint", id]);
+    assert_eq!(l["personal"]["points"], 15, "{l}");
+    assert_eq!(l["personal"]["findings"].as_array().unwrap().len(), 5);
+    for k in ["score", "by_code", "findings"] {
+        assert_eq!(l[k], was[k], "{k}");
+    }
+    let none = |v: &Value| assert!(!v.to_string().contains("caps_level"), "{v}");
+    none(&p.ok(&["check"]));
+    none(&p.ok(&["board", "drc", id]));
+    let turn = ["board", "place", id, "C8", "--rotation", "0"];
+    none(&p.ok(&[&["--allow-errors"][..], &turn].concat())["lint"]);
+}
+
+/// ryueda 16.I: a board rule's test case is a project with a board, and
+/// one that fails says what it found too many or too few of.
+#[test]
+fn lint_test_judges_a_cases_boards() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.write(
+        "board/rules/caps_level.json",
+        r#"{"kind":"ryueda.rule","format":2,"id":"caps_level","what":"Capacitors lie level",
+        "select":{"all": [{"kind": "part"}, {"part": "C*"}]},"require":{"rotation":[0,180]},"examples":["buck"]}"#,
+    );
+    let case = "board/rules/caps_level.test/buck";
+    for top in p.tops() {
+        copy_project(&top.join("board"), &top.join(case));
+    }
+    let expect = |parts: &[&str]| {
+        let findings: Vec<Value> = (parts.iter())
+            .map(|c| {
+                json!({"code": "user_caps_level", "rule": "project:caps_level",
+                             "refs": [format!("{id}:{c}")]})
+            })
+            .collect();
+        p.write(
+            &format!("{case}/expect.json"),
+            &json!({"findings": findings}).to_string(),
+        );
+    };
+    expect(&["C1", "C2", "C3", "C8", "C9"]);
+    let ok = p.ok(&["lint", "test"]);
+    assert_eq!(ok["rules"][0]["cases"][0]["pass"], true, "{ok}");
+    expect(&["C1", "C2", "C3", "C4", "C8"]);
+    let bad = p.fails(&["lint", "test"], "check_failed", 1);
+    let c = &bad["details"]["rules"][0]["cases"][0];
+    let one = |k: &str| (c[k].as_array().unwrap().len(), c[k][0]["refs"][0].clone());
+    assert_eq!(one("extra"), (1, json!(format!("{id}:C9"))), "{bad}");
+    assert_eq!(one("missing"), (1, json!(format!("{id}:C4"))), "{bad}");
+}
+
+/// A breakout board 26 mm by 20 with R1 at its centre line, so what is
+/// placed or routed about it has two sides as good as each other.
+fn even_board() -> Pair {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    p
+}
+
+/// A rule that R2 is at least 10 mm from the board's `edge`: on a board 20
+/// mm high, wrong on one side of its centre line.
+fn off_edge(edge: &str) -> String {
+    json!({"id": "r2_off", "what": "R2 off the edge", "weight": 4,
+           "select": {"all": [{"kind": "part"}, {"part": "R2"}]},
+           "require": {"board_edge": {"min": "10mm", "edge": edge}}})
+    .to_string()
+}
+
+/// ryueda 16.I: between two places as near, `board place` takes the one
+/// that lints better and says so; `--prefer nearest` takes the first, as
+/// before; a person's own rule steers too, and stays out of `check`.
+#[test]
+fn a_tied_place_goes_to_the_lower_lint() {
+    let place = |p: &Pair, more: &[&str]| {
+        let args = [
+            &["--dry-run", "board", "place", "main", "R2"],
+            &["--near", "R1", "--within", "5mm"][..],
+            more,
+        ];
+        p.ok(&args.concat())["placed"][0].clone()
+    };
+    let p = even_board();
+    // R1's designator would stand on one of its two sides.
+    p.ok(&["board", "place", "main", "R1", "--ref-hide"]);
+    let nearest = place(&p, &["--prefer", "nearest"]);
+    assert!(nearest["legalised"].get("preferred").is_none(), "{nearest}");
+    let at = |v: &Value| -> [i64; 2] { serde_json::from_value(v["at"].clone()).unwrap() };
+    let first = at(&nearest);
+    assert_eq!(first[0], 10_000_000, "{nearest}");
+    // Both edges tried: the rule names one of them the first place breaks.
+    let mut steered = 0;
+    for edge in ["top", "bottom"] {
+        let a = p.ok(&["board", "lint", "rule", "add", "--json", &off_edge(edge)]);
+        let got = place(&p, &[]);
+        let is = place(&p, &["--prefer", "nearest"]);
+        assert_eq!(at(&is), first, "nearest asks no lint");
+        if at(&got) != first {
+            steered += 1;
+            assert_eq!(at(&got)[1], 20_000_000 - first[1], "{got}");
+            let why = &got["legalised"]["preferred"];
+            assert_eq!(why["by"], "lint", "{got}");
+            assert_eq!(why["instead_of"]["at"], json!(first), "{got}");
+            assert!(
+                why["points"].as_i64().unwrap() < why["instead_of"]["points"].as_i64().unwrap()
+            );
+        } else {
+            assert!(got["legalised"].get("preferred").is_none(), "{got}");
+        }
+        p.ok(&[
+            "board",
+            "lint",
+            "rule",
+            "remove",
+            a["full"].as_str().unwrap(),
+        ]);
+    }
+    assert_eq!(steered, 1, "one edge steers and the other agrees");
+
+    // A person's rule steers their own write, on one thread as on eight.
+    for edge in ["top", "bottom"] {
+        let mut v: Value = serde_json::from_str(&off_edge(edge)).unwrap();
+        v.as_object_mut().unwrap().remove("id");
+        p.personal_rules(&json!({"r2_off": v}).to_string());
+        let got = place(&p, &[]);
+        steered += usize::from(at(&got) != first);
+        for threads in ["1", "8"] {
+            let out = (p.command_in(
+                &p.direct,
+                "board",
+                &[
+                    "--dry-run",
+                    "board",
+                    "place",
+                    "main",
+                    "R2",
+                    "--near",
+                    "R1",
+                    "--within",
+                    "5mm",
+                ],
+            ))
+            .env("RAYON_NUM_THREADS", threads)
+            .output()
+            .unwrap();
+            let (code, v) = parse(out, &p.direct);
+            assert_eq!(
+                (code, &v["result"]["placed"][0]),
+                (0, &got),
+                "{threads} threads"
+            );
+        }
+        assert!(
+            !p.both_in("board", &["check"])
+                .1
+                .to_string()
+                .contains("r2_off")
+        );
+    }
+    assert_eq!(steered, 2, "a person's rule steers as the project's");
+}
+
+/// ryueda 16.I: round an obstacle whose two sides are as short, `board
+/// route` lays both and takes the one that lints better, which a dry run
+/// says as the write does; with nothing between them it is ambiguous
+/// still, as it is with `--prefer nearest`.
+#[test]
+fn an_even_side_goes_to_the_lower_lint() {
+    let p = even_board();
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let base = [
+        "board", "route", "main", "--from", "R1/2", "--to", "R2/2", "--layer", "top", "--search",
+        "off",
+    ];
+    let with = |more: &[&'static str]| -> Vec<&str> { [&base[..], more].concat() };
+    p.fails(&base, "route_ambiguous", 1);
+
+    // Tracks 9.5 mm from an edge: round R2/1 on that edge's side they
+    // aren't, on the other they are.
+    let rule = |edge: &str| {
+        json!({"id": "tracks_off", "what": "Tracks off the edge", "weight": 4,
+               "select": {"kind": "track"},
+               "require": {"board_edge": {"min": "9.5mm", "edge": edge}}})
+        .to_string()
+    };
+    let lowest = |v: &Value| -> (i64, i64) {
+        let ys = || {
+            (v["tracks"].as_array().unwrap().iter())
+                .flat_map(|t| t["track"]["points"].as_array().unwrap())
+                .map(|q| q[1].as_i64().unwrap())
+        };
+        (ys().min().unwrap(), ys().max().unwrap())
+    };
+    let mut sides = Vec::new();
+    for edge in ["top", "bottom"] {
+        let a = p.ok(&["board", "lint", "rule", "add", "--json", &rule(edge)]);
+        p.fails(&with(&["--prefer", "nearest"]), "route_ambiguous", 1);
+        let r = p.ok(&with(&["--dry-run"]));
+        let why = &r["preferred"];
+        assert_eq!(why["by"], "lint", "{r}");
+        assert!(why["points"].as_i64() < why["instead_of"]["points"].as_i64());
+        sides.push(lowest(&r));
+        p.ok(&[
+            "board",
+            "lint",
+            "rule",
+            "remove",
+            a["full"].as_str().unwrap(),
+        ]);
+    }
+    let (a, b) = (sides[0], sides[1]);
+    let a_side = a;
+    assert_eq!(
+        (a.0 - 10_000_000, a.1 - 10_000_000),
+        (10_000_000 - b.1, 10_000_000 - b.0),
+        "each edge's rule sends it the other way"
+    );
+
+    // Written, it is what the dry run said.
+    let a = p.ok(&["board", "lint", "rule", "add", "--json", &rule("top")]);
+    let dry = p.ok(&with(&["--dry-run", "--id", "even"]));
+    let wrote = p.ok(&with(&["--id", "even"]));
+    assert_eq!(
+        wrote["lint"], dry["lint"],
+        "the dry run's delta is the write's"
+    );
+    assert_eq!(wrote["preferred"], dry["preferred"]);
+    p.ok(&[
+        "board",
+        "lint",
+        "rule",
+        "remove",
+        a["full"].as_str().unwrap(),
+    ]);
+    p.ok(&["board", "track", "delete", "main", "even-0"]);
+
+    // Mandatory, the rule is DRC's: the side it refuses isn't a choice.
+    let mut v: Value = serde_json::from_str(&rule("top")).unwrap();
+    v["mandatory"] = json!(true);
+    p.ok(&["board", "lint", "rule", "add", "--json", &v.to_string()]);
+    let r = p.ok(&with(&["--dry-run"]));
+    assert_eq!(r["preferred"]["by"], "drc", "{r}");
+    assert_eq!(lowest(&r), a_side);
+}
+
+/// ryueda 16.I: `board route --candidates` says what each route would
+/// cost in lint, and `find-site` each part site.
+#[test]
+fn candidates_and_sites_say_their_lint() {
+    let p = even_board();
+    p.ok(&["board", "place", "main", "R2", "--at", "14,10"]);
+    let c = p.ok(&[
+        "board",
+        "route",
+        "main",
+        "--from",
+        "R1/2",
+        "--to",
+        "R2/2",
+        "--candidates",
+        "3",
+    ]);
+    let c = c["candidates"].as_array().unwrap();
+    assert!(!c.is_empty());
+    assert!(c.iter().all(|c| c["lint_points"].is_i64()), "{c:?}");
+    let s = p.ok(&[
+        "board",
+        "find-site",
+        "main",
+        "--part",
+        "R2",
+        "--near",
+        "R1/2",
+    ]);
+    let s = s["sites"].as_array().unwrap();
+    assert!(!s.is_empty());
+    assert!(s.iter().all(|s| s["lint_points"].is_i64()), "{s:?}");
 }
