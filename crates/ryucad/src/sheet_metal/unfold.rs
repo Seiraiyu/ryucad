@@ -233,8 +233,17 @@ pub fn unfold(
     let r = resolve(part, solids, id, u, before)?;
     let key = crate::rebuild::op_key(&part.id, id);
     run.job.check()?;
-    let out = ryukei::sheet_metal::unfold(key, &r.built.body, &r.model, &r.spec)
-        .map_err(|e| super::refusal(&part.id, id, "unfold", (&u.target, r.built), e))?;
+    let out = ryukei::sheet_metal::unfold(key, &r.built.body, &r.model, &r.spec).map_err(|e| {
+        super::unfold_refusal(
+            part,
+            solids,
+            (id, "unfold"),
+            (&u.target, r.built),
+            &r.model,
+            before,
+            e,
+        )
+    })?;
     run.job.check()?;
     let mut bends = r.bends;
     bends.sort_by_key(|b| out.map.strips.iter().position(|s| s.bend == b.name));
