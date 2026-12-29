@@ -59,7 +59,10 @@ ryucad render plate --out plate.png
 1. **Inspect** what is there: `ryucad feature list plate`, `ryucad inspect plate`.
 2. **Write**: `feature add`, `feature edit`, `param set`, or one `batch`.
 3. **Read the answer**: `ok`, the feature's `ok` in `rebuild`, any `warnings`.
-   A write that is accepted can still fail to build. `rebuild` says so.
+   A write that is accepted can still fail to build. `feature add` and
+   `feature edit` then warn `feature_failed` with the feature and its error,
+   for the feature written and any other it broke; a `batch` warns once, at its
+   end. After other writes, `rebuild` says so.
 4. **Check**: `ryucad check plate` exits 1 if anything fails.
 5. **Look**: `render` and open the PNG. It leaves out the sketches features
    consume; `--sketches` draws them too, `--no-sketches` none.

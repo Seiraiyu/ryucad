@@ -9,6 +9,13 @@ The design is document 24 in the Coxswain planning project `ryucad-ryukei`.
 - **Daemon.** One per project (`ryucad daemon run`), started by the CLI on demand, serving newline-delimited JSON-RPC 2.0 (`proto`) on a Unix socket in a private runtime folder or an owner-only named pipe. The runtime folder never follows `$TMPDIR`, which agent sessions, sudo and launchd set differently: macOS uses the user's temporary folder from `confstr`, other Unix `XDG_RUNTIME_DIR`, else `/tmp`. It checks file freshness before every request (size and time from the directory listing, then content, which it keeps for the activity log), reloads only the parts whose files changed (all of them when the manifest did), and caches rebuilds by revision. A daemon of another version is replaced; a request that was never delivered runs in process with a warning; `--no-daemon` or `RYUCAD_NO_DAEMON=1` skips it. CLI tests run every scenario both ways.
 - **Persistence and releases.** Models are the feature files in Git. Releases are static binaries for x86_64/aarch64 Linux (musl, with mimalloc), aarch64 macOS and x86_64 Windows, with `SHA256SUMS`; the installers verify them and install to `~/.ryucad/bin`, and they install the agent skills with `ryucad skills install` unless `RYUCAD_NO_SKILLS` or `RYUCAD_NO_MODIFY_PATH` says not to; every archive carries them in `share/skills/` (ryucad 49, `ryucad-agents.md`).
 
+## Writes that break a feature warn (#2254)
+
+- **The rule.** `feature.add` and `feature.edit` write what they are given even if it doesn't build, and answer a `feature_failed` warning (`part`, `feature`, `error`, `message`: `rebuild::failed_warning`, `batch`'s own) for the feature written whenever it fails, and for any other of the part that built before the write. A mate `mate_failing` already names isn't said twice. No refusal: agents pass through broken states between two edits.
+- **In a batch** the ops say nothing; its closing rebuild says it once, and `rebuild: false` stays silent.
+- **What it costs.** The part is rebuilt after the write, which the next read reuses (an edit of a part with a current sketch, or of a cut, already did). The part as it was is rebuilt only when some other feature than the one written fails, over the session's results.
+- **Not covered.** `sketch.edit`, `param.set`, `feature.move` and `feature.delete` don't warn.
+
 ## Windows: Defender and unsigned binaries (decided in release sign.A)
 
 The design is document 1068. Signing itself (Authenticode, its certificate and the installers' signature check) is designed there and held until the owner chooses a route; nothing here needs a certificate.

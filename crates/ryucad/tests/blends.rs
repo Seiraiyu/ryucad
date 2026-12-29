@@ -921,3 +921,99 @@ fn a_rim_with_a_sliver_says_what_to_do_instead() {
     );
     must(&mut s, "rebuild", json!({"part": "p"}));
 }
+
+/// The features `v` warns of as `feature_failed`, in order.
+fn failed(v: &Value) -> Vec<&str> {
+    v["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["code"] == "feature_failed")
+        .map(|w| w["feature"].as_str().unwrap())
+        .collect()
+}
+
+/// #2254: a write after which a feature no longer builds is written, and
+/// says so: the feature and its reason, as `batch` says it. What failed
+/// before and still does isn't said again, but for the feature written.
+#[test]
+fn an_edit_that_breaks_a_feature_warns_of_it() {
+    let (dir, mut s) = project();
+    let v = add(
+        &mut s,
+        json!({"type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    assert!(v.get("warnings").is_none(), "{v}");
+    let b = body(&mut s, "b");
+    let e = edge(&b, "b", [0.0, 0.0, 0.01], [0.04, 0.0, 0.01]);
+    let v = add(
+        &mut s,
+        json!({"type": "fillet", "id": "r", "radius": "3 mm", "edges": [e]}),
+    );
+    assert!(v.get("warnings").is_none(), "{v}");
+    let edit = |s: &mut Session, id: &str, what: Value| {
+        let mut p = what;
+        p["part"] = json!("p");
+        p["id"] = json!(id);
+        must(s, "feature.edit", p)
+    };
+
+    // The feature edited.
+    let v = edit(&mut s, "r", json!({"radius": "50 mm"}));
+    assert_eq!(failed(&v), ["r"], "{v}");
+    let w = &v["warnings"][0];
+    let r = s.rebuilt(&Id::parse("p", "part").unwrap()).unwrap();
+    let why = r.features[1].1.as_ref().unwrap_err();
+    assert_eq!(w["part"], "p");
+    assert_eq!(w["error"], json!(why));
+    assert!(w["message"].as_str().unwrap().contains(&why.message), "{w}");
+    // It is written as asked.
+    let file = std::fs::read_to_string(dir.path().join("parts/p/features/r.json")).unwrap();
+    assert!(file.contains("50 mm"), "{file}");
+    // Written again and still failing: said again.
+    let v = edit(&mut s, "r", json!({"radius": "60 mm"}));
+    assert_eq!(failed(&v), ["r"], "{v}");
+    // Another feature written, with nothing newly failing: nothing said.
+    let v = edit(&mut s, "b", json!({"params": {"x": 41}}));
+    assert_eq!(failed(&v), [""; 0], "{v}");
+    // Mended: nothing said.
+    let v = edit(&mut s, "r", json!({"radius": "3 mm"}));
+    assert!(v.get("warnings").is_none(), "{v}");
+
+    // A feature after the one edited.
+    let v = edit(&mut s, "b", json!({"params": {"z": 1}}));
+    assert_eq!(failed(&v), ["r"], "{v}");
+    // A dry run writes nothing and says nothing of it.
+    edit(&mut s, "b", json!({"params": {"z": 10}}));
+    let v = edit(&mut s, "b", json!({"params": {"z": 1}, "dry_run": true}));
+    assert_eq!(failed(&v), [""; 0], "{v}");
+}
+
+#[test]
+fn an_add_that_doesnt_build_warns_and_a_batch_says_it_once() {
+    let (_dir, mut s) = project();
+    add(
+        &mut s,
+        json!({"type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    let b = body(&mut s, "b");
+    let e = edge(&b, "b", [0.0, 0.0, 0.01], [0.04, 0.0, 0.01]);
+    let bad = |id: &str| json!({"part": "p", "type": "fillet", "id": id, "radius": "50 mm", "edges": [e.clone()]});
+    let v = must(&mut s, "feature.add", bad("r"));
+    assert_eq!(failed(&v), ["r"], "{v}");
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "r"}));
+
+    let ops = json!([
+        {"method": "feature.add", "params": bad("r")},
+        {"method": "feature.edit", "params": {"part": "p", "id": "r", "radius": "60 mm"}},
+    ]);
+    let v = must(&mut s, "batch", json!({"ops": ops}));
+    assert_eq!(failed(&v), ["r"], "{v}");
+    for op in v["ops"].as_array().unwrap() {
+        assert!(op["result"].get("warnings").is_none(), "{op}");
+    }
+    // Asked not to rebuild, a batch doesn't.
+    must(&mut s, "feature.delete", json!({"part": "p", "id": "r"}));
+    let v = must(&mut s, "batch", json!({"ops": ops, "rebuild": false}));
+    assert!(v.get("warnings").is_none(), "{v}");
+}
