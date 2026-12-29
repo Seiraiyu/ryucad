@@ -1672,3 +1672,279 @@ fn a_return_beside_a_flange_on_the_next_edge_unfolds() {
     let got = loops[0]["area_mm2"].as_f64().unwrap();
     assert!((got - want).abs() < 1e-6, "{got} against {want}");
 }
+
+/// Flanges `r` round, 20 mm long, on the front (`y = 0`) and, where the
+/// second radius isn't 0, the right (`x = 200 mm`) edge of a base flange
+/// of the outline `pts` (its first two points the front edge, `right` the
+/// right edge's lower end), `t` thick, K-factor 0.35.
+fn cornered(
+    pts: &[[f64; 2]],
+    right: f64,
+    t: f64,
+    [front, side]: [f64; 2],
+) -> (tempfile::TempDir, Session) {
+    let (dir, mut s) = project();
+    chain(&mut s, "sk", "xy", pts, true);
+    base(
+        &mut s,
+        "body",
+        "sk",
+        json!({"thickness": format!("{t} mm"), "radius": "2 mm",
+               "allowance": {"k_factor": "0.35"}}),
+    );
+    let b = body(&mut s, "body");
+    let mut flange = |id: &str, a: [f64; 3], z: [f64; 3], r: f64| {
+        let e = edge(&b, "body", a, z);
+        add(
+            &mut s,
+            json!({"type": "flange", "id": id, "edges": [e], "angle": "90 deg",
+                   "length": "20 mm", "radius": format!("{r} mm")}),
+        );
+    };
+    flange("front", [pts[0][0], 0.0, t], [pts[1][0], 0.0, t], front);
+    if side > 0.0 {
+        flange("right", [200.0, right, t], [200.0, 150.0, t], side);
+    }
+    (dir, s)
+}
+
+/// The flange a `bend_blocked` hint of `flat.get` names and the depth, if
+/// it gives one, or the flat.
+fn blocked(s: &mut Session) -> Result<Value, (String, Option<f64>)> {
+    call(s, "flat.get", json!({"part": "p"})).map_err(|e| {
+        assert_eq!(e.details["reason"], "bend_blocked", "{e:?}");
+        assert_eq!(e.details["entities"][0]["role"], "bend");
+        assert_eq!(e.details["entities"][1]["role"], "face");
+        let h = e.details["hint"].as_str().unwrap();
+        assert!(h.contains(", at p/body/"), "{h}");
+        assert!(h.contains("--end-setback, --end-relief"), "{h}");
+        let after = |text: &str| h.split_once(text).map(|(_, rest)| rest);
+        assert!(h.contains("all in one edit"), "{h}");
+        let flange = after(" of flange ").unwrap();
+        let deep = after("bend line, ").and_then(|r| r.split_once("mm in"));
+        assert_eq!(deep.is_none(), h.contains("in one cut"), "{h}");
+        (
+            flange.split_once("'s bend").unwrap().0.to_owned(),
+            deep.map(|(d, _)| d.parse().unwrap()),
+        )
+    })
+}
+
+/// #2243: `flat.get` of a plate whose flanged edge ends at a chamfer or a
+/// shallow notch says `bend_blocked`, naming the flange, and the corner
+/// cut back beside the bend as deep as its hint says unfolds, to the area
+/// worked out by hand. So does a setback with a relief at the end's vertex.
+#[test]
+fn a_blocked_bend_ends_hint_unfolds_the_part() {
+    let shoelace = |pts: &[[f64; 2]]| {
+        (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                0.5 * (a[0] * b[1] - b[0] * a[1])
+            })
+            .sum::<f64>()
+    };
+    // The front edge's end, and the corner past it before and after the cut.
+    for (t, r, x, corner, deep, cut) in [
+        (
+            2.0,
+            2.0,
+            194.0,
+            &[[200.0, 6.0]][..],
+            4.0,
+            &[[194.0, 4.0], [198.0, 4.0], [200.0, 6.0]][..],
+        ),
+        (
+            1.5,
+            3.0,
+            196.0,
+            &[[196.0, 4.0], [200.0, 4.0]],
+            4.5,
+            &[[196.0, 4.5], [200.0, 4.5]],
+        ),
+        // Half the sheet's thickness wide.
+        (
+            2.0,
+            2.0,
+            199.0,
+            &[[199.0, 1.0], [200.0, 1.0]],
+            4.0,
+            &[[199.0, 4.0], [200.0, 4.0]],
+        ),
+    ] {
+        let outline = |corner: &[[f64; 2]]| {
+            let mut pts = vec![[0.0, 0.0], [x, 0.0]];
+            pts.extend(corner);
+            pts.extend([[200.0, 150.0], [0.0, 150.0]]);
+            pts
+        };
+        let (_dir, mut s) = cornered(&outline(corner), 0.0, t, [r, 0.0]);
+        assert_eq!(
+            blocked(&mut s).unwrap_err(),
+            ("front".to_owned(), Some(deep))
+        );
+        // Past its bend the flange is `strip` long.
+        let strip = Q * (r + 0.35 * t) + 20.0 - (r + t);
+        let area = |v: Value| v["loops"][0]["area_mm2"].as_f64().unwrap();
+
+        let e = call(&mut s, "flat.get", json!({"part": "p"})).unwrap_err();
+        let hint = e.details["hint"].as_str().unwrap();
+        let vertex = &hint[hint.find("p/body/").unwrap()..hint.find(", where").unwrap()];
+        must(
+            &mut s,
+            "feature.edit",
+            json!({"part": "p", "id": "front", "ends": [{"vertex": vertex, "setback": "8 mm",
+                   "relief": {"kind": "rectangular", "width": "3 mm", "depth": "1 mm"}}]}),
+        );
+        let want = shoelace(&outline(corner)) + (x - 8.0) * (strip - (r + t)) - 3.0 * (r + t + 1.0);
+        let got = area(blocked(&mut s).unwrap());
+        assert!((got - want).abs() < 1e-6, "{got} against {want}");
+
+        let cut = outline(cut);
+        let (_dir, mut s) = cornered(&cut, 0.0, t, [r, 0.0]);
+        let want = shoelace(&cut) + x * (strip - (r + t));
+        let got = area(blocked(&mut s).unwrap());
+        assert!((got - want).abs() < 1e-6, "{got} against {want}");
+    }
+}
+
+/// #2243: with both ends of a flange blocked, the hint names both, and
+/// following it unfolds the part, to the area worked out by hand: both set
+/// back in one edit, one after the other with the ends it says are set
+/// already, or both corners cut back.
+#[test]
+fn a_flange_blocked_at_both_ends_unfolds_by_its_hint() {
+    let (t, r, chamfer) = (2.0, 2.0, 10.0);
+    let outline = |deep: Option<f64>| {
+        let (a, b) = (chamfer, 200.0 - chamfer);
+        let mut pts = vec![[a, 0.0], [b, 0.0]];
+        if let Some(d) = deep {
+            pts.extend([[b, d], [b + d, d]]);
+        }
+        pts.extend([[200.0, a], [200.0, 150.0], [0.0, 150.0], [0.0, a]]);
+        if let Some(d) = deep {
+            pts.extend([[a - d, d], [a, d]]);
+        }
+        pts
+    };
+    let long = 200.0 - 2.0 * chamfer;
+    let strip = Q * (r + 0.35 * t) + 20.0 - (r + t);
+    let plate = 200.0 * 150.0 - chamfer * chamfer;
+    let area = |v: Value| v["loops"][0]["area_mm2"].as_f64().unwrap();
+    let hint = |s: &mut Session| {
+        let e = call(s, "flat.get", json!({"part": "p"})).unwrap_err();
+        assert_eq!(e.details["reason"], "bend_blocked", "{e:?}");
+        e.details["hint"].as_str().unwrap().to_owned()
+    };
+    // The vertices named between two texts of a hint.
+    let named = |h: &str, from: &str, to: &str| -> Vec<String> {
+        let rest = h.split_once(from).unwrap_or_else(|| panic!("{h}")).1;
+        let list = rest.split_once(to).unwrap_or_else(|| panic!("{h}")).0;
+        list.split(" and ").map(str::to_owned).collect()
+    };
+    let end = |v: &String| {
+        json!({"vertex": v, "setback": "6 mm",
+               "relief": {"kind": "rectangular", "width": "3 mm", "depth": "1 mm"}})
+    };
+    let edit = |s: &mut Session, ends: Vec<Value>| {
+        must(
+            s,
+            "feature.edit",
+            json!({"part": "p", "id": "front", "ends": ends}),
+        );
+    };
+    let want = plate + (long - 12.0) * (strip - (r + t)) - 2.0 * 3.0 * (r + t + 1.0);
+
+    let (_dir, mut s) = cornered(&outline(None), 0.0, t, [r, 0.0]);
+    let h = hint(&mut s);
+    assert!(h.contains("the ends of flange front's bend"), "{h}");
+    let both = named(&h, "bend, at ", ", where");
+    assert_eq!(both.len(), 2, "{h}");
+    edit(&mut s, both.iter().map(end).collect());
+    let got = area(blocked(&mut s).unwrap());
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
+
+    // One end alone, whichever: the hint then names the other, and the
+    // one set as set.
+    for first in &both {
+        edit(&mut s, vec![end(first)]);
+        let h = hint(&mut s);
+        assert!(h.contains("the end of flange front's bend"), "{h}");
+        let mut ends = named(&h, "bend, at ", ", where");
+        let set = named(&h, "the ends it sets already, ", ", since");
+        assert_eq!(&set, std::slice::from_ref(first), "{h}");
+        ends.extend(set);
+        assert_eq!(ends.len(), 2, "{h}");
+        edit(&mut s, ends.iter().map(end).collect());
+        let got = area(blocked(&mut s).unwrap());
+        assert!((got - want).abs() < 1e-6, "{got} against {want}");
+    }
+
+    // Both corners cut back as deep as the hint says.
+    let (_, deep) = {
+        let (_dir, mut s) = cornered(&outline(None), 0.0, t, [r, 0.0]);
+        blocked(&mut s).unwrap_err()
+    };
+    let deep = deep.unwrap();
+    assert_eq!(deep, r + t);
+    let (_dir, mut s) = cornered(&outline(Some(deep)), 0.0, t, [r, 0.0]);
+    let want = plate - deep * deep + long * (strip - (r + t));
+    let got = area(blocked(&mut s).unwrap());
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
+}
+
+/// #2243: with the next edge flanged too, at the same radius, a larger or
+/// a smaller one, the hint gives no depth, and the corner cut back to both
+/// flanges' bend lines unfolds with both, to the area worked out by hand.
+#[test]
+fn a_corner_cut_to_both_flanges_bend_lines_unfolds() {
+    let chamfer = [[194.0, 0.0], [200.0, 6.0]];
+    let (_dir, mut s) = {
+        let mut pts = vec![[0.0, 0.0]];
+        pts.extend(chamfer);
+        pts.extend([[200.0, 150.0], [0.0, 150.0]]);
+        cornered(&pts, 6.0, 2.0, [2.0, 2.0])
+    };
+    certified(&mut s, "right", "body");
+    assert_eq!(blocked(&mut s).unwrap_err().1, None);
+
+    let notch = |x: f64, y: f64| vec![[200.0 - x, 0.0], [200.0 - x, y], [200.0, y]];
+    for (t, radii, corner) in [
+        // The chamfer's cut, then notches'.
+        (
+            2.0,
+            [2.0, 2.0],
+            vec![
+                [194.0, 0.0],
+                [194.0, 4.0],
+                [196.0, 4.0],
+                [196.0, 6.0],
+                [200.0, 6.0],
+            ],
+        ),
+        (2.0, [2.0, 5.0], notch(7.0, 6.0)),
+        (1.5, [3.0, 3.0], notch(4.5, 4.5)),
+        (1.5, [3.0, 10.0], notch(11.5, 4.5)),
+        (2.0, [10.0, 2.0], notch(4.0, 12.0)),
+    ] {
+        let mut pts = vec![[0.0, 0.0]];
+        pts.extend(&corner);
+        pts.extend([[200.0, 150.0], [0.0, 150.0]]);
+        let (x, y) = (corner[0][0], corner[corner.len() - 1][1]);
+        let (_dir, mut s) = cornered(&pts, y, t, radii);
+        // Both flanges built: a flat leaves out one that didn't (#2246).
+        certified(&mut s, "right", "body");
+        let v = blocked(&mut s).unwrap();
+        assert_eq!(v["bend_lines"].as_array().unwrap().len(), 2, "{v}");
+        let plate: f64 = (0..pts.len())
+            .map(|i| {
+                let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                0.5 * (a[0] * b[1] - b[0] * a[1])
+            })
+            .sum();
+        let [front, right] = radii.map(|r| Q * (r + 0.35 * t) + 20.0 - 2.0 * (r + t));
+        let want = plate + x * front + (150.0 - y) * right;
+        let got = v["loops"][0]["area_mm2"].as_f64().unwrap();
+        assert!((got - want).abs() < 1e-6, "{radii:?}: {got} against {want}");
+    }
+}
