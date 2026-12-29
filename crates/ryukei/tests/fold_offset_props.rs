@@ -13,10 +13,12 @@
 //! seeds are pinned, so the floor measures regressions, and no case may
 //! refuse `Topology(Inconsistent)`.
 //!
-//! All 120 cases run in the gate, side by side (ryukei 38.E,
-//! #2073: until refusals stopped repeating work, 17 cases ran only on
-//! bars.yml). Each has a bound in work units, [`MOST_UNITS`], so a case
-//! that turns slow fails the gate and names itself.
+//! The gate runs the cases side by side, all but the [`SLOW`] ones, which
+//! run with the rest on bars.yml under `RYUKEI_FOLD_CENSUS=1` (ryukei
+//! 38.E, #2073: until refusals stopped repeating work, 17 cases ran only
+//! there). Each has a bound in work units, [`most_units`], so a case that
+//! turns slow fails the gate and names itself: none joins the list
+//! silently.
 //!
 //! The spline ellipsoids of plan 1669's Task 7 are left to the follow-up
 //! with its end-to-end case (their regular part's offset crosses
@@ -35,10 +37,30 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 const SEEDS: u64 = 24;
-/// The most units a case may spend, twice the largest's (seed 20 at 0.9,
-/// refused, 702 million): units don't depend on the machine or the
-/// threads, so a case past this does more work than any did.
-const MOST_UNITS: u64 = 1_400_000_000;
+/// The cases left out of the gate, slowest first, as `(seed, fraction)`
+/// with their seconds on windows-latest (4 cores, all busy, 2026-12-29):
+/// both refuse. They were a third of the census's 3,975 s there.
+const SLOW: [(u64, f64); 2] = [
+    (20, 0.9), // 865 s, 701,742,517 units
+    (1, 0.3),  // 421 s, 189,743,685 units
+];
+
+/// Whether the whole census runs (`RYUKEI_FOLD_CENSUS=1`), not the gate.
+fn whole() -> bool {
+    std::env::var("RYUKEI_FOLD_CENSUS").as_deref() == Ok("1")
+}
+
+/// The most units a case may spend, about twice the largest's: of the
+/// gate's, seed 14 at 0.5 (346,121,966), and of the [`SLOW`] ones, seed 20
+/// at 0.9. Units don't depend on the machine or the threads, so a case
+/// past this does more work than any did.
+fn most_units(seed: u64, fraction: f64) -> u64 {
+    if SLOW.contains(&(seed, fraction)) {
+        1_400_000_000
+    } else {
+        700_000_000
+    }
+}
 const FRACTIONS: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
 const H: f64 = 2.0;
 
@@ -64,10 +86,6 @@ struct Case {
     got: Result<f64, Error>,
 }
 
-/// The slowest case, a fifth of the census's time: it starts first, or
-/// the rest wait for it alone at the end.
-const LONGEST: (u64, f64) = (20, 0.9);
-
 /// Prism `p`, seed `seed`'s, shrunk at `fraction`: a body built is
 /// checked, and its volume held to the eroded section's.
 fn case(seed: u64, p: &FoldPrism, fraction: f64) -> Case {
@@ -77,7 +95,7 @@ fn case(seed: u64, p: &FoldPrism, fraction: f64) -> Case {
         faces: Vec::new(),
     };
     let started = Instant::now();
-    let work = Work::unlimited().with_budget(MOST_UNITS);
+    let work = Work::unlimited().with_budget(most_units(seed, fraction));
     let got = offset_body_with(OpKey(0xf1), &p.body, &spec, &work);
     let (units, seconds) = (work.spent(), started.elapsed().as_secs_f64());
     let got = got.map(|(o, _)| {
@@ -103,9 +121,10 @@ fn case(seed: u64, p: &FoldPrism, fraction: f64) -> Case {
     }
 }
 
-/// Every case, in order of seed and fraction. The cases run side by side,
-/// one to a core and each on a pool of one thread: more don't make one
-/// faster, and on a shared pool a case waiting for its own jobs takes up
+/// The gate's cases, or the whole census's, in order of seed and
+/// fraction. They run side by side, the [`SLOW`] ones first,
+/// one to a core and each on a pool of one thread: more do no less work,
+/// and on a shared pool a case waiting for its own jobs takes up
 /// another's, so its seconds are the other's too.
 fn census() -> Vec<Case> {
     let prisms: Vec<(u64, FoldPrism)> = (0..SEEDS)
@@ -126,8 +145,9 @@ fn census() -> Vec<Case> {
     let mut queue: Vec<(u64, &FoldPrism, f64)> = prisms
         .iter()
         .flat_map(|(seed, p)| FRACTIONS.map(|f| (*seed, p, f)))
+        .filter(|&(seed, _, f)| whole() || !SLOW.contains(&(seed, f)))
         .collect();
-    queue.sort_by_key(|&(seed, _, f)| (seed, f) != LONGEST);
+    queue.sort_by_key(|&(seed, _, f)| !SLOW.contains(&(seed, f)));
     let next = AtomicUsize::new(0);
     let mut all: Vec<Case> = std::thread::scope(|s| {
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
@@ -207,8 +227,8 @@ fn star_prisms_shrunk_through_their_folds() {
         "{} cases in {took:.1} s, {units} units: {outcomes:?}",
         all.len()
     );
-    assert!(slow.is_empty(), "past {MOST_UNITS} units: {slow:?}");
-    assert_eq!(all.len(), 120);
+    assert!(slow.is_empty(), "past their most units: {slow:?}");
+    assert_eq!(all.len(), if whole() { 120 } else { 120 - SLOW.len() });
     let built = outcomes.get("built").copied().unwrap_or(0);
     assert!(built >= 10, "built {built}: {outcomes:?}");
 }

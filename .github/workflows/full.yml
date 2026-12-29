@@ -295,8 +295,8 @@ jobs:
         run: cargo test -p ryukei --release --test global_offset_props -- --nocapture
       - if: matrix.part == (matrix.of == 3 && 3 || 1)
         name: Fold offset gate (release)
-        # All 120 cases of the census (ryukei 38.E, #2073), side by side,
-        # each bounded in work units.
+        # Every case but the census's 2 slow ones, each bounded in work
+        # units; the whole census is RYUKEI_FOLD_CENSUS=1 on bars.yml.
         run: cargo test -p ryukei --release --test fold_offset_props -- --nocapture
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test tolerant_blends
