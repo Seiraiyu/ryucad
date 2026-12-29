@@ -235,7 +235,7 @@ fn inside_other(body: &Body, a: FaceId, b: FaceId) -> bool {
 }
 
 /// The fault two faces of a body make, if any.
-fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
+pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
     // Faces tangent along an edge they share can't be traced there: they
     // are certified apart beside it, and only traced if that fails.
     let shared = shared_edges(body, a, b);
@@ -407,6 +407,27 @@ fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault> {
             _ => Some(Fault::CannotCheck { a, b }),
         },
         Err(_) => Some(Fault::CannotCheck { a, b }),
+    }
+}
+
+/// [`pair`]'s verdict on faces sharing an edge from their meeting over
+/// `region`, which holds all they can share: `None` where that settles
+/// nothing (no edge shared, faces on one surface, a trace that failed) and
+/// `pair` must.
+pub(super) fn pair_over(
+    body: &Body,
+    a: FaceId,
+    b: FaceId,
+    region: &Box3,
+    m: &Meter,
+) -> Option<Option<Fault>> {
+    let shared = shared_edges(body, a, b);
+    if shared.is_empty() || tangent(body, a, b, &shared) {
+        return None;
+    }
+    match crate::intersect::face_face_over((body, a), (body, b), region, m) {
+        Ok(meet @ FaceMeet::Meet { .. }) => Some(fault(a, b, &prune(body, a, b, meet))),
+        _ => None,
     }
 }
 
@@ -1196,7 +1217,7 @@ fn lines_plane(body: &Body, shared: &[EdgeId]) -> Option<Surface> {
 }
 
 /// The largest tolerance on a face's boundary.
-fn slack(body: &Body, f: FaceId) -> f64 {
+pub(super) fn slack(body: &Body, f: FaceId) -> f64 {
     let mut t = crate::tol::LINEAR_RESOLUTION;
     for l in body.face_loops(f) {
         for fin in body.loop_fins(l) {
@@ -1785,6 +1806,7 @@ mod tests {
                 pcurves: [(pc.clone(), [0.0, 1.0]), (pc, [0.0, 1.0])],
                 places: [Place::Inside; 2],
                 ends: [0.0; 2],
+                unsampled: false,
             }
         };
         let inside = stretch(0.2, 0.8);

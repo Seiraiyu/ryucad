@@ -54,6 +54,9 @@ pub struct Stretch {
     /// edge cut it, the distance from the edge's hit on the other surface
     /// to the end, both in the edge's tube (design 299); else 0.
     pub ends: [f64; 2],
+    /// Whether the samples along its section missed it
+    /// ([`super::ss::Raw::unsampled`]).
+    pub(crate) unsampled: bool,
 }
 
 /// A point where the faces touch.
@@ -574,6 +577,7 @@ pub(super) fn placed(
                 tolerance,
                 pcurves,
                 places,
+                unsampled: br.unsampled,
             });
         }
     }
@@ -834,6 +838,7 @@ fn along_rims(
             pcurves,
             places,
             ends: [0.0; 2],
+            unsampled: false,
         });
     }
     Ok(Some(FaceMeet::Meet {
@@ -2657,6 +2662,7 @@ mod swap_tests {
                 pcurves: [(line.clone(), [0.0, 1.0]), (other.clone(), [0.0, 1.0])],
                 places: [Place::Inside, Place::Outside],
                 ends: [0.0, 2e-9],
+                unsampled: false,
             }],
             contacts: vec![Contact {
                 point: Point3::ORIGIN,

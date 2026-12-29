@@ -46,6 +46,8 @@ pub struct Branch {
     /// a pcurve and the affine map from the curve's parameter to the
     /// pcurve's, as in [`crate::topo::Pcurve`].
     pub pcurves: [(Curve2, [f64; 2]); 2],
+    /// See [`Raw::unsampled`].
+    pub(crate) unsampled: bool,
 }
 
 /// How two surfaces meet.
@@ -69,6 +71,12 @@ pub(crate) struct Raw {
     pub(crate) range: [f64; 2],
     pub(crate) tangent: bool,
     pub(crate) tolerance: f64,
+    /// Found where the samples along a section saw nothing, or traced
+    /// because its closed form was given up (#2344). Such a curve is
+    /// often a sliver where an edge only just reaches a cone, which the
+    /// steps after can join wrongly: a boolean looks again at the faces
+    /// beside the edges it makes ([`crate::check::first_fault_beside`]).
+    pub(crate) unsampled: bool,
 }
 
 /// Where surfaces `a` and `b` meet inside `region`. Curves are clipped to
@@ -134,9 +142,39 @@ pub(crate) fn meet(
             });
         }
     }
-    if let Some((raws, points)) = ss_exact::exact(a, b, region) {
-        return exact_hit(raws, points, [a, b], m);
+    analytic(ss_exact::exact(a, b, region), a, b, region, m)
+}
+
+/// Where two analytic surfaces meet, given what their closed form is.
+fn analytic(
+    exact: ss_exact::Exact,
+    a: &Surface,
+    b: &Surface,
+    region: &Box3,
+    m: &Meter,
+) -> Result<SurfaceHit, Failure> {
+    match exact {
+        ss_exact::Exact::Meet(raws, points) => exact_hit(raws, points, [a, b], m),
+        ss_exact::Exact::None => traced_analytic(a, b, region, m),
+        ss_exact::Exact::Lost => {
+            let mut hit = traced_analytic(a, b, region, m)?;
+            if let SurfaceHit::Meet { branches, .. } = &mut hit {
+                for b in branches {
+                    b.unsampled = true;
+                }
+            }
+            Ok(hit)
+        }
     }
+}
+
+/// Where two analytic surfaces with no closed form meet, by tracing.
+fn traced_analytic(
+    a: &Surface,
+    b: &Surface,
+    region: &Box3,
+    m: &Meter,
+) -> Result<SurfaceHit, Failure> {
     let topo = match trace(a, b, region, m) {
         Ok(t) => t,
         // A cylinder continuing a torus's tube is tangent to it all along
@@ -650,6 +688,7 @@ fn fitted(
             tangent: false,
             tolerance: fitted.tolerance,
             pcurves: if swapped { [p1, p0] } else { [p0, p1] },
+            unsampled: false,
         });
     }
     Ok(branches)
@@ -796,6 +835,7 @@ fn tangent_branch(t: &TangentTrace, [a, b]: [&Surface; 2], m: &Meter) -> Result<
             (Curve2::Nurbs2(Arc::new(lifted.pcurve)), identity),
             (Curve2::Nurbs2(Arc::new(pb)), identity),
         ],
+        unsampled: false,
     })
 }
 
@@ -991,6 +1031,7 @@ fn with_pcurves(raw: Raw, surfaces: [&Surface; 2], m: &Meter) -> Result<Branch, 
         tangent: raw.tangent,
         tolerance,
         pcurves: [p0, p1],
+        unsampled: raw.unsampled,
     })
 }
 
@@ -1193,6 +1234,48 @@ fn double_step(
 mod tests {
     use super::*;
     use crate::geom::{Frame, Plane, Vector3};
+
+    /// A section found where the samples missed it is marked, one they saw
+    /// is not, and what is traced because a closed form was given up is
+    /// marked too, on every branch (#2344).
+    #[test]
+    fn a_curve_the_samples_missed_is_marked() {
+        use crate::geom::Cone;
+        use ss_exact::Exact;
+        let (o, x) = (Point3::ORIGIN, Vector3::new(1.0, 0.0, 0.0));
+        let (y, z) = (Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+        // Half a right angle, widening downwards from the apex 0.1 up.
+        let cone = Cone::new(
+            Frame::new(o, -z, x).unwrap(),
+            0.1,
+            core::f64::consts::FRAC_PI_4,
+        );
+        let cone = Surface::Cone(cone.unwrap());
+        let side = Plane::new(Frame::new(Point3::new(0.0, -1e-3, 0.0), y, x).unwrap());
+        let side = Surface::Plane(side);
+        // unmetered: a unit test
+        let m = Meter::free();
+        let marks = |hit: SurfaceHit| match hit {
+            SurfaceHit::Meet { branches, .. } => {
+                branches.iter().map(|b| b.unsampled).collect::<Vec<_>>()
+            }
+            hit => panic!("{hit:?}"),
+        };
+        let small = Box3::new(
+            Point3::new(0.08, -1e-3, 0.01),
+            Point3::new(0.082, 1e-3, 0.04),
+        );
+        let wide = Box3::new(Point3::new(-0.1, -0.1, 0.0), Point3::new(0.1, 0.1, 0.1));
+        let met = |region| marks(meet(&side, &cone, region, false, &m).unwrap());
+        assert_eq!(met(&small), [true]);
+        assert!(!met(&wide).contains(&true));
+        let given = |exact, region| marks(analytic(exact, &side, &cone, region, &m).unwrap());
+        for region in [&small, &wide] {
+            let lost = given(Exact::Lost, region);
+            assert!(!lost.is_empty() && !lost.contains(&false), "{lost:?}");
+            assert!(!given(Exact::None, region).contains(&true));
+        }
+    }
 
     /// #1882 and #1844's double point: a torus (axis z, major 199, minor 1)
     /// and a cylinder of radius 1 parallel to z, both tangent to the R200
