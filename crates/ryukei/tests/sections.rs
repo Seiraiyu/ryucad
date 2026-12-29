@@ -434,6 +434,7 @@ fn a_cut_along_a_turned_noses_axis_halves_it() {
 /// gives a valid body or is refused, never an invalid one (#2314).
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+#[allow(clippy::approx_constant)] // The issue's own turns, in radians.
 fn a_cut_through_a_tolerant_cones_tip_is_valid() {
     use ryukei_testkit::{Lcg, euler_script, tolerant_bytes::tolerant};
     // The refusals left: a tip that only touches the plane, and rulings
