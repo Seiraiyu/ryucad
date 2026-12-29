@@ -98,54 +98,40 @@ fn invalid(pointer: &str, message: String) -> Error {
 }
 
 /// Refuses a solid shown without what a failing feature would have made
-/// of it (`export_failed`, `failing` as an export lists it): a sheet is
-/// cut from its flat (#2246). Those are the failing features of its chain,
-/// any other that names it, and one whose file says nothing of what it
-/// acts on. What fails in another solid leaves this one whole.
-fn whole(
-    p: &crate::doc::project::Part,
-    r: &crate::rebuild::PartResult,
-    solids: &Solids,
-    solid: &Id,
-) -> Result<()> {
-    let chain = solids.chain(solid).unwrap_or_default();
-    let names = |f: &Id| match p.features.get(f) {
-        Some(Ok(x)) => x.targets().contains(&solid),
-        _ => p.acts.get(f).is_none_or(|a| a.acts_on.contains(solid)),
-    };
-    let failing: Vec<(&Id, &Error)> = r
-        .features
-        .iter()
-        .filter_map(|(f, o)| Some((f, o.as_ref().err()?)))
-        .filter(|(f, _)| chain.contains(f) || names(f))
-        .collect();
+/// of it, in its part or in one it inserts (`export_failed`, `failing` as
+/// an export lists it): a sheet is cut from its flat (#2246). What fails
+/// in another solid leaves this one whole ([`crate::missing::from_solid`]).
+fn whole(s: &mut Session, part: &Id, solid: &Id) -> Result<()> {
+    let failing = crate::missing::from_solid(s, part, solid)?;
     if failing.is_empty() {
         return Ok(());
     }
-    let failing: Vec<Value> = failing
-        .iter()
-        .map(|(f, e)| crate::export::failing(&p.id, &json!("working"), f, e))
-        .collect();
     let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
     let list: Vec<String> = failing
         .iter()
-        .map(|f| format!("{}/{} ({})", p.id, text(&f["feature"]), text(&f["code"])))
+        .map(|f| {
+            let at = f["rev"]["label"].as_str().map(|l| format!(" at {l}"));
+            format!(
+                "{}/{}{} ({})",
+                text(&f["part"]),
+                text(&f["feature"]),
+                at.unwrap_or_default(),
+                text(&f["code"])
+            )
+        })
         .collect();
+    let (fail, makes) = match list.len() {
+        1 => ("fails", "it makes"),
+        _ => ("fail", "they make"),
+    };
     Err(Error::new(
         Code::ExportFailed,
         format!(
-            "{}/{solid} has no whole flat pattern: {} fail{}, so what {} would be missing from it",
-            p.id,
+            "{part}/{solid} has no whole flat pattern: {} {fail}, so what {makes} would be missing from it",
             list.join(", "),
-            if list.len() == 1 { "s" } else { "" },
-            if list.len() == 1 {
-                "it makes"
-            } else {
-                "they make"
-            },
         ),
     )
-    .with("part", &p.id)
+    .with("part", part)
     .with("solid", solid)
     .with("failing", failing))
 }
@@ -171,7 +157,7 @@ pub fn of(
     let solids = Solids::of(&p);
     let r = s.rebuilt(&pid)?.clone();
     let (solid, feature, built) = super::report::pick(&p, &r, &solids, solid)?;
-    whole(&p, &r, &solids, &solid)?;
+    whole(s, &pid, &solid)?;
     let founder = super::founder(&p, &solid);
     let in_force = super::unfold::in_force(&p, &solids, &solid, &feature, &r);
     // Allowances by value: an expression's text stays while the

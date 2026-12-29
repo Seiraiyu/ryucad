@@ -1785,6 +1785,109 @@ fn a_flat_is_answered_while_only_another_solid_fails() {
     must(&mut s, "export", json!({"part": "p", "format": "dxf"}));
 }
 
+/// Part `part` made, holding insert `ins` of `of` as it is now.
+fn inserting(s: &mut Session, part: &str, of: &str) {
+    must(s, "part.create", json!({"part": part}));
+    must(
+        s,
+        "feature.add",
+        json!({"part": part, "type": "insert", "id": "ins", "of": of}),
+    );
+}
+
+/// The flat and the DXF of `part`'s `solid`. An inserted sheet has no base
+/// flange here, so each bend it has is given its allowance.
+fn inserted_flats(s: &mut Session, part: &str, solid: &str) -> [ryucad::error::Result<Value>; 2] {
+    let sheet = must(s, "sheet.get", json!({"part": part, "solid": solid}));
+    let bends: Vec<Value> = sheet["bends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| json!({"bend": b["bend"], "k_factor": "0.35"}))
+        .collect();
+    let asked = json!({"part": part, "solid": solid, "bends": bends});
+    let mut dxf = asked.clone();
+    dxf["format"] = json!("dxf");
+    [call(s, "flat.get", asked), call(s, "export", dxf)]
+}
+
+/// #2246: an insert shows its source as far as it built and doesn't fail,
+/// so the sheet it brings is refused for what failed there, one part away
+/// or two, named by that part.
+#[test]
+fn a_flat_missing_an_inserted_parts_failing_feature_is_refused() {
+    let (_dir, mut s) = flanged();
+    inserting(&mut s, "q", "p");
+    inserting(&mut s, "r", "q");
+    let shown = [("q", "ins/plate"), ("r", "ins/ins/plate")];
+    for (part, solid) in shown {
+        for r in inserted_flats(&mut s, part, solid) {
+            assert!(r.is_ok(), "{part}/{solid}: {r:?}");
+        }
+    }
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "5 mm"}),
+    );
+    let own = call(&mut s, "flat.get", json!({"part": "p"})).unwrap_err();
+    for (part, solid) in shown {
+        for r in inserted_flats(&mut s, part, solid) {
+            let e = r.expect_err(solid);
+            assert_eq!(e.code, Code::ExportFailed, "{solid}: {e:?}");
+            assert_eq!(e.details["failing"], own.details["failing"], "{solid}");
+            assert_eq!(e.details["failing"][0]["part"], "p", "{solid}");
+            assert_eq!(e.details["failing"][0]["feature"], "f", "{solid}");
+            assert!(e.message.contains("p/f"), "{solid}: {}", e.message);
+        }
+    }
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "0 mm"}),
+    );
+    for (part, solid) in shown {
+        for r in inserted_flats(&mut s, part, solid) {
+            assert!(r.is_ok(), "{part}/{solid}: {r:?}");
+        }
+    }
+}
+
+/// What fails in an inserted part's other solid, or in another insert,
+/// leaves the sheet whole; until the sheet is cut by it.
+#[test]
+fn a_flat_is_answered_while_another_inserted_solid_fails() {
+    let (_dir, mut s) = flanged();
+    add(
+        &mut s,
+        json!({"type": "box", "id": "block", "params": {"x": 5, "y": 5, "z": 5},
+               "placement": {"origin": [10, 10, -1]}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "box", "id": "gone", "operation": "cut", "targets": ["block"],
+               "params": {"x": 50, "y": 50, "z": 50}, "placement": {"origin": [-10, -10, -20]}}),
+    );
+    inserting(&mut s, "q", "p");
+    for r in inserted_flats(&mut s, "q", "ins/plate") {
+        assert!(r.is_ok(), "{r:?}");
+    }
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "q", "type": "boolean", "id": "less", "op": "subtract",
+               "target": "ins/plate", "tools": ["ins/block"]}),
+    );
+    for r in inserted_flats(&mut s, "q", "ins/plate") {
+        let e = r.unwrap_err();
+        assert_eq!(e.code, Code::ExportFailed, "{e:?}");
+        let failing = e.details["failing"].as_array().unwrap();
+        assert_eq!(failing.len(), 1, "{failing:?}");
+        assert_eq!(failing[0]["part"], "p");
+        assert_eq!(failing[0]["feature"], "gone");
+    }
+}
+
 /// A feature whose file can't be read says nothing of what it acts on, so
 /// it may be missing from any solid; one that says is judged by it. What
 /// follows a failing feature in the solid's chain fails through it, and
