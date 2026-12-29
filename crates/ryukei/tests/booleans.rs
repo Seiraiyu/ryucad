@@ -1409,6 +1409,68 @@ fn a_pocket_too_small_to_tell_at_a_cones_tip_is_not_lost() {
     }
 }
 
+/// A piece in one tool is settled whatever it is to another (#2355): a
+/// wide cone lying over a flat one takes the piece at its tip, which a
+/// thin cylinder standing 30 nm over the tip was held to cut badly.
+/// Refused until the piece's place in the wide cone was asked.
+#[test]
+fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
+    let h = 0.0004202676547932715;
+    let c = primitive::cone(OpKey(1), 0.002702763441603101, h, &at(0.0, 0.0, -h))
+        .unwrap()
+        .0;
+    let wide = primitive::cone(
+        OpKey(2),
+        0.026285109227235315,
+        0.000632327550374174,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let thin = primitive::cylinder(
+        OpKey(3),
+        0.00043891563982768845,
+        0.00022056360028382634,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let over = Frame::new(
+        Point3::new(
+            -1.369473996664659e-5,
+            0.0004972044503410099,
+            -0.0003251993869046364,
+        ),
+        Vector3::new(0.0, -0.8368892952587969, 0.5473721836933572),
+        Vector3::new(0.0, -0.5473721836933572, -0.8368892952587969),
+    )
+    .unwrap();
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &wide,
+            place: Rigid::from_frame(&over),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &thin,
+            place: at(0.0, -5.370818534995981e-7, 2.9586939876443714e-8),
+        },
+    ];
+    let run = |op, tools: &[Tool]| {
+        let b = boolean(OpKey(9), op, &c, tools).unwrap().0;
+        assert_eq!(check(&b), [], "{op:?}");
+        volume(&b)
+    };
+    // The cylinder is all outside the flat cone, so with it or without it
+    // the flat cone is cut the same.
+    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        let (one, both) = (run(op, &tools[..1]), run(op, &tools));
+        assert!((one - both).abs() <= 1e-6 * one, "{op:?}: {one} {both}");
+    }
+    run(BooleanOp::Unite, &tools);
+}
+
 /// Small boxes at a cone's tip, whose cuts are within the touch rule's
 /// reach (#2355): each boolean is right or refused. `intersect` gave the
 /// whole box and `unite` the bare cone, or `subtract` the whole cone and

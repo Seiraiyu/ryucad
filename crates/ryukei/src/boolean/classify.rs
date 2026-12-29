@@ -382,6 +382,10 @@ fn group_classes(
 /// does: one certified on the other side, farther from the boundary than a
 /// touch reaches ([`crate::tol::touch_reach`]), means a cut is missing.
 /// A piece on another body's face is not asked.
+///
+/// Nor does a contradiction matter where the piece lies in another tool,
+/// every one of its own edges certified in it: [`super::select`] settles
+/// such a piece by that tool, whatever its other classes are.
 pub(crate) fn contradicted(
     ops: &[Body],
     table: &Table,
@@ -390,14 +394,8 @@ pub(crate) fn contradicted(
     m: &Meter,
 ) -> Option<Fail> {
     let tips = Tips::of(ops);
-    // The pieces to ask about, with each edge piece and the other body:
-    // pieces of the body's own edges, with nothing of another along them.
-    let mut asked: Vec<(FaceRef, FaceRef, bool, (GeId, usize))> = Vec::new();
-    for (p, class) in pieces.iter().zip(classes) {
-        let Some(partners) = tips.partners.get(&p.face.op) else {
-            continue;
-        };
-        let own: Vec<GeId> = p
+    let own = |i: usize| {
+        pieces[i]
             .loops
             .iter()
             .flat_map(|l| match l {
@@ -406,14 +404,21 @@ pub(crate) fn contradicted(
             })
             .map(|&(g, _)| g)
             .filter(|&g| matches!(table.edges[g].members[..], [Member::Edge(_)]))
-            .collect();
+    };
+    // The pieces to ask about, with each edge piece and the other body:
+    // pieces of the body's own edges, with nothing of another along them.
+    let mut asked: Vec<(usize, FaceRef, bool, (GeId, usize))> = Vec::new();
+    for (i, (p, class)) in pieces.iter().zip(classes).enumerate() {
+        let Some(partners) = tips.partners.get(&p.face.op) else {
+            continue;
+        };
         for (&o, &face) in partners {
             let inside = match class[o] {
                 Some(Class::In) => true,
                 Some(Class::Out) => false,
                 Some(Class::On { .. }) | None => continue,
             };
-            asked.extend(own.iter().map(|&g| (p.face, face, inside, (g, o))));
+            asked.extend(own(i).map(|g| (i, face, inside, (g, o))));
         }
     }
     // Where each edge piece lies against each body, once.
@@ -429,7 +434,18 @@ pub(crate) fn contradicted(
     asked.into_iter().find_map(|(piece, face, inside, key)| {
         let [out, into] = found[keys.binary_search(&key).ok()?];
         let wrong = if inside { out } else { into };
-        wrong.then_some(Fail::Uncertain(piece, face))
+        let settled = || {
+            let mine = pieces[piece].face.op;
+            (1..ops.len()).any(|t| {
+                t != key.1
+                    && t != mine
+                    && classes[piece][t] == Some(Class::In)
+                    && own(piece).all(|g| {
+                        sides(&ops[t], &tips.boxes[t], &table.edges[g], m) == [false, true]
+                    })
+            })
+        };
+        (wrong && !settled()).then_some(Fail::Uncertain(pieces[piece].face, face))
     })
 }
 
