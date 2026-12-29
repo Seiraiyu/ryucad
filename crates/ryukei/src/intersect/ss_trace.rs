@@ -901,7 +901,7 @@ mod tests {
 
     #[test]
     fn closed_forms_trace_the_same_branches() {
-        use super::super::ss_exact::exact;
+        use super::super::ss_exact::{Exact, exact};
         let z = (0.0, 0.0, 1.0);
         let pairs = [
             (
@@ -924,7 +924,7 @@ mod tests {
             ),
         ];
         for (a, b) in pairs {
-            let Some((branches, _)) = exact(&a, &b, &region()) else {
+            let Exact::Meet(branches, _) = exact(&a, &b, &region()) else {
                 panic!("a closed form")
             };
             let t = traced(&a, &b);

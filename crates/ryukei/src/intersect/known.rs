@@ -474,6 +474,7 @@ fn branch(s: &Seam, surfaces: [&Surface; 2], region: &Box3, m: &Meter) -> Option
         tangent: true,
         tolerance,
         pcurves,
+        unsampled: false,
     })
 }
 

@@ -37,6 +37,8 @@ mod select;
 #[cfg(test)]
 mod sheet_tests;
 pub(crate) mod table;
+#[cfg(test)]
+mod unsampled_tests;
 
 pub use crate::name::ToolKey;
 pub(crate) use divide::divide_in;
@@ -508,7 +510,46 @@ fn merged(
         &mut keys,
         m,
     )?;
+    sound_beside(table, kept, &body, &sources, m)?;
     Ok((body, sources))
+}
+
+/// Refuses a body whose faces cross, or whose flat faces' outlines cross
+/// themselves, beside the edges of a tool's cut that holds a curve the
+/// samples along its section missed ([`table::Table::suspect`], #2344):
+/// the steps from such a cut to a body are not always right (#2352), and a
+/// result that would be wrong is `Uncertain` at the operands' faces it
+/// goes wrong between. A body with no such edge is left alone, at no cost.
+fn sound_beside(
+    table: &table::Table,
+    kept: &[build::Kept],
+    body: &Body,
+    sources: &merge::Sources,
+    m: &Meter,
+) -> Result<(), Fail> {
+    if table.suspect.is_empty() {
+        return Ok(());
+    }
+    let edges = suspect_edges(table, sources);
+    // A body of broken topology is refused for that after.
+    if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
+        return Ok(());
+    }
+    let from = |f: FaceId| kept[sources.faces[&f][0]].piece.face;
+    match crate::check::first_fault_beside(body, &edges, m) {
+        None => Ok(()),
+        Some((a, b)) => Err(Fail::Uncertain(from(a), from(b))),
+    }
+}
+
+/// The body's edges any part of which is one of [`table::Table::suspect`].
+fn suspect_edges(table: &table::Table, sources: &merge::Sources) -> Vec<EdgeId> {
+    sources
+        .edges
+        .iter()
+        .filter(|(_, from)| from.iter().any(|g| table.suspect.contains(g)))
+        .map(|(&e, _)| e)
+        .collect()
 }
 
 /// The entity whose tolerance is furthest past the cap, if any is
