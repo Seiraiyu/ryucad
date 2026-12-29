@@ -4555,7 +4555,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
             put(files, path, "ryueda.keepout", v);
         }
         Turn::Track => {
-            let askew = at(2, r) == 0;
+            let askew = at(3, r) == 0;
             let path = format!("{b}/tracks/{}.json", if askew { "askew" } else { "long" });
             if files.remove(&path).is_some() {
                 return;
@@ -4565,7 +4565,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     "points": [[14_775_000, 12_300_000], [16_500_000, 12_800_000]]})
             } else {
                 // From C5's pad to C6's, the long way.
-                let wide = [250_000, 14 * MM][at(2, r)];
+                let wide = [250_000, 14 * MM, 14 * MM][at(3, r)];
                 let mut points = vec![[21_625_000, 7_300_000], [21_625_000, MM]];
                 // In teeth, sometimes.
                 if at(2, r) == 0 {
@@ -5097,13 +5097,13 @@ fn session_run(seed: u64, steps: u32) -> Ran {
     let mut log = Vec::new();
     for step in 0..steps {
         use Turn::*;
-        const TURNS: [Turn; 40] = [
+        const TURNS: [Turn; 42] = [
             Board, Board, Board, Board, Design, Design, Room, Room, Rules, Rules, Footprint,
             Footprint, Joint, Joint, Joint, Pour, Pour, Pour, Turned, Turned, Named, Named, Named,
             Lint, Undo, Undo, Redo, Dry, Dry, Written, Missing, Via, Via, Keepout, Track, Stackup,
-            Layers, Layers, User, User,
+            Layers, Layers, User, User, Track, Track,
         ];
-        let t = TURNS[(board_gen::next(&mut r) % 40) as usize];
+        let t = TURNS[(board_gen::next(&mut r) % 42) as usize];
         log.push(t);
         let old = files.clone();
         let ask = |s: &mut Session, r: &mut u64, dry: bool| {
