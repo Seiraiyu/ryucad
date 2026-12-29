@@ -1971,7 +1971,8 @@ pub enum Request {
     /// through the unfold in force. Its loops' segments exact in
     /// millimetres with their edges and polylines, its bend lines with
     /// their notes. `solid` is the part's one sheet metal solid unless
-    /// named.
+    /// named. A solid missing what a failing feature makes is
+    /// `export_failed`.
     #[serde(rename = "flat.get")]
     FlatGet {
         part: String,
@@ -2252,7 +2253,8 @@ pub enum Request {
     /// (default `0.0001 mm`). The header's `file_name` (else `out`'s) and
     /// `time_stamp` are the caller's; the time stamp is else the commit's
     /// time when exporting a commit, else now. A feature failing in what
-    /// it places is `export_failed`, unless `skip_failing`: then the rest
+    /// it places (for DXF, of the solid laid flat) is `export_failed`,
+    /// unless `skip_failing` (not DXF's): then the rest
     /// is written, and the answer lists what was left out (`skipped`, and
     /// an `export_skipped` warning each). A STEP export's answer gives
     /// `transfer`: what it wrote by category, what it left out

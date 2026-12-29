@@ -104,7 +104,8 @@ pub enum SheetMetalError {
     /// Material beside a bend, other than across its end faces: a bend
     /// over part of a flange's width with no relief. `bend` is the bend's
     /// name (the least face over all its pieces), `face` the side meeting
-    /// it.
+    /// it, or, from an unfold, the wall that faces back into the bend's
+    /// end: what a chamfer or a shallow notch leaves there (#2243).
     BendBlocked { bend: Name, face: Name },
     /// Flanges and bends that don't all join up.
     Disconnected,
