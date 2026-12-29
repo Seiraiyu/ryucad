@@ -1,0 +1,46 @@
+{
+  "bottom": {
+    "drill": "118 deg"
+  },
+  "depth": {
+    "blind": "7 mm"
+  },
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "cover-screws-a"
+      },
+      "direction": "z"
+    },
+    "b": {
+      "at": {
+        "feature": "cover-screws-b"
+      },
+      "direction": "z"
+    },
+    "c": {
+      "at": {
+        "feature": "cover-screws-c"
+      },
+      "direction": "z"
+    },
+    "d": {
+      "at": {
+        "feature": "cover-screws-d"
+      },
+      "direction": "z"
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "thread": {
+    "depth": "5 mm",
+    "size": "M2.5",
+    "standard": "iso_metric"
+  },
+  "type": "hole"
+}

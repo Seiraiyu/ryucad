@@ -1,0 +1,16 @@
+{
+  "counterbore": {
+    "depth": "6 mm",
+    "diameter": "10 mm"
+  },
+  "depth": "through_all",
+  "diameter": "5.5 mm",
+  "form": "counterbore",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "mount-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

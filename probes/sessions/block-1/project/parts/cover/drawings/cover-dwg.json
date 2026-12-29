@@ -1,0 +1,149 @@
+{
+  "annotations": {
+    "d1": {
+      "a": "body/c4e705bf2604234f59ef811fdb2e43d9",
+      "along": "horizontal",
+      "at": [
+        "0 mm",
+        "-75.7 mm"
+      ],
+      "b": "body/486328ef3229fa1a0de0f936d54f7ae1",
+      "offset": "-26 mm",
+      "tolerance": {
+        "deviation": [
+          "0 mm",
+          "-0.1 mm"
+        ]
+      },
+      "type": "linear",
+      "view": "v1"
+    },
+    "d2": {
+      "a": "body/34f97ef5c4e337114474f8b1e239dfb2",
+      "along": "vertical",
+      "at": [
+        "-53.7 mm",
+        "0 mm"
+      ],
+      "b": "body/f3913537dfb1b5f6f5e3111a2fb8a87a",
+      "offset": "-30 mm",
+      "tolerance": {
+        "deviation": [
+          "0 mm",
+          "-0.1 mm"
+        ]
+      },
+      "type": "linear",
+      "view": "v1"
+    },
+    "d3": {
+      "a": "body/cb0be3256e702ba10aed8bd2efa584c1",
+      "along": "horizontal",
+      "at": [
+        "0 mm",
+        "-65.7 mm"
+      ],
+      "b": "body/6935986b18604327d1f1b52e2d5101f4",
+      "offset": "-16.7 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d4": {
+      "a": "body/6935986b18604327d1f1b52e2d5101f4",
+      "along": "vertical",
+      "at": [
+        "-39.7 mm",
+        "0 mm"
+      ],
+      "b": "body/4513af0ea9d9781ae32a52564160cb8a",
+      "offset": "-19.7 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d5": {
+      "at": [
+        "48 mm",
+        "66 mm"
+      ],
+      "of": "body/8bb27260a4db32a4bf0cc5b178334b1d",
+      "type": "hole_callout",
+      "view": "v1"
+    },
+    "d6": {
+      "at": [
+        "-44 mm",
+        "66 mm"
+      ],
+      "of": "body/b6e1bfe2fee9641c5136f4019c77fda1",
+      "prefix": "4X ",
+      "type": "radius",
+      "view": "v1"
+    },
+    "d7": {
+      "a": "body/2700b26f34ac55bfc0426a941434e7c0",
+      "along": "horizontal",
+      "at": [
+        "10.24 mm",
+        "43.7 mm"
+      ],
+      "b": "body/69a0cdf23a54980f3c20dba5e59fd096",
+      "offset": "-12 mm",
+      "tolerance": {
+        "deviation": [
+          "0 mm",
+          "-0.1 mm"
+        ]
+      },
+      "type": "linear",
+      "view": "v3"
+    },
+    "n8": {
+      "at": [
+        "215 mm",
+        "120 mm"
+      ],
+      "sheet": "s1",
+      "text": "NOTES\n1. MATERIAL ALUMINIUM 6061-T6. FINISH AS MACHINED, Ra 3.2 OR BETTER.\n2. DIMENSIONS IN MM. HOLE PATTERN CENTRED ON THE PLATE.\n3. COUNTERSINKS TAKE M2.5 FLAT HEAD SCREWS (ISO 7046 SIZE),\nHEADS FLUSH OR BELOW.\n4. BREAK SHARP EDGES 0.2. FLAT WITHIN 0.1.",
+      "type": "note"
+    }
+  },
+  "format": 1,
+  "general_tolerance": "ISO 2768-m",
+  "kind": "ryucad.drawing",
+  "name": "Pocket cover",
+  "sheets": {
+    "s1": {
+      "name": "Sheet 1",
+      "scale": "2:1",
+      "size": "iso_a3"
+    }
+  },
+  "views": {
+    "v1": {
+      "at": [
+        "110 mm",
+        "180 mm"
+      ],
+      "orient": "bottom",
+      "sheet": "s1",
+      "type": "base"
+    },
+    "v3": {
+      "from": "v1",
+      "offset": "90 mm",
+      "sheet": "s1",
+      "side": "right",
+      "type": "projected"
+    },
+    "v4": {
+      "at": [
+        "320 mm",
+        "200 mm"
+      ],
+      "from": "v1",
+      "sheet": "s1",
+      "side": "iso",
+      "type": "projected"
+    }
+  }
+}

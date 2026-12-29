@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "3.5 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "grille-sk",
+  "targets": [
+    "outer"
+  ],
+  "type": "extrude"
+}

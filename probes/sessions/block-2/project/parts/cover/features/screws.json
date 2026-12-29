@@ -1,0 +1,41 @@
+{
+  "countersink": {},
+  "depth": "through_all",
+  "fastener": {
+    "size": "M2.5",
+    "standard": "iso7046"
+  },
+  "form": "countersink",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "screws-a"
+      },
+      "direction": "z"
+    },
+    "b": {
+      "at": {
+        "feature": "screws-b"
+      },
+      "direction": "z"
+    },
+    "c": {
+      "at": {
+        "feature": "screws-c"
+      },
+      "direction": "z"
+    },
+    "d": {
+      "at": {
+        "feature": "screws-d"
+      },
+      "direction": "z"
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

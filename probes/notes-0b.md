@@ -1,0 +1,7 @@
+# Notes for the 0.B report
+- NIST thin places at 3 mm looked at by hand (thinnest per body; mfg_look, ryukei's point_in_body along the segment): 9 bodies have one, all 9 real. ctc_01 2.707, ctc_04/ctc_05/ftc_06/ftc_08 1.804 (strokes of raised lettering, cylinder r 4.547 beside a plane), ctc_03 1.273 raised lettering/steps, ftc_09 1.768 plate under raised lettering, ftc_10 1.024 between bores, ftc_11 1.925 between two planes. ftc_07 has none.
+- 17 of 272 reported places have a midpoint "Boundary": on the end face of a thin feature (T-slot rail walls 1.9, block-2, ctc_05's lettering). None Outside. A product should nudge the point inward.
+- ftc_11 at 3 mm: tori exactly 3.000 thick; cap 1,000: 8.9 % open, 15.1 CPU s; cap 4,000: 3.8 %, 39.2 CPU s; its check_intersections ~0.15 s wall. Fails speed either way.
+- Tool access method changed: grid + exact single tool position ("reached" proof), not Task 8's ray ("blocked" proof).
+- Against 1814's printed walls: housing-body 0.85 and housing-lid 0.6 found at 20 deg. Not found at 20 or 40 deg, found at 50: body finger tips (1814: 0.6; ball 0.65 = 0.6/cos 22.5), housing-body clip tips (1814: 0.3; ball 0.351). lid lip lead-in (1814: 0.9): not reported at any angle; at 50 deg and up 2.8 % goes undecided instead. All three are 45 deg lead-ins, tapered ends by the 20 deg setting, not walls. No probe error, but a product must say so, or check tip width by itself.
+- Tip width issue for phase 5: #2305. #2286 comment 8180950928 posted.

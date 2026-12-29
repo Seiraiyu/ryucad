@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "kind": "ryucad.materials",
+  "materials": {
+    "5052-H32": {
+      "density": "2680 kg/m^3"
+    }
+  }
+}

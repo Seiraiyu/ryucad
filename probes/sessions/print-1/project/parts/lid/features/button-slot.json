@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "3.6 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "button-slot-sk",
+  "targets": [
+    "shell"
+  ],
+  "type": "extrude"
+}

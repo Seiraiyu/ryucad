@@ -1,0 +1,10 @@
+{
+  "features": [
+    "plan",
+    "body",
+    "screw-sk",
+    "screws"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

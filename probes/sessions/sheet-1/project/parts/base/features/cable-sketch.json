@@ -1,0 +1,37 @@
+{
+  "constraints": {},
+  "entities": {
+    "c": {
+      "m": [
+        0.006,
+        0.0155
+      ],
+      "type": "point"
+    },
+    "ci1": {
+      "center": "c",
+      "r_m": 0.006,
+      "type": "circle"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "50 mm",
+      "0 mm",
+      "0 mm"
+    ],
+    "x": [
+      0,
+      1,
+      0
+    ],
+    "z": [
+      1,
+      0,
+      0
+    ]
+  },
+  "type": "sketch"
+}

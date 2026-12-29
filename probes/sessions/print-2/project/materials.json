@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "kind": "ryucad.materials",
+  "materials": {
+    "PA12": {
+      "density": "1.01 g/cm^3"
+    }
+  }
+}

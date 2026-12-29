@@ -1,0 +1,29 @@
+{
+  "bottom": {
+    "drill": "118 deg"
+  },
+  "depth": {
+    "blind": "8 mm"
+  },
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "supply-a"
+      },
+      "direction": "x",
+      "reverse": true
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "thread": {
+    "depth": "7 mm",
+    "size": "M5",
+    "standard": "iso_metric"
+  },
+  "type": "hole"
+}

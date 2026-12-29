@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "17 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "under-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "extrude"
+}

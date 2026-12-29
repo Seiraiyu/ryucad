@@ -1,0 +1,50 @@
+{
+  "bottom": {
+    "drill": "118 deg"
+  },
+  "depth": {
+    "blind": "9.5 mm"
+  },
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "outlets-a"
+      },
+      "direction": "z",
+      "reverse": true
+    },
+    "b": {
+      "at": {
+        "feature": "outlets-b"
+      },
+      "direction": "z",
+      "reverse": true
+    },
+    "c": {
+      "at": {
+        "feature": "outlets-c"
+      },
+      "direction": "z",
+      "reverse": true
+    },
+    "d": {
+      "at": {
+        "feature": "outlets-d"
+      },
+      "direction": "z",
+      "reverse": true
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "thread": {
+    "depth": "6 mm",
+    "size": "M5",
+    "standard": "iso_metric"
+  },
+  "type": "hole"
+}

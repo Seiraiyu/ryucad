@@ -1,0 +1,19 @@
+{
+  "depth": "through_all",
+  "diameter": "8 mm",
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "shaft-a"
+      },
+      "direction": "y"
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

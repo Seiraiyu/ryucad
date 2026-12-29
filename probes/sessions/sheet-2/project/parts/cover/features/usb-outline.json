@@ -1,0 +1,153 @@
+{
+  "constraints": {},
+  "entities": {
+    "ua0": {
+      "center": "up0",
+      "end": "up2",
+      "start": "up1",
+      "type": "arc"
+    },
+    "ua1": {
+      "center": "up3",
+      "end": "up5",
+      "start": "up4",
+      "type": "arc"
+    },
+    "ua2": {
+      "center": "up6",
+      "end": "up8",
+      "start": "up7",
+      "type": "arc"
+    },
+    "ua3": {
+      "center": "up9",
+      "end": "up11",
+      "start": "up10",
+      "type": "arc"
+    },
+    "ul0": {
+      "end": "up4",
+      "start": "up2",
+      "type": "line"
+    },
+    "ul1": {
+      "end": "up7",
+      "start": "up5",
+      "type": "line"
+    },
+    "ul2": {
+      "end": "up10",
+      "start": "up8",
+      "type": "line"
+    },
+    "ul3": {
+      "end": "up1",
+      "start": "up11",
+      "type": "line"
+    },
+    "up0": {
+      "m": [
+        0.03425,
+        -0.0094
+      ],
+      "type": "point"
+    },
+    "up1": {
+      "m": [
+        0.03475,
+        -0.0094
+      ],
+      "type": "point"
+    },
+    "up10": {
+      "m": [
+        0.03425,
+        -0.0126
+      ],
+      "type": "point"
+    },
+    "up11": {
+      "m": [
+        0.03475,
+        -0.0121
+      ],
+      "type": "point"
+    },
+    "up2": {
+      "m": [
+        0.03425,
+        -0.0089
+      ],
+      "type": "point"
+    },
+    "up3": {
+      "m": [
+        0.025750000000000002,
+        -0.0094
+      ],
+      "type": "point"
+    },
+    "up4": {
+      "m": [
+        0.025750000000000002,
+        -0.0089
+      ],
+      "type": "point"
+    },
+    "up5": {
+      "m": [
+        0.02525,
+        -0.0094
+      ],
+      "type": "point"
+    },
+    "up6": {
+      "m": [
+        0.025750000000000002,
+        -0.0121
+      ],
+      "type": "point"
+    },
+    "up7": {
+      "m": [
+        0.02525,
+        -0.0121
+      ],
+      "type": "point"
+    },
+    "up8": {
+      "m": [
+        0.025750000000000002,
+        -0.0126
+      ],
+      "type": "point"
+    },
+    "up9": {
+      "m": [
+        0.03425,
+        -0.0121
+      ],
+      "type": "point"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "0 mm",
+      "-3 mm",
+      "0 mm"
+    ],
+    "x": [
+      1,
+      0,
+      0
+    ],
+    "z": [
+      0,
+      1,
+      0
+    ]
+  },
+  "type": "sketch"
+}

@@ -1,0 +1,925 @@
+{
+  "constraints": {},
+  "entities": {
+    "s0a0": {
+      "center": "s0p0",
+      "end": "s0p2",
+      "start": "s0p1",
+      "type": "arc"
+    },
+    "s0a1": {
+      "center": "s0p0",
+      "end": "s0p3",
+      "start": "s0p2",
+      "type": "arc"
+    },
+    "s0a2": {
+      "center": "s0p4",
+      "end": "s0p6",
+      "start": "s0p5",
+      "type": "arc"
+    },
+    "s0a3": {
+      "center": "s0p4",
+      "end": "s0p7",
+      "start": "s0p6",
+      "type": "arc"
+    },
+    "s0l1": {
+      "end": "s0p5",
+      "start": "s0p3",
+      "type": "line"
+    },
+    "s0l3": {
+      "end": "s0p1",
+      "start": "s0p7",
+      "type": "line"
+    },
+    "s0p0": {
+      "m": [
+        0.0175,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s0p1": {
+      "m": [
+        0.019,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s0p2": {
+      "m": [
+        0.0175,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s0p3": {
+      "m": [
+        0.016,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s0p4": {
+      "m": [
+        0.0175,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s0p5": {
+      "m": [
+        0.016,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s0p6": {
+      "m": [
+        0.0175,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s0p7": {
+      "m": [
+        0.019,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s1a0": {
+      "center": "s1p0",
+      "end": "s1p2",
+      "start": "s1p1",
+      "type": "arc"
+    },
+    "s1a1": {
+      "center": "s1p0",
+      "end": "s1p3",
+      "start": "s1p2",
+      "type": "arc"
+    },
+    "s1a2": {
+      "center": "s1p4",
+      "end": "s1p6",
+      "start": "s1p5",
+      "type": "arc"
+    },
+    "s1a3": {
+      "center": "s1p4",
+      "end": "s1p7",
+      "start": "s1p6",
+      "type": "arc"
+    },
+    "s1l1": {
+      "end": "s1p5",
+      "start": "s1p3",
+      "type": "line"
+    },
+    "s1l3": {
+      "end": "s1p1",
+      "start": "s1p7",
+      "type": "line"
+    },
+    "s1p0": {
+      "m": [
+        0.025500000000000002,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s1p1": {
+      "m": [
+        0.027,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s1p2": {
+      "m": [
+        0.025500000000000002,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s1p3": {
+      "m": [
+        0.024,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s1p4": {
+      "m": [
+        0.025500000000000002,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s1p5": {
+      "m": [
+        0.024,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s1p6": {
+      "m": [
+        0.025500000000000002,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s1p7": {
+      "m": [
+        0.027,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s2a0": {
+      "center": "s2p0",
+      "end": "s2p2",
+      "start": "s2p1",
+      "type": "arc"
+    },
+    "s2a1": {
+      "center": "s2p0",
+      "end": "s2p3",
+      "start": "s2p2",
+      "type": "arc"
+    },
+    "s2a2": {
+      "center": "s2p4",
+      "end": "s2p6",
+      "start": "s2p5",
+      "type": "arc"
+    },
+    "s2a3": {
+      "center": "s2p4",
+      "end": "s2p7",
+      "start": "s2p6",
+      "type": "arc"
+    },
+    "s2l1": {
+      "end": "s2p5",
+      "start": "s2p3",
+      "type": "line"
+    },
+    "s2l3": {
+      "end": "s2p1",
+      "start": "s2p7",
+      "type": "line"
+    },
+    "s2p0": {
+      "m": [
+        0.0335,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s2p1": {
+      "m": [
+        0.035,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s2p2": {
+      "m": [
+        0.0335,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s2p3": {
+      "m": [
+        0.032,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s2p4": {
+      "m": [
+        0.0335,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s2p5": {
+      "m": [
+        0.032,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s2p6": {
+      "m": [
+        0.0335,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s2p7": {
+      "m": [
+        0.035,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s3a0": {
+      "center": "s3p0",
+      "end": "s3p2",
+      "start": "s3p1",
+      "type": "arc"
+    },
+    "s3a1": {
+      "center": "s3p0",
+      "end": "s3p3",
+      "start": "s3p2",
+      "type": "arc"
+    },
+    "s3a2": {
+      "center": "s3p4",
+      "end": "s3p6",
+      "start": "s3p5",
+      "type": "arc"
+    },
+    "s3a3": {
+      "center": "s3p4",
+      "end": "s3p7",
+      "start": "s3p6",
+      "type": "arc"
+    },
+    "s3l1": {
+      "end": "s3p5",
+      "start": "s3p3",
+      "type": "line"
+    },
+    "s3l3": {
+      "end": "s3p1",
+      "start": "s3p7",
+      "type": "line"
+    },
+    "s3p0": {
+      "m": [
+        0.0415,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s3p1": {
+      "m": [
+        0.043000000000000003,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s3p2": {
+      "m": [
+        0.0415,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s3p3": {
+      "m": [
+        0.04,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s3p4": {
+      "m": [
+        0.0415,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s3p5": {
+      "m": [
+        0.04,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s3p6": {
+      "m": [
+        0.0415,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s3p7": {
+      "m": [
+        0.043000000000000003,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s4a0": {
+      "center": "s4p0",
+      "end": "s4p2",
+      "start": "s4p1",
+      "type": "arc"
+    },
+    "s4a1": {
+      "center": "s4p0",
+      "end": "s4p3",
+      "start": "s4p2",
+      "type": "arc"
+    },
+    "s4a2": {
+      "center": "s4p4",
+      "end": "s4p6",
+      "start": "s4p5",
+      "type": "arc"
+    },
+    "s4a3": {
+      "center": "s4p4",
+      "end": "s4p7",
+      "start": "s4p6",
+      "type": "arc"
+    },
+    "s4l1": {
+      "end": "s4p5",
+      "start": "s4p3",
+      "type": "line"
+    },
+    "s4l3": {
+      "end": "s4p1",
+      "start": "s4p7",
+      "type": "line"
+    },
+    "s4p0": {
+      "m": [
+        0.0495,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s4p1": {
+      "m": [
+        0.051000000000000004,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s4p2": {
+      "m": [
+        0.0495,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s4p3": {
+      "m": [
+        0.048,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s4p4": {
+      "m": [
+        0.0495,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s4p5": {
+      "m": [
+        0.048,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s4p6": {
+      "m": [
+        0.0495,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s4p7": {
+      "m": [
+        0.051000000000000004,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s5a0": {
+      "center": "s5p0",
+      "end": "s5p2",
+      "start": "s5p1",
+      "type": "arc"
+    },
+    "s5a1": {
+      "center": "s5p0",
+      "end": "s5p3",
+      "start": "s5p2",
+      "type": "arc"
+    },
+    "s5a2": {
+      "center": "s5p4",
+      "end": "s5p6",
+      "start": "s5p5",
+      "type": "arc"
+    },
+    "s5a3": {
+      "center": "s5p4",
+      "end": "s5p7",
+      "start": "s5p6",
+      "type": "arc"
+    },
+    "s5l1": {
+      "end": "s5p5",
+      "start": "s5p3",
+      "type": "line"
+    },
+    "s5l3": {
+      "end": "s5p1",
+      "start": "s5p7",
+      "type": "line"
+    },
+    "s5p0": {
+      "m": [
+        0.0575,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s5p1": {
+      "m": [
+        0.059000000000000004,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s5p2": {
+      "m": [
+        0.0575,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s5p3": {
+      "m": [
+        0.056,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s5p4": {
+      "m": [
+        0.0575,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s5p5": {
+      "m": [
+        0.056,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s5p6": {
+      "m": [
+        0.0575,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s5p7": {
+      "m": [
+        0.059000000000000004,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s6a0": {
+      "center": "s6p0",
+      "end": "s6p2",
+      "start": "s6p1",
+      "type": "arc"
+    },
+    "s6a1": {
+      "center": "s6p0",
+      "end": "s6p3",
+      "start": "s6p2",
+      "type": "arc"
+    },
+    "s6a2": {
+      "center": "s6p4",
+      "end": "s6p6",
+      "start": "s6p5",
+      "type": "arc"
+    },
+    "s6a3": {
+      "center": "s6p4",
+      "end": "s6p7",
+      "start": "s6p6",
+      "type": "arc"
+    },
+    "s6l1": {
+      "end": "s6p5",
+      "start": "s6p3",
+      "type": "line"
+    },
+    "s6l3": {
+      "end": "s6p1",
+      "start": "s6p7",
+      "type": "line"
+    },
+    "s6p0": {
+      "m": [
+        0.0655,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s6p1": {
+      "m": [
+        0.067,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s6p2": {
+      "m": [
+        0.0655,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s6p3": {
+      "m": [
+        0.064,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s6p4": {
+      "m": [
+        0.0655,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s6p5": {
+      "m": [
+        0.064,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s6p6": {
+      "m": [
+        0.0655,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s6p7": {
+      "m": [
+        0.067,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s7a0": {
+      "center": "s7p0",
+      "end": "s7p2",
+      "start": "s7p1",
+      "type": "arc"
+    },
+    "s7a1": {
+      "center": "s7p0",
+      "end": "s7p3",
+      "start": "s7p2",
+      "type": "arc"
+    },
+    "s7a2": {
+      "center": "s7p4",
+      "end": "s7p6",
+      "start": "s7p5",
+      "type": "arc"
+    },
+    "s7a3": {
+      "center": "s7p4",
+      "end": "s7p7",
+      "start": "s7p6",
+      "type": "arc"
+    },
+    "s7l1": {
+      "end": "s7p5",
+      "start": "s7p3",
+      "type": "line"
+    },
+    "s7l3": {
+      "end": "s7p1",
+      "start": "s7p7",
+      "type": "line"
+    },
+    "s7p0": {
+      "m": [
+        0.0735,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s7p1": {
+      "m": [
+        0.075,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s7p2": {
+      "m": [
+        0.0735,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s7p3": {
+      "m": [
+        0.07200000000000001,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s7p4": {
+      "m": [
+        0.0735,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s7p5": {
+      "m": [
+        0.07200000000000001,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s7p6": {
+      "m": [
+        0.0735,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s7p7": {
+      "m": [
+        0.075,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s8a0": {
+      "center": "s8p0",
+      "end": "s8p2",
+      "start": "s8p1",
+      "type": "arc"
+    },
+    "s8a1": {
+      "center": "s8p0",
+      "end": "s8p3",
+      "start": "s8p2",
+      "type": "arc"
+    },
+    "s8a2": {
+      "center": "s8p4",
+      "end": "s8p6",
+      "start": "s8p5",
+      "type": "arc"
+    },
+    "s8a3": {
+      "center": "s8p4",
+      "end": "s8p7",
+      "start": "s8p6",
+      "type": "arc"
+    },
+    "s8l1": {
+      "end": "s8p5",
+      "start": "s8p3",
+      "type": "line"
+    },
+    "s8l3": {
+      "end": "s8p1",
+      "start": "s8p7",
+      "type": "line"
+    },
+    "s8p0": {
+      "m": [
+        0.0815,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s8p1": {
+      "m": [
+        0.083,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s8p2": {
+      "m": [
+        0.0815,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s8p3": {
+      "m": [
+        0.08,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s8p4": {
+      "m": [
+        0.0815,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s8p5": {
+      "m": [
+        0.08,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s8p6": {
+      "m": [
+        0.0815,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s8p7": {
+      "m": [
+        0.083,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s9a0": {
+      "center": "s9p0",
+      "end": "s9p2",
+      "start": "s9p1",
+      "type": "arc"
+    },
+    "s9a1": {
+      "center": "s9p0",
+      "end": "s9p3",
+      "start": "s9p2",
+      "type": "arc"
+    },
+    "s9a2": {
+      "center": "s9p4",
+      "end": "s9p6",
+      "start": "s9p5",
+      "type": "arc"
+    },
+    "s9a3": {
+      "center": "s9p4",
+      "end": "s9p7",
+      "start": "s9p6",
+      "type": "arc"
+    },
+    "s9l1": {
+      "end": "s9p5",
+      "start": "s9p3",
+      "type": "line"
+    },
+    "s9l3": {
+      "end": "s9p1",
+      "start": "s9p7",
+      "type": "line"
+    },
+    "s9p0": {
+      "m": [
+        0.0895,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s9p1": {
+      "m": [
+        0.091,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s9p2": {
+      "m": [
+        0.0895,
+        0.052000000000000005
+      ],
+      "type": "point"
+    },
+    "s9p3": {
+      "m": [
+        0.088,
+        0.0505
+      ],
+      "type": "point"
+    },
+    "s9p4": {
+      "m": [
+        0.0895,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s9p5": {
+      "m": [
+        0.088,
+        0.0235
+      ],
+      "type": "point"
+    },
+    "s9p6": {
+      "m": [
+        0.0895,
+        0.022
+      ],
+      "type": "point"
+    },
+    "s9p7": {
+      "m": [
+        0.091,
+        0.0235
+      ],
+      "type": "point"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "0 mm",
+      "0 mm",
+      "30 mm"
+    ],
+    "x": [
+      1,
+      0,
+      0
+    ],
+    "z": [
+      0,
+      0,
+      1
+    ]
+  },
+  "type": "sketch"
+}

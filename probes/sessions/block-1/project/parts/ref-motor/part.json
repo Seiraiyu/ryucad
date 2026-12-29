@@ -1,0 +1,9 @@
+{
+  "features": [
+    "body",
+    "pilot",
+    "shaft"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

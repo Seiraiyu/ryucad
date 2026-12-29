@@ -1,0 +1,14 @@
+{
+  "features": [
+    "body",
+    "lid",
+    "closed"
+  ],
+  "format": 3,
+  "items": {
+    "body": 1,
+    "lid": 2
+  },
+  "kind": "ryucad.part",
+  "part_kind": "assembly"
+}

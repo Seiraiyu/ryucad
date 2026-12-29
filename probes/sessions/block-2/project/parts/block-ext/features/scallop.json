@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "30 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "scallop-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "extrude"
+}

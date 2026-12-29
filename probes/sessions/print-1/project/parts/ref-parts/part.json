@@ -1,0 +1,14 @@
+{
+  "features": [
+    "top",
+    "bot",
+    "k0",
+    "k1",
+    "k2",
+    "k3",
+    "switch",
+    "sw"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

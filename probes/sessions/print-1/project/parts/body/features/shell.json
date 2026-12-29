@@ -1,0 +1,10 @@
+{
+  "extent": {
+    "length": "17.4 mm",
+    "type": "blind"
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "sketch": "shell-sk",
+  "type": "extrude"
+}

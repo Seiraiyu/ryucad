@@ -1,0 +1,24 @@
+{
+  "bottom": {
+    "drill": "118 deg"
+  },
+  "depth": {
+    "blind": "44.5 mm"
+  },
+  "diameter": "4 mm",
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "coaxial": {
+        "feature": "body",
+        "name": "b2eebf51a4eaa8d1101d3a6ed562e684"
+      }
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

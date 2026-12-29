@@ -1,0 +1,11 @@
+{
+  "features": [
+    "pcb",
+    "h0",
+    "h1",
+    "h2",
+    "h3"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

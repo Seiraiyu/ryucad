@@ -1,0 +1,28 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "edges": [
+        {
+          "feature": "sheet",
+          "name": "0ce1b94aeba94fdef43edb667b833656"
+        },
+        {
+          "feature": "sheet",
+          "name": "a20dcaf9b2b4457f7e6c82235a771d7b"
+        },
+        {
+          "feature": "sheet",
+          "name": "7f6cc71211530d9b746e5b033b18bbd0"
+        },
+        {
+          "feature": "sheet",
+          "name": "82ca687d1ecc677b5367a473f945193d"
+        }
+      ],
+      "radius": "2 mm"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "fillet"
+}

@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "7 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "join",
+  "sketch": "hook-r1-sk",
+  "targets": [
+    "shell"
+  ],
+  "type": "extrude"
+}

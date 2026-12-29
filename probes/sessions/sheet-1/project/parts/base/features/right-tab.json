@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "1.5 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "join",
+  "sketch": "right-tab-sketch",
+  "targets": [
+    "sheet"
+  ],
+  "type": "extrude"
+}

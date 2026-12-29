@@ -1,0 +1,201 @@
+{
+  "constraints": {},
+  "entities": {
+    "u0": {
+      "m": [
+        0.026000000000000002,
+        0.02
+      ],
+      "type": "point"
+    },
+    "u0l": {
+      "end": "u1s",
+      "start": "u0",
+      "type": "line"
+    },
+    "u1a": {
+      "center": "u1o",
+      "end": "u1e",
+      "start": "u1s",
+      "type": "arc"
+    },
+    "u1e": {
+      "m": [
+        -0.0325,
+        0.0155
+      ],
+      "type": "point"
+    },
+    "u1l": {
+      "end": "u2s",
+      "start": "u1e",
+      "type": "line"
+    },
+    "u1o": {
+      "m": [
+        -0.028,
+        0.0155
+      ],
+      "type": "point"
+    },
+    "u1s": {
+      "m": [
+        -0.028,
+        0.02
+      ],
+      "type": "point"
+    },
+    "u2a": {
+      "center": "u2o",
+      "end": "u2e",
+      "start": "u2s",
+      "type": "arc"
+    },
+    "u2e": {
+      "m": [
+        -0.028,
+        -0.02
+      ],
+      "type": "point"
+    },
+    "u2l": {
+      "end": "u3",
+      "start": "u2e",
+      "type": "line"
+    },
+    "u2o": {
+      "m": [
+        -0.028,
+        -0.0155
+      ],
+      "type": "point"
+    },
+    "u2s": {
+      "m": [
+        -0.0325,
+        -0.0155
+      ],
+      "type": "point"
+    },
+    "u3": {
+      "m": [
+        0.026000000000000002,
+        -0.02
+      ],
+      "type": "point"
+    },
+    "u3l": {
+      "end": "u4",
+      "start": "u3",
+      "type": "line"
+    },
+    "u4": {
+      "m": [
+        0.026000000000000002,
+        -0.0179
+      ],
+      "type": "point"
+    },
+    "u4l": {
+      "end": "u5s",
+      "start": "u4",
+      "type": "line"
+    },
+    "u5a": {
+      "center": "u5o",
+      "end": "u5s",
+      "start": "u5e",
+      "type": "arc"
+    },
+    "u5e": {
+      "m": [
+        -0.0304,
+        -0.0155
+      ],
+      "type": "point"
+    },
+    "u5l": {
+      "end": "u6s",
+      "start": "u5e",
+      "type": "line"
+    },
+    "u5o": {
+      "m": [
+        -0.028,
+        -0.0155
+      ],
+      "type": "point"
+    },
+    "u5s": {
+      "m": [
+        -0.028,
+        -0.0179
+      ],
+      "type": "point"
+    },
+    "u6a": {
+      "center": "u6o",
+      "end": "u6s",
+      "start": "u6e",
+      "type": "arc"
+    },
+    "u6e": {
+      "m": [
+        -0.028,
+        0.0179
+      ],
+      "type": "point"
+    },
+    "u6l": {
+      "end": "u7",
+      "start": "u6e",
+      "type": "line"
+    },
+    "u6o": {
+      "m": [
+        -0.028,
+        0.0155
+      ],
+      "type": "point"
+    },
+    "u6s": {
+      "m": [
+        -0.0304,
+        0.0155
+      ],
+      "type": "point"
+    },
+    "u7": {
+      "m": [
+        0.026000000000000002,
+        0.0179
+      ],
+      "type": "point"
+    },
+    "u7l": {
+      "end": "u0",
+      "start": "u7",
+      "type": "line"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "0 mm",
+      "0 mm",
+      "17.4 mm"
+    ],
+    "x": [
+      1,
+      0,
+      0
+    ],
+    "z": [
+      0,
+      0,
+      1
+    ]
+  },
+  "type": "sketch"
+}

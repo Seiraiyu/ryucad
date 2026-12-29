@@ -1,0 +1,935 @@
+seconds	exit	code	command
+0.107	0		--help
+0.029	0		feature add --help
+0.036	0		flat --help
+0.029	0		batch --help
+0.034	0		--help
+0.027	0		flat --help
+0.028	0		feature add --help
+0.354	0		init --unit mm
+0.086	0		feature types
+0.017	0		export --help
+0.025	0		feature add --help
+0.028	0		batch --help
+0.027	0		sketch edit --help
+0.033	0		drawing export --help
+0.040	0		drawing --help
+0.020	0		drawing export --help
+0.026	0		drawing --help
+0.025	0		sheet --help
+0.033	0		docs
+0.045	0		part create base
+0.045	0		feature add base sketch --id floor-outline --plane xy
+0.065	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.2]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.2]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 72.7]}, {"op": "add", "type": "point", "id": "p5", "at": [108.
+0.060	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.061	0		inspect base
+0.039	0		inspect base
+0.052	0		inspect base
+0.061	0		inspect base
+0.034	0		feature add base flange --id ends --edge base/sheet/7d47860dba36041065886ad13c58326f --side base/sheet/7d47860dba36041065886ad13c58326f=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/f8a7933a2a7c3b7fe75e42e0055ed963 --side base/sheet/f8a7933a2a7c3b7fe75e42e0055ed963=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.042	0		inspect base
+0.037	1	dependency_failed	feature add base flange --id back --edge base/sheet/5b0ae4e78cb2530633df5140a541702b --side base/sheet/5b0ae4e78cb2530633df5140a541702b=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.043	1	rebuild_failed	rebuild base
+0.022	0		errors sheet_metal_failed
+0.034	0		part delete base
+0.040	0		part create base
+0.044	0		feature add base sketch --id floor-outline --plane xy
+0.050	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.2]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.2]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 72.7]}, {"op": "add", "type": "point", "id": "p5", "at": [108.
+0.036	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.062	0		inspect base
+0.046	0		inspect base
+0.049	0		inspect base
+0.050	0		inspect base
+0.032	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.218	0		inspect base
+0.057	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.211	0		inspect base
+0.061	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.044	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "
+0.054	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.040	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.050	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "p
+0.052	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.044	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.067	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.043	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.032	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.054	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.047	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.051	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.053	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.038	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.045	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.047	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.041	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.041	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.063	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.049	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.056	0		inspect base
+0.050	0		inspect base
+0.054	0		inspect base
+0.038	1	rebuild_failed	rebuild base
+0.022	0		--print-request feature edit base back --length 51
+0.046	0		feature edit base back --length 51
+0.039	0		part delete base
+0.029	0		part create base
+0.046	0		feature add base sketch --id floor-outline --plane xy
+0.196	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.5]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.5]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 73]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5,
+0.396	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.048	0		inspect base
+0.031	0		inspect base
+0.405	0		inspect base
+0.034	0		inspect base
+0.046	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.171	0		inspect base
+0.041	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.241	0		inspect base
+0.041	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+2.544	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.5, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.5, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "
+0.043	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.729	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.050	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.5, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.5, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "p
+0.053	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.045	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.053	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.072	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.042	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.051	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.041	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.060	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.067	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.080	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.049	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.053	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.029	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.041	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.049	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.045	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.052	0		inspect base
+0.050	0		inspect base
+0.057	0		inspect base
+0.039	1	rebuild_failed	rebuild base
+0.046	1	not_found	part delete tst
+0.057	0		part create tst
+0.051	0		feature add tst sketch --id o --plane xy
+0.056	0		sketch edit tst o [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.5]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.5]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 73]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5, 73]}, {"op":
+0.040	0		feature add tst base_flange --id sheet --sketch o --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.055	0		inspect tst
+0.040	0		inspect tst
+0.040	0		feature add tst flange --id back --edge tst/sheet/313c21d4a86f83d2435daeefce968662 --side tst/sheet/313c21d4a86f83d2435daeefce968662=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 51
+0.162	0		rebuild tst
+0.031	0		part delete tst
+0.045	0		part create tst
+0.043	0		feature add tst sketch --id o --plane xy
+0.046	0		sketch edit tst o [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 70]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 70]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 71.5]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5, 71.5]}, {"op":
+0.045	0		feature add tst base_flange --id sheet --sketch o --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.060	0		inspect tst
+0.039	0		inspect tst
+0.056	0		inspect tst
+0.054	0		inspect tst
+0.044	0		feature add tst flange --id ends --edge tst/sheet/d918c5e9db952af4bebdaf613f801767 --side tst/sheet/d918c5e9db952af4bebdaf613f801767=tst/sheet/74020168eb20063849ee0e9655ce49c8 --edge tst/sheet/f11f6dd994b63392829952aebece7d70 --side tst/sheet/f11f6dd994b63392829952aebece7d70=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 32.2
+0.162	0		feature add tst flange --id back --edge tst/sheet/313c21d4a86f83d2435daeefce968662 --side tst/sheet/313c21d4a86f83d2435daeefce968662=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 51
+0.204	0		rebuild tst
+0.046	0		part delete tst
+0.035	0		part create tst
+0.048	0		feature add tst sketch --id o --plane xy
+0.034	0		sketch edit tst o [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 69]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 69]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 70.5]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5, 70.5]}, {"op":
+0.051	0		feature add tst base_flange --id sheet --sketch o --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.077	0		inspect tst
+0.063	0		inspect tst
+0.050	0		feature add tst flange --id back --edge tst/sheet/313c21d4a86f83d2435daeefce968662 --side tst/sheet/313c21d4a86f83d2435daeefce968662=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 51
+0.168	0		rebuild tst
+0.052	0		part delete tst
+0.044	0		part create tst
+0.046	0		feature add tst sketch --id o --plane xy
+0.051	0		sketch edit tst o [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.5]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.5]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 76]}, {"op": "add", "type": "point", "id": "p5", "at": [2, 76]}, {"op": "ad
+0.052	0		feature add tst base_flange --id sheet --sketch o --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.061	0		inspect tst
+0.034	0		inspect tst
+0.040	0		inspect tst
+0.046	0		inspect tst
+0.035	0		feature add tst flange --id ends --edge tst/sheet/d918c5e9db952af4bebdaf613f801767 --side tst/sheet/d918c5e9db952af4bebdaf613f801767=tst/sheet/74020168eb20063849ee0e9655ce49c8 --edge tst/sheet/4c525e5850f7bf13bb1279b89f7dd72e --side tst/sheet/4c525e5850f7bf13bb1279b89f7dd72e=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 32.2
+0.226	0		feature add tst flange --id back --edge tst/sheet/2572130fc80472d62b9f5fd92720f2f7 --side tst/sheet/2572130fc80472d62b9f5fd92720f2f7=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 51
+0.185	0		rebuild tst
+0.037	0		part delete tst
+0.033	0		part create tst
+0.069	0		feature add tst sketch --id o --plane xy
+0.052	0		sketch edit tst o [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 76]}, {"op": "add", "type": "point", "id": "p3", "at": [-1.5, 76]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1", "start": "p1", "en
+0.039	0		feature add tst base_flange --id sheet --sketch o --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.045	0		inspect tst
+0.040	0		inspect tst
+0.040	0		feature add tst flange --id back --edge tst/sheet/e998fa42549e8e5483a91940a4435c1a --side tst/sheet/e998fa42549e8e5483a91940a4435c1a=tst/sheet/74020168eb20063849ee0e9655ce49c8 --angle 90 --length 51
+0.133	0		rebuild tst
+0.043	0		part delete tst
+0.054	0		part delete base
+0.035	0		part create base
+0.034	0		feature add base sketch --id floor-outline --plane xy
+0.063	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 70]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 70]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 71.5]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5, 7
+0.060	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.053	0		inspect base
+0.036	0		inspect base
+0.045	0		inspect base
+0.052	0		inspect base
+0.045	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.207	0		inspect base
+0.035	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.249	0		inspect base
+0.044	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.037	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [70, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [70, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1"
+0.102	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.061	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.033	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [70, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [70, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1",
+0.084	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.033	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.056	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.101	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.034	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.041	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.071	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.040	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.084	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.083	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.034	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.100	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.105	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.034	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.061	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.095	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.069	0		inspect base
+0.080	0		inspect base
+0.089	0		inspect base
+0.050	0		inspect base
+0.106	0		inspect base
+0.052	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/e48d1aa65b9b462d09430216769c086e --edge base/sheet/a806a92c303cf7fe81831e1dd6077ce5 --edge base/sheet/a05bab0d7f1a635df721d4262f09504f --edge base/sheet/75f22bb070bc01dd79afd9c666fbc98f
+0.138	0		rebuild base
+0.446	0		render base --out ../work/base-iso.png
+0.039	1	sheet_metal_failed	sheet base
+0.036	0		rebuild base
+0.034	0		part delete base
+0.047	0		part create base
+0.035	0		feature add base sketch --id floor-outline --plane xy
+0.046	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.2]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.2]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 72.7]}, {"op": "add", "type": "point", "id": "p5", "at": [108.
+0.039	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.056	0		inspect base
+0.046	0		inspect base
+0.039	0		inspect base
+0.050	0		inspect base
+0.041	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.199	0		inspect base
+0.046	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.265	0		inspect base
+0.038	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.035	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "
+0.081	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.036	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.041	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "p
+0.096	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.067	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.046	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.093	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.046	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.050	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.095	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.059	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.040	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.075	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.040	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.054	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.093	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.043	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.045	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.104	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.074	0		inspect base
+0.078	0		inspect base
+0.077	0		inspect base
+0.117	0		inspect base
+0.125	0		inspect base
+0.056	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/e48d1aa65b9b462d09430216769c086e --edge base/sheet/a806a92c303cf7fe81831e1dd6077ce5 --edge base/sheet/a05bab0d7f1a635df721d4262f09504f --edge base/sheet/75f22bb070bc01dd79afd9c666fbc98f
+0.159	0		rebuild base
+0.539	0		render base --out ../work/base-iso.png
+0.051	0		sheet base
+0.044	0		rebuild base
+0.051	0		part delete base
+0.044	0		part create base
+0.065	0		feature add base sketch --id floor-outline --plane xy
+0.034	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 70.5]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 70.5]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 72]}, {"op": "add", "type": "point", "id": "p5", "at": [108.3,
+0.047	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.060	0		inspect base
+0.035	0		inspect base
+0.037	0		inspect base
+0.040	0		inspect base
+0.039	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.185	0		inspect base
+0.032	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.188	0		inspect base
+0.031	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.046	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [70.5, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [70.5, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "
+0.078	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.044	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.054	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [70.5, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [70.5, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "p
+0.090	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.038	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.044	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.079	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.041	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.057	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.072	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.051	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.064	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.077	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.049	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.053	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.101	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.048	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.066	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.098	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.080	0		inspect base
+0.058	0		inspect base
+0.072	0		inspect base
+0.088	0		inspect base
+0.057	0		inspect base
+0.039	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/e48d1aa65b9b462d09430216769c086e --edge base/sheet/a806a92c303cf7fe81831e1dd6077ce5 --edge base/sheet/a05bab0d7f1a635df721d4262f09504f --edge base/sheet/75f22bb070bc01dd79afd9c666fbc98f
+0.117	0		rebuild base
+0.436	0		render base --out ../work/base-iso.png
+0.069	0		sheet base
+0.048	0		rebuild base
+0.034	0		part delete base
+0.054	0		part create base
+0.042	0		feature add base sketch --id floor-outline --plane xy
+0.029	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 70]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 70]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 71.5]}, {"op": "add", "type": "point", "id": "p5", "at": [108.3, 7
+0.069	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.049	0		inspect base
+0.052	0		inspect base
+0.055	0		inspect base
+0.035	0		inspect base
+0.029	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.189	0		inspect base
+0.051	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.275	0		inspect base
+0.051	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.049	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [70, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [70, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1"
+0.101	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.066	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.052	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [70, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [70, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1",
+0.137	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.059	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.052	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.107	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.042	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.052	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.108	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.029	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.061	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.090	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.029	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.050	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.098	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.038	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.037	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.102	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.063	0		inspect base
+0.050	0		inspect base
+0.072	0		inspect base
+0.065	0		inspect base
+0.064	0		inspect base
+0.035	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/e48d1aa65b9b462d09430216769c086e --edge base/sheet/a806a92c303cf7fe81831e1dd6077ce5 --edge base/sheet/a05bab0d7f1a635df721d4262f09504f --edge base/sheet/75f22bb070bc01dd79afd9c666fbc98f
+0.093	0		rebuild base
+0.431	0		render base --out ../work/base-iso.png
+0.036	0		sheet base
+0.033	0		rebuild base
+0.227	0		render base --out ../work/base-iso.png
+0.163	1	not_found	part delete cover
+0.018	0		part create cover
+0.127	0		flat base
+0.050	0		feature add cover sketch --id top-outline --origin=0,0,32.5 --z=0,0,1 --x=1,0,0
+0.029	0		export base --out ../work/base.dxf
+0.041	0		sketch edit cover top-outline [{"op": "add", "type": "point", "id": "p0", "at": [-3.1, -1.8]}, {"op": "add", "type": "point", "id": "p1", "at": [110.1, -1.8]}, {"op": "add", "type": "point", "id": "p2", "at": [110.1, 1.5]}, {"op": "add", "type": "point", "id": "p3", "at": [106.8, 1.5]}, {"op": "add", "type": "point", "id": "p4", "at": [106.8, 3]}, {"op": "add", "type": "point", "id": "p5", "at": [
+0.039	0		feature add cover base_flange --id sheet --sketch top-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.043	0		inspect cover
+0.029	0		inspect cover
+0.041	0		inspect cover
+0.035	0		feature add cover flange --id ends --edge cover/sheet/e2968c98a1c87d3badc9fee13a331a5c --side cover/sheet/e2968c98a1c87d3badc9fee13a331a5c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --edge cover/sheet/7a4ac1a674a123f1ca17eb0da575981c --side cover/sheet/7a4ac1a674a123f1ca17eb0da575981c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 13.5
+0.144	0		inspect cover
+0.034	0		feature add cover flange --id front --edge cover/sheet/e854599d2db8c17cb64842ffb8e5741b --side cover/sheet/e854599d2db8c17cb64842ffb8e5741b=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 35.8
+0.208	0		inspect cover
+0.041	0		inspect cover
+0.023	0		feature add cover flange --id lip --edge cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c --side cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c=cover/sheet/4497e1d63dd4787db08488536da5fa7c --angle 90 --length 9 --setback 15.1 --relief rectangular --relief-width 1.5 --relief-depth 1.5
+0.137	0		inspect cover
+0.027	0		feature add cover sketch --id vent-outline --origin=0,0,30 --z=0,0,1 --x=1,0,0
+0.044	0		sketch edit cover vent-outline [{"op": "add", "type": "point", "id": "s0p0", "at": [17.5, 50.5]}, {"op": "add", "type": "point", "id": "s0p1", "at": [19.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p2", "at": [17.5, 52.0]}, {"op": "add", "type": "point", "id": "s0p3", "at": [16.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p4", "at": [17.5, 23.5]}, {"op": "add", "type": "point", "id": "
+0.129	0		feature add cover extrude --id vents --sketch vent-outline --length 6 --operation cut --target sheet
+0.029	0		feature add cover sketch --id usb-outline --origin=0,-3,0 --z=0,1,0 --x=1,0,0
+0.036	0		sketch edit cover usb-outline [{"op": "add", "type": "point", "id": "up0", "at": [33.75, -9.9]}, {"op": "add", "type": "point", "id": "up1", "at": [34.75, -9.9]}, {"op": "add", "type": "point", "id": "up2", "at": [33.75, -8.9]}, {"op": "add", "type": "point", "id": "up3", "at": [26.25, -9.9]}, {"op": "add", "type": "point", "id": "up4", "at": [26.25, -8.9]}, {"op": "add", "type": "point", "id": "u
+0.087	0		feature add cover extrude --id usb --sketch usb-outline --length 4 --operation cut --target sheet
+0.028	0		feature add cover sketch --id cable-at --origin=0,-1.8,0 --z=0,-1,0 --x=1,0,0
+0.039	0		sketch edit cover cable-at [{"op": "add", "type": "point", "id": "h0", "at": [75, 15.5]}]
+0.082	0		feature add cover hole --id cable --sketch cable-at --diameter 12 --depth through_all
+0.028	0		feature add cover sketch --id screws-right-at --origin=110.3,0,0 --z=1,0,0 --x=0,1,0
+0.048	0		sketch edit cover screws-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.088	0		feature add cover hole --id screws-right --sketch screws-right-at --diameter 3.4 --depth through_all
+0.029	0		feature add cover sketch --id screws-left-at --origin=-3.3,0,0 --z=-1,0,0 --x=0,1,0
+0.042	0		sketch edit cover screws-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.091	0		feature add cover hole --id screws-left --sketch screws-left-at --diameter 3.4 --depth through_all
+0.081	0		inspect cover
+0.027	0		rebuild cover
+0.272	0		render cover --out ../work/cover-iso.png
+0.033	0		sheet cover
+0.018	0		render --help
+0.042	0		part delete base
+0.037	0		part delete cover
+0.028	0		part create cover
+0.050	0		part create base
+0.045	0		feature add cover sketch --id top-outline --origin=0,0,32.5 --z=0,0,1 --x=1,0,0
+0.049	0		feature add base sketch --id floor-outline --plane xy
+0.060	0		sketch edit cover top-outline [{"op": "add", "type": "point", "id": "p0", "at": [-3.1, -1.8]}, {"op": "add", "type": "point", "id": "p1", "at": [110.1, -1.8]}, {"op": "add", "type": "point", "id": "p2", "at": [110.1, 1.5]}, {"op": "add", "type": "point", "id": "p3", "at": [106.8, 1.5]}, {"op": "add", "type": "point", "id": "p4", "at": [106.8, 3]}, {"op": "add", "type": "point", "id": "p5", "at": [
+0.044	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [108.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [108.5, 71.2]}, {"op": "add", "type": "point", "id": "p3", "at": [105, 71.2]}, {"op": "add", "type": "point", "id": "p4", "at": [105, 72.7]}, {"op": "add", "type": "point", "id": "p5", "at": [108.
+0.062	0		feature add cover base_flange --id sheet --sketch top-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.035	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.049	0		inspect cover
+0.060	0		inspect base
+0.053	0		inspect cover
+0.038	0		inspect base
+0.034	0		inspect base
+0.039	0		inspect cover
+0.042	0		inspect base
+0.069	0		feature add cover flange --id ends --edge cover/sheet/e2968c98a1c87d3badc9fee13a331a5c --side cover/sheet/e2968c98a1c87d3badc9fee13a331a5c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --edge cover/sheet/7a4ac1a674a123f1ca17eb0da575981c --side cover/sheet/7a4ac1a674a123f1ca17eb0da575981c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 13.5
+0.054	0		inspect cover
+0.062	0		feature add base flange --id ends --edge base/sheet/23d58be12712b7307a3896505ccfdf3c --side base/sheet/23d58be12712b7307a3896505ccfdf3c=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/06e35696898bf0ccbf2d55aa43e6beb5 --side base/sheet/06e35696898bf0ccbf2d55aa43e6beb5=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 32.2
+0.050	0		feature add cover flange --id front --edge cover/sheet/e854599d2db8c17cb64842ffb8e5741b --side cover/sheet/e854599d2db8c17cb64842ffb8e5741b=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 35.8
+0.059	0		inspect base
+0.066	0		inspect cover
+0.050	0		feature add base flange --id back --edge base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc --side base/sheet/0a80c476e9a37c852d0a5746bc4cdbbc=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.074	0		inspect cover
+0.046	0		inspect base
+0.044	0		feature add cover flange --id lip --edge cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c --side cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c=cover/sheet/4497e1d63dd4787db08488536da5fa7c --angle 90 --length 9 --setback 15.1 --relief rectangular --relief-width 1.5 --relief-depth 1.5
+0.131	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.044	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "
+0.065	0		inspect cover
+0.903	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.038	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.064	0		feature add cover sketch --id vent-outline --origin=0,0,30 --z=0,0,1 --x=1,0,0
+0.143	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 32.2]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 32.2]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "p
+0.099	0		sketch edit cover vent-outline [{"op": "add", "type": "point", "id": "s0p0", "at": [17.5, 50.5]}, {"op": "add", "type": "point", "id": "s0p1", "at": [19.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p2", "at": [17.5, 52.0]}, {"op": "add", "type": "point", "id": "s0p3", "at": [16.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p4", "at": [17.5, 23.5]}, {"op": "add", "type": "point", "id": "
+0.033	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.029	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.064	0		feature add cover extrude --id vents --sketch vent-outline --length 6 --operation cut --target sheet
+0.059	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.048	0		feature add cover sketch --id usb-outline --origin=0,-3,0 --z=0,1,0 --x=1,0,0
+0.046	0		sketch edit cover usb-outline [{"op": "add", "type": "point", "id": "up0", "at": [33.75, -9.9]}, {"op": "add", "type": "point", "id": "up1", "at": [34.75, -9.9]}, {"op": "add", "type": "point", "id": "up2", "at": [33.75, -8.9]}, {"op": "add", "type": "point", "id": "up3", "at": [26.25, -9.9]}, {"op": "add", "type": "point", "id": "up4", "at": [26.25, -8.9]}, {"op": "add", "type": "point", "id": "u
+0.041	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.041	0		feature add cover extrude --id usb --sketch usb-outline --length 4 --operation cut --target sheet
+0.037	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.059	0		feature add cover sketch --id cable-at --origin=0,-1.8,0 --z=0,-1,0 --x=1,0,0
+0.081	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.057	0		sketch edit cover cable-at [{"op": "add", "type": "point", "id": "h0", "at": [75, 15.5]}]
+0.066	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.041	0		feature add cover hole --id cable --sketch cable-at --diameter 12 --depth through_all
+0.034	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.054	0		feature add cover sketch --id screws-right-at --origin=110.3,0,0 --z=1,0,0 --x=0,1,0
+0.050	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.067	0		sketch edit cover screws-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.125	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.043	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.093	0		feature add cover hole --id screws-right --sketch screws-right-at --diameter 3.4 --depth through_all
+0.070	0		feature add cover sketch --id screws-left-at --origin=-3.3,0,0 --z=-1,0,0 --x=0,1,0
+0.111	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.086	0		sketch edit cover screws-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.098	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.079	0		feature add cover hole --id screws-left --sketch screws-left-at --diameter 3.4 --depth through_all
+0.075	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.057	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.103	0		inspect cover
+0.047	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.072	0		inspect base
+0.142	0		inspect cover
+0.096	0		inspect base
+0.147	0		inspect cover
+0.050	0		inspect base
+0.116	0		inspect cover
+0.074	0		inspect base
+0.095	0		inspect cover
+0.085	0		inspect base
+0.115	0		feature add cover fillet --id skirt-corners --radius 2 --edge cover/sheet/f6f4b1a6d3c974eb5937dc666bb554da --edge cover/sheet/cd575f5c6687bb69ed21178930a2bbe2 --edge cover/sheet/6fccfd196cd2c238d368d785644382f1 --edge cover/sheet/ab5873dfc9366e893c35d75a98efc114
+0.030	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/e48d1aa65b9b462d09430216769c086e --edge base/sheet/a806a92c303cf7fe81831e1dd6077ce5 --edge base/sheet/a05bab0d7f1a635df721d4262f09504f --edge base/sheet/75f22bb070bc01dd79afd9c666fbc98f
+0.042	0		rebuild base
+0.290	0		inspect cover
+0.440	0		render base --out ../work/base-iso.png
+0.174	0		inspect cover
+0.041	0		sheet base
+0.046	0		feature add cover fillet --id front-corners --radius 1.5 --edge cover/sheet/1ad6da01c8d3de272056eeefb15c8b04 --edge cover/sheet/a36df5b567f17cb17c62f51b215ef3d3
+0.043	0		rebuild base
+0.130	0		rebuild cover
+0.034	1	not_found	part delete enclosure
+0.031	1	not_found	part delete fitcheck
+0.050	1	not_found	part delete contents
+0.035	0		part create --assembly enclosure
+0.046	0		feature add enclosure instance --id base --of base --fixed
+0.051	0		feature add enclosure instance --id cover --of cover --fixed
+0.027	0		part create contents
+0.037	0		feature add contents box --id board --param x=100 --param y=70 --param z=1.6 --origin=3.5,1,7.5
+0.054	0		feature add contents box --id tallest --param x=100 --param y=70 --param z=22 --origin=3.5,1,9.1
+0.034	0		feature add contents box --id usb --param x=8.94 --param y=2.8 --param z=3.26 --origin=25.53,-1.8,9.12
+0.040	0		feature add contents cylinder --id standoff0 --radius 3.18 --param height=6 --origin=7.5,5,1.5 --z=0,0,1
+0.053	0		feature add contents cylinder --id nut0 --radius 3.15 --param height=1.5 --origin=7.5,5,-1.5 --z=0,0,1
+0.035	0		feature add contents cylinder --id standoff1 --radius 3.18 --param height=6 --origin=7.5,67,1.5 --z=0,0,1
+0.041	0		feature add contents cylinder --id nut1 --radius 3.15 --param height=1.5 --origin=7.5,67,-1.5 --z=0,0,1
+0.046	0		feature add contents cylinder --id standoff2 --radius 3.18 --param height=6 --origin=99.5,5,1.5 --z=0,0,1
+0.035	0		feature add contents cylinder --id nut2 --radius 3.15 --param height=1.5 --origin=99.5,5,-1.5 --z=0,0,1
+0.058	0		feature add contents cylinder --id standoff3 --radius 3.18 --param height=6 --origin=99.5,67,1.5 --z=0,0,1
+0.058	0		feature add contents cylinder --id nut3 --radius 3.15 --param height=1.5 --origin=99.5,67,-1.5 --z=0,0,1
+0.041	0		feature add contents cylinder --id rnut0 --radius 3.15 --param height=2 --origin=107,12,25.5 --z=-1,0,0
+0.045	0		feature add contents cylinder --id lnut0 --radius 3.15 --param height=2 --origin=0,12,25.5 --z=1,0,0
+0.049	0		feature add contents cylinder --id rnut1 --radius 3.15 --param height=2 --origin=107,62,25.5 --z=-1,0,0
+0.049	0		feature add contents cylinder --id lnut1 --radius 3.15 --param height=2 --origin=0,62,25.5 --z=1,0,0
+0.048	0		part create --assembly fitcheck
+0.043	0		feature add fitcheck instance --id base --of base --fixed
+0.042	0		feature add fitcheck instance --id cover --of cover --fixed
+0.067	0		feature add fitcheck instance --id contents --of contents --fixed
+0.150	0		interference enclosure
+0.185	0		interference fitcheck
+3.266	0		clearance fitcheck --below 5
+3.047	0		check
+0.038	1	has_dependents	part delete base
+0.046	1	has_dependents	part delete cover
+0.036	1	duplicate_id	part create cover
+0.037	1	duplicate_id	part create base
+0.047	0		rebuild base
+0.053	0		rebuild cover
+0.040	0		part delete enclosure
+0.042	0		part delete fitcheck
+0.046	0		part delete contents
+0.039	0		part create --assembly enclosure
+0.057	0		feature add enclosure instance --id base --of base --fixed
+0.042	0		feature add enclosure instance --id cover --of cover --fixed
+0.044	0		part create contents
+0.020	0		feature add contents box --id board --param x=100 --param y=70 --param z=1.6 --origin=3.5,1,7.5
+0.022	0		feature add contents box --id tallest --param x=100 --param y=70 --param z=22 --origin=3.5,1,9.1
+0.026	0		feature add contents box --id usb --param x=8.94 --param y=2.8 --param z=3.26 --origin=25.53,-1.8,9.12
+0.056	0		feature add contents cylinder --id standoff0 --radius 3.18 --param height=6 --origin=7.5,5,1.5 --z=0,0,1
+0.038	0		feature add contents cylinder --id nut0 --radius 3.15 --param height=1.5 --origin=7.5,5,-1.5 --z=0,0,1
+0.041	0		feature add contents cylinder --id standoff1 --radius 3.18 --param height=6 --origin=7.5,67,1.5 --z=0,0,1
+0.046	0		feature add contents cylinder --id nut1 --radius 3.15 --param height=1.5 --origin=7.5,67,-1.5 --z=0,0,1
+0.041	0		feature add contents cylinder --id standoff2 --radius 3.18 --param height=6 --origin=99.5,5,1.5 --z=0,0,1
+0.028	0		feature add contents cylinder --id nut2 --radius 3.15 --param height=1.5 --origin=99.5,5,-1.5 --z=0,0,1
+0.037	0		feature add contents cylinder --id standoff3 --radius 3.18 --param height=6 --origin=99.5,67,1.5 --z=0,0,1
+0.041	0		feature add contents cylinder --id nut3 --radius 3.15 --param height=1.5 --origin=99.5,67,-1.5 --z=0,0,1
+0.054	0		feature add contents cylinder --id rnut0 --radius 3.15 --param height=2 --origin=107,12,25.5 --z=-1,0,0
+0.071	0		feature add contents cylinder --id lnut0 --radius 3.15 --param height=2 --origin=0,12,25.5 --z=1,0,0
+0.049	0		feature add contents cylinder --id rnut1 --radius 3.15 --param height=2 --origin=107,62,25.5 --z=-1,0,0
+0.041	0		feature add contents cylinder --id lnut1 --radius 3.15 --param height=2 --origin=0,62,25.5 --z=1,0,0
+0.038	0		part create --assembly fitcheck
+0.042	0		feature add fitcheck instance --id base --of base --fixed
+0.045	0		feature add fitcheck instance --id cover --of cover --fixed
+0.058	0		feature add fitcheck instance --id contents --of contents --fixed
+0.032	1	not_found	part delete slide0
+0.042	0		part create --assembly slide0
+0.032	0		feature add slide0 instance --id base --of base --fixed
+0.039	0		feature add slide0 instance --id cover --of cover --fixed --origin=0,-0,0
+0.044	0		feature add slide0 instance --id contents --of contents --fixed
+0.039	0		interference slide0
+0.041	0		part delete slide0
+0.026	1	not_found	part delete slide10
+0.026	0		part create --assembly slide10
+0.057	0		feature add slide10 instance --id base --of base --fixed
+0.034	0		feature add slide10 instance --id cover --of cover --fixed --origin=0,-1,0
+0.046	0		feature add slide10 instance --id contents --of contents --fixed
+0.214	0		interference slide10
+0.031	0		part delete slide10
+0.034	1	not_found	part delete slide30
+0.028	0		part create --assembly slide30
+0.033	0		feature add slide30 instance --id base --of base --fixed
+0.048	0		feature add slide30 instance --id cover --of cover --fixed --origin=0,-3,0
+0.070	0		feature add slide30 instance --id contents --of contents --fixed
+0.187	0		interference slide30
+0.049	0		part delete slide30
+0.035	1	not_found	part delete slide60
+0.038	0		part create --assembly slide60
+0.047	0		feature add slide60 instance --id base --of base --fixed
+0.044	0		feature add slide60 instance --id cover --of cover --fixed --origin=0,-6,0
+0.053	0		feature add slide60 instance --id contents --of contents --fixed
+0.185	0		interference slide60
+0.032	0		part delete slide60
+0.032	1	not_found	part delete slide90
+0.049	0		part create --assembly slide90
+0.052	0		feature add slide90 instance --id base --of base --fixed
+0.047	0		feature add slide90 instance --id cover --of cover --fixed --origin=0,-9,0
+0.041	0		feature add slide90 instance --id contents --of contents --fixed
+0.130	0		interference slide90
+0.038	0		part delete slide90
+0.043	1	not_found	part delete slide200
+0.036	0		part create --assembly slide200
+0.041	0		feature add slide200 instance --id base --of base --fixed
+0.037	0		feature add slide200 instance --id cover --of cover --fixed --origin=0,-20,0
+0.043	0		feature add slide200 instance --id contents --of contents --fixed
+0.151	0		interference slide200
+0.033	0		part delete slide200
+0.045	0		clearance fitcheck --below 3
+0.131	1	view_not_found	render base --view bottom_front_right --out ../work/base-bottom_front_right.png
+0.155	0		export base --out ../work/base.dxf
+0.135	1	view_not_found	render cover --view bottom_front_right --out ../work/cover-bottom_front_right.png
+0.388	0		render base --view iso --out ../work/base-iso.png
+0.305	0		export cover --out ../work/cover.dxf
+0.859	0		render cover --view iso --out ../work/cover-iso.png
+1.033	0		render enclosure --out ../work/enc.png --size 1000x750
+0.335	0		render enclosure --view right --out ../work/enc-r.png --size 1000x750
+0.037	0		part delete enclosure
+0.046	0		part delete fitcheck
+0.034	0		part delete contents
+0.041	0		part delete base
+0.065	0		part delete cover
+0.030	0		part create base
+0.049	0		part create cover
+0.069	0		feature add base sketch --id floor-outline --plane xy
+0.034	0		feature add cover sketch --id top-outline --origin=0,0,32.5 --z=0,0,1 --x=1,0,0
+0.042	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [10.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [10.5, 1.2]}, {"op": "add", "type": "point", "id": "p3", "at": [96.5, 1.2]}, {"op": "add", "type": "point", "id": "p4", "at": [96.5, 0]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5, 0]
+0.046	0		sketch edit cover top-outline [{"op": "add", "type": "point", "id": "p0", "at": [-3.1, -1.8]}, {"op": "add", "type": "point", "id": "p1", "at": [110.1, -1.8]}, {"op": "add", "type": "point", "id": "p2", "at": [110.1, 1.5]}, {"op": "add", "type": "point", "id": "p3", "at": [106.8, 1.5]}, {"op": "add", "type": "point", "id": "p4", "at": [106.8, 3]}, {"op": "add", "type": "point", "id": "p5", "at": [
+0.040	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.043	0		feature add cover base_flange --id sheet --sketch top-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.062	0		inspect base
+0.060	0		inspect cover
+0.050	0		inspect cover
+0.052	0		inspect base
+0.052	0		inspect cover
+0.052	0		inspect base
+0.072	0		feature add cover flange --id ends --edge cover/sheet/e2968c98a1c87d3badc9fee13a331a5c --side cover/sheet/e2968c98a1c87d3badc9fee13a331a5c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --edge cover/sheet/7a4ac1a674a123f1ca17eb0da575981c --side cover/sheet/7a4ac1a674a123f1ca17eb0da575981c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 13.5
+0.054	0		inspect base
+0.080	0		inspect cover
+0.047	0		feature add base flange --id ends --edge base/sheet/22d411cba80dd0ea8edb413be1f8b583 --side base/sheet/22d411cba80dd0ea8edb413be1f8b583=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/b26b0db149b71e3d22ce00e30251fb9f --side base/sheet/b26b0db149b71e3d22ce00e30251fb9f=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 31
+0.082	0		feature add cover flange --id front --edge cover/sheet/e854599d2db8c17cb64842ffb8e5741b --side cover/sheet/e854599d2db8c17cb64842ffb8e5741b=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 35.8
+0.058	0		inspect cover
+0.228	0		inspect base
+0.066	0		inspect cover
+0.044	0		feature add base flange --id back --edge base/sheet/64adde1160ebbc26e5f7778c3b9deff8 --side base/sheet/64adde1160ebbc26e5f7778c3b9deff8=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.071	0		feature add cover flange --id lip --edge cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c --side cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c=cover/sheet/4497e1d63dd4787db08488536da5fa7c --angle 90 --length 9 --setback 15.1 --relief rectangular --relief-width 1.5 --relief-depth 1.5
+0.310	0		inspect base
+0.266	0		inspect cover
+0.042	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.060	0		feature add cover sketch --id vent-outline --origin=0,0,30 --z=0,0,1 --x=1,0,0
+0.042	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 31]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 31]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1"
+0.083	0		sketch edit cover vent-outline [{"op": "add", "type": "point", "id": "s0p0", "at": [17.5, 50.5]}, {"op": "add", "type": "point", "id": "s0p1", "at": [19.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p2", "at": [17.5, 52.0]}, {"op": "add", "type": "point", "id": "s0p3", "at": [16.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p4", "at": [17.5, 23.5]}, {"op": "add", "type": "point", "id": "
+0.089	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.057	0		feature add cover extrude --id vents --sketch vent-outline --length 6 --operation cut --target sheet
+0.038	0		feature add cover sketch --id usb-outline --origin=0,-3,0 --z=0,1,0 --x=1,0,0
+0.042	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.064	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 31]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 31]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1",
+0.074	0		sketch edit cover usb-outline [{"op": "add", "type": "point", "id": "up0", "at": [34.25, -9.4]}, {"op": "add", "type": "point", "id": "up1", "at": [34.75, -9.4]}, {"op": "add", "type": "point", "id": "up2", "at": [34.25, -8.9]}, {"op": "add", "type": "point", "id": "up3", "at": [25.75, -9.4]}, {"op": "add", "type": "point", "id": "up4", "at": [25.75, -8.9]}, {"op": "add", "type": "point", "id": "u
+0.116	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.184	0		feature add cover extrude --id usb --sketch usb-outline --length 4 --operation cut --target sheet
+0.042	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.066	0		feature add cover sketch --id cable-at --origin=0,-1.8,0 --z=0,-1,0 --x=1,0,0
+0.052	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.069	0		sketch edit cover cable-at [{"op": "add", "type": "point", "id": "h0", "at": [75, 15.5]}]
+0.107	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.189	0		feature add cover hole --id cable --sketch cable-at --diameter 12 --depth through_all
+0.137	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.045	0		feature add cover sketch --id screws-right-at --origin=110.3,0,0 --z=1,0,0 --x=0,1,0
+0.068	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.060	0		sketch edit cover screws-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.092	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.152	0		feature add cover hole --id screws-right --sketch screws-right-at --diameter 3.4 --depth through_all
+0.055	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.053	0		feature add cover sketch --id screws-left-at --origin=-3.3,0,0 --z=-1,0,0 --x=0,1,0
+0.059	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.042	0		sketch edit cover screws-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.094	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.116	0		feature add cover hole --id screws-left --sketch screws-left-at --diameter 3.4 --depth through_all
+0.069	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.107	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.149	0		inspect cover
+0.067	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.043	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.128	0		inspect cover
+0.071	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.150	0		inspect cover
+0.096	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.146	0		inspect cover
+0.103	0		inspect base
+0.119	0		inspect cover
+0.074	0		inspect base
+0.053	0		feature add cover fillet --id skirt-corners --radius 2 --edge cover/sheet/f6f4b1a6d3c974eb5937dc666bb554da --edge cover/sheet/cd575f5c6687bb69ed21178930a2bbe2 --edge cover/sheet/6fccfd196cd2c238d368d785644382f1 --edge cover/sheet/ab5873dfc9366e893c35d75a98efc114
+0.054	0		inspect base
+0.148	0		inspect base
+0.195	0		inspect cover
+0.107	0		inspect base
+0.113	0		inspect cover
+0.037	0		feature add cover fillet --id front-corners --radius 1.5 --edge cover/sheet/1ad6da01c8d3de272056eeefb15c8b04 --edge cover/sheet/a36df5b567f17cb17c62f51b215ef3d3
+0.045	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/6ff1239595f39298afebd6edb5253bc1 --edge base/sheet/be426f10ad6d03b8d7b6b41c790677bd --edge base/sheet/5599bcb6722c756088784829a523479f --edge base/sheet/4159b54c3043d58c791484b6213409c5
+0.091	0		rebuild base
+0.386	0		render base --out ../work/base-iso.png
+0.034	0		sheet base
+0.039	0		rebuild base
+0.101	0		rebuild cover
+0.030	1	not_found	part delete enclosure
+0.045	1	not_found	part delete fitcheck
+0.032	1	not_found	part delete contents
+0.036	0		part create --assembly enclosure
+0.040	0		feature add enclosure instance --id base --of base --fixed
+0.038	0		feature add enclosure instance --id cover --of cover --fixed
+0.053	0		part create contents
+0.035	0		feature add contents box --id board --param x=100 --param y=70 --param z=1.6 --origin=3.5,1,7.5
+0.034	0		feature add contents box --id tallest --param x=100 --param y=70 --param z=22 --origin=3.5,1,9.1
+0.040	0		feature add contents box --id usb --param x=8.94 --param y=2.8 --param z=3.26 --origin=25.53,-1.8,9.12
+0.048	0		feature add contents cylinder --id standoff0 --radius 3.18 --param height=6 --origin=7.5,5,1.5 --z=0,0,1
+0.040	0		feature add contents cylinder --id nut0 --radius 3.15 --param height=1.5 --origin=7.5,5,-1.5 --z=0,0,1
+0.033	0		feature add contents cylinder --id standoff1 --radius 3.18 --param height=6 --origin=7.5,67,1.5 --z=0,0,1
+0.037	0		feature add contents cylinder --id nut1 --radius 3.15 --param height=1.5 --origin=7.5,67,-1.5 --z=0,0,1
+0.043	0		feature add contents cylinder --id standoff2 --radius 3.18 --param height=6 --origin=99.5,5,1.5 --z=0,0,1
+0.043	0		feature add contents cylinder --id nut2 --radius 3.15 --param height=1.5 --origin=99.5,5,-1.5 --z=0,0,1
+0.038	0		feature add contents cylinder --id standoff3 --radius 3.18 --param height=6 --origin=99.5,67,1.5 --z=0,0,1
+0.030	0		feature add contents cylinder --id nut3 --radius 3.15 --param height=1.5 --origin=99.5,67,-1.5 --z=0,0,1
+0.044	0		feature add contents cylinder --id rnut0 --radius 3.15 --param height=2 --origin=107,12,25.5 --z=-1,0,0
+0.046	0		feature add contents cylinder --id lnut0 --radius 3.15 --param height=2 --origin=0,12,25.5 --z=1,0,0
+0.040	0		feature add contents cylinder --id rnut1 --radius 3.15 --param height=2 --origin=107,62,25.5 --z=-1,0,0
+0.051	0		feature add contents cylinder --id lnut1 --radius 3.15 --param height=2 --origin=0,62,25.5 --z=1,0,0
+0.044	0		part create --assembly fitcheck
+0.047	0		feature add fitcheck instance --id base --of base --fixed
+0.035	0		feature add fitcheck instance --id cover --of cover --fixed
+0.058	0		feature add fitcheck instance --id contents --of contents --fixed
+0.490	0		render base --view iso --size 1000x750 --out ../work/base-iso.png
+4.055	0		clearance fitcheck --below 3
+4.530	0		render cover --view iso --size 1000x750 --out ../work/cover-iso.png
+5.094	0		render enclosure --view iso --size 1000x750 --out ../work/enclosure-iso.png
+5.040	1	not_found	part delete slide0
+5.018	1	not_found	part delete slide30
+4.976	1	not_found	part delete slide10
+5.062	1	not_found	part delete slide60
+4.993	1	not_found	part delete slide90
+4.997	1	not_found	part delete slide200
+0.072	0		part create --assembly slide60
+0.061	0		part create --assembly slide90
+0.046	0		part create --assembly slide10
+0.057	0		part create --assembly slide200
+0.062	0		part create --assembly slide0
+0.055	0		part create --assembly slide30
+0.076	0		feature add slide60 instance --id base --of base --fixed
+0.063	0		feature add slide90 instance --id base --of base --fixed
+0.073	0		feature add slide200 instance --id base --of base --fixed
+0.064	0		feature add slide10 instance --id base --of base --fixed
+0.068	0		feature add slide30 instance --id base --of base --fixed
+0.056	0		feature add slide0 instance --id base --of base --fixed
+0.065	0		feature add slide60 instance --id cover --of cover --fixed --origin=0,-6,0
+0.090	0		feature add slide10 instance --id cover --of cover --fixed --origin=0,-1,0
+0.088	0		feature add slide90 instance --id cover --of cover --fixed --origin=0,-9,0
+0.111	0		feature add slide200 instance --id cover --of cover --fixed --origin=0,-20,0
+0.078	0		feature add slide30 instance --id cover --of cover --fixed --origin=0,-3,0
+0.097	0		feature add slide0 instance --id cover --of cover --fixed --origin=0,-0,0
+0.051	0		feature add slide60 instance --id contents --of contents --fixed
+0.068	0		feature add slide10 instance --id contents --of contents --fixed
+0.059	0		feature add slide0 instance --id contents --of contents --fixed
+0.123	0		feature add slide90 instance --id contents --of contents --fixed
+0.111	0		feature add slide30 instance --id contents --of contents --fixed
+0.142	0		feature add slide200 instance --id contents --of contents --fixed
+0.288	0		interference slide60
+0.363	0		interference slide10
+0.468	0		interference slide0
+0.533	0		interference slide30
+0.598	0		interference slide90
+0.664	0		interference slide200
+0.408	0		part delete slide10
+0.560	0		part delete slide60
+0.250	0		part delete slide0
+0.134	0		part delete slide30
+0.031	0		part delete slide90
+0.034	0		part delete slide200
+0.214	0		render enclosure --view right --size 900x650 --out ../work/enclosure-right.png
+0.328	0		export base --out ../out/base.dxf
+0.454	0		render cover --view bottom --size 900x650 --out ../work/cover-bottom.png
+0.433	0		flat base
+0.619	0		export cover --out ../out/cover.dxf
+0.596	0		flat cover
+0.724	0		render base --view back --size 900x650 --out ../work/base-back.png
+0.876	0		render enclosure --view bottom --size 900x650 --out ../work/enclosure-bottom.png
+0.991	0		render enclosure --view back --size 900x650 --out ../work/enclosure-back.png
+0.017	0		--help
+0.055	0		part delete enclosure
+0.047	0		part delete fitcheck
+0.038	0		part delete contents
+0.049	0		part delete base
+0.046	0		part delete cover
+0.030	0		part create cover
+0.027	0		part create base
+0.049	0		feature add base sketch --id floor-outline --plane xy
+0.039	0		feature add cover sketch --id top-outline --origin=0,0,32.5 --z=0,0,1 --x=1,0,0
+0.036	0		sketch edit cover top-outline [{"op": "add", "type": "point", "id": "p0", "at": [-3.3, -1.8]}, {"op": "add", "type": "point", "id": "p1", "at": [110.3, -1.8]}, {"op": "add", "type": "point", "id": "p2", "at": [110.3, 1.5]}, {"op": "add", "type": "point", "id": "p3", "at": [107, 1.5]}, {"op": "add", "type": "point", "id": "p4", "at": [107, 3]}, {"op": "add", "type": "point", "id": "p5", "at": [110.
+0.046	0		sketch edit base floor-outline [{"op": "add", "type": "point", "id": "p0", "at": [-1.5, 0]}, {"op": "add", "type": "point", "id": "p1", "at": [10.5, 0]}, {"op": "add", "type": "point", "id": "p2", "at": [10.5, 1.2]}, {"op": "add", "type": "point", "id": "p3", "at": [96.5, 1.2]}, {"op": "add", "type": "point", "id": "p4", "at": [96.5, 0]}, {"op": "add", "type": "point", "id": "p5", "at": [108.5, 0]
+0.049	0		feature add cover base_flange --id sheet --sketch top-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.042	0		feature add base base_flange --id sheet --sketch floor-outline --thickness 1.5 --radius 1.5 --k-factor 0.44
+0.059	0		inspect cover
+0.054	0		inspect base
+0.053	0		inspect cover
+0.049	0		inspect cover
+0.039	0		feature add cover flange --id ends --edge cover/sheet/e2968c98a1c87d3badc9fee13a331a5c --side cover/sheet/e2968c98a1c87d3badc9fee13a331a5c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --edge cover/sheet/7a4ac1a674a123f1ca17eb0da575981c --side cover/sheet/7a4ac1a674a123f1ca17eb0da575981c=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 13.5
+0.045	0		inspect base
+0.157	0		inspect base
+0.169	0		inspect cover
+0.045	0		feature add cover flange --id front --edge cover/sheet/e854599d2db8c17cb64842ffb8e5741b --side cover/sheet/e854599d2db8c17cb64842ffb8e5741b=cover/sheet/67033042a1893a722ac7e480e6bcd0d4 --angle 90 --length 36
+0.050	0		inspect base
+0.238	0		feature add base flange --id ends --edge base/sheet/22d411cba80dd0ea8edb413be1f8b583 --side base/sheet/22d411cba80dd0ea8edb413be1f8b583=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --edge base/sheet/b26b0db149b71e3d22ce00e30251fb9f --side base/sheet/b26b0db149b71e3d22ce00e30251fb9f=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 31
+0.233	0		inspect cover
+0.057	0		inspect cover
+0.051	0		inspect base
+0.064	0		feature add base flange --id back --edge base/sheet/64adde1160ebbc26e5f7778c3b9deff8 --side base/sheet/64adde1160ebbc26e5f7778c3b9deff8=base/sheet/8565ffd14d6097094ae2c6efd2a26837 --angle 90 --length 51
+0.053	0		feature add cover flange --id lip --edge cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c --side cover/sheet/bd9c4ac9922cd3986a5d46dc54a2263c=cover/sheet/4497e1d63dd4787db08488536da5fa7c --angle 90 --length 9 --setback 15.3 --relief rectangular --relief-width 1.5 --relief-depth 1.5
+0.061	0		inspect base
+0.195	0		inspect cover
+0.039	0		feature add base sketch --id seal-right-outline --origin=107,0,0 --z=1,0,0 --x=0,1,0
+0.047	0		sketch edit base seal-right-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 31]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 31]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1"
+0.043	0		feature add cover sketch --id vent-outline --origin=0,0,30 --z=0,0,1 --x=1,0,0
+0.066	0		feature add base extrude --id seal-right --sketch seal-right-outline --length 1.5 --operation join --target sheet
+0.114	0		sketch edit cover vent-outline [{"op": "add", "type": "point", "id": "s0p0", "at": [17.5, 50.5]}, {"op": "add", "type": "point", "id": "s0p1", "at": [19.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p2", "at": [17.5, 52.0]}, {"op": "add", "type": "point", "id": "s0p3", "at": [16.0, 50.5]}, {"op": "add", "type": "point", "id": "s0p4", "at": [17.5, 23.5]}, {"op": "add", "type": "point", "id": "
+0.048	0		feature add base sketch --id seal-left-outline --origin=-1.5,0,0 --z=1,0,0 --x=0,1,0
+0.248	0		feature add cover extrude --id vents --sketch vent-outline --length 6 --operation cut --target sheet
+0.177	0		sketch edit base seal-left-outline [{"op": "add", "type": "point", "id": "p0", "at": [71.2, 4.5]}, {"op": "add", "type": "point", "id": "p1", "at": [74.2, 4.5]}, {"op": "add", "type": "point", "id": "p2", "at": [74.2, 31]}, {"op": "add", "type": "point", "id": "p3", "at": [71.2, 31]}, {"op": "add", "type": "line", "id": "pl0", "start": "p0", "end": "p1"}, {"op": "add", "type": "line", "id": "pl1",
+0.065	0		feature add cover sketch --id usb-outline --origin=0,-3,0 --z=0,1,0 --x=1,0,0
+0.071	0		feature add base extrude --id seal-left --sketch seal-left-outline --length 1.5 --operation join --target sheet
+0.066	0		sketch edit cover usb-outline [{"op": "add", "type": "point", "id": "up0", "at": [34.25, -9.4]}, {"op": "add", "type": "point", "id": "up1", "at": [34.75, -9.4]}, {"op": "add", "type": "point", "id": "up2", "at": [34.25, -8.9]}, {"op": "add", "type": "point", "id": "up3", "at": [25.75, -9.4]}, {"op": "add", "type": "point", "id": "up4", "at": [25.75, -8.9]}, {"op": "add", "type": "point", "id": "u
+0.055	0		feature add base sketch --id tab-gaps --origin=0,77,0 --z=0,-1,0 --x=1,0,0
+0.096	0		feature add cover extrude --id usb --sketch usb-outline --length 4 --operation cut --target sheet
+0.087	0		sketch edit base tab-gaps [{"op": "add", "type": "point", "id": "g00", "at": [-3, 52]}, {"op": "add", "type": "point", "id": "g01", "at": [-3, 34]}, {"op": "add", "type": "point", "id": "g02", "at": [10, 34]}, {"op": "add", "type": "point", "id": "g03", "at": [10, 52]}, {"op": "add", "type": "line", "id": "g0l0", "start": "g00", "end": "g01"}, {"op": "add", "type": "line", "id": "g0l1", "start": "
+0.039	0		feature add cover sketch --id cable-at --origin=0,-1.8,0 --z=0,-1,0 --x=1,0,0
+0.060	0		feature add base extrude --id tabs --sketch tab-gaps --length 4 --operation cut --target sheet
+0.068	0		sketch edit cover cable-at [{"op": "add", "type": "point", "id": "h0", "at": [75, 15.5]}]
+0.150	0		feature add cover hole --id cable --sketch cable-at --diameter 12 --depth through_all
+0.162	0		feature add base sketch --id nuts-floor-at --origin=0,0,0 --z=0,0,-1 --x=1,0,0
+0.054	0		sketch edit base nuts-floor-at [{"op": "add", "type": "point", "id": "h0", "at": [7.5, -5]}, {"op": "add", "type": "point", "id": "h1", "at": [7.5, -67]}, {"op": "add", "type": "point", "id": "h2", "at": [99.5, -5]}, {"op": "add", "type": "point", "id": "h3", "at": [99.5, -67]}]
+0.070	0		feature add cover sketch --id screws-right-at --origin=110.5,0,0 --z=1,0,0 --x=0,1,0
+0.084	0		sketch edit cover screws-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.101	0		feature add base hole --id nuts-floor --sketch nuts-floor-at --diameter 4.2 --depth through_all
+0.110	0		feature add cover hole --id screws-right --sketch screws-right-at --diameter 3.6 --depth through_all
+0.083	0		feature add base sketch --id nuts-right-at --origin=108.5,0,0 --z=1,0,0 --x=0,1,0
+0.047	0		feature add cover sketch --id screws-left-at --origin=-3.5,0,0 --z=-1,0,0 --x=0,1,0
+0.154	0		sketch edit base nuts-right-at [{"op": "add", "type": "point", "id": "h0", "at": [12, 25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, 25.5]}]
+0.062	0		sketch edit cover screws-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.054	0		feature add base hole --id nuts-right --sketch nuts-right-at --diameter 4.2 --depth through_all
+0.149	0		feature add cover hole --id screws-left --sketch screws-left-at --diameter 3.6 --depth through_all
+0.047	0		feature add base sketch --id nuts-left-at --origin=-1.5,0,0 --z=-1,0,0 --x=0,1,0
+0.169	0		inspect cover
+0.052	0		sketch edit base nuts-left-at [{"op": "add", "type": "point", "id": "h0", "at": [12, -25.5]}, {"op": "add", "type": "point", "id": "h1", "at": [62, -25.5]}]
+0.089	0		feature add base hole --id nuts-left --sketch nuts-left-at --diameter 4.2 --depth through_all
+0.179	0		inspect cover
+0.033	0		feature add base sketch --id wall-holes-at --origin=0,76,0 --z=0,1,0 --x=1,0,0
+0.055	0		sketch edit base wall-holes-at [{"op": "add", "type": "point", "id": "h0", "at": [18, -44]}, {"op": "add", "type": "point", "id": "h1", "at": [89, -44]}]
+0.145	0		inspect cover
+0.074	0		feature add base hole --id wall-holes --sketch wall-holes-at --diameter 4.5 --depth through_all
+0.071	0		inspect base
+0.107	0		inspect cover
+0.051	0		inspect base
+0.089	0		inspect cover
+0.074	0		inspect base
+0.036	0		feature add cover fillet --id skirt-corners --radius 2 --edge cover/sheet/f6f4b1a6d3c974eb5937dc666bb554da --edge cover/sheet/cd575f5c6687bb69ed21178930a2bbe2 --edge cover/sheet/6fccfd196cd2c238d368d785644382f1 --edge cover/sheet/ab5873dfc9366e893c35d75a98efc114
+0.086	0		inspect base
+0.175	0		inspect base
+0.274	0		inspect cover
+0.021	0		feature add base fillet --id tab-corners --radius 3 --edge base/sheet/6ff1239595f39298afebd6edb5253bc1 --edge base/sheet/be426f10ad6d03b8d7b6b41c790677bd --edge base/sheet/5599bcb6722c756088784829a523479f --edge base/sheet/4159b54c3043d58c791484b6213409c5
+0.055	0		rebuild base
+0.125	0		inspect cover
+0.324	0		render base --out ../work/base-iso.png
+0.211	0		feature add cover fillet --id front-corners --radius 1.5 --edge cover/sheet/1ad6da01c8d3de272056eeefb15c8b04 --edge cover/sheet/a36df5b567f17cb17c62f51b215ef3d3
+0.042	0		sheet base
+0.061	0		rebuild base
+0.140	0		rebuild cover
+0.022	1	not_found	part delete enclosure
+0.041	1	not_found	part delete fitcheck
+0.036	1	not_found	part delete contents
+0.036	0		part create --assembly enclosure
+0.035	0		feature add enclosure instance --id base --of base --fixed
+0.057	0		feature add enclosure instance --id cover --of cover --fixed
+0.047	0		part create contents
+0.044	0		feature add contents box --id board --param x=100 --param y=70 --param z=1.6 --origin=3.5,1,7.5
+0.044	0		feature add contents box --id tallest --param x=100 --param y=70 --param z=22 --origin=3.5,1,9.1
+0.047	0		feature add contents box --id usb --param x=8.94 --param y=2.8 --param z=3.26 --origin=25.53,-1.8,9.12
+0.043	0		feature add contents cylinder --id standoff0 --radius 3.18 --param height=6 --origin=7.5,5,1.5 --z=0,0,1
+0.037	0		feature add contents cylinder --id nut0 --radius 3.15 --param height=1.5 --origin=7.5,5,-1.5 --z=0,0,1
+0.051	0		feature add contents cylinder --id standoff1 --radius 3.18 --param height=6 --origin=7.5,67,1.5 --z=0,0,1
+0.039	0		feature add contents cylinder --id nut1 --radius 3.15 --param height=1.5 --origin=7.5,67,-1.5 --z=0,0,1
+0.030	0		feature add contents cylinder --id standoff2 --radius 3.18 --param height=6 --origin=99.5,5,1.5 --z=0,0,1
+0.055	0		feature add contents cylinder --id nut2 --radius 3.15 --param height=1.5 --origin=99.5,5,-1.5 --z=0,0,1
+0.041	0		feature add contents cylinder --id standoff3 --radius 3.18 --param height=6 --origin=99.5,67,1.5 --z=0,0,1
+0.053	0		feature add contents cylinder --id nut3 --radius 3.15 --param height=1.5 --origin=99.5,67,-1.5 --z=0,0,1
+0.034	0		feature add contents cylinder --id rnut0 --radius 3.15 --param height=2.5 --origin=107,12,25.5 --z=-1,0,0
+0.053	0		feature add contents cylinder --id lnut0 --radius 3.15 --param height=2.5 --origin=0,12,25.5 --z=1,0,0
+0.046	0		feature add contents cylinder --id rnut1 --radius 3.15 --param height=2.5 --origin=107,62,25.5 --z=-1,0,0
+0.038	0		feature add contents cylinder --id lnut1 --radius 3.15 --param height=2.5 --origin=0,62,25.5 --z=1,0,0
+0.043	0		part create --assembly fitcheck
+0.035	0		feature add fitcheck instance --id base --of base --fixed
+0.061	0		feature add fitcheck instance --id cover --of cover --fixed
+0.061	0		feature add fitcheck instance --id contents --of contents --fixed
+0.019	0		props --help
+0.031	0		props set --help
+0.034	0		--help
+0.019	0		materials --help
+0.030	0		materials set --help
+0.045	0		props set base description=Enclosure base material=5052-H32
+0.053	0		props set cover description=Enclosure cover material=5052-H32
+0.056	0		materials set 5052-H32 --density 2680 kg/m^3
+0.047	0		props set base number=ENC-01
+0.038	0		props set cover number=ENC-02
+4.087	0		check --interference
+4.061	1	not_found	part delete slide0
+3.990	1	not_found	part delete slide60
+3.932	1	not_found	part delete slide90
+3.964	1	not_found	part delete slide10
+3.930	1	not_found	part delete slide30
+3.970	1	not_found	part delete slide200
+0.036	0		part create --assembly slide60
+0.041	0		part create --assembly slide90
+0.048	0		part create --assembly slide10
+0.068	0		part create --assembly slide200
+0.068	0		part create --assembly slide0
+0.060	0		part create --assembly slide30
+0.076	0		feature add slide60 instance --id base --of base --fixed
+0.065	0		feature add slide90 instance --id base --of base --fixed
+0.085	0		feature add slide30 instance --id base --of base --fixed
+0.103	0		feature add slide10 instance --id base --of base --fixed
+0.125	0		feature add slide0 instance --id base --of base --fixed
+0.092	0		feature add slide200 instance --id base --of base --fixed
+0.107	0		feature add slide60 instance --id cover --of cover --fixed --origin=0,-6,0
+0.081	0		feature add slide90 instance --id cover --of cover --fixed --origin=0,-9,0
+0.071	0		feature add slide10 instance --id cover --of cover --fixed --origin=0,-1,0
+0.085	0		feature add slide30 instance --id cover --of cover --fixed --origin=0,-3,0
+0.086	0		feature add slide200 instance --id cover --of cover --fixed --origin=0,-20,0
+0.088	0		feature add slide0 instance --id cover --of cover --fixed --origin=0,-0,0
+0.081	0		feature add slide60 instance --id contents --of contents --fixed
+0.058	0		feature add slide90 instance --id contents --of contents --fixed
+0.054	0		feature add slide200 instance --id contents --of contents --fixed
+0.110	0		feature add slide10 instance --id contents --of contents --fixed
+0.093	0		feature add slide30 instance --id contents --of contents --fixed
+0.280	0		interference slide90
+0.330	0		feature add slide0 instance --id contents --of contents --fixed
+0.373	0		interference slide10
+0.600	0		interference slide60
+0.609	0		interference slide200
+0.673	0		interference slide30
+0.589	0		interference slide0
+0.562	0		part delete slide90
+0.384	0		part delete slide10
+0.281	0		part delete slide60
+0.149	0		part delete slide200
+0.068	0		part delete slide30
+0.037	0		part delete slide0
+4.598	0		clearance fitcheck --below 3
+4.608	0		flat base
+4.656	0		export base --out ../out/base.step
+4.784	0		export cover --out ../out/cover.step
+4.740	0		interference enclosure
+5.020	0		flat cover
+0.271	0		export base --out ../out/base.dxf
+0.117	0		export cover --out ../out/cover.dxf
+0.564	0		mesh --step ../out/base.step --out ../work/base.bin
+0.604	0		mesh --step ../out/cover.step --out ../work/cover.bin
+0.300	0		mass base
+0.535	0		mass cover
+0.294	0		render enclosure --view back --size 900x650 --out ../work/enclosure-back.png
+0.708	0		render enclosure --view iso --size 900x650 --out ../work/enclosure-iso.png
+0.887	0		render enclosure --view bottom --size 900x650 --out ../work/enclosure-bottom.png
+1.042	0		render cover --view bottom --size 900x650 --out ../work/cover-bottom.png
+1.327	0		render enclosure --view right --size 900x650 --out ../work/enclosure-right.png
+0.194	0		inspect enclosure
+0.344	0		feature add base unfold --id flat
+0.253	0		feature add cover unfold --id flat
+0.187	0		render cover --view top --size 700x600 --out ../cover-flat.png
+0.280	0		render base --view bottom --size 700x600 --out ../base-flat.png
+0.058	0		daemon stop
+3.320	0		check
+0.030	0		part list
+0.041	0		daemon stop

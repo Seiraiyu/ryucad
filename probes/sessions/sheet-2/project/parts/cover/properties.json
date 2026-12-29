@@ -1,0 +1,7 @@
+{
+  "description": "Enclosure cover",
+  "format": 1,
+  "kind": "ryupdm.properties",
+  "material": "5052-H32",
+  "number": "ENC-02"
+}

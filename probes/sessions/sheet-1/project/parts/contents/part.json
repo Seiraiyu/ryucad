@@ -1,0 +1,28 @@
+{
+  "features": [
+    "board",
+    "parts",
+    "standoff1",
+    "nut1",
+    "sidenut1",
+    "sidehead1",
+    "standoff2",
+    "nut2",
+    "sidenut2",
+    "sidehead2",
+    "wallhead1",
+    "standoff3",
+    "nut3",
+    "sidenut3",
+    "sidehead3",
+    "standoff4",
+    "nut4",
+    "sidenut4",
+    "sidehead4",
+    "wallhead3",
+    "cableplug",
+    "usbplug"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

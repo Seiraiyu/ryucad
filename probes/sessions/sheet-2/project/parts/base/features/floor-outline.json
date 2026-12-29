@@ -1,0 +1,201 @@
+{
+  "constraints": {},
+  "entities": {
+    "p0": {
+      "m": [
+        -0.0015,
+        0
+      ],
+      "type": "point"
+    },
+    "p1": {
+      "m": [
+        0.0105,
+        0
+      ],
+      "type": "point"
+    },
+    "p10": {
+      "m": [
+        0.1083,
+        0.076
+      ],
+      "type": "point"
+    },
+    "p11": {
+      "m": [
+        -0.0013000000000000002,
+        0.076
+      ],
+      "type": "point"
+    },
+    "p12": {
+      "m": [
+        -0.0013000000000000002,
+        0.0727
+      ],
+      "type": "point"
+    },
+    "p13": {
+      "m": [
+        0.002,
+        0.0727
+      ],
+      "type": "point"
+    },
+    "p14": {
+      "m": [
+        0.002,
+        0.0712
+      ],
+      "type": "point"
+    },
+    "p15": {
+      "m": [
+        -0.0015,
+        0.0712
+      ],
+      "type": "point"
+    },
+    "p2": {
+      "m": [
+        0.0105,
+        0.0012
+      ],
+      "type": "point"
+    },
+    "p3": {
+      "m": [
+        0.0965,
+        0.0012
+      ],
+      "type": "point"
+    },
+    "p4": {
+      "m": [
+        0.0965,
+        0
+      ],
+      "type": "point"
+    },
+    "p5": {
+      "m": [
+        0.1085,
+        0
+      ],
+      "type": "point"
+    },
+    "p6": {
+      "m": [
+        0.1085,
+        0.0712
+      ],
+      "type": "point"
+    },
+    "p7": {
+      "m": [
+        0.105,
+        0.0712
+      ],
+      "type": "point"
+    },
+    "p8": {
+      "m": [
+        0.105,
+        0.0727
+      ],
+      "type": "point"
+    },
+    "p9": {
+      "m": [
+        0.1083,
+        0.0727
+      ],
+      "type": "point"
+    },
+    "pl0": {
+      "end": "p1",
+      "start": "p0",
+      "type": "line"
+    },
+    "pl1": {
+      "end": "p2",
+      "start": "p1",
+      "type": "line"
+    },
+    "pl10": {
+      "end": "p11",
+      "start": "p10",
+      "type": "line"
+    },
+    "pl11": {
+      "end": "p12",
+      "start": "p11",
+      "type": "line"
+    },
+    "pl12": {
+      "end": "p13",
+      "start": "p12",
+      "type": "line"
+    },
+    "pl13": {
+      "end": "p14",
+      "start": "p13",
+      "type": "line"
+    },
+    "pl14": {
+      "end": "p15",
+      "start": "p14",
+      "type": "line"
+    },
+    "pl15": {
+      "end": "p0",
+      "start": "p15",
+      "type": "line"
+    },
+    "pl2": {
+      "end": "p3",
+      "start": "p2",
+      "type": "line"
+    },
+    "pl3": {
+      "end": "p4",
+      "start": "p3",
+      "type": "line"
+    },
+    "pl4": {
+      "end": "p5",
+      "start": "p4",
+      "type": "line"
+    },
+    "pl5": {
+      "end": "p6",
+      "start": "p5",
+      "type": "line"
+    },
+    "pl6": {
+      "end": "p7",
+      "start": "p6",
+      "type": "line"
+    },
+    "pl7": {
+      "end": "p8",
+      "start": "p7",
+      "type": "line"
+    },
+    "pl8": {
+      "end": "p9",
+      "start": "p8",
+      "type": "line"
+    },
+    "pl9": {
+      "end": "p10",
+      "start": "p9",
+      "type": "line"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "plane": "xy",
+  "type": "sketch"
+}

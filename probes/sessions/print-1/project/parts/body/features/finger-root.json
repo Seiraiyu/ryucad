@@ -1,0 +1,20 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "edges": [
+        {
+          "feature": "shell",
+          "name": "709058be058a415ca4521849e7db732c"
+        },
+        {
+          "feature": "shell",
+          "name": "c6400bc9795bbba6f29dcf33692f9b53"
+        }
+      ],
+      "radius": "0.5 mm"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "fillet"
+}

@@ -1,0 +1,12 @@
+{
+  "depth": "through_all",
+  "diameter": "3.6 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "screws-right-at",
+  "targets": [
+    "sheet"
+  ],
+  "type": "hole"
+}

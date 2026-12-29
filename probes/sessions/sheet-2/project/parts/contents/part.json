@@ -1,0 +1,21 @@
+{
+  "features": [
+    "board",
+    "tallest",
+    "usb",
+    "standoff0",
+    "nut0",
+    "standoff1",
+    "nut1",
+    "standoff2",
+    "nut2",
+    "standoff3",
+    "nut3",
+    "rnut0",
+    "lnut0",
+    "rnut1",
+    "lnut1"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

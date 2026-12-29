@@ -1,0 +1,22 @@
+{
+  "depth": {
+    "blind": "2.2 mm"
+  },
+  "diameter": "22 mm",
+  "fit": "H8",
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "pilot-a"
+      },
+      "direction": "y"
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

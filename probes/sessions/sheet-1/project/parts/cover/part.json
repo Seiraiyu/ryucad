@@ -1,0 +1,23 @@
+{
+  "features": [
+    "outline",
+    "sheet",
+    "front",
+    "right",
+    "left",
+    "right-corner-sketch",
+    "right-corner",
+    "left-corner-sketch",
+    "left-corner",
+    "lip",
+    "screws-sketch",
+    "screws",
+    "cable-notch-sketch",
+    "cable-notch",
+    "vents-sketch",
+    "vents",
+    "round-2"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

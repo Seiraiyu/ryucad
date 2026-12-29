@@ -1,0 +1,73 @@
+{
+  "constraints": {},
+  "entities": {
+    "p0": {
+      "m": [
+        -0.019,
+        0.013550000000000001
+      ],
+      "type": "point"
+    },
+    "p0l": {
+      "end": "p1",
+      "start": "p0",
+      "type": "line"
+    },
+    "p1": {
+      "m": [
+        -0.0205,
+        0.012050000000000002
+      ],
+      "type": "point"
+    },
+    "p1l": {
+      "end": "p2",
+      "start": "p1",
+      "type": "line"
+    },
+    "p2": {
+      "m": [
+        -0.0205,
+        0.0099
+      ],
+      "type": "point"
+    },
+    "p2l": {
+      "end": "p3",
+      "start": "p2",
+      "type": "line"
+    },
+    "p3": {
+      "m": [
+        -0.019,
+        0.0099
+      ],
+      "type": "point"
+    },
+    "p3l": {
+      "end": "p0",
+      "start": "p3",
+      "type": "line"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "-21.8 mm",
+      "0 mm",
+      "0 mm"
+    ],
+    "x": [
+      0,
+      1,
+      0
+    ],
+    "z": [
+      1,
+      0,
+      0
+    ]
+  },
+  "type": "sketch"
+}

@@ -1,0 +1,23 @@
+{
+  "features": [
+    "top-outline",
+    "sheet",
+    "ends",
+    "front",
+    "lip",
+    "vent-outline",
+    "vents",
+    "usb-outline",
+    "usb",
+    "cable-at",
+    "cable",
+    "screws-right-at",
+    "screws-right",
+    "screws-left-at",
+    "screws-left",
+    "skirt-corners",
+    "front-corners"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

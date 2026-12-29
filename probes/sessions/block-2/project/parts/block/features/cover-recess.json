@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "2 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "cover-recess-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "extrude"
+}

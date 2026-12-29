@@ -1,0 +1,12 @@
+{
+  "depth": "through_all",
+  "diameter": "4.5 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "wall-holes-at",
+  "targets": [
+    "sheet"
+  ],
+  "type": "hole"
+}

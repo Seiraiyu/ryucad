@@ -1,0 +1,11 @@
+{
+  "at": [
+    "19 mm",
+    "2.2 mm",
+    "21.2 mm"
+  ],
+  "by": "coordinates",
+  "format": 7,
+  "kind": "ryucad.feature",
+  "type": "point"
+}

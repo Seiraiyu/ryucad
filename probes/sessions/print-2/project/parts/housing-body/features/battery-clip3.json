@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "8 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "join",
+  "sketch": "battery-clip3-sk",
+  "targets": [
+    "outer"
+  ],
+  "type": "extrude"
+}

@@ -1,0 +1,11 @@
+{
+  "allowance": {
+    "k_factor": "0.44"
+  },
+  "format": 11,
+  "kind": "ryucad.feature",
+  "radius": "1.5 mm",
+  "sketch": "top-outline",
+  "thickness": "1.5 mm",
+  "type": "base_flange"
+}

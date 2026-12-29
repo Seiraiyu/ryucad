@@ -1,0 +1,155 @@
+seconds	exit	code	command
+0.033	0		--help
+0.039	0		batch --help
+0.162	0		init --unit mm
+0.082	0		--pretty feature types
+0.020	0		render --help
+0.017	0		sketch edit --help
+0.016	0		check --help
+0.014	0		section --help
+0.011	0		props --help
+0.011	0		clearance --help
+0.015	0		mesh --help
+0.054	0		part create tmp
+0.029	0		--print-request feature add tmp sketch --id s --origin 0,0,20 --z 1,0,0 --x 0,1,0
+0.022	0		--print-request feature add tmp extrude --id e --sketch s --length 6 --operation join --target b
+0.041	0		--print-request feature add tmp extrude --id e --sketch s --length 6 --symmetric
+0.036	0		--print-request feature add tmp hole --id h --sketch s --diameter 1.7 --depth 5 --target b
+0.028	0		--print-request feature add tmp fillet --id f --radius 2 --edge tmp/b/xx
+0.041	0		--print-request feature add tmp chamfer --id f --d 2 --edge tmp/b/xx
+0.024	0		--print-request feature add tmp cylinder --id c --radius 2 --param height=3 --origin 1,2,3 --operation join --target b
+0.029	0		--print-request feature add tmp mirror --help
+0.046	0		--print-request feature add tmp instance --id i --of x --fixed
+0.032	0		--print-request feature add tmp mate --id m --form fastened --a h/a --b h/b
+0.027	0		--print-request part create --assembly foo
+0.051	0		props show tmp
+0.028	0		materials --help
+0.033	0		part delete tmp
+0.033	0		--print-request sketch edit tmp s []
+0.041	4	io	batch ../work/housing-body.json
+0.093	0		batch ../work/housing-body.json
+0.077	0		inspect housing-body
+0.111	0		batch ../work/housing-body.json
+0.091	0		batch ../work/housing-body.json
+0.050	0		inspect housing-body
+0.470	0		batch ../work/housing-body.json
+0.047	0		inspect housing-body
+0.222	0		batch ../work/housing-body.json
+0.072	0		inspect housing-body
+0.279	0		batch ../work/housing-body.json
+0.092	0		inspect housing-body
+1.004	0		batch ../work/housing-body.json
+0.149	0		batch ../work/housing-body.json
+0.094	0		inspect housing-body
+0.070	0		batch ../work/housing-body.json
+0.069	0		inspect housing-body
+0.067	0		batch ../work/housing-body.json
+0.112	0		inspect housing-body
+0.137	0		batch ../work/housing-body.json
+0.089	0		inspect housing-body
+1.139	0		batch ../work/housing-body.json
+0.158	0		batch ../work/housing-body.json
+0.071	0		inspect housing-body
+0.168	0		batch ../work/housing-body.json
+0.089	0		inspect housing-body
+0.077	0		batch ../work/housing-body.json
+0.093	0		inspect housing-body
+0.170	0		batch ../work/housing-body.json
+0.122	0		inspect housing-body
+1.220	0		batch ../work/housing-body.json
+0.115	0		batch ../work/housing-body.json
+0.075	0		inspect housing-body
+0.089	0		batch ../work/housing-body.json
+0.094	0		inspect housing-body
+0.114	0		batch ../work/housing-body.json
+0.052	0		inspect housing-body
+0.283	0		batch ../work/housing-body.json
+0.110	0		inspect housing-body
+8.751	0		batch ../work/housing-body.json
+0.088	0		batch ../work/housing-lid.json
+0.062	0		inspect housing-lid
+0.148	0		batch ../work/housing-lid.json
+0.045	0		inspect housing-lid
+3.359	0		batch ../work/housing-lid.json
+0.269	0		inspect housing-lid
+1.190	0		batch ../work/housing-lid.json
+0.371	0		inspect housing-lid
+1.210	0		batch ../work/housing-lid.json
+0.243	0		batch ../work/ref-board.json
+0.319	0		batch ../work/ref-board.json
+0.053	0		batch ../work/ref-battery.json
+0.053	0		part list
+0.110	0		batch ../work/asm.json
+1.490	0		render housing --view front_top_right --size 1300x900 --out ../work/r/a1.png
+5.159	0		clearance fit-check --below 1mm
+6.241	0		render fit-check --view right --section yz,offset=19.5mm --size 1300x900 --out ../work/r/s1.png
+6.823	0		render housing-lid --view back_bottom_left --size 1300x900 --out ../work/r/l1.png
+7.336	0		render housing-body --view front_top_right --size 1300x900 --out ../work/r/b1.png
+9.228	0		mass housing
+9.860	0		interference fit-check
+30.599	0		check
+0.037	0		materials set --help
+0.354	0		batch ../work/housing-body.json
+0.148	0		inspect housing-body
+0.118	0		batch ../work/housing-body.json
+0.090	0		inspect housing-body
+0.288	0		batch ../work/housing-body.json
+0.102	0		inspect housing-body
+0.171	0		batch ../work/housing-body.json
+0.075	0		inspect housing-body
+9.430	0		batch ../work/housing-body.json
+0.233	0		batch ../work/housing-lid.json
+0.072	0		inspect housing-lid
+1.239	0		batch ../work/housing-lid.json
+0.081	0		inspect housing-lid
+0.782	0		batch ../work/housing-lid.json
+0.194	0		inspect housing-lid
+0.678	0		batch ../work/housing-lid.json
+0.251	0		inspect housing-lid
+1.072	0		batch ../work/housing-lid.json
+0.111	0		batch ../work/ref-board.json
+0.057	0		batch ../work/ref-battery.json
+0.141	0		batch ../work/pull.json
+0.490	0		interference pull-test
+0.071	0		part delete pull-test
+0.081	0		materials set PA12 --density 1.01 g/cm^3
+0.168	0		props set housing-body material=PA12 name=Sensor housing body
+0.046	0		props set housing-lid material=PA12 name=Sensor housing lid
+2.954	0		mass housing
+4.650	0		render --size 1200x800 housing --view back_top_left --out ../work/r/a2.png
+5.355	0		render --size 1200x800 fit-check --view front --section zx --out ../work/r/s2.png
+5.667	0		render --size 1200x800 housing-body --view top --out ../work/r/b2.png
+245.025	-2		clearance housing
+255.073	4	cancelled	check --interference --holes
+255.168	0		export housing-lid --out ../out/housing-lid.step
+255.209	0		export housing --out ../out/housing-assembly.step
+255.517	0		render --size 1200x800 housing-lid --view bottom --out ../work/r/l2.png
+256.054	0		export housing-body --out ../out/housing-body.step
+0.962	0		export housing-lid --out ../out/housing-lid.stl --chord 0.02mm
+0.269	0		export housing-body --out ../out/housing-body.stl --chord 0.02mm
+11.564	0		check
+0.295	0		interference housing
+0.199	0		interference fit-check
+0.273	0		render fit-check --view front --section zx,flip --size 1200x800 --out ../work/r/s2.png
+0.195	0		batch ../work/housing-lid.json
+0.033	0		inspect housing-lid
+0.070	0		batch ../work/housing-lid.json
+0.041	0		inspect housing-lid
+3.014	0		batch ../work/housing-lid.json
+0.166	0		inspect housing-lid
+0.927	0		batch ../work/housing-lid.json
+0.165	0		inspect housing-lid
+0.801	0		batch ../work/housing-lid.json
+0.140	0		export housing-lid --out ../out/housing-lid.step
+0.252	0		export housing-lid --out ../out/housing-lid.stl --chord 0.02mm
+0.198	0		export housing --out ../out/housing-assembly.step
+15.051	0		check
+0.429	0		interference housing
+0.237	0		interference fit-check
+1.201	0		mass housing
+0.054	0		batch ../work/pull.json
+0.350	0		interference pull-test
+0.018	0		part delete pull-test
+0.665	0		render housing-lid --view back_bottom_left --size 1200x800 --out ../work/r/l1.png
+0.015	0		part list
+0.044	0		daemon stop

@@ -1,0 +1,402 @@
+{
+  "annotations": {
+    "d1": {
+      "at": [
+        "10 mm",
+        "52 mm"
+      ],
+      "of": "body/1d565366272c83c1642e9d3fd9da9897",
+      "type": "hole_callout",
+      "view": "v1"
+    },
+    "d10": {
+      "a": "body/4005fc8d3503b7213d62e78d80d55129",
+      "along": "vertical",
+      "at": [
+        "-106 mm",
+        "-8 mm"
+      ],
+      "b": "body/6d5f292e8133971542a245578da217c6",
+      "offset": "-96 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d11": {
+      "at": [
+        "-60 mm",
+        "20 mm"
+      ],
+      "of": "body/d750f561c7f537c10ae522bba4dc2d54",
+      "type": "hole_callout",
+      "view": "v2"
+    },
+    "d12": {
+      "at": [
+        "-60 mm",
+        "-5 mm"
+      ],
+      "of": "body/fd312c6b6c8a9d55bbd7d2de7c56422f",
+      "type": "hole_callout",
+      "view": "v2"
+    },
+    "d13": {
+      "a": "body/1132a617da4e71b432e21530214f343f",
+      "along": "horizontal",
+      "at": [
+        "40.079 mm",
+        "-5 mm"
+      ],
+      "b": "body/6b343705632c072c189276da1a844fc0",
+      "offset": "15 mm",
+      "suffix": " TYP (3X)",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d14": {
+      "a": "body/31eec14d23fae45b24d5050facbcda62",
+      "along": "horizontal",
+      "at": [
+        "42 mm",
+        "-67 mm"
+      ],
+      "b": "body/1a5d1438b0f0b2abaf7192eaade6ec54",
+      "offset": "-24 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d15": {
+      "a": "body/1a5d1438b0f0b2abaf7192eaade6ec54",
+      "along": "horizontal",
+      "at": [
+        "98.198 mm",
+        "-67 mm"
+      ],
+      "b": "body/7c82cb2ca39f33fbba532f04beb6c7d7",
+      "offset": "-24 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d16": {
+      "a": "body/8b7b71fc0d1adfb0d717a1432d957b05",
+      "along": "horizontal",
+      "at": [
+        "78 mm",
+        "61 mm"
+      ],
+      "b": "body/7c82cb2ca39f33fbba532f04beb6c7d7",
+      "offset": "15 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d17": {
+      "a": "body/9456d3f3ad9dddd547bb4656ba8bce7c",
+      "along": "vertical",
+      "at": [
+        "97 mm",
+        "-34.802 mm"
+      ],
+      "b": "body/1a5d1438b0f0b2abaf7192eaade6ec54",
+      "offset": "20 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d18": {
+      "a": "body/9456d3f3ad9dddd547bb4656ba8bce7c",
+      "along": "vertical",
+      "at": [
+        "107 mm",
+        "-38 mm"
+      ],
+      "b": "body/8b7b71fc0d1adfb0d717a1432d957b05",
+      "offset": "41 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d19": {
+      "a": "body/9456d3f3ad9dddd547bb4656ba8bce7c",
+      "along": "vertical",
+      "at": [
+        "123 mm",
+        "-2 mm"
+      ],
+      "b": "body/3bc2a653ef845b2d38656a1973526027",
+      "offset": "101 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d2": {
+      "at": [
+        "28 mm",
+        "37 mm"
+      ],
+      "of": "body/2a9332b76d245424f09e6968dd53774e",
+      "type": "hole_callout",
+      "view": "v1"
+    },
+    "d20": {
+      "a": "body/e45f95dc0df7f9dd9981d6353c84fbac",
+      "along": "vertical",
+      "at": [
+        "-105 mm",
+        "35.745 mm"
+      ],
+      "b": "body/b6bf443d58991944aa1063fab9f91a57",
+      "offset": "-91 mm",
+      "type": "linear",
+      "view": "v4"
+    },
+    "d21": {
+      "at": [
+        "25 mm",
+        "50 mm"
+      ],
+      "of": "body/95a1187f0d7a514426c1d0cdf8b16d3a",
+      "type": "hole_callout",
+      "view": "v3"
+    },
+    "d22": {
+      "a": "body/4005fc8d3503b7213d62e78d80d55129",
+      "along": "vertical",
+      "at": [
+        "-72 mm",
+        "-18 mm"
+      ],
+      "b": "body/bb4af992e06333851d68e97650a75859",
+      "offset": "-52 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d23": {
+      "a": "body/4005fc8d3503b7213d62e78d80d55129",
+      "along": "vertical",
+      "at": [
+        "-36 mm",
+        "-20.5 mm"
+      ],
+      "b": "body/7c82cb2ca39f33fbba532f04beb6c7d7",
+      "offset": "-82 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d24": {
+      "at": [
+        "-50 mm",
+        "-25 mm"
+      ],
+      "of": "body/ea75067289e2312ec0f35abc76d47b84",
+      "type": "hole_callout",
+      "view": "v4"
+    },
+    "d25": {
+      "a": "body/2bf4ac15271cc3dbe459df293b8fbd92",
+      "along": "horizontal",
+      "at": [
+        "42 mm",
+        "-68.4 mm"
+      ],
+      "b": "body/7071aefe7aeb2b66373b5fec37212e0e",
+      "offset": "-28 mm",
+      "type": "linear",
+      "view": "v4"
+    },
+    "d26": {
+      "a": "body/f27df6a2a737c3fe3679090e639f293d",
+      "along": "vertical",
+      "at": [
+        "49 mm",
+        "-8 mm"
+      ],
+      "b": "body/7071aefe7aeb2b66373b5fec37212e0e",
+      "offset": "-28 mm",
+      "type": "linear",
+      "view": "v4"
+    },
+    "d27": {
+      "a": "body/abb2ba71f5983025241b89b4d3a0fcec",
+      "along": "horizontal",
+      "at": [
+        "42 mm",
+        "-59 mm"
+      ],
+      "b": "body/48afd285e9f7ee272416d20647683e80",
+      "offset": "-42 mm",
+      "type": "linear",
+      "view": "v4"
+    },
+    "d28": {
+      "a": "body/3d2ff68a816f2ef88029ecc5469b23d1",
+      "along": "vertical",
+      "at": [
+        "37 mm",
+        "-8 mm"
+      ],
+      "b": "body/163408138561168b7eaf575918b16b84",
+      "offset": "-42 mm",
+      "type": "linear",
+      "view": "v4"
+    },
+    "d3": {
+      "at": [
+        "-26 mm",
+        "-50 mm"
+      ],
+      "of": "body/15c5e074ec3cd75b1644ec9de563dd1f",
+      "type": "hole_callout",
+      "view": "v1"
+    },
+    "d4": {
+      "a": "body/f1699e890964d32438e94841000973a5",
+      "along": "horizontal",
+      "at": [
+        "-52 mm",
+        "55.4 mm"
+      ],
+      "b": "body/881d3bb0eb499d9b506e5cfe5fbb96be",
+      "offset": "22 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d5": {
+      "a": "body/93e5ef73abd3ac00ceeda3586f81461e",
+      "along": "vertical",
+      "at": [
+        "-1 mm",
+        "2.4 mm"
+      ],
+      "b": "body/881d3bb0eb499d9b506e5cfe5fbb96be",
+      "offset": "20 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d6": {
+      "a": "body/a83de6958014e8e2ff878751e7558fe5",
+      "along": "horizontal",
+      "at": [
+        "-71 mm",
+        "-47.6 mm"
+      ],
+      "b": "body/7a67da22037d58a80e2ff430e4c47037",
+      "offset": "-50 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d7": {
+      "a": "body/e45f95dc0df7f9dd9981d6353c84fbac",
+      "along": "vertical",
+      "at": [
+        "-107 mm",
+        "-18.8 mm"
+      ],
+      "b": "body/7a67da22037d58a80e2ff430e4c47037",
+      "offset": "-55 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d8": {
+      "a": "body/e45f95dc0df7f9dd9981d6353c84fbac",
+      "along": "vertical",
+      "at": [
+        "-116 mm",
+        "0 mm"
+      ],
+      "b": "body/716c4b71f238e4d9fd7da06b8fb31313",
+      "offset": "-104 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d9": {
+      "a": "body/a83de6958014e8e2ff878751e7558fe5",
+      "along": "horizontal",
+      "at": [
+        "0 mm",
+        "-68 mm"
+      ],
+      "b": "body/aac5437a97bbd45f050e15f59a36802a",
+      "offset": "-92 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "n1": {
+      "at": [
+        "347 mm",
+        "300 mm"
+      ],
+      "sheet": "s1",
+      "text": "SECTION THROUGH AIR PASSAGES, CUT 17.8 FROM MOTOR FACE\nSEEN FROM MOTOR SIDE. DIA 4 GALLERY JOINS ALL PORTS.",
+      "type": "note"
+    },
+    "n2": {
+      "at": [
+        "425 mm",
+        "135 mm"
+      ],
+      "sheet": "s1",
+      "text": "NOTES\n1. ALL DIMENSIONS IN MILLIMETRES. MATERIAL 6061-T6.\n2. STEP FILE GOVERNS UNDIMENSIONED GEOMETRY. THREADS ARE MODELLED AT TAP DRILL SIZE.\n3. TAP: 5X M5x0.8-6H (4 OUTLETS, 1 SUPPLY); 4X M2.5x0.45-6H (COVER).\n4. AIR GALLERY: DIA 4 DRILL, 44.5 DEEP FROM END FACE THROUGH SUPPLY PORT.\n   MEETS ALL 4 OUTLETS. SHOWN IN THE SECTION AND ISOMETRIC ONLY.\n5. COVER RECESS 45 x 40 x 2.00 DEEP, TOL +0.10/0. POCKET 16.5 DEEP FROM BOTTOM FACE.\n6. CABLE SLOT 9 WIDE x 3.5 DEEP FROM BOTTOM FACE, POCKET TO END FACE.\n7. TOLERANCE ISO 2768-m UNLESS STATED. PASSAGES CLEAR OF CHIPS AND BURRS.\n8. BREAK SHARP EDGES 0.2-0.5. COUNTERSINK THREAD MOUTHS TO THREAD DIA.",
+      "type": "note"
+    }
+  },
+  "format": 1,
+  "general_tolerance": "ISO 2768-m",
+  "kind": "ryucad.drawing",
+  "name": "block",
+  "sheets": {
+    "s1": {
+      "name": "Sheet 1",
+      "scale": "2:1",
+      "size": "iso_a2"
+    }
+  },
+  "views": {
+    "v1": {
+      "at": [
+        "145 mm",
+        "220 mm"
+      ],
+      "of": "block-ext",
+      "orient": "front",
+      "sheet": "s1",
+      "type": "base"
+    },
+    "v2": {
+      "from": "v1",
+      "offset": "125 mm",
+      "sheet": "s1",
+      "side": "top",
+      "type": "projected"
+    },
+    "v3": {
+      "from": "v1",
+      "offset": "205 mm",
+      "sheet": "s1",
+      "side": "right",
+      "type": "projected"
+    },
+    "v4": {
+      "from": "v1",
+      "offset": "130 mm",
+      "sheet": "s1",
+      "side": "bottom",
+      "type": "projected"
+    },
+    "v5": {
+      "at": [
+        "395 mm",
+        "345 mm"
+      ],
+      "of": "block-sec",
+      "orient": "front",
+      "sheet": "s1",
+      "type": "base"
+    },
+    "v6": {
+      "at": [
+        "510 mm",
+        "215 mm"
+      ],
+      "orient": "iso",
+      "scale": "1:1",
+      "sheet": "s1",
+      "type": "base"
+    }
+  }
+}

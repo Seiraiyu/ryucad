@@ -1,0 +1,13 @@
+{
+  "features": [
+    "body-sk",
+    "body",
+    "screws-a",
+    "screws-b",
+    "screws-c",
+    "screws-d",
+    "screws"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

@@ -1,0 +1,34 @@
+{
+  "counterbore": {
+    "depth": "6 mm",
+    "diameter": "10 mm"
+  },
+  "depth": "through_all",
+  "fastener": {
+    "size": "M5",
+    "standard": "iso4762"
+  },
+  "form": "counterbore",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "mount-a"
+      },
+      "direction": "z",
+      "reverse": true
+    },
+    "b": {
+      "at": {
+        "feature": "mount-b"
+      },
+      "direction": "z",
+      "reverse": true
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

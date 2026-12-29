@@ -1,0 +1,15 @@
+{
+  "features": [
+    "base",
+    "cover",
+    "contents"
+  ],
+  "format": 3,
+  "items": {
+    "base": 1,
+    "contents": 3,
+    "cover": 2
+  },
+  "kind": "ryucad.part",
+  "part_kind": "assembly"
+}

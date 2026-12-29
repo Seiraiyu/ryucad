@@ -1,0 +1,20 @@
+{
+  "angle": "90 deg",
+  "edges": [
+    {
+      "edge": {
+        "feature": "sheet",
+        "name": "822dcb0fe040c92d9a563822e145d762"
+      },
+      "side": {
+        "feature": "sheet",
+        "name": "fb048bce0032c68cfd36dc8beb41487a"
+      }
+    }
+  ],
+  "format": 11,
+  "kind": "ryucad.feature",
+  "length": "31 mm",
+  "target": "sheet",
+  "type": "flange"
+}

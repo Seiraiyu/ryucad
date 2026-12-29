@@ -1,0 +1,359 @@
+seconds	exit	code	command
+0.023	0		--help
+0.035	0		feature add --help
+0.028	0		batch --help
+0.027	0		sketch edit --help
+0.029	3	project_not_found	feature types hole --pretty
+0.034	3	project_not_found	feature types sketch --pretty
+0.019	3	project_not_found	feature types extrude --pretty
+0.033	3	project_not_found	feature types point --pretty
+0.023	3	project_not_found	feature types fillet --pretty
+0.026	3	project_not_found	hole derive --spec M5x0.8-6H 6 DEEP, DRILL 10 DEEP 118DEG
+0.037	3	project_not_found	hole derive --spec M2.5x0.45-6H 5 DEEP, DRILL 7 DEEP 118DEG
+0.033	3	project_not_found	hole derive --spec CBORE ISO4762 M5 THRU
+0.026	3	project_not_found	hole derive --spec DIA 22 H8 2.2 DEEP
+0.025	3	project_not_found	hole derive --spec CSK ISO10642 M2.5 THRU
+0.029	0		drawing --help
+0.031	0		drawing create --help
+0.020	0		drawing edit --help
+0.035	0		drawing dim --help
+0.025	0		drawing note --help
+0.210	0		init --unit mm
+0.110	0		hole derive --spec M5x0.8-6H 6 DEEP, DRILL 10 DEEP 118DEG
+0.062	0		hole derive --spec M2.5x0.45-6H 5 DEEP, DRILL 7 DEEP 118DEG
+0.045	0		hole derive --spec CBORE ISO4762 M5 THRU
+0.030	0		hole derive --spec DIA 22 H8 2.2 DEEP
+0.035	1	invalid_param	hole derive --spec CSK ISO10642 M2.5 THRU
+0.041	0		feature types hole --pretty
+0.043	0		feature types sketch --pretty
+0.028	0		feature types extrude --pretty
+0.048	0		feature types point --pretty
+0.020	0		--print-request feature add block hole --id h --at block/p1 --at block/p2 --direction z --reverse --spec M5x0.8-6H 6 DEEP, DRILL 10 DEEP 118DEG --target body
+0.028	0		--print-request feature add block point --id p1 --by coordinates --coordinates 1mm,2mm,3mm
+0.027	0		--print-request feature add block sketch --id s --plane xy --offset 5mm
+0.042	0		--print-request feature add block extrude --id e --sketch s --length 5 --operation cut --target body --reverse
+0.036	0		--print-request part create block
+0.032	0		drawing dim add --help
+0.031	0		drawing view --help
+0.037	0		drawing view add --help
+0.026	0		drawing note add --help
+0.027	0		props --help
+7.460	1	hole_place_off_face	batch ../work/batch.json --pretty
+0.037	1	not_found	mass block
+0.040	1	not_found	render block --view iso --out ../work/iso.png
+0.040	1	not_found	render block --view top --out ../work/top.png
+0.034	1	not_found	render block --view bottom --out ../work/bottom.png
+0.054	1	not_found	render block --view front --out ../work/front.png
+0.035	1	not_found	render block --view back --out ../work/back.png
+0.532	2	usage	batch ../work/batch.json --pretty
+0.047	1	not_found	mass block
+0.058	1	not_found	render block --view iso --out ../work/iso.png
+0.066	1	not_found	render block --view top --out ../work/top.png
+0.048	1	not_found	render block --view bottom --out ../work/bottom.png
+0.024	1	not_found	render block --view front --out ../work/front.png
+0.029	1	not_found	render block --view back --out ../work/back.png
+0.841	1	invalid_document	batch ../work/batch.json --pretty
+0.039	1	not_found	mass block
+0.066	1	not_found	render block --view iso --out ../work/iso.png
+0.037	1	not_found	render block --view top --out ../work/top.png
+0.051	1	not_found	render block --view bottom --out ../work/bottom.png
+0.034	1	not_found	render block --view front --out ../work/front.png
+0.032	1	not_found	render block --view back --out ../work/back.png
+1.028	0		batch ../work/batch.json --pretty
+0.865	0		mass block
+0.510	0		render block --view iso --out ../work/iso.png
+0.230	0		render block --view top --out ../work/top.png
+0.200	0		render block --view bottom --out ../work/bottom.png
+0.213	0		render block --view front --out ../work/front.png
+0.204	0		render block --view back --out ../work/back.png
+0.018	0		render --help
+0.019	0		materials --help
+0.018	0		measure --help
+0.092	0		inspect block
+9.170	0		batch ../work/batch.json --pretty
+0.672	0		mass block
+0.683	0		render block --view iso --out ../work/iso.png
+0.222	0		render block --view top --out ../work/top.png
+0.168	0		render block --view bottom --out ../work/bottom.png
+0.245	0		render block --view front --out ../work/front.png
+0.185	0		render block --view back --out ../work/back.png
+0.128	0		inspect block
+0.023	0		materials set --help
+0.038	0		props show block
+0.325	0		batch ../work/batch.json --pretty
+0.612	0		mass block
+0.502	0		render block --view iso --out ../work/iso.png
+0.165	0		render block --view top --out ../work/top.png
+0.196	0		render block --view bottom --out ../work/bottom.png
+0.187	0		render block --view front --out ../work/front.png
+0.156	0		render block --view back --out ../work/back.png
+0.049	0		holes block
+0.054	0		holes cover
+0.032	0		materials set 6061-T6 --density 2.70 g/cm^3
+0.066	0		props set block number=BLK-001 name=Manifold and motor mount material=6061-T6 make_buy=make
+0.053	0		props set cover number=BLK-002 name=Pocket cover plate material=6061-T6 make_buy=make
+0.070	0		part create --assembly asm
+0.077	0		feature add asm instance --id block --of block --fixed
+0.057	0		feature add asm instance --id cover --of cover
+0.039	0		feature add asm instance --id ref-motor --of ref-motor
+0.029	0		feature add asm instance --id ref-driver --of ref-driver
+0.048	0		feature add asm instance --id ref-cable --of ref-cable
+0.295	0		render block --no-datums --section zx,offset=18mm --view front --out ../work/sec18.png
+0.564	0		render asm --no-datums --view back_top_right --out ../work/asm.png
+1.414	0		mass cover
+3.202	0		clearance asm --below 1mm
+3.345	0		render block --no-datums --section zx,offset=18mm,flip --view back --out ../work/sec18b.png
+4.062	0		mass block
+4.318	0		render block --no-datums --view front_bottom_right --out ../work/under.png
+4.462	0		render cover --no-datums --view bottom --out ../work/cover.png
+17.987	0		check
+18.086	0		interference asm
+0.068	0		drawing create block block-dwg --size iso_a2
+234.015	0		drawing create block tmp --size iso_a2 --views standard
+61.322	0		render block --no-datums --section zx,offset=18mm,flip --view front --out ../work/s1.png
+61.453	0		render asm --no-datums --section yz,offset=60mm --view right --out ../work/s2.png
+0.257	0		drawing get block tmp
+0.017	0		standards --help
+0.109	0		drawing render block tmp --scale 2 --out ../work/tmp.png
+0.028	0		hole derive --spec DIA 4 35 DEEP 118DEG
+0.402	1	hole_place_off_face	batch ../work/batch.json --pretty
+0.062	0		drawing delete block tmp
+0.024	0		--print-request drawing view add block block-dwg --from v2 --cut zx --cut-offset 18mm --at 10mm,10mm --label A
+0.018	0		--print-request drawing view add block block-dwg --from v1 --side bottom --hidden dashed
+0.018	0		--print-request drawing view add block block-dwg --orient front --at 10mm,10mm --scale 2:1
+0.012	0		--print-request drawing dim add block block-dwg --view v1 --type linear --a body/x --b body/y --along horizontal --offset 10mm
+0.017	0		--print-request drawing note add block block-dwg --sheet s1 --at 10mm,10mm --text hi
+0.018	0		--print-request drawing dim add block block-dwg --view v1 --type hole_callout --of body/x --at 10mm,10mm
+0.285	1	hole_place_off_face	batch ../work/batch.json --pretty
+0.160	0		drawing edit block block-dwg --ops [{"op": "add", "kind": "view", "id": "v1", "value": {"sheet": "s1", "type": "base", "orient": "front", "at": ["130 mm", "205 mm"]}}, {"op": "set", "id": "s1", "fields": {"scale": "3:2"}}]
+0.132	0		inspect block
+0.156	1	hole_place_off_face	batch ../work/batch.json --pretty
+0.024	0		holes block
+0.041	0		holes block
+0.297	1	not_found	batch ../work/batch.json --pretty
+0.054	0		holes block
+0.305	0		render block --no-datums --section zx,offset=18mm,flip --view front --out ../work/s1.png
+1.363	0		batch ../work/batch.json --pretty
+0.058	0		holes block
+0.367	0		render block --no-datums --section zx,offset=18mm,flip --view front --out ../work/s1.png
+0.175	0		--no-daemon drawing create block q --size iso_a2
+0.165	0		--no-daemon drawing create block q --size iso_a2
+0.252	0		--no-daemon drawing create block q --size iso_a2
+0.232	0		--no-daemon drawing create block q --size iso_a2
+0.363	0		--no-daemon drawing create block q --size iso_a2
+1.673	0		--no-daemon drawing view add block q --orient iso --at 200mm,200mm --scale 2:1
+0.118	0		init --unit mm
+0.092	0		init --unit mm
+0.109	0		init --unit mm
+0.117	0		init --unit mm
+0.123	0		init --unit mm
+2.203	0		batch ../noair.json
+0.131	0		drawing create block q --size iso_a2
+2.667	0		batch ../noout.json
+2.666	0		batch ../nocover.json
+0.156	0		drawing create block q --size iso_a2
+3.047	0		batch ../nogal.json
+0.197	0		drawing create block q --size iso_a2
+0.671	0		drawing view add block q --orient top --at 200mm,200mm --scale 2:1
+0.197	0		drawing create block q --size iso_a2
+3.840	0		batch ../flat.json
+0.818	0		drawing view add block q --orient top --at 200mm,200mm --scale 2:1
+0.142	0		drawing create block q --size iso_a2
+0.119	0		init --unit mm
+0.129	0		init --unit mm
+0.186	0		init --unit mm
+0.121	0		init --unit mm
+0.115	0		init --unit mm
+3.013	0		batch ../flatout.json
+0.120	0		drawing create block q --size iso_a2
+3.516	0		batch ../base.json
+3.718	0		batch ../shallow.json
+3.776	0		batch ../g35.json
+0.695	0		drawing create block q --size iso_a2
+0.444	0		drawing create block q --size iso_a2
+0.603	0		drawing create block q --size iso_a2
+10.365	0		batch ../deep.json
+0.304	0		drawing create block q --size iso_a2
+0.127	0		init --unit mm
+0.103	0		init --unit mm
+0.112	0		init --unit mm
+0.094	0		init --unit mm
+0.098	0		init --unit mm
+2.142	0		init --unit mm
+2.534	0		batch ../base-front.json
+0.222	0		drawing create block q --size iso_a2
+13.239	0		batch ../base-right.json
+0.230	0		drawing create block q --size iso_a2
+16.781	0		batch ../eq-front.json
+0.283	0		drawing create block q --size iso_a2
+17.453	0		batch ../eq-top.json
+0.203	0		drawing create block q --size iso_a2
+0.112	0		init --unit mm
+1.654	0		batch ../base-bottom.json
+0.152	0		drawing create block q --size iso_a2
+0.146	0		init --unit mm
+0.108	0		init --unit mm
+0.143	0		init --unit mm
+0.152	0		init --unit mm
+0.115	0		init --unit mm
+1.897	0		batch ../sec.json
+0.139	0		drawing create block q --size iso_a2
+2.888	0		batch ../nogal-right.json
+2.927	0		batch ../nogal-top.json
+2.950	0		batch ../nogal-bottom.json
+3.032	0		batch ../nogal-front.json
+0.138	0		drawing create block q --size iso_a2
+0.163	0		drawing create block q --size iso_a2
+0.193	0		drawing create block q --size iso_a2
+0.182	0		drawing create block q --size iso_a2
+1.799	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"18mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+1.867	0		drawing view add block q --orient right --at 200mm,200mm --scale 2:1
+36.739	0		drawing view add block q --orient bottom --at 200mm,200mm --scale 2:1
+38.740	0		drawing view add block q --orient top --at 200mm,200mm --scale 2:1
+0.089	0		init --unit mm
+0.093	0		init --unit mm
+0.086	0		init --unit mm
+0.088	0		init --unit mm
+0.100	0		init --unit mm
+0.083	0		init --unit mm
+10.092	0		batch ../nogal-top.json
+10.091	0		batch ../nogal-front.json
+10.096	0		batch ../nogal-right.json
+10.117	0		batch ../nogal-bottom.json
+0.112	0		drawing create block q --size iso_a2
+0.141	0		drawing create block q --size iso_a2
+0.122	0		drawing create block q --size iso_a2
+0.173	0		drawing create block q --size iso_a2
+10.460	0		batch ../sec18.05.json
+10.534	0		batch ../sec17.9.json
+0.126	0		drawing create block q --size iso_a2
+0.117	0		drawing create block q --size iso_a2
+0.431	0		drawing view add block q --orient bottom --at 200mm,200mm --scale 2:1
+0.420	0		drawing view add block q --orient top --at 200mm,200mm --scale 2:1
+0.605	0		drawing view add block q --orient front --at 200mm,200mm --scale 2:1
+0.651	0		drawing view add block q --orient right --at 200mm,200mm --scale 2:1
+0.674	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"18.05mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+0.717	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"17.9mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+0.075	0		init --unit mm
+0.070	0		init --unit mm
+0.079	0		init --unit mm
+0.121	0		init --unit mm
+0.150	0		init --unit mm
+0.107	0		init --unit mm
+0.154	0		init --unit mm
+0.142	0		init --unit mm
+3.410	0		batch ../base-top.json
+3.406	0		batch ../sb.json
+3.467	0		batch ../sc.json
+3.441	0		batch ../sa.json
+0.572	0		drawing create block q --size iso_a2
+0.584	0		drawing create block q --size iso_a2
+0.553	0		drawing create block q --size iso_a2
+0.550	0		drawing create block q --size iso_a2
+4.085	0		batch ../sd.json
+0.150	0		drawing create block q --size iso_a2
+4.591	0		batch ../base-front.json
+0.526	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"18mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+0.106	0		drawing create block q --size iso_a2
+4.765	0		batch ../base-right.json
+0.121	0		drawing create block q --size iso_a2
+0.630	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"18mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+6.354	0		batch ../se.json
+0.153	0		drawing create block q --size iso_a2
+0.623	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"17mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+0.079	0		init --unit mm
+0.077	0		init --unit mm
+0.090	0		init --unit mm
+0.485	0		init --unit mm
+2.066	0		batch ../s17.7.json
+0.071	0		drawing create block q --size iso_a2
+3.802	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"17.7mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+6.109	0		batch ../s17.json
+0.173	0		drawing create block q --size iso_a2
+0.190	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"17mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+7.038	0		batch ../s17.8.json
+0.079	0		drawing create block q --size iso_a2
+7.218	0		batch ../s17.5.json
+0.070	0		drawing create block q --size iso_a2
+0.370	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"17.8mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+0.389	0		drawing edit block q --ops [{"op":"add","kind":"view","id":"v1","value":{"sheet":"s1","type":"base","orient":"iso","at":["450 mm","200 mm"]}},{"op":"add","kind":"view","id":"v2","value":{"sheet":"s1","type":"section","from":"v1","cut":{"plane":"zx","offset":"17.5mm"},"at":["150 mm","200 mm"],"label":"A"}}]
+0.184	0		drawing render block q --scale 2 --out ../../s17.png
+1.069	1	reference_unresolved	batch ../work/batch.json --pretty
+0.018	1	not_found	props set block-ext number=BLK-001-DWG name=Block without gallery, drawing views only material=6061-T6
+0.042	0		drawing delete block block-dwg
+0.041	0		drawing create block block-dwg --size iso_a2
+0.029	1	not_found	drawing edit block block-dwg --ops [{"op": "set", "id": "s1", "fields": {"scale": "2:1"}}, {"op": "add", "kind": "view", "id": "v1", "value": {"sheet": "s1", "type": "base", "orient": "front", "of": "block-ext", "at": ["145 mm", "220 mm"]}}, {"op": "add", "kind": "view", "id": "v2", "value": {"sheet": "s1", "type": "projected", "side": "top", "offset": "125 mm", "from": "v1"}}, {"op": "add", "kind
+0.030	1	invalid_param	drawing edit block block-dwg --ops [{"op":"add","kind":"view","id":"v5","value":{"sheet":"s1","type":"section","of":"block","from":"v2","cut":{"plane":"zx","offset":"17.8mm"},"at":["395 mm","345 mm"],"label":"A"}}]
+0.974	0		batch ../work/batch.json --pretty
+0.047	0		inspect block-ext
+0.270	0		batch ../work/batch.json --pretty
+0.328	0		mass block
+0.457	0		mass block-ext
+0.027	0		props set block-ext number=BLK-001-DWG name=Block without gallery, drawing views only material=6061-T6
+0.018	0		part create block-sec
+0.020	0		feature add block-sec insert --id b --of block
+0.081	0		feature add block-sec box --id cut --operation cut --target b/body --origin=-10,-10,-10 --param x=120 --param y=27.8 --param z=60
+0.018	0		props set block-sec number=BLK-001-SEC material=6061-T6
+0.394	0		drawing edit block block-dwg --ops [{"op": "set", "id": "s1", "fields": {"scale": "2:1"}}, {"op": "add", "kind": "view", "id": "v1", "value": {"sheet": "s1", "type": "base", "orient": "front", "of": "block-ext", "at": ["145 mm", "220 mm"]}}, {"op": "add", "kind": "view", "id": "v2", "value": {"sheet": "s1", "type": "projected", "side": "top", "offset": "125 mm", "from": "v1"}}, {"op": "add", "kind
+27.953	0		drawing edit block block-dwg --ops [{"op":"add","kind":"view","id":"v5","value":{"sheet":"s1","type":"base","of":"block-sec","orient":"front","at":["395 mm","345 mm"]}}]
+0.211	0		inspect block-ext
+0.237	0		drawing get block block-dwg
+0.418	1	invalid_param	drawing edit block block-dwg --ops [{"op": "add", "kind": "annotation", "value": {"type": "hole_callout", "view": "v1", "of": "body/881d3bb0eb499d9b506e5cfe5fbb96be", "at": ["10 mm", "52 mm"]}}, {"op": "add", "kind": "annotation", "value": {"type": "hole_callout", "view": "v1", "of": "body/7a67da22037d58a80e2ff430e4c47037", "at": ["20 mm", "-22 mm"]}}, {"op": "add", "kind": "annotation", "value": 
+0.210	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.177	0		interference asm
+0.318	0		export block --out ../out/block.step
+0.290	0		export cover --out ../out/cover.step
+0.933	0		render block --no-datums --section zx,offset=18mm,flip --view front --out ../work/s1.png
+7.872	0		check
+0.039	0		mass block
+0.098	0		inspect block-ext
+0.059	0		holes block-ext
+0.186	0		drawing get block block-dwg
+0.265	1	drawing_reference_not_shown	drawing edit block block-dwg --ops [{"op": "add", "kind": "annotation", "value": {"type": "hole_callout", "view": "v1", "of": "body/1d565366272c83c1642e9d3fd9da9897", "at": ["10 mm", "52 mm"]}}, {"op": "add", "kind": "annotation", "value": {"type": "hole_callout", "view": "v1", "of": "body/2a9332b76d245424f09e6968dd53774e", "at": ["20 mm", "-22 mm"]}}, {"op": "add", "kind": "annotation", "value": 
+0.338	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.086	0		inspect block-ext
+0.049	0		holes block-ext
+0.092	0		drawing get block block-dwg
+1.000	0		drawing edit block block-dwg --ops [{"op": "add", "kind": "annotation", "value": {"type": "hole_callout", "view": "v1", "of": "body/1d565366272c83c1642e9d3fd9da9897", "at": ["10 mm", "52 mm"]}}, {"op": "add", "kind": "annotation", "value": {"type": "hole_callout", "view": "v1", "of": "body/2a9332b76d245424f09e6968dd53774e", "at": ["20 mm", "-22 mm"]}}, {"op": "add", "kind": "annotation", "value": 
+0.851	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.043	0		drawing lint block block-dwg --explain dwg_untoleranced
+0.082	0		inspect block-ext
+0.040	0		holes block-ext
+0.091	0		drawing get block block-dwg
+0.136	1	drawing_reference_not_shown	drawing edit block block-dwg --ops [{"op": "remove", "id": "d1"}, {"op": "remove", "id": "d2"}, {"op": "remove", "id": "d3"}, {"op": "remove", "id": "d4"}, {"op": "remove", "id": "d5"}, {"op": "remove", "id": "d6"}, {"op": "remove", "id": "d7"}, {"op": "remove", "id": "d8"}, {"op": "remove", "id": "d9"}, {"op": "remove", "id": "d10"}, {"op": "remove", "id": "d11"}, {"op": "remove", "id": "d12"}, {
+0.319	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.294	0		drawing edit block block-dwg --ops [{"op":"set","fields":{"general_tolerance":"ISO 2768-m"}}]
+0.044	1	not_found	drawing edit block block-dwg --ops [{"op":"set","id":"drawing","fields":{"general_tolerance":"ISO 2768-m"}}]
+0.281	0		drawing edit block block-dwg --ops [{"op":"set","kind":"drawing","fields":{"general_tolerance":"ISO 2768-m"}}]
+0.033	1	invalid_param	drawing edit block block-dwg --ops [{"op":"set","id":"s1","fields":{"general_tolerance":"ISO 2768-m"}}]
+0.092	0		inspect block-ext
+0.061	0		holes block-ext
+0.173	0		drawing get block block-dwg
+0.287	0		drawing edit block block-dwg --ops [{"op": "remove", "id": "d1"}, {"op": "remove", "id": "d2"}, {"op": "remove", "id": "d3"}, {"op": "remove", "id": "d4"}, {"op": "remove", "id": "d5"}, {"op": "remove", "id": "d6"}, {"op": "remove", "id": "d7"}, {"op": "remove", "id": "d8"}, {"op": "remove", "id": "d9"}, {"op": "remove", "id": "d10"}, {"op": "remove", "id": "d11"}, {"op": "remove", "id": "d12"}, {
+0.577	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.120	0		inspect block-ext
+0.053	0		holes block-ext
+0.129	0		drawing get block block-dwg
+0.344	0		drawing edit block block-dwg --ops [{"op": "remove", "id": "d1"}, {"op": "remove", "id": "d2"}, {"op": "remove", "id": "d3"}, {"op": "remove", "id": "d4"}, {"op": "remove", "id": "d5"}, {"op": "remove", "id": "d6"}, {"op": "remove", "id": "d7"}, {"op": "remove", "id": "d8"}, {"op": "remove", "id": "d9"}, {"op": "remove", "id": "d10"}, {"op": "remove", "id": "d11"}, {"op": "remove", "id": "d12"}, {
+0.774	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.079	0		inspect block-ext
+0.042	0		holes block-ext
+0.149	0		drawing get block block-dwg
+0.206	0		drawing edit block block-dwg --ops [{"op": "remove", "id": "d1"}, {"op": "remove", "id": "d2"}, {"op": "remove", "id": "d3"}, {"op": "remove", "id": "d4"}, {"op": "remove", "id": "d5"}, {"op": "remove", "id": "d6"}, {"op": "remove", "id": "d7"}, {"op": "remove", "id": "d8"}, {"op": "remove", "id": "d9"}, {"op": "remove", "id": "d10"}, {"op": "remove", "id": "d11"}, {"op": "remove", "id": "d12"}, {
+0.286	0		drawing render block block-dwg --scale 3 --out ../work/d.png
+0.116	0		drawing export block block-dwg --out ../out/block-drawing.pdf
+0.026	1	invalid_param	measure block
+0.207	0		render asm --no-datums --view front_bottom_right --out ../work/asmb.png
+0.335	0		init --unit mm
+1.838	0		import ../../out/block.step
+0.537	0		import ../../out/cover.step
+0.159	0		mass blk-001
+0.166	0		mass blk-001
+0.078	0		mass blk-002
+0.062	0		mass blk-002
+4.598	0		check
+4.707	0		render block --no-datums --view top --out ../work/top.png
+7.971	0		check --interference
+8.069	0		render block --no-datums --out ../work/iso.png
+8.220	0		render asm --no-datums --section yz,offset=60mm --view right --out ../work/s2.png
+0.055	0		daemon stop

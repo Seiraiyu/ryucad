@@ -1,0 +1,12 @@
+{
+  "depth": "through_all",
+  "diameter": "4.2 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "cover-nuts-sketch",
+  "targets": [
+    "sheet"
+  ],
+  "type": "hole"
+}

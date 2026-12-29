@@ -1,0 +1,86 @@
+{
+  "constraints": {},
+  "entities": {
+    "a": {
+      "m": [
+        -0.033,
+        -0.0055
+      ],
+      "type": "point"
+    },
+    "ar": {
+      "center": "o",
+      "end": "d",
+      "start": "c",
+      "type": "arc"
+    },
+    "b": {
+      "m": [
+        -0.033,
+        0.0055
+      ],
+      "type": "point"
+    },
+    "c": {
+      "m": [
+        -0.039,
+        0.0055
+      ],
+      "type": "point"
+    },
+    "d": {
+      "m": [
+        -0.039,
+        -0.0055
+      ],
+      "type": "point"
+    },
+    "h": {
+      "center": "o",
+      "r_m": 0.0025,
+      "type": "circle"
+    },
+    "l1": {
+      "end": "a",
+      "start": "d",
+      "type": "line"
+    },
+    "l2": {
+      "end": "b",
+      "start": "a",
+      "type": "line"
+    },
+    "l3": {
+      "end": "c",
+      "start": "b",
+      "type": "line"
+    },
+    "o": {
+      "m": [
+        -0.039,
+        0
+      ],
+      "type": "point"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "0 mm",
+      "0 mm",
+      "6 mm"
+    ],
+    "x": [
+      1,
+      0,
+      0
+    ],
+    "z": [
+      0,
+      0,
+      1
+    ]
+  },
+  "type": "sketch"
+}

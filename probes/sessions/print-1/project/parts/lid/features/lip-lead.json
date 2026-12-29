@@ -1,0 +1,49 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "d": "0.4 mm",
+      "edges": [
+        {
+          "feature": "shell",
+          "name": "69e5d67a843231cd38d9c30a50661903"
+        },
+        {
+          "feature": "shell",
+          "name": "2b537692efc231536e66ea82f1835c43"
+        },
+        {
+          "feature": "shell",
+          "name": "033c4b6322da6d27ee6b3f31706a7bb3"
+        },
+        {
+          "feature": "shell",
+          "name": "ba19586f1fbd4cd38148181e80ecdca7"
+        },
+        {
+          "feature": "shell",
+          "name": "6da5a09c3f9f5ffbdd584b8399a895bc"
+        },
+        {
+          "feature": "shell",
+          "name": "2e1d5a75b191e55461647fbc89c2a737"
+        },
+        {
+          "feature": "shell",
+          "name": "62a08884e68fe099a69a9be8add81c32"
+        },
+        {
+          "feature": "shell",
+          "name": "4aaa51f4378fca00c02cb98a185b6fb7"
+        },
+        {
+          "feature": "shell",
+          "name": "cc821110bd740c1f88ab4d0ee08893ec"
+        }
+      ],
+      "form": "equal"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "chamfer"
+}

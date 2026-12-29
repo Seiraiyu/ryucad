@@ -1,0 +1,221 @@
+seconds	exit	code	command
+0.172	0		init --unit mm
+0.029	0		--help
+0.020	0		feature add --help
+0.021	0		batch --help
+0.030	0		sketch edit --help
+0.013	0		check --help
+0.024	0		render --help
+0.042	0		export --help
+0.028	0		inspect --help
+0.025	0		--help
+0.024	0		batch --help
+0.025	0		feature add --help
+0.099	0		feature types
+0.012	0		--print-request feature add body sketch --id s --origin 0,0,1.6 --z 1,0,0 --x 0,1,0
+0.013	0		--print-request sketch edit body s [{"op":"add","type":"point","id":"a","at":[0,0]}]
+0.012	0		--print-request feature add body extrude --id e --sketch s --length 6 --operation cut --target base
+0.013	0		--print-request feature add body extrude --id e --sketch s --extent symmetric --length 6 --operation join --target base
+0.013	0		--print-request feature add body fillet --id f --radius 3 --edge body/base/abc
+0.013	0		--print-request feature add body cylinder --id c --radius 3 --param height=4 --origin 0,0,1 --z 0,0,-1 --operation cut --target base
+0.012	0		--print-request feature add body pattern --id p --seed c --form circular --axis z --count 4 --angle 360
+0.012	0		--print-request feature add asm instance --id body --of body --fixed
+0.012	0		--print-request feature add asm mate --id m --form fastened --a asm/body --b asm/lid
+0.013	0		--print-request part create --assembly asm
+0.012	0		docs ops
+0.012	0		assembly --help
+0.011	0		measure --help
+0.012	0		clearance --help
+0.013	0		mesh --help
+0.033	0		batch ../batch.json
+0.029	0		inspect body
+2.495	0		batch ../batch.json
+0.067	0		inspect body
+0.065	0		inspect body
+0.084	0		inspect body
+0.112	0		batch ../batch.json
+0.037	0		batch ../batch.json
+0.022	0		inspect body
+0.431	0		batch ../batch.json
+0.068	0		inspect body
+0.065	0		inspect body
+0.066	0		inspect body
+0.090	0		batch ../batch.json
+0.045	0		batch ../batch.json
+0.021	0		inspect body
+0.392	0		batch ../batch.json
+0.095	0		inspect body
+0.067	0		inspect body
+0.071	0		inspect body
+0.134	0		batch ../batch.json
+0.043	0		batch ../batch.json
+0.021	0		inspect body
+0.435	0		batch ../batch.json
+0.071	0		inspect body
+0.065	0		inspect body
+0.066	0		inspect body
+0.116	0		batch ../batch.json
+0.040	0		batch ../batch.json
+0.021	0		inspect body
+0.426	0		batch ../batch.json
+0.068	0		inspect body
+0.064	0		inspect body
+0.070	0		inspect body
+0.153	0		batch ../batch.json
+0.031	0		batch ../batch.json
+0.020	0		inspect lid
+3.972	0		batch ../batch.json
+0.117	0		inspect lid
+0.108	0		inspect lid
+0.195	0		batch ../batch.json
+0.058	0		batch ../batch.json
+0.050	0		batch ../batch.json
+0.027	0		batch ../batch.json
+0.097	0		batch ../batch.json
+0.030	0		batch ../batch.json
+0.018	0		part create --assembly housing
+0.041	0		batch ../batch.json
+0.019	0		part create --assembly fit-check
+0.036	0		batch ../batch.json
+0.147	0		interference housing
+0.218	0		interference fit-check
+6.846	0		clearance fit-check --below 1mm
+10.124	0		check
+1.086	0		mass body
+1.254	0		mass lid
+0.282	0		render --size 1100x800 body --out ../r/b1.png
+0.441	0		render --size 1100x800 lid --view iso --out ../r/l1.png
+0.018	1	view_not_found	render --size 1100x800 lid --view bottom_front_left --out ../r/l2.png
+0.279	0		render --size 1100x800 housing --out ../r/h1.png
+0.720	0		render --size 1100x800 --no-datums fit-check --section zx --out ../r/s1.png
+1.007	0		render --size 1100x800 --no-datums fit-check --section yz,offset=18mm --view right --out ../r/s2.png
+1.231	0		render --size 1100x800 --no-datums fit-check --section yz,offset=18mm,flip --view left --out ../r/s3.png
+1.488	0		render --size 1100x800 --no-datums housing --view front_top_right --out ../r/h2.png
+1.489	1	view_not_found	render --size 1100x800 --no-datums housing --view bottom_back_left --out ../r/h3.png
+0.261	0		render --size 1200x900 --no-datums lid --view front_bottom_left --out ../r/l2.png
+0.395	0		render --size 1200x900 --no-datums lid --view bottom --out ../r/l3.png
+0.491	0		render --size 1200x900 --no-datums body --view top --out ../r/b2.png
+0.824	0		render --size 1200x900 --no-datums housing --view front_bottom_left --out ../r/h3.png
+1.006	0		render --size 1200x900 --no-datums fit-check --section zx --view front --out ../r/s4.png
+0.012	0		render --help
+0.109	0		batch ../batch.json
+0.102	0		batch ../batch.json
+0.041	0		inspect lid
+0.074	0		inspect body
+0.032	1	reference_unresolved	batch ../batch.json
+0.033	1	reference_unresolved	batch ../batch.json
+0.067	0		batch ../batch-body.json
+0.103	0		batch ../batch-lid.json
+0.022	0		inspect body
+0.020	0		inspect lid
+0.399	0		batch ../batch-body.json
+1.592	0		batch ../batch-lid.json
+0.675	0		inspect body
+0.114	0		inspect lid
+0.065	0		inspect body
+0.071	0		inspect body
+0.113	0		inspect lid
+0.067	0		inspect body
+0.119	0		inspect lid
+0.104	0		inspect lid
+0.212	0		batch ../batch-body.json
+0.581	0		batch ../batch-lid.json
+0.018	0		feature list lid
+0.056	0		part create --assembly up1
+0.168	0		feature add up1 instance --id body --of body --fixed
+0.341	0		feature add up1 instance --id lid --of lid --origin 0,0,1
+0.019	0		part create --assembly up2
+0.022	0		feature add up2 instance --id body --of body --fixed
+0.021	0		feature add up2 instance --id lid --of lid --origin 0,0,2
+0.017	0		part create --assembly up3
+0.022	0		feature add up3 instance --id body --of body --fixed
+0.982	0		feature add up3 instance --id lid --of lid --origin 0,0,3
+0.021	0		part create --assembly up4
+0.290	0		feature add up4 instance --id body --of body --fixed
+0.068	0		feature add up4 instance --id lid --of lid --origin 0,0,4
+0.017	0		part create --assembly up6
+0.029	0		feature add up6 instance --id body --of body --fixed
+0.027	0		feature add up6 instance --id lid --of lid --origin 0,0,6
+0.757	0		part create --assembly up9
+0.021	0		feature add up9 instance --id body --of body --fixed
+0.092	0		feature add up9 instance --id lid --of lid --origin 0,0,9
+0.020	0		part create --assembly tilt
+0.020	0		feature add tilt instance --id body --of body --fixed
+0.024	0		feature add tilt instance --id cell --of ref-battery --origin=0.442503658943,0,3.98056028105 --z=-0.15643446504,0,0.987688340595 --x=0.987688340595,0,0.15643446504
+0.157	0		interference up2
+0.285	0		interference up3
+0.429	0		interference tilt
+0.522	0		interference up6
+0.541	0		interference up9
+0.664	0		interference up1
+0.747	0		interference up4
+0.256	0		export lid --out ../out/lid.stl --chord 0.01mm
+10.812	0		check
+10.915	0		export housing --out ../out/housing-assembly.step
+10.975	0		export lid --out ../out/lid.step
+11.083	0		export body --out ../out/body.stl --chord 0.01mm
+11.119	0		export body --out ../out/body.step
+11.241	0		interference housing
+11.432	0		interference fit-check
+11.571	0		clearance housing
+0.012	2	usage	render --size 1200x900 --no-datums fit-check --section zx --eye 0.0,0.2,0.05 --target 0,0,0.012 --out ../r/f3.png
+0.608	0		render --size 1200x900 --no-datums housing --out ../r/f1.png
+0.847	0		render --size 1200x900 --no-datums lid --view front_bottom_right --out ../r/f2.png
+0.137	0		render --size 1200x900 --no-datums fit-check --section zx --eye=0.01,-0.13,0.03 --target=0,0,0.012 --up=0,0,1 --out ../r/f3.png
+0.177	0		render --size 1200x900 --no-datums fit-check --section zx,flip --eye=0.01,-0.13,0.03 --target=0,0,0.012 --up=0,0,1 --out ../r/f4.png
+0.080	0		batch ../batch-body.json
+0.021	0		inspect body
+1.365	0		batch ../batch-body.json
+0.076	0		inspect body
+0.061	0		inspect body
+0.069	0		inspect body
+0.071	0		inspect body
+0.224	0		batch ../batch-body.json
+0.029	0		batch ../batch-ref-board.json
+0.026	0		batch ../batch-ref-parts.json
+0.025	0		batch ../batch-ref-battery.json
+0.018	1	duplicate_id	part create --assembly housing
+0.024	0		batch ../batch-housing.json
+0.017	1	duplicate_id	part create --assembly fit-check
+0.024	0		batch ../batch-fit-check.json
+10.550	0		check
+10.600	0		export lid --out ../out/lid.step
+10.710	0		export housing --out ../out/housing-assembly.step
+10.802	0		export body --out ../out/body.step
+10.958	0		interference fit-check
+11.269	0		render --size 1200x900 --no-datums fit-check --section zx --eye=10,120,30 --target=0,0,12 --up=0,0,1 --out ../r/f4.png
+11.380	0		export body --out ../out/body.stl --chord 0.01mm
+11.379	0		export lid --out ../out/lid.stl --chord 0.01mm
+11.567	0		render --size 1200x900 --no-datums fit-check --section zx,flip --eye=10,-120,30 --target=0,0,12 --up=0,0,1 --out ../r/f3.png
+11.575	0		interference housing
+0.051	0		part create --assembly up1
+0.164	0		feature add up1 instance --id body --of body --fixed
+0.313	0		feature add up1 instance --id lid --of lid --origin 0,0,1
+0.019	0		part create --assembly up2
+0.023	0		feature add up2 instance --id body --of body --fixed
+0.020	0		feature add up2 instance --id lid --of lid --origin 0,0,2
+0.018	0		part create --assembly up3
+0.021	0		feature add up3 instance --id body --of body --fixed
+0.023	0		feature add up3 instance --id lid --of lid --origin 0,0,3
+0.018	0		part create --assembly up4
+0.030	0		feature add up4 instance --id body --of body --fixed
+0.022	0		feature add up4 instance --id lid --of lid --origin 0,0,4
+0.018	0		part create --assembly up6
+0.027	0		feature add up6 instance --id body --of body --fixed
+0.020	0		feature add up6 instance --id lid --of lid --origin 0,0,6
+0.017	0		part create --assembly up9
+0.020	0		feature add up9 instance --id body --of body --fixed
+0.021	0		feature add up9 instance --id lid --of lid --origin 0,0,9
+0.018	0		part create --assembly tilt
+0.020	0		feature add tilt instance --id body --of body --fixed
+0.022	0		feature add tilt instance --id cell --of ref-battery --origin=0.442503658943,0,3.98056028105 --z=-0.15643446504,0,0.987688340595 --x=0.987688340595,0,0.15643446504
+0.170	0		interference up3
+0.274	0		interference up2
+0.362	0		interference up6
+0.465	0		interference up4
+0.500	0		interference up9
+0.615	0		interference up1
+0.763	0		interference tilt
+0.025	0		check-format
+0.013	0		daemon stop
+0.037	0		daemon stop

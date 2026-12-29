@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "7.6 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "pocket-r0-sk",
+  "targets": [
+    "shell"
+  ],
+  "type": "extrude"
+}

@@ -1,0 +1,10 @@
+{
+  "extent": {
+    "length": "32 mm",
+    "type": "blind"
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "sketch": "plan",
+  "type": "extrude"
+}

@@ -1,0 +1,9 @@
+{
+  "format": 1,
+  "kind": "ryucad.materials",
+  "materials": {
+    "6061-T6": {
+      "density": "2.70 g/cm^3"
+    }
+  }
+}

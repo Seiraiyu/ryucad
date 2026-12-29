@@ -1,0 +1,113 @@
+{
+  "constraints": {},
+  "entities": {
+    "u0a": {
+      "center": "u0o",
+      "end": "u0e",
+      "start": "u0s",
+      "type": "arc"
+    },
+    "u0e": {
+      "m": [
+        -0.00375,
+        0.0137
+      ],
+      "type": "point"
+    },
+    "u0l": {
+      "end": "u1s",
+      "start": "u0e",
+      "type": "line"
+    },
+    "u0o": {
+      "m": [
+        -0.00375,
+        0.0147
+      ],
+      "type": "point"
+    },
+    "u0s": {
+      "m": [
+        -0.00475,
+        0.0147
+      ],
+      "type": "point"
+    },
+    "u1a": {
+      "center": "u1o",
+      "end": "u1e",
+      "start": "u1s",
+      "type": "arc"
+    },
+    "u1e": {
+      "m": [
+        0.00475,
+        0.0147
+      ],
+      "type": "point"
+    },
+    "u1l": {
+      "end": "u2",
+      "start": "u1e",
+      "type": "line"
+    },
+    "u1o": {
+      "m": [
+        0.00375,
+        0.0147
+      ],
+      "type": "point"
+    },
+    "u1s": {
+      "m": [
+        0.00375,
+        0.0137
+      ],
+      "type": "point"
+    },
+    "u2": {
+      "m": [
+        0.00475,
+        0.0184
+      ],
+      "type": "point"
+    },
+    "u2l": {
+      "end": "u3",
+      "start": "u2",
+      "type": "line"
+    },
+    "u3": {
+      "m": [
+        -0.00475,
+        0.0184
+      ],
+      "type": "point"
+    },
+    "u3l": {
+      "end": "u0s",
+      "start": "u3",
+      "type": "line"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "29.4 mm",
+      "0 mm",
+      "0 mm"
+    ],
+    "x": [
+      0,
+      1,
+      0
+    ],
+    "z": [
+      1,
+      0,
+      0
+    ]
+  },
+  "type": "sketch"
+}

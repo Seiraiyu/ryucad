@@ -1,0 +1,19 @@
+{
+  "features": [
+    "block",
+    "cover",
+    "ref-motor",
+    "ref-driver",
+    "ref-cable"
+  ],
+  "format": 3,
+  "items": {
+    "block": 1,
+    "cover": 2,
+    "ref-cable": 5,
+    "ref-driver": 4,
+    "ref-motor": 3
+  },
+  "kind": "ryucad.part",
+  "part_kind": "assembly"
+}

@@ -1,0 +1,37 @@
+{
+  "depth": "through_all",
+  "diameter": "3.4 mm",
+  "form": "simple",
+  "format": 26,
+  "kind": "ryucad.feature",
+  "places": {
+    "a": {
+      "at": {
+        "feature": "motor-a"
+      },
+      "direction": "y"
+    },
+    "b": {
+      "at": {
+        "feature": "motor-b"
+      },
+      "direction": "y"
+    },
+    "c": {
+      "at": {
+        "feature": "motor-c"
+      },
+      "direction": "y"
+    },
+    "d": {
+      "at": {
+        "feature": "motor-d"
+      },
+      "direction": "y"
+    }
+  },
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

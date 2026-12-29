@@ -1,0 +1,25 @@
+{
+  "features": [
+    "floor-outline",
+    "sheet",
+    "ends",
+    "back",
+    "seal-right-outline",
+    "seal-right",
+    "seal-left-outline",
+    "seal-left",
+    "tab-gaps",
+    "tabs",
+    "nuts-floor-at",
+    "nuts-floor",
+    "nuts-right-at",
+    "nuts-right",
+    "nuts-left-at",
+    "nuts-left",
+    "wall-holes-at",
+    "wall-holes",
+    "tab-corners"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

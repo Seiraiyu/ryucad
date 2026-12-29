@@ -1,0 +1,17 @@
+{
+  "features": [
+    "body",
+    "lid",
+    "board",
+    "battery"
+  ],
+  "format": 3,
+  "items": {
+    "housing-body": 1,
+    "housing-lid": 2,
+    "ref-battery": 4,
+    "ref-board": 3
+  },
+  "kind": "ryucad.part",
+  "part_kind": "assembly"
+}

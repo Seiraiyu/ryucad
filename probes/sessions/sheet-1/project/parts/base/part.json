@@ -1,0 +1,30 @@
+{
+  "features": [
+    "outline",
+    "sheet",
+    "back",
+    "right",
+    "left",
+    "right-tab-sketch",
+    "right-tab",
+    "right-corner-sketch",
+    "right-corner",
+    "left-tab-sketch",
+    "left-tab",
+    "left-corner-sketch",
+    "left-corner",
+    "board-nuts-sketch",
+    "board-nuts",
+    "cover-nuts-sketch",
+    "cover-nuts",
+    "wall-holes-sketch",
+    "wall-holes",
+    "cable-sketch",
+    "cable",
+    "usb-c-sketch",
+    "usb-c",
+    "round-3"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

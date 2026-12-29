@@ -1,0 +1,16 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "edges": [
+        {
+          "feature": "outer",
+          "name": "89abfa674e20be978ca004ae19ccc7d4"
+        }
+      ],
+      "radius": "0.3 mm"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "fillet"
+}
