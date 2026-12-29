@@ -16,6 +16,7 @@ pub mod content;
 pub mod diff;
 pub mod package;
 pub mod release;
+pub mod rules;
 pub mod where_used;
 
 use crate::conn::{BLOCKS, CLASSES, DESIGNS, RAILS};
@@ -300,6 +301,15 @@ impl Product for crate::Eda {
             ryupdm::product::PartKind::Board => content::board_hash(src, part),
             _ => content::hash(src, part),
         }
+    }
+
+    /// By the rule of the ryueda version the record names ([`rules`]).
+    fn judged(
+        src: &dyn Source,
+        part: &Id,
+        record: &ryupdm::record::Release,
+    ) -> Result<ryupdm::product::Judged> {
+        rules::judged(src, part, record)
     }
 
     /// A library component's `name` (its `value`), `description` and
