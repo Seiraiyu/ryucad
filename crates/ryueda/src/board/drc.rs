@@ -7576,7 +7576,12 @@ const RULES: [Rule; 57] = [
             c.shapes,
         )
     },
-    |c| named(super::ends::antennae(c.shapes, c.board, &c.scope), c.shapes),
+    |c| {
+        named(
+            super::ends::antennae(c.shapes, &c.conn.copper, c.board, &c.scope),
+            c.shapes,
+        )
+    },
     |c| {
         named(
             super::angle::acute_joins(c.shapes, c.board, c.rules, &c.scope),
