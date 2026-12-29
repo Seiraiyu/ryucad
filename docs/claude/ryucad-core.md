@@ -13,8 +13,8 @@ The design is document 24 in the Coxswain planning project `ryucad-ryukei`.
 
 - **The rule.** `feature.add` and `feature.edit` write what they are given even if it doesn't build, and answer a `feature_failed` warning (`part`, `feature`, `error`, `message`: `rebuild::failed_warning`, `batch`'s own) for the feature written whenever it fails, and for any other of the part that built before the write. A mate `mate_failing` already names isn't said twice. No refusal: agents pass through broken states between two edits.
 - **In a batch** the ops say nothing; its closing rebuild says it once, and `rebuild: false` stays silent.
-- **What it costs.** The part is rebuilt after the write, which the next read reuses (an edit of a part with a current sketch, or of a cut, already did). The part as it was is rebuilt only when some other feature than the one written fails, over the session's results.
-- **Not covered.** `sketch.edit`, `param.set`, `feature.move` and `feature.delete` don't warn.
+- **What it costs.** The answer waits for the part's rebuild, which the next read reuses, so an edit and then a read cost what they did (an edit of a part with a current sketch, or of a cut, already rebuilt). Several edits in a row with no read between now pay a rebuild each, and the daemon's other clients wait meanwhile: on a plate with 300 cuts, editing the plate went from 7 ms to 25.6 s, and an unrelated box in that part from 6 to 284 ms. A `batch` pays once. The part as it was is rebuilt only when some other feature than the one written fails, over the session's results.
+- **Not covered.** `sketch.edit`, `param.set`, `feature.move` and `feature.delete` don't warn, nor `components.update`, which drops its edit's warnings. Parts that insert the edited one aren't looked at, and an assembly placing it is only for its mates (`mate_failing`).
 
 ## Windows: Defender and unsigned binaries (decided in release sign.A)
 
