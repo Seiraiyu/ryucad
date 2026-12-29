@@ -2560,6 +2560,33 @@ pub struct Rules {
     pub roles: std::sync::Arc<super::topology::Roles>,
 }
 
+/// What binds copper to a creepage (ryueda 27.A): its own level's, and the
+/// sides it is on of each pair rule that sets one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CreepageSides {
+    pub level: bool,
+    /// By pair rule: whether its `scope` holds it, and its `scope2`.
+    pub first: Vec<bool>,
+    pub second: Vec<bool>,
+}
+
+impl CreepageSides {
+    /// Whether [`Rules::creepage_of`] gives these two a creepage.
+    pub fn binds(&self, o: &CreepageSides) -> bool {
+        let across = |a: &[bool], b: &[bool]| a.iter().zip(b).any(|(x, y)| *x && *y);
+        self.level || o.level || across(&self.first, &o.second) || across(&self.second, &o.first)
+    }
+
+    /// Takes in another's: what binds either.
+    pub fn join(&mut self, o: &CreepageSides) {
+        self.level |= o.level;
+        for (a, b) in [(&mut self.first, &o.first), (&mut self.second, &o.second)] {
+            a.resize(a.len().max(b.len()), false);
+            a.iter_mut().zip(b).for_each(|(x, y)| *x |= y);
+        }
+    }
+}
+
 /// The names of `n` copper layers by position.
 fn positions(n: usize) -> Vec<String> {
     (0..n)
@@ -4254,6 +4281,45 @@ impl Rules {
                         .as_ref()
                         .is_some_and(|s2| r.scope.matches(s) || s2.matches(s))
             })
+    }
+
+    /// Whether a creepage could bind copper of these kinds on a layer,
+    /// whatever its nets, parts and rooms: a query nothing else is known
+    /// for answers `false` only where it is for every such object.
+    pub fn creepage_possible(&self, kinds: &BTreeSet<crate::query::Kind>, layer: &str) -> bool {
+        use crate::query::{Kind, Query, Subject};
+        let may = |q: &Query| {
+            kinds.iter().any(|&k| {
+                // A drill's styles are its via's: not judged by its kind.
+                k == Kind::Hole
+                    || q.eval(&Subject {
+                        kind: Some(k),
+                        layer: Some(layer),
+                        ..Subject::default()
+                    }) != Some(false)
+            })
+        };
+        std::iter::once(&self.file.defaults)
+            .chain(self.file.classes.values())
+            .any(|s| s.creepage_nm.is_some())
+            || (self.order.iter())
+                .filter(|(_, r)| r.set.creepage_nm.is_some())
+                .any(|(_, r)| may(&r.scope) && r.scope2.as_ref().is_none_or(may))
+    }
+
+    /// What of an object binds it to a creepage (ryueda 27.A).
+    pub fn creepage_sides(&self, s: &crate::query::Subject) -> CreepageSides {
+        let (first, second) = self
+            .order
+            .iter()
+            .filter(|(_, r)| r.set.creepage_nm.is_some())
+            .filter_map(|(_, r)| Some((r.scope.matches(s), r.scope2.as_ref()?.matches(s))))
+            .unzip();
+        CreepageSides {
+            level: self.level_of(s, |x| x.creepage_nm).is_some(),
+            first,
+            second,
+        }
     }
 
     /// The longest creepage any rule asks (ryueda 16.F).
