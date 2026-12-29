@@ -22,8 +22,9 @@ def run(project, part, solid=None, fixed=()):
     for i, (bend, a, b, q, h, mould) in enumerate(strips):
         for side in (1, -1):
             best = (math.inf, None)
+            L = math.dist(a, b); skip = min(4 * t, L / 4)  # a corner's relief notch beside a bend's end isn't the flange
             for k in range(1, 40):
-                p = [a[j] + (b[j] - a[j]) * k / 40 + side * h * q[j] for j in (0, 1)]; w = [side * c for c in q]
+                p = [a[j] + (b[j] - a[j]) * (skip + (L - 2 * skip) * k / 40) / L + side * h * q[j] for j in (0, 1)]; w = [side * c for c in q]
                 for kind, segs in [("edge", outline)] + [(o[0], [line(o, 1), line(o, -1)]) for j, o in enumerate(strips) if j != i]:
                     for c, d in segs:
                         x = ray(p, w, c, d)

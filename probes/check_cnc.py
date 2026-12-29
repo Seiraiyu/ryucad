@@ -1,8 +1,9 @@
-import functools, math, sys, os, shutil, tempfile
+import functools, math, re, sys, os, shutil, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from common import *
 def run(project, part):
     out = []; F = lambda *a: out.append(finding(part, *a))
+    drilled = ask(project, "holes", part)["holes"]; bored = {h["feature"] for h in drilled}
     for s in solids(project, part):
         conc = s.sharp_concave(); at = {}
         for e in conc:
@@ -19,12 +20,12 @@ def run(project, part):
         for n, f in s.faces.items():
             q = f["surface"]
             if q["type"] != "cylinder" or not f["reversed"]: continue
-            if any(n == c[0] for c in s.full_cylinders()): continue
+            if any(n == c[0] for c in s.full_cylinders()) or f["origin"].get("feature") in bored: continue  # a hole cut into by another is still a hole
             ax = q["frame"]["z"]; hs = [dot(p, ax) for p in s.corners(n)]
             if not hs: continue
             depth = max(hs) - min(hs); r = q["radius"] * 1e3
             F("inner_corner_radius", [n, f["origin"].get("feature")], r, {"jlccnc": .5 if depth <= 3 else depth / 10 + .5, "generic": depth / 5})
-    for h in ask(project, "holes", part)["holes"]:
+    for h in drilled:
         d = h["sizes"].get("drill") or h["sizes"].get("diameter") or {}
         D = 1e3 * num(d); depth = h["depth"]; e = [h.get("ref") or h.get("hole")]
         if not D: continue
@@ -34,7 +35,7 @@ def run(project, part):
         F("hole_depth_ratio", e, 1e3 * L / D if L else None, {"generic": ("max", 10.0)})
         if L and "118DEG" not in h["spec"] and "DEG" not in h["spec"] and "THRU" not in h["spec"]: out.append({"part": part, "check": "hole_bottom_angle", "entities": e, "value": 180.0, "limits": {}, "verdict": {"info": "fault"}})
         t = depth.get("thread") if isinstance(depth, dict) else None
-        if t: F("thread_depth", e, 1e3 * t / D, {"jlccnc": ("max", 3.0), "generic": ("max", 3.0)})
+        if t: F("thread_depth", e, 1e3 * t / nominal(h, D), {"jlccnc": ("max", 3.0), "generic": ("max", 3.0)})
     # Narrow gaps: ryucad's own certified pairs, asked at the smallest tool.
     for f in close_pairs(project, part):
         if f["kind"] == "gap": F("slot_width", f["faces"], 1e3 * f["distance_m"], {"jlccnc": 2.0})
@@ -50,6 +51,9 @@ def pairs_of(project, limit):
         ask(p, "config", "set", "check.thin_wall", limit); a = call(p, "check", "--no-daemon")
         r = a["result"] if a["ok"] else a["error"]["details"]["report"]
         return r["findings"]
+def nominal(h, drill):
+    """A metric thread's nominal size, from its designation."""
+    m = re.match(r"M([\d.]+)", h["spec"]); return float(m[1]) if m else drill
 def num(d):
     if isinstance(d, (int, float)): return d
     for k in ("m", "nominal_m", "value_m", "diameter_m"):

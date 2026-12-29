@@ -16,4 +16,4 @@ for part in sys.argv[3:]:
         print(f"{os.path.basename(project)}/{part} {process} {c}: {len(g)} measured, {len(bad)} at fault, {len(say)} cannot say" + (f"; values {sorted(set(round(f['value'],3) for f in bad))[:8]}; e.g. {json.dumps(bad[0])[:330]}" if bad else ""))
     out += fs
     print(f"  ({part}: {time.time()-t:.1f} s)")
-json.dump(out, open(f"/tmp/mfg/judged-{os.path.basename(project)}-{process}.json", "w"), indent=1)
+json.dump(out, open(f"/home/stonelyd/.coxswain/worktrees/01MAZNB44E11W96EWQF05KMGM0/scratch/mfg/judged-{os.path.basename(project)}-{process}.json", "w"), indent=1)
