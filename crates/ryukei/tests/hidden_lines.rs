@@ -740,3 +740,131 @@ fn the_slow_revolutions_draw_or_refuse() {
         eprintln!("race {i}: drawn, {} units", w.spent());
     }
 }
+
+/// A 40 × 20 × 20 mm block with a hole from its top and one from its
+/// end, each with a 118° point: #2284's part with `r1` and `r2` 2.1 mm
+/// and the second hole's axis `off` to one side of the first's.
+fn crossed_holes(r1: f64, r2: f64, off: f64) -> Body {
+    use ryukei::geom::{Axis, Curve2, Line2, Point2};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, revolve};
+    let drill = |key: u128, at: Point3, out: Vector3, x: Vector3, r: f64, deep: f64| {
+        let tip = r / ryukei::math::tan(59f64.to_radians());
+        let corners = [
+            Point2::new(0.0, 0.001),
+            Point2::new(0.0, -deep - tip),
+            Point2::new(r, -deep),
+            Point2::new(r, 0.001),
+        ];
+        let segments = (0..4)
+            .map(|i| {
+                let (a, b) = (corners[i], corners[(i + 1) % 4]);
+                Segment {
+                    key: SegmentKey(i as u128 + 1),
+                    curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+                    t0: 0.0,
+                    t1: a.distance(b),
+                }
+            })
+            .collect();
+        let profile = ValidProfile::new(Profile {
+            frame: Frame::new(at, x.cross(out), x).unwrap(),
+            loops: vec![Loop {
+                key: LoopKey(1),
+                segments,
+            }],
+        })
+        .unwrap();
+        revolve(OpKey(key), &profile, Axis::new(at, out).unwrap(), 0.0, TAU)
+            .unwrap()
+            .0
+    };
+    let (x, y, z) = (
+        Vector3::new(1.0, 0.0, 0.0),
+        Vector3::new(0.0, 1.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+    );
+    let first = drill(0x2284, Point3::new(0.02, 0.01, 0.02), z, x, r1, 0.009);
+    let end = Point3::new(0.04, 0.01 + off, 0.0105);
+    let second = drill(0x2285, end, x, y, r2, 0.03);
+    let block = primitive::block(OpKey(0x2286), 0.04, 0.02, 0.02, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    [first, second]
+        .iter()
+        .enumerate()
+        .fold(block, |b, (i, tool)| {
+            let tool = Tool {
+                key: ToolKey(1),
+                body: tool,
+                place: Rigid::IDENTITY,
+            };
+            let key = OpKey(0x2287 + i as u128);
+            boolean(key, BooleanOp::Subtract, &b, &[tool]).unwrap().0
+        })
+}
+
+/// #2284: seen along a hole another hole crosses, the edges where they
+/// meet lie on the hole's own circle, and on each other. The subdivision
+/// spent its budget on every such pair (68 s for the view along the
+/// second hole, two of its pieces undecided; 16 undecided along the
+/// first). Every piece is decided, for little work, as the mesh says,
+/// and each hole's mouth is seen all round.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: the mesh oracle")]
+fn views_along_crossed_holes_decide_every_piece_at_once() {
+    let r1 = 0.0021;
+    // The issue's; its second hole 4 mm; its axis aside; a small hole
+    // grazing the big one's side, whose edge's image turns back in a
+    // hairpin thinner than the tolerance; and one off the first's.
+    for (r2, off) in [
+        (r1, 0.0),
+        (0.002, 0.0),
+        (r1, 0.0005),
+        (0.0015, 0.0013),
+        (0.001, 0.0011),
+        (r1, 0.002),
+    ] {
+        let body = crossed_holes(r1, r2, off);
+        let placed = [at(&body)];
+        for (t, mouth) in [
+            (Vector3::new(0.0, 0.0, 1.0), Some(r1)),
+            (Vector3::new(1.0, 0.0, 0.0), Some(r2)),
+            (Vector3::new(0.0, -1.0, 0.0), None),
+        ] {
+            let v = look(t);
+            let work = Work::unlimited();
+            let p = view_with(&placed, &v, &ViewOptions::default(), &work).unwrap();
+            // (Halving the pairs it gave up on took 2,385 for the first.)
+            assert!(work.spent() < 2_000, "{r2} {off} {t:?}: {}", work.spent());
+            for q in &p.pieces {
+                assert_ne!(
+                    q.visibility,
+                    Visibility::Uncertain,
+                    "{r2} {off} {t:?}: {q:?}"
+                );
+            }
+            let bodies = placed_bodies(&placed);
+            let o = Oracle::new(&bodies, &v, size(&bodies) * 1e-3).unwrap();
+            let j = judge(&p, &bodies, &o);
+            assert!(j.wrong.is_empty(), "{r2} {off} {t:?}: {:?}", j.wrong);
+            // The mouth: the one circle on the block's near side.
+            if let Some(r) = mouth {
+                let depth = if t.z > 0.0 { 0.02 } else { 0.04 };
+                let seen: f64 = p
+                    .pieces
+                    .iter()
+                    .filter(|q| q.depth[0] > depth - 1e-6 && q.visibility == Visibility::Visible)
+                    .filter_map(|q| match q.source {
+                        Source::Edge { edge, .. } => {
+                            let c = body.edge(edge).and_then(|e| body.curve(e.curve));
+                            matches!(c, Some(Curve::Circle(_)))
+                                .then(|| q.image.range[1] - q.image.range[0])
+                        }
+                        Source::Silhouette { .. } => None,
+                    })
+                    .sum();
+                assert!((seen - TAU).abs() < 1e-9, "{r2} {off} {t:?} {r}: {seen}");
+            }
+        }
+    }
+}
