@@ -13,7 +13,7 @@
 //! seeds are pinned, so the floor measures regressions, and no case may
 //! refuse `Topology(Inconsistent)`.
 //!
-//! All 120 cases run in the gate, the seeds side by side (ryukei 38.E,
+//! All 120 cases run in the gate, side by side (ryukei 38.E,
 //! #2073: until refusals stopped repeating work, 17 cases ran only on
 //! bars.yml). Each has a bound in work units, [`MOST_UNITS`], so a case
 //! that turns slow fails the gate and names itself.
@@ -22,7 +22,6 @@
 //! with its end-to-end case (their regular part's offset crosses
 //! itself). Release only: its own step in full.yml.
 
-use rayon::prelude::*;
 use ryukei::Error;
 use ryukei::check::{check, check_intersections};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
@@ -30,8 +29,9 @@ use ryukei::name::OpKey;
 use ryukei::offset::{OffsetSpec, offset_body, offset_body_with};
 use ryukei::topo::Body;
 use ryukei::work::Work;
-use ryukei_testkit::folds::{elliptic_prism, fold_prism};
+use ryukei_testkit::folds::{FoldPrism, elliptic_prism, fold_prism};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 const SEEDS: u64 = 24;
@@ -60,56 +60,101 @@ struct Case {
     fraction: f64,
     units: u64,
     seconds: f64,
-    refused: Option<Error>,
+    /// The volume built, its body checked.
+    got: Result<f64, Error>,
 }
 
-/// Seed `seed`'s cases, each built body checked, its volume against the
-/// eroded section's and falling as the distance grows.
-fn cases(seed: u64) -> Vec<Case> {
-    let mut out = Vec::new();
-    let p = fold_prism(OpKey(0xf0), seed, H).expect("a star prism");
-    if p.min_radius >= p.inradius {
-        println!("seed {seed}: no fold before it vanishes");
-        return out;
+/// The slowest case, a fifth of the census's time: it starts first, or
+/// the rest wait for it alone at the end.
+const LONGEST: (u64, f64) = (20, 0.9);
+
+/// Prism `p`, seed `seed`'s, shrunk at `fraction`: a body built is
+/// checked, and its volume held to the eroded section's.
+fn case(seed: u64, p: &FoldPrism, fraction: f64) -> Case {
+    let d = p.min_radius + fraction * (p.inradius - p.min_radius);
+    let spec = OffsetSpec {
+        distance: -d,
+        faces: Vec::new(),
+    };
+    let started = Instant::now();
+    let work = Work::unlimited().with_budget(MOST_UNITS);
+    let got = offset_body_with(OpKey(0xf1), &p.body, &spec, &work);
+    let (units, seconds) = (work.spent(), started.elapsed().as_secs_f64());
+    let got = got.map(|(o, _)| {
+        assert_eq!(check(&o), [], "seed {seed}, by -{d}");
+        assert_eq!(check_intersections(&o), [], "seed {seed}, by -{d}");
+        let got = volume(&o);
+        let (area, bound) = p.eroded_area(d);
+        let slab = H - 2.0 * d;
+        assert!(
+            (got - area * slab).abs() <= bound * slab + 2e-3 * area * slab,
+            "seed {seed}, by -{d}: {got} against {} ± {}",
+            area * slab,
+            bound * slab
+        );
+        got
+    });
+    Case {
+        seed,
+        fraction,
+        units,
+        seconds,
+        got,
     }
-    let mut last = f64::INFINITY;
-    for fraction in FRACTIONS {
-        let d = p.min_radius + fraction * (p.inradius - p.min_radius);
-        let spec = OffsetSpec {
-            distance: -d,
-            faces: Vec::new(),
-        };
-        let started = Instant::now();
-        let work = Work::unlimited().with_budget(MOST_UNITS);
-        let got = offset_body_with(OpKey(0xf1), &p.body, &spec, &work);
-        let mut case = Case {
-            seed,
-            fraction,
-            units: work.spent(),
-            seconds: started.elapsed().as_secs_f64(),
-            refused: None,
-        };
-        match got {
-            Ok((o, _)) => {
-                assert_eq!(check(&o), [], "seed {seed}, by -{d}");
-                assert_eq!(check_intersections(&o), [], "seed {seed}, by -{d}");
-                let got = volume(&o);
-                let (area, bound) = p.eroded_area(d);
-                let slab = H - 2.0 * d;
-                assert!(
-                    (got - area * slab).abs() <= bound * slab + 2e-3 * area * slab,
-                    "seed {seed}, by -{d}: {got} against {} ± {}",
-                    area * slab,
-                    bound * slab
-                );
-                assert!(got <= last, "seed {seed}, by -{d}: {got} after {last}");
-                last = got;
+}
+
+/// Every case, in order of seed and fraction. The cases run side by side,
+/// one to a core and each on a pool of one thread: more don't make one
+/// faster, and on a shared pool a case waiting for its own jobs takes up
+/// another's, so its seconds are the other's too.
+fn census() -> Vec<Case> {
+    let prisms: Vec<(u64, FoldPrism)> = (0..SEEDS)
+        .map(|seed| {
+            (
+                seed,
+                fold_prism(OpKey(0xf0), seed, H).expect("a star prism"),
+            )
+        })
+        .filter(|(seed, p)| {
+            let folds = p.min_radius < p.inradius;
+            if !folds {
+                println!("seed {seed}: no fold before it vanishes");
             }
-            Err(e) => case.refused = Some(e),
-        }
-        out.push(case);
-    }
-    out
+            folds
+        })
+        .collect();
+    let mut queue: Vec<(u64, &FoldPrism, f64)> = prisms
+        .iter()
+        .flat_map(|(seed, p)| FRACTIONS.map(|f| (*seed, p, f)))
+        .collect();
+    queue.sort_by_key(|&(seed, _, f)| (seed, f) != LONGEST);
+    let next = AtomicUsize::new(0);
+    let mut all: Vec<Case> = std::thread::scope(|s| {
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        let workers: Vec<_> = (0..cores)
+            .map(|_| {
+                s.spawn(|| {
+                    let alone = rayon::ThreadPoolBuilder::new().num_threads(1).build();
+                    let alone = alone.unwrap();
+                    let mut mine = Vec::new();
+                    while let Some(&(seed, p, f)) = queue.get(next.fetch_add(1, Relaxed)) {
+                        mine.push(alone.install(|| case(seed, p, f)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    all.sort_by(|a, b| {
+        (a.seed, a.fraction)
+            .partial_cmp(&(b.seed, b.fraction))
+            .unwrap()
+    });
+    all
 }
 
 #[test]
@@ -118,36 +163,50 @@ fn cases(seed: u64) -> Vec<Case> {
     ignore = "slow in a debug build: CI runs it in release"
 )]
 fn star_prisms_shrunk_through_their_folds() {
-    let all: Vec<Case> = (0..SEEDS).into_par_iter().flat_map_iter(cases).collect();
+    let started = Instant::now();
+    let all = census();
+    let took = started.elapsed().as_secs_f64();
     let mut outcomes: BTreeMap<String, usize> = BTreeMap::new();
     let mut slow = Vec::new();
+    let mut last = (SEEDS, f64::INFINITY);
     for c in &all {
         let (seed, f) = (c.seed, c.fraction);
-        let said = match &c.refused {
-            None => "built".to_string(),
-            Some(Error::InvalidOffset(o)) => format!("{o:?}")
+        let said = match &c.got {
+            Ok(_) => "built".to_string(),
+            Err(Error::InvalidOffset(o)) => format!("{o:?}")
                 .split([' ', '(', '{'])
                 .next()
                 .unwrap_or("")
                 .to_string(),
-            Some(other) => format!("{other:?}"),
+            Err(other) => format!("{other:?}"),
         };
         println!(
             "seed {seed} at {f}: {} units, {:.1} s, {said}",
             c.units, c.seconds
         );
-        match &c.refused {
-            Some(Error::BudgetExceeded { .. }) => slow.push((seed, f)),
-            Some(e) => assert!(
+        match &c.got {
+            Err(Error::BudgetExceeded { .. }) => slow.push((seed, f)),
+            Err(e) => assert!(
                 !matches!(e, Error::Topology(_)),
                 "seed {seed} at {f}: {e:?}"
             ),
-            None => {}
+            // Volumes fall as the distance grows.
+            Ok(got) => {
+                let (of, before) = last;
+                assert!(
+                    of != seed || *got <= before,
+                    "seed {seed} at {f}: {got} after {before}"
+                );
+                last = (seed, *got);
+            }
         }
         *outcomes.entry(said).or_default() += 1;
     }
     let units: u64 = all.iter().map(|c| c.units).sum();
-    println!("{} cases, {units} units: {outcomes:?}", all.len());
+    println!(
+        "{} cases in {took:.1} s, {units} units: {outcomes:?}",
+        all.len()
+    );
     assert!(slow.is_empty(), "past {MOST_UNITS} units: {slow:?}");
     assert_eq!(all.len(), 120);
     let built = outcomes.get("built").copied().unwrap_or(0);
