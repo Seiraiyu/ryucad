@@ -13,17 +13,17 @@
 //! seeds are pinned, so the floor measures regressions, and no case may
 //! refuse `Topology(Inconsistent)`.
 //!
-//! The gate runs the cases side by side, all but the [`SLOW`] ones, which
-//! run with the rest on bars.yml under `RYUKEI_FOLD_CENSUS=1` (ryukei
-//! 38.E, #2073: until refusals stopped repeating work, 17 cases ran only
-//! there). Each has a bound in work units, [`most_units`], so a case that
-//! turns slow fails the gate and names itself: none joins the list
-//! silently.
+//! The gate runs the seeds side by side, all their cases but the [`SLOW`]
+//! ones, which run with the rest on bars.yml under
+//! `RYUKEI_FOLD_CENSUS=1` (#2073). Each case has a bound in work units,
+//! [`most_units`], so one that turns slow fails the gate and names
+//! itself: none joins the list silently.
 //!
 //! The spline ellipsoids of plan 1669's Task 7 are left to the follow-up
 //! with its end-to-end case (their regular part's offset crosses
 //! itself). Release only: its own step in full.yml.
 
+use rayon::prelude::*;
 use ryukei::Error;
 use ryukei::check::{check, check_intersections};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
@@ -33,16 +33,31 @@ use ryukei::topo::Body;
 use ryukei::work::Work;
 use ryukei_testkit::folds::{FoldPrism, elliptic_prism, fold_prism};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Instant;
 
 const SEEDS: u64 = 24;
 /// The cases left out of the gate, slowest first, as `(seed, fraction)`
-/// with their seconds on windows-latest (4 cores, all busy, 2026-12-29):
-/// both refuse. They were a third of the census's 3,975 s there.
-const SLOW: [(u64, f64); 2] = [
-    (20, 0.9), // 865 s, 701,742,517 units
-    (1, 0.3),  // 421 s, 189,743,685 units
+/// with their seconds on windows-latest, 4 cases at once on its 4 cores
+/// (2026-12-29): 2,475 of the census's 3,975 s. The gate keeps every case
+/// it had before ryukei 38.E and seed 22 at 0.3, in no more time there
+/// than it took; four of the ten built are here.
+const SLOW: [(u64, f64); 16] = [
+    (20, 0.9), // 865 s, refused, 701,742,517 units
+    (1, 0.3),  // 421 s, refused, 189,743,685 units
+    (20, 0.7), // 183 s, refused, 269,909,497 units
+    (2, 0.9),  // 128 s, refused, 196,813,514 units
+    (12, 0.9), // 108 s, refused, 270,102,805 units
+    (17, 0.5), // 97 s, refused, 302,586,045 units
+    (0, 0.7),  // 96 s, refused, 36,736,480 units
+    (18, 0.3), // 84 s, refused, 106,015,311 units
+    (14, 0.5), // 70 s, refused, 346,121,966 units
+    (21, 0.7), // 70 s, built, 285,817,751 units
+    (5, 0.7),  // 68 s, built, 282,856,846 units
+    (15, 0.3), // 63 s, refused, 142,667,569 units
+    (8, 0.7),  // 63 s, built, 285,276,819 units
+    (3, 0.9),  // 62 s, built, 285,066,683 units
+    (19, 0.7), // 50 s, refused, 153,357,322 units
+    (18, 0.5), // 48 s, refused, 165,087,553 units
 ];
 
 /// Whether the whole census runs (`RYUKEI_FOLD_CENSUS=1`), not the gate.
@@ -51,14 +66,14 @@ fn whole() -> bool {
 }
 
 /// The most units a case may spend, about twice the largest's: of the
-/// gate's, seed 14 at 0.5 (346,121,966), and of the [`SLOW`] ones, seed 20
+/// gate's, seed 22 at 0.3 (107,541,743), and of the [`SLOW`] ones, seed 20
 /// at 0.9. Units don't depend on the machine or the threads, so a case
 /// past this does more work than any did.
 fn most_units(seed: u64, fraction: f64) -> u64 {
     if SLOW.contains(&(seed, fraction)) {
         1_400_000_000
     } else {
-        700_000_000
+        220_000_000
     }
 }
 const FRACTIONS: [f64; 5] = [0.1, 0.3, 0.5, 0.7, 0.9];
@@ -122,10 +137,9 @@ fn case(seed: u64, p: &FoldPrism, fraction: f64) -> Case {
 }
 
 /// The gate's cases, or the whole census's, in order of seed and
-/// fraction. They run side by side, the [`SLOW`] ones first,
-/// one to a core and each on a pool of one thread: more do no less work,
-/// and on a shared pool a case waiting for its own jobs takes up
-/// another's, so its seconds are the other's too.
+/// fraction. The seeds run side by side on the shared pool, where a case
+/// waiting for its own jobs takes up another's, so its seconds may count
+/// the other's too. That was the fastest of three ways on windows-latest.
 fn census() -> Vec<Case> {
     let prisms: Vec<(u64, FoldPrism)> = (0..SEEDS)
         .map(|seed| {
@@ -142,39 +156,15 @@ fn census() -> Vec<Case> {
             folds
         })
         .collect();
-    let mut queue: Vec<(u64, &FoldPrism, f64)> = prisms
-        .iter()
-        .flat_map(|(seed, p)| FRACTIONS.map(|f| (*seed, p, f)))
-        .filter(|&(seed, _, f)| whole() || !SLOW.contains(&(seed, f)))
-        .collect();
-    queue.sort_by_key(|&(seed, _, f)| !SLOW.contains(&(seed, f)));
-    let next = AtomicUsize::new(0);
-    let mut all: Vec<Case> = std::thread::scope(|s| {
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
-        let workers: Vec<_> = (0..cores)
-            .map(|_| {
-                s.spawn(|| {
-                    let alone = rayon::ThreadPoolBuilder::new().num_threads(1).build();
-                    let alone = alone.unwrap();
-                    let mut mine = Vec::new();
-                    while let Some(&(seed, p, f)) = queue.get(next.fetch_add(1, Relaxed)) {
-                        mine.push(alone.install(|| case(seed, p, f)));
-                    }
-                    mine
-                })
-            })
-            .collect();
-        workers
-            .into_iter()
-            .flat_map(|w| w.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
-            .collect()
-    });
-    all.sort_by(|a, b| {
-        (a.seed, a.fraction)
-            .partial_cmp(&(b.seed, b.fraction))
-            .unwrap()
-    });
-    all
+    prisms
+        .par_iter()
+        .flat_map_iter(|(seed, p)| {
+            FRACTIONS
+                .into_iter()
+                .filter(|&f| whole() || !SLOW.contains(&(*seed, f)))
+                .map(|f| case(*seed, p, f))
+        })
+        .collect()
 }
 
 #[test]
@@ -230,7 +220,8 @@ fn star_prisms_shrunk_through_their_folds() {
     assert!(slow.is_empty(), "past their most units: {slow:?}");
     assert_eq!(all.len(), if whole() { 120 } else { 120 - SLOW.len() });
     let built = outcomes.get("built").copied().unwrap_or(0);
-    assert!(built >= 10, "built {built}: {outcomes:?}");
+    let floor = if whole() { 10 } else { 6 };
+    assert!(built >= floor, "built {built}: {outcomes:?}");
 }
 
 /// The control points of a curve, a line's, circle's or ellipse's taken
