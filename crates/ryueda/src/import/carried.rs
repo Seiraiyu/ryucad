@@ -4,6 +4,7 @@
 //! never the source's), and marked on every list of findings after.
 
 use super::record::{Carried, Options};
+use crate::board::rules::RulesFile;
 use crate::board::shapes::BoardShapes;
 use crate::error::{Code, Result};
 use crate::id::Id;
@@ -31,6 +32,126 @@ thread_local! {
     /// How many times this thread judged an import's planned boards
     /// (ryueda 23.E's test of #1686).
     pub(crate) static JUDGED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The project with each board and block `planned` writes as the plan
+/// alone has it (#2334): the files the project holds in their folders that
+/// the plan doesn't write (a track, via, pour, drawing, part or net the
+/// user added) are left out. [`crate::write::proposed_with`] alone keeps
+/// them, and a short the user drew was then the source's.
+pub fn source_view(
+    session: &crate::session::Session,
+    writes: &crate::write::Writes,
+    blobs: &[(String, Arc<[u8]>)],
+) -> Result<crate::project::Project> {
+    let mut writes = writes.clone();
+    let planned: std::collections::BTreeSet<&str> = writes
+        .0
+        .iter()
+        .filter(|(_, t)| t.is_some())
+        .map(|(p, _)| p.as_str())
+        .collect();
+    let folders: std::collections::BTreeSet<&str> =
+        planned.iter().filter_map(|p| owned_folder(p)).collect();
+    let held = session.files();
+    let theirs: std::collections::BTreeSet<String> = held
+        .keys()
+        .chain(session.dry_writes().iter().map(|(p, _)| p))
+        .filter(|p| {
+            !planned.contains(p.as_str()) && owned_folder(p).is_some_and(|f| folders.contains(f))
+        })
+        .cloned()
+        .collect();
+    for p in theirs {
+        writes.delete(p);
+    }
+    crate::write::proposed_with(session, &writes, blobs)
+}
+
+/// Who [`via_in_pad`]'s waivers are by, and how their reasons start.
+const WAIVED_BY: &str = "ryueda import";
+const WAIVED_FOR: &str = "imported from ";
+
+/// Waivers of findings another ryueda took for the source's, as the update
+/// leaves them (#2334).
+#[derive(Debug, Default, PartialEq)]
+pub struct NotSources {
+    /// Still there once the update is written, for the user to keep or
+    /// delete, since nothing tells which they meant.
+    pub kept: Vec<serde_json::Value>,
+    /// The import's own, which the update drops: their findings show again.
+    pub dropped: Vec<serde_json::Value>,
+}
+
+/// The waivers of `planned`'s boards that aren't for the source's findings
+/// (#2334), where `writes` is what the update of import `id` writes: those
+/// written with `--from-import` for findings record `was` held as the
+/// source's and `now` doesn't, and the import's own vias in pads (up to
+/// 0.4.0 the user's too) that `planned` doesn't waive.
+pub fn waived_not_sources(
+    p: &crate::project::Project,
+    id: &Id,
+    (was, now): (&super::record::Record, &super::record::Record),
+    planned: &super::write::Planned,
+    writes: &crate::write::Writes,
+) -> Result<NotSources> {
+    let held = |r: &super::record::Record| -> std::collections::BTreeSet<String> {
+        let all = r.findings.iter().flatten();
+        all.map(|c| c.id.clone()).collect()
+    };
+    let (was, now) = (held(was), held(now));
+    let from = format!("({})", super::record::path_of(id));
+    let mut out = NotSources::default();
+    for b in p.boards.values() {
+        let Some(Ok(rules)) = b.rules.as_ref().map(|r| r.item.as_ref()) else {
+            continue;
+        };
+        // Another import's board, or the user's: not this update's to say.
+        let dir = format!("{}/", crate::board::file::board_dir(&b.id));
+        let ours = |(p, t): &(String, Option<String>)| t.is_some() && p.starts_with(&dir);
+        if !planned.writes.0.iter().any(ours) {
+            continue;
+        }
+        // A source with no rules and no waivers plans no rules file, and
+        // the update deletes one nobody edited.
+        let theirs = planned_rules(planned, &b.id)?.unwrap_or_default();
+        let after = match last_of(writes, &rules_path(&b.id)) {
+            Some(Some(text)) => read_rules(&b.id, text)?,
+            Some(None) => RulesFile::default(),
+            None => rules.clone(),
+        };
+        for (f, w) in &rules.waivers {
+            let own = w.by == WAIVED_BY || w.reason.starts_with(WAIVED_FOR);
+            let not_sources = if own {
+                !theirs.waivers.contains_key(f)
+            } else {
+                was.contains(f) && !now.contains(f) && w.reason.ends_with(&from)
+            };
+            if !not_sources {
+                continue;
+            }
+            let list = if after.waivers.contains_key(f) {
+                &mut out.kept
+            } else {
+                &mut out.dropped
+            };
+            list.push(serde_json::json!({
+                "board": b.id, "finding": f, "code": w.code, "refs": w.refs,
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// The board's or block's folder a path lies in: `boards/<id>` or
+/// `blocks/<id>`.
+fn owned_folder(path: &str) -> Option<&str> {
+    let (kind, rest) = path.split_once('/')?;
+    if !matches!(kind, "boards" | "blocks") {
+        return None;
+    }
+    let (id, _) = rest.split_once('/')?;
+    path.get(..kind.len() + 1 + id.len())
 }
 
 /// The findings of every board `planned` holds for import `name`, as the
@@ -66,11 +187,7 @@ pub fn of_planned(
             continue;
         }
         if view.is_none() {
-            view = Some(crate::write::proposed_with(
-                session,
-                &planned.writes,
-                &planned.blobs,
-            )?);
+            view = Some(source_view(session, &planned.writes, &planned.blobs)?);
         }
         let view = view.as_ref().expect("built above");
         let Some(b) = view.boards.get(&bid) else {
@@ -87,24 +204,37 @@ pub fn of_planned(
 }
 
 /// Board `bid`'s rules file as `planned` writes it; `None` where the plan
-/// writes none (the project's, if any, stands).
-fn planned_rules(
-    planned: &super::write::Planned,
-    bid: &Id,
-) -> Result<Option<crate::board::rules::RulesFile>> {
-    let path = crate::source::join(
-        &crate::board::file::board_dir(bid),
-        crate::board::RULES_FILE,
-    );
-    match planned.writes.0.iter().rev().find(|(p, _)| *p == path) {
-        Some((_, Some(text))) => Ok(Some(crate::doc::read(
-            text.as_bytes(),
-            &path,
-            crate::board::RULES_KIND,
-            crate::board::rules::FORMAT,
-        )?)),
+/// writes none.
+fn planned_rules(planned: &super::write::Planned, bid: &Id) -> Result<Option<RulesFile>> {
+    match last_of(&planned.writes, &rules_path(bid)) {
+        Some(Some(text)) => read_rules(bid, text).map(Some),
         _ => Ok(None),
     }
+}
+
+/// Board `bid`'s rules file's path.
+fn rules_path(bid: &Id) -> String {
+    crate::source::join(
+        &crate::board::file::board_dir(bid),
+        crate::board::RULES_FILE,
+    )
+}
+
+/// What `writes` leaves at `path`: its text, or `None` for a deletion;
+/// nothing where it doesn't write there.
+fn last_of<'a>(writes: &'a crate::write::Writes, path: &str) -> Option<Option<&'a str>> {
+    let (_, text) = writes.0.iter().rev().find(|(p, _)| p == path)?;
+    Some(text.as_deref())
+}
+
+/// Board `bid`'s rules file read from `text`.
+fn read_rules(bid: &Id, text: &str) -> Result<RulesFile> {
+    crate::doc::read(
+        text.as_bytes(),
+        &rules_path(bid),
+        crate::board::RULES_KIND,
+        crate::board::rules::FORMAT,
+    )
 }
 
 /// The planned view with board `bid`'s planned rules given the waivers
@@ -138,11 +268,7 @@ fn with_kept_waivers(
     let mut writes = planned.writes.clone();
     writes.0.retain(|(p, _)| *p != path);
     writes.put(path, &rules, crate::board::RULES_KIND);
-    Ok(Some(crate::write::proposed_with(
-        session,
-        &writes,
-        &planned.blobs,
-    )?))
+    Ok(Some(source_view(session, &writes, &planned.blobs)?))
 }
 
 /// What a record keeps of `findings`: every one but `waiver_unused`, in
@@ -231,7 +357,7 @@ pub fn via_in_pad(
     planned: &mut super::write::Planned,
 ) -> Result<Built> {
     use super::model::{Note, ViaInPadFrom};
-    use crate::board::rules::{RulesFile, Waiver};
+    use crate::board::rules::Waiver;
     let mut todo = Vec::new();
     for (n, (k, b)) in m.boards.iter().enumerate() {
         let bid = super::write::board_id(name, k, n, opts)?;
@@ -273,11 +399,7 @@ pub fn via_in_pad(
         let waived =
             with_kept_waivers(session, planned, &bid)?.filter(|v| v.boards.contains_key(&bid));
         if waived.is_none() && view.is_none() {
-            view = Some(crate::write::proposed_with(
-                session,
-                &planned.writes,
-                &planned.blobs,
-            )?);
+            view = Some(source_view(session, &planned.writes, &planned.blobs)?);
         }
         let sv = match &waived {
             Some(v) => v,
@@ -307,11 +429,7 @@ pub fn via_in_pad(
             }
             None => {
                 if view.is_none() {
-                    view = Some(crate::write::proposed_with(
-                        session,
-                        &planned.writes,
-                        &planned.blobs,
-                    )?);
+                    view = Some(source_view(session, &planned.writes, &planned.blobs)?);
                 }
                 let view = view.as_ref().expect("built above");
                 let Some(b) = view.boards.get(&bid) else {
@@ -340,7 +458,7 @@ pub fn via_in_pad(
                 )?,
                 _ => RulesFile::default(),
             };
-            let reason = format!("imported from {source}: {why}");
+            let reason = format!("{WAIVED_FOR}{source}: {why}");
             for f in &found {
                 rules.waivers.insert(
                     f.id.clone(),
@@ -348,7 +466,7 @@ pub fn via_in_pad(
                         code: f.code,
                         refs: f.refs.clone(),
                         reason: reason.clone(),
-                        by: "ryueda import".to_owned(),
+                        by: WAIVED_BY.to_owned(),
                         limit: None,
                     },
                 );
