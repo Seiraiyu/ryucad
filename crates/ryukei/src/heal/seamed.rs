@@ -690,6 +690,9 @@ struct Info {
     /// It runs clockwise about what it encloses, seen from the face: the
     /// face is outside it.
     hole: bool,
+    /// It passes through a pole, where the parameter in each direction is
+    /// free: `extent` reads it across the pole.
+    through: [bool; 2],
     /// A lone vertex's loop.
     lone: Option<usize>,
 }
@@ -737,6 +740,37 @@ fn unwrap(x: f64, near: f64, period: Option<f64>) -> f64 {
     }
 }
 
+/// Whether parameters `q` are on a pole of `surface` whose free direction
+/// is `d`: there a sample's parameter in direction `d` is whatever
+/// projection makes of a point where it is undefined. A sample whose
+/// point lies within resolution of the pole's is on it too: an edge
+/// ending at a cone's apex may stop a few nanometres short of it, its
+/// vertex at the apex (issue #298).
+fn on_pole(
+    surface: &Surface,
+    domain: [[f64; 2]; 2],
+    collapsed: [[bool; 2]; 2],
+    q: [f64; 2],
+    d: usize,
+) -> bool {
+    let o = 1 - d;
+    (0..2).any(|e| {
+        let at = domain[o][e];
+        if !collapsed[o][e] {
+            return false;
+        }
+        if (q[o] - at).abs() <= 1e-9 * at.abs().max(1.0) {
+            return true;
+        }
+        let mut p = q;
+        p[o] = at;
+        surface
+            .point(q[0], q[1])
+            .distance(surface.point(p[0], p[1]))
+            <= crate::tol::LINEAR_RESOLUTION
+    })
+}
+
 /// Each loop's windings, extent and side, over periods `periods`.
 fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>)) -> Vec<Info> {
     let period = [periods.0, periods.1];
@@ -751,6 +785,7 @@ fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>)) -> Vec<Info> 
                     wind: [0, 0],
                     extent: [[f64::INFINITY, f64::NEG_INFINITY]; 2],
                     hole: false,
+                    through: [false; 2],
                     lone: Some(*v),
                 });
                 continue;
@@ -761,29 +796,7 @@ fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>)) -> Vec<Info> 
         for i in 0..n {
             raw.extend(samples(cut, k, l, i).into_iter().map(|(_, p)| [p.x, p.y]));
         }
-        // On a pole, a sample's parameter in direction `d` is whatever
-        // projection makes of a point where it is undefined. A sample
-        // whose point lies within resolution of the pole's is on it too:
-        // an edge ending at a cone's apex may stop a few nanometres short
-        // of it, its vertex at the apex (issue #298).
-        let on_pole = |q: &[f64; 2], d: usize| {
-            let o = 1 - d;
-            (0..2).any(|e| {
-                let at = domain[o][e];
-                if !collapsed[o][e] {
-                    return false;
-                }
-                if (q[o] - at).abs() <= 1e-9 * at.abs().max(1.0) {
-                    return true;
-                }
-                let mut p = *q;
-                p[o] = at;
-                surface
-                    .point(q[0], q[1])
-                    .distance(surface.point(p[0], p[1]))
-                    <= crate::tol::LINEAR_RESOLUTION
-            })
-        };
+        let on_pole = |q: &[f64; 2], d: usize| on_pole(surface, domain, collapsed, *q, d);
         // Across a pole the free parameter's jump is free, so a loop
         // through a pole winds round neither direction it could (a lune
         // between two meridians, or a sphere's hemisphere bounded by one
@@ -823,6 +836,7 @@ fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>)) -> Vec<Info> 
             wind,
             extent,
             hole: wind == [0, 0] && (area < 0.0) == forward,
+            through: through_pole,
             lone: None,
         });
     }
@@ -1231,6 +1245,13 @@ fn choose(cut: &Cut, k: usize, info: &[Info], j: usize, period: f64) -> Option<f
             if x.lone.is_some() {
                 return true;
             }
+            if x.through[j] {
+                // Its samples on the pole say nothing about `j`: the line
+                // must miss all it spans, read across the pole.
+                let [lo, hi] = x.extent[j];
+                return (c - (lo - clear)).rem_euclid(period) > hi - lo + 2.0 * clear
+                    && clear_of(cut, k, l, j, c, period, clear);
+            }
             let (found, nearest, runs) = crossings(cut, k, l, j, c, period);
             if x.wind[j] != 0 {
                 found.len() == 1 && !runs
@@ -1245,12 +1266,14 @@ fn choose(cut: &Cut, k: usize, info: &[Info], j: usize, period: f64) -> Option<f
 /// loop the line misses at [`SAMPLES`] samples may still dip across it
 /// and back between two of them (#620: race body 469's hole, a closed
 /// spline round most of a torus's tube, passed its seam by 0.45 degrees
-/// between samples, so the seam crossed it).
+/// between samples, so the seam crossed it). Samples on a pole are passed
+/// over: the parameter is free there.
 fn clear_of(cut: &Cut, k: usize, l: usize, j: usize, c: f64, period: f64, clear: f64) -> bool {
     let Loop::Edges(uses) = &cut.s.faces[k].loops[l] else {
         return true;
     };
     let surface = &cut.s.surfaces[cut.s.faces[k].surface];
+    let (domain, collapsed) = (surface.domain(), collapsed_rows(surface));
     let mut side: Option<bool> = None;
     let mut last: Option<f64> = None;
     for u in uses {
@@ -1266,6 +1289,10 @@ fn clear_of(cut: &Cut, k: usize, l: usize, j: usize, c: f64, period: f64, clear:
             };
             let t = t0 + (t1 - t0) * f;
             let (pu, pv) = surface.project(curve.point(t)).param;
+            if on_pole(surface, domain, collapsed, [pu, pv], j) {
+                (side, last) = (None, None);
+                continue;
+            }
             let g = offset([pu, pv][j], c, period);
             if g.abs() <= clear {
                 return false;
@@ -1539,6 +1566,47 @@ fn one_seam(
                 .then_some((l, v))
         })
     };
+    // A loop through a pole, turned to start there: a cut that reaches a
+    // cone's apex (#2285). The seam starts from its vertex and it joins
+    // the ring, since the face runs along the pole from where the loop
+    // arrives to where it leaves again. A loop that passes the pole more
+    // than once does so at the stretch holding the seam.
+    let through = |cut: &Cut, end: usize| -> Option<(usize, usize, Vec<Use>)> {
+        let dir = if end == 0 { up } else { -up } as f64;
+        let at = pole(end);
+        info.iter().enumerate().find_map(|(l, x)| {
+            let Loop::Edges(uses) = &cut.s.faces[k].loops[l] else {
+                return None;
+            };
+            if !x.through[j] {
+                return None;
+            }
+            let n = uses.len();
+            let i = (0..n).find(|&i| {
+                let v = start_of(&cut.s, &uses[i]);
+                if cut.s.vertices[v].point.distance(at) > 10.0 * LINEAR_RESOLUTION {
+                    return false;
+                }
+                // The free parameter a sample either side of the pole.
+                let came = samples(cut, k, l, (i + n - 1) % n)[SAMPLES - 1].1;
+                let goes = samples(cut, k, l, i)[1].1;
+                let (came, goes) = ([came.x, came.y][j], [goes.x, goes.y][j]);
+                (dir * (c - came)).rem_euclid(period) < (dir * (goes - came)).rem_euclid(period)
+            })?;
+            let mut turned = uses.clone();
+            turned.rotate_left(i);
+            Some((l, start_of(&cut.s, &uses[i]), turned))
+        })
+    };
+    // One loop through both poles (a hemisphere's circle) stays a loop of
+    // its own beside the seam's.
+    let (low, high) = match (
+        below.is_none().then(|| through(cut, 0)).flatten(),
+        above.is_none().then(|| through(cut, 1)).flatten(),
+    ) {
+        (Some(a), Some(b)) if a.0 == b.0 => (None, None),
+        x => x,
+    };
     let mut drop_loops: Vec<usize> = Vec::new();
     let mut end_vertex = |cut: &mut Cut, side: Option<usize>, end: usize| -> (usize, f64) {
         match side {
@@ -1553,6 +1621,9 @@ fn one_seam(
                 if let Some((l, v)) = lone_at(cut, end) {
                     drop_loops.push(l);
                     (v, at)
+                } else if let Some((l, v, _)) = if end == 0 { &low } else { &high } {
+                    drop_loops.push(*l);
+                    (*v, at)
                 } else {
                     cut.s.vertices.push(Vertex {
                         point: pole(end),
@@ -1586,10 +1657,14 @@ fn one_seam(
     let mut ring: Vec<Use> = Vec::new();
     if let Some(l) = below {
         ring.extend(start_at(cut, k, l, vb));
+    } else if let Some((.., uses)) = low {
+        ring.extend(uses);
     }
     ring.push(seam.0);
     if let Some(l) = above {
         ring.extend(start_at(cut, k, l, vt));
+    } else if let Some((.., uses)) = high {
+        ring.extend(uses);
     }
     ring.push(seam.1);
     let mut gone: Vec<usize> = below.into_iter().chain(above).chain(drop_loops).collect();
