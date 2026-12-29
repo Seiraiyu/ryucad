@@ -744,7 +744,7 @@ fn every_lint_threshold_follows_its_scope() {
     let shapes: Vec<_> = (boards.iter())
         .map(|f| {
             let s = ryueda::board::shapes::build(&f.project, &f.board).unwrap();
-            let conn = ryueda::board::connect::connect(&f.board.id.to_string(), &s);
+            let conn = ryueda::board::connect::connect(f.board.id.as_ref(), &s);
             (Arc::new(s), Arc::new(conn))
         })
         .collect();

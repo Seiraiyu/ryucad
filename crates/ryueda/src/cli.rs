@@ -5051,14 +5051,14 @@ fn with_step_order(mut cli: Cli, m: &clap::ArgMatches) -> Cli {
 fn as_lint_rule(mut cli: Cli) -> Cli {
     if let Command::Board(BoardCmd::Lint { action, .. }) = &mut cli.command {
         match action.take() {
-            Some(BoardLintCmd::Rule(cmd)) => match cmd.as_lint() {
+            Some(BoardLintCmd::Rule(cmd)) => match cmd.into_lint() {
                 Ok(c) => {
                     cli.command = Command::Lint {
                         explain: None,
                         action: Some(LintCmd::Rule(Box::new(c))),
                     }
                 }
-                Err(c) => *action = Some(BoardLintCmd::Rule(Box::new(c))),
+                Err(c) => *action = Some(BoardLintCmd::Rule(c)),
             },
             other => *action = other,
         }
@@ -5785,6 +5785,7 @@ enum StandardsCmd {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum BoardLintCmd {
     /// Set the board's lint preferences (boards/<board>/lint.json): rules'
     /// weights, severities and thresholds, and the score's normaliser;
@@ -5826,7 +5827,7 @@ enum BoardLintCmd {
         #[arg(long, value_name = "ID", group = "what")]
         remove: Vec<String>,
         /// A rule whose findings are DRC errors (lint_mandatory), which no
-        /// layer below turns off or weighs: with --project or --org.
+        /// layer below turns off, weighs or loosens: with --project or --org.
         #[arg(long, value_name = "CODE", group = "what")]
         mandatory: Vec<String>,
         /// Make a mandatory rule an ordinary one again.
@@ -5898,7 +5899,7 @@ enum BoardRuleCmd {
 
 impl BoardRuleCmd {
     /// Where a rule is written is `lint rule`'s to say: one way for both.
-    fn as_lint(self) -> std::result::Result<LintRuleCmd, BoardRuleCmd> {
+    fn into_lint(self) -> std::result::Result<LintRuleCmd, Box<BoardRuleCmd>> {
         Ok(match self {
             BoardRuleCmd::Add {
                 layer,
@@ -5913,7 +5914,7 @@ impl BoardRuleCmd {
             },
             BoardRuleCmd::Edit { full, body, expect } => LintRuleCmd::Edit { full, body, expect },
             BoardRuleCmd::Remove { full, expect } => LintRuleCmd::Remove { full, expect },
-            other => return Err(other),
+            other => return Err(Box::new(other)),
         })
     }
 }

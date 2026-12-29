@@ -4764,7 +4764,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
             {
                 if at(2, r) == 0 {
                     scoped[format!("s{n}")] = json!({"priority": n + 1, "rule": rule,
-                        "scope": scopes[at(4, r) as usize], "params": params});
+                        "scope": scopes[at(4, r)], "params": params});
                 }
             }
             v["scoped"] = scoped;
