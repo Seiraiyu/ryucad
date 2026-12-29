@@ -1,0 +1,10 @@
+{
+  "features": [
+    "side",
+    "body",
+    "cavity",
+    "vent"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

@@ -32,13 +32,14 @@ fn corpus() -> PathBuf {
 }
 
 /// The committed projects, by folder.
-const PROJECTS: [&str; 6] = [
+const PROJECTS: [&str; 7] = [
     "radial-engine",
     "gearbox",
     "printer-frame",
     "enclosure",
     "infill-bracket",
     "flat-pack-card",
+    "mfg-parts",
 ];
 
 fn call(s: &mut Session, method: &str, params: Value) -> ryucad::error::Result<Value> {
@@ -504,6 +505,47 @@ fn the_scripts_make_the_committed_projects() {
         );
         for (path, bytes) in &want {
             assert!(got[path] == *bytes, "{name}/{}", path.display());
+        }
+    }
+}
+
+/// ryumfg's seeded faults (0.A): every part and feature the truth file
+/// names is in the project and every part is named, twins carry the same
+/// checks of the same features in the same order, and only a `-bad` part
+/// has faults, in every row but its decoys (those without a value).
+#[test]
+fn the_seeded_faults_name_what_the_project_has() {
+    let text = std::fs::read_to_string(corpus().join("mfg-parts.truth.json")).unwrap();
+    let truth: Value = serde_json::from_str(&text).unwrap();
+    let parts = truth["parts"].as_object().unwrap();
+    let root = corpus().join("mfg-parts/parts");
+    let folders: std::collections::BTreeSet<String> = std::fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(folders, parts.keys().cloned().collect());
+    let checks = |part: &str| -> Vec<Value> {
+        let rows = parts[part].as_array().unwrap().iter();
+        rows.map(|r| json!([r["check"], r["feature"], r["unit"]]))
+            .collect()
+    };
+    for (part, rows) in parts {
+        let stem = part
+            .strip_suffix("-bad")
+            .or_else(|| part.strip_suffix("-good"))
+            .unwrap();
+        let bad = part.ends_with("-bad");
+        let twin = format!("{stem}-{}", if bad { "good" } else { "bad" });
+        assert_eq!(checks(part), checks(&twin), "{part}");
+        for r in rows.as_array().unwrap() {
+            let feature = r["feature"].as_str().unwrap();
+            let file = root.join(format!("{part}/features/{feature}.json"));
+            assert!(file.is_file(), "{part} has no feature {feature}");
+            assert_eq!(
+                r["fault"],
+                json!(bad && !r["value"].is_null()),
+                "{part}: {r}"
+            );
         }
     }
 }

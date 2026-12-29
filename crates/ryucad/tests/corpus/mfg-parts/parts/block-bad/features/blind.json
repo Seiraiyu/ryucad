@@ -1,0 +1,17 @@
+{
+  "depth": {
+    "blind": "10 mm"
+  },
+  "diameter": "6 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "points": [
+    "p1"
+  ],
+  "sketch": "blind-at",
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}
