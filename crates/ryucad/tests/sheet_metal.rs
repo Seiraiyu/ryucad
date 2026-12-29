@@ -2138,7 +2138,7 @@ fn a_part_shown_without_a_failing_feature_says_so() {
         "{text}"
     );
     assert!(
-        text.ends_with(" (7 more fail because of it: c0, c1, c2, c3, c4, …)"),
+        text.ends_with("; 7 more fail because of it: c0, c1, c2, c3, c4, …"),
         "{text}"
     );
     // The feature that built is itself whole.

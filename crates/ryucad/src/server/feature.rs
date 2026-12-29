@@ -150,8 +150,8 @@ fn no_effect_of(session: &mut Session, pid: &Id, fid: &Id, f: &Feature) -> Vec<V
     }
 }
 
-/// [`crate::rebuild::failed_warning`] for each feature of part `pid` that
-/// fails now and didn't as `before`, the part before the write, and for
+/// [`crate::missing::once_each`] of the features of part `pid` that
+/// fail now and didn't as `before`, the part before the write, and for
 /// `fid`, the feature written, whenever it fails (#2254). Nothing for a
 /// mate `said` already warns of, nor in a batch, whose own rebuild says it
 /// once at its end. `before` is rebuilt only when something fails, over
@@ -183,18 +183,10 @@ fn newly_failing(
         let was = was.failing();
         fails.retain(|(f, _)| f == fid || !was.iter().any(|(w, _)| w == f));
     }
-    fails
-        .iter()
-        .map(|(f, e)| {
-            crate::rebuild::failed_warning(
-                &json!(pid),
-                &json!(f),
-                &json!(e),
-                &format!("fails after this {write}"),
-                &format!("the {write}"),
-            )
-        })
-        .collect()
+    let fails: Vec<_> = fails.iter().map(|(f, e)| (f.as_str(), json!(e))).collect();
+    crate::missing::once_each(pid.as_str(), &fails, |f, why| {
+        format!("part {pid}: feature {f} fails after this {write}: {why} (the {write} is written)")
+    })
 }
 
 /// Refuses writing feature `fid` (`f`) at `list` of part `pid` when it

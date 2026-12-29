@@ -1059,6 +1059,51 @@ fn an_edit_that_breaks_a_feature_warns_of_it() {
     assert_eq!(failed(&v), [""; 0], "{v}");
 }
 
+/// #2265: what fails only because another feature does is counted in that
+/// one's warning, in an edit's answer and in a batch's.
+#[test]
+fn a_feature_that_breaks_the_rest_is_warned_of_once() {
+    let (_dir, mut s) = project();
+    add(
+        &mut s,
+        json!({"type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+    );
+    let b = body(&mut s, "b");
+    let e = edge(&b, "b", [0.0, 0.0, 0.01], [0.04, 0.0, 0.01]);
+    add(
+        &mut s,
+        json!({"type": "fillet", "id": "r", "radius": "1 mm", "edges": [e]}),
+    );
+    for i in 0..7 {
+        add(
+            &mut s,
+            json!({"type": "box", "id": format!("c{i}"), "operation": "cut", "targets": ["b"],
+                   "params": {"x": 2, "y": 2, "z": 30},
+                   "placement": {"origin": [4 * i + 4, 15, -5]}}),
+        );
+    }
+    let break_it = json!({"part": "p", "id": "r", "radius": "50 mm"});
+    let mend = json!({"part": "p", "id": "r", "radius": "1 mm"});
+    let edited = must(&mut s, "feature.edit", break_it.clone());
+    must(&mut s, "feature.edit", mend);
+    let ops = json!([{"method": "feature.edit", "params": break_it}]);
+    let batched = must(&mut s, "batch", json!({"ops": ops}));
+    assert_eq!(batched["rebuild"]["failed"], 8, "{batched}");
+    for (v, written) in [(edited, "edit"), (batched, "batch")] {
+        assert_eq!(failed(&v), ["r"], "{v}");
+        let w = &v["warnings"][0];
+        assert_eq!(w["error"]["code"], "blend_failed", "{w}");
+        assert_eq!(
+            w["dependents"],
+            json!({"count": 7, "first": ["c0", "c1", "c2", "c3", "c4"]})
+        );
+        let text = w["message"].as_str().unwrap();
+        let end =
+            format!("(the {written} is written); 7 more fail because of it: c0, c1, c2, c3, c4, …");
+        assert!(text.ends_with(&end), "{text}");
+    }
+}
+
 #[test]
 fn an_add_that_doesnt_build_warns_and_a_batch_says_it_once() {
     let (_dir, mut s) = project();

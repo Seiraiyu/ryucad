@@ -10,7 +10,7 @@ use crate::doc::assembly::Rev;
 use crate::doc::files::{Feature, PartKind};
 use crate::doc::id::Id;
 use crate::doc::project::Part;
-use crate::error::{Code, Error, Result};
+use crate::error::{Error, Result};
 use crate::rebuild::{Output, PartResult};
 use crate::session::Session;
 use crate::solid::Solids;
@@ -130,7 +130,7 @@ pub(crate) fn of_reference(s: &mut Session, reference: &str) -> Result<Vec<Failu
 /// fail only because of it: `list` is features failing in one part, in its
 /// order, each with the feature its error blames ([`blamed`]). A failure
 /// blaming one not in the list is its own reason.
-pub(crate) fn roots(list: &[(&str, Option<&str>)]) -> Vec<(usize, Vec<usize>)> {
+fn roots(list: &[(&str, Option<&str>)]) -> Vec<(usize, Vec<usize>)> {
     let mut out: Vec<(usize, Vec<usize>)> = Vec::new();
     // Where in `out` each feature's reason is. A feature reads only those
     // before it.
@@ -153,72 +153,84 @@ pub(crate) fn roots(list: &[(&str, Option<&str>)]) -> Vec<(usize, Vec<usize>)> {
     out
 }
 
-/// The feature a `dependency_failed` blames.
-fn blamed(e: &Error) -> Option<&str> {
-    (e.code == Code::DependencyFailed)
-        .then(|| e.details["dependency"].as_str())
+/// The feature a `dependency_failed` (as an answer gives it) blames.
+fn blamed(e: &Value) -> Option<&str> {
+    (e["code"] == "dependency_failed")
+        .then(|| e["details"]["dependency"].as_str())
         .flatten()
 }
+
+/// Features failing in one part, in its order, each with its error as an
+/// answer gives it.
+type Fails<'a> = Vec<(&'a str, Value)>;
 
 /// How many of the features failing because of another a warning names.
 const NAMED: usize = 5;
 
-/// `feature_failed` for an answer that shows a part as far as it built
-/// (#2255): `batch`'s code and shape, once for each feature of each part
-/// that fails for its own reason, with `dependents`, how many fail because
-/// of it and the first few; `rev` for a part not read as it is worked on.
-/// `so` says what that makes of the answer.
+/// `feature_failed` for `fails`, features of `part` failing with their
+/// errors, in its order: one for each that fails for its own reason, with
+/// `dependents`, how many fail because of it and the first few (#2265).
+/// `text` says it, given the feature and its error's message.
+pub(crate) fn once_each(
+    part: &str,
+    fails: &[(&str, Value)],
+    text: impl Fn(&str, &str) -> String,
+) -> Vec<Value> {
+    let blames: Vec<_> = fails.iter().map(|(f, e)| (*f, blamed(e))).collect();
+    roots(&blames)
+        .into_iter()
+        .map(|(i, because)| {
+            let (f, e) = &fails[i];
+            let mut message = text(f, e["message"].as_str().unwrap_or_default());
+            let mut w = json!({"code": "feature_failed", "part": part, "feature": f, "error": e});
+            let n = because.len();
+            if n > 0 {
+                let first: Vec<&str> = because.iter().take(NAMED).map(|k| fails[*k].0).collect();
+                let rest = if n > first.len() { ", …" } else { "" };
+                let fail = if n == 1 { "fails" } else { "fail" };
+                message = format!(
+                    "{message}; {n} more {fail} because of it: {}{rest}",
+                    first.join(", ")
+                );
+                w["dependents"] = json!({"count": n, "first": first});
+            }
+            w["message"] = json!(message);
+            w
+        })
+        .collect()
+}
+
+/// [`once_each`] for an answer that shows parts as far as they built
+/// (#2255), each part's in turn, with `rev` for a part not read as it is
+/// worked on. `so` says what a failure makes of the answer.
 pub(crate) fn warnings(failures: Vec<Failure>, so: impl Fn(&Id) -> String) -> Vec<Value> {
     let mut seen = BTreeSet::new();
     // Each part's, in the order the parts came.
-    let mut parts: Vec<(&Failure, Vec<(&Id, &Error)>)> = Vec::new();
+    let mut parts: Vec<(&Id, &Rev, Fails)> = Vec::new();
     let mut index: BTreeMap<(&Id, &Rev), usize> = BTreeMap::new();
-    for x in &failures {
-        let ((part, rev, f), e) = x;
-        if !seen.insert(&x.0) {
+    for (at, e) in &failures {
+        if !seen.insert(at) {
             continue;
         }
+        let (part, rev, f) = at;
         let k = *index.entry((part, rev)).or_insert(parts.len());
         if k == parts.len() {
-            parts.push((x, Vec::new()));
+            parts.push((part, rev, Vec::new()));
         }
-        parts[k].1.push((f, e));
+        parts[k].2.push((f.as_str(), json!(e)));
     }
     let mut out = Vec::new();
-    for (((part, rev, _), _), list) in &parts {
-        let blames: Vec<_> = list.iter().map(|(f, e)| (f.as_str(), blamed(e))).collect();
-        for (i, because) in roots(&blames) {
-            let (f, e) = list[i];
-            let at = rev.label().map(|l| format!(" at {l}")).unwrap_or_default();
-            let mut w = json!({"code": "feature_failed", "part": part, "feature": f, "error": e});
-            let mut more = String::new();
-            if !because.is_empty() {
-                let n = because.len();
-                let first: Vec<&str> = because
-                    .iter()
-                    .take(NAMED)
-                    .map(|k| list[*k].0.as_str())
-                    .collect();
-                w["dependents"] = json!({"count": n, "first": first});
-                let (rest, fail) = (
-                    if n > first.len() { ", …" } else { "" },
-                    if n == 1 { "fails" } else { "fail" },
-                );
-                more = format!(
-                    " ({n} more {fail} because of it: {}{rest})",
-                    first.join(", ")
-                );
-            }
-            w["message"] = json!(format!(
-                "part {part}{at}: feature {f} fails, {}: {}{more}",
-                so(part),
-                e.message
-            ));
-            if *rev != Rev::Working {
+    for (part, rev, fails) in &parts {
+        let at = rev.label().map(|l| format!(" at {l}")).unwrap_or_default();
+        let mut said = once_each(part.as_str(), fails, |f, why| {
+            format!("part {part}{at}: feature {f} fails, {}: {why}", so(part))
+        });
+        if **rev != Rev::Working {
+            for w in &mut said {
                 w["rev"] = rev.to_json();
             }
-            out.push(w);
         }
+        out.extend(said);
     }
     out
 }

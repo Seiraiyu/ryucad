@@ -85,7 +85,9 @@ def _part_warnings(answers: list[Any], rebuilt: dict[str, Any] | None,
 def _failed(rebuilt: dict[str, Any] | None, warnings: list[dict[str, Any]]) -> int:
     if rebuilt is not None:
         return sum(1 for f in rebuilt.get("features") or [] if f.get("ok") is False)
-    return sum(1 for w in warnings if w.get("code") in ("feature_failed", "part_failed"))
+    # What fails because of another feature is counted in that one's warning.
+    return sum(1 + (w.get("dependents") or {}).get("count", 0) for w in warnings
+               if w.get("code") in ("feature_failed", "part_failed"))
 
 
 def report(answer: Any, index: int, part: str, session: Any,
