@@ -1,0 +1,14 @@
+{
+  "extent": {
+    "length": "10 mm",
+    "type": "blind"
+  },
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "cut",
+  "sketch": "cavity-side",
+  "targets": [
+    "body"
+  ],
+  "type": "extrude"
+}

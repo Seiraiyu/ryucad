@@ -265,6 +265,7 @@ What each phase decided is recorded per area under `docs/claude/`. Read the guid
 - `docs/claude/ryueda-import.md` — ryueda design import: the import model and writer, KiCad projects, updates and checks, Altium, Cadence, the gate
 - `docs/claude/ryueda-agents.md` — ryueda for agents: skills, `ryueda docs`, `skills install`, the help pointer, the drift tests
 - `docs/claude/ryufield.md` — the field kernel: nodes, tapes, certified intervals, the octree, the mesher, simplification
+- `docs/claude/ryumfg.md` — design for manufacturing of mechanical parts: verdicts, sources, thickness and tool access, the seeded parts and the agent round
 
 When a plan records what it decided, it edits or adds only its area's file under `docs/claude/`. It doesn't touch CLAUDE.md, except to add one import line here for a new area, and it never writes project status anywhere in the repo.
 
