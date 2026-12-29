@@ -806,11 +806,30 @@ pub fn judge_nets(
     })
 }
 
+/// How far past a via's copper or hole the hole it cuts in a plane goes, at
+/// the most: [`voiding_vias`] names a via by that hole, over a reference
+/// layer with no copper too, where no refill marks it.
+fn widest_cut(s: &BoardShapes, rules: &Rules) -> i64 {
+    let hole = |inner| (rules.preset).hole_clearance(super::preset::HoleKind::Via, inner);
+    let widest = (s.pours.iter())
+        .map(|p| p.rules.clearance.value)
+        .chain([
+            rules.widest_clearance(),
+            rules.widest_hole_clearance(),
+            hole(true),
+            hole(false),
+        ])
+        .max()
+        .unwrap_or(0);
+    super::pour::reach(widest) + ryu_copper::fill::BOUND
+}
+
 /// The controlled nets an edit may have changed the findings of (ryueda
 /// 21.C): those with a dirty track, or a dirty partner's, and those whose
-/// tracks' box, grown by the furthest reference plane and [`MARGIN`],
-/// meets a box the copper edit marked (any item's body or hole before or
-/// after, on any layer: a reference plane's refill, a via's move).
+/// tracks' box, grown by the furthest reference plane, [`MARGIN`] and
+/// [`widest_cut`], meets a box the copper edit marked (any item's body or
+/// hole before or after, on any layer: a reference plane's refill, a via's
+/// move).
 pub fn dirty_nets(
     s: &BoardShapes,
     rules: &Rules,
@@ -830,7 +849,8 @@ pub fn dirty_nets(
         })
         .fold(0.0f64, f64::max)
         .ceil() as i64
-        + MARGIN;
+        + MARGIN
+        + widest_cut(s, rules);
     let scope = super::drc::Scope::Dirty(d);
     let mut by_net: BTreeMap<&str, Vec<&TrackInfo>> = BTreeMap::new();
     for t in &s.tracks {
@@ -1394,13 +1414,8 @@ pub(crate) mod tests {
         assert!(f.iter().any(|x| x.code == Code::DrcReferenceVoid), "{f:?}");
     }
 
-    /// ryueda 17.D's round (finding 6): a void names the vias of other
-    /// nets whose holes in the plane made it, in `details.by`, so a write
-    /// that added one of them (a fanout's via, a route's) is refused by its
-    /// certificate; a via far off is not named.
-    #[test]
-    fn a_void_names_the_vias_that_made_it() {
-        let via = |id: &str, at: Point| super::super::shapes::ViaInfo {
+    fn via(id: &str, at: Point) -> super::super::shapes::ViaInfo {
+        super::super::shapes::ViaInfo {
             id: crate::id::Id::parse(id, "via").unwrap(),
             from: 0,
             to: 3,
@@ -1414,7 +1429,15 @@ pub(crate) mod tests {
             diameters: vec![600_000; 4],
             unused: Default::default(),
             mask: Default::default(),
-        };
+        }
+    }
+
+    /// ryueda 17.D's round (finding 6): a void names the vias of other
+    /// nets whose holes in the plane made it, in `details.by`, so a write
+    /// that added one of them (a fanout's via, a route's) is refused by its
+    /// certificate; a via far off is not named.
+    #[test]
+    fn a_void_names_the_vias_that_made_it() {
         let near = Point::new(2_500_000, 500_000);
         let s = BoardShapes {
             tracks: vec![track("t", "sig", 0, &[[0, 0], [5_000_000, 0]], 359_000)],
@@ -1463,6 +1486,27 @@ pub(crate) mod tests {
         d.marks
             .push(Rect::new(near, Point::new(near.x + 1, near.y + 1)));
         assert_eq!(dirty_nets(&s, &rules, "b", &d), sig);
+        // A via whose copper stops short of the track's reference region,
+        // but whose hole in the plane doesn't: the void names it.
+        let mut s = s;
+        for (gap, named) in [(50_000, true), (4_000_000, false)] {
+            let region = grown(&s.tracks[0], 0.0)[0].bounds().unwrap();
+            let h = references(rules.lines[0].as_ref().unwrap(), 0, 4)[0].1 as i64;
+            let y = region.max.y + h + gap + 300_000;
+            s.vias = vec![via("v", Point::new(2_500_000, y))];
+            let by: Vec<_> = judge(&s, &l, "b", &rules)
+                .iter()
+                .filter(|f| f.code == Code::DrcReferenceVoid)
+                .map(|f| f.details["by"].clone())
+                .collect();
+            assert_eq!(by == [json!(["b:via/v"])], named, "{by:?}");
+            let at = s.vias[0].at;
+            d.marks = vec![Rect::new(
+                Point::new(at.x - 300_000, at.y - 300_000),
+                Point::new(at.x + 300_000, at.y + 300_000),
+            )];
+            assert_eq!(!dirty_nets(&s, &rules, "b", &d).is_empty(), named);
+        }
         let far = Point::new(50_000_000, 50_000_000);
         d.marks = vec![Rect::new(far, Point::new(far.x + 1, far.y + 1))];
         assert!(dirty_nets(&s, &rules, "b", &d).is_empty());
