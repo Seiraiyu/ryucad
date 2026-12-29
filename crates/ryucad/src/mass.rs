@@ -559,6 +559,66 @@ mod tests {
         assert!(v.get("warnings").is_none(), "{v}");
     }
 
+    /// A placed part whose own file can't be read holds nothing: what shows
+    /// or weighs the assembly names it once, and an export refuses.
+    #[test]
+    fn a_placed_part_that_cant_be_read_is_named() {
+        let (dir, mut s) = project();
+        steel(&mut s);
+        for (at, part) in [("one", "plate"), ("two", "plate"), ("pin", "bolt")] {
+            place_in(
+                dir.path(),
+                "frame",
+                at,
+                part,
+                json!("working"),
+                [0.0, 0.0, 0.0],
+            );
+        }
+        let file = dir.path().join("parts/plate/part.json");
+        let good = std::fs::read(&file).unwrap();
+        let bolt = call(&mut s, "mass", json!({"of": "bolt"})).unwrap()["volume"].clone();
+        for bad in [Some("{"), Some("{}"), None] {
+            match bad {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            s.reload().unwrap();
+            let v = call(&mut s, "mass", json!({"of": "frame"})).unwrap();
+            assert_eq!(v["volume"], bolt, "{v}");
+            let shown = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
+            let own = call(&mut s, "inspect", json!({"part": "plate"})).unwrap();
+            let one = call(
+                &mut s,
+                "inspect",
+                json!({"part": "frame", "feature": "one"}),
+            )
+            .unwrap();
+            for v in [v, shown, own, one] {
+                let w = v["warnings"].as_array().unwrap();
+                assert_eq!(w.len(), 1, "{bad:?}: {w:?}");
+                assert_eq!(
+                    (&w[0]["code"], &w[0]["part"]),
+                    (&json!("part_failed"), &json!("plate")),
+                    "{w:?}"
+                );
+                assert!(w[0]["error"]["code"].is_string(), "{w:?}");
+            }
+            let mut out = json!({"part": "frame"});
+            let e = call(&mut s, "export", out.clone()).unwrap_err();
+            assert_eq!(e.code, Code::ExportFailed, "{e:?}");
+            assert!(e.message.contains(": 1 part can't be read ("), "{e}");
+            assert_eq!(e.details["failing"][0]["part"], "plate");
+            out["skip_failing"] = json!(true);
+            let v = call(&mut s, "export", out).unwrap();
+            assert_eq!(v["skipped"][0]["part"], "plate", "{v}");
+        }
+        std::fs::write(&file, good).unwrap();
+        s.reload().unwrap();
+        let v = call(&mut s, "mass", json!({"of": "frame"})).unwrap();
+        assert!(v.get("warnings").is_none(), "{v}");
+    }
+
     #[test]
     fn a_plate_weighs_its_volume_times_its_density() {
         let (_dir, mut s) = project();

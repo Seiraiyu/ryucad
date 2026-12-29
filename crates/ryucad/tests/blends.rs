@@ -1104,6 +1104,52 @@ fn a_feature_that_breaks_the_rest_is_warned_of_once() {
     }
 }
 
+/// Two cuts, each broken itself, the second reading the first: mending the
+/// first says what is wrong with the second, and counts what reads it, in
+/// an edit's answer and in a batch's.
+#[test]
+fn mending_the_first_cause_names_the_next() {
+    for batch in [false, true] {
+        let (_dir, mut s) = project();
+        add(
+            &mut s,
+            json!({"type": "box", "id": "b", "params": {"x": 40, "y": 30, "z": 10}}),
+        );
+        for (i, id) in ["c1", "c2", "c3"].into_iter().enumerate() {
+            add(
+                &mut s,
+                json!({"type": "box", "id": id, "operation": "cut", "targets": ["b"],
+                       "params": {"x": 2, "y": 2, "z": 30},
+                       "placement": {"origin": [8 * i + 4, 15, -5]}}),
+            );
+        }
+        let mut size = |id: &str, mm: f64| {
+            let edit = json!({"part": "p", "id": id, "params": {"x": mm, "y": mm, "z": 30},
+                              "placement": {"origin": [-mm / 2.0, -mm / 2.0, -5]}});
+            match batch {
+                false => must(&mut s, "feature.edit", edit),
+                true => {
+                    let ops = json!([{"method": "feature.edit", "params": edit}]);
+                    must(&mut s, "batch", json!({"ops": ops}))
+                }
+            }
+        };
+        let v = size("c1", 500.0);
+        assert_eq!(failed(&v), ["c1"], "{v}");
+        assert_eq!(v["warnings"][0]["dependents"]["count"], 2, "{v}");
+        let v = size("c2", 500.0);
+        let said = if batch { ["c1"] } else { ["c2"] };
+        assert_eq!(failed(&v), said, "{v}");
+        let v = size("c1", 4.0);
+        assert_eq!(failed(&v), ["c2"], "batch {batch}: {v}");
+        let w = &v["warnings"][0];
+        assert_ne!(w["error"]["code"], "dependency_failed", "{w}");
+        assert_eq!(w["dependents"], json!({"count": 1, "first": ["c3"]}), "{w}");
+        let v = size("c2", 4.0);
+        assert!(failed(&v).is_empty(), "{v}");
+    }
+}
+
 #[test]
 fn an_add_that_doesnt_build_warns_and_a_batch_says_it_once() {
     let (_dir, mut s) = project();

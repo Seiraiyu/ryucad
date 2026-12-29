@@ -659,7 +659,7 @@ fn inspect_missing(
     let (pid, f) = (part_id(part)?, feature_id(only)?);
     let result = session.rebuilt(&pid)?;
     if let Some((_, Err(e))) = result.features.iter().find(|(x, _)| *x == f) {
-        let at = (pid, crate::doc::assembly::Rev::Working, f);
+        let at = (pid, crate::doc::assembly::Rev::Working, Some(f));
         return Ok(vec![(at, e.clone())]);
     }
     match session.project().part(&pid)?.features.get(&f) {

@@ -2381,6 +2381,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
+    /// A part's or an assembly's shape as far as it built, with a
+    /// `feature_failed` warning for each feature that fails for its own
+    /// reason (`dependents`: how many fail because of it), and
+    /// `part_failed` for a part that can't be read. `sheet`, `render` and
+    /// `mass` warn alike.
     #[serde(rename = "inspect")]
     Inspect {
         part: String,
