@@ -80,6 +80,10 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
     {
         return FORMAT_3;
     }
+    // A text's lines aligned to an edge (ryueda 27.C, #2191).
+    if kind == crate::board::file::DRAWING_KIND && v.get("justify").is_some() {
+        return FORMAT_3;
+    }
     if kind == crate::board::file::DRAWING_KIND && v.get("mirrored").is_some() {
         return FORMAT_2;
     }

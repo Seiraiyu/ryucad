@@ -239,6 +239,25 @@ fn justified(
     [p.x, p.y]
 }
 
+/// The edge a board text's lines align to (#2191): only one of several
+/// lines has any to align. KiCad's `left` is where a line starts, a
+/// `mirror`ed one too.
+fn lines_justified(g: &super::sexpr::Sexpr) -> Option<crate::footprint::Justify> {
+    use crate::footprint::Justify;
+    if !super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")).contains('\n') {
+        return None;
+    }
+    g.child("effects")
+        .and_then(|e| e.child("justify"))?
+        .items()
+        .iter()
+        .find_map(|w| match w.text()? {
+            "left" => Some(Justify::Left),
+            "right" => Some(Justify::Right),
+            _ => None,
+        })
+}
+
 /// A field's rotation turned half round when, on a part turned by
 /// `placement` (on the bottom, seen from the bottom), it would read upside
 /// down: its angle as read in (90°, 270°]. `None` when it reads as it is.
@@ -958,6 +977,7 @@ pub fn map(
                         let m = super::footprint::mirror_word(g);
                         (m != fl.layer.ends_with(".bottom")).then_some(m)
                     },
+                    justify: lines_justified(g),
                 },
             })
         } else {
@@ -1835,6 +1855,47 @@ mod tests {
         assert_eq!(at("face"), [place[0] + half, place[1]]);
         // Every line of several is set off alike, so the block is.
         assert_eq!(at("lines"), [place[0] + far, place[1]]);
+    }
+
+    /// #2191: a text of several lines keeps which edge KiCad aligns them
+    /// to; one of a single line has none to align and never says so.
+    #[test]
+    fn several_lines_keep_the_edge_they_align_to() {
+        use crate::footprint::Justify;
+        let text = |name: &str, string: &str, justify: &str| {
+            format!(
+                r#"(gr_text "{string}" (at 10 5) (layer "F.SilkS") (uuid "{name}") (effects (font (size 1 1) (thickness 0.15)) {justify}))"#
+            )
+        };
+        let two = r"07/2025\nRev. 1.0.1";
+        let items = [
+            text("left", two, "(justify left)"),
+            text("right", two, "(justify right bottom)"),
+            text("back", two, "(justify left mirror)").replace("F.SilkS", "B.SilkS"),
+            text("top", two, "(justify top)"),
+            text("none", two, ""),
+            text("one", "07/2025", "(justify left)"),
+            text("end", r"07/2025\n", "(justify left)"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        for (uuid, want) in [
+            ("left", Some(Justify::Left)),
+            ("right", Some(Justify::Right)),
+            ("back", Some(Justify::Left)),
+            ("top", None),
+            ("none", None),
+            ("one", None),
+            ("end", None),
+        ] {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            let Shape::Text { justify, .. } = &g.shape else {
+                panic!("{g:?}")
+            };
+            assert_eq!(*justify, want, "{uuid}");
+        }
     }
 
     #[test]

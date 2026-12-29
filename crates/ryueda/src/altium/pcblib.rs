@@ -1393,6 +1393,7 @@ pub fn to_footprint(
                             thickness_nm: field.thickness_nm,
                             hidden: false,
                             mirrored: field.mirrored,
+                            justify: None,
                         },
                     ),
                 }

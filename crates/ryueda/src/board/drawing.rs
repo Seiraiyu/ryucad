@@ -82,6 +82,7 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             thickness_nm,
             hidden,
             mirrored,
+            justify,
         } => {
             if *hidden {
                 return None;
@@ -89,7 +90,9 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             // Read mirrored, in the board's frame: a bottom layer's text
             // unless it says otherwise (#1814). Turned, then mirrored.
             let bottom = mirrored.unwrap_or(g.layer.ends_with(".bottom"));
-            let at0 = super::text::centred(text, [0, 0], 0, *size_nm, *thickness_nm, false).ok()?;
+            let at0 =
+                super::text::aligned(text, [0, 0], 0, *size_nm, *thickness_nm, false, *justify)
+                    .ok()?;
             let place = Place {
                 at: Point::new(at[0], at[1]),
                 // Reduced before it is negated: a file's may be i64::MIN.
@@ -125,6 +128,7 @@ mod tests {
                 thickness_nm: 150_000,
                 hidden: false,
                 mirrored: None,
+                justify: None,
             },
         }
     }

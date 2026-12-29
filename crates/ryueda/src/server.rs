@@ -3516,6 +3516,7 @@ fn dispatch(
             thickness,
             rotation,
             mirror,
+            justify,
             id,
             expected_revision,
         } => {
@@ -3532,6 +3533,9 @@ fn dispatch(
             });
             if let Some(m) = mirror {
                 op["mirrored"] = json!(m);
+            }
+            if let Some(j) = justify {
+                op["justify"] = json!(j);
             }
             crate::board::drawcmd::add(session, &board, vec![op], expected_revision.as_deref())
         }

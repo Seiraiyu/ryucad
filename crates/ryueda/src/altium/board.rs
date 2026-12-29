@@ -2439,6 +2439,7 @@ fn shapes(
                         thickness_nm: stroke,
                         hidden: false,
                         mirrored: own,
+                        justify: None,
                     };
                     if on.is_some() {
                         draw(b, *layer, key, shape);
@@ -3194,6 +3195,7 @@ mod tests {
                     thickness_nm: 150_000,
                     hidden: false,
                     mirrored: None,
+                    justify: None,
                 },
             };
             let (shape, _) = crate::board::drawing::shape(&g).unwrap();

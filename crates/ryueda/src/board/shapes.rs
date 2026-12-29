@@ -1320,6 +1320,7 @@ fn one(
                 thickness_nm,
                 hidden,
                 mirrored,
+                justify: _,
             } => {
                 if *hidden {
                     continue;

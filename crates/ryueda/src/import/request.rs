@@ -1509,6 +1509,7 @@ mod tests {
                         thickness_nm: 150_000,
                         hidden: false,
                         mirrored: None,
+                        justify: None,
                     },
                 },
             );

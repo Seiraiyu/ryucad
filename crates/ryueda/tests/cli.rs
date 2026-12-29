@@ -18897,6 +18897,71 @@ fn a_legalised_place_passes_the_guard() {
     );
 }
 
+/// #2191: a text of several lines aligns them to an edge (`--justify`, a
+/// drawing's `--ops` too), at format 3; one line has none to align, and an
+/// edit down to one takes the alignment off. A footprint's text refuses it.
+#[test]
+fn a_drawings_lines_align_left_or_right() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let two = "07/2025\nRev. 1.0.1";
+    let add = |text: &str| {
+        vec![
+            "board".to_owned(),
+            "text".into(),
+            "add".into(),
+            "main".into(),
+            "--layer".into(),
+            "silk.top".into(),
+            "--at".into(),
+            "10,5".into(),
+            "--text".into(),
+            text.into(),
+            "--justify".into(),
+            "left".into(),
+            "--id".into(),
+            "rev".into(),
+        ]
+    };
+    let args = add("07/2025");
+    let e = p.fails(
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "justify", "{e}");
+    let args = add(two);
+    let t = p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["justify"], &d["format"]),
+        (&json!("left"), &json!(3)),
+        "{t}"
+    );
+    let edit = |ops: &str| {
+        let t = p.ok(&["board", "drawing", "edit", "main", "rev", "--ops", ops]);
+        t["drawings"][0]["drawing"].clone()
+    };
+    assert_eq!(edit(r#"{"justify": "right"}"#)["justify"], "right");
+    let d = edit(r#"{"justify": null}"#);
+    assert!(d.get("justify").is_none(), "{d}");
+    assert_eq!(d["format"], 1, "{d}");
+    assert_eq!(edit(r#"{"justify": "left"}"#)["format"], 3);
+    let d = edit(r#"{"text": "07/2025"}"#);
+    assert!(d.get("justify").is_none(), "{d}");
+    let t = p.ok(&[
+        "board",
+        "drawing",
+        "add",
+        "main",
+        "--ops",
+        r#"{"layer": "copper.top", "type": "text", "text": "A\nBCD", "at": ["3", "3"], "size_nm": ["1", "1"], "justify": "right"}"#,
+    ]);
+    assert_eq!(t["drawings"][0]["drawing"]["justify"], "right", "{t}");
+}
+
 /// #1814: board text says whether it reads mirrored (`--mirror`), a
 /// drawing's `--ops` too, and a placement its designator's
 /// (`--ref-mirror`); left out, nothing is written and the file keeps its

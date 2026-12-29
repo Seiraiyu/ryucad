@@ -548,6 +548,10 @@ pub struct DrawnText {
     /// a bottom layer's text reads mirrored (#1814).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirrored: Option<bool>,
+    /// The edge the lines of a text of several align to, as it reads;
+    /// absent, each is centred (#2191).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justify: Option<crate::footprint::Justify>,
 }
 
 /// A drawing's shape kind, as `drawing edit` may change it.
@@ -603,6 +607,13 @@ pub struct DrawingEditAsk {
     pub thickness_nm: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// `left` or `right`; null centres the lines again (#2191).
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub justify: Option<Option<crate::footprint::Justify>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }

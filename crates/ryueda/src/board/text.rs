@@ -5,6 +5,7 @@
 //! own frame. KiCad's overbar markup (`~{RES}`) is a bar over its
 //! characters (ryueda 11.F).
 
+use crate::footprint::Justify;
 use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_places, text_shape};
@@ -28,6 +29,28 @@ pub fn centred(
     thickness_nm: i64,
     mirrored: bool,
 ) -> Result<Shape, ShapeError> {
+    aligned(
+        string,
+        at,
+        rotation_mdeg,
+        size_nm,
+        thickness_nm,
+        mirrored,
+        None,
+    )
+}
+
+/// `centred`, with the shorter of several lines moved to one edge of the
+/// block, as the text reads (#2191). The block stays centred on `at`.
+pub fn aligned(
+    string: &str,
+    at: [i64; 2],
+    rotation_mdeg: i64,
+    size_nm: [i64; 2],
+    thickness_nm: i64,
+    mirrored: bool,
+    justify: Option<Justify>,
+) -> Result<Shape, ShapeError> {
     if string.contains('\n') {
         let lines: Vec<&str> = string.split('\n').collect();
         let pitch = size_nm[1] * LINE_PITCH.0 / LINE_PITCH.1;
@@ -39,10 +62,19 @@ pub fn centred(
         };
         let last = lines.len() as i64 - 1;
         let mut out = Shape::default();
+        let block = drawn_size(string, size_nm)[0];
         for (i, line) in lines.iter().enumerate() {
             // Twice the offset, halved once, so an even count stays exact.
             let dy2 = (last - 2 * i as i64) * pitch;
-            let c = turn.point(Point::new(0, dy2 / 2));
+            // Halved as a line's own centring halves it, so edges meet
+            // to the nanometre.
+            let long = drawn_width(line, size_nm[0]);
+            let dx = match justify {
+                None => 0,
+                Some(Justify::Left) => long / 2 - block / 2,
+                Some(Justify::Right) => (block - block / 2) - (long - long / 2),
+            };
+            let c = turn.point(Point::new(if mirrored { -dx } else { dx }, dy2 / 2));
             let s = centred(
                 line,
                 [c.x, c.y],
@@ -288,6 +320,70 @@ mod tests {
             t.max.y - t.min.y > t.max.x - t.min.x,
             "turned text runs up: {t:?}"
         );
+    }
+
+    /// #2191: a board's `07/2025` over `Rev. 1.0.1` start (or
+    /// end) at one edge as they read, turned or mirrored; the block stays
+    /// where it was.
+    #[test]
+    fn lines_align_to_the_edge_the_text_says() {
+        let size = [1_000_000, 1_000_000];
+        // The extent of a text's ink along the way it reads.
+        let along = |text: &str, deg: i64, mirrored: bool, j: Option<Justify>| {
+            let b = aligned(text, [0, 0], deg * 1000, size, 100_000, mirrored, j)
+                .unwrap()
+                .bounds()
+                .unwrap();
+            let (lo, hi) = match deg {
+                0 => (b.min.x, b.max.x),
+                90 => (b.min.y, b.max.y),
+                180 => (-b.max.x, -b.min.x),
+                _ => (-b.max.y, -b.min.y),
+            };
+            if mirrored { (-hi, -lo) } else { (lo, hi) }
+        };
+        for deg in [0, 90, 180, 270] {
+            for mirrored in [false, true] {
+                let of = |j| {
+                    let whole = along("HH\nHHHHH", deg, mirrored, j);
+                    let b = aligned("HH\nHHHHH", [0, 0], deg * 1000, size, 100_000, mirrored, j)
+                        .unwrap();
+                    // The first line's strokes come first, as many as it
+                    // has alone.
+                    let n = aligned("HH", [0, 0], 0, size, 100_000, false, None)
+                        .unwrap()
+                        .parts
+                        .len();
+                    let first = Shape {
+                        parts: b.parts[..n].to_vec(),
+                        ..Default::default()
+                    };
+                    let f = first.bounds().unwrap();
+                    let (lo, hi) = match deg {
+                        0 => (f.min.x, f.max.x),
+                        90 => (f.min.y, f.max.y),
+                        180 => (-f.max.x, -f.min.x),
+                        _ => (-f.max.y, -f.min.y),
+                    };
+                    (whole, if mirrored { (-hi, -lo) } else { (lo, hi) })
+                };
+                let (w0, f0) = of(None);
+                let (wl, fl) = of(Some(Justify::Left));
+                let (wr, fr) = of(Some(Justify::Right));
+                let at = format!("{deg} {mirrored}");
+                assert!(
+                    (w0.0 - wl.0).abs() <= 1 && (w0.1 - wl.1).abs() <= 1,
+                    "{at}: {w0:?} {wl:?}"
+                );
+                assert!(
+                    (w0.0 - wr.0).abs() <= 1 && (w0.1 - wr.1).abs() <= 1,
+                    "{at}: {w0:?} {wr:?}"
+                );
+                assert!(f0.0 > w0.0 + 1_000_000, "{at}: centred {f0:?} in {w0:?}");
+                assert!((fl.0 - wl.0).abs() <= 1, "{at}: left {fl:?} in {wl:?}");
+                assert!((fr.1 - wr.1).abs() <= 1, "{at}: right {fr:?} in {wr:?}");
+            }
+        }
     }
 
     #[test]

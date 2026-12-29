@@ -527,7 +527,22 @@ pub enum Shape {
         /// text doesn't; a part on the bottom mirrors it again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirrored: Option<bool>,
+        /// Which edge of the block a text of several lines aligns them to
+        /// (#2191): a board drawing's only, absent where each is centred.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        justify: Option<Justify>,
     },
+}
+
+/// The edge a text's lines align to, as the text reads: a mirrored one's
+/// left is where its lines start too.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema, clap::ValueEnum,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Justify {
+    Left,
+    Right,
 }
 
 impl Shape {
@@ -559,6 +574,14 @@ impl Shape {
         }
     }
 
+    /// The edge its lines align to, for a text that says so.
+    fn justify(&self) -> Option<Justify> {
+        match self {
+            Shape::Text { justify, .. } => *justify,
+            _ => None,
+        }
+    }
+
     /// Its sizes: widths, radii, text sizes.
     fn sizes(&self) -> Vec<i64> {
         match self {
@@ -580,6 +603,8 @@ impl Shape {
         }
     }
 }
+
+const ONLY_DRAWINGS_JUSTIFY: &str = "only a board drawing's text takes `justify`";
 
 /// A shape on a layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -813,6 +838,9 @@ fn unmakeable(p: &Pad) -> Option<String> {
                 if let Some(why) = undrawable(s) {
                     return Some(format!("a primitive: {why}"));
                 }
+                if s.justify().is_some() {
+                    return Some(format!("a primitive: {ONLY_DRAWINGS_JUSTIFY}"));
+                }
                 if let Shape::Polygon { points, .. } = s
                     && !simple(points)
                 {
@@ -974,6 +1002,15 @@ impl Footprint {
                 );
             }
             layers(std::slice::from_ref(&g.layer), &ptr, &mut out);
+            if g.shape.justify().is_some() {
+                out.push(
+                    Fault::error(
+                        Code::LibraryGraphicInvalid,
+                        format!("{id}: {ONLY_DRAWINGS_JUSTIFY}"),
+                    )
+                    .with("pointer", format!("{ptr}/justify")),
+                );
+            }
             if let Shape::Text { rotation_mdeg, .. } = &g.shape
                 && !within_a_turn(*rotation_mdeg)
             {
@@ -1312,6 +1349,44 @@ pub(crate) mod tests {
         assert_eq!(f.numbers().into_iter().collect::<Vec<_>>(), ["1", "2"]);
     }
 
+    /// #2191: only a board drawing aligns its lines; a footprint's text or
+    /// a custom pad's that says so is refused, not drawn centred.
+    #[test]
+    fn a_footprints_text_takes_no_justify() {
+        let text = Shape::Text {
+            text: "A\nBC".into(),
+            at: [0, 0],
+            rotation_mdeg: 0,
+            size_nm: [1_000_000, 1_000_000],
+            thickness_nm: 150_000,
+            hidden: false,
+            mirrored: None,
+            justify: Some(Justify::Left),
+        };
+        let mut f = r0402();
+        f.graphics.insert(
+            Id::parse("t1", "graphic").unwrap(),
+            Graphic {
+                layer: "silk.top".into(),
+                shape: text.clone(),
+            },
+        );
+        let faults = f.check();
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert_eq!(faults[0].error.code, Code::LibraryGraphicInvalid);
+        assert_eq!(faults[0].error.details["pointer"], "/graphics/t1/justify");
+        let mut f = r0402();
+        f.pads.values_mut().next().unwrap().shape = PadShape::Custom {
+            anchor: Anchor::Circle,
+            primitives: vec![text],
+        };
+        let faults = f.check();
+        assert!(
+            faults.iter().any(|x| x.error.message.contains("justify")),
+            "{faults:?}"
+        );
+    }
+
     /// #1814: a text's or a field's own mirror is format 7 and
     /// round-trips; without it a footprint's bytes and format don't move.
     #[test]
@@ -1344,6 +1419,7 @@ pub(crate) mod tests {
                             thickness_nm: 150_000,
                             hidden: false,
                             mirrored: Some(false),
+                            justify: None,
                         },
                     },
                 );
