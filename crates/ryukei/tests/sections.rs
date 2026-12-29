@@ -1,12 +1,13 @@
 //! Sections (design 326, plan 10.C): bodies cut by planes against closed
 //! forms, a sheet trimmed, a section view, one thread and eight.
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
-use ryukei::geom::{Frame, Plane, Point3, Rigid, Surface, Vector3};
+use ryukei::geom::{Axis, Curve2, Frame, Line2, Plane, Point2, Point3, Rigid, Surface, Vector3};
 use ryukei::measure::{Entity, Properties, properties};
 use ryukei::name::OpKey;
 use ryukei::project::{Placed, Source, View, ViewOptions, Visibility, section, view};
+use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, revolve};
 use ryukei::topo::{Body, FaceId};
 use ryukei::{check, primitive, sheet};
 
@@ -167,4 +168,133 @@ fn one_thread_and_eight_cut_alike() {
     assert_eq!(one.body.dump(), eight.body.dump());
     assert_eq!(one.journal, eight.journal);
     assert_eq!(one.faces, eight.faces);
+}
+
+/// How deep the 118° point of a drill of radius `r` runs past its wall.
+fn point(r: f64) -> f64 {
+    r / ryukei::math::tan(59f64.to_radians())
+}
+
+/// The 40 × 20 × 20 mm block of issue #2285 with a hole 4 mm across and
+/// 10 mm deep, its bottom 118°, drilled from `at` against `out`. The
+/// drill is a profile turned about its axis, as ryucad makes one: `x` is
+/// the way its profile lies, where its cone's seam is.
+fn block_drilled(at: Point3, out: Vector3, x: Vector3) -> Body {
+    let (r, deep) = (0.002, 0.01);
+    let corners = [
+        Point2::new(0.0, 0.001),
+        Point2::new(0.0, -deep - point(r)),
+        Point2::new(r, -deep),
+        Point2::new(r, 0.001),
+    ];
+    let segments = (0..4)
+        .map(|i| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            Segment {
+                key: SegmentKey(i as u128 + 1),
+                curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+                t0: 0.0,
+                t1: a.distance(b),
+            }
+        })
+        .collect();
+    let profile = ValidProfile::new(Profile {
+        frame: Frame::new(at, x.cross(out), x).unwrap(),
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .unwrap();
+    let axis = Axis::new(at, out).unwrap();
+    let drill = revolve(OpKey(20), &profile, axis, 0.0, TAU).unwrap().0;
+    let block = primitive::block(OpKey(21), 0.04, 0.02, 0.02, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &drill,
+        place: Rigid::IDENTITY,
+    };
+    boolean(OpKey(22), BooleanOp::Subtract, &block, &[tool])
+        .unwrap()
+        .0
+}
+
+fn volume(b: &Body) -> ryukei::measure::Value {
+    match properties(b, Entity::Body).unwrap() {
+        Properties::Body { volume, .. } => volume,
+        p => panic!("{p:?}"),
+    }
+}
+
+/// #2285: a cut holding a drilled hole's axis runs two rulings of the
+/// drill's cone into its apex, and was refused as non-manifold there
+/// whenever the cone's seam lay on the side cut away. Every way round the
+/// hole's profile, from both sides, gives half the block.
+#[test]
+fn a_cut_through_a_drilled_holes_axis_halves_it_whichever_way_its_seam_lies() {
+    let at = Point3::new(0.04, 0.01, 0.01);
+    let out = Vector3::new(1.0, 0.0, 0.0);
+    let (r, deep) = (0.002, 0.01);
+    let half = (0.04 * 0.02 * 0.02 - PI * r * r * (deep + point(r) / 3.0)) / 2.0;
+    let cap = 0.04 * 0.02 - 2.0 * r * deep - r * point(r);
+    // Along the cut and square to it exactly, and in between.
+    let mut turns: Vec<Vector3> = vec![
+        Vector3::new(0.0, 1.0, 0.0),
+        Vector3::new(0.0, 0.0, 1.0),
+        Vector3::new(0.0, -1.0, 0.0),
+        Vector3::new(0.0, 0.0, -1.0),
+    ];
+    turns.extend((0..5).map(|k| {
+        let (s, c) = ryukei::math::sin_cos(0.1 + TAU * f64::from(k) / 5.0);
+        Vector3::new(0.0, c, s)
+    }));
+    for x in turns {
+        let b = block_drilled(at, out, x);
+        for side in [1.0, -1.0] {
+            let s = section(OpKey(23), &b, &plane(at, Vector3::new(0.0, side, 0.0)))
+                .unwrap_or_else(|e| panic!("{x:?} {side}: {e}"));
+            assert_eq!(check::check(&s.body), []);
+            assert_eq!(s.faces.len(), 1, "{x:?} {side}");
+            assert!((area(&s.body, s.faces[0]) - cap).abs() < 1e-15);
+            let v = volume(&s.body);
+            assert!(v.holds(half, 1e-15), "{x:?} {side}: {v:?} {half}");
+        }
+    }
+}
+
+/// The same with the hole askew in the block and the cut turned about its
+/// axis, so nothing lies along the world's axes; and a cut through the
+/// apex off the axis, steeper than the cone's side, which cuts two
+/// rulings too. The two sides of each cut make up the block.
+#[test]
+fn cuts_through_an_askew_drills_point_part_the_block() {
+    let at = Point3::new(0.04, 0.009, 0.011);
+    let out = Vector3::new(1.0, 0.2, -0.3).normalize().unwrap().get();
+    let across = out.cross(Vector3::new(0.0, 0.0, 1.0)).normalize().unwrap();
+    let (e1, e2) = (across.get(), out.cross(across.get()));
+    let apex = at - out * (0.01 + point(0.002));
+    for turn in [0.0, 2.5] {
+        let (s, c) = ryukei::math::sin_cos(turn);
+        let b = block_drilled(at, out, e1 * c + e2 * s);
+        let whole = volume(&b);
+        for k in 0..4 {
+            let (s, c) = ryukei::math::sin_cos(PI * f64::from(k) / 4.0);
+            for lean in [0.0, 0.3] {
+                let n = e1 * c + e2 * s + out * lean;
+                let [front, back] = [n, -n].map(|n| {
+                    let s = section(OpKey(24), &b, &plane(apex, n))
+                        .unwrap_or_else(|e| panic!("{turn} {k} {lean}: {e}"));
+                    assert_eq!(check::check(&s.body), []);
+                    volume(&s.body)
+                });
+                // Each volume is known to its own bound.
+                let gap = (front.value() + back.value() - whole.value()).abs();
+                let bound = front.bound() + back.bound() + whole.bound();
+                assert!(bound < 1e-9, "{turn} {k} {lean}: {bound}");
+                assert!(gap <= bound, "{turn} {k} {lean}: {gap} {bound}");
+            }
+        }
+    }
 }
