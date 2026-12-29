@@ -6,9 +6,9 @@
 //! subdivision can certify nothing where two curves run together, so it
 //! spends its whole budget on every halving of such a pair. Here both
 //! curves are certified to run round one circle, each cut into runs that
-//! go one way, with bounds on how far inside and outside it they lie. Where those bounds put the two
-//! within the tolerance of each other at every angle, they run together
-//! just where their arcs overlap. Two
+//! go one way, with bounds on how far inside and outside it they lie.
+//! Where those bounds put the two within the tolerance of each other at
+//! every angle, they run together just where their arcs overlap. Two
 //! splines that are one curve but for rounding (mirror images in a plane
 //! holding the view) are certified by a bound on their distance from
 //! their control points and weights.
