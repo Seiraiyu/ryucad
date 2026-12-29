@@ -13,6 +13,7 @@ use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
 use ryukei::primitive;
@@ -26,10 +27,12 @@ fn volume(b: &Body) -> f64 {
     if b.faces().next().is_none() {
         return 0.0;
     }
-    mass(b, 1.0, &MassOptions::default())
-        .unwrap()
-        .volume
-        .value()
+    // The chord is the bound's, not the value's: coarse, to be quick.
+    let opts = MassOptions {
+        chord: Some(1e-4),
+        ..MassOptions::default()
+    };
+    mass(b, 1.0, &opts).unwrap().volume.value()
 }
 
 fn run(op: BooleanOp, a: &Body, b: &Body) -> Result<Body, ryukei::Error> {
@@ -116,7 +119,7 @@ fn at(x: f64, y: f64, z: f64) -> Rigid {
 fn cone(r: f64, h: f64) -> (Body, impl Fn(Point3) -> f64 + Sync) {
     let body = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap().0;
     (body, move |p: Point3| {
-        let rho = (p.x * p.x + p.y * p.y).sqrt();
+        let rho = math::hypot(p.x, p.y);
         (h * (1.0 - rho / r) - p.z).min(p.z)
     })
 }
@@ -162,7 +165,7 @@ fn row(r: f64, h: f64, rho: f64, widths: &[f64]) {
     let some = if cfg!(debug_assertions) { 1 } else { 2 };
     for &w in &widths[..some + 1] {
         for turn in &[0.0, 30.0_f64][..some] {
-            let (s, c) = turn.to_radians().sin_cos();
+            let (s, c) = math::sin_cos(turn.to_radians());
             let (x, y) = (Vector3::new(c, s, 0.0), Vector3::new(-s, c, 0.0));
             let (up, top) = (3.0 * w * (1.0 + h / r), h * (1.0 - rho / r));
             let floor = (top - up).max(top / 2.0);
@@ -226,19 +229,14 @@ fn curved(
             let (h, r1) = (r * k, 0.4 * r);
             let body = primitive::frustum(OpKey(1), r, r1, h, &id).unwrap().0;
             let at = move |z: f64| r + (r1 - r) * z / h;
-            let inside = move |p: Point3| {
-                (at(p.z) - (p.x * p.x + p.y * p.y).sqrt())
-                    .min(p.z)
-                    .min(h - p.z)
-            };
+            let inside = move |p: Point3| (at(p.z) - math::hypot(p.x, p.y)).min(p.z).min(h - p.z);
             let p = Point3::new(at(h * t), 0.0, h * t);
             (body, Box::new(inside), p, Vector3::new(h, 0.0, r - r1))
         }
         2 => {
             let h = r * k;
             let body = primitive::cylinder(OpKey(1), r, h, &id).unwrap().0;
-            let inside =
-                move |p: Point3| (r - (p.x * p.x + p.y * p.y).sqrt()).min(p.z).min(h - p.z);
+            let inside = move |p: Point3| (r - math::hypot(p.x, p.y)).min(p.z).min(h - p.z);
             (
                 body,
                 Box::new(inside),
@@ -249,7 +247,7 @@ fn curved(
         3 => {
             let body = primitive::sphere(OpKey(1), r, &id).unwrap().0;
             let inside = move |p: Point3| r - p.to_vector().length();
-            let (s, c) = (1.4 * t).sin_cos();
+            let (s, c) = math::sin_cos(1.4 * t);
             let n = Vector3::new(c, 0.0, s);
             (body, Box::new(inside), Point3::ORIGIN + n * r, n)
         }
@@ -257,10 +255,10 @@ fn curved(
             let q = 0.3 * r;
             let body = primitive::torus(OpKey(1), r, q, &id).unwrap().0;
             let inside = move |p: Point3| {
-                let d = (p.x * p.x + p.y * p.y).sqrt() - r;
-                q - (d * d + p.z * p.z).sqrt()
+                let d = math::hypot(p.x, p.y) - r;
+                q - math::hypot(d, p.z)
             };
-            let (s, c) = (3.0 * t).sin_cos();
+            let (s, c) = math::sin_cos(3.0 * t);
             let n = Vector3::new(c, 0.0, s);
             (body, Box::new(inside), Point3::new(r, 0.0, 0.0) + n * q, n)
         }
@@ -287,8 +285,8 @@ proptest! {
         off in (0.0f64..1.0, 0.0f64..1.0),
         square in any::<bool>(),
     ) {
-        let (body, inside, p, n) = curved(kind, steep.exp(), t);
-        let w = 0.02 * 10f64.powf(size);
+        let (body, inside, p, n) = curved(kind, math::exp(steep), t);
+        let w = 0.02 * math::exp(size * core::f64::consts::LN_10);
         let (d, h) = (w * slim, 6.0 * w);
         // Square: standing along the axis, its sides radial, as a feature
         // modelled on a base plane does.
@@ -300,7 +298,7 @@ proptest! {
         let across = Vector3::new(0.0, 1.0, 0.0);
         let f = Frame::new(p, up, across).unwrap();
         let a = if square { 0.0 } else { turn };
-        let x = f.x().get() * a.cos() + f.y().get() * a.sin();
+        let x = f.x().get() * math::cos(a) + f.y().get() * math::sin(a);
         let o = p - f.z().get() * (h / 2.0);
         let g = Frame::new(o, up, x).unwrap();
         let o = o - g.x().get() * (w * off.0) - g.y().get() * (d * off.1);
