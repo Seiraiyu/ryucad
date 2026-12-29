@@ -767,7 +767,13 @@ fn plan_design(
     let numbered = number_placeholders(d, &mut out.notes);
     for (bk, b) in &d.blocks {
         let bid = of(bk);
-        if p.conn.blocks.contains_key(&bid) {
+        // As a board's: a folder holding only files the user added (a part,
+        // a net) is still this import's block.
+        if p.conn
+            .blocks
+            .get(&bid)
+            .is_some_and(|b| b.block.item.is_ok())
+        {
             return Err(taken(&bid, bk, &block_path(&bid)));
         }
         out.writes.put(

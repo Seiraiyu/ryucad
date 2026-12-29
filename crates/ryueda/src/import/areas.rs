@@ -17,7 +17,6 @@ use crate::import::write::Planned;
 use crate::library::Loaded;
 use crate::project::Project;
 use crate::session::Session;
-use crate::write::Writes;
 use rayon::prelude::*;
 use ryu_copper::connect::Node;
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
@@ -78,8 +77,7 @@ pub(crate) fn clear_texts(session: &Session, out: &mut Planned) -> Result<()> {
         return Ok(());
     }
     let _s = crate::profile::stage("import.plan.texts");
-    let view =
-        crate::write::proposed_with(session, &boards_alone(session, &out.writes), &out.blobs)?;
+    let view = super::carried::source_view(session, &out.writes, &out.blobs)?;
     out.texts
         .sort_by(|a, b| (&a.board, &a.drawing).cmp(&(&b.board, &b.drawing)));
     for of in out.texts.chunk_by_mut(|a, b| a.board == b.board) {
@@ -210,20 +208,6 @@ pub(crate) fn texts_said(texts: &[Text], said: &BTreeMap<String, TextFate>) -> V
         .collect()
 }
 
-/// `writes` with every file the project added to a board deleted: the
-/// source's boards alone, none of the user's copper among theirs.
-pub(crate) fn boards_alone(session: &Session, writes: &Writes) -> Writes {
-    let plans = super::write::final_state(writes);
-    let boards = format!("{}/", bf::BOARDS);
-    let mut out = writes.clone();
-    for p in session.files().keys() {
-        if p.starts_with(&boards) && p.matches('/').count() > 2 && !plans.contains_key(p) {
-            out.delete(p.clone());
-        }
-    }
-    out
-}
-
 /// How far an area may stick out of the copper its net has without it and
 /// still add nothing: twice the bound fills and flattened arcs are held to.
 pub const COVERED_NM: i64 = 2 * ryu_copper::fill::BOUND;
@@ -272,8 +256,7 @@ pub(crate) fn add_nothing(session: &Session, out: &mut Planned) -> Result<()> {
         return Ok(());
     }
     let _s = crate::profile::stage("import.plan.in_pours");
-    let view =
-        crate::write::proposed_with(session, &boards_alone(session, &out.writes), &out.blobs)?;
+    let view = super::carried::source_view(session, &out.writes, &out.blobs)?;
     let mut fates: Vec<(&InPour, Fate)> = marked.iter().map(|a| (a, Fate::Covered)).collect();
     fates.sort_by_key(|(a, _)| (&a.board, &a.drawing));
     for of in fates.chunk_by_mut(|a, b| a.0.board == b.0.board) {
