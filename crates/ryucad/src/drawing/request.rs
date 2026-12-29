@@ -501,13 +501,15 @@ fn apply(v: &mut Value, op: &Value, at: &str) -> Result<()> {
     Ok(())
 }
 
-/// An ordinate's `at` and `offset` both say how far along its leader its
-/// text stands (its part across the leader isn't the ordinate's to
-/// change), so an edit giving one takes the other out, and ryucad writes it
-/// again from what was given. Otherwise the place last written would win,
-/// and a move of the other would do nothing.
+/// An edit giving one of an ordinate's or a section's `at` and `offset`
+/// takes the other out. An ordinate's both say how far along its leader its
+/// text stands (its part across the leader isn't the ordinate's to change),
+/// and ryucad writes the other again from what was given: otherwise the
+/// place last written would win, and a move of the other would do nothing.
+/// A section is placed by one or the other, never both, and the one there
+/// may be ryucad's own.
 fn one_place(target: &mut Value, at: bool, offset: bool) {
-    if target["type"].as_str() != Some("ordinate") || at == offset {
+    if !matches!(target["type"].as_str(), Some("ordinate" | "section")) || at == offset {
         return;
     }
     if let Some(m) = target.as_object_mut() {
