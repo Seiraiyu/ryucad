@@ -1011,9 +1011,9 @@ pub fn writes(project: &crate::doc::project::Project, planned: &[Planned]) -> Re
         let bytes = canonical::to_string(&list.to_json()).into_bytes();
         out.insert(rel(part_path(root, &pl.part)), Some(bytes));
         if !pl.properties.is_empty() {
-            let props = ryupdm::props::Properties {
-                values: pl.properties.clone(),
-            };
+            let config =
+                ryupdm::config::Config::read(&crate::doc::source::Folder(root)).unwrap_or_default();
+            let props = ryupdm::props::Properties::of(pl.properties.clone(), &config);
             let bytes = canonical::to_string(&props.to_json()).into_bytes();
             out.insert(rel(properties_path(root, &pl.part)), Some(bytes));
         }

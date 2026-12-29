@@ -194,7 +194,7 @@ impl Judged {
             .into_iter()
             .map(err)
             .collect();
-        let items = by_item(cat, |id, item| crate::judge::item_faults(cat, id, item));
+        let items = by_item(cat, |id, item| crate::judge::item_faults(cat, c, id, item));
         let links = crate::links::judge(cat).into_iter().map(err).collect();
         let lines = by_item(cat, |id, item| {
             crate::bom::line_faults(cat, id, item)
@@ -417,7 +417,7 @@ impl Judged {
                 }
                 continue;
             };
-            item.insert(id.clone(), crate::judge::item_faults(after, id, i));
+            item.insert(id.clone(), crate::judge::item_faults(after, config, id, i));
             if let Some(c) = config {
                 properties.insert(
                     id.clone(),

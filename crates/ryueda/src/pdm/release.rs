@@ -38,7 +38,7 @@ fn property_problems(pdm: &ryupdm::props::Pdm, part: &Id, config: &Config) -> Ve
         (Ok(_), None) => return Vec::new(),
     };
     let mut out: Vec<Value> = pp.faults.iter().map(|e| json!(e)).collect();
-    if props.values.contains_key("role") {
+    if config.is_core("role") && props.values.contains_key("role") {
         out.push(json!(super::role_unsupported(part)));
     }
     for name in ryupdm::props::missing(config, &props) {
@@ -1243,6 +1243,16 @@ mod tests {
         let p = property_problems(&pdm, &d, &Config::default());
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].to_string().contains("\"role\""), "{p:?}");
+        // #2261: the project's own `role` is no problem.
+        files.insert(
+            "ryupdm.json".into(),
+            br#"{"format":1,"kind":"ryupdm.config","properties":{"role":{"type":"string"}}}"#
+                .to_vec(),
+        );
+        let config = Config::read_in(&files, NAME).unwrap();
+        let pdm =
+            ryupdm::props::Pdm::of_for::<crate::Eda>(&files, [d.clone()], ryu_doc::units::Unit::Mm);
+        assert_eq!(property_problems(&pdm, &d, &config), Vec::<Value>::new());
     }
 
     #[test]

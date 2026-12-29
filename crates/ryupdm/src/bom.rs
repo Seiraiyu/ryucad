@@ -90,7 +90,7 @@ impl Row {
     pub fn reference(&self) -> bool {
         self.node
             .as_ref()
-            .is_ok_and(|n| n.text("role") == Some("reference"))
+            .is_ok_and(|n| n.core("role") == Some("reference"))
     }
 
     pub fn is_assembly(&self) -> bool {
@@ -122,7 +122,7 @@ impl Row {
             return Some(1.0);
         }
         let n = self.node.as_ref().ok()?;
-        crate::props::amount(n.text("amount")?, &uom).ok()
+        crate::props::amount(n.core("amount")?, &uom).ok()
     }
 }
 
@@ -466,10 +466,19 @@ pub fn findings(root: &Row) -> Vec<Value> {
             let key = format!("amount\0{}\0{:?}", row.part, row.rev);
             if !seen.contains(&key) {
                 seen.push(key);
+                let own = row.node.as_ref().is_ok_and(|n| {
+                    n.properties
+                        .as_ref()
+                        .is_ok_and(|p| p.own.contains("amount"))
+                });
                 out.push(json!({
                     "code": "bom_amount_missing", "severity": "warning", "source": "bom",
                     "part": row.part, "rev": row.rev.to_json(),
-                    "message": format!("{} is counted in {} but has no amount, so a BOM can only count it: set its amount (how much one use takes)", row.part, row.uom()),
+                    "message": if own {
+                        format!("{} is counted in {}, and this project's own property amount isn't how much one use takes, so a BOM can only count it", row.part, row.uom())
+                    } else {
+                        format!("{} is counted in {} but has no amount, so a BOM can only count it: set its amount (how much one use takes)", row.part, row.uom())
+                    },
                 }));
             }
         }
@@ -1519,6 +1528,20 @@ pub(crate) mod tests {
         assert!(problems(&root).is_empty());
         // A reference's own BOM is itself.
         assert_eq!(read(&f, "can", None).part.as_str(), "can");
+        // #2261: where the project declares its own `role`, the same file
+        // makes no reference: the can is a line again.
+        f.insert(
+            "ryupdm.json".into(),
+            canonical::to_string(&json!({"format": 1, "kind": "ryupdm.config",
+                                         "properties": {"role": {"type": "string"}}}))
+            .into_bytes(),
+        );
+        let root = read(&f, "top", None);
+        assert!(references(&root).is_empty());
+        assert_eq!(
+            totals(flat(&root, &crate::config::Config::read(&f).unwrap())),
+            ["can 4", "plate 2"]
+        );
     }
 
     #[test]
