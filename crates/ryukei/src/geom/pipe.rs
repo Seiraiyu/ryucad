@@ -3,6 +3,8 @@
 
 use super::bound2::{IVec3, trig_box};
 use super::jet::{self, JVec, Jet, Num};
+use super::nurbs::memo::{Enclosures, NONE};
+use super::nurbs::surface::next_id;
 use super::nurbs::{TURN, turn_knots};
 use super::sheet::Sheet;
 use super::{
@@ -32,7 +34,7 @@ use std::sync::OnceLock;
 /// A pipe is built only where it is regular, certified over the whole
 /// spine (see [`Pipe::new`]). A spine along a line or a circle gives a
 /// cylinder or a torus, which are used instead.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Pipe {
     spine: Curve,
     radius: f64,
@@ -57,6 +59,29 @@ pub struct Pipe {
     /// Built by [`Pipe::banded`]: certified regular over this range of
     /// `θ` alone, which is its domain there (not periodic).
     band: Option<[f64; 2]>,
+    /// Tells pipes apart in an operation's table
+    /// ([`super::nurbs::memo`]); clones share it. What is kept by it, the
+    /// spine's frame, reads only the spine, the anchor, the rail and the
+    /// side, which no pipe changes once made.
+    id: u64,
+}
+
+impl core::fmt::Debug for Pipe {
+    // As derived before the id: the same text, which the goldens read.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Pipe")
+            .field("spine", &self.spine)
+            .field("radius", &self.radius)
+            .field("anchor", &self.anchor)
+            .field("rail", &self.rail)
+            .field("side", &self.side)
+            .field("flat", &self.flat)
+            .field("bounds", &self.bounds)
+            .field("frames", &self.frames)
+            .field("folds", &self.folds)
+            .field("band", &self.band)
+            .finish()
+    }
 }
 
 impl PartialEq for Pipe {
@@ -388,6 +413,12 @@ fn spine_jets<T: Num>(d: [[T; 3]; 4]) -> (JVec<T>, JVec<T>) {
 }
 
 impl Pipe {
+    /// This pipe's id, shared by its clones alone.
+    #[cfg(test)]
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The pipe of `radius` about `spine`, anchored on `anchor`.
     ///
     /// Fails with `NonFinite`, or `Degenerate`: for a spine that is a line
@@ -445,6 +476,7 @@ impl Pipe {
             frames: Vec::new(),
             folds,
             band: None,
+            id: next_id(),
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -537,6 +569,7 @@ impl Pipe {
             frames: Vec::new(),
             folds,
             band: None,
+            id: next_id(),
         };
         let pipe = Self {
             frames: pipe.stretches().iter().map(|_| OnceLock::new()).collect(),
@@ -714,13 +747,24 @@ impl Pipe {
         cos: T,
         sin: T,
     ) -> Option<[JVec<T>; 2]> {
+        Some(self.around(self.spine_frame(d, rail)?, cos, sin))
+    }
+
+    /// The spine's point and the frame there, `(c, e₁, e₂)`: what
+    /// [`Pipe::jets`] reads whatever the angle.
+    fn spine_frame<T: Num>(&self, d: [[T; 3]; 4], rail: Option<JVec<T>>) -> Option<[JVec<T>; 3]> {
         let (c, cp) = spine_jets(d);
         let (e1, e2) = self.frame(c, cp, rail)?;
+        Some([c, e1, e2])
+    }
+
+    /// [`Pipe::jets`] from the spine's frame.
+    fn around<T: Num>(&self, [c, e1, e2]: [JVec<T>; 3], cos: T, sin: T) -> [JVec<T>; 2] {
         let ct = Jet::of_t(cos, -sin, -cos);
         let st = Jet::of_t(sin, cos, -sin);
         let around = jet::add(jet::times(e1, ct), jet::times(e2, st));
         let p = jet::add(c, around.map(|x| x.scale(self.radius)));
-        Some([p, around])
+        [p, around]
     }
 
     /// Jets in floating point at `(s, θ)`. A clamped spine's parameter is
@@ -942,6 +986,7 @@ impl Pipe {
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
             folds: self.folds,
             band: self.band.map(|[a, b]| [-b, -a]),
+            id: next_id(),
         })
     }
 
@@ -964,6 +1009,7 @@ impl Pipe {
             frames: self.frames.iter().map(|_| OnceLock::new()).collect(),
             folds: self.folds,
             band: self.band,
+            id: next_id(),
         }
     }
 
@@ -1025,11 +1071,23 @@ impl Pipe {
     /// Enclosures of the point and natural normal jets over a parameter
     /// box: the spine's derivatives over `s` and `cos θ`, `sin θ` over
     /// `θ`. `None` where the frame can't be certified over the box.
-    pub(crate) fn jet_box(&self, [rs, rt]: [[f64; 2]; 2]) -> Option<[JVec<Interval>; 2]> {
+    pub(crate) fn jet_box(&self, b: [[f64; 2]; 2]) -> Option<[JVec<Interval>; 2]> {
+        self.jet_box_in(b, &NONE)
+    }
+
+    /// [`Pipe::jet_box`] through an operation's table: the same bits, the
+    /// frame over each stretch of the spine worked out once (#1963).
+    pub(crate) fn jet_box_in(
+        &self,
+        [rs, rt]: [[f64; 2]; 2],
+        table: &Enclosures,
+    ) -> Option<[JVec<Interval>; 2]> {
         let (cos, sin) = trig_box(rt);
         let over = |rs: [f64; 2]| {
-            let d = self.spine.jet_box(rs);
-            self.jets(d, self.rail_box(rs)?, cos, sin)
+            let frame = table.frame(self.id, rs, || {
+                self.spine_frame(self.spine.jet_box(rs), self.rail_box(rs)?)
+            });
+            Some(self.around(frame?, cos, sin))
         };
         let whole = over(rs);
         if whole.is_some() || self.rail.is_none() {

@@ -1,7 +1,8 @@
 use super::*;
 use crate::geom::sheet::Sheet;
 use crate::geom::{
-    Circle, Curve, Cylinder, Extrusion, Frame, KnotVector, NurbsSurface, Point3, Revolution, Sphere,
+    Circle, Curve, Cylinder, Extrusion, Frame, KnotVector, NurbsCurve, NurbsSurface, Point3,
+    Revolution, Sphere,
 };
 use crate::math;
 use core::f64::consts::{PI, TAU};
@@ -113,6 +114,26 @@ fn moved_patches_are_the_moved_surfaces() {
             }
         }
     }
+}
+
+/// The offset of an extruded spline of eight spans, over `[0, 1]²`.
+pub(crate) fn long_wall_offset() -> Surface {
+    let breaks: Vec<f64> = (0..=8).map(|i| f64::from(i) / 8.0).collect();
+    let mut mults = vec![1; 9];
+    (mults[0], mults[8]) = (4, 4);
+    let k = KnotVector::clamped(3, &breaks, &mults).unwrap();
+    let pts: Vec<Point3> = (0..11)
+        .map(|i| {
+            let x = f64::from(i) * 0.3;
+            Point3::new(x, 0.2 * math::sin(2.0 * x), 0.0)
+        })
+        .collect();
+    let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let e = Extrusion::new(curve, Vector3::new(0.0, 0.0, 1.0)).unwrap();
+    let base = Surface::Extrusion(Arc::new(e));
+    Surface::Offset(Arc::new(
+        Offset::new(base, 0.1, [[0.0, 1.0], [0.0, 1.0]]).unwrap(),
+    ))
 }
 
 fn tilted() -> Frame {

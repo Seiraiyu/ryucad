@@ -3,7 +3,8 @@
 
 use super::bound2::IVec3;
 use super::jet::{self, JVec, Jet, Num};
-use super::sheet::{Sheet, nearest};
+use super::nurbs::memo::{Enclosures, NONE};
+use super::sheet::{Sheet, extruded3, nearest};
 use super::{
     Box3, Frame, Mirror, NurbsSurface, ParamFlip, Point3, Projection, Rigid, Surface, SurfaceBound,
     SurfaceEval, UnitVector3, Vector3,
@@ -277,11 +278,23 @@ fn meets([c0, c1]: [f64; 2], [a, b]: [f64; 2], period: Option<f64>) -> bool {
 /// `N = (S_u × S_v) / |S_u × S_v|` comes out with its first and second
 /// derivatives. `None` where `S_u × S_v` may vanish.
 pub(crate) fn offset_jets<T: Num>(d: [[T; 3]; 10], distance: f64) -> Option<JVec<T>> {
+    let n = unit_normal(&d)?;
+    Some(moved_along(&d, n, distance))
+}
+
+/// The point's jets, from its derivatives, moved `distance` along `n`.
+fn moved_along<T: Num>(d: &[[T; 3]; 10], n: JVec<T>, distance: f64) -> JVec<T> {
     let p: JVec<T> = core::array::from_fn(|k| Jet {
         v: d[0][k],
         d: [d[1][k], d[2][k]],
         h: [d[3][k], d[4][k], d[5][k]],
     });
+    jet::add(p, n.map(|j| j.scale(distance)))
+}
+
+/// `N` and its derivatives; `None` where `S_u × S_v` may vanish. It reads
+/// no point, so an extrusion's doesn't depend on `v`.
+fn unit_normal<T: Num>(d: &[[T; 3]; 10]) -> Option<JVec<T>> {
     let su: JVec<T> = core::array::from_fn(|k| Jet {
         v: d[1][k],
         d: [d[3][k], d[4][k]],
@@ -292,8 +305,7 @@ pub(crate) fn offset_jets<T: Num>(d: [[T; 3]; 10], distance: f64) -> Option<JVec
         d: [d[4][k], d[5][k]],
         h: [d[7][k], d[8][k], d[9][k]],
     });
-    let n = jet::unit(jet::cross(su, sv))?;
-    Some(jet::add(p, n.map(|j| j.scale(distance))))
+    jet::unit(jet::cross(su, sv))
 }
 
 fn idot(a: IVec3, b: IVec3) -> Interval {
@@ -1060,9 +1072,14 @@ impl Offset {
     /// out (design 484, #599). Where the box meets no cell, over it at
     /// once. `None` where a part has no certified normal.
     pub(crate) fn jet_box(&self, rect: Cell) -> Option<JVec<Interval>> {
-        let parts = self.parts(rect)?;
+        self.jet_box_in(rect, &NONE)
+    }
+
+    /// [`Offset::jet_box`] through an operation's table: the same bits.
+    pub(crate) fn jet_box_in(&self, rect: Cell, table: &Enclosures) -> Option<JVec<Interval>> {
+        let parts = self.parts(rect, table)?;
         if parts.is_empty() {
-            return self.jets_over(rect);
+            return self.jets_over(rect, table);
         }
         let mut out: Option<JVec<Interval>> = None;
         for (_, q) in parts {
@@ -1080,7 +1097,7 @@ impl Offset {
 
     /// The point's jets over a box, from the base's third-order
     /// enclosures there, the point cut to the base's grown by `|d|`.
-    fn jets_over(&self, c: Cell) -> Option<JVec<Interval>> {
+    fn jets_over(&self, c: Cell, table: &Enclosures) -> Option<JVec<Interval>> {
         if let Some(p) = self.pole_over(c) {
             let q = self.pole_jets_over(p, c)?;
             return Some(within_reach(
@@ -1089,8 +1106,24 @@ impl Offset {
                 self.distance,
             ));
         }
-        let d = Sheet::of(&self.base).jet3_box(c)?;
-        let q = offset_jets(d, self.distance)?;
+        let (d, n) = match &self.base {
+            // Its normal depends on `u` alone (#1963, #2073): a trace asks
+            // for the same `u` against hundreds of `v`.
+            Surface::Extrusion(e) if c[0].iter().all(|u| u.is_finite()) => {
+                let v = Interval::new(c[1][0], c[1][1])?;
+                let jets = |curve, v| extruded3(e.dir().get(), curve, v);
+                let (curve, n) = table.wall(e.id(), c[0], || {
+                    let curve = e.curve().jet_box(c[0]);
+                    (curve, unit_normal(&jets(curve, v)))
+                });
+                (jets(curve, v), n?)
+            }
+            base => {
+                let d = Sheet::of(base).jet3_box(c)?;
+                (d, unit_normal(&d)?)
+            }
+        };
+        let q = moved_along(&d, n, self.distance);
         Some(within_reach(q, d[0], self.distance))
     }
 
@@ -1098,7 +1131,7 @@ impl Offset {
     /// each part halved up to [`ENCLOSE_DEPTH`] times where the base's
     /// normal can't be certified over it whole. `None` where a part still
     /// has no certified normal.
-    fn parts(&self, [ru, rv]: Cell) -> Option<Vec<(Cell, JVec<Interval>)>> {
+    fn parts(&self, [ru, rv]: Cell, table: &Enclosures) -> Option<Vec<(Cell, JVec<Interval>)>> {
         let (pu, pv) = self.base.periods();
         let mut out = Vec::new();
         let mut stack: Vec<(Cell, u32)> = Vec::new();
@@ -1116,7 +1149,7 @@ impl Offset {
             }
         }
         while let Some((c, depth)) = stack.pop() {
-            let Some(q) = self.jets_over(c) else {
+            let Some(q) = self.jets_over(c, table) else {
                 if depth == ENCLOSE_DEPTH {
                     return None;
                 }
@@ -1254,7 +1287,7 @@ impl Offset {
     /// [`super::bound2::from_jets`]), a part halved where they let the
     /// normal turn across it by more than [`BOUND_TURN`].
     pub(crate) fn derivative_bound(&self, rect: Cell) -> SurfaceBound {
-        let Some(parts) = self.parts(rect) else {
+        let Some(parts) = self.parts(rect, &NONE) else {
             return super::bound2::INFINITE_BOUND;
         };
         if parts.is_empty() {
@@ -1296,7 +1329,7 @@ impl Offset {
                 let (mut lo, mut hi) = (c, c);
                 lo[k][1] = m;
                 hi[k][0] = m;
-                if let (Some(a), Some(z)) = (self.jets_over(lo), self.jets_over(hi)) {
+                if let (Some(a), Some(z)) = (self.jets_over(lo, &NONE), self.jets_over(hi, &NONE)) {
                     stack.push((lo, a, depth + 1));
                     stack.push((hi, z, depth + 1));
                     continue;

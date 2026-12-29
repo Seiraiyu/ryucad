@@ -51,6 +51,8 @@ pub struct Work<'a> {
     budget: u64,
     spent: AtomicU64,
     projections: AtomicU64,
+    /// Whether a call keeps the enclosures it works out ([`Enclosures`]).
+    remembers: bool,
 }
 
 impl Default for Work<'_> {
@@ -67,6 +69,7 @@ impl<'a> Work<'a> {
             budget: u64::MAX,
             spent: AtomicU64::new(0),
             projections: AtomicU64::new(0),
+            remembers: true,
         }
     }
 
@@ -80,6 +83,23 @@ impl<'a> Work<'a> {
     pub fn with_budget(mut self, units: u64) -> Self {
         self.budget = units;
         self
+    }
+
+    /// A call that keeps nothing it works out, to test that no result, no
+    /// fault and no count depends on what is kept: only slower.
+    #[doc(hidden)]
+    pub fn remembering_nothing(mut self) -> Self {
+        self.remembers = false;
+        self
+    }
+
+    /// The table for one call.
+    fn table(&self) -> Enclosures {
+        if self.remembers {
+            Enclosures::new()
+        } else {
+            Enclosures::none()
+        }
     }
 
     /// The budget, if there is one.
@@ -577,7 +597,7 @@ pub(crate) fn run<T>(
     work: &Work<'_>,
     f: impl FnOnce(&Meter<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let table = Enclosures::new();
+    let table = work.table();
     let m = Meter::with_enclosures(work, &table);
     let r = f(&m);
     let spent = m.spent.get();
@@ -607,7 +627,7 @@ pub(crate) fn run_keeping<T>(
     work: &Work<'_>,
     f: impl FnOnce(&Meter<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let table = Enclosures::new();
+    let table = work.table();
     let m = Meter::with_enclosures(work, &table);
     let r = f(&m);
     let spent = m.spent.get();

@@ -989,3 +989,122 @@ fn a_stopped_delete_is_bounded() {
         "the bent rod's delete: {spent} units"
     );
 }
+
+/// What a call gives, as text: a body's dump and its journal, or the
+/// error; and the units it spent.
+fn outcome(built: Result<(Body, ryukei::name::Journal), Error>, w: &Work) -> (String, u64) {
+    let text = match built {
+        Ok((b, j)) => format!("{}\n{j:?}", b.dump()),
+        Err(e) => format!("{e:?}"),
+    };
+    (text, w.spent())
+}
+
+/// Ryukei 38.E: an operation remembers enclosures (#1963, #2073), and
+/// nothing it gives may depend on that. A wall shrunk past its folds, a
+/// shell of rail pipes, an offset built whole and a tilted rim's check
+/// give the same body, journal, error and units with the tables and
+/// without, on one thread and on four. The first two stop at a budget:
+/// they take minutes to finish without the tables.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn remembering_changes_nothing() {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    use ryukei::check::check_intersections_with;
+    use ryukei::offset::{OffsetSpec, offset_body_with, shell_with};
+    use ryukei_testkit::offset_bytes::{Op, offset_case, offset_case_past};
+    let whole = |distance: f64| OffsetSpec {
+        distance,
+        faces: Vec::new(),
+    };
+    let fold = ryukei_testkit::folds::fold_prism(OpKey(0xf0), 2, 2.0).unwrap();
+    let past = fold.min_radius + 0.3 * (fold.inradius - fold.min_radius);
+    let shelled = offset_case_past(&[0x83, 0xfb, 0x83]).unwrap();
+    let Op::Shell(shell) = &shelled.op else {
+        panic!("a shell");
+    };
+    // `global_offset_props`' seed 47, which builds.
+    let mut rng = ryukei_testkit::Lcg::new(0x14d);
+    let seeded = (0..48)
+        .map(|_| {
+            let bytes: Vec<u8> = (0..64).map(|_| (rng.next_u64() >> 56) as u8).collect();
+            offset_case(&bytes)
+        })
+        .last()
+        .flatten()
+        .unwrap();
+    let Op::Shell(seeded_by) = &seeded.op else {
+        panic!("a shell");
+    };
+    let axis = Vector3::new(0.3, -0.5, 0.8).normalize().unwrap();
+    let place = Rigid::rotation(axis, 1.1);
+    let prism = ryukei_testkit::blend_bytes::elliptic_prism(2.0, 1.2, 1.5, &place).unwrap();
+    let rim = prism
+        .edges()
+        .find(|&e| {
+            let x = prism.edge(e).unwrap();
+            let top = |v| {
+                let p = prism.vertex(v).unwrap().point;
+                place.inverse().apply_point(p).z > 1.0
+            };
+            top(x.start) && top(x.end)
+        })
+        .unwrap();
+    let fillet = EdgeBlend {
+        edge: prism.edge(rim).unwrap().name,
+        kind: BlendKind::Fillet { radius: 0.2 },
+    };
+    let rounded = blend(OpKey(0xb1), &prism, &[fillet]).unwrap().0;
+
+    type Call<'a> = Box<dyn Fn(&Work) -> (String, u64) + Sync + 'a>;
+    let calls: [(&str, u64, Call); 4] = [
+        (
+            "a wall past its folds",
+            20_000_000,
+            Box::new(|w| {
+                outcome(
+                    offset_body_with(OpKey(0xf1), &fold.body, &whole(-past), w),
+                    w,
+                )
+            }),
+        ),
+        (
+            "a shell of rail pipes",
+            300_000,
+            Box::new(|w| outcome(shell_with(OpKey(0x5e1), &shelled.body, shell, w), w)),
+        ),
+        (
+            "an offset built",
+            u64::MAX,
+            Box::new(|w| {
+                let spec = whole(-seeded_by.thickness);
+                outcome(offset_body_with(OpKey(0x14ff), &seeded.body, &spec, w), w)
+            }),
+        ),
+        (
+            "a tilted rim's check",
+            u64::MAX,
+            Box::new(|w| {
+                let found = check_intersections_with(&rounded, w);
+                (format!("{found:?}"), w.spent())
+            }),
+        ),
+    ];
+    for (name, budget, call) in &calls {
+        let work = || Work::unlimited().with_budget(*budget);
+        let started = std::time::Instant::now();
+        let want = pool(4).install(|| call(&work().remembering_nothing()));
+        let without = started.elapsed();
+        for threads in [1, 4] {
+            let started = std::time::Instant::now();
+            let got = pool(threads).install(|| call(&work()));
+            eprintln!(
+                "{name}: {} units, {:.2?} on {threads} threads, {without:.2?} without tables on 4",
+                got.1,
+                started.elapsed(),
+            );
+            assert_eq!(got.1, want.1, "{name} on {threads} threads");
+            assert!(got.0 == want.0, "{name} on {threads} threads: {}", got.0);
+        }
+    }
+}
