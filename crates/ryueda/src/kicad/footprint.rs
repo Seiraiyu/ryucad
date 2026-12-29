@@ -173,6 +173,14 @@ fn distance(a: Point, b: Point, notes: &mut Notes) -> i64 {
     r as i64
 }
 
+/// ryueda's character width for KiCad's: 8/11 of it, to the nearest
+/// nanometre. KiCad's is what a character advances by on the whole, the
+/// gap after it included; ryueda's font's is its box alone, 8 units of
+/// the 11 (#2190).
+pub(crate) fn char_width(kicad: i64) -> i64 {
+    (kicad * 8 + kicad.signum() * 5) / 11
+}
+
 /// The text of a footprint `(fp_text …)` or `(property …)` as a field:
 /// `None` when its layer has no equivalent.
 pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
@@ -188,17 +196,17 @@ pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
             match f.child("size") {
                 // KiCad writes (size height width).
                 Some(s) => [
-                    notes.mm_at(s, 1, "the width")?,
+                    char_width(notes.mm_at(s, 1, "the width")?),
                     notes.mm_at(s, 0, "the height")?,
                 ],
-                None => [1_000_000, 1_000_000],
+                None => [char_width(1_000_000), 1_000_000],
             },
             match f.child("thickness") {
                 Some(t) => notes.mm_at(t, 0, "the thickness")?,
                 None => 0,
             },
         ),
-        None => ([1_000_000, 1_000_000], 0),
+        None => ([char_width(1_000_000), 1_000_000], 0),
     };
     Ok(Some(Field {
         layer: layer.to_owned(),
@@ -1245,7 +1253,7 @@ pub(crate) mod tests {
         let reference = f.fields.reference.as_ref().unwrap();
         assert_eq!(
             (reference.at, reference.size_nm),
-            ([0, 3_000_000], [1_200_000, 1_000_000])
+            ([0, 3_000_000], [872_727, 1_000_000])
         );
         let value = f.fields.value.as_ref().unwrap();
         assert!(value.hidden && value.rotation_mdeg == 90_000);

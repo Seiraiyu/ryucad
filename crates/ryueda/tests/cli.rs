@@ -28252,6 +28252,52 @@ fn a_finding_on_a_swapped_footprint_isnt_the_sources() {
     assert_eq!((&back[0], &back[1]), (&was[0], &was[1]));
 }
 
+/// #2190: KiCad's texts come in at 8/11 of its character width. An update
+/// of a board imported before that takes the new width, but for a text
+/// edited since, which stays as it is with a conflict.
+#[test]
+fn an_update_takes_the_narrower_text_where_it_wasnt_edited() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    let path = rec["written"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.contains("/drawings/"))
+        .unwrap()
+        .clone();
+    let read = |p: &Pair| -> Value {
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(&path)).unwrap())
+            .unwrap()
+    };
+    let new = read(&p);
+    assert_eq!(new["size_nm"], json!([727_273, 1_000_000]), "{new}");
+    // As ryueda 0.4 imported it.
+    let mut old = new.clone();
+    old["size_nm"] = json!([1_000_000, 1_000_000]);
+    let was = ryueda::canonical::to_string(&old);
+    let mut rec = rec;
+    rec["written"][&path] = json!(blake3::hash(was.as_bytes()).to_hex().to_string());
+    let rec = ryueda::canonical::to_string(&rec);
+    let older = |text: &str| {
+        p.write(&format!("board/{path}"), text);
+        p.write(&format!("board/imports/{name}.json"), &rec);
+    };
+    older(&was);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([path]), "{u}");
+    assert_eq!(read(&p), new);
+    let mut mine = old;
+    mine["at"][0] = json!(131_000_000);
+    older(&ryueda::canonical::to_string(&mine));
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(u["conflicts"][0]["code"], "import_conflict", "{u}");
+    assert_eq!(read(&p), mine);
+}
+
 /// A record from before ryueda 27.C holds no footprints: it marks as it
 /// did, and the next update writes them, its findings kept.
 #[test]
