@@ -1162,7 +1162,8 @@ fn parse_finding(v: &Value) -> Finding {
             Value::Null => false,
             _ => true,
         },
-        rule: v.get("rule").cloned(),
+        // A check's delta has it among its details.
+        rule: (v.get("rule").or_else(|| v["details"].get("rule"))).cloned(),
     }
 }
 
