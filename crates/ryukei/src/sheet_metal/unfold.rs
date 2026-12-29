@@ -382,7 +382,9 @@ impl Plan {
     /// they share, is such an edge (#1465). A wall may run on across bends
     /// that don't join it (a flange's return, #2237); they say nothing
     /// about the edge, which must then be the flange's by its ends
-    /// ([`shape::ends_meet`]).
+    /// ([`shape::ends_meet`]). A bend left folded moves as one with both
+    /// its flanges, so the edge may lie anywhere along it, and its faces
+    /// are as good as theirs (#2249).
     fn beside_every(&self, b: &Body, e: EdgeId, walls: &[&Vec<usize>]) -> Option<Map> {
         let ks: std::collections::BTreeSet<usize> =
             walls.iter().flat_map(|w| w.iter().copied()).collect();
@@ -396,11 +398,18 @@ impl Plan {
                 continue;
             }
             let joining = ks.iter().filter(|&&k| ends(k).contains(&f));
-            let owned = || shape::ends_meet(b, e, |g| self.region[&g] == Region::Flange(f));
+            let folded = |k: usize| self.bends[k].length.is_none();
+            let owned = || {
+                shape::ends_meet(b, e, |g| match &self.region[&g] {
+                    Region::Flange(i) => *i == f,
+                    Region::Bend { k, .. } => folded(*k) && ends(*k).contains(&f),
+                    Region::Wall(_) => false,
+                })
+            };
             if joining.clone().count() < ks.len() && !owned() {
                 continue;
             }
-            for &k in joining {
+            for &k in joining.filter(|&&k| !folded(k)) {
                 let o = &self.bends[k];
                 for &p in &points {
                     let l = o.axis.to_local(p);
