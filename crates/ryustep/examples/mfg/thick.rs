@@ -400,6 +400,7 @@ fn kind(body: &Body, f: FaceId) -> &'static str {
 }
 
 pub fn run(body: &Body, t: f64, opp: f64) -> Report {
+    let cap: u32 = std::env::var("CAP").map_or(1_000, |c| c.parse().unwrap());
     let size = {
         let (mut lo, mut hi) = (V::new(1e9, 1e9, 1e9), V::new(-1e9, -1e9, -1e9));
         for v in body.vertices() { let p = v3(body.vertex(v).unwrap().point); lo = lo.min(p); hi = hi.max(p); }
@@ -417,7 +418,7 @@ pub fn run(body: &Body, t: f64, opp: f64) -> Report {
         mesh_s += s.elapsed().as_secs_f64();
         let v: Vec<Verdict> = (0..m.tris.len()).into_par_iter().map(|i| {
             if clear.contains(&m.face[i]) { return Verdict { lo: t, hi: f64::INFINITY, at: None, with: 0, evals: 0, open: 0.0 }; }
-            judge(&m, i, t, opp, if chord > foot { 500 } else { 1_000 })
+            judge(&m, i, t, opp, if chord > foot { 500 } else { cap })
         }).collect();
         if v.iter().any(|x| x.open(t)) && chord > foot {
             let hot: BTreeSet<u32> = (0..v.len()).filter(|&i| v[i].hi < t || v[i].lo < t - slack(t)).map(|i| m.face[i]).collect();
@@ -473,6 +474,6 @@ pub fn run(body: &Body, t: f64, opp: f64) -> Report {
             }
         });
         places.sort_by(|a, b| a.hi.total_cmp(&b.hi));
-        return Report { places, area: all, open, thin, tris: m.tris.len(), rounds, faults: m.faults.len(), evals: v.iter().map(|x| x.evals as u64).sum(), capped: v.iter().filter(|x| x.evals >= 1_000).count(), open_faces, mesh_s, confirm_s: s0.elapsed().as_secs_f64() };
+        return Report { places, area: all, open, thin, tris: m.tris.len(), rounds, faults: m.faults.len(), evals: v.iter().map(|x| x.evals as u64).sum(), capped: v.iter().filter(|x| x.evals >= cap).count(), open_faces, mesh_s, confirm_s: s0.elapsed().as_secs_f64() };
     }
 }

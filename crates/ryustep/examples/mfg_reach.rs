@@ -23,12 +23,16 @@ fn main() {
     rayon::ThreadPoolBuilder::new().num_threads(n).build().unwrap().install(|| {
         for p in &a[2..] { for (i, b) in load::load(p).iter().enumerate() {
             let (load0, s, c) = (load::load1(), Instant::now(), load::cpu());
-            let m = reach::mesh(b, 0.01);
+            if std::env::var("WHY").is_ok() { eprintln!("loaded, cpu {:.1}", load::cpu()); }
+            // Twice as coarse a mesh once the grid itself is over 0.15 mm (parts over 150 mm).
+            let big = { let c = (b.vertices().map(|v| b.vertex(v).unwrap().point.get())).fold((f64::INFINITY, f64::NEG_INFINITY), |a, p| (a.0.min(p.x).min(p.y).min(p.z), a.1.max(p.x).max(p.y).max(p.z))); (c.1 - c.0) * 1e3 / most > 0.15 };
+            let m = reach::mesh(b, if big { 0.02 } else { 0.01 });
+            if std::env::var("WHY").is_ok() { eprintln!("meshed {} cpu {:.1}", m.t.len(), load::cpu()); }
             let mesh_s = s.elapsed().as_secs_f64();
             let d = m.hi - m.lo;
             let side = d.x.max(d.y).max(d.z);
             let coarse = (side / most).max(0.1);
-            let fine = std::env::var("CELL").map_or(0.05, |c| c.parse().unwrap());
+            let fine = std::env::var("CELL").map_or(0.0, |c: String| c.parse().unwrap());
             let r = reach::run(&m, &tools, coarse, fine, &asks);
             let (secs, cpu) = (s.elapsed().as_secs_f64(), load::cpu() - c);
             if !quiet { eprintln!("raster, map, settle us {:?} cells {:?}", reach::CLK, reach::CELLS); }

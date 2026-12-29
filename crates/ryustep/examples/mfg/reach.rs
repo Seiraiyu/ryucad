@@ -247,8 +247,15 @@ impl Hold {
     }
 }
 /// What a tool surely gets down to near each cell, and the lowest it ever could.
-struct Map { g: Win, me: f64, sure: Pyr, unsure: Pyr, ever: Pyr, never: Pyr }
+struct Map { g: Win, me: f64, hi: Grid, lo: Grid, sure: Pyr, unsure: Pyr, ever: Pyr, never: Pyr }
 impl Map {
+    /// At one position: 1 the grid shows the tip gets down to `t`, -1 that it can't, 0 neither.
+    fn quick(&self, x: f64, y: f64, t: f64) -> i8 {
+        let g = &self.g;
+        let c = |v: f64, o: f64, n: usize| (((v - o) / g.s).max(0.0) as usize).min(n - 1);
+        let i = c(y, g.oy, g.h) * g.w + c(x, g.ox, g.w);
+        if -self.hi.d[i] as f64 <= t { 1 } else if -self.lo.d[i] as f64 > t { -1 } else { 0 }
+    }
     fn of(g: Win, me: f64, top: &Grid, bot: &Grid, hold: &Hold, d: f64, len: f64) -> Map {
         let (s, r, half) = (g.s, d * 0.5, core::f64::consts::FRAC_1_SQRT_2);
         let mut hi = dilate(top, (r - ALLOW + me) / s, true);
@@ -268,7 +275,7 @@ impl Map {
         let near = dilate(&hi, (r + SIDE - me) / s, false);
         let ever = dilate(&lo, (r + me) / s + half, true);
         let (best, never) = (near.neg(), ever.neg());
-        Map { g, me, sure: Pyr::max(best), unsure: Pyr::max(near), ever: Pyr::max(ever), never: Pyr::max(never) }
+        Map { g, me, hi, lo, sure: Pyr::max(best), unsure: Pyr::max(near), ever: Pyr::max(ever), never: Pyr::max(never) }
     }
     /// 1 reached, -1 blocked, 0 mixed, 2 nothing under it could be settled.
     fn judge(&self, p: &[V; 3], e: f64) -> i8 {
@@ -303,16 +310,28 @@ impl Bins {
     fn of(d: &Dir, lo: V, hi: V, s: f64) -> Bins {
         let g = full_window(lo, hi, s, s);
         let mut b = Bins { g, at: vec![vec![]; g.w * g.h], top: vec![f64::NEG_INFINITY; g.w * g.h] };
+        let (mut strip, mut buf) = (vec![], vec![]);
         for (i, p) in d.tri.iter().enumerate() {
             if d.up[i] < -(d.m.t[i].h.sin() + 1e-3) { continue; }
             let (l, u) = (p[0].min(p[1]).min(p[2]), p[0].max(p[1]).max(p[2]));
             let c = |v: f64, o: f64| ((v - o) / s) as usize;
-            for y in c(l.y, g.oy)..=c(u.y, g.oy) { for x in c(l.x, g.ox)..=c(u.x, g.ox) {
+            for y in c(l.y, g.oy)..=c(u.y, g.oy) {
+                // Only the bins of this row the triangle crosses, a hair wide.
+                let (y0, y1) = (g.oy + y as f64 * s - 1e-6, g.oy + (y + 1) as f64 * s + 1e-6);
+                strip.clear(); strip.extend_from_slice(p);
+                clip(&mut strip, &mut buf, 1, -1.0, -y0);
+                if !strip.is_empty() { clip(&mut strip, &mut buf, 1, 1.0, y1); }
+                if strip.is_empty() { continue; }
+                let x0 = strip.iter().map(|p| p.x).fold(f64::INFINITY, f64::min) - 1e-6;
+                let x1 = strip.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max) + 1e-6;
+                for x in c(x0, g.ox)..=c(x1, g.ox) {
                 let k = y * g.w + x;
                 b.at[k].push(i as u32);
                 b.top[k] = b.top[k].max(u.z + d.m.t[i].e);
             } }
         }
+        let z = |i: u32| { let p = &d.tri[i as usize]; p[0].z.max(p[1].z).max(p[2].z) + d.m.t[i as usize].e };
+        for l in &mut b.at { l.sort_by(|a, b| z(*b).total_cmp(&z(*a)).then(a.cmp(b))); }
         b
     }
     /// Whether nothing stands above height `t` nearer than `r` to `c`.
@@ -322,10 +341,13 @@ impl Bins {
         for y in k(c.y - r, g.oy, g.h)..=k(c.y + r, g.oy, g.h) { for x in k(c.x - r, g.ox, g.w)..=k(c.x + r, g.ox, g.w) {
             let b = y * g.w + x;
             if self.top[b] <= t { continue; }
+            TRIED[2].fetch_add(self.at[b].len() as u64, std::sync::atomic::Ordering::Relaxed);
             for &i in &self.at[b] {
                 let p = &d.tri[i as usize];
                 let h = t - d.m.t[i as usize].e;
-                if p[0].z.max(p[1].z).max(p[2].z) <= h { continue; }
+                // Highest first, so nothing after this stands above it either.
+                if p[0].z.max(p[1].z).max(p[2].z) + d.m.t[i as usize].e <= t { break; }
+                if p[0].x.min(p[1].x).min(p[2].x) >= c.x + r || p[0].x.max(p[1].x).max(p[2].x) <= c.x - r || p[0].y.min(p[1].y).min(p[2].y) >= c.y + r || p[0].y.max(p[1].y).max(p[2].y) <= c.y - r { continue; }
                 if above(p, h, c) < r { return false; }
             }
         } }
@@ -355,7 +377,7 @@ fn above(p: &[V; 3], h: f64, c: V) -> f64 {
 }
 /// Whether one tool position, tried exactly, surely reaches a whole piece:
 /// against it, over it, and a radius off it eight ways.
-fn witness(d: &Dir, bins: &Bins, hold: &Hold, p: &[V; 3], e: f64, dia: f64, len: f64) -> bool {
+fn witness(d: &Dir, map: &Map, bins: &Bins, hold: &Hold, p: &[V; 3], e: f64, dia: f64, len: f64) -> bool {
     let (r, me) = (dia * 0.5, d.m.e);
     let c = (p[0] + p[1] + p[2]) * (1.0 / 3.0);
     let t = p[0].z.min(p[1].z).min(p[2].z) - e + DOWN;
@@ -365,7 +387,9 @@ fn witness(d: &Dir, bins: &Bins, hold: &Hold, p: &[V; 3], e: f64, dia: f64, len:
     let mut at = |x: f64, y: f64| {
         let c = V::new(x, y, 0.0);
         if p.iter().any(|q| (q.x - x).hypot(q.y - y) > r + SIDE - me) { return false; }
+        match map.quick(x, y, t) { 1 => return true, -1 => return false, _ => {} }
         if hold.at(x, y, 1e-6).0 as f64 - (len + ALLOW) > t { return false; }
+        TRIED[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         bins.clear(d, c, r - ALLOW + me, t)
     };
     if across > 1e-9 && at(c.x + n.x / across * r, c.y + n.y / across * r) { return true; }
@@ -398,6 +422,7 @@ fn grids(d: &Dir, g: &Win) -> (Grid, Grid) {
 }
 
 pub static CLK: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
+pub static TRIED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 pub static CELLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub struct Ask { pub at: V, pub dir: usize, pub tool: usize }
 #[derive(Default, Debug, Clone)]
@@ -423,7 +448,9 @@ pub fn run(m: &M, tools: &[(f64, f64)], coarse: f64, fine: f64, asks: &[Ask]) ->
         let hold = Hold { g: hg, hi: dilate(&ht, (HOLDER + m.e) / hg.s + half, true), lo: dilate(&hb, (HOLDER - m.e) / hg.s - half, false) };
         out.times.grid += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
-        let bins = Bins::of(&d, lo, hi, (coarse * 4.0).max(0.8));
+        if std::env::var("WHY").is_ok() { eprintln!("grids {:?} tris {}", t0.elapsed(), m.t.len()); }
+        let bins = Bins::of(&d, lo, hi, std::env::var("BIN").map_or((coarse * 4.0).max(0.8), |v| v.parse().unwrap()));
+        if std::env::var("WHY").is_ok() { eprintln!("bins {:?} held {}", t0.elapsed(), bins.at.iter().map(|b| b.len()).sum::<usize>()); }
         let maps: Vec<Map> = tools.iter().map(|&(dia, len)| Map::of(g, m.e, &top, &bot, &hold, dia, len)).collect();
         out.times.tool += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
@@ -438,15 +465,16 @@ pub fn run(m: &M, tools: &[(f64, f64)], coarse: f64, fine: f64, asks: &[Ask]) ->
                 let mut rest = vec![];
                 // One tool position covers a strip about this wide, whatever its height.
                 let wide = 2.0 * (tools[i].0 * 0.5 * SIDE * 1.5).sqrt();
-                let least = std::env::var("LEAST").map_or(0.3, |v| v.parse().unwrap());
+                let least = std::env::var("LEAST").map_or((3.0 * coarse).clamp(0.3, 1.0), |v| v.parse().unwrap());
                 let mut hard = vec![(d.tri[j], full)];
                 while let Some((p, ar)) = hard.pop() {
+                    TRIED[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     match maps[i].judge(&p, t.e) { 1 => { a.reached += ar; continue; } -1 => { a.blocked += ar; continue; } _ => {} }
                     let l = [0, 1, 2].map(|i| { let e = p[(i + 1) % 3] - p[i]; (e.x.hypot(e.y), e.length()) });
                     let big = |l: [f64; 3]| if l[0] >= l[1] && l[0] >= l[2] { 0 } else if l[1] >= l[2] { 1 } else { 2 };
                     let mut k = big(l.map(|l| l.0));
                     if l[k].0 <= wide {
-                        if witness(&d, &bins, &hold, &p, t.e, tools[i].0, tools[i].1) { a.reached += ar; continue; }
+                        if witness(&d, &maps[i], &bins, &hold, &p, t.e, tools[i].0, tools[i].1) { a.reached += ar; continue; }
                         k = big(l.map(|l| l.1));
                         if l[k].1 < least { rest.push((p, ar)); continue; }
                     }
@@ -473,10 +501,25 @@ pub fn run(m: &M, tools: &[(f64, f64)], coarse: f64, fine: f64, asks: &[Ask]) ->
         }
         if fine <= 0.0 { for i in 0..tools.len() { for (f, a) in by[i].iter().enumerate() { if *a > 0.0 { out.open_faces.push((*a, f as u32, k, i)); } } } }
         out.times.verdict += t0.elapsed().as_secs_f64();
+        if std::env::var("WHY").is_ok() { eprintln!("{} tris {} {:?} pieces, positions, triangles {TRIED:?} left {:.0}", AXES[k], m.t.len(), out.times, out.sent); }
         let t0 = Instant::now();
         let here: Vec<(usize, &Ask)> = asks.iter().enumerate().filter(|a| a.1.dir == k).collect();
         for (q, a) in &here {
             let p = turn(k, a.at);
+            if fine <= 0.0 {
+                // A small piece round the point, judged as the areas are; every
+                // face there has to agree, or the point is on an edge: any reached is.
+                let vs: Vec<i8> = (0..d.tri.len()).filter(|&j| (near(p, &d.tri[j]) - p).length() < 0.02).map(|j| {
+                    if d.up[j] < -(m.t[j].h.sin() + 1e-6) { return -1; }
+                    let size = d.tri[j].iter().map(|v| (*v - p).length()).fold(0.0, f64::max);
+                    let piece = d.tri[j].map(|v| p + (v - p) * (0.15 / size).min(1.0));
+                    let v = maps[a.tool].judge(&piece, m.t[j].e);
+                    if v.abs() == 1 { return v; }
+                    witness(&d, &maps[a.tool], &bins, &hold, &piece, m.t[j].e, tools[a.tool].0, tools[a.tool].1) as i8
+                }).collect();
+                out.asked[*q] = if vs.is_empty() { "no surface there" } else if vs.contains(&1) { "reached" } else if vs.iter().all(|v| *v == -1) { "blocked" } else { "undecided" }.into();
+                continue;
+            }
             todo[a.tool].entry(((p.x / tile).floor() as i32, (p.y / tile).floor() as i32)).or_default().push((u32::MAX - *q as u32, [p; 3], 0.0));
         }
         for (i, todo) in todo.iter().enumerate() {
