@@ -28,7 +28,8 @@ use super::{EdgeRef, FaceRef, Fail, VertexRef, face_tolerance};
 use crate::geom::{Box3, Curve, Curve2, Point2, Point3};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::{
-    CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_in, point_in_face,
+    CurveHit, FaceMeet, Failure, Place, Side, curve_surface_in, face_box, face_face_in,
+    point_in_face,
 };
 use crate::intersect::{Glued, Seams};
 use crate::tol::LINEAR_RESOLUTION;
@@ -143,6 +144,9 @@ struct Hit {
     face: FaceRef,
     place: Place,
     radius: f64,
+    /// The edge goes from one side of the face's surface to the other,
+    /// both certified.
+    crossing: bool,
 }
 
 /// An edge lying on another operand's face's surface over `range`, its
@@ -471,6 +475,9 @@ pub(crate) fn build_capped(
     for (h, o) in found {
         hits.extend(h);
         ons.extend(o);
+    }
+    if matches!(scope, Scope::Operands) {
+        carried_on(ops, &pairs, &hits)?;
     }
     // Vertices on other operands' faces.
     let verts: Vec<VertexRef> = ops
@@ -1143,6 +1150,7 @@ fn edge_hits(
                         place,
                         // A touch is known only to within the rule's length.
                         radius: if touch { reach.max(tol) } else { tol },
+                        crossing: !touch && before != Side::Beyond && after != Side::Beyond,
                     });
                 }
             }
@@ -1160,6 +1168,7 @@ fn edge_hits(
                             face: f,
                             place: at,
                             radius: tol,
+                            crossing: false,
                         });
                     }
                 }
@@ -1175,6 +1184,79 @@ fn edge_hits(
         }
     }
     Ok((hits, ons))
+}
+
+/// Every edge crossing the inside of another operand's face is carried on
+/// by that face's meeting with each face beside the edge. An edge certified
+/// to go from one side of face `f`'s surface to the other inside `f` parts
+/// each face it bounds between the two sides, so that face meets `f` along
+/// a curve from the crossing: a stretch passes there, or the pair's
+/// intersection lost one, and the pieces it bounds would be taken for whole
+/// faces (#2344: a box cut into a cone's side left the cone as it was, a
+/// success). `Uncertain` then.
+///
+/// A stretch too short to be one by [`face_face`]'s rules leaves no trace:
+/// where another edge's hit ends it that near, nothing is asked.
+fn carried_on(ops: &[Body], pairs: &[Pair], hits: &[Hit]) -> Result<(), Fail> {
+    let met: BTreeMap<(FaceRef, FaceRef), &FaceMeet> = pairs
+        .iter()
+        .flat_map(|p| [((p.a, p.b), &p.meet), ((p.b, p.a), &p.meet)])
+        .collect();
+    for h in hits {
+        if !h.crossing || h.place != Place::Inside {
+            continue;
+        }
+        let mut beside = edge_faces(&ops[h.edge.op], h.edge.edge);
+        beside.sort_unstable();
+        beside.dedup();
+        for face in beside {
+            let g = FaceRef {
+                op: h.edge.op,
+                face,
+            };
+            let reach = h.radius + SLACK;
+            let passes = match met.get(&(g, h.face)) {
+                None => false,
+                Some(FaceMeet::Coincident { .. }) => true,
+                Some(FaceMeet::Meet {
+                    stretches,
+                    contacts,
+                }) => {
+                    stretches.iter().any(|s| {
+                        let near = reach + s.tolerance;
+                        s.range
+                            .iter()
+                            .zip(s.ends)
+                            .any(|(&t, end)| s.curve.point(t).distance(h.point) <= near + end)
+                            || s.curve.distance(h.point) <= near
+                    }) || contacts
+                        .iter()
+                        .any(|c| c.point.distance(h.point) <= reach + c.reach)
+                }
+            };
+            if passes {
+                continue;
+            }
+            // The other end of a stretch too short to be one: where another
+            // edge of either face meets the other's.
+            let short = 4.0 * reach + 10.0 * LINEAR_RESOLUTION;
+            let ended = hits.iter().any(|o| {
+                (o.edge != h.edge || o.t != h.t)
+                    && o.point.distance(h.point) <= short
+                    && (o.face == h.face && edge_bounds(ops, o.edge, g)
+                        || o.face == g && edge_bounds(ops, o.edge, h.face))
+            });
+            if !ended {
+                return Err(Fail::Uncertain(g, h.face));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether edge `e` bounds face `f`.
+fn edge_bounds(ops: &[Body], e: EdgeRef, f: FaceRef) -> bool {
+    e.op == f.op && edge_faces(&ops[e.op], e.edge).contains(&f.face)
 }
 
 /// Vertex `v` on face `f` of another operand, if it lies on the face.
@@ -2399,6 +2481,54 @@ mod tests {
         assert_eq!(circle.start, circle.end);
         assert!(matches!(circle.curve, Curve::Circle(_)));
         assert!(t.coincident.is_empty());
+    }
+
+    /// A pair whose curve was lost is noticed by the edges crossing it: a
+    /// block's side past a plate's top, the stretch there taken away.
+    #[test]
+    fn a_lost_stretch_is_refused() {
+        let plate = primitive::block(OpKey(1), 4.0, 4.0, 1.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let post = primitive::block(OpKey(2), 1.0, 1.0, 2.0, &at(1.0, 1.0, 0.5))
+            .unwrap()
+            .0;
+        let ops = [plate, post];
+        let m = crate::work::Meter::free(); // unmetered: a test
+        let top = plane_face(
+            &ops,
+            0,
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        );
+        let mut pairs = Vec::new();
+        for face in ops[1].faces() {
+            let b = FaceRef { op: 1, face };
+            let meet = face_face_in((&ops[0], top.face), (&ops[1], face), &m).unwrap();
+            pairs.push(Pair { a: top, b, meet });
+        }
+        let mut hits = Vec::new();
+        for edge in ops[1].edges() {
+            let e = EdgeRef { op: 1, edge };
+            hits.extend(edge_hits(&ops, e, top, &m).unwrap().0);
+        }
+        assert_eq!(hits.iter().filter(|h| h.crossing).count(), 4);
+        assert!(carried_on(&ops, &pairs, &hits).is_ok());
+        for k in 0..pairs.len() {
+            let FaceMeet::Meet { stretches, .. } = &mut pairs[k].meet else {
+                panic!("not coplanar")
+            };
+            let kept = core::mem::take(stretches);
+            if kept.is_empty() {
+                continue;
+            }
+            let lost = carried_on(&ops, &pairs, &hits);
+            assert!(matches!(lost, Err(Fail::Uncertain(..))), "{lost:?}");
+            pairs[k].meet = FaceMeet::Meet {
+                stretches: kept,
+                contacts: Vec::new(),
+            };
+        }
     }
 
     #[test]
