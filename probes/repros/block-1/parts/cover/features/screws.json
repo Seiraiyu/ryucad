@@ -1,0 +1,16 @@
+{
+  "countersink": {
+    "angle": "90 deg",
+    "diameter": "5.5 mm"
+  },
+  "depth": "through_all",
+  "diameter": "2.9 mm",
+  "form": "countersink",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "screw-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

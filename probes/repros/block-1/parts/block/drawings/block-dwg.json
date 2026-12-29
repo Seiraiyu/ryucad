@@ -1,0 +1,728 @@
+{
+  "annotations": {
+    "d1": {
+      "a": "body/7d47a61e962e8cca3aa978633f9bd242",
+      "along": "horizontal",
+      "at": [
+        "-35.25 mm",
+        "-56 mm"
+      ],
+      "b": "body/55dfcabebc1e813096d1a527684ba2ab",
+      "offset": "-34.7 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d10": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "vertical",
+      "at": [
+        "90.5 mm",
+        "-6 mm"
+      ],
+      "b": "body/2c4addfc09daf51be3b386de38ae8656",
+      "offset": "23.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d11": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "vertical",
+      "at": [
+        "103.5 mm",
+        "0 mm"
+      ],
+      "b": "body/ca9aa5ca2b0f8e68c4a0fd881f80082d",
+      "offset": "36.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d12": {
+      "at": [
+        "-42 mm",
+        "42 mm"
+      ],
+      "of": "body/3bc238af60ee4132915a6e26c11bccc7",
+      "type": "hole_callout",
+      "view": "v1"
+    },
+    "d13": {
+      "at": [
+        "45 mm",
+        "40 mm"
+      ],
+      "of": "body/68d9f3863ef92a38921299b1b8435b0c",
+      "type": "hole_callout",
+      "view": "v1"
+    },
+    "d14": {
+      "a": "body/a45678d0878d9eb117567da9922f0bf2",
+      "along": "horizontal",
+      "at": [
+        "33.838 mm",
+        "55 mm"
+      ],
+      "b": "body/297d993062157abc2c07e35da26ce57f",
+      "offset": "55.0 mm",
+      "prefix": "3X ",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d15": {
+      "a": "body/f77b5ec1636bd955108adb297fc47518",
+      "along": "horizontal",
+      "at": [
+        "-30.75 mm",
+        "55 mm"
+      ],
+      "b": "body/a45678d0878d9eb117567da9922f0bf2",
+      "offset": "55.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d16": {
+      "a": "body/f77b5ec1636bd955108adb297fc47518",
+      "along": "horizontal",
+      "at": [
+        "-28.5 mm",
+        "63 mm"
+      ],
+      "b": "body/b56bd32b08ffa0de56f723b459cb2c34",
+      "offset": "30.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d17": {
+      "a": "body/1e3e49f1f4192f944cdab0ca6fe91a64",
+      "along": "horizontal",
+      "at": [
+        "44.25 mm",
+        "-55 mm"
+      ],
+      "b": "body/6ef8813ef546550d1d0b02a7c2b3d27d",
+      "offset": "-10.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d18": {
+      "a": "body/6ef8813ef546550d1d0b02a7c2b3d27d",
+      "along": "vertical",
+      "at": [
+        "90.5 mm",
+        "-27.75 mm"
+      ],
+      "b": "body/b1f6f9d98ff0f05761ac267ea268e319",
+      "offset": "23.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d19": {
+      "a": "body/b1f6f9d98ff0f05761ac267ea268e319",
+      "along": "vertical",
+      "at": [
+        "90.5 mm",
+        "0 mm"
+      ],
+      "b": "body/e1648d5954bff4a3a17dc2f2142a3860",
+      "offset": "23.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d2": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "horizontal",
+      "at": [
+        "-50.245 mm",
+        "-40 mm"
+      ],
+      "b": "body/7d47a61e962e8cca3aa978633f9bd242",
+      "offset": "-10.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d20": {
+      "a": "body/6ef8813ef546550d1d0b02a7c2b3d27d",
+      "along": "vertical",
+      "at": [
+        "77.5 mm",
+        "-22.5 mm"
+      ],
+      "b": "body/7f9cccd2e57744a90b87fd1e18a16649",
+      "offset": "10.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d21": {
+      "a": "body/6ef8813ef546550d1d0b02a7c2b3d27d",
+      "along": "vertical",
+      "at": [
+        "103.5 mm",
+        "0 mm"
+      ],
+      "b": "body/328325cf61057523f2099c7c19a7c216",
+      "offset": "36.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d22": {
+      "a": "body/3ac56567339f2a4864a8568dcc6dfb7e",
+      "along": "vertical",
+      "at": [
+        "-77.5 mm",
+        "-24.747 mm"
+      ],
+      "b": "body/f77b5ec1636bd955108adb297fc47518",
+      "offset": "-10.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d23": {
+      "a": "body/3ac56567339f2a4864a8568dcc6dfb7e",
+      "along": "vertical",
+      "at": [
+        "-103.5 mm",
+        "-24.747 mm"
+      ],
+      "b": "body/45e12f4aa2322d1117c6bc3468ffe729",
+      "offset": "-36.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d24": {
+      "a": "body/45e12f4aa2322d1117c6bc3468ffe729",
+      "along": "vertical",
+      "at": [
+        "-90.5 mm",
+        "0 mm"
+      ],
+      "b": "body/b56bd32b08ffa0de56f723b459cb2c34",
+      "offset": "-101.0 mm",
+      "type": "linear",
+      "view": "v2"
+    },
+    "d25": {
+      "at": [
+        "48 mm",
+        "57 mm"
+      ],
+      "of": "body/0b1c471e59d6cb42ade1bd1a7469570d",
+      "type": "hole_callout",
+      "view": "v2"
+    },
+    "d26": {
+      "at": [
+        "-30 mm",
+        "26 mm"
+      ],
+      "of": "body/c83a43328669de62b72ce3bf07da6813",
+      "type": "hole_callout",
+      "view": "v2"
+    },
+    "d27": {
+      "at": [
+        "-30 mm",
+        "6 mm"
+      ],
+      "of": "body/98b456c396c1cedd9c6d74559c75624d",
+      "prefix": "2X ",
+      "type": "radius",
+      "view": "v2"
+    },
+    "d28": {
+      "at": [
+        "8 mm",
+        "-53 mm"
+      ],
+      "of": "body/71de5f681c5bf9aff83ea427b6ec4301",
+      "type": "radius",
+      "view": "v2"
+    },
+    "d29": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "horizontal",
+      "at": [
+        "-26.25 mm",
+        "-48 mm"
+      ],
+      "b": "body/ff0afd38097428ef77388d069fdbdd72",
+      "offset": "-18.0 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d3": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "horizontal",
+      "at": [
+        "-51.375 mm",
+        "-48 mm"
+      ],
+      "b": "body/3bc238af60ee4132915a6e26c11bccc7",
+      "offset": "-18.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d30": {
+      "a": "body/ff0afd38097428ef77388d069fdbdd72",
+      "along": "horizontal",
+      "at": [
+        "16.381 mm",
+        "-48 mm"
+      ],
+      "b": "body/4261e14dab6fccc2c9b0aceafa18a949",
+      "offset": "-18.0 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d31": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "horizontal",
+      "at": [
+        "-22.5 mm",
+        "-56 mm"
+      ],
+      "b": "body/808c9af050d92f0a53b0c13d96fcd42c",
+      "offset": "-26.0 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d32": {
+      "a": "body/5d3266b8f796e4762d313200428ad0c6",
+      "along": "vertical",
+      "at": [
+        "55 mm",
+        "-15.013 mm"
+      ],
+      "b": "body/d7ed0fb12d276ba9b44f4396255017f6",
+      "offset": "10.0 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d33": {
+      "a": "body/5d3266b8f796e4762d313200428ad0c6",
+      "along": "vertical",
+      "at": [
+        "68 mm",
+        "-13.125 mm"
+      ],
+      "b": "body/808c9af050d92f0a53b0c13d96fcd42c",
+      "offset": "23.0 mm",
+      "type": "linear",
+      "view": "v3"
+    },
+    "d34": {
+      "at": [
+        "35 mm",
+        "42 mm"
+      ],
+      "of": "body/808c9af050d92f0a53b0c13d96fcd42c",
+      "type": "hole_callout",
+      "view": "v3"
+    },
+    "d35": {
+      "a": "body/fa241ba91a1cb62d4de85f858368b2ea",
+      "along": "horizontal",
+      "at": [
+        "40.5 mm",
+        "63 mm"
+      ],
+      "b": "body/c2b7b50efb543db16f126780938d9a3e",
+      "offset": "26.25 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d36": {
+      "a": "body/c2b7b50efb543db16f126780938d9a3e",
+      "along": "horizontal",
+      "at": [
+        "75.753 mm",
+        "63 mm"
+      ],
+      "b": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "offset": "18.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d37": {
+      "a": "body/e9bfb1686d53a4e419e5254524e517f6",
+      "along": "horizontal",
+      "at": [
+        "40.5 mm",
+        "-55 mm"
+      ],
+      "b": "body/f462855240d031393a2b8d2c4752a81c",
+      "offset": "-27.25 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d38": {
+      "a": "body/f462855240d031393a2b8d2c4752a81c",
+      "along": "horizontal",
+      "at": [
+        "75.715 mm",
+        "-55 mm"
+      ],
+      "b": "body/5d3266b8f796e4762d313200428ad0c6",
+      "offset": "-10.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d39": {
+      "a": "body/aefdb2fc48dffc98a2cff7fab620f689",
+      "along": "horizontal",
+      "at": [
+        "20.196 mm",
+        "-71 mm"
+      ],
+      "b": "body/962cb9c9bf07fab051a6c06caf82bc78",
+      "offset": "-50.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d4": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "horizontal",
+      "at": [
+        "-34.125 mm",
+        "-64 mm"
+      ],
+      "b": "body/ca9aa5ca2b0f8e68c4a0fd881f80082d",
+      "offset": "-34.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d40": {
+      "a": "body/6536c61ebca63fbc2fa86de7291da41b",
+      "along": "horizontal",
+      "at": [
+        "40.5 mm",
+        "-63 mm"
+      ],
+      "b": "body/a2e7d94f8f5a362efebf7f4800eb8c34",
+      "offset": "-25.5 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d41": {
+      "a": "body/a2e7d94f8f5a362efebf7f4800eb8c34",
+      "along": "horizontal",
+      "at": [
+        "75.751 mm",
+        "-63 mm"
+      ],
+      "b": "body/5d3266b8f796e4762d313200428ad0c6",
+      "offset": "-18.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d42": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "vertical",
+      "at": [
+        "77.5 mm",
+        "51 mm"
+      ],
+      "b": "body/d1af1359e9b077ee7cf73ebe9f0fbf55",
+      "offset": "10.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d43": {
+      "a": "body/d1af1359e9b077ee7cf73ebe9f0fbf55",
+      "along": "vertical",
+      "at": [
+        "77.5 mm",
+        "0 mm"
+      ],
+      "b": "body/13aeb882ccce586617e7ed299ec33bd2",
+      "offset": "21.25 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d44": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "vertical",
+      "at": [
+        "90.5 mm",
+        "51 mm"
+      ],
+      "b": "body/c2b7b50efb543db16f126780938d9a3e",
+      "offset": "23.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d45": {
+      "a": "body/c2b7b50efb543db16f126780938d9a3e",
+      "along": "vertical",
+      "at": [
+        "90.5 mm",
+        "0 mm"
+      ],
+      "b": "body/15e5ac05b9a36c06d7605ba5d7b818f0",
+      "offset": "35.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d46": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "vertical",
+      "at": [
+        "103.5 mm",
+        "51 mm"
+      ],
+      "b": "body/244d6c34aa9e4924b80943abdcd3f832",
+      "offset": "36.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d47": {
+      "a": "body/244d6c34aa9e4924b80943abdcd3f832",
+      "along": "vertical",
+      "at": [
+        "103.5 mm",
+        "0 mm"
+      ],
+      "b": "body/42b82431839e62f5edef7b57e41a56a5",
+      "offset": "45.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d48": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "vertical",
+      "at": [
+        "-77.5 mm",
+        "33 mm"
+      ],
+      "b": "body/6aa4dc21a260aa5f284a2f4e717455e1",
+      "offset": "-10.0 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d49": {
+      "a": "body/6aa4dc21a260aa5f284a2f4e717455e1",
+      "along": "vertical",
+      "at": [
+        "-77.5 mm",
+        "0 mm"
+      ],
+      "b": "body/aefdb2fc48dffc98a2cff7fab620f689",
+      "offset": "-76.75 mm",
+      "type": "linear",
+      "view": "v5"
+    },
+    "d5": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "horizontal",
+      "at": [
+        "0 mm",
+        "-72 mm"
+      ],
+      "b": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "offset": "-42.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d50": {
+      "at": [
+        "-42 mm",
+        "-39 mm"
+      ],
+      "of": "body/dd50f55da290ea828cb6af9a677d45cb",
+      "type": "hole_callout",
+      "view": "v5"
+    },
+    "d51": {
+      "at": [
+        "-42 mm",
+        "-29 mm"
+      ],
+      "of": "body/5ad49f038bab0360c805bd384018b615",
+      "prefix": "4X ",
+      "type": "radius",
+      "view": "v5"
+    },
+    "d52": {
+      "at": [
+        "-42 mm",
+        "-56 mm"
+      ],
+      "of": "body/50a2572423fce621e4abdb4a156ba06e",
+      "prefix": "4X ",
+      "type": "radius",
+      "view": "v5"
+    },
+    "d53": {
+      "at": [
+        "28 mm",
+        "-24 mm"
+      ],
+      "of": "body/6339a9ff14d1de05c74cce60cb1cf051",
+      "prefix": "2X ",
+      "type": "radius",
+      "view": "v5"
+    },
+    "d54": {
+      "a": "body/a02f129928c56024c22eab9cb99bfff1",
+      "along": "vertical",
+      "at": [
+        "77.5 mm",
+        "-18.76 mm"
+      ],
+      "b": "body/245950373a80a608c951dfed14ab5596",
+      "offset": "10 mm",
+      "tolerance": {
+        "deviation": [
+          "0.1 mm",
+          "0 mm"
+        ]
+      },
+      "type": "linear",
+      "view": "v6"
+    },
+    "d55": {
+      "a": "body/a02f129928c56024c22eab9cb99bfff1",
+      "along": "vertical",
+      "at": [
+        "94.5 mm",
+        "-17.625 mm"
+      ],
+      "b": "body/ca4f33a00b4365abdeebcde1673ec696",
+      "offset": "27 mm",
+      "type": "linear",
+      "view": "v6"
+    },
+    "d56": {
+      "a": "body/a02f129928c56024c22eab9cb99bfff1",
+      "along": "vertical",
+      "at": [
+        "107.5 mm",
+        "-17.25 mm"
+      ],
+      "b": "body/fabdaa6eaf8b35803e2804bb452e9840",
+      "offset": "40 mm",
+      "type": "linear",
+      "view": "v6"
+    },
+    "d6": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "vertical",
+      "at": [
+        "-103.5 mm",
+        "-13.104 mm"
+      ],
+      "b": "body/7d47a61e962e8cca3aa978633f9bd242",
+      "offset": "-36.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d7": {
+      "a": "body/7d47a61e962e8cca3aa978633f9bd242",
+      "along": "vertical",
+      "at": [
+        "-90.5 mm",
+        "1.95 mm"
+      ],
+      "b": "body/95c07c61e43afbbd7e4dc1814e625b16",
+      "offset": "-32.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d8": {
+      "a": "body/653232686d8e4b77ded9953e139797ea",
+      "along": "vertical",
+      "at": [
+        "-77.5 mm",
+        "-14.025 mm"
+      ],
+      "b": "body/3bc238af60ee4132915a6e26c11bccc7",
+      "offset": "-10.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "d9": {
+      "a": "body/1865bf3a6724b2dfd791e86850146e2c",
+      "along": "vertical",
+      "at": [
+        "77.5 mm",
+        "-15.75 mm"
+      ],
+      "b": "body/6ef8813ef546550d1d0b02a7c2b3d27d",
+      "offset": "10.0 mm",
+      "type": "linear",
+      "view": "v1"
+    },
+    "n57": {
+      "at": [
+        "256 mm",
+        "150 mm"
+      ],
+      "sheet": "s1",
+      "text": "NOTES\n1. MATERIAL ALUMINIUM 6061-T6. FINISH AS MACHINED, Ra 3.2 OR BETTER.\n2. DIMENSIONS IN MM. UNTOLERANCED DIMENSIONS TO ISO 2768-m.\n3. TAPPED HOLES, CUT THREADS, NO INSERTS:\n    M5X0.8-6H, 1 SUPPLY IN THE END FACE, 4 OUTLETS IN THE TOP FACE.\n    M2.5X0.45-6H, 4 IN THE POCKET LEDGE.\n4. THE 4 OUTLET DRILLINGS OPEN INTO THE SUPPLY DRILLING. DEBURR THE\n    INTERSECTIONS AND CLEAN OUT ALL CHIPS.\n5. MOTOR PILOT RECESS DIA 22.1 +/-0.05, DEPTH 2.2 +/-0.1.\n6. FACES AROUND THE M5 PORTS ARE SEALING FACES, Ra 1.6 OVER DIA 8.\n7. BREAK SHARP EDGES 0.2 TO 0.5. NO BURRS ON THE MOTOR AND BOTTOM FACES.\n8. COVER RM-002 SITS FLUSH IN THE 2 DEEP REBATE.\n9. ORANGE ARCS AT THE M5 PORTS ARE A PLOTTING MARK ONLY, NOT A FEATURE.",
+      "type": "note"
+    }
+  },
+  "format": 1,
+  "general_tolerance": "ISO 2768-m",
+  "kind": "ryucad.drawing",
+  "name": "Manifold block",
+  "sheets": {
+    "s1": {
+      "name": "Sheet 1",
+      "scale": "3:2",
+      "size": "iso_a2"
+    }
+  },
+  "views": {
+    "v1": {
+      "at": [
+        "132 mm",
+        "237 mm"
+      ],
+      "orient": "front",
+      "sheet": "s1",
+      "type": "base"
+    },
+    "v2": {
+      "from": "v1",
+      "offset": "100 mm",
+      "sheet": "s1",
+      "side": "top",
+      "type": "projected"
+    },
+    "v3": {
+      "from": "v1",
+      "offset": "170 mm",
+      "sheet": "s1",
+      "side": "right",
+      "type": "projected"
+    },
+    "v4": {
+      "at": [
+        "500 mm",
+        "350 mm"
+      ],
+      "from": "v1",
+      "scale": "1:1",
+      "sheet": "s1",
+      "side": "iso",
+      "type": "projected"
+    },
+    "v5": {
+      "from": "v1",
+      "offset": "142 mm",
+      "sheet": "s1",
+      "side": "bottom",
+      "type": "projected"
+    },
+    "v6": {
+      "cut": {
+        "offset": "29.9 mm",
+        "plane": "zx"
+      },
+      "from": "v3",
+      "label": "A",
+      "offset": "166 mm",
+      "sheet": "s1",
+      "type": "section"
+    }
+  }
+}

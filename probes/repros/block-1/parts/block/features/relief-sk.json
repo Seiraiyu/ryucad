@@ -1,0 +1,161 @@
+{
+  "constraints": {},
+  "entities": {
+    "a1": {
+      "m": [
+        0.059000000000000004,
+        -0.005
+      ],
+      "type": "point"
+    },
+    "a2": {
+      "m": [
+        0.095,
+        -0.005
+      ],
+      "type": "point"
+    },
+    "a3": {
+      "m": [
+        0.095,
+        0.023
+      ],
+      "type": "point"
+    },
+    "a4": {
+      "m": [
+        0.063,
+        0.023
+      ],
+      "type": "point"
+    },
+    "a5": {
+      "m": [
+        0.059000000000000004,
+        0.019
+      ],
+      "type": "point"
+    },
+    "a6": {
+      "m": [
+        0.063,
+        0.019
+      ],
+      "type": "point"
+    },
+    "a7": {
+      "center": "a6",
+      "end": "a5",
+      "start": "a4",
+      "type": "arc"
+    },
+    "a8": {
+      "center": "b3",
+      "end": "b2",
+      "start": "b1",
+      "type": "arc"
+    },
+    "b1": {
+      "m": [
+        0.059000000000000004,
+        0.041
+      ],
+      "type": "point"
+    },
+    "b2": {
+      "m": [
+        0.063,
+        0.037
+      ],
+      "type": "point"
+    },
+    "b3": {
+      "m": [
+        0.063,
+        0.041
+      ],
+      "type": "point"
+    },
+    "b4": {
+      "m": [
+        0.095,
+        0.037
+      ],
+      "type": "point"
+    },
+    "b5": {
+      "m": [
+        0.095,
+        0.065
+      ],
+      "type": "point"
+    },
+    "b6": {
+      "m": [
+        0.059000000000000004,
+        0.065
+      ],
+      "type": "point"
+    },
+    "l1": {
+      "end": "a2",
+      "start": "a1",
+      "type": "line"
+    },
+    "l2": {
+      "end": "a3",
+      "start": "a2",
+      "type": "line"
+    },
+    "l3": {
+      "end": "a4",
+      "start": "a3",
+      "type": "line"
+    },
+    "l4": {
+      "end": "a1",
+      "start": "a5",
+      "type": "line"
+    },
+    "l5": {
+      "end": "b4",
+      "start": "b2",
+      "type": "line"
+    },
+    "l6": {
+      "end": "b5",
+      "start": "b4",
+      "type": "line"
+    },
+    "l7": {
+      "end": "b6",
+      "start": "b5",
+      "type": "line"
+    },
+    "l8": {
+      "end": "b1",
+      "start": "b6",
+      "type": "line"
+    }
+  },
+  "format": 2,
+  "kind": "ryucad.feature",
+  "placement": {
+    "origin": [
+      "0 mm",
+      "0 mm",
+      "19 mm"
+    ],
+    "x": [
+      1,
+      0,
+      0
+    ],
+    "z": [
+      0,
+      0,
+      1
+    ]
+  },
+  "type": "sketch"
+}

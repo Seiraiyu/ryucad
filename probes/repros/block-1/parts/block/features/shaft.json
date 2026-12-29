@@ -1,0 +1,16 @@
+{
+  "counterbore": {
+    "depth": "2.2 mm",
+    "diameter": "22.1 mm"
+  },
+  "depth": "through_all",
+  "diameter": "8 mm",
+  "form": "counterbore",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "pilot-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

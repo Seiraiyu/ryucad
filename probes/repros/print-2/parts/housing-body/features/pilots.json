@@ -1,0 +1,14 @@
+{
+  "depth": {
+    "blind": "5.2 mm"
+  },
+  "diameter": "1.7 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "pilots-sk",
+  "targets": [
+    "outer"
+  ],
+  "type": "hole"
+}

@@ -1,0 +1,21 @@
+{
+  "bottom": {
+    "drill": "118 deg"
+  },
+  "depth": {
+    "blind": "9 mm"
+  },
+  "form": "simple",
+  "format": 23,
+  "kind": "ryucad.feature",
+  "sketch": "cover-screw-sk",
+  "targets": [
+    "body"
+  ],
+  "thread": {
+    "depth": "7 mm",
+    "size": "M2.5",
+    "standard": "iso_metric"
+  },
+  "type": "hole"
+}

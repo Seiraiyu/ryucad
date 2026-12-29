@@ -1,0 +1,29 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "d": "0.6 mm",
+      "edges": [
+        {
+          "feature": "outer",
+          "name": "7a7686eccf8feec0e7c14ca81db4e91a"
+        },
+        {
+          "feature": "outer",
+          "name": "9cd52442d987e71469648dcaa21d8736"
+        },
+        {
+          "feature": "outer",
+          "name": "bb68366bfae892a48987b99c78e8a372"
+        },
+        {
+          "feature": "outer",
+          "name": "0d07b5b80ce1062f9c954475dea2e075"
+        }
+      ],
+      "form": "equal"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "chamfer"
+}

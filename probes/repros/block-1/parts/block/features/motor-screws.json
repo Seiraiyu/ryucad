@@ -1,0 +1,12 @@
+{
+  "depth": "through_all",
+  "diameter": "3.4 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "sketch": "motor-sk",
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

@@ -1,0 +1,31 @@
+{
+  "format": 3,
+  "kind": "ryucad.feature",
+  "operation": "join",
+  "params": {
+    "x": "2.4 mm",
+    "y": "7.0 mm",
+    "z": "2.3 mm"
+  },
+  "placement": {
+    "origin": [
+      "-7.4 mm",
+      "-3.5 mm",
+      "21.6 mm"
+    ],
+    "x": [
+      1,
+      0,
+      0
+    ],
+    "z": [
+      0,
+      0,
+      1
+    ]
+  },
+  "targets": [
+    "outer"
+  ],
+  "type": "box"
+}
