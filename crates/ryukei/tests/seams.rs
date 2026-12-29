@@ -135,3 +135,18 @@ fn a_cone_notched_by_a_cone_at_its_apex_comes_back() {
     let (b, _) = boolean(OpKey(9), case.op, &case.target, &case.tools()).unwrap();
     comes_back("seed 300", &b);
 }
+
+/// heal_props' blend seed 178, here so a debug build runs it: a block
+/// with a steep cone (half-angle 0.245) lying on its top, their axis in
+/// the top's plane, and one edge chamfered. Main refused the union until
+/// #2293. The cone's face is half a cone, its two rulings 1.03 m long
+/// from the apex, which healing took to lie 0.25 mm off it (#2320).
+#[test]
+fn a_block_with_a_steep_cone_on_its_top_comes_back() {
+    let mut g = ryukei_testkit::Lcg::new(178);
+    let d: Vec<u8> = (0..96).map(|_| (g.next_u64() >> 56) as u8).collect();
+    let case = ryukei_testkit::blend_bytes::blend_case(&d).expect("the union builds (#2293)");
+    comes_back("seed 178's union", &case.body);
+    let (b, _) = ryukei::blend::blend(OpKey(9), &case.body, &case.blends).unwrap();
+    comes_back("seed 178", &b);
+}
