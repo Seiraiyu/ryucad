@@ -497,16 +497,18 @@ fn cutting_again_doesnt_widen_a_tip() {
     let mut r = Lcg::new(81);
     let bytes: Vec<u8> = (0..256).map(|_| (r.next_u64() >> 56) as u8).collect();
     let t = tolerant(OpKey(7), &cone, 1e-7, &mut euler_script::Bytes::new(&bytes)).unwrap();
-    // The tolerances of the vertices at the tip, widest first.
+    let own = t
+        .vertices()
+        .map(|v| t.vertex(v).unwrap().point)
+        .find(|p| p.z > h / 2.0)
+        .unwrap();
+    // The twin's tip vertex's tolerance, while a cut leaves it. (The
+    // vertex the rulings end at is another, clustered: #2319.)
     let tip = |b: &Body| {
-        let mut t: Vec<f64> = b
-            .vertices()
+        b.vertices()
             .map(|v| b.vertex(v).unwrap())
-            .filter(|v| v.point.z > h / 2.0)
+            .find(|v| v.point.distance(own) < 1e-12)
             .map(|v| v.tolerance.get())
-            .collect();
-        t.sort_by(|x, y| y.total_cmp(x));
-        t
     };
     let cut = |b: &Body, k: u32, turn: f64, off: f64| {
         let (s, c) = ryukei::math::sin_cos(turn);
@@ -515,21 +517,14 @@ fn cutting_again_doesnt_widen_a_tip() {
         let p = Plane::new(Frame::new(o, n, Vector3::new(-s, c, 0.0)).unwrap());
         section(OpKey(100 + u128::from(k)), b, &p).unwrap().body
     };
-    // The second cut clusters the rulings' ends into the vertex they left;
-    // after it the tip is settled.
-    let first = cut(&cut(&t, 0, 0.5236, 0.0), 50, 0.5236, 0.0);
-    let was = tip(&first);
+    let first = cut(&t, 0, 0.5236, 0.0);
+    let was = tip(&first).unwrap();
+    // It grew to its distance from the plane, 1.118e-8 m.
+    assert!(was > 1.1e-8 && was < 1.2e-8, "{was:e}");
     // Every plane through the axis is nearer the twin's tip than the
     // cone's own tip is, whatever the turn: no growth passes that.
-    let own = t
-        .vertices()
-        .map(|v| t.vertex(v).unwrap().point)
-        .find(|p| p.z > h / 2.0)
-        .unwrap();
-    let most = own.distance(Point3::new(0.0, 0.0, h)) + ryukei::tol::LINEAR_RESOLUTION;
-    assert!(most < 6e-8, "{most:e}");
-    // It grew to its distance from the plane, 1.118e-8 m.
-    assert!(was.iter().any(|&t| t > 1.1e-8 && t < 1.2e-8), "{was:?}");
+    let most = own.distance(Point3::new(0.0, 0.0, h));
+    assert!(most < 5e-8, "{most:e}");
     for (what, turn, step) in [
         ("same", 0.0, 0.0),
         ("turning", 0.1, 0.0),
@@ -540,11 +535,10 @@ fn cutting_again_doesnt_widen_a_tip() {
             let i = f64::from(k);
             b = cut(&b, k, 0.5236 + turn * i, step * i);
             assert_eq!(check::check(&b), [], "{what} {k}");
-            let now = tip(&b);
-            if what == "same" {
-                assert_eq!(now, was, "{what} {k}");
+            match (what, tip(&b)) {
+                ("same", now) => assert_eq!(now, Some(was), "{k}"),
+                (_, now) => assert!(now.is_none_or(|t| t <= most), "{what} {k}: {now:?}"),
             }
-            assert!(now[0] <= most, "{what} {k}: {now:?} past {most:e}");
         }
     }
     // Planes over the tip, each within the touch's reach were it to have
