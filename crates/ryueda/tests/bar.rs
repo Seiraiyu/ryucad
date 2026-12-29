@@ -3132,20 +3132,19 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
     // Asserted since ryueda 8.B (#1189): pours fill in waves, and the
     // state before a rebuild is kept for its undo.
     // An undo reads the project again but leaves the board's check and
-    // fills to the next request that asks for them. A rule change made straight after an undo is timed
-    // with that fill and printed, asserted by nothing yet (#1853); the row
-    // the bar holds is one rule change, a read having settled the undo.
-    let mut after_undo = Vec::new();
+    // fills to the next request that asks for them (#2303). So a rule
+    // change is timed both ways: straight after an undo, with that fill,
+    // and once a read has settled the undo (#1853).
     for i in 0..3 {
         let x = x0 + 4.0 + i as f64 * 0.5;
         let clearance = format!("clearance=0.{}mm", 25 + i);
         let at = format!("{},{}", x0 + 1.1 + i as f64 * 0.5, y0 + 3.0);
         ryueda(&["board", "place", id, "TP3", "--at", &at, "--allow-errors"]);
         ryueda(&["undo"]);
-        let t = Instant::now();
-        let v = ryueda(&["board", "rules", "set", id, "--class", "power", &clearance]);
-        after_undo.push(t.elapsed());
-        assert!(v.get("drc").is_some(), "{v}");
+        time(
+            "rule changed straight after an undo",
+            &["board", "rules", "set", id, "--class", "power", &clearance],
+        );
         ryueda(&["undo"]);
         ryueda(&["board", "status", id]);
         time(
@@ -3177,11 +3176,6 @@ fn a_buck_write_answers_its_delta_within_its_bar() {
         );
     }
     println!("buck writes with their deltas through a warm daemon, worst: {worst:#?}");
-    println!(
-        "  rule changed straight after an undo (printed only, #1853): worst {:?}, median {:?} of {after_undo:?}",
-        judged(&after_undo, true),
-        judged(&after_undo, false)
-    );
     for (what, w) in &worst {
         assert!(*w < bar(Duration::from_millis(50)), "{what}: {w:?}");
     }
