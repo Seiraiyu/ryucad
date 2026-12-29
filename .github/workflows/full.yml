@@ -595,6 +595,9 @@ jobs:
     # ryueda, ryueda-app and ryucad-app took 100 and 149 min, the rest 103
     # and 155. Part 1 runs the rest and ryudfm's pinned boards; part 2
     # ryueda and the apps. Nothing runs twice.
+    # Part 1 names the features ryucad-app and ryueda turn on in the whole
+    # workspace: without them ryucad's answer_peak and scale_bar and
+    # ryueda-parts' bytes aren't built (ryucad 58.A, #2225).
     strategy:
       fail-fast: false
       matrix:
@@ -654,7 +657,7 @@ jobs:
             export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
             df -h / && free -m
             # Timing bars out of this gate (release 13): strict on bars.yml.
-            RYUCAD_REQUIRE_GPU=1 cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app' || '-p ryueda -p ryueda-app -p ryucad-app' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
+            RYUCAD_REQUIRE_GPU=1 cargo test ${{ matrix.part == 1 && '--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing' || '-p ryueda -p ryueda-app -p ryucad-app' }} --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
             df -h / && free -m
           push: never
       - if: matrix.part == 1
