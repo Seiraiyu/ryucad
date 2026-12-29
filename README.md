@@ -96,13 +96,13 @@ Each of these shares ryucad's files, sessions and CLI conventions, and has its o
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.0/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.1/install-ryueda.sh | sh
 curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.0/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.1/install-ryueda.ps1 | iex
 irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.ps1 | iex
 ```
 
@@ -162,6 +162,7 @@ The default build has no C++ dependency. OCCT and SMLib are used only behind `ry
 | [ryueda-v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.1) | 2026-12-09 | Fixes: DRC on a net with dangling copper and many pad islands answers in a fraction of a second instead of minutes, and Altium footprints' polygon cutouts import as pour keepouts, not copper |
 | [ryueda-v0.3.2](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.2) | 2026-12-27 | A patch: parts tagged `dnp` left out of BOMs and assembly files, vias kept out of surface pads, routes and vias refused when they add a DRC error, plated holes of no part, unused inner via and pad copper, organisation styles pinned from another repository, nets by name in board commands, and fixes to KiCad import |
 | [ryueda-v0.4.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.4.0) | 2026-12-29 | Written for agents end to end (skills in the binary, dry runs, batches, a session over stdin), scoped board rules, simulation and design review, Altium projects and Cadence designs imported, buses and harnesses, fabrication and assembly documents, and the window's Rules, Stackup, Library and Documents tiles and 3D board |
+| [ryueda-v0.4.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.4.1) | 2026-12-29 | A patch: releases made by earlier versions pass their checks again, a release checks the same from every folder, and a project's own `role` or `amount` property keeps working |
 | [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, with its own installers: catalogues of items in Git, numbering schemes, AMLs, releases, BOMs across ryucad and ryueda, where-used, imports by mapping |
 | [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
 | [ryuplm-v0.2.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.1) | 2026-12-27 | A patch: BOMs through ryueda boards and PCBA-imported ryucad assemblies, import mappings with constants and incomplete AML groups, `git install` from linked worktrees, the review client's retry, streamed document bytes, writes and text filters at 100,000 items, and ledger imports without quadratic time |

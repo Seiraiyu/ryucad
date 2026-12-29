@@ -174,5 +174,8 @@ pub fn get(
     if let Some(c) = commit {
         v["commit"] = json!(c);
     }
+    // The sheet as far as it built, and what it is missing (#2255).
+    let failed = crate::missing::of_solid(s, &pid, &solid)?;
+    crate::missing::warn(&mut v, crate::missing::unseen(failed));
     Ok(v)
 }

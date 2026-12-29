@@ -129,7 +129,7 @@ impl<'a> RouteWorld<'a> {
         for c in &s.courtyards {
             let level = check
                 .rules
-                .under_parts_of(&check.rules.subject_owner(&c.owner, &labels))
+                .under_parts_of(&check.rules.subject_placed(&c.owner, &labels, c.bottom))
                 .0;
             w.under.insert(c.owner.clone(), level);
         }
@@ -172,7 +172,12 @@ impl<'a> RouteWorld<'a> {
             let level = self
                 .check
                 .rules
-                .under_parts_of(&self.check.rules.subject_under(&c.owner, net, &labels))
+                .under_parts_of(
+                    &self
+                        .check
+                        .rules
+                        .subject_under(&c.owner, net, &labels, c.bottom),
+                )
                 .0;
             self.under.insert(c.owner.clone(), level);
         }

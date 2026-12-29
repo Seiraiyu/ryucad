@@ -1898,12 +1898,12 @@ fn a_batch_is_judged_on_its_end_state() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_batch_and_writes_nothing() {
-    use std::io::Write;
+    use std::io::{BufRead, Read, Write};
     let p = Pair::breakout();
     let before = ryueda_files(&p.daemon.join("board"));
     let mut child = ryueda_std(&p.run)
         .current_dir(p.daemon.join("board"))
-        .args(["batch", "-"])
+        .args(["batch", "-", "--progress"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -1919,18 +1919,81 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
         .unwrap();
     }
     drop(stdin);
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Both pipes are read as they fill, so the child never waits on one:
+    // a batch that says nothing ends, and fails here.
+    let mut answer = child.stdout.take().unwrap();
+    let answer = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        answer.read_to_end(&mut all).unwrap();
+        all
+    });
+    // The first progress line says the batch runs, its Ctrl-C handler set
+    // before it was sent (#2135); a fixed wait raced a loaded machine.
+    let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    said.read_line(&mut line).unwrap();
+    assert!(line.starts_with("batch: "), "no progress first: {line:?}");
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.code().is_some(), "killed by the signal: {out:?}");
+    let rest = std::thread::spawn(move || {
+        let mut rest = String::new();
+        said.read_to_string(&mut rest).unwrap();
+        rest
+    });
+    let mut out = child.wait_with_output().unwrap();
+    out.stdout = answer.join().unwrap();
+    let rest = rest.join().unwrap();
+    assert!(
+        out.status.code().is_some(),
+        "killed by the signal: {out:?} {rest}"
+    );
     let (code, v) = parse(out, &p.daemon);
-    if code == 0 {
-        eprintln!("skipped: the batch finished before the interrupt");
-        return;
-    }
     assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
     assert_eq!(code, 4, "{v}");
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// `batch --progress` says which op it is at (#2135), through a daemon and
+/// in process; without it, nothing.
+#[test]
+fn a_batch_says_its_progress_when_asked() {
+    use std::io::Write;
+    let p = Pair::breakout();
+    for (at, daemon) in [(&p.daemon, true), (&p.direct, false)] {
+        for asked in [true, false] {
+            let mut cmd = ryueda_std(&p.run);
+            cmd.current_dir(at.join("board"))
+                .args(["batch", "-", "--dry-run"]);
+            if asked {
+                cmd.arg("--progress");
+            }
+            if !daemon {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            let mut child = cmd
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            for i in 0..3 {
+                writeln!(
+                    stdin,
+                    r#"{{"method":"net.add","params":{{"block":"breakout","name":"P{i}","id":"p{i}"}}}}"#
+                )
+                .unwrap();
+            }
+            drop(stdin);
+            let out = child.wait_with_output().unwrap();
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            assert!(out.status.success(), "{out:?}");
+            assert_eq!(
+                said.contains("batch: 0/3 ops (net.add)"),
+                asked,
+                "daemon {daemon}, asked {asked}: {said:?}"
+            );
+        }
+    }
 }
 
 /// ryueda 15.B: the hidden `--print-request` prints a command's request
@@ -21567,6 +21630,112 @@ fn a_kicad_design_import_stores_its_spice_files_and_binds_them() {
     assert_eq!(p.ok(&["import", "update", name])["changed"], json!([]));
 }
 
+/// #2340: what a user adds to an imported block never stops its updates: a
+/// part, a net, a label (a `place` instruction, as sheets are drawn from
+/// their connections) and a wire (their part's pin on the source's net),
+/// each updated with the source as it was and then with a value changed.
+#[test]
+fn an_import_updates_with_the_users_own_things_in_its_block() {
+    const BLOCK: &str = "7bnnhb757y";
+    let p = with_kicad_demo();
+    let source = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    let r1 = |value: &str| format!(r#"(property "Value" "{value}" (at 66.04 53.34 0)"#);
+    assert_eq!(source.matches(&r1("10k")).count(), 1);
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap();
+    let pin = format!("{BLOCK}/R99/1");
+    let adds: [(&str, Vec<&str>); 4] = [
+        (
+            "part",
+            vec![
+                "component",
+                "add",
+                BLOCK,
+                "--refdes",
+                "R99",
+                "--of",
+                "ryu_test_r_22",
+                "--id",
+                "minepart",
+            ],
+        ),
+        ("net", vec!["net", "add", BLOCK, "MINE", "--id", "minenet"]),
+        ("label", vec!["place", BLOCK, "net SDA label"]),
+        ("wire", vec!["connect", &pin, "SDA"]),
+    ];
+    let read = |f: &str| fs::read_to_string(p.direct.join("board/blocks").join(BLOCK).join(f));
+    for (i, (what, add)) in adds.iter().enumerate() {
+        p.ok(add);
+        let mine = (
+            read("components/minepart.json").unwrap(),
+            read("nets/minenet.json").ok(),
+            read("layout.json").unwrap().contains("SDA"),
+        );
+        let u = p.ok(&["import", "update", name]);
+        assert_eq!(u["changed"], json!([]), "{what}, the source as it was");
+        let value = ["47k", "10k"][i % 2];
+        p.write(
+            "src/ryu_demo.kicad_sch",
+            &source.replace(&r1("10k"), &r1(value)),
+        );
+        let u = p.ok(&["import", "update", name]);
+        let changed = u["changed"].as_array().unwrap();
+        assert!(
+            changed
+                .iter()
+                .any(|c| c.as_str().unwrap().contains("/components/")),
+            "{what}, the source changed: {u}"
+        );
+        let after = (
+            read("components/minepart.json").unwrap(),
+            read("nets/minenet.json").ok(),
+            read("layout.json").unwrap().contains("SDA"),
+        );
+        assert_eq!(after, mine, "{what}: the user's own stay");
+    }
+}
+
+/// #2340: an ID the user's part holds, which the source comes to want, is
+/// still refused: the update would write over their part.
+#[test]
+fn an_import_update_never_takes_the_users_id() {
+    let p = with_kicad_demo();
+    let source = fs::read_to_string(p.direct.join("src/ryu_demo.kicad_sch")).unwrap();
+    // The source without R6 first.
+    let start = source
+        .find("\t(symbol (lib_id \"Ryu_Test:R\") (at 50.8 127 0)")
+        .unwrap();
+    let end = source[start..].find("\t(label ").unwrap() + start;
+    p.write(
+        "src/ryu_demo.kicad_sch",
+        &format!("{}{}", &source[..start], &source[end..]),
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap();
+    // The ID R6 imports under, by the design's name and its symbol's UUID.
+    let r6 = "xcgqqlsurt";
+    let path = format!("blocks/7bnnhb757y/components/{r6}.json");
+    assert!(!p.direct.join("board").join(&path).exists());
+    p.ok(&[
+        "component",
+        "add",
+        "7bnnhb757y",
+        "--refdes",
+        "R99",
+        "--of",
+        "ryu_test_r_22",
+        "--id",
+        r6,
+    ]);
+    let mine = fs::read_to_string(p.direct.join("board").join(&path)).unwrap();
+    p.ok(&["import", "update", name]);
+    p.write("src/ryu_demo.kicad_sch", &source);
+    let e = p.fails(&["import", "update", name], "import_id_taken", 1);
+    assert_eq!(e["details"]["path"], json!(path), "{e}");
+    let after = fs::read_to_string(p.direct.join("board").join(&path)).unwrap();
+    assert_eq!(after, mine);
+}
+
 /// The KiCad demo with its R made a diode bound to
 /// `${KIPRJMOD}/models/diodes.lib` (ryueda 22.C), that file holding
 /// `diodes`.
@@ -34286,14 +34455,14 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
         "2",
         "--scope",
         r#"{"all":[{"kind":"track"},{"not":{"region":"all"}}]}"#,
-        "track_width=0.2mm",
+        "vias_max=99",
         "layers_allowed=top,bottom",
     ]);
     let w = of(&added["drc"]["added"]);
     assert_eq!(w.len(), 1, "{added}");
     assert_eq!(w[0]["severity"], "warning");
     assert_eq!(w[0]["details"]["rule"], "wide");
-    assert_eq!(w[0]["details"]["settings"], json!(["track_width"]));
+    assert_eq!(w[0]["details"]["settings"], json!(["vias_max"]));
     assert_eq!(w[0]["details"]["scopes"], json!(["region"]));
     let drc = ok(&["board", "drc", board]);
     assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");

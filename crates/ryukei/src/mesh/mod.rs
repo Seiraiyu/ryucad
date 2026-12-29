@@ -47,6 +47,7 @@ use core::ops::Range;
 use domain::{Anchor, BadDomain, Domain, Loops, gather, gather_at_corners};
 use edge::{EdgeSamples, discretize_in};
 use refine::{Chord, Stop, refine_in};
+use std::collections::BTreeMap;
 use uv::FaceGeom;
 
 /// A body's mesh.
@@ -147,6 +148,17 @@ const STRIP_AFTER: usize = 1;
 /// along rather than split where asked.
 const HALVE_AFTER: usize = 3;
 
+/// Rounds in which an edge still asked for samples keeps the ones it has
+/// and is split only where asked ([`quartered`]), before the halving all
+/// along of [`HALVE_AFTER`] starts from where they did (#1843). Bodies
+/// whose walls are about as tall as the chord settle in two to seven;
+/// halved all along, they made over 50 times the triangles.
+const LOCAL_ROUNDS: usize = 10;
+
+/// [`LOCAL_ROUNDS`] for [`tessellate_faces_in`], which allows fewer rounds
+/// of halving too.
+const FACE_LOCAL_ROUNDS: usize = 3;
+
 /// Rounds of boundary split requests before a face gives up. Most faces
 /// need none or one; a thin tube's band (a slot turned whole) asks for its
 /// boundary circles several times finer than the edge pass gives, and each
@@ -172,6 +184,41 @@ struct FaceWork {
     /// Refinement's certified turn for each triangle of the domain (see
     /// `Refined::turns`).
     turns: Vec<f64>,
+}
+
+/// The round loop as it stood when its local rounds began
+/// ([`LOCAL_ROUNDS`]), to go on from as if they had never run. Samples,
+/// faces' work and geometry are kept only where a local round replaced
+/// them.
+struct Saved<'a> {
+    round: usize,
+    last: usize,
+    todo: Vec<FaceId>,
+    requests: Vec<(EdgeId, f64)>,
+    moved: Vec<EdgeId>,
+    extras: Vec<Vec<f64>>,
+    split: Vec<Chord>,
+    reseamed: Vec<bool>,
+    samples: BTreeMap<usize, Option<EdgeSamples>>,
+    work: BTreeMap<usize, Option<FaceWork>>,
+    geoms: BTreeMap<usize, Option<FaceGeom<'a>>>,
+}
+
+/// An edge's samples `params` with every segment one of `asked` lies in
+/// cut in four. The samples stay, so a segment that passed is never made
+/// longer again: sampling the edge afresh from the requests alone drops
+/// the samples its own bisection made, and faces ask for them anew.
+fn quartered(params: &[f64], asked: impl Iterator<Item = f64>) -> Vec<f64> {
+    let mut out = params.to_vec();
+    for t in asked {
+        let i = params.partition_point(|&x| x <= t);
+        if i == 0 || i == params.len() {
+            continue;
+        }
+        let (a, b) = (params[i - 1], params[i]);
+        out.extend([0.25, 0.5, 0.75].map(|k| a + (b - a) * k));
+    }
+    out
 }
 
 /// Meshes a body. See the module documentation.
@@ -208,7 +255,7 @@ pub(crate) fn tessellate_turns_in(
     params: &MeshParams,
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
-    tessellate_on(body, params, None, ROUNDS, m)
+    tessellate_on(body, params, None, [ROUNDS, LOCAL_ROUNDS], m)
 }
 
 /// [`tessellate_in`] of `faces` alone (sorted, no repeats), for a measure
@@ -230,7 +277,14 @@ pub(crate) fn tessellate_faces_in(
     params: &MeshParams,
     m: &Meter,
 ) -> Result<BodyMesh, Error> {
-    tessellate_on(body, params, Some(faces), FACE_ROUNDS, m).map(|(mesh, _)| mesh)
+    tessellate_on(
+        body,
+        params,
+        Some(faces),
+        [FACE_ROUNDS, FACE_LOCAL_ROUNDS],
+        m,
+    )
+    .map(|(mesh, _)| mesh)
 }
 
 /// The rounds of boundary requests [`tessellate_faces_in`] allows: three
@@ -239,12 +293,14 @@ pub(crate) fn tessellate_faces_in(
 /// six 20, at about the same cost (#1498).
 const FACE_ROUNDS: usize = 6;
 
-/// [`tessellate_turns_in`] of every face, or of `only`'s.
+/// [`tessellate_turns_in`] of every face, or of `only`'s, in at most
+/// `rounds` rounds of boundary requests, and `local` local ones
+/// ([`LOCAL_ROUNDS`]) besides.
 fn tessellate_on(
     body: &Body,
     params: &MeshParams,
     only: Option<&[FaceId]>,
-    rounds: usize,
+    [rounds, local]: [usize; 2],
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
     let targets = params.targets()?;
@@ -321,6 +377,10 @@ fn tessellate_on(
     // there (below).
     let mut last = rounds;
     let mut round = 0;
+    // The state before the local rounds, while they run, and whether they
+    // have begun: they run once.
+    let mut saved: Option<Saved<'_>> = None;
+    let mut tried = local == 0;
     while round <= last {
         if m.halted() {
             return Err(Error::Cancelled);
@@ -353,7 +413,10 @@ fn tessellate_on(
                 && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.reseamed(body))
             {
                 reseamed[f.index()] = true;
-                geoms[f.index()] = Some(g);
+                let old = geoms[f.index()].replace(g);
+                if let Some(s) = &mut saved {
+                    s.geoms.entry(f.index()).or_insert(old);
+                }
                 moved.extend(
                     body.face_loops(f)
                         .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge)),
@@ -362,6 +425,7 @@ fn tessellate_on(
                 && !w.requests.is_empty()
                 && round == ROUNDS
                 && rounds == ROUNDS
+                && saved.is_none()
                 && !reseamed[f.index()]
                 && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.reseamed(body))
             {
@@ -372,14 +436,20 @@ fn tessellate_on(
                 // never settled (plan 30.D). Every face that settles within
                 // the rounds meshes as it did.
                 reseamed[f.index()] = true;
-                geoms[f.index()] = Some(g);
+                let old = geoms[f.index()].replace(g);
+                if let Some(s) = &mut saved {
+                    s.geoms.entry(f.index()).or_insert(old);
+                }
                 moved.extend(
                     body.face_loops(f)
                         .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge)),
                 );
                 last = ROUNDS + SECOND_TRY_ROUNDS;
             }
-            work[f.index()] = Some(w);
+            let old = work[f.index()].replace(w);
+            if let Some(s) = &mut saved {
+                s.work.entry(f.index()).or_insert(old);
+            }
         }
         moved.sort();
         moved.dedup();
@@ -404,19 +474,69 @@ fn tessellate_on(
                 continue;
             }
         }
-        if (requests.is_empty() && moved.is_empty()) || round == last {
+        let settled = requests.is_empty() && moved.is_empty();
+        if (settled || round == last)
+            && let Some(s) = saved.take()
+        {
+            // The local rounds are over. Their mesh stands only where every
+            // face came out whole; anything else goes back to where they
+            // began and is halved all along from there, as if they had
+            // never run.
+            let whole = |f: &FaceId| {
+                work[f.index()]
+                    .as_ref()
+                    .is_some_and(|w| w.fault.is_none() && !w.too_large)
+            };
+            if settled
+                && faces.iter().all(whole)
+                && (round < last || shared_chords(body, &faces, &work).is_empty())
+            {
+                break;
+            }
+            for (k, x) in s.samples {
+                samples[k] = x;
+            }
+            for (k, x) in s.work {
+                work[k] = x;
+            }
+            for (k, x) in s.geoms {
+                geoms[k] = x;
+            }
+            (round, last, todo) = (s.round, s.last, s.todo);
+            (requests, moved) = (s.requests, s.moved);
+            (extras, split, reseamed) = (s.extras, s.split, s.reseamed);
+        } else if settled || round == last {
             break;
         }
         requests.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         requests.dedup();
+        if round + 1 >= HALVE_AFTER && !tried {
+            tried = true;
+            saved = Some(Saved {
+                round,
+                last,
+                todo: todo.clone(),
+                requests: requests.clone(),
+                moved: moved.clone(),
+                extras: extras.clone(),
+                split: split.clone(),
+                reseamed: reseamed.clone(),
+                samples: BTreeMap::new(),
+                work: BTreeMap::new(),
+                geoms: BTreeMap::new(),
+            });
+            last = round + local;
+        }
         let mut redo: Vec<FaceId> = Vec::new();
         for &(e, t) in &requests {
             extras[e.index()].push(t);
         }
         // Remeshing a face moves its triangles, and now and then they ask
         // for boundary samples somewhere new every round. Past the first
-        // few rounds, an edge still asked about is halved all along, so
-        // its samples close in geometrically and the asking stops.
+        // few rounds, an edge still asked about keeps its samples and is
+        // cut where asked, and where that doesn't settle, is halved all
+        // along, so its samples close in geometrically and the asking
+        // stops.
         if round + 1 >= HALVE_AFTER {
             let cusp: Vec<EdgeId> = todo
                 .iter()
@@ -426,6 +546,11 @@ fn tessellate_on(
             asked.dedup();
             for e in asked.into_iter().filter(|e| !cusp.contains(e)) {
                 let params = &samples[e.index()].as_ref().expect("sampled").params;
+                if saved.is_some() {
+                    let ts = requests.iter().filter(|r| r.0 == e).map(|r| r.1);
+                    extras[e.index()] = quartered(params, ts);
+                    continue;
+                }
                 let mids = params.windows(2).map(|w| 0.5 * (w[0] + w[1]));
                 extras[e.index()].extend(mids);
             }
@@ -447,7 +572,10 @@ fn tessellate_on(
                     .map(|(f, _)| *f)
                     .filter(|f| work[f.index()].is_some()),
             );
-            samples[e.index()] = Some(s);
+            let old = samples[e.index()].replace(s);
+            if let Some(s) = &mut saved {
+                s.samples.entry(e.index()).or_insert(old);
+            }
         }
         redo.sort();
         redo.dedup();

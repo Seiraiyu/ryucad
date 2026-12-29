@@ -1,0 +1,15 @@
+{
+  "depth": "through_all",
+  "diameter": "4 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "points": [
+    "p1"
+  ],
+  "sketch": "small-at",
+  "targets": [
+    "plate"
+  ],
+  "type": "hole"
+}

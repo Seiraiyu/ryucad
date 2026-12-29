@@ -1,0 +1,14 @@
+{
+  "angle": "90 deg",
+  "edges": [
+    {
+      "feature": "plate",
+      "name": "c983949442ce6d3a09daaaaf93f19414"
+    }
+  ],
+  "format": 11,
+  "kind": "ryucad.feature",
+  "length": "6 mm",
+  "target": "plate",
+  "type": "flange"
+}

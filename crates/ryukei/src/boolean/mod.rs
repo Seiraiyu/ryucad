@@ -37,6 +37,8 @@ mod select;
 #[cfg(test)]
 mod sheet_tests;
 pub(crate) mod table;
+#[cfg(test)]
+mod unsampled_tests;
 
 pub use crate::name::ToolKey;
 pub(crate) use divide::divide_in;
@@ -246,7 +248,59 @@ fn splits_in_name_order(journal: &Journal) -> Journal {
 }
 
 /// [`boolean_scoped_in`]'s work, on neutral names under the neutral key.
+///
+/// A boolean refused as uncertain or not manifold is looked at again with
+/// the rules kept for that ([`Meter::may_look_again`]), where one of them
+/// would have answered: so what the first look builds is what it always
+/// built, and only a refusal can change. Where the second look gives no
+/// [`usable`] body the first look's refusal stands (#2337).
 fn boolean_neutral_in(
+    key: OpKey,
+    op: BooleanOp,
+    target: &Body,
+    tools: &[Tool],
+    pair: Option<crate::work::Scope>,
+    glue: &[crate::intersect::Glue],
+    m: &Meter,
+) -> Result<(Body, Journal), Error> {
+    let look = || boolean_look_in(key, op, target, tools, pair, glue, m);
+    let (first, more) = m.noting(look);
+    let refused = matches!(
+        first,
+        Err(Error::InvalidBoolean(
+            BooleanError::Uncertain { .. } | BooleanError::NonManifold { .. }
+        ))
+    );
+    if !(refused && more) || m.in_first_build() || m.poll().is_err() {
+        return first;
+    }
+    match m.second_look(look) {
+        Ok((body, journal)) if usable(&body, m) => Ok((body, journal)),
+        _ => first,
+    }
+}
+
+/// Whether a second look's body is one to give in place of a refusal: it
+/// passes the whole check, and every face of it meshes. A corner a few
+/// tolerances off a cone's tip can leave the cone's loop no region of the
+/// parameter plane, which only the mesh tells (#2337).
+fn usable(body: &Body, m: &Meter) -> bool {
+    if !crate::check::check(body).is_empty() {
+        return false;
+    }
+    let bbox = body
+        .faces()
+        .map(|f| crate::intersect::face_box(body, f))
+        .reduce(|a, b| a.union(&b));
+    // Nothing left, as where a box covers a cone.
+    let Some(bbox) = bbox else { return true };
+    let chord = (bbox.max() - bbox.min()).length() * 1e-3;
+    let params = crate::mesh::MeshParams::new(chord.max(10.0 * crate::tol::LINEAR_RESOLUTION), 0.5);
+    crate::mesh::tessellate_in(body, &params, m).is_ok_and(|mesh| mesh.faults.is_empty())
+}
+
+/// One look of [`boolean_neutral_in`]'s.
+fn boolean_look_in(
     key: OpKey,
     op: BooleanOp,
     target: &Body,
@@ -341,7 +395,12 @@ fn boolean_neutral_in(
         &sources,
         None,
     ));
-    checked(&body)?;
+    // A second look's faults are its caller's to find: they are a refusal.
+    if !m.in_second_look() {
+        checked(&body)?;
+    } else if let Some((at, needed)) = past_cap(&body) {
+        return Err(BooleanError::ToleranceTooLarge { at, needed }.into());
+    }
     Ok((body, journal))
 }
 
@@ -451,7 +510,49 @@ fn merged(
         &mut keys,
         m,
     )?;
+    sound_beside(table, kept, &body, &sources, m)?;
     Ok((body, sources))
+}
+
+/// Refuses a body whose faces cross, or whose flat faces' outlines cross
+/// themselves, beside the edges of a tool's cut that holds a curve the
+/// samples along its section missed ([`table::Table::suspect`], #2344):
+/// the steps from such a cut to a body are not always right (#2352), and a
+/// result that would be wrong is `Uncertain` at the operands' faces it
+/// goes wrong between. A body with no such edge is left alone, at no cost.
+/// A second look's body ([`boolean_neutral_in`]) stands in for a refusal,
+/// this one's perhaps, so its whole section is new: every edge of it is
+/// taken for suspect.
+fn sound_beside(
+    table: &table::Table,
+    kept: &[build::Kept],
+    body: &Body,
+    sources: &merge::Sources,
+    m: &Meter,
+) -> Result<(), Fail> {
+    if table.suspect.is_empty() && !m.in_second_look() {
+        return Ok(());
+    }
+    let edges = watched_edges(table, sources, m);
+    // A body of broken topology is refused for that after.
+    if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
+        return Ok(());
+    }
+    let from = |f: FaceId| kept[sources.faces[&f][0]].piece.face;
+    match crate::check::first_fault_beside(body, &edges, m) {
+        None => Ok(()),
+        Some((a, b)) => Err(Fail::Uncertain(from(a), from(b))),
+    }
+}
+
+/// The body's edges any part of which is [`table::Table::watched`].
+fn watched_edges(table: &table::Table, sources: &merge::Sources, m: &Meter) -> Vec<EdgeId> {
+    sources
+        .edges
+        .iter()
+        .filter(|(_, from)| from.iter().any(|&g| table.watched(g, m)))
+        .map(|(&e, _)| e)
+        .collect()
 }
 
 /// The entity whose tolerance is furthest past the cap, if any is

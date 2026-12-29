@@ -1628,6 +1628,10 @@ pub enum Code {
     /// honour one yet (#2214): a warning, as the rule may not apply where
     /// it says.
     RuleScopeUnreliable,
+    /// An export's check from scratch said otherwise than the check the
+    /// session kept (ryueda 27.A): a warning, and a fault of ryueda's to
+    /// report. The files are written from the one from scratch.
+    KeptCheckDiffered,
     /// A board's rule is under its preset's floor.
     RuleBelowPreset,
     /// The detail on a finding that has got worse than its waiver's limit:
@@ -2977,6 +2981,7 @@ impl Code {
         Code::StackupRole,
         Code::StackupPlaneEmpty,
         Code::RuleScopeUnreliable,
+        Code::KeptCheckDiffered,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
         Code::FindingNotFound,
@@ -3931,6 +3936,7 @@ mod tests {
             (Code::StackupRole, "stackup_role"),
             (Code::StackupPlaneEmpty, "stackup_plane_empty"),
             (Code::RuleScopeUnreliable, "rule_scope_unreliable"),
+            (Code::KeptCheckDiffered, "kept_check_differed"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert_eq!(c.exit_code(), 1);

@@ -627,7 +627,48 @@ pub(crate) fn inspect(
     let unit = session.project().manifest.default_unit;
     let mut v = inspect_raw(session, part, only, entity)?;
     crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    let failed = inspect_missing(session, part, only, &v)?;
+    crate::missing::warn(&mut v, crate::missing::unseen(failed));
     Ok(v)
+}
+
+/// What `v`, the `inspect` of `part`, is missing (#2255): the failing
+/// features of the solid an entity asked for is on, of the occurrence or
+/// feature `only` (and of the part it inserts), else of all it shows.
+fn inspect_missing(
+    session: &mut Session,
+    part: &str,
+    only: Option<&str>,
+    v: &Value,
+) -> Result<Vec<crate::missing::Failure>> {
+    use crate::missing::of_reference;
+    let named = |keys: [&str; 2]| {
+        let steps = keys.iter().filter_map(|k| v[*k].as_str());
+        [part]
+            .into_iter()
+            .chain(steps)
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    let Some(only) = only else {
+        return of_reference(session, &named(["occurrence", "solid"]));
+    };
+    if is_assembly(session, part) {
+        return of_reference(session, &format!("{part}/{only}"));
+    }
+    let (pid, f) = (part_id(part)?, feature_id(only)?);
+    let result = session.rebuilt(&pid)?;
+    if let Some((_, Err(e))) = result.features.iter().find(|(x, _)| *x == f) {
+        let at = (pid, crate::doc::assembly::Rev::Working, Some(f));
+        return Ok(vec![(at, e.clone())]);
+    }
+    match session.project().part(&pid)?.features.get(&f) {
+        Some(Ok(Feature::Insert(i))) => {
+            let (id, rev) = (i.part.clone(), i.rev.clone());
+            crate::missing::of_part(session, &id, &rev)
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 fn inspect_raw(
@@ -1038,6 +1079,8 @@ fn inspect_query(
     let mut v = json!({"part": pid, "kind": kind.as_str(), "query": text,
                        "count": matches.len(), "matches": matches});
     crate::measure::with_units(&mut v, unit, INSPECT_LENGTHS);
+    let failed = crate::missing::of_reference(session, part)?;
+    crate::missing::warn(&mut v, crate::missing::unseen(failed));
     Ok(v)
 }
 

@@ -84,7 +84,7 @@ pub enum Kind {
     /// bodies' hashes, their poses' bits and the view's. Kept on this
     /// machine only: the shared cache's protocol names the other three.
     Projection,
-    /// A section view's cut body and its caps (`ryucad.section.1`), by
+    /// A section view's cut body and its caps (`ryucad.section.2`), by
     /// the body's hash, its pose's bits and the cut's. Kept on this
     /// machine only, as projections are.
     Section,

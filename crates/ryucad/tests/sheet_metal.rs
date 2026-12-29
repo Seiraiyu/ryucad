@@ -2039,6 +2039,132 @@ fn a_flat_missing_a_failing_feature_is_refused() {
     drawn(&mut s).unwrap();
 }
 
+/// `method`'s answer's warnings, as `<code> <part>/<feature>`.
+fn warned(s: &mut Session, method: &'static str, params: Value) -> Vec<String> {
+    let r = Request::from_rpc(method, Some(params)).unwrap();
+    let v = ryucad::server::answer_live(s, None, None, r)
+        .unwrap_or_else(|e| panic!("{method}: {e:?}"))
+        .result;
+    let text = |w: &Value, k: &str| w[k].as_str().unwrap_or("?").to_owned();
+    let list = v["warnings"].as_array().cloned().unwrap_or_default();
+    list.iter()
+        .map(|w| {
+            assert!(w["error"]["message"].is_string(), "{method}: {w}");
+            format!(
+                "{} {}/{}",
+                text(w, "code"),
+                text(w, "part"),
+                text(w, "feature")
+            )
+        })
+        .collect()
+}
+
+/// #2255: what shows a part as far as it built (`sheet`, `inspect`, a
+/// folded `render`) names the features it is missing, in a part, in one
+/// that inserts it and in an assembly that places it.
+#[test]
+fn a_part_shown_without_a_failing_feature_says_so() {
+    let (_dir, mut s) = flanged();
+    inserting(&mut s, "q", "p");
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "a", "kind": "assembly"}),
+    );
+    for (id, of) in [("i1", "p"), ("i2", "p"), ("i3", "q")] {
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "a", "type": "instance", "id": id, "of": of}),
+        );
+    }
+    let rim =
+        must(&mut s, "inspect", json!({"part": "p"}))["bodies"][0]["edges"][0]["name"].clone();
+    let asked = [
+        ("sheet.get", json!({"part": "p"})),
+        ("sheet.get", json!({"part": "q", "solid": "ins/plate"})),
+        ("inspect", json!({"part": "p"})),
+        ("inspect", json!({"part": "p", "feature": "f"})),
+        ("inspect", json!({"part": "p", "entity": rim})),
+        ("inspect", json!({"part": "q"})),
+        ("inspect", json!({"part": "q", "feature": "ins"})),
+        (
+            "inspect",
+            json!({"part": "q", "entity": format!("q/ins/plate/{}", rim.as_str().unwrap())}),
+        ),
+        ("inspect", json!({"part": "p", "edges": "type=line"})),
+        ("inspect", json!({"part": "a"})),
+        ("inspect", json!({"part": "a", "feature": "i1"})),
+        ("render", json!({"part": "p", "width": 40, "height": 30})),
+        ("render", json!({"part": "q", "width": 40, "height": 30})),
+        ("render", json!({"part": "a", "width": 40, "height": 30})),
+        ("render", json!({"width": 40, "height": 30})),
+    ];
+    for (method, params) in &asked {
+        let w = warned(&mut s, method, params.clone());
+        assert!(w.is_empty(), "{method} {params}: {w:?}");
+    }
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "f", "setback": "5 mm"}),
+    );
+    for (method, params) in &asked {
+        let w = warned(&mut s, method, params.clone());
+        assert_eq!(w, ["feature_failed p/f"], "{method} {params}");
+    }
+    // What fails because of it is counted, not said again (#2265).
+    for i in 0..7 {
+        add(
+            &mut s,
+            json!({"type": "box", "id": format!("c{i}"), "operation": "cut", "targets": ["plate"],
+                   "params": {"x": 5, "y": 5, "z": 5}, "placement": {"origin": [10 * i + 10, 20, -1]}}),
+        );
+    }
+    let v = must(&mut s, "inspect", json!({"part": "a"}));
+    let w = v["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert_eq!(
+        (&w[0]["feature"], &w[0]["dependents"]),
+        (
+            &json!("f"),
+            &json!({"count": 7, "first": ["c0", "c1", "c2", "c3", "c4"]})
+        )
+    );
+    let text = w[0]["message"].as_str().unwrap();
+    assert!(
+        text.starts_with("part p: feature f fails, so what it makes is missing here: "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("; 7 more fail because of it: c0, c1, c2, c3, c4, …"),
+        "{text}"
+    );
+    // The feature that built is itself whole.
+    let w = warned(&mut s, "inspect", json!({"part": "p", "feature": "plate"}));
+    assert!(w.is_empty(), "{w:?}");
+}
+
+/// #2255: `sheet` warns of what its own solid is missing, not another's.
+#[test]
+fn a_sheet_says_nothing_of_another_solids_failure() {
+    let (_dir, mut s) = flanged();
+    add(
+        &mut s,
+        json!({"type": "box", "id": "block", "params": {"x": 5, "y": 5, "z": 5},
+               "placement": {"origin": [0, 0, 50]}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "box", "id": "gone", "operation": "cut", "targets": ["block"],
+               "params": {"x": 50, "y": 50, "z": 50}, "placement": {"origin": [-10, -10, 40]}}),
+    );
+    assert!(warned(&mut s, "sheet.get", json!({"part": "p"})).is_empty());
+    let w = warned(&mut s, "inspect", json!({"part": "p"}));
+    assert_eq!(w, ["feature_failed p/gone"]);
+}
+
 /// A failing feature of another solid leaves a whole solid's flat alone.
 #[test]
 fn a_flat_is_answered_while_only_another_solid_fails() {
@@ -2221,4 +2347,67 @@ fn an_unfold_in_force_with_a_failing_cut_is_refused() {
     let e = call(&mut s, "flat.get", json!({"part": "p"})).unwrap_err();
     assert_eq!(e.code, Code::ExportFailed, "{e:?}");
     assert_eq!(e.details["failing"][0]["feature"], "all");
+}
+
+/// #2282: a back wall whose ends lie in the planes of the two side
+/// flanges' outer faces, behind notches that part it from them, builds and
+/// unfolds.
+#[test]
+fn a_flange_ends_in_line_with_two_others_outer_faces() {
+    let (_dir, mut s) = project();
+    chain(
+        &mut s,
+        "sk",
+        "xy",
+        &[
+            [-1.5, 0.0],
+            [10.5, 0.0],
+            [10.5, 1.2],
+            [96.5, 1.2],
+            [96.5, 0.0],
+            [108.5, 0.0],
+            [108.5, 71.2],
+            [105.0, 71.2],
+            [105.0, 72.7],
+            [108.5, 72.7],
+            [108.5, 76.0],
+            [-1.5, 76.0],
+            [-1.5, 72.7],
+            [2.0, 72.7],
+            [2.0, 71.2],
+            [-1.5, 71.2],
+        ],
+        true,
+    );
+    base(
+        &mut s,
+        "body",
+        "sk",
+        json!({"radius": "1.5 mm", "allowance": {"k_factor": "0.44"}}),
+    );
+    let b = body(&mut s, "body");
+    let right = edge(&b, "body", [108.5, 0.0, 1.5], [108.5, 71.2, 1.5]);
+    let left = edge(&b, "body", [-1.5, 0.0, 1.5], [-1.5, 71.2, 1.5]);
+    let back = edge(&b, "body", [-1.5, 76.0, 1.5], [108.5, 76.0, 1.5]);
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "sides", "edges": [right, left], "angle": "90 deg",
+               "length": "31 mm"}),
+    );
+    add(
+        &mut s,
+        json!({"type": "flange", "id": "back", "edges": [back], "angle": "90 deg",
+               "length": "51 mm"}),
+    );
+    let v = must(&mut s, "flat.get", json!({"part": "p"}));
+    assert_eq!(v["bend_lines"].as_array().unwrap().len(), 3, "{v}");
+    // The outline less the bends' trims, plus each flange's strip.
+    let loops = v["loops"].as_array().unwrap();
+    assert_eq!(loops.len(), 1, "{v}");
+    let ba = Q * (1.5 + 0.44 * 1.5);
+    let want = 110.0 * 76.0 - 86.0 * 1.2 - 2.0 * 3.5 * 1.5
+        + 2.0 * 71.2 * (-3.0 + ba + 28.0)
+        + 110.0 * (-3.0 + ba + 48.0);
+    let got = loops[0]["area_mm2"].as_f64().unwrap();
+    assert!((got - want).abs() < 1e-6, "{got} against {want}");
 }

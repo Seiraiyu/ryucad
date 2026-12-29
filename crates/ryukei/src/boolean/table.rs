@@ -120,8 +120,28 @@ pub(crate) struct Table {
     pub(crate) coincident: Vec<Coincidence>,
     /// The faces of each pair intersected, in pair order.
     pub(crate) pairs: Vec<(FaceRef, FaceRef)>,
+    /// Each vertex put on a face its tolerance may not reach: where it
+    /// bounds what is kept of that face, `build` widens it to.
+    pub(crate) off: Vec<(GvId, FaceRef)>,
+    /// The edges where a tool meets another operand, any of whose such
+    /// curves the samples along its section missed
+    /// ([`crate::intersect::Stretch`]'s `unsampled`), whatever else the
+    /// edges stand for. All of the tool's, not that curve's alone: without
+    /// it the tool's cut failed or came out wrong, so with it the whole cut
+    /// is new, and where it goes wrong may be on an edge of any of them.
+    pub(crate) suspect: BTreeSet<GeId>,
     /// Built for one body's listed pairs (a self-union), not operands.
     pub(crate) one: bool,
+}
+
+impl Table {
+    /// Whether an edge's cut is looked at again: a [`Table::suspect`] one,
+    /// or in a second look any where operands meet, since what that builds
+    /// stands in for a refusal, this one's perhaps (#2337).
+    pub(crate) fn watched(&self, g: GeId, m: &Meter) -> bool {
+        let met = |m: &Member| matches!(m, Member::Stretch { .. });
+        self.suspect.contains(&g) || (m.in_second_look() && self.edges[g].members.iter().any(met))
+    }
 }
 
 /// Two faces' meeting, as [`face_face`] gave it.
@@ -158,6 +178,9 @@ struct Touch {
     vertex: VertexRef,
     face: FaceRef,
     place: Place,
+    /// The vertex's distance from the face's surface: up to both their
+    /// tolerances, so it may pass the vertex's own.
+    off: f64,
 }
 
 /// Two stretches of one pair crossing: where the faces' surfaces touch
@@ -705,6 +728,16 @@ pub(crate) fn build_capped(
             }
         }
     }
+    // A touch allows the face's tolerance besides the vertex's, so a vertex
+    // may be on a face its own tolerance doesn't reach (#2314).
+    for t in &touches {
+        let g = vertex_gv[&t.vertex];
+        let v = &table.vertices[g];
+        let at = ops[t.vertex.op].vertices[t.vertex.vertex].point;
+        if t.off + v.point.distance(at) > v.tolerance {
+            table.off.push((g, t.face));
+        }
+    }
     for t in &touches {
         if let Place::OnEdge(e) = t.place {
             let c = edge_carrier[&EdgeRef {
@@ -855,6 +888,7 @@ pub(crate) fn build_capped(
     let (piece_ge, gaps) = identify(&pieces, &carriers, &related, &wide, &table.vertices);
     let ge_count = piece_ge.iter().copied().max().map_or(0, |m| m + 1);
     let mut ges: Vec<Option<Ge>> = vec![None; ge_count];
+    let suspects = suspects(&pairs);
     // Members in carrier order, so each edge's first member is the
     // lowest: carriers are made edges first, operand by operand.
     for (pi, piece) in pieces.iter().enumerate() {
@@ -870,6 +904,13 @@ pub(crate) fn build_capped(
         });
         ge.tolerance = ge.tolerance.max(c.tolerance);
         ge.members.push(c.member);
+        if let Member::Stretch { pair, .. } = c.member
+            && [pairs[pair].a.op, pairs[pair].b.op]
+                .iter()
+                .any(|op| suspects.contains(op))
+        {
+            table.suspect.insert(piece_ge[pi]);
+        }
     }
     for (g, gap) in gaps {
         if let Some(ge) = &mut ges[g] {
@@ -1013,7 +1054,11 @@ pub(crate) fn build_capped(
             .collect();
         w.interior.retain(|g| !on.contains(g));
     }
-    // A touching vertex at the end of an arc of the face is not on its own.
+    // A vertex at the end of an arc of the face is not on its own, whether
+    // another operand touches the face there or it is the face's own lone
+    // loop: a cone's apex a cut's rulings run into is on those rulings
+    // (#2285). Kept, the loop went to one of the pieces either side by
+    // where the cone's seam lay, a vertex and an arc's end at once.
     let edges = &table.edges;
     for w in table.faces.values_mut() {
         let ends: BTreeSet<GvId> = w
@@ -1027,6 +1072,8 @@ pub(crate) fn build_capped(
             .flat_map(|g| [edges[g].start, edges[g].end])
             .collect();
         w.nodes.retain(|g| !ends.contains(g));
+        w.loops
+            .retain(|l| !matches!(l, Boundary::Lone(g) if ends.contains(g)));
     }
     pcurves(ops, &pairs, &mut table, m)?;
     Ok(table)
@@ -1160,7 +1207,8 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
     let (vb, fb) = (&ops[v.op], &ops[f.op]);
     let x = &vb.vertices[v.vertex];
     let surface = &fb.surfaces[fb.faces[f.face].surface];
-    if surface.distance(x.point) > x.tolerance.get() + face_tolerance(fb, f.face) {
+    let off = surface.distance(x.point);
+    if off > x.tolerance.get() + face_tolerance(fb, f.face) {
         return Ok(None);
     }
     let (u, w) = surface.project(x.point).param;
@@ -1174,6 +1222,7 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
         vertex: v,
         face: f,
         place,
+        off,
     }))
 }
 
@@ -1620,6 +1669,22 @@ fn add_point(c: &mut Carrier, p: Point3, g: GvId, gvs: &[Gv]) {
     if let Some(t) = param_on(c, p, reach) {
         c.points.push((t, g));
     }
+}
+
+/// The operands any of whose meetings with another holds a stretch the
+/// samples along its section missed: the tools, or the one body whose own
+/// faces are met.
+fn suspects(pairs: &[Pair]) -> BTreeSet<usize> {
+    pairs
+        .iter()
+        .filter(|p| match &p.meet {
+            FaceMeet::Meet { stretches, .. } => stretches.iter().any(|s| s.unsampled),
+            FaceMeet::Coincident { .. } => false,
+        })
+        .flat_map(|p| [p.a.op, p.b.op].map(|op| (op, p.a.op == p.b.op)))
+        .filter(|&(op, own)| op > 0 || own)
+        .map(|(op, _)| op)
+        .collect()
 }
 
 /// Stretches on one face that run along one curve: two coincident faces

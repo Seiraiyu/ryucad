@@ -1705,13 +1705,13 @@ pub fn explain(session: &mut Session, board: &str, refs: &[String]) -> Result<Va
         // preset floor raised by a hole rule of its net.
         if let Some((full, h)) = hole_of(&shapes, id.as_str(), x) {
             let (kind, net) = super::near::hole_kind_net(&shapes, h);
-            let ns: Vec<&str> = net.iter().map(String::as_str).collect();
+            let of = [r.subject_hole(h, net.as_deref())];
             items.push(json!({
                 "reference": full,
                 "kind": "hole",
                 "net": net,
-                "hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, false, &ns)),
-                "inner_hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, true, &ns)),
+                "hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, false, &of)),
+                "inner_hole_clearance": super::drc::clearance_json(&super::drc::hole_need(&r, kind, true, &of)),
             }));
             all_facts.push(facts_of(&shapes, id.as_str(), &full));
             nets.push(net);

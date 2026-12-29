@@ -1,6 +1,6 @@
 //! Board lint's routing rules (ryueda 16.H). Detours and corners turn on
 //! one net's copper alone, so an edit judges only the nets it changed
-//! (`drc::NETWISE`).
+//! (`drc::Keep::Netwise`).
 
 use super::super::angle::{self, Turn, mdeg, travel_in, travel_out, turn};
 use super::super::drc::{Ctx, Finding};

@@ -157,7 +157,8 @@ fn arriving(e: &Edge) -> V {
 /// each point where tracks of one net meet on a layer (end to end, or an
 /// end on another's side), its directions judged in turn round the point,
 /// each gap against the lesser rule of its two tracks. Warnings; judged
-/// where any of a join's tracks is dirty (`SCOPED`).
+/// where any of a join's tracks is dirty: `Dirty::widen` takes in
+/// whoever an edit made neighbours, or no longer (#2183).
 pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -> Vec<Finding> {
     let n = s.n();
     let names = super::stackup::names(n);
@@ -315,10 +316,8 @@ pub fn acute_joins(s: &BoardShapes, board: &str, rules: &Rules, scope: &Scope) -
             }
             let layer = lname(l);
             let rule = |t: &super::shapes::TrackInfo| {
-                let mut sub = rules.subject_net(Some(t.net.as_str()));
-                sub.layer = Some(layer.as_str());
-                sub.kind = Some(crate::query::Kind::Track);
-                rules.acute_angle_min_of(&sub)
+                let r = format!("{board}:track/{}", t.id);
+                rules.acute_angle_min_of(&rules.subject_track(t, &layer, &r))
             };
             let (ra, rb) = (rule(ta), rule(tb));
             let least = if rb.value < ra.value { rb } else { ra };

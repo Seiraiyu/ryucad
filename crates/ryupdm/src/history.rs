@@ -434,6 +434,25 @@ pub fn files(repo: &gix::Repository, rev: &str, prefix: &str) -> Result<BTreeMap
     files_for::<crate::cad::Cad>(repo, rev, prefix)
 }
 
+/// The files under the folders `dirs` of the project in the commit `rev`
+/// names, by path relative to the project.
+pub(crate) fn folders_at(
+    repo: &gix::Repository,
+    rev: &str,
+    prefix: &str,
+    dirs: &[&str],
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    let commit = repo.find_commit(commit_of(repo, rev)?).map_err(git_error)?;
+    let tree = commit.tree_id().map_err(git_error)?.detach();
+    let mut ids = BTreeMap::new();
+    for dir in dirs {
+        if let Some(id) = entry(repo, tree, prefix, dir)? {
+            blobs(repo, id, &format!("{dir}/"), &mut ids)?;
+        }
+    }
+    read_all(repo, ids)
+}
+
 /// The files of the part `part` of the project of `P` in the commit `rev`
 /// names, with the files at the project's root and `ryupdm.json`: what
 /// reading that one part needs, without the rest.

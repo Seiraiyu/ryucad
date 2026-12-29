@@ -581,30 +581,6 @@ pub struct Shown<'a> {
     pub error: Option<&'a Error>,
 }
 
-/// `feature_failed`: feature `feature` of `part` failed with `error`. The
-/// message says `how`, and that `written` is written all the same.
-pub(crate) fn failed_warning(
-    part: &serde_json::Value,
-    feature: &serde_json::Value,
-    error: &serde_json::Value,
-    how: &str,
-    written: &str,
-) -> serde_json::Value {
-    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
-    serde_json::json!({
-        "code": "feature_failed",
-        "part": part,
-        "feature": feature,
-        "error": error,
-        "message": format!(
-            "part {}: feature {} {how}: {} ({written} is written)",
-            text(part),
-            text(feature),
-            text(&error["message"]),
-        ),
-    })
-}
-
 impl PartResult {
     /// The part's solids, not consumed, by founder, as the model shows
     /// them.

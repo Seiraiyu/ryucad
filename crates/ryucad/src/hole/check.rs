@@ -32,6 +32,16 @@ thread_local! {
     /// nothing runs them unasked; per thread, so tests running beside it
     /// don't count).
     static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The kernel units the last checks on this thread spent measuring
+    /// walls to faces (a test holds that they don't grow back, #2286).
+    static UNITS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The kernel units the last checks on this thread spent measuring walls
+/// to faces.
+#[doc(hidden)]
+pub fn units() -> u64 {
+    UNITS.with(std::cell::Cell::get)
 }
 
 /// How many times the checks ran on this thread.
@@ -564,7 +574,12 @@ fn part_fix(cx: &Ctx, part: &Id, x: &Row, y: &Row) -> Option<Value> {
 /// floor) is the break-through check's. Its fix needs a sketch point moved
 /// under its constraints, which only the agent can judge: the finding
 /// gives the distance, what is needed, the face and the way away from it.
-fn edge_distances(cx: &Ctx, rows: &[&Row]) -> Vec<Finding> {
+///
+/// Only a face under the limit, and nearer than the nearest found so far,
+/// can change the finding, so a measure ends once its lower bound is
+/// beyond both (#2286): most faces a wall's box reaches are far, and were
+/// meshed down to the measure's full bound. `work` counts the units.
+fn edge_distances(cx: &Ctx, rows: &[&Row], work: &ryukei::work::Work) -> Vec<Finding> {
     use ryukei::measure::{DistanceOptions, Entity, distance_with};
     let mut out = Vec::new();
     let Some(first) = rows.first() else {
@@ -587,7 +602,6 @@ fn edge_distances(cx: &Ctx, rows: &[&Row]) -> Vec<Finding> {
         .faces()
         .map(|f| (body.face(f).expect("a face").name.to_string(), f))
         .collect();
-    let work = crate::work::work(cx.job);
     let rigid = ryukei::geom::Rigid::IDENTITY;
     for r in rows {
         let d = r
@@ -626,11 +640,16 @@ fn edge_distances(cx: &Ctx, rows: &[&Row]) -> Vec<Finding> {
                 {
                     continue;
                 }
+                // `nearest`'s distance is under `need`.
+                let matters = nearest.map_or(need, |n| n.0);
                 match distance_with(
                     (body, Entity::Face(*w), &rigid),
                     (body, Entity::Face(f), &rigid),
-                    &DistanceOptions::default(),
-                    &work,
+                    &DistanceOptions {
+                        clear_of: Some(matters),
+                        ..DistanceOptions::default()
+                    },
+                    work,
                 ) {
                     Ok(dist) => {
                         // A face the bore's wall meets along its axis (a
@@ -694,16 +713,18 @@ fn edge_distances(cx: &Ctx, rows: &[&Row]) -> Vec<Finding> {
     out
 }
 
-fn solid_findings(cx: &Ctx, rows: &[&Row]) -> Result<Vec<Finding>> {
+/// One solid's findings, and the units its walls' distances spent.
+fn solid_findings(cx: &Ctx, rows: &[&Row]) -> Result<(Vec<Finding>, u64)> {
+    let work = crate::work::work(cx.job);
     let mut out: Vec<Finding> = Vec::new();
     let part = &cx.session_part.id;
     out.extend(breakouts(cx, rows));
     out.extend(tap_drills(part, rows));
-    out.extend(edge_distances(cx, rows));
+    out.extend(edge_distances(cx, rows, &work));
     out.extend(engagement(part, rows, cx.opts.min_engagement));
     out.extend(breaks_through(cx, rows));
     out.extend(past_material(cx, rows));
-    Ok(out)
+    Ok((out, work.spent()))
 }
 
 /// Every finding of `part` (one solid's with `solid`).
@@ -739,7 +760,7 @@ pub fn check(
         }
     }
     let checked = solids.iter().map(|(_, v)| v.len()).sum();
-    let found: Vec<Result<Vec<Finding>>> = solids
+    let found: Vec<Result<(Vec<Finding>, u64)>> = solids
         .par_iter()
         .map(|(_, rows)| solid_findings(&cx, rows))
         .collect();
@@ -747,11 +768,14 @@ pub fn check(
     // finding: the request answers `cancelled` instead.
     cx.job.check()?;
     let mut out = Vec::new();
+    let mut units = 0;
     for f in found {
-        let mut f = f?;
+        let (mut f, spent) = f?;
+        units += spent;
         f.sort_by_key(Finding::order);
         out.extend(f);
     }
+    UNITS.with(|u| u.set(units));
     Ok((out, checked))
 }
 

@@ -636,11 +636,8 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
         return Err(Error::new(
             Code::ExportFailed,
             format!(
-                "{part} can't be exported: {} feature{} of what it places fail{} \
-                 (skip_failing writes the rest)",
-                failing.len(),
-                if failing.len() == 1 { "" } else { "s" },
-                if failing.len() == 1 { "s" } else { "" },
+                "{part} can't be exported: {} (skip_failing writes the rest)",
+                what_fails(&failing),
             ),
         )
         .with("part", &part)
@@ -714,17 +711,22 @@ pub fn export_stamped(session: &mut Session, ask: Ask, version: &str) -> Result<
         result["warnings"] = failing
             .iter()
             .map(|f| {
+                let part = f["part"].as_str().unwrap_or_default();
+                let code = f["code"].as_str().unwrap_or_default();
+                let message = match f["feature"].as_str() {
+                    Some(x) => {
+                        format!("{part}/{x} fails ({code}): what it makes is left out of the export")
+                    }
+                    None => format!(
+                        "part {part} can't be read ({code}): what it holds is left out of the export"
+                    ),
+                };
                 json!({
                     "code": "export_skipped",
                     "part": f["part"],
                     "rev": f["rev"],
                     "feature": f["feature"],
-                    "message": format!(
-                        "{}/{} fails ({}): what it makes is left out of the export",
-                        f["part"].as_str().unwrap_or_default(),
-                        f["feature"].as_str().unwrap_or_default(),
-                        f["code"].as_str().unwrap_or_default(),
-                    ),
+                    "message": message,
                 })
             })
             .collect();
@@ -1604,8 +1606,9 @@ struct Walk {
     scene: Scene,
     /// Each product's index, by part and revision.
     index: BTreeMap<(Id, Rev), usize>,
-    /// Failing features, by part, revision and feature.
-    failing: BTreeMap<(Id, String, Id), Value>,
+    /// Failing features, by part, revision and feature, and by no feature
+    /// each part whose own file can't be read.
+    failing: BTreeMap<(Id, String, Option<Id>), Value>,
     /// Field bodies of the parts it reaches, by part, revision and
     /// feature (ryufield 1.B): no export format holds one yet.
     fields: BTreeMap<(Id, String, Id), Value>,
@@ -1616,8 +1619,28 @@ struct Walk {
     built: BTreeMap<(Id, Rev), (Part, PartResult, Option<Pin>)>,
 }
 
-/// A failing feature as `export_failed` lists it.
-pub(crate) fn failing(part: &Id, rev: &Value, feature: &Id, e: &Error) -> Value {
+/// How `failing` reads: its features, its unreadable parts, or both.
+fn what_fails(failing: &[Value]) -> String {
+    let unread = failing.iter().filter(|f| f["feature"].is_null()).count();
+    let features = failing.len() - unread;
+    let s = |n: usize, one: &'static str, many: &'static str| if n == 1 { one } else { many };
+    let mut said = Vec::new();
+    if features > 0 {
+        said.push(format!(
+            "{features} feature{} of what it places fail{}",
+            s(features, "", "s"),
+            s(features, "s", "")
+        ));
+    }
+    if unread > 0 {
+        said.push(format!("{unread} part{} can't be read", s(unread, "", "s")));
+    }
+    said.join(" and ")
+}
+
+/// A failing feature as `export_failed` lists it, or, with no feature, a
+/// part whose own file can't be read.
+pub(crate) fn failing(part: &Id, rev: &Value, feature: Option<&Id>, e: &Error) -> Value {
     json!({
         "part": part,
         "rev": rev,
@@ -1639,12 +1662,15 @@ impl Walk {
         if self.scene.products.is_empty() && self.pin.is_none() {
             self.pin = pin;
         }
-        for (fid, r) in &result.features {
-            if let Err(e) = r {
-                self.failing
-                    .entry((part.clone(), rev.text(), fid.clone()))
-                    .or_insert_with(|| failing(part, &rev.to_json(), fid, e));
-            }
+        let unread = p.file.as_ref().err().map(|e| (None, e));
+        let fails = result
+            .features
+            .iter()
+            .filter_map(|(f, r)| Some((Some(f), r.as_ref().err()?)));
+        for (fid, e) in unread.into_iter().chain(fails) {
+            self.failing
+                .entry((part.clone(), rev.text(), fid.cloned()))
+                .or_insert_with(|| failing(part, &rev.to_json(), fid, e));
         }
         let inserts =
             |r: &crate::error::Result<Output>| r.as_ref().is_ok_and(|o| o.inserted().is_some());
@@ -2378,19 +2404,28 @@ fn appearance_left_out(s: &mut Session, walk: &Walk) -> Result<usize> {
 /// transfer (ryucad 37.A, #593): counted from the answer's `skipped`, so
 /// the two never disagree, and warned only by `export_skipped`.
 fn skipped_into_transfer(result: &mut Value) {
-    let n = result
-        .get("skipped")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
+    let Some(skipped) = result.get("skipped").and_then(Value::as_array) else {
+        return;
+    };
+    let n = skipped.len();
     if n == 0 {
         return;
     }
+    let unread = skipped.iter().filter(|f| f["feature"].is_null()).count();
+    let mut left = Vec::new();
+    if n > unread {
+        left.push(format!("{} failing feature(s)", n - unread));
+    }
+    if unread > 0 {
+        left.push(format!("{unread} part(s) that can't be read"));
+    }
+    let left = left.join(" and ");
     if let Some(omitted) = result["transfer"]["omitted"].as_array_mut() {
         omitted.push(json!({
             "what": "features",
             "count": n,
             "summary": format!(
-                "{n} failing feature(s) left out: what they make isn't in the file (skip_failing)"
+                "{left} left out: what they make isn't in the file (skip_failing)"
             ),
         }));
     }

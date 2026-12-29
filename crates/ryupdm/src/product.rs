@@ -110,6 +110,13 @@ pub trait Product: ryu_git::Layout {
     /// besides the root files and `releases/`.
     const PART_FOLDERS: &'static [&'static str];
 
+    /// The folders below the project that working a part's results out
+    /// again reads besides [`Product::PART_FOLDERS`], such as files its
+    /// parts import (#2327): the content hash covers their files by the
+    /// hashes the parts name them with, never by reading them, so only
+    /// `release_result_changed` reads them at a commit.
+    const RESULT_FOLDERS: &'static [&'static str] = &[];
+
     /// The project's releasable parts and their kinds, in ID order.
     fn parts(src: &dyn Source) -> Result<Vec<(Id, PartKind)>>;
 

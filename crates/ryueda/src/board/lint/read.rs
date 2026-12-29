@@ -1,10 +1,9 @@
 //! What board lint's kept rules read from beyond an edit (ryueda 16.H, the
 //! review of #2200).
 //!
-//! An edit keeps the findings of `drc::SCOPED`, `drc::REGIONAL` and
-//! `drc::NETWISE` that it left alone, so whatever such a rule reads must be
-//! in the edit's scope (`drc::Dirty`: the references, places and nets it
-//! changed), or in `live::rules_key` (which builds the state anew), or here:
+//! An edit keeps the findings of `drc::KEPT`'s rules that it left alone, so
+//! whatever such a rule reads must be in the edit's scope (`drc::Dirty`: the
+//! references, places and nets it changed), or in `live::rules_key` (which builds the state anew), or here:
 //! held by each check and compared by the next. Each kept lint rule's inputs:
 //!
 //! - `pcb_idiom_apart`: its parts' pads (scope, by reference); labels and
@@ -17,10 +16,9 @@
 //!   whether a via near its ground pad is joined to it, by the vias whose
 //!   island changed (scope's references, asked of each loop's vias).
 //! - `pcb_offaxis_entry`: its track and pad (scope, by reference);
-//!   thresholds, rules and the part's class and library data (`rules_key`).
-//!   The entry rule is asked of `drc::pad_subject`, which names no room and
-//!   no `in_pour`, so what holds the pad is no input. If it comes to name
-//!   them, DRC's own `smd_entry` goes stale with this rule.
+//!   thresholds, rules and the part's class and library data (`rules_key`);
+//!   which room holds the pad and whether it is in a pour, as the entry
+//!   rule may be scoped by either (scope: `drc::Dirty::widen`).
 //! - `pcb_designator_far`: its part's designator and courtyard, one piece
 //!   (scope, by reference); the designator's text and the threshold
 //!   (`rules_key`).

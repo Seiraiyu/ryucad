@@ -172,6 +172,7 @@ mod tests {
             curve: Curve::Nurbs(Arc::new(n)),
             tolerance: 1e-12,
             tangent: false,
+            unsampled: false,
         }
     }
 
