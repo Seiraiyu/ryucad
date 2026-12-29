@@ -3452,6 +3452,10 @@ pub struct Dirty {
     /// moved, and those the copper re-resolved (plan 1478 addendum 7).
     /// `None` where unknown.
     pub(crate) moved: Option<BTreeSet<Key>>,
+    /// Whether some layer's pours aren't the last check's by net and
+    /// clearance (#2323): how wide a hole a via cuts there is by all of
+    /// them, wherever they are.
+    pub(crate) planes: bool,
 }
 
 impl Dirty {
@@ -3482,6 +3486,7 @@ impl Clone for Dirty {
             pads: self.pads.clone(),
             pieces: self.pieces.clone(),
             moved: self.moved.clone(),
+            planes: self.planes,
         }
     }
 }

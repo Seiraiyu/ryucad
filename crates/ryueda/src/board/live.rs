@@ -313,6 +313,7 @@ impl Live {
                     &s,
                     changed,
                 );
+                dirty.planes = planes(&old_shapes.pours) != planes(&s.pours);
                 // The scoped rules find the dirty objects in the pieces
                 // where the shapes are theirs (ryueda 21.C, #1127).
                 dirty.pieces = (!flashing(&s)).then(|| pieces.clone());
@@ -349,6 +350,13 @@ impl Live {
             }
         }
     }
+}
+
+/// Each layer's pours as a via's hole there is cut by them.
+fn planes(pours: &[super::pour::PourInfo]) -> std::collections::BTreeSet<(usize, &str, i64)> {
+    (pours.iter())
+        .map(|p| (p.layer, p.net.as_str(), p.rules.clearance.value))
+        .collect()
 }
 
 /// The dirty set of an update: the copper's changes, every object whose
