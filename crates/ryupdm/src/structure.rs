@@ -146,6 +146,16 @@ impl Node {
         self.part.file.as_ref().ok().map(|f| f.kind)
     }
 
+    /// A core property's value, when it is a string: `None` where the
+    /// project declares the name itself (#2261).
+    pub fn core(&self, name: &str) -> Option<&str> {
+        self.properties
+            .as_ref()
+            .ok()
+            .and_then(|p| p.core(name))
+            .and_then(|v| v.as_str())
+    }
+
     /// A property's value as written, when it is a string.
     pub fn text(&self, name: &str) -> Option<&str> {
         self.properties

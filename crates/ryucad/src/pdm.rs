@@ -16,7 +16,7 @@ use crate::doc::project::{MANIFEST, PDM_CONFIG, properties_path};
 use crate::error::{Code, Error, Result};
 use crate::part::{check_revision, part_id};
 use crate::session::Session;
-use ryupdm::config::{CORE, Config, Decl, Pattern, Scheme, branch_name, property_name};
+use ryupdm::config::{CORE, Config, Decl, Pattern, Scheme, branch_name, declare_name};
 use ryupdm::props::{self, Pdm, Properties};
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -104,6 +104,7 @@ pub fn config(session: &Session) -> Result<Value> {
     let c = Config::read(&files)?;
     let core: Map<String, Value> = CORE
         .iter()
+        .filter(|n| c.is_core(n))
         .map(|n| {
             (
                 (*n).to_owned(),
@@ -278,9 +279,10 @@ pub fn configure(session: &mut Session, change: Change, expected: Option<&str>) 
                 )
                 .with("property", name));
             }
+            ryupdm::props::removable::<ryupdm::cad::Cad>(&files, name)?;
             continue;
         }
-        property_name(name, &at)?;
+        declare_name(&c, name, &at)?;
         c.properties.insert(name.clone(), Decl::from_json(v, &at)?);
     }
     if let Some(a) = &change.approvals {
@@ -356,7 +358,7 @@ pub fn get(session: &mut Session, part: &str) -> Result<Value> {
         .decls()
         .into_iter()
         .map(|(name, decl)| {
-            let mut v = json!({"name": name, "core": CORE.contains(&name.as_str()),
+            let mut v = json!({"name": name, "core": c.is_core(&name),
                                "declaration": decl.to_json(), "faults": faults_of(&name)});
             if let Some(x) = file.values.get(&name) {
                 v["value"] = x.clone();
@@ -410,6 +412,8 @@ pub fn set(
         };
         file.values.insert(name, v);
     }
+    // The name just set may be the project's own.
+    let file = Properties::of(file.values, &c);
     let at = props::path(&id);
     match file.values.is_empty() {
         true => files.remove(&at),
@@ -480,6 +484,62 @@ mod tests {
         assert!(dir.path().join(PDM_CONFIG).is_file());
         // Again: nothing changes.
         assert_eq!(call(&mut s, "pdm.init", json!({})).unwrap()["project"], id);
+    }
+
+    /// #2261: a project that declared `role` before it was core keeps it:
+    /// set, listed and written as its own, and not undeclared in use.
+    #[test]
+    fn a_projects_own_role_is_set_and_isnt_undeclared_while_used() {
+        let (dir, mut s) = fresh();
+        call(&mut s, "part.create", json!({"part": "p"})).unwrap();
+        let declare = json!({"properties": {"role": {"type": "string"}}});
+        let e = call(&mut s, "pdm.configure", declare).unwrap_err();
+        assert_eq!(e.code, Code::PropertyInvalid);
+        crate::doc::project::write_json(
+            &dir.path().join(PDM_CONFIG),
+            &json!({"format": 1, "kind": "ryupdm.config",
+                    "properties": {"role": {"type": "string"}}}),
+        )
+        .unwrap();
+        s.reload().unwrap();
+        let c = call(&mut s, "pdm.config", json!({})).unwrap();
+        assert_eq!(c["core"].get("role"), None);
+        assert_eq!(c["properties"]["role"]["revising"], true);
+        let v = call(
+            &mut s,
+            "props.set",
+            json!({"part": "p", "properties": {"role": "left bracket"}}),
+        )
+        .unwrap();
+        let of: Vec<&Value> = v["properties"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["name"] == "role")
+            .collect();
+        assert_eq!(of.len(), 1);
+        assert_eq!(
+            (&of[0]["core"], &of[0]["value"]),
+            (&json!(false), &json!("left bracket"))
+        );
+        let written: Value = serde_json::from_slice(
+            &std::fs::read(properties_path(dir.path(), &part_id("p").unwrap())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(written["format"], 1);
+        // Its declaration may change, and goes once nothing sets it.
+        let change = json!({"properties": {"role": {"type": "text"}}});
+        call(&mut s, "pdm.configure", change).unwrap();
+        let undeclare = json!({"properties": {"role": null}});
+        let e = call(&mut s, "pdm.configure", undeclare.clone()).unwrap_err();
+        assert_eq!(e.code, Code::PropertyInvalid);
+        assert_eq!(e.details["parts"], json!(["p"]));
+        let clear = json!({"part": "p", "properties": {"role": null}});
+        call(&mut s, "props.set", clear).unwrap();
+        let c = call(&mut s, "pdm.configure", undeclare).unwrap();
+        assert_eq!(c["core"]["role"]["type"], "enum");
+        let ours = json!({"part": "p", "properties": {"role": "reference"}});
+        call(&mut s, "props.set", ours).unwrap();
     }
 
     #[test]

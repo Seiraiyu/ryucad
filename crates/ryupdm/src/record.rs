@@ -825,6 +825,7 @@ mod tests {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), json!(v)))
                 .collect(),
+            ..Properties::default()
         };
         let c = "c".repeat(64);
         let same = props(&[
