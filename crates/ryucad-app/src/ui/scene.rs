@@ -674,7 +674,8 @@ struct Target {
 }
 
 /// A face painted over the model: its body, its index in the body's mesh,
-/// and a linear colour.
+/// and a linear colour. On a see-through body, one of an alpha below 1 is
+/// glass that dense (the face under the pointer), else it is opaque.
 pub type PaintedFace = (BodyKey, usize, [f32; 4]);
 
 /// Bodies painted whole, each in a linear colour: [`Scene::paint_bodies`].
@@ -750,6 +751,8 @@ struct XrayPipes {
     sheets: wgpu::RenderPipeline,
     whole: wgpu::RenderPipeline,
     sheet_whole: wgpu::RenderPipeline,
+    /// Denser faces over those, from either side.
+    dense: wgpu::RenderPipeline,
     inside: wgpu::RenderPipeline,
     depth: wgpu::RenderPipeline,
     sheet_depth: wgpu::RenderPipeline,
@@ -1409,6 +1412,13 @@ impl Scene {
                 sheets: oit(("vs_face", "fs_xray"), tri, less, None, to()),
                 whole: oit(("vs_whole", "fs_xray"), tri, less, back, to()),
                 sheet_whole: oit(("vs_whole", "fs_xray"), tri, less, None, to()),
+                dense: oit(
+                    ("vs_face", "fs_xray"),
+                    tri,
+                    wgpu::CompareFunction::LessEqual,
+                    None,
+                    to(),
+                ),
                 inside: xray(
                     ("vs_line", "fs_xray_inside"),
                     lines,
@@ -2077,6 +2087,8 @@ impl Scene {
         let per = per_buffer(size_of::<Vertex>(), 3, self.max_buffer);
         let mut painted: Vec<Vec<Vertex>> = vec![Vec::new()];
         let mut paint_runs: Vec<(usize, core::ops::Range<u32>, u32, bool)> = Vec::new();
+        // Those drawn as denser glass, after everything solid.
+        let mut dense_runs = Vec::new();
         let mut paint_at = Vec::new();
         let placed_at: std::collections::HashMap<&BodyKey, usize> = match list.faces.is_empty() {
             true => Default::default(),
@@ -2105,7 +2117,13 @@ impl Scene {
                 continue;
             };
             let tris = &m.triangles[f.triangles.0 as usize..f.triangles.1 as usize];
-            let vs = face_vertices(m, [0.0; 3], tris, *color);
+            let dense = self.runs[*r].see_through && color[3] < 1.0;
+            let mut color = *color;
+            if dense {
+                // Straight on, `fs_xray` thins it to the alpha asked.
+                color[3] /= ryucad::render::XRAY_FACE * ryucad::render::XRAY_RIM[0];
+            }
+            let vs = face_vertices(m, [0.0; 3], tris, color);
             let sheet = self.runs[*r].sheet;
             for p in pieces(vs.len(), size_of::<Vertex>(), 3, self.max_buffer) {
                 if p.is_empty() {
@@ -2118,11 +2136,15 @@ impl Scene {
                 let start = painted[k].len() as u32;
                 painted[k].extend_from_slice(&vs[p]);
                 let end = painted[k].len() as u32;
-                paint_runs.push((k, start..end, paint_at.len() as u32, sheet));
+                let at = paint_at.len() as u32;
+                match dense {
+                    true => dense_runs.push((k, start..end, at)),
+                    false => paint_runs.push((k, start..end, at, sheet)),
+                }
             }
             paint_at.push(*inst);
         }
-        let paint = (!paint_runs.is_empty()).then(|| {
+        let paint = (!paint_at.is_empty()).then(|| {
             (
                 painted
                     .iter()
@@ -2381,6 +2403,14 @@ impl Scene {
                             b.draw_every_face(&mut pass, at.clone());
                         }
                     }
+                }
+            }
+            if let Some((ps, at)) = paint.as_ref().filter(|_| !dense_runs.is_empty()) {
+                pass.set_pipeline(&x.dense);
+                pass.set_vertex_buffer(1, at.slice(..));
+                for (k, r, i) in &dense_runs {
+                    pass.set_vertex_buffer(0, ps[*k].slice(..));
+                    pass.draw(r.clone(), *i..*i + 1);
                 }
             }
             drop(pass);

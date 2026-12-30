@@ -1258,6 +1258,10 @@ struct Boxes {
     edges: bool,
     glass: ryucad_app::core::glass::Glass,
     whole: scene::PaintedBodies,
+    faces: Vec<scene::PaintedFace>,
+    overlay: Vec<ryucad_app::core::sketch::Corner>,
+    squares: Vec<ryucad_app::core::datums::GlassCorner>,
+    planes: Vec<ryucad::section::Plane>,
 }
 
 impl Boxes {
@@ -1302,6 +1306,10 @@ impl Boxes {
             edges: true,
             glass: Default::default(),
             whole: Default::default(),
+            faces: Vec::new(),
+            overlay: Vec::new(),
+            squares: Vec::new(),
+            planes: Vec::new(),
         }
     }
 
@@ -1323,17 +1331,17 @@ impl Boxes {
         self.scene.set_glass(&Arc::new(self.glass.clone()));
         self.scene.paint_bodies(&Arc::new(self.whole.clone()));
         self.scene.sync(device, &self.model, [0.0; 3]);
-        self.scene.cut(scene::Cut::of(&[], &camera));
+        self.scene.cut(scene::Cut::of(&self.planes, &camera));
         let list = DrawList {
             reference: [0.0; 3],
             matrix: pr.matrix([0.0; 3]),
             perspective: pr.line_pull(),
             light: scene::light(&camera),
             edges: self.edges,
-            faces: &[],
+            faces: &self.faces,
             background: self.background,
-            overlay: &[],
-            glass: &[],
+            overlay: &self.overlay,
+            glass: &self.squares,
         };
         (self.scene).render(device, queue, [self.size; 2], &list);
         let px = self.scene.read_pixels(device, queue).unwrap().2;
@@ -1615,6 +1623,191 @@ fn a_painted_see_through_body_is_tinted_glass() {
     let px = b.draw(&device, &queue);
     let opaque = b.at(&px, 0.0, 1.0);
     assert!(opaque[2] > 5.0 * opaque[0], "{opaque:?}");
+}
+
+/// The top face of cube `i`, painted `colour`: opaque, or that dense.
+fn top(i: usize, colour: [f32; 3], alpha: f32) -> scene::PaintedFace {
+    let [r, g, b] = colour;
+    (key(i), 5, [r, g, b, alpha])
+}
+
+/// The most two frames differ over `x`, `y`, in any channel.
+fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
+}
+
+/// Design 1838: a section caps and hatches the solid part, and cuts the
+/// see-through one round it with no cap.
+#[test]
+fn a_section_caps_solids_and_not_glass() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.edges = false;
+    // Cut away above the middle: from above, two caps when both are solid.
+    b.planes = vec![ryucad::section::Plane::new([0.0; 3], [0.0, 0.0, 1.0]).unwrap()];
+    // How many of a square's pixels are darker than its lightest: hatches.
+    let hatches = |b: &Boxes, px: &[[f32; 3]], x: f64| {
+        let square: Vec<f32> = (0..20)
+            .flat_map(|i| (0..20).map(move |j| (i, j)))
+            .map(|(i, j)| b.at(px, x + f64::from(i) * 0.2, f64::from(j) * 0.2)[1])
+            .collect();
+        let most = square.iter().copied().fold(0.0, f32::max);
+        square.iter().filter(|g| **g < 0.9 * most).count()
+    };
+    let solid = b.draw(&device, &queue);
+    assert!((20..=120).contains(&hatches(&b, &solid, 8.0)));
+    b.glass.through = [key(0)].into();
+    let cut = b.draw(&device, &queue);
+    assert_eq!(hatches(&b, &cut, 8.0), 0, "glass has no cap");
+    assert!((20..=120).contains(&hatches(&b, &cut, 0.0)), "the solid's");
+    // In X-ray neither has one, and the background shows where both were.
+    b.xray(&[]);
+    let all = b.draw(&device, &queue);
+    assert_eq!([hatches(&b, &all, 8.0), hatches(&b, &all, 0.0)], [0; 2]);
+}
+
+/// A face a compare or an interference paints is opaque on a see-through
+/// body too, and shows through the glass in front of it.
+#[test]
+fn a_painted_face_is_opaque_on_glass() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let red = linear([1.0, 0.0, 0.0]);
+    let red = [red[0], red[1], red[2]];
+    // The inner box's top, seen past the outer's.
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.edges = false;
+    b.xray(&[]);
+    let clear = b.draw(&device, &queue);
+    b.faces = vec![top(1, red, 1.0)];
+    let px = b.draw(&device, &queue);
+    let (inside, beside) = (b.at(&px, 0.0, 0.0), b.at(&px, 10.0, 0.0));
+    assert!(inside[0] > 1.4 * inside[1], "red through glass: {inside:?}");
+    assert!(apart(beside, b.at(&clear, 10.0, 0.0)) < 0.01, "{beside:?}");
+    // The outer's own top: nothing behind it shows.
+    b.faces = vec![top(0, red, 1.0)];
+    let px = b.draw(&device, &queue);
+    let (over, beside) = (b.at(&px, 0.0, 0.0), b.at(&px, 10.0, 0.0));
+    assert!(over[0] > 5.0 * over[1], "opaque: {over:?}");
+    assert!(apart(over, beside) < 0.01, "{over:?} beside {beside:?}");
+}
+
+/// The face under the pointer on a see-through body is denser glass in
+/// the hover's colour: what is behind it still shows. A solid's is opaque.
+#[test]
+fn a_hovered_glass_face_stays_glass() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.edges = false;
+    b.glass.through = [key(0)].into();
+    b.model.looks = Arc::new([(key(1), Arc::new(look(1, [0.9, 0.1, 0.1], &[])))].into());
+    let clear = b.draw(&device, &queue);
+    let blue = [0.0, 0.1, 0.9];
+    b.faces = vec![top(0, blue, ryucad::render::XRAY_HOVER)];
+    let hovered = b.draw(&device, &queue);
+    let (inside, beside) = (b.at(&hovered, 0.0, 0.0), b.at(&hovered, 10.0, 0.0));
+    let lean = |c: [f32; 3]| c[2] - c[0];
+    let was = b.at(&clear, 10.0, 0.0);
+    assert!(lean(beside) > lean(was) + 0.1, "{was:?} then {beside:?}");
+    assert!(apart(inside, beside) > 0.1, "{inside:?} beside {beside:?}");
+    // Painted opaque as well, the hover still shows on it.
+    b.faces = vec![top(0, [0.8, 0.0, 0.0], 1.0)];
+    let red = b.draw(&device, &queue);
+    b.faces.push(top(0, blue, ryucad::render::XRAY_HOVER));
+    let both = b.draw(&device, &queue);
+    assert!(apart(b.at(&red, 0.0, 0.0), b.at(&both, 0.0, 0.0)) > 0.1);
+    // On a solid, the same face hides what is behind it.
+    b.glass = Default::default();
+    b.faces = vec![top(0, blue, 1.0)];
+    let px = b.draw(&device, &queue);
+    assert!(apart(b.at(&px, 0.0, 0.0), b.at(&px, 10.0, 0.0)) < 0.01);
+}
+
+/// With edges off, glass has no lines of its own.
+#[test]
+fn glass_has_no_lines_with_edges_off() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.xray(&[]);
+    b.edges = false;
+    let without = b.draw(&device, &queue);
+    b.edges = true;
+    assert!(b.draw(&device, &queue) != without);
+    b.edges = false;
+    assert!(b.draw(&device, &queue) == without);
+    // Across the inner box's side only the glass changes, a step up.
+    let row: Vec<f32> = (0..20)
+        .map(|k| b.at(&without, 3.0 + f64::from(k) * 0.2, 1.0)[1])
+        .collect();
+    let (lo, hi) = (row[0].min(row[19]), row[0].max(row[19]));
+    assert!(
+        row.iter().all(|g| (lo - 0.01..=hi + 0.01).contains(g)),
+        "a line in {row:?}"
+    );
+}
+
+/// A sketch's line and a datum plane inside a see-through box show through
+/// its wall, covered by no more than glass may; a solid box hides them.
+#[test]
+fn glass_hides_no_sketch_or_plane() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // A 30 mm box round them, and beside it nothing.
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &[([0.0; 3], 30.0)]);
+    b.edges = false;
+    b.background = [1.0; 3];
+    let quad = |x: [f64; 2], y: [f64; 2]| {
+        [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)]
+            .map(|(i, j)| [x[i] * 1e-3, y[j] * 1e-3, 0.0])
+    };
+    // A sketch's line at x = 0, drawn as a strip 1 mm wide, and a plane's
+    // square right of it.
+    let line = quad([-0.5, 0.5], [-10.0, 10.0]).map(|p| (p, [0.0, 0.0, 0.0]));
+    let plane = quad([4.0, 12.0], [-10.0, 10.0]).map(|p| (p, [0.0, 0.0, 1.0, 0.5]));
+    let shown = |b: &mut Boxes| {
+        (b.overlay, b.squares) = (Vec::new(), Vec::new());
+        let without = b.draw(&device, &queue);
+        (b.overlay, b.squares) = (line.to_vec(), plane.to_vec());
+        let with = b.draw(&device, &queue);
+        [0.0, 8.0].map(|x| apart(b.at(&with, x, 0.0), b.at(&without, x, 0.0)))
+    };
+    assert_eq!(shown(&mut b), [0.0; 2], "a solid box hides both");
+    b.model.hidden = ["row/c0".to_owned()].into();
+    let alone = shown(&mut b);
+    assert!(alone.iter().all(|d| *d > 0.3), "{alone:?}");
+    b.model.hidden.clear();
+    b.xray(&[]);
+    let through = shown(&mut b);
+    let left = 1.0 - ryucad::render::XRAY_COVER;
+    for k in 0..2 {
+        assert!(
+            through[k] >= left * alone[k] - 0.02,
+            "{through:?} of {alone:?}"
+        );
+    }
+    // A solid part over them hides them in X-ray as ever.
+    let boxes = [([0.0; 3], 30.0), ([0.0, 0.0, 20.0], 28.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.edges = false;
+    b.xray(&[1]);
+    assert_eq!(shown(&mut b), [0.0; 2]);
 }
 
 /// Where the card can't smooth, glass is drawn all the same: the same

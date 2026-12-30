@@ -43,6 +43,9 @@ pub const XRAY_FACE: f32 = 0.16;
 pub const XRAY_RIM: [f32; 2] = [0.25, 2.75];
 /// The most that every glass face over a point covers together.
 pub const XRAY_COVER: f32 = 0.45;
+/// How opaque a glass face under the pointer is, looked at straight on:
+/// denser glass, in the hover's colour.
+pub const XRAY_HOVER: f32 = 0.35;
 /// How strong a line behind a glass face is, beside one in front: a dark
 /// line, and a light one.
 pub const XRAY_INSIDE: f32 = 0.28;

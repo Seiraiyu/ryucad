@@ -10499,6 +10499,71 @@ fn a_click_goes_through_a_see_through_case() {
     assert_eq!(hovers(&mut h, middle), "case/body");
 }
 
+/// Design 1838: an exploded see-through part is glass where the explode
+/// puts it, and the pointer finds it there.
+#[test]
+fn exploded_glass_is_drawn_where_it_moved() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (p, mut h) = case_and_peg();
+    p.ok(&[
+        "explode",
+        "save",
+        "unit",
+        "apart",
+        "--steps",
+        r#"[{"instances": ["case"], "translate": [0, 0, 60]}]"#,
+    ]);
+    p.ok(&["explode", "show", "apart", "--part", "unit"]);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.assembly.explodes.shown.is_some()
+    });
+    {
+        let o = h.state_mut().opened_mut();
+        o.view.fit(&mut o.ws, None);
+    }
+    // The camera's turn ends.
+    let mut last = h.state().opened().view.nav.camera.clone();
+    let t = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(100));
+        h.run_steps(3);
+        let now = h.state().opened().view.nav.camera.clone();
+        if now == last {
+            break;
+        }
+        last = now;
+        assert!(t.elapsed() < Duration::from_secs(30), "never still");
+    }
+    // The colour where the case went, and where the peg stayed.
+    let look = |h: &mut Harness<'static, App>| {
+        viewport_pixels(h);
+        let ppp = h.ctx.pixels_per_point();
+        let at = [[0.0, 0.0, 0.06], [0.0; 3]].map(|q| on_screen(h, q) * ppp);
+        let img = h.render().unwrap();
+        at.map(|p| img.get_pixel(p.x as u32, p.y as u32).0)
+    };
+    let apart = |a: [u8; 4], b: [u8; 4]| (0..3).map(|k| a[k].abs_diff(b[k])).max().unwrap();
+    let solid = look(&mut h);
+    p.ok(&["see-through", "unit/case"]);
+    frames(&mut h, |a| a.opened().ws.model.see_through.len() == 1);
+    let glass = look(&mut h);
+    let moved = on_screen(&h, [0.0, 0.0, 0.06]);
+    h.event(egui::Event::PointerMoved(moved));
+    h.run_steps(2);
+    let hover = h.state().opened().view.hover.clone().map(|x| x.feature);
+    assert_eq!(hover.as_deref(), Some("case/body"));
+    p.ok(&["hide", "unit/case"]);
+    frames(&mut h, |a| hidden(a).len() == 1);
+    let gone = look(&mut h);
+    assert!(apart(solid[0], glass[0]) > 10, "{solid:?} then {glass:?}");
+    assert!(apart(gone[0], glass[0]) > 3, "{gone:?} then {glass:?}");
+    assert!(apart(solid[1], glass[1]) < 3 && apart(gone[1], glass[1]) < 3);
+}
+
 /// Design 1838: what is see-through follows the session, and what is
 /// selected or highlighted stays solid in X-ray; the pointer and what a
 /// tile lights up change nothing.

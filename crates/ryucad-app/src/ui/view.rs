@@ -1225,20 +1225,29 @@ impl View {
             let c = style::CHOSEN;
             lines.extend(m.lines.iter().map(|(ps, _)| (Place::Edge(ps.clone()), c)));
         }
+        // The face under the pointer stays glass where its body is.
+        let under = |k: &BodyKey| {
+            let mut c = linear(style::HOVER);
+            if glass.is(k) {
+                c[3] = ryucad::render::XRAY_HOVER;
+            }
+            c
+        };
         if let Some(k) = hover_body {
-            let c = linear(style::HOVER);
-            faces.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, c)));
+            faces.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, under(&k))));
         }
-        let c = linear(style::HOVER);
         let mut over = Vec::new();
         if let Some(e) = hovered {
             match picker.place(&e) {
-                Some(Place::Face(k, i)) => over.push((k, i, c)),
+                Some(Place::Face(k, i)) => {
+                    let c = under(&k);
+                    over.push((k, i, c));
+                }
                 // Every contour of a text, else the one place.
                 Some(_) => over_lines.extend(picker.places(&e)),
                 None => {
                     for k in ws.model.occurrence_bodies(&e) {
-                        over.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, c)));
+                        over.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, under(&k))));
                     }
                 }
             }
