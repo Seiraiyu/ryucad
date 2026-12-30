@@ -9,7 +9,7 @@
 //!   over no more of it, has no fold that one hadn't;
 //! - on another curve, an edge the input had without a fold has a new one;
 //! - one that was folded, or has no namesake in the input while some edge
-//!   there is folded, has a new one only if it is surely longer.
+//!   there is folded, has a new one only if its longest is surely longer.
 //!
 //! Where that can't be told, and where an edge can't be settled, nothing
 //! is said.
@@ -24,7 +24,8 @@ use crate::work::Meter;
 enum Fold {
     /// It doesn't.
     None,
-    /// The curve's length from one of the places to the other.
+    /// The curve's length from one of the places to the other, at its
+    /// longest fold.
     Long(f64),
     Unsettled,
 }
@@ -61,12 +62,12 @@ pub(crate) fn newly_folded(out: &Body, input: &Body, m: &Meter) -> Option<EdgeId
             let edges: Vec<EdgeId> = input.edges().collect();
             m.par_map(&edges, |_, &o| (o, fold(input, &input.edges[o])))
         });
-        // Where a fold is found is a matter of halving: its length may be
-        // off by a factor.
+        // Lengths are measured on samples, and only what is surely longer
+        // counts.
         let slack = 10.0 * reach(x);
         let longer = |f: &Fold| match f {
             Fold::None => true,
-            Fold::Long(was) => long > 2.0 * was + slack,
+            Fold::Long(was) => long > 1.25 * was + slack,
             Fold::Unsettled => false,
         };
         let new = match namesake(x) {
@@ -81,17 +82,69 @@ fn reach(e: &Edge) -> f64 {
     e.tolerance.get().max(LINEAR_RESOLUTION)
 }
 
+/// The most folds of one edge measured, in order along it.
+const FOLDS: usize = 16;
+
 fn fold(body: &Body, e: &Edge) -> Fold {
     let c = &body.curves[e.curve];
-    match meets_itself(c, e.interval, e.start == e.end, reach(e)) {
-        Ok(None) => Fold::None,
-        Err(Unsettled) => Fold::Unsettled,
-        Ok(Some([a, b])) => {
-            const N: u32 = 64;
-            let at = |k: u32| c.point(a + (b - a) * f64::from(k) / f64::from(N));
-            Fold::Long((0..N).map(|k| at(k).distance(at(k + 1))).sum())
+    let reach = reach(e);
+    let (mut from, mut closed) = (e.interval[0], e.start == e.end);
+    let mut long: Option<f64> = None;
+    // A longer one may lie further along.
+    for _ in 0..FOLDS {
+        match meets_itself(c, [from, e.interval[1]], closed, reach) {
+            Ok(None) => break,
+            Err(Unsettled) => return Fold::Unsettled,
+            Ok(Some(at)) => {
+                let at = whole(c, e.interval, at, reach);
+                long = Some(long.unwrap_or(0.0).max(length(c, at)));
+                (from, closed) = (at[1], false);
+            }
+        }
+        if from >= e.interval[1] {
+            break;
         }
     }
+    long.map_or(Fold::None, Fold::Long)
+}
+
+/// The curve's length between two parameters.
+fn length(c: &Curve, [a, b]: [f64; 2]) -> f64 {
+    const N: u32 = 256;
+    let at = |k: u32| c.point(a + (b - a) * f64::from(k) / f64::from(N));
+    (0..N).map(|k| at(k).distance(at(k + 1))).sum()
+}
+
+/// The ends of the whole of a run back, two places of which are `at`: from
+/// the first the curve is followed back for as long as what comes after
+/// the second lies along it. A loop, which crosses itself at one place,
+/// stays as it is.
+fn whole(c: &Curve, range: [f64; 2], at: [f64; 2], reach: f64) -> [f64; 2] {
+    let (Curve::Nurbs(n), [mut a, mut b]) = (c, at) else {
+        return at;
+    };
+    // Steps grow until one goes too far, and then shrink.
+    let speed = (length(c, at) / (b - a)).max(f64::MIN_POSITIVE);
+    let least = reach / speed;
+    let (mut step, mut grows) = (10.0 * least, true);
+    while step >= least && a > range[0] {
+        let to = (a - step).max(range[0]);
+        let p = c.point(to);
+        let along = n.part([b, range[1]]).ok().map(|n| n.project(p));
+        match along {
+            Some(x) if x.distance <= 3.0 * reach => {
+                (a, b) = (to, x.param.max(b));
+                if b >= range[1] {
+                    break;
+                }
+                if grows {
+                    step *= 2.0;
+                }
+            }
+            _ => (step, grows) = (step / 2.0, false),
+        }
+    }
+    [a, b]
 }
 
 /// Whether `b` is `a`, moved at most: the same knots and weights, and
@@ -190,6 +243,36 @@ mod tests {
         }
     }
 
+    /// #2484's review: an edge that keeps its short fold and gains a long
+    /// one after it.
+    #[test]
+    fn a_longer_fold_past_the_old_one_is_new() {
+        // unmetered: a test of a block
+        let m = Meter::free();
+        let with = |second: f64| {
+            let (mut b, e) = block(1, 0.0);
+            let [p, q] = [b.edges[e].start, b.edges[e].end].map(|v| b.vertices[v].point);
+            let at = |s: f64| p + (q - p) * s;
+            let back = |s: f64, d: f64| [s, s + d, s - d, s];
+            let s = [vec![0.0, 0.1], back(0.3, 2e-4).to_vec(), vec![0.5]];
+            let s = s.concat().into_iter().chain(back(0.7, second));
+            let pts: Vec<_> = s.chain([0.9, 1.0]).map(at).collect();
+            let n = pts.len() - 2;
+            let knots: Vec<f64> = (0..=n).map(|k| k as f64).collect();
+            let mut mults = vec![1; n + 1];
+            (mults[0], mults[n]) = (3, 3);
+            let kv = KnotVector::clamped(2, &knots, &mults).unwrap();
+            let c = NurbsCurve::new(kv, pts, None).unwrap();
+            let c = b.add_curve(Curve::Nurbs(Arc::new(c)));
+            set_curve(&mut b, e, c, [0.0, n as f64]).unwrap();
+            (b, e)
+        };
+        let (old, e) = with(0.0);
+        assert!(matches!(fold(&old, &old.edges[e]), Fold::Long(_)));
+        assert_eq!(newly_folded(&with(2e-2).0, &old, &m), Some(e));
+        assert_eq!(newly_folded(&old, &with(2e-2).0, &m), None);
+    }
+
     #[test]
     fn a_fold_the_edit_made_or_lengthened_is() {
         let (clean, e) = block(1, 0.0);
@@ -209,6 +292,42 @@ mod tests {
         spline(&mut second, other, 3e-7);
         assert_ne!(input.edges[other].name, Name::from_u128(0));
         assert_eq!(new(&second, &input), Some(other));
+    }
+
+    /// #2484's review: a run back is measured to its ends, far past where
+    /// the search for one stops looking (49 um here), so one that grows is
+    /// seen to.
+    #[test]
+    fn a_run_back_is_measured_whole() {
+        // unmetered: a test of a block
+        let m = Meter::free();
+        // How far the edge falls behind the farthest it has been.
+        let truth = |b: &Body, e: EdgeId| {
+            let c = &b.curves[b.edges[e].curve];
+            let (mut far, mut back) = (0.0f64, 0.0f64);
+            for k in 0..=60_000 {
+                let s = c.point(0.0).distance(c.point(f64::from(k) / 1e4));
+                far = far.max(s);
+                back = back.max(far - s);
+            }
+            back
+        };
+        for old in [1e-6, 2e-5, 3e-4] {
+            let (input, e) = block(1, old);
+            for times in [1.0, 2.0, 20.0] {
+                let (out, _) = block(1, old * times);
+                let Fold::Long(long) = fold(&out, &out.edges[e]) else {
+                    panic!("{old} {times}: no fold");
+                };
+                let there_and_back = 2.0 * truth(&out, e);
+                assert!(
+                    (long - there_and_back).abs() <= 0.05 * there_and_back + 1e-7,
+                    "{old} {times}: {long} of {there_and_back}"
+                );
+                let new = newly_folded(&out, &input, &m).is_some();
+                assert_eq!(new, times > 1.0, "{old} {times}");
+            }
+        }
     }
 
     /// As the offsets and tweaks ask it, of a body sound but for its fold.

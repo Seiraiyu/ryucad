@@ -110,8 +110,6 @@ pub(crate) fn offset_body_in(
     }
     match local(key, body, spec, meter) {
         Err(e) if global_applies(&e) => match global::global_in(key, body, spec, meter) {
-            // Never one with an edge that meets itself, but for the body's.
-            Ok(Some((out, _))) if crate::check::newly_folded(&out, body, meter).is_some() => Err(e),
             Ok(Some(done)) => Ok(done),
             Ok(None) => Err(e),
             Err(g) => Err(g),
