@@ -657,6 +657,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Exploded view", "explode", Tint::Plain),
             ("Measure", "measure", Tint::Plain),
             ("Markup", "markup", Tint::Plain),
+            ("X-ray", "xray", Tint::Plain),
         ],
     ),
     (

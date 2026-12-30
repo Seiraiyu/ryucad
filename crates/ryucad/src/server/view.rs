@@ -1382,10 +1382,30 @@ pub(crate) fn visibility_set(
         isolate,
         show,
         hide,
+        ..Default::default()
     };
     let hidden = crate::visibility::apply(session, &live.get(&id)?.view.hidden, &change)?;
     live.set_hidden(&id, hidden)?;
     Ok(json!({"participant": id, "hidden": live.get(&id)?.view.hidden}))
+}
+
+/// `xray.set`.
+pub(crate) fn xray_set(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    on: Option<bool>,
+    change: crate::visibility::Change,
+    participant: Option<String>,
+) -> Result<Value> {
+    let live = live.ok_or_else(|| live::no_live_session("xray.set"))?;
+    let id = live.compare_target(participant.as_deref(), me)?;
+    let view = &live.get(&id)?.view;
+    let on = on.unwrap_or(view.xray);
+    let through = crate::visibility::apply(session, &view.see_through, &change)?;
+    live.set_xray(&id, on, through)?;
+    let view = &live.get(&id)?.view;
+    Ok(json!({"participant": id, "xray": view.xray, "see_through": view.see_through}))
 }
 
 /// `section.get`.

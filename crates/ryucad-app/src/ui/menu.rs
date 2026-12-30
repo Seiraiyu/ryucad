@@ -51,7 +51,9 @@ pub fn bar(ui: &mut egui::Ui, o: &mut Opened) -> Option<Action> {
                 // and submenus loses their clicks. The one column's size is
                 // measured whenever the menu is drawn in one.
                 let id = egui::Id::unique(("menu size", cat.title()));
-                let list: Vec<_> = command::menu(cat).collect();
+                let list: Vec<_> = command::menu(cat)
+                    .filter(|c| command::listed(c.id, &shown.state))
+                    .collect();
                 // Rows a column holds, from the one column's average row.
                 let tall = ui
                     .data(|d| d.get_temp::<egui::Vec2>(id))
@@ -211,9 +213,9 @@ fn group_of(id: &str) -> u8 {
         "file.import_step" | "file.update_import" | "file.export" => 1,
         "file.close" | "file.quit" => 2,
         "edit.preferences" => 1,
-        "view.fit" | "view.fit_selection" | "view.quality" | "view.edges" | "view.sketches"
-        | "view.datums" | "view.threads" | "view.nav_cube" | "view.triad" | "view.origin"
-        | "view.show" | "view.orbit_axis" | "view.show_all" => 1,
+        "view.fit" | "view.fit_selection" | "view.quality" | "view.edges" | "view.xray"
+        | "view.sketches" | "view.datums" | "view.threads" | "view.nav_cube" | "view.triad"
+        | "view.origin" | "view.show" | "view.orbit_axis" | "view.show_all" | "view.all_solid" => 1,
         "view.compare_head"
         | "view.compare_with"
         | "view.compare_stop"

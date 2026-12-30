@@ -353,6 +353,7 @@ pub mod glyphs {
         Explode = "explode",
         Measure = "measure",
         Markup = "markup",
+        Xray = "xray",
         SchematicSheet = "schematic-sheet",
         Board = "board",
         Board3d = "board-3d",

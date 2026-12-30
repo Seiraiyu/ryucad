@@ -81,6 +81,12 @@ pub struct View {
     /// What the participant's window hides: occurrences and solids, as
     /// [`crate::visibility::leaves`] writes them.
     pub hidden: BTreeSet<String>,
+    /// Whether the participant's window is in X-ray: everything see-through
+    /// but what is selected or highlighted.
+    pub xray: bool,
+    /// What the participant's window draws see-through by hand, in X-ray
+    /// or not, as [`crate::visibility::leaves`] writes them.
+    pub see_through: BTreeSet<String>,
     /// What the participant's window cuts away: up to
     /// [`crate::section::MAX_PLANES`] planes in the shown model's frame.
     pub sections: Vec<crate::section::Plane>,
@@ -142,6 +148,9 @@ pub trait CadLive {
     fn set_focus(&mut self, id: &str, part: Option<Id>) -> Result<()>;
     /// Sets what participant `id`'s window hides.
     fn set_hidden(&mut self, id: &str, hidden: BTreeSet<String>) -> Result<()>;
+    /// Sets whether participant `id`'s window is in X-ray, and what it
+    /// draws see-through by hand.
+    fn set_xray(&mut self, id: &str, on: bool, see_through: BTreeSet<String>) -> Result<()>;
     /// Sets what participant `id`'s window cuts away.
     fn set_sections(&mut self, id: &str, sections: Vec<crate::section::Plane>) -> Result<()>;
     /// Sets the exploded view participant `id`'s window shows.
@@ -169,6 +178,13 @@ impl CadLive for Live {
 
     fn set_hidden(&mut self, id: &str, hidden: BTreeSet<String>) -> Result<()> {
         self.get_mut(id)?.view.hidden = hidden;
+        Ok(())
+    }
+
+    fn set_xray(&mut self, id: &str, on: bool, see_through: BTreeSet<String>) -> Result<()> {
+        let v = &mut self.get_mut(id)?.view;
+        v.xray = on;
+        v.see_through = see_through;
         Ok(())
     }
 
@@ -246,6 +262,8 @@ mod tests {
                 "compare": null,
                 "focus": null,
                 "hidden": [],
+                "xray": false,
+                "see_through": [],
                 "sections": [],
                 "explode": null,
                 "motion": null,

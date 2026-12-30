@@ -1042,6 +1042,12 @@ pub struct Model {
     /// What the window hides, as its participant's hidden set says:
     /// occurrences (`<asm>/<path>`) and solids (`<part>/<solid>`).
     pub hidden: std::collections::BTreeSet<String>,
+    /// Whether the window is in X-ray, and what it draws see-through by
+    /// hand (named as `hidden` is), as its participant says: what is glass
+    /// is [`crate::core::glass::Glass`]. Neither moves
+    /// [`Model::generation`]: the same meshes are drawn.
+    pub xray: bool,
+    pub see_through: std::collections::BTreeSet<String>,
     /// Where the explode drawn moves an assembly's occurrences: its
     /// assembly, and each moved occurrence's offset by path, applied
     /// after its pose ([`Model::pose`]).
@@ -2024,10 +2030,32 @@ impl Model {
         }
     }
 
+    /// The body `reference` is, or that the face, edge or vertex it names
+    /// is on; `None` for an instance's, and for what has no mesh here.
+    pub fn body_named(&self, reference: &str) -> Option<BodyKey> {
+        let body = |r: &str| {
+            let (part, rest) = r.split_once('/')?;
+            let key = (part.to_owned(), rest.to_owned());
+            self.meshes.contains_key(&key).then_some(key)
+        };
+        body(reference).or_else(|| body(reference.rsplit_once('/')?.0))
+    }
+
     /// Whether everything `reference` reaches is hidden: an assembly's
     /// occurrences under an instance path (`<asm>/<path>`), or a part's
     /// solid (`<part>/<solid>`). `false` when it reaches nothing.
     pub fn all_hidden(&self, reference: &str) -> bool {
+        self.all_among(reference, &self.hidden)
+    }
+
+    /// Whether everything `reference` reaches was made see-through by
+    /// hand; `reference` as [`Model::all_hidden`]'s.
+    pub fn all_see_through(&self, reference: &str) -> bool {
+        self.all_among(reference, &self.see_through)
+    }
+
+    /// Whether every leaf `reference` reaches is in `leaves`.
+    fn all_among(&self, reference: &str, set: &BTreeSet<String>) -> bool {
         let Some((part, rest)) = reference.split_once('/') else {
             return false;
         };
@@ -2035,7 +2063,7 @@ impl Model {
             return false;
         };
         if !p.assembly {
-            return self.hidden.contains(reference);
+            return set.contains(reference);
         }
         let mut leaves = p
             .occurrences
@@ -2043,7 +2071,7 @@ impl Model {
             .filter(|o| o.path == rest || o.path.starts_with(&format!("{rest}/")))
             .map(|o| format!("{part}/{}", o.path))
             .peekable();
-        leaves.peek().is_some() && leaves.all(|l| self.hidden.contains(&l))
+        leaves.peek().is_some() && leaves.all(|l| set.contains(&l))
     }
 
     /// Whether `key`'s body is hidden.

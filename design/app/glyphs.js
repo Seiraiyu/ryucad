@@ -6,7 +6,8 @@
 // move-face and replace-face glyphs, design 417 the drawing glyph, design
 // 445 the delete-face, delete-blend and resize-blend glyphs, design 1384
 // the form glyph, design 1835 the under-defined ring, the glyphs for what
-// Phosphor drew before, ryueda's eight and the colours), on Phosphor's
+// Phosphor drew before, ryueda's eight and the colours, design 1838
+// X-ray's), on Phosphor's
 // 256-unit grid with its 16-unit stroke, round caps and joins. Each glyph
 // is a list of strokes: `l` a polyline, `e` an ellipse (cx, cy, rx, ry),
 // `a` an arc of one (cx, cy, rx, ry, from, to: degrees clockwise from +x,
@@ -382,6 +383,8 @@ const GLYPHS = {
     { l: [[72, 88], [184, 88]], w: 12 },
     { l: [[72, 128], [148, 128]], w: 12 },
   ],
+  // A box, and a round part seen inside it.
+  xray: [...box(24, 88, 160, 144, 48, -48), { e: [104, 160, 36, 36] }],
   // ryueda's.
   "schematic-sheet": [
     rect(24, 40, 208, 176),
@@ -544,6 +547,7 @@ const COLOURS = {
   explode: ["o", [...cubeFills("o", 76, 176, 60), ...cubeFills("b", 180, 80, 60)], { 3: "b", 4: "b", 5: "b", 6: "text" }],
   measure: ["b", [square("pm", 16, 92, 224, 80)]],
   markup: ["b", [poly("bm", [28, 40], [228, 40], [228, 180], [28, 180]), poly("bm", [68, 180], [120, 180], [68, 228])], { 1: "paper", 2: "paper" }],
+  xray: ["b", [...blockFills("p", 24, 88, 160, 144, 48, -48), oval("bm", 104, 160, 36, 36)]],
   "schematic-sheet": ["b", [square("paper", 24, 40, 208, 176), poly("om", [92, 96], [92, 160], [152, 128])], { 2: "o" }],
   board: ["b", [square("pm", 24, 48, 208, 160), square("om", 84, 92, 64, 64)], { 1: "o" }],
   "board-3d": ["b", [poly("bl", [128, 72], [236, 128], [128, 184], [20, 128]), poly("bm", [20, 128], [128, 184], [128, 212], [20, 156]), poly("bd", [128, 184], [236, 128], [236, 156], [128, 212]), ...[["ol", [128, 40], [176, 64], [128, 88], [80, 64]], ["om", [80, 64], [128, 88], [128, 128], [80, 104]], ["od", [128, 88], [176, 64], [176, 104], [128, 128]]].map((a) => poly(...a))], { 3: "o", 4: "o", 5: "o" }],
