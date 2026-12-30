@@ -49,6 +49,22 @@ fn first(a: &App) -> (String, String, String) {
     )
 }
 
+/// The band says what is open, at the window's right (ryucad 59.A).
+#[test]
+fn the_band_names_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = catalogue("band", 3);
+    let mut h = window(&root);
+    loaded(&mut h, 3);
+    h.step();
+    let name = root.file_name().unwrap().to_string_lossy();
+    h.get_by_label(&name);
+    assert_eq!(h.state().title(), format!("{name} — ryuplm"));
+}
+
 #[test]
 fn the_list_reads_the_seeded_catalogue_and_searches() {
     let _one = one_at_a_time();

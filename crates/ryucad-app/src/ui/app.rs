@@ -481,6 +481,25 @@ impl App {
 }
 
 impl Opened {
+    /// What is open, as the band says it: `bezel, in shell_concept`, the
+    /// part or assembly shown and the project's folder, and a merge in
+    /// progress; the folder alone while several parts are shown.
+    pub fn open_name(&self) -> String {
+        let root = &self.ws.root;
+        let project = root.file_name().map_or_else(
+            || root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let merge = match &self.ws.branches.merge {
+            Some(m) => format!(" ({} in progress)", m.step()),
+            None => String::new(),
+        };
+        match self.ws.model.shown().as_slice() {
+            [one] => format!("{one}, in {project}{merge}"),
+            _ => format!("{project}{merge}"),
+        }
+    }
+
     pub fn new(ws: Workspace) -> Opened {
         let mut o = Opened {
             ws,
@@ -589,9 +608,7 @@ impl Opened {
         self.apply_preferences(&ctx);
         self.view.commands = commands::shown(self, &ctx);
         let bars = crate::core::clock::enter("bars");
-        let action = egui::Panel::top("menu")
-            .show(ui, |ui| menu::bar(ui, self))
-            .inner;
+        let action = menu::bar(ui, self);
         let tools = egui::Panel::top("toolbar")
             .show(ui, |ui| crate::ui::toolbar::bar(ui, self))
             .inner;

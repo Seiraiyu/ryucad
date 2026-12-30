@@ -156,20 +156,18 @@ pub fn show(ui: &mut egui::Ui, start: &mut Start) -> Option<Action> {
     start.read_thumbnails();
     let p = start.look.colours(ui.visuals().dark_mode, start.contrast);
     let mut action = None;
-    egui::Panel::top("start menu").show(ui, |ui| {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                for (title, a) in [
-                    ("Open…", Action::Pick(Pick::Open)),
-                    ("New project…", Action::Pick(Pick::New)),
-                    ("Open sample…", Action::Pick(Pick::Sample)),
-                    ("Quit", Action::Quit),
-                ] {
-                    if ui.button(title).clicked() {
-                        action = Some(a);
-                    }
+    ryu_app::band::show(ui, (start.look, start.contrast), "ryucad", "", |ui| {
+        ui.menu_button("File", |ui| {
+            for (title, a) in [
+                ("Open…", Action::Pick(Pick::Open)),
+                ("New project…", Action::Pick(Pick::New)),
+                ("Open sample…", Action::Pick(Pick::Sample)),
+                ("Quit", Action::Quit),
+            ] {
+                if ui.button(title).clicked() {
+                    action = Some(a);
                 }
-            });
+            }
         });
     });
     egui::Panel::bottom("start status").show(ui, |ui| {

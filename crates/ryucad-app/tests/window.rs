@@ -2404,6 +2404,27 @@ fn the_tree_shows_sketches_and_what_features_read() {
     assert_ne!(h.state().opened().view.nav.camera, before);
 }
 
+/// The band says what is open, at the window's right (ryucad 59.A).
+#[test]
+fn the_band_names_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&["part", "create", "q"]);
+    let project = p.root.file_name().unwrap().to_string_lossy().into_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.step();
+    h.get_by_label(&project);
+    for part in ["p", "q"] {
+        h.state_mut().opened_mut().ws.model.focus = Some(part.into());
+        h.step();
+        h.get_by_label(&format!("{part}, in {project}"));
+    }
+}
+
 /// The colours `text` is painted in this frame, a piece at a time.
 fn painted(h: &Harness<'static, App>, text: &str) -> Vec<egui::Color32> {
     let mut out = Vec::new();
@@ -2863,6 +2884,7 @@ fn a_merge_conflict_is_settled_from_its_panel() {
     });
     h.step();
     assert!(h.state().title().contains("(merge in progress)"));
+    h.get_by_label_contains(" (merge in progress)");
     // The Conflicts tile opened, the first of the right tabs, showing.
     assert!(ryucad_app::ui::shell::is_open(
         &h.state().opened().tiles,
