@@ -495,7 +495,22 @@ fn tessellate_on(
                 continue;
             }
         }
-        let settled = requests.is_empty() && moved.is_empty();
+        let mut settled = requests.is_empty() && moved.is_empty();
+        // What the local rounds still ask for inside a vertex's tolerance
+        // is that vertex: no sample there ends the asking (#2397's corner
+        // a fraction of a micron below its cone's tip, which two rulings
+        // reach on opposite sides). The mesh stands as if nothing were asked.
+        if !settled
+            && saved.is_some()
+            && round == last
+            && moved.is_empty()
+            && requests.iter().all(|&(e, t)| in_its_vertex(body, e, t))
+        {
+            settled = true;
+            for f in &todo {
+                work[f.index()].as_mut().expect("meshed").requests.clear();
+            }
+        }
         if (settled || round == last)
             && let Some(s) = saved.take()
         {
@@ -664,6 +679,17 @@ fn tessellate_on(
         &work,
         weld.as_deref().map(|w| &w[..]),
     ))
+}
+
+/// Whether the point of edge `e` at `t` lies within the tolerance of a
+/// vertex the edge ends at.
+fn in_its_vertex(body: &Body, e: EdgeId, t: f64) -> bool {
+    let edge = &body.edges[e];
+    let p = body.curves[edge.curve].point(t);
+    [edge.start, edge.end].into_iter().any(|v| {
+        let v = &body.vertices[v];
+        p.distance(v.point) <= v.tolerance.get()
+    })
 }
 
 /// The edges of `f`'s loops.
