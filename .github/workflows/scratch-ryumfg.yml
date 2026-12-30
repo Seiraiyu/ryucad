@@ -1,0 +1,72 @@
+name: scratch ryumfg 1b all
+on:
+  push:
+    branches: [scratch/ryumfg-1b-all]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo clippy -p ryumfg -p ryucad --all-targets -- -D warnings 2>&1 | tail -250
+      - if: always()
+        run: cargo test -p ryumfg --no-fail-fast 2>&1 | tail -150
+  make:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo build --release -p ryucad
+      - run: |
+          c=crates/ryucad/tests/corpus
+          GIT_CEILING_DIRECTORIES=/tmp python3 -I -B $c/mfg_parts.py $PWD/target/release/ryucad /tmp/made/mfg-parts
+          rm -rf $c/mfg-parts && cp -r /tmp/made/mfg-parts $c/mfg-parts
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test mfg_corners --test mfg 2>&1 | cut -c1-2000 | tail -200
+      - if: always()
+        run: RYUCAD_BARS=1 cargo test -p ryucad --release --test mfg_bar -- --nocapture 2>&1 | tail -20
+      - if: always()
+        run: UPDATE_MANIFEST=1 cargo test -p ryucad --release --test corpus the_committed 2>&1 | tail -20
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test corpus -- --nocapture seeded turns_over housings 2>&1 | cut -c1-3000 | tail -120
+      - if: always()
+        run: UPDATE_GOLDEN=1 cargo test -p ryucad --release --test determinism 2>&1 | tail -30; git diff --stat; git diff crates/ryucad/tests/golden
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus
+          path: |
+            crates/ryucad/tests/corpus/mfg-parts
+            crates/ryucad/tests/corpus/manifest.json
+            crates/ryucad/tests/golden/rebuild.txt
+  walls:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: UPDATE_MANIFEST=1 cargo test -p ryucad --release --no-fail-fast --test mfg_walls -- --nocapture 2>&1 | cut -c1-2000 | tail -300
+      - if: always()
+        run: cat crates/ryucad/tests/corpus/mfg-nist.txt
+  switchwire:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: sh scripts/fetch-corpus.sh
+      - run: RYUCAD_MFG_CAP=7200 UPDATE_MANIFEST=1 cargo test -p ryucad --release --test corpus the_switchwires -- --ignored --nocapture 2>&1 | cut -c1-2000 | tail -400
+      - if: always()
+        run: cat crates/ryucad/tests/corpus/mfg-switchwire.txt
