@@ -302,3 +302,9 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Escape (#2205).** The app's keys take Escape before any box sees it, so `App::close_box` closes the palette, Compare with or Find first, and only then does Escape clear the selection.
 - **Sheets (#2206).** A sheet chosen in the Navigator brings its tile forward (`choose_sheet`); stepping sheets and following don't go through it.
 - **Rails in a query (#2204).** A board's rail nets go by ID (`net=rail:gnd`). `net=GND` still matches nothing, but the answer carries `warnings` naming the ID, which Find shows. The matching itself wasn't widened, because rules' scopes share it.
+
+## Colours, band and buttons (decided in ryucad 59.A, design 1835)
+
+- The window takes `ryu-app`'s band, tabs and buttons: see ryucad-app.md's section of the same name. The band shows `App::open_name` (the project's folder, and a merge in progress), which the title begins with.
+- The People strip has a panel of its own under the band.
+- `buttons::main` is the text dialog's, Rules' and Stackup's Apply. The other panels get theirs in 59.F.

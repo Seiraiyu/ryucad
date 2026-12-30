@@ -14,7 +14,7 @@ function icon(name, px = 16, cls = "") {
   return `<i class="ph ph-${name} ${cls}" style="font-size:${px}px"></i>`;
 }
 
-const TINT = { red: "danger", amber: "warn", blue: "info", green: "ok", weak: "weak", accent: "accent" };
+const TINT = { red: "danger", amber: "warn", green: "ok", weak: "weak", accent: "accent" };
 
 // The sample tree: a part, an assembly with mates, a pattern and an import.
 // [depth, open, icon, tint, id, rest, badge, badgeTint, flags]
@@ -24,7 +24,7 @@ const TREE = [
   [2, true, "pencil-simple-line", "", "s1", "(sketch, well)"],
   [3, false, "link-simple", "weak", "", "uses s1", null, null, "weakrow"],
   [2, false, "extrude", "", "e1", "(extrude, new)"],
-  [2, false, "pencil-simple-line", "blue", "s2", "(sketch, under, 2 dof)"],
+  [2, false, "pencil-simple-line", "", "s2", "(sketch)", "under-defined", "weak", "", "2 free"],
   [2, false, "hole", "", "h1", "(hole, cut)"],
   [2, false, "pattern-linear", "", "p1", "(pattern, cut)"],
   [2, false, "fillet", "red", "f1", "(fillet): failed (blend_failed)", "x-circle", "red", "failed"],
@@ -39,17 +39,17 @@ const TREE = [
   [2, false, "mate-cylindrical", "", "m3", "(cylindrical: pin → sleeve, redundant)", "warning-circle", "amber"],
   [1, true, "pattern-circular", "", "ring", "(instance_pattern, 6 copies)"],
   [2, false, "cube", "weak", "ring:1/pin", "", "eye-slash", "weak", "weakrow"],
-  [0, true, "cube", "accent", "imported", "(C proposed)", "seal-question", "blue"],
+  [0, true, "cube", "accent", "imported", "(C proposed)", "seal-question", ""],
   [1, false, "file-arrow-down", "", "body", "(import: bracket.step / BRK-100)"],
 ];
 
 function treeRow(r, mark, chosen) {
-  const [depth, open, ic, tint, id, rest, badge, btint, f] = r;
+  const [depth, open, ic, tint, id, rest, badge, btint, f, said] = r;
   const flags = (f || "") + (id === chosen ? " chosen" : "");
   const hasKids = open !== null && TREE.some((x, i, a) => a[i - 1] === r && x[0] > depth);
   const caret = hasKids ? icon(open ? "caret-down" : "caret-right", 11) : "";
   const hl = (s) => (mark ? s.replace(new RegExp(`(${mark})`, "gi"), "<mark>$1</mark>") : s);
-  const b = badge ? `<span class="badge ${TINT[btint] || ""}" title="${rest}">${icon(badge, 14)}</span>` : "";
+  const b = badge ? `<span class="badge ${TINT[btint] || ""}" title="${rest}">${icon(badge, 14)}${said ? ` ${said}` : ""}</span>` : "";
   return `<div class="row ${flags || ""}" style="padding-left:${6 + depth * 16}px">
     <span class="caret">${caret}</span>
     <span class="icon ${TINT[tint] || ""}">${icon(ic, 16)}</span>
@@ -83,9 +83,9 @@ function tabs(names, active, extra = {}) {
   return `<div class="tabs">${names.map((n) => `<div class="tab ${n === active ? "active" : ""}">${extra[n] || ""}${n}${n === active && n !== "Viewport" ? ` <i class="ph ph-x x"></i>` : ""}</div>`).join("")}</div>`;
 }
 
-function menubar(open) {
-  return `<div class="menubar">${["File", "Edit", "View", "Tools", "Project", "Help"].map((m) => `<span class="${m === open ? "open" : ""}">${m}</span>`).join("")}
-    <span class="title">bracket-demo — ryucad</span></div>`;
+function menubar(open, name = "bracket, in bracket-demo") {
+  return `<div class="menubar"><b>ryucad</b>${["File", "Edit", "View", "Tools", "Project", "Help"].map((m) => `<span class="${m === open ? "open" : ""}">${m}</span>`).join("")}
+    ${name ? `<span class="title">${name}</span>` : ""}</div>`;
 }
 
 function toolbar(opts = {}) {

@@ -7592,6 +7592,60 @@ fn start_pictures() {
     h.render().unwrap().save(out.join("start.png")).unwrap();
 }
 
+/// ryucad 59.A's visual review: the Export dialog and the start window in
+/// every look, light and dark, and Annotate in Studio, whose accent is
+/// nearest Annotate's colour; into `RYUCAD_REVIEW_DIR`. The window itself
+/// in every look is `looks.rs`'s.
+#[test]
+#[ignore = "review pictures: RYUCAD_REVIEW_DIR=<dir>"]
+fn looks_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUCAD_REVIEW_DIR").expect("RYUCAD_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = Project::named("bracket-demo").with_part();
+    let picture = |h: &mut Harness<'static, App>, name: &str| {
+        h.event(egui::Event::PointerGone);
+        h.run_steps(5);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+    };
+    for look in ["drafting", "graphite", "studio"] {
+        for theme in ["light", "dark"] {
+            p.ok(&["config", "set", "ui.style", look]);
+            p.ok(&["config", "set", "ui.theme", theme]);
+            let mut h = window(&p);
+            frames(&mut h, |a| {
+                loaded(a) && a.opened().ws.session.settings.text("ui.style", "") == look
+            });
+            menu(&mut h, "File", "Export…");
+            shown(&mut h, "Save as");
+            picture(&mut h, &format!("export-{look}-{theme}"));
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            if look == "studio" {
+                h.state_mut()
+                    .opened_mut()
+                    .ws
+                    .set_mode(ryucad_app::core::modes::Mode::Annotate);
+                h.run_steps(3);
+                frames(&mut h, |a| a.opened().ws.idle());
+                picture(&mut h, &format!("annotate-{look}-{theme}"));
+            }
+            menu(&mut h, "File", "Close");
+            frames(&mut h, |a| {
+                matches!(a.screen, ryucad_app::ui::app::Screen::Start(_))
+            });
+            picture(&mut h, &format!("start-{look}-{theme}"));
+        }
+    }
+    p.ok(&["config", "set", "ui.style", "drafting"]);
+    p.ok(&["config", "set", "ui.theme", "system"]);
+}
+
 /// The project `with_part` makes, with a datum plane `d1` 3 mm above the
 /// origin's xy plane (through the box, past its sides), and the window
 /// open on it once it is drawn.

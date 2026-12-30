@@ -405,3 +405,15 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
   - motion playing: 0.58 / 2.40 ms at 5% of a core; with the pointer moving 0.72 / 1.38 ms at 6%.
   - #1514's repro, after three rebuilds, 2 minutes: 0.71 / 2.82 ms at 6% of a core.
   - The real window on cox-worker-3's desktop (60 frames a second while playing scenario 6's motion): main 9% of a core, 44.D 5%; #1515 measured 246% on Windows on 0.12.0-pre.1, before 44.B and 44.C.
+
+## Colours, band and buttons (decided in ryucad 59.A, design 1835)
+
+- **Each colour has one job.** `Palette::accent`, the look's first colour, marks parts, what is chosen or changed, and the main button. `Palette::tool`, its second, is button outlines, links and toolbar icons, and in 59.B sketches, planes, mates and tools. Red, amber and green stay status. There is no `info` colour.
+- **A look is two colours, a band and greys** (`style::Pair` over `Greys`), mixed by one function. Graphite is `0b75ac` and `4a5a70`, Studio `0b7a75` and `3557f0`. Drafting and high contrast are written out. `app.css` holds the results, which the palette test reads.
+- **A dark colour on the row under the pointer.** `hover` carries normal text only: weak text and `tool` can fall under 4.5:1 there, so a pointed row's weak text turns to `text` and a pointed button's to `strip_text`.
+- **Buttons** are `ryu_app::buttons`, a `StyleProvider<ButtonStyle>` that `style::apply` registers. It needs egui's `experimental` feature, which adds no dependency. egui's classes and the ui stack say what is drawn, so fields, lists that drop down, rows, chosen rows and menu items keep their own look. `buttons::main(enabled, title)` is the solid one, at most one a group, and an ordinary button while disabled. Don't set a button's fill by hand, except a mark over the model, which also sets `Stroke::NONE`.
+- **The band** (`ryu_app::band`) holds the app's name, the menus and what is open (`Opened::open_name`, which the window's title should share). The text at the right is cut short in a narrow window; the menus never are.
+- **Tabs** (`ryu_app::tabs`) are one drawing for the three apps: a line in `accent` over the open one, and bold text. A tab is as wide as its bold text whether open or not.
+- **Bold** is Inter's own weight (`fonts::bold`): egui's `strong()` only changes the colour.
+- **Under-defined** is no fault: a dashed ring and `2 free` after the sketch's name, in grey (`Badge::label`; the row's text has the words too, and leaves them out where it is painted). Searching for `under` still finds it. Sketch lines in the model stay blue.
+- **The Annotate bar** keeps its teal, which is close to Studio's `accent` (4.9 to 7.8 apart in light, where our rule is 10). Its icon, `Annotating:` and the frame say what it is; never lean on the colour alone.
