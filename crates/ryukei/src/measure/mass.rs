@@ -1010,9 +1010,13 @@ mod tests {
     /// each is sized by holds the whole of it, faces and all, sampled
     /// finely, and is at most twice as large as that; and its volume's
     /// bound is under a fiftieth, where it was up to many times the volume.
+    /// A debug build takes one radius: each is ten seconds there.
     #[test]
     fn a_gently_curved_body_is_sized_by_itself() {
         for (k, r) in [0.2, 0.7, 5.0, 33.0, 200.0].into_iter().enumerate() {
+            if cfg!(debug_assertions) && r != 5.0 {
+                continue;
+            }
             let down = Rigid::translation(Vector3::new(0.0, 0.0, -r));
             let curved = [
                 primitive::cylinder(OpKey(1), r, 0.2, &Rigid::IDENTITY),
