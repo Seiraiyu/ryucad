@@ -230,7 +230,7 @@ fn a_crossed_hole_is_one_hole_and_a_slanted_end_counts_whole() {
         "p",
         json!({"type": "cylinder", "id": "x", "operation": "cut", "targets": ["b"],
         "params": {"radius": 4, "height": 40},
-        "placement": {"origin": [30, 40, 15], "z": [1, 0, 0]}}),
+        "placement": {"origin": [30, 40, 15], "z": [0, -1, 0]}}),
     );
     let h = holes(&mut s, "p");
     assert!(h.unsure.is_empty(), "{h:?}");
