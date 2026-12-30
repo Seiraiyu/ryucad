@@ -66,6 +66,9 @@ jobs:
           git checkout 9b0b4ab94 -- crates/ryucad-app/src
           old=$(one); cp "$old" "$(dirname "$old")/zz_main"
           echo "BIN=$(realpath "$(dirname "$old")")" >> "$GITHUB_ENV"
+          rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
+          target/release/ryucad version
+          echo RYUCAD_TEST_PREBUILT=1 >> "$GITHUB_ENV"
       - name: Runs
         run: |
           export ZZ_DIR=/tmp/zz ZZ_MADE=/tmp/zz-made.txt
