@@ -54,8 +54,14 @@ fn cube(s: &mut Session) {
     );
 }
 
+/// What the hole rules say: a turned part is held to no others.
 fn check(s: &mut Session, part: &str) -> Value {
-    must(s, "mfg.check", json!({"part": part, "process": "cnc"}))
+    let ask = json!({"part": part, "process": "cnc", "method": "turned"});
+    let mut v = must(s, "mfg.check", ask);
+    let rules = v["rules"].as_array_mut().unwrap();
+    rules.retain(|r| r["why"].is_null());
+    assert_eq!(rules.len(), 3);
+    v
 }
 
 /// The thread rule's row says how many walls it couldn't tell of.

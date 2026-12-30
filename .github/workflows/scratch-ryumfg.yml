@@ -1,0 +1,44 @@
+name: scratch ryumfg 1b make
+on:
+  push:
+    branches: [scratch/ryumfg-1b-make]
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy -p ryumfg -p ryucad --all-targets -- -D warnings 2>&1 | tail -250
+        shell: bash -o pipefail {0}
+      - if: always()
+        run: cargo test -p ryumfg --no-fail-fast 2>&1 | tail -150
+        shell: bash -o pipefail {0}
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p ryucad
+      - run: |
+          c=crates/ryucad/tests/corpus
+          GIT_CEILING_DIRECTORIES=/tmp python3 -I -B $c/mfg_parts.py $PWD/target/release/ryucad /tmp/made/mfg-parts
+          rm -rf $c/mfg-parts && cp -r /tmp/made/mfg-parts $c/mfg-parts
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test mfg_corners --test mfg 2>&1 | cut -c1-2000 | tail -200
+        shell: bash -o pipefail {0}
+      - if: always()
+        run: RYUCAD_BARS=1 cargo test -p ryucad --release --test mfg_bar -- --nocapture 2>&1 | tail -20
+      - if: always()
+        run: UPDATE_MANIFEST=1 cargo test -p ryucad --release --test corpus the_committed 2>&1 | tail -20
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test corpus -- --nocapture seeded turns_over housings 2>&1 | cut -c1-3000 | tail -120
+        shell: bash -o pipefail {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: corpus
+          path: |
+            crates/ryucad/tests/corpus/mfg-parts
+            crates/ryucad/tests/corpus/manifest.json

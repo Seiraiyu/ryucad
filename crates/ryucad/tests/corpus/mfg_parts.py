@@ -1,4 +1,4 @@
-"""Parts with known manufacturing faults (ryumfg 0.A, design 1809): six
+"""Parts with known manufacturing faults (ryumfg 0.A, design 1809): eight
 pairs, each `-bad` part with a `-good` twin of the same features at sizes
 a shop would take. `mfg-parts.truth.json` beside this script records what
 each twin measures, by arithmetic from the sizes here. Through ryucad's
@@ -134,6 +134,51 @@ def wall(p, part, rib, pin, wedge):
     p.add(b, "chamfer", "rim", d="0.5 mm", edge=rim)
 
 
+def corners(p, part, window, shut, stepped, floored):
+    """The radii of a through opening's corners, of a pocket's a step cuts
+    across and of one's whose floor is rounded too. `shut` is a cavity's
+    height: 14 leaves a lid on it, 22 opens it to the top."""
+    b = p.part(part)
+    p.add(b, "box", "body", {"x": 100, "y": 60, "z": 30})
+    pocket(p, b, "window", (6, 6, -1), (28, 20, 31), window)
+    pocket(p, b, "shut", (36, 6, 8), (54, 20, 8 + shut), 5 if shut > 14 else 0)
+    pocket(p, b, "stepped", (62, 6, 10), (86, 30, 30), stepped)
+    box_cut(p, b, "step", (74, -1, 22), (101, 61, 31))
+    pocket(p, b, "floored", (34, 32, 15), (54, 54, 30), floored)
+    floor = p.edges(b, "body", lambda e: e["curve"]["type"] in ("line", "circle")
+                    and on_floor(e["curve"], (34, 32, 15), (54, 54)))
+    p.add(b, "fillet", "floor", radius="0.5 mm", edge=floor)
+    # What has no corner: a hole into a hole, a boss, a slot open at both
+    # ends.
+    p.add(b, "cylinder", "down", {"radius": 3, "height": 32}, ((14, 45, -1), Z, X), operation="cut")
+    p.add(b, "cylinder", "across", {"radius": 3, "height": 20}, ((-1, 45, 15), X, Y),
+          operation="cut")
+    p.add(b, "box", "boss", {"x": 8, "y": 8, "z": 5}, ((62, 44, 30), Z, X), operation="join")
+    box_cut(p, b, "open", (90, -1, 14), (96, 61, 23))
+
+
+def on_floor(curve, low, high):
+    """Whether a floor's edge, or the arc at its corner, is at `low`'s
+    height between `low` and `high`."""
+    at = (curve["origin"] if curve["type"] == "line" else curve["frame"]["origin"])
+    x, y, z = (c * 1e3 for c in at)
+    flat = curve["type"] == "circle" or abs(curve["dir"][2]) < 1e-9
+    return (flat and abs(z - low[2]) < 1e-6
+            and low[0] - 1e-6 <= x <= high[0] + 1e-6 and low[1] - 1e-6 <= y <= high[1] + 1e-6)
+
+
+def limits(p, part, shallow, deep, past, slot, wide):
+    """Corners and slots at the generic limits and a micrometre to either
+    side: 1.5875 mm at 5 deep, 4 mm at 20 deep, and slots of 3.175 mm."""
+    b = p.part(part)
+    p.add(b, "box", "body", {"x": 100, "y": 60, "z": 30})
+    pocket(p, b, "shallow", (6, 6, 25), (26, 20, 30), shallow)
+    pocket(p, b, "deep", (34, 6, 10), (54, 20, 30), deep)
+    pocket(p, b, "past", (62, 6, 10), (86, 20, 30), past)
+    box_cut(p, b, "slot", (-1, 30, 22), (101, 30 + slot, 31))
+    box_cut(p, b, "wide", (-1, 44, 22), (101, 44 + wide, 31))
+
+
 def printed(p, part, overhang, vent):
     b = p.part(part)
     rise = 10 * math.tan(math.radians(overhang))
@@ -162,6 +207,10 @@ def build(p):
     reach(p, "reach-good", False, 8, 2)
     wall(p, "wall-bad", 0.4, 0.6, [(0, 0), (12, 0), (12, 12 * math.tan(math.radians(10)))])
     wall(p, "wall-good", 2, 4, [(0, 0), (4, 0), (2, 2 * math.sqrt(3))])
+    corners(p, "corners-bad", 1.5, 14, 2, 2)
+    corners(p, "corners-good", 6, 22, 4, 3)
+    limits(p, "limits-bad", 1.5865, 3.999, 3.5, 3.174, 3)
+    limits(p, "limits-good", 1.5875, 4, 4.001, 3.175, 3.176)
     printed(p, "print-bad", 30, False)
     printed(p, "print-good", 60, True)
 

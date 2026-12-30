@@ -1,0 +1,26 @@
+//! What the slot rule is told of a part: each narrow gap between its faces,
+//! and each that couldn't be measured.
+
+use crate::hole::Unsure;
+use ryukei::interval::Interval;
+use std::collections::BTreeMap;
+
+/// Faces of one body that face each other across less than was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gap {
+    pub features: Vec<String>,
+    /// Both sides' faces.
+    pub members: Vec<String>,
+    /// Halfway across, where it is narrowest.
+    pub at: [f64; 3],
+    pub width: Interval,
+}
+
+/// A part's narrow gaps.
+#[derive(Clone, Debug, Default)]
+pub struct Gaps {
+    pub gaps: Vec<Gap>,
+    pub unsure: Vec<Unsure>,
+    /// Narrow places that aren't slots, by why, with how many.
+    pub passed: BTreeMap<&'static str, usize>,
+}

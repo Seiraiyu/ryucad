@@ -618,6 +618,8 @@ fn judged(row: &Value) -> Option<(&str, String, Option<&str>)> {
         "drill_diameter" => ("mfg_drill_diameter", "diameter_m".into(), None),
         "hole_depth_ratio" => ("mfg_hole_depth", "depth_m".into(), Some("diameter_m")),
         "thread_depth" => ("mfg_thread_depth", what(row), None),
+        "inner_corner_radius" => ("mfg_inner_corner_radius", "radius_m".into(), None),
+        "slot_width" => ("mfg_slot_width", "width_m".into(), None),
         _ => return None,
     })
 }
@@ -640,9 +642,13 @@ fn the_seeded_faults_are_found_at_their_values_and_no_others() {
         let v = call(
             &mut s,
             "mfg.check",
-            json!({"part": part, "process": process}),
-        )
-        .unwrap();
+            match process {
+                "cnc" => json!({"part": part, "process": process, "method": "milled"}),
+                _ => json!({"part": part, "process": process}),
+            },
+        );
+        // A corner no tool can make is an error: the report is its details.
+        let v = v.unwrap_or_else(|e| e.details);
         let mut faults: Vec<&Value> = v["findings"]
             .as_array()
             .unwrap()
@@ -653,26 +659,121 @@ fn the_seeded_faults_are_found_at_their_values_and_no_others() {
             let Some((code, key, over)) = judged(r).filter(|_| process == "cnc") else {
                 continue;
             };
-            let at = faults.iter().position(|f| {
-                f["code"] == code
-                    && f["features"] == json!([r["feature"]])
-                    && f["measured"].get(&key).is_some()
-            });
-            assert_eq!(at.is_some(), r["fault"] == true, "{part}: {r}: {v}");
-            let Some(at) = at else { continue };
-            let m = &faults.remove(at)["measured"];
-            let mm = |k: &str| m[k].as_f64().unwrap() * 1e3;
-            // A ratio's value is its depth over its diameter.
-            let want = r["value"].as_f64().unwrap() * over.map_or(1.0, mm);
-            assert!((mm(&key) - want).abs() < 1e-3, "{part}: {r}: {m}");
-            assert!(m.get(key.replace("_m", "_bounds_m")).is_none(), "{m}");
-            found += 1;
+            // A place's features take in what it lies against, so a rounded
+            // corner names its pocket and its fillet.
+            let is = |f: &&Value| {
+                let of = f["features"].as_array().unwrap();
+                f["code"] == code && of.contains(&r["feature"]) && f["measured"].get(&key).is_some()
+            };
+            let (own, rest): (Vec<&Value>, Vec<&Value>) = faults.into_iter().partition(is);
+            faults = rest;
+            assert_eq!(!own.is_empty(), r["fault"] == true, "{part}: {r}: {v}");
+            for f in &own {
+                let m = &f["measured"];
+                let mm = |k: &str| m[k].as_f64().unwrap() * 1e3;
+                // A ratio's value is its depth over its diameter.
+                let want = r["value"].as_f64().unwrap() * over.map_or(1.0, mm);
+                assert!((mm(&key) - want).abs() < 1e-4, "{part}: {r}: {m}");
+                assert!(m.get(key.replace("_m", "_bounds_m")).is_none(), "{m}");
+            }
+            found += usize::from(!own.is_empty());
         }
         assert!(faults.is_empty(), "{part}: {faults:?}");
         let sure = process != "cnc" || v["cannot_say"] == 0;
         assert!(sure, "{part}: {v}");
     }
-    assert_eq!(found, 6);
+    assert_eq!(found, 6 + 1 + 3 + 4 + 5);
+}
+
+/// The rules' answers for each place of `part`, clear ones too, against
+/// `profile`: where it is, how wide or round, and its verdict.
+fn places(
+    s: &mut Session,
+    part: &str,
+    rule: &str,
+    profile: &str,
+) -> Vec<(f64, [f64; 3], ryumfg::Verdict)> {
+    let profile = ryucad::mfg::profile::resolve(profile).unwrap();
+    let limits = ryucad::mfg::request::limits(&profile, "cnc", rule);
+    let slot = (rule == "slot_width").then(|| ryumfg::widest_slot(&limits).unwrap());
+    let part = ryucad::doc::id::Id::parse(part, "part").unwrap();
+    let facts = ryucad::mfg::facts::measure(s, &part, slot).unwrap();
+    let r = ryumfg::rules("cnc")
+        .iter()
+        .find(|r| r.name == rule)
+        .unwrap();
+    (r.run)(&facts, &limits)
+        .raws
+        .iter()
+        .map(|r| {
+            let size = r.measured.first().map_or(f64::NAN, |m| m.1.lo());
+            (size, r.at.unwrap_or([f64::NAN; 3]), r.verdict)
+        })
+        .collect()
+}
+
+/// Every seeded part through STEP: each corner and each slot is still
+/// there, and what was clear is no fault, nor a fault clear.
+#[test]
+fn the_seeded_parts_through_step_get_no_contrary_verdict() {
+    use ryumfg::Verdict::CannotSay;
+    let mut s = Session::open(&corpus().join("mfg-parts")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut back = Session::open(dir.path()).unwrap();
+    let parts: Vec<String> = s.project().parts.keys().map(|p| p.to_string()).collect();
+    let (mut seen, mut lost) = (0, 0);
+    for part in &parts {
+        let file = dir.path().join(format!("{part}.step"));
+        call(&mut s, "export", json!({"part": part, "out": file})).unwrap();
+        let ask = json!({"path": file, "part": part, "solid": true});
+        call(&mut back, "import", ask).unwrap();
+        for rule in ["inner_corner_radius", "slot_width"] {
+            for profile in ["generic", "jlccnc"] {
+                let was = places(&mut s, part, rule, profile);
+                let mut now = places(&mut back, part, rule, profile);
+                assert_eq!(was.len(), now.len(), "{part} {rule}: {was:?} {now:?}");
+                for (size, at, verdict) in was {
+                    let off = |n: &(f64, [f64; 3], _)| {
+                        (0..3).map(|k| (n.1[k] - at[k]).abs()).fold(0.0, f64::max)
+                    };
+                    // Sides that run alongside are as near anywhere along
+                    // them, so a slot is told by its width.
+                    let same = |n: &(f64, [f64; 3], _)| {
+                        (n.0 - size).abs() < 1e-7 && (rule == "slot_width" || off(n) < 1e-6)
+                    };
+                    let k = now.iter().position(same);
+                    let k = k.unwrap_or_else(|| panic!("{part} {rule}: {size} at {at:?}: {now:?}"));
+                    let is = now.remove(k).2;
+                    assert!(is == verdict || is == CannotSay, "{part} {rule} at {at:?}");
+                    seen += 1;
+                    lost += usize::from(is != verdict);
+                }
+            }
+        }
+    }
+    println!("{seen} answers, {lost} can't be said after STEP");
+    assert!(seen > 40, "{seen}");
+}
+
+/// The gearbox housing is sharp in every corner of its cavity, and a
+/// turned part is held to no slot.
+#[test]
+fn a_real_housings_sharp_corners_are_found() {
+    let ask = |part: &str, method: &str| json!({"part": part, "process": "cnc", "method": method});
+    let mut s = Session::open(&corpus().join("gearbox")).unwrap();
+    let v = call(&mut s, "mfg.check", ask("housing", "milled")).unwrap_or_else(|e| e.details);
+    let found = v["findings"].as_array().unwrap();
+    let sharp = found
+        .iter()
+        .filter(|f| f["code"] == "mfg_inner_corner_radius");
+    let sharp: Vec<_> = sharp.filter(|f| f["measured"]["radius_m"] == 0.0).collect();
+    assert!(!sharp.is_empty(), "{v}");
+    let mut s = Session::open(&corpus().join("radial-engine")).unwrap();
+    let v = call(&mut s, "mfg.check", ask("cyl-1", "turned")).unwrap();
+    let rows = v["rules"].as_array().unwrap();
+    let slot = rows.iter().find(|r| r["rule"] == "slot_width").unwrap();
+    assert_eq!(slot["verdict"], "not_applicable");
 }
 
 /// The same parts through STEP, where no hole says what made it: what was
