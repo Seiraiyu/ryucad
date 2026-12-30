@@ -230,6 +230,9 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
                 switch |= r.clicked();
             }
             crate::ui::feedback::waiting(ui, ws);
+            if ws.model.xray {
+                ui.weak("X-ray");
+            }
             if crate::ui::platform::software() {
                 ui.weak("Software rendering");
             }
