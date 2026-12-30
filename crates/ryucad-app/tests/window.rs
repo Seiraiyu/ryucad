@@ -11214,6 +11214,47 @@ fn in_x_ray_clicking_again_goes_on_to_the_next_part() {
     assert_eq!([row(), row(), row()], ["peg", "case", "peg"]);
 }
 
+/// After a click, Tab hides what it took and the pointer, at rest, finds
+/// the next part, which Tab hides in turn: in X-ray too, where the click
+/// could be followed by another (#2527).
+#[test]
+fn after_a_click_tab_goes_on_through_the_parts() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    for xray in [false, true] {
+        let (_p, mut h) = case_and_peg();
+        let middle = h.state().opened().view.rect.center();
+        h.event(egui::Event::PointerMoved(middle));
+        viewport_pixels(&mut h);
+        if xray {
+            hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().opened().ws.model.xray, xray);
+        click(&h, middle);
+        h.run_steps(3);
+        frames(&mut h, |a| a.opened().ws.idle());
+        let order = if xray {
+            ["peg", "case"]
+        } else {
+            ["case", "peg"]
+        };
+        let hovered = |h: &Harness<'static, App>| {
+            let hover = h.state().opened().view.hover.as_ref();
+            hover.map(|x| x.feature.trim_end_matches("/body").to_owned())
+        };
+        for next in [Some(order[0]), Some(order[1]), None] {
+            assert_eq!(hovered(&h).as_deref(), next, "X-ray {xray}");
+            hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+            h.run_steps(5);
+            frames(&mut h, |a| a.opened().ws.idle());
+            h.run_steps(5);
+        }
+    }
+}
+
 /// Design 1838: an exploded see-through part is glass where the explode
 /// puts it, and the pointer finds it there.
 #[test]

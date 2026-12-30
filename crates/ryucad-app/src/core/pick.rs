@@ -1813,6 +1813,11 @@ impl Picker {
             .or_else(|| self.pick_among(pr, size, px, filter, Among::Every))
     }
 
+    /// Whether it picks from `body`: one hidden or gone it doesn't.
+    pub fn has(&self, body: &BodyKey) -> bool {
+        self.by_key.contains_key(body)
+    }
+
     /// What a pick takes of `body` alone, as if no other were there: a
     /// click again where the last one was ([`Picker::under`]).
     pub fn pick_body(

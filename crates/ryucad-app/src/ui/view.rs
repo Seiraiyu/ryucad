@@ -1766,7 +1766,8 @@ impl View {
     }
 
     /// The body a click again came to, while the pointer rests where that
-    /// click was, the view hasn't moved and what it took is still selected.
+    /// click was, the view hasn't moved and what it took is still selected
+    /// and shown.
     fn stepped(&mut self, ws: &Workspace, px: [f64; 2], size: [f64; 2]) -> Option<BodyKey> {
         let mine = ws.myself().map_or(&[][..], |me| &me.selection);
         let (chosen, filter, camera) = (&self.chosen, self.filter, &self.nav.camera);
@@ -1781,7 +1782,12 @@ impl View {
                 }
         };
         self.step = self.step.take().filter(still);
-        self.step.as_ref().map(|s| s.under[s.now].clone())
+        let at = (self.step.as_ref()).map(|s| s.under[s.now].clone());
+        let at = at.filter(|b| self.picker(ws).has(b));
+        if at.is_none() {
+            self.step = None;
+        }
+        at
     }
 
     /// A plain click in X-ray at `px`: the hover's body, or where the last
