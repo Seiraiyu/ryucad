@@ -2014,6 +2014,12 @@ pub(crate) fn boolean_error(
             vec![face(a), face(b)],
             None,
         ),
+        ryukei::Error::InvalidBoolean(BooleanError::AtConeTip { cone, other, at }) => (
+            "a tool cuts a cone exactly through its tip, and what is left of the cone can't be meshed"
+                .to_owned(),
+            vec![face(cone), face(other)],
+            Some([at.x, at.y, at.z]),
+        ),
         ryukei::Error::InvalidBoolean(BooleanError::NonManifold { at, faces }) => (
             "the result would touch itself along an edge or at a point".to_owned(),
             faces.iter().map(face).collect(),
@@ -2045,6 +2051,12 @@ pub(crate) fn boolean_error(
     }
     if let Some(at) = at {
         err = err.with("at", at);
+    }
+    if let ryukei::Error::InvalidBoolean(BooleanError::AtConeTip { .. }) = &e {
+        err = err.with("reason", "at_cone_tip").with(
+            "hint",
+"the cut runs through the cone's tip at `at`: move the tool a little (0.001 mm is enough) so that the tip stays outside it",
+        );
     }
     if let ryukei::Error::InvalidBoolean(BooleanError::ToolDoesNotDivide { .. }) = &e {
         err = err.with("reason", "tool_does_not_divide").with(

@@ -104,6 +104,7 @@ fn counted(e: &Error) -> bool {
         e,
         Error::InvalidBoolean(
             BooleanError::Uncertain { .. }
+                | BooleanError::AtConeTip { .. }
                 | BooleanError::Unsupported { .. }
                 | BooleanError::NonManifold { .. }
         )

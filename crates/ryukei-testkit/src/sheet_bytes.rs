@@ -66,6 +66,7 @@ pub fn sheet(data: &[u8]) -> Option<(Vec<Body>, f64)> {
             | Error::BudgetExceeded { .. }
             | Error::InvalidBoolean(
                 BooleanError::Uncertain { .. }
+                | BooleanError::AtConeTip { .. }
                 | BooleanError::Unsupported { .. }
                 | BooleanError::NonManifold { .. }
                 | BooleanError::ToolDoesNotDivide { .. },

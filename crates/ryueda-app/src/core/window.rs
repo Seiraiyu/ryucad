@@ -457,6 +457,8 @@ pub struct Window {
     /// The Rules tile was asked for: the app opens it
     /// ([`Window::take_open_rules`]).
     open_rules: bool,
+    /// The Lint rules tile was asked for ([`Window::take_open_lint_rules`]).
+    open_lint_rules: bool,
     /// When the Rules tile's edits are dry-run: 300 ms after the last.
     rules_due: Option<Instant>,
     /// When the Lint page's weights are dry-run, and with what.
@@ -649,6 +651,7 @@ impl Window {
             open_comments: false,
             rules: Default::default(),
             open_rules: false,
+            open_lint_rules: false,
             rules_due: None,
             lint_due: None,
             stackup: Default::default(),
@@ -907,6 +910,11 @@ impl Window {
     pub fn show_rule_of(&mut self, f: &crate::core::board::Finding) {
         use crate::core::rules::Node;
         let Some(r) = &f.rule else { return };
+        // A lint rule's (ryueda 16.I), a mandatory one's too.
+        if matches!(f.code.as_str(), "lint_rule" | "lint_mandatory") {
+            self.open_lint_rules = true;
+            return;
+        }
         let source = r["source"].as_str().or(r.as_str()).unwrap_or_default();
         let node = match (r["id"].as_str(), source.split_once(':')) {
             (Some(id), _) => Node::Scoped(id.to_owned()),
@@ -1019,6 +1027,11 @@ impl Window {
     /// Whether the Rules tile was asked for since the last call.
     pub fn take_open_rules(&mut self) -> bool {
         std::mem::take(&mut self.open_rules)
+    }
+
+    /// Whether the Lint rules tile was asked for since the last call.
+    pub fn take_open_lint_rules(&mut self) -> bool {
+        std::mem::take(&mut self.open_lint_rules)
     }
 
     fn ask_rules(&mut self) {
@@ -4912,6 +4925,13 @@ pub(crate) mod tests {
             Some(crate::core::rules::Node::Scoped("u1".into()))
         );
         assert!(w.take_open_rules());
+        // A lint rule's opens the tile that lists them.
+        w.show_rule_of(&crate::core::board::Finding {
+            code: "lint_mandatory".into(),
+            rule: Some(json!("project:passives")),
+            ..f.clone()
+        });
+        assert!(w.take_open_lint_rules() && !w.take_open_rules());
         let g = crate::core::board::Finding {
             rule: Some(json!("class:power")),
             ..f.clone()

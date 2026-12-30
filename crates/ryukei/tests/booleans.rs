@@ -1237,6 +1237,53 @@ fn a_box_cornered_on_a_cones_axis_cuts_a_quarter() {
     }
 }
 
+/// A needle's face takes many triangles at a display's quality, 142,506 at
+/// 300 times, and is no face that can't be meshed (#2311).
+#[test]
+fn a_box_cornered_on_a_needles_axis_cuts_a_quarter() {
+    for (r, ratio) in [
+        (0.01, 270.0),
+        (0.01, 300.0),
+        (0.01, 1000.0),
+        (0.001, 3000.0),
+    ] {
+        let h = r * ratio;
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let cut = quarter(BooleanOp::Subtract, &cone, 0.0, &Rigid::IDENTITY, h)
+            .unwrap_or_else(|e| panic!("{ratio} times: {e}"));
+        assert_eq!(check(&cut), [], "{ratio} times");
+    }
+}
+
+/// Nor is a cone's face with 1,604 holes cut in half through the tip.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build")]
+fn a_cone_full_of_holes_is_cut_through_its_tip() {
+    let cone = primitive::cone(OpKey(1), 0.05, 0.05, &at(0.0, 0.0, -0.05))
+        .unwrap()
+        .0;
+    let pitch = 0.045 / 32.0;
+    let pin = primitive::cylinder(OpKey(2), 0.3 * pitch, 0.2, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let holes: Vec<(&Body, Rigid)> = (-32..=32)
+        .flat_map(|i| (0..=32).map(move |j| (f64::from(i) * pitch, (f64::from(j) + 0.5) * pitch)))
+        .filter(|(x, y)| x * x + y * y < 0.045 * 0.045)
+        .map(|(x, y)| (&pin, at(x, y, -0.1)))
+        .collect();
+    assert_eq!(holes.len(), 1604);
+    let holed = run(BooleanOp::Subtract, &cone, &holes);
+    let block = primitive::block(OpKey(3), 0.5, 0.5, 0.4, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let half = run(
+        BooleanOp::Subtract,
+        &holed,
+        &[(&block, at(-0.25, -0.5, -0.2))],
+    );
+    assert_eq!(half.faces().count(), 1607);
+}
+
 /// The same for three radii and twelve heights, each also moved and
 /// turned as a whole. Every body is cut at 0° and at a few of the other
 /// steps of five degrees, spread so that the low cones between them, and
@@ -1504,6 +1551,74 @@ fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
         assert!((one - both).abs() <= 1e-6 * one, "{op:?}: {one} {both}");
     }
     run(BooleanOp::Unite, &tools);
+}
+
+/// A long box with an edge on a slim cone's axis cuts it through the tip
+/// (#2311). What is given meshes at a display's quality, in no more
+/// triangles than its size asks (it took up to two million); what can't be
+/// meshed is refused at the tip, by the faces that meet there; and the
+/// same box a hair farther out, the tip outside it, builds.
+#[test]
+fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
+    let quality = |b: &Body| {
+        let size = b
+            .faces()
+            .map(|f| ryukei::intersect::face_box(b, f))
+            .reduce(|x, y| x.union(&y))
+            .unwrap();
+        MeshParams::new((size.max() - size.min()).length() * 5e-4, PI / 12.0)
+    };
+    let (mut built, mut refused, mut touching) = (0, 0, 0);
+    for (r, h, half, turn) in [
+        (0.0041, 0.2202, 1.0, 60.7_f64),
+        (0.0064, 0.3045, 1.0, 180.7),
+        (0.0064, 0.3045, 0.51, 90.7),
+        (0.0025, 0.1, 2.0, 315.0),
+        (0.002, 0.05, 2.0, 300.0),
+    ] {
+        let cone = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h))
+            .unwrap()
+            .0;
+        let block = primitive::block(OpKey(2), 0.5, 0.5, 2.0 * half, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+            for off in [0.0, 1e-6] {
+                let place = Rigid::rotation(UnitVector3::Z, turn.to_radians())
+                    .then_after(&at(off, off, -half));
+                let tool = Tool {
+                    key: ToolKey(1),
+                    body: &block,
+                    place,
+                };
+                let what = format!("r {r} h {h} half {half} turn {turn} {op:?} off {off:e}");
+                match boolean(OpKey(9), op, &cone, &[tool]) {
+                    Ok((b, _)) => {
+                        let m = tessellate(&b, &quality(&b)).unwrap();
+                        assert_eq!(m.faults, [], "{what}");
+                        assert!(m.triangles.len() < 50_000, "{what}: {}", m.triangles.len());
+                        built += 1;
+                    }
+                    Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::AtConeTip {
+                        cone: c,
+                        other,
+                        at,
+                    })) => {
+                        assert_eq!(off, 0.0, "{what}");
+                        assert!(cone.by_name(c).is_some() && block.by_name(other).is_some());
+                        assert!(at.distance(Point3::ORIGIN) < 1e-9, "{what}: {at:?}");
+                        refused += 1;
+                    }
+                    // Refused before as now: pieces that would touch at the tip.
+                    Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::NonManifold {
+                        ..
+                    })) if off == 0.0 => touching += 1,
+                    Err(e) => panic!("{what}: {e:?}"),
+                }
+            }
+        }
+    }
+    assert_eq!((built, refused, touching), (14, 2, 4));
 }
 
 /// Small boxes at a cone's tip, whose cuts are within the touch rule's
