@@ -8,7 +8,7 @@
 use crate::doc::id::Id;
 use crate::error::Result;
 use crate::holes::Row;
-use crate::mfg::walls::{self, Fitted, Kind, Round, SAME, Wall};
+use crate::mfg::walls::{self, Fitted, Kind, Ring, Round, SAME, Wall};
 use crate::rebuild::Built;
 use crate::session::Session;
 use crate::solid::Solids;
@@ -113,6 +113,15 @@ struct At<'a> {
     boxes: OnceCell<Vec<(FaceId, Box3)>>,
 }
 
+/// A wall no rule alone takes for a hole's, or proves isn't one.
+struct Loose {
+    face: FaceId,
+    name: String,
+    why: Passed,
+    /// Points of it with its outward normals there.
+    seen: Vec<(Point3, Vector3)>,
+}
+
 /// Walls that touch, on one axis.
 struct Bore {
     walls: Vec<Wall>,
@@ -212,7 +221,8 @@ impl At<'_> {
             .collect();
         let mut bores = Vec::new();
         let mut open = Vec::new();
-        for walls in self.touching(self.candidates(&taken, solid, out)?) {
+        let mut loose = Vec::new();
+        for walls in self.touching(self.candidates(&taken, solid, &mut loose, out)?) {
             self.job.check()?;
             let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
             if !(walls[0].plain && self.trace(&faces, &walls[0]).closed) {
@@ -226,7 +236,8 @@ impl At<'_> {
                     .push(self.unsure(&walls, solid, "its wall can't be measured")),
             }
         }
-        self.opened(open, &bores, solid, out)?;
+        self.opened(open, &bores, solid, &mut loose, out)?;
+        self.rings(loose, solid, out)?;
         for (i, b) in bores.iter().enumerate() {
             let [lo, hi] = b.span;
             let own = positive(hi - lo);
@@ -267,6 +278,7 @@ impl At<'_> {
         groups: Vec<Vec<Wall>>,
         bores: &[Bore],
         solid: &Id,
+        loose: &mut Vec<Loose>,
         out: &mut Holes,
     ) -> Result<()> {
         let mut left: Vec<Option<Vec<Wall>>> = groups.into_iter().map(Some).collect();
@@ -290,7 +302,7 @@ impl At<'_> {
                     .any(|g| g[0].plain && bores.iter().any(|b| b.walls[0].coaxial(&g[0])))
             };
             if self.past_half(&line) && self.recess(&line) {
-                out.recesses += 1;
+                *out.counted.entry(Passed::Recess).or_default() += 1;
                 for g in line {
                     out.passed
                         .extend(self.names(&g).into_iter().map(|n| (n, Passed::Recess)));
@@ -317,10 +329,119 @@ impl At<'_> {
                     continue;
                 }
             }
-            for g in line {
-                out.passed
-                    .extend(self.names(&g).into_iter().map(|n| (n, Passed::HalfTurn)));
+            for w in line.into_iter().flatten() {
+                loose.push(Loose {
+                    face: w.face,
+                    seen: self.places(&w),
+                    name: w.name,
+                    why: Passed::HalfTurn,
+                });
             }
+        }
+        Ok(())
+    }
+
+    /// Points of a wall that is straight along its axis, with its outward
+    /// normals there: where it was sampled, or on its outline.
+    fn places(&self, w: &Wall) -> Vec<(Point3, Vector3)> {
+        if !w.seen.is_empty() {
+            let at = |s: &walls::Seen| (w.origin + s.way * s.off, s.normal);
+            return w.seen.iter().map(at).collect();
+        }
+        let to = |p: Point3| {
+            let d = w.at(w.along(p)) - p;
+            Some((p, d.normalize()?.get()))
+        };
+        self.outline(&[w.face]).into_iter().filter_map(to).collect()
+    }
+
+    /// Points on the edges of `faces`.
+    fn outline(&self, faces: &[FaceId]) -> Vec<Point3> {
+        let body = &self.b.body;
+        faces
+            .iter()
+            .flat_map(|f| body.face_loops(*f))
+            .flat_map(|l| body.loop_fins(l))
+            .flat_map(|x| self.points(x))
+            .collect()
+    }
+
+    /// No more than how far across `face` is; no end to one with no edges.
+    fn across(&self, face: FaceId) -> f64 {
+        let points = self.outline(&[face]);
+        let Some(first) = points.first() else {
+            return f64::INFINITY;
+        };
+        points
+            .iter()
+            .map(|p| (*p - *first).length())
+            .fold(0.0, f64::max)
+    }
+
+    /// The walls no rule alone settles, taken with those they touch: a
+    /// bore that isn't quite round may be one free-form face, or several,
+    /// or arcs of cylinders on different axes. A deep one that goes round
+    /// may be a hole; the rest are counted, unless they are as good as
+    /// flat.
+    fn rings(&self, loose: Vec<Loose>, solid: &Id, out: &mut Holes) -> Result<()> {
+        let index: BTreeMap<FaceId, usize> =
+            loose.iter().enumerate().map(|(i, l)| (l.face, i)).collect();
+        let axes: Vec<Vector3> = loose.iter().map(|l| walls::axis(&l.seen)).collect();
+        let mut left: Vec<Option<Loose>> = loose.into_iter().map(Some).collect();
+        // Those that turn say which way an opening runs.
+        let flat = |l: &Option<Loose>| l.as_ref().is_some_and(|l| l.why == Passed::Flat);
+        let mut order: Vec<usize> = (0..left.len()).collect();
+        order.sort_by_key(|i| flat(&left[*i]));
+        for i in order {
+            self.job.check()?;
+            let Some(first) = left[i].take() else {
+                continue;
+            };
+            let mut group = vec![first];
+            let mut next = 0;
+            while next < group.len() {
+                for f in crate::holes::neighbours(&self.b.body, group[next].face) {
+                    let Some(k) = index.get(&f) else { continue };
+                    let along = |l: &Loose| l.seen.iter().all(|(_, n)| n.dot(axes[i]).abs() < 0.5);
+                    if left[*k].as_ref().is_some_and(along) {
+                        group.extend(left[*k].take());
+                    }
+                }
+                next += 1;
+            }
+            let faces: Vec<FaceId> = group.iter().map(|l| l.face).collect();
+            let seen: Vec<(Point3, Vector3)> =
+                group.iter().flat_map(|l| &l.seen).copied().collect();
+            let has = |w| group.iter().any(|l| l.why == w);
+            let why = match walls::ring(&seen, &self.outline(&faces)) {
+                Ring::Outward => continue,
+                Ring::Deep(axis) => {
+                    let round = || Round {
+                        origin: self.middle(&faces),
+                        axis,
+                        radius: 0.0,
+                        plain: false,
+                        seen: Vec::new(),
+                    };
+                    let walls: Vec<Wall> = group
+                        .into_iter()
+                        .map(|l| wall(l.face, l.name, round()))
+                        .collect();
+                    let why = "a deep opening is nearly round, but on no one circle, so it may be a hole or not";
+                    out.unsure.push(self.unsure(&walls, solid, why));
+                    continue;
+                }
+                _ if has(Passed::Bent) => Passed::Bent,
+                Ring::Open => Passed::NotRound,
+                Ring::Part if group.iter().all(|l| l.why == Passed::Flat) => Passed::Flat,
+                Ring::Part => Passed::HalfTurn,
+            };
+            if why.said().is_some() {
+                *out.counted.entry(why).or_default() += 1;
+            }
+            let names = group.into_iter().map(|l| l.name);
+            out.passed
+                .extend(names.map(|n| (format!("{}/{n}", self.prefix), why)));
         }
         Ok(())
     }
@@ -518,8 +639,15 @@ impl At<'_> {
     }
 
     /// The inward curved faces that may be holes' walls, in the body's face
-    /// order; why each other one isn't goes to `out`.
-    fn candidates(&self, taken: &BTreeSet<&str>, solid: &Id, out: &mut Holes) -> Result<Vec<Wall>> {
+    /// order; why each other one isn't goes to `out`, and those that alone
+    /// aren't a hole's wall to `loose`.
+    fn candidates(
+        &self,
+        taken: &BTreeSet<&str>,
+        solid: &Id,
+        loose: &mut Vec<Loose>,
+        out: &mut Holes,
+    ) -> Result<Vec<Wall>> {
         let body = &self.b.body;
         let mut walls = Vec::new();
         let mut free: Vec<(FaceId, String)> = Vec::new();
@@ -532,7 +660,7 @@ impl At<'_> {
             let face = body.face(f).expect("a face of the body");
             let name = face.name.to_string();
             let surface = body.surface(face.surface).expect("a face has a surface");
-            match walls::kind(surface, face.sense) {
+            match walls::kind(surface, face.sense, || self.across(f)) {
                 Kind::Outward => {}
                 _ if taken.contains(name.as_str()) => {
                     put(f, name, Kind::Passed(Passed::Feature), out);
@@ -542,9 +670,19 @@ impl At<'_> {
             }
         }
         if !free.is_empty() {
-            let seen = self.sampled()?;
+            let mut seen = self.sampled()?;
             for (f, name) in free {
                 let why = match seen.get(&f).map(|s| walls::fitted(s)) {
+                    Some(Fitted::Is(Kind::Passed(why))) => {
+                        let seen = seen.remove(&f).unwrap_or_default();
+                        loose.push(Loose {
+                            face: f,
+                            name,
+                            why,
+                            seen,
+                        });
+                        continue;
+                    }
                     Some(Fitted::Is(k)) => {
                         put(f, name, k, out);
                         continue;

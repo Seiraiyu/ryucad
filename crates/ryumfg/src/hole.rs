@@ -2,6 +2,7 @@
 //! and each place that couldn't be.
 
 use ryukei::interval::Interval;
+use std::collections::BTreeMap;
 
 /// A hole's thread, as far as it is known.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,8 +63,9 @@ pub struct Unsure {
 }
 
 /// Why an inward curved wall isn't taken for a hole's. A wall that is none
-/// of these is a hole's or [`Unsure`], so no check says clear over one
-/// nobody looked at.
+/// of these is a hole's or [`Unsure`]. Only what is proven is let go
+/// without a word: for the rest a drill may have made the wall, so each
+/// rule says that it didn't judge it ([`Passed::said`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Passed {
     /// A hole feature made it, and its hole is judged by its size.
@@ -71,23 +73,53 @@ pub enum Passed {
     /// A cone of 60 degrees or more: a drill's point, a countersink or a
     /// chamfer.
     Point,
-    /// It isn't straight along any line: a ball, a ring, a fillet.
+    /// A ball, or a ring or a rolled fillet that bends too much over its
+    /// own length to be a drill's.
     NotStraight,
-    /// It hardly turns.
+    /// It and the walls like it that it touches turn by less than three
+    /// degrees.
     Flat,
+    /// A free-form wall that isn't straight along any line.
+    Bent,
     /// It and the walls on its axis fit in half a turn: a rounded corner,
     /// or a slot's end.
     HalfTurn,
     /// There is material between most of it and its axis: a curved slot's
     /// side, or the outer side of an engraved letter's bowl.
     Curved,
-    /// No circle holds more than half a turn of it, as one would a drilled
-    /// wall: a letter's side, or an oval pocket's.
+    /// With the walls it touches it goes more than half a turn round, but
+    /// no circle holds that much of it, as one would a drilled wall, and it
+    /// is shallower than it is wide or far from round: a letter's side, or
+    /// an oval pocket's.
     NotRound,
     /// A free-form round pocket, whole, with a flat floor and shallower
     /// than it is wide: an engraved dot, or the inside of a raised `o`. A
     /// drill leaves a point, and a bore cut open isn't whole.
     Recess,
+}
+
+impl Passed {
+    /// What each rule says of the walls let go for this reason; none where
+    /// it is proven that no drill's depth or size is in question.
+    pub fn said(self) -> Option<&'static str> {
+        match self {
+            Passed::Feature
+            | Passed::Point
+            | Passed::NotStraight
+            | Passed::Flat
+            | Passed::Curved => None,
+            Passed::HalfTurn => {
+                Some("a round wall of half a turn or less is taken for a corner or a slot's end")
+            }
+            Passed::NotRound => Some(
+                "an opening that is shallow or far from round, and on no one circle, isn't taken for a drilled hole",
+            ),
+            Passed::Bent => {
+                Some("a free-form wall that isn't straight isn't taken for a drilled hole's")
+            }
+            Passed::Recess => Some("a shallow round pocket with a flat floor isn't a drilled hole"),
+        }
+    }
 }
 
 /// A part's holes.
@@ -98,7 +130,7 @@ pub struct Holes {
     /// The inward curved walls that aren't holes', each with the rule that
     /// says so.
     pub passed: Vec<(String, Passed)>,
-    /// How many pockets were let go as [`Passed::Recess`]. They are round,
-    /// so every rule says it didn't judge them.
-    pub recesses: usize,
+    /// How many places were let go for each reason that isn't proof, walls
+    /// that touch taken as one.
+    pub counted: BTreeMap<Passed, usize>,
 }

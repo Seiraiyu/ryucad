@@ -2,8 +2,8 @@
 
 use ryukei::interval::Interval;
 use ryumfg::{
-    Bound, Entry, Hole, Holes, Level, Limit, Outcome, Plain, Thread, Unsure, Var, Verdict, fold,
-    rules,
+    Bound, Entry, Hole, Holes, Level, Limit, Outcome, Passed, Plain, Thread, Unsure, Var, Verdict,
+    fold, rules,
 };
 
 fn at(x: f64) -> Interval {
@@ -70,7 +70,7 @@ fn run_with(rule: &str, holes: &[Hole], limits: &[Entry]) -> Outcome {
         holes: holes.to_vec(),
         unsure: Vec::new(),
         passed: Vec::new(),
-        recesses: 0,
+        counted: Default::default(),
     };
     let rule = rules("cnc").iter().find(|r| r.name == rule).unwrap();
     (rule.run)(&part, limits)
@@ -206,7 +206,7 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
         holes: Vec::new(),
         unsure: vec![u(true), u(false)],
         passed: Vec::new(),
-        recesses: 0,
+        counted: Default::default(),
     };
     let said: Vec<usize> = rules("cnc")
         .iter()
@@ -224,9 +224,9 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
         o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 1,
         "{o:?}"
     );
-    // Every rule counts the pockets that aren't drilled holes.
+    // Every rule counts what was let go without proof, and only that.
     let dots = Holes {
-        recesses: 3,
+        counted: [(Passed::Curved, 5), (Passed::Recess, 3)].into(),
         ..Holes::default()
     };
     for r in rules("cnc") {

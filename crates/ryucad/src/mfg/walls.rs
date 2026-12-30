@@ -21,7 +21,11 @@ const ALONG: f64 = 1e-9;
 /// a font's own error of a circle, unless its bowls are drawn as circles.
 const ROUND: f64 = 2e-3;
 
-/// The same for a wall that isn't a plain cylinder, whose axis may be
+/// The furthest apart two sampled normals of one piece of a wall are,
+/// radians: three of the mesh's steps.
+const CLOSE: f64 = 0.3;
+
+/// The same as [`SAME`] for a wall that isn't a plain cylinder, whose axis may be
 /// fitted: over its radius, and between unit axes.
 const LOOSE: f64 = 1e-2;
 
@@ -125,7 +129,8 @@ pub enum Kind {
     Free,
 }
 
-pub fn kind(surface: &Surface, sense: Sense) -> Kind {
+/// `span` is no more than how far across the face is.
+pub fn kind(surface: &Surface, sense: Sense, span: impl Fn() -> f64) -> Kind {
     let inward = sense != Sense::Forward;
     match surface {
         Surface::Plane(_) => Kind::Outward,
@@ -135,7 +140,14 @@ pub fn kind(surface: &Surface, sense: Sense) -> Kind {
         // As wide as the narrowest centre drill's point (60 degrees).
         Surface::Cone(k) if k.half_angle() >= FRAC_PI_6 - 1e-9 => Kind::Passed(Passed::Point),
         Surface::Cone(k) => axis_of(surface, k.radius(), false),
-        Surface::Sphere(_) | Surface::Torus(_) | Surface::Pipe(_) => {
+        Surface::Sphere(_) => Kind::Passed(Passed::NotStraight),
+        // One so far across, over what it bends by, either bends a fifth of
+        // a radian along itself or is an opening wider than it is deep. The
+        // rest are held to their shape like any other.
+        Surface::Torus(k) if span() >= 0.3 * k.major().max(k.minor()) => {
+            Kind::Passed(Passed::NotStraight)
+        }
+        Surface::Pipe(k) if !inward && span() >= 0.3 * k.radius() => {
             Kind::Passed(Passed::NotStraight)
         }
         _ => Kind::Free,
@@ -176,29 +188,11 @@ pub fn fitted(all: &[(Point3, Vector3)]) -> Fitted {
     let axis = least_axis(&s, mean);
     let lean = mean.dot(axis);
     if lean.abs() >= 0.5 || s.iter().any(|(_, n)| (n.dot(axis) - lean).abs() > 0.1) {
-        return passed(Passed::NotStraight);
+        return passed(Passed::Bent);
     }
-    // Seen along the axis: each point, and its normal.
     let [x, y] = across(axis);
-    let flat: Vec<[f64; 4]> = s
-        .iter()
-        .filter_map(|(p, n)| {
-            let (d, m) = (*p - Point3::ORIGIN, (*n - axis * n.dot(axis)).normalize()?);
-            Some([d.dot(x), d.dot(y), m.get().dot(x), m.get().dot(y)])
-        })
-        .collect();
-    // The point nearest every normal's line.
-    let (mut a, mut b, mut c, mut e, mut f) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for [px, py, mx, my] in &flat {
-        let (xx, xy, yy) = (1.0 - mx * mx, -mx * my, 1.0 - my * my);
-        a += xx;
-        b += xy;
-        c += yy;
-        e += xx * px + xy * py;
-        f += xy * px + yy * py;
-    }
-    let det = a * c - b * b;
-    let at = [(c * e - b * f) / det, (a * f - b * e) / det];
+    let flat = down(&s, axis);
+    let at = centre(&flat);
     // How far each point is from it, and by how much its normal misses it.
     let seen: Vec<(f64, f64)> = flat
         .iter()
@@ -249,17 +243,110 @@ pub fn fitted(all: &[(Point3, Vector3)]) -> Fitted {
     if let Some((at, radius, on)) = circle(&flat) {
         return Fitted::Partly(round(at, radius, &on));
     }
-    let turns: Vec<[f64; 2]> = flat
-        .iter()
+    passed(match past_half(&turns(&flat), 0.1) {
+        true => Passed::NotRound,
+        false => Passed::HalfTurn,
+    })
+}
+
+/// `s` seen along `axis`: each point, and its normal.
+fn down(s: &[(Point3, Vector3)], axis: Vector3) -> Vec<[f64; 4]> {
+    let [x, y] = across(axis);
+    s.iter()
+        .filter_map(|(p, n)| {
+            let (d, m) = (*p - Point3::ORIGIN, (*n - axis * n.dot(axis)).normalize()?);
+            Some([d.dot(x), d.dot(y), m.get().dot(x), m.get().dot(y)])
+        })
+        .collect()
+}
+
+/// The point nearest every normal's line.
+fn centre(flat: &[[f64; 4]]) -> [f64; 2] {
+    let (mut a, mut b, mut c, mut e, mut f) = (0.0, 0.0, 0.0, 0.0, 0.0);
+    for [px, py, mx, my] in flat {
+        let (xx, xy, yy) = (1.0 - mx * mx, -mx * my, 1.0 - my * my);
+        a += xx;
+        b += xy;
+        c += yy;
+        e += xx * px + xy * py;
+        f += xy * px + yy * py;
+    }
+    let det = a * c - b * b;
+    [(c * e - b * f) / det, (a * f - b * e) / det]
+}
+
+/// Which way each normal points.
+fn turns(flat: &[[f64; 4]]) -> Vec<[f64; 2]> {
+    flat.iter()
         .map(|[_, _, mx, my]| {
             let t = ryukei::math::atan2(*my, *mx);
             [t, t]
         })
-        .collect();
-    passed(match past_half(&turns, 0.1) {
-        true => Passed::NotRound,
-        false => Passed::HalfTurn,
-    })
+        .collect()
+}
+
+/// The furthest from round an opening may be and still be taken for a hole
+/// that isn't: its widest radius over its narrowest. A tenth off round
+/// each way, two lobes or three, is 1.22.
+const NEARLY: f64 = 1.35;
+
+/// What walls that touch, none of them round alone, make together.
+#[derive(Debug, PartialEq)]
+pub enum Ring {
+    /// They curve outwards only: a stud's side.
+    Outward,
+    /// They go no more than half a turn round.
+    Part,
+    /// They go further, but are shallower than they are wide, or far from
+    /// round.
+    Open,
+    /// As deep as it is wide, and nearly round: maybe a hole.
+    Deep(UnitVector3),
+}
+
+/// What the walls that `s` are points and outward normals of make;
+/// `outline` are more of their points.
+pub fn ring(s: &[(Point3, Vector3)], outline: &[Point3]) -> Ring {
+    let few: Vec<&(Point3, Vector3)> = s.iter().step_by(s.len().div_ceil(200).max(1)).collect();
+    let behind = |(p, n): &(Point3, Vector3)| {
+        few.iter()
+            .all(|(q, _)| (*q - *p).dot(*n) <= 0.01 * (*q - *p).length())
+    };
+    if few.iter().all(|x| behind(x)) {
+        return Ring::Outward;
+    }
+    let axis = axis(s);
+    let flat = down(s, axis);
+    if !past_half(&turns(&flat), 0.1) {
+        return Ring::Part;
+    }
+    let extent = |all: &mut dyn Iterator<Item = f64>| {
+        let (lo, hi) = all.fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        });
+        hi - lo
+    };
+    let points = s.iter().map(|(p, _)| p).chain(outline);
+    let deep = extent(&mut points.map(|p| (*p - Point3::ORIGIN).dot(axis)));
+    let narrow = (0..18)
+        .map(|i| {
+            let (sin, cos) = ryukei::math::sin_cos(PI * f64::from(i) / 18.0);
+            extent(&mut flat.iter().map(|[x, y, ..]| x * cos + y * sin))
+        })
+        .fold(f64::INFINITY, f64::min);
+    let at = centre(&flat);
+    let off = |[x, y, ..]: &[f64; 4]| ((x - at[0]).powi(2) + (y - at[1]).powi(2)).sqrt();
+    let least = flat.iter().map(off).fold(f64::INFINITY, f64::min);
+    let most = flat.iter().map(off).fold(0.0, f64::max);
+    // They look at each other, not away.
+    let facing: f64 = flat
+        .iter()
+        .map(|[x, y, mx, my]| (at[0] - x) * mx + (at[1] - y) * my)
+        .sum();
+    match axis.normalize() {
+        Some(u) if deep >= narrow && facing > 0.0 && most <= NEARLY * least => Ring::Deep(u),
+        _ => Ring::Open,
+    }
 }
 
 /// A circle's centre and radius, and the points on it with their normals.
@@ -269,11 +356,17 @@ type Circle<'a> = ([f64; 2], f64, Vec<&'a [f64; 4]>);
 /// lies on from inside, within [`ROUND`], with the points that do. Each
 /// pair of normals that cross gives one to try.
 fn circle(flat: &[[f64; 4]]) -> Option<Circle<'_>> {
+    // In the order they come round it.
+    let mut sorted: Vec<(f64, &[f64; 4])> = flat
+        .iter()
+        .map(|p| (ryukei::math::atan2(p[3], p[2]), p))
+        .collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
     let few: Vec<&[f64; 4]> = flat
         .iter()
         .step_by(flat.len().div_ceil(60).max(1))
         .collect();
-    let mut best: (usize, [f64; 2], f64) = (0, [0.0; 2], 0.0);
+    let mut best = (0.0, [0.0; 2], 0.0);
     let on = |[px, py, mx, my]: &[f64; 4], at: [f64; 2], r: f64| {
         let (dx, dy) = (at[0] - px, at[1] - py);
         let d = (dx * dx + dy * dy).sqrt();
@@ -291,21 +384,36 @@ fn circle(flat: &[[f64; 4]]) -> Option<Circle<'_>> {
                 continue;
             }
             let at = [ax + mx * t, ay + my * t];
-            // Which tens of degrees of it the wall covers.
-            let mut turn = [false; 36];
-            for p in flat.iter().filter(|p| on(p, at, t)) {
-                let a = ryukei::math::atan2(p[3], p[2]) + PI;
-                turn[(a * 18.0 / PI) as usize % 36] = true;
+            // How much of it the wall covers, from each point to the next
+            // where they are close enough to be on one piece.
+            let (mut first, mut last, mut arc) = (None, 0.0, 0.0);
+            for (a, _) in sorted.iter().filter(|(_, p)| on(p, at, t)) {
+                match first {
+                    None => first = Some(*a),
+                    Some(_) if a - last <= CLOSE => arc += a - last,
+                    Some(_) => {}
+                }
+                last = *a;
             }
-            let n = turn.iter().filter(|b| **b).count();
-            if n > best.0 {
-                best = (n, at, t);
+            if let Some(round) = first.map(|f| f + TAU - last).filter(|g| *g <= CLOSE) {
+                arc += round;
+            }
+            if arc > best.0 {
+                best = (arc, at, t);
             }
         }
     }
-    // Half a turn can touch nineteen of them.
-    let (n, at, r) = best;
-    (n > 19).then(|| (at, r, flat.iter().filter(|p| on(p, at, r)).collect()))
+    // Points on half a turn are never further apart than half a turn, but
+    // for their normals' rounding.
+    let (arc, at, r) = best;
+    (arc > PI + 0.02).then(|| (at, r, flat.iter().filter(|p| on(p, at, r)).collect()))
+}
+
+/// The direction walls run along, from points on them and their normals.
+pub fn axis(s: &[(Point3, Vector3)]) -> Vector3 {
+    let k = 1.0 / s.len().max(1) as f64;
+    let mean = s.iter().fold(Vector3::ZERO, |m, (_, n)| m + *n) * k;
+    least_axis(s, mean)
 }
 
 /// The direction `s`'s normals vary least along: their covariance's
@@ -451,7 +559,7 @@ mod tests {
         // A wide taper is a point's.
         assert!(matches!(
             fitted(&wall(TAU, 1.0, 1.0, -1.0)),
-            Fitted::Is(Kind::Passed(Passed::NotStraight))
+            Fitted::Is(Kind::Passed(Passed::Bent))
         ));
     }
 }

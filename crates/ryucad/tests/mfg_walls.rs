@@ -11,15 +11,22 @@ use ryucad::doc::id::Id;
 use ryucad::mfg::facts;
 use ryucad::session::Session;
 use ryucad::solid::Solids;
-use ryukei::geom::{Surface, Vector3};
+use ryukei::geom::{
+    Axis, Circle2, Curve2, Frame, Frame2, KnotVector, Line2, NurbsCurve2, Point2, Point3, Surface,
+    Vector2, Vector3,
+};
 use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::math;
 use ryukei::mesh::{MeshParams, tessellate};
+use ryukei::name::OpKey;
+use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude, revolve};
 use ryukei::topo::{Body, FaceId, Sense};
 use ryumfg::{Holes, Passed};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::f64::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn id(p: &str) -> Id {
     Id::parse(p, "part").unwrap()
@@ -179,8 +186,48 @@ fn explained(s: &mut Session, part: &str) -> Holes {
             .map(|(_, n)| n)
             .collect();
         assert!(missed.is_empty(), "passed over as corners: {missed:?}");
+        silent(&b.body, &format!("{part}/{}", x.solid), &h);
     }
     h
+}
+
+/// Only what is proven is let go without a word: the rest is counted.
+fn silent(body: &Body, prefix: &str, h: &Holes) {
+    let why = |f: FaceId| {
+        let name = format!("{prefix}/{}", body.face(f).unwrap().name);
+        h.passed.iter().find(|p| p.0 == name).map(|p| p.1)
+    };
+    let m = tessellate(body, &MeshParams::new(1e-4, 0.1)).unwrap();
+    for f in &m.faces {
+        let Some(why) = why(f.face) else { continue };
+        let surface = body.surface(body.face(f.face).unwrap().surface).unwrap();
+        let normals: Vec<Vector3> = m.corners[f.corners.start as usize..f.corners.end as usize]
+            .iter()
+            .map(|c| c.normal.get())
+            .collect();
+        // The normals' greatest angle to the first of them.
+        let turn = normals
+            .iter()
+            .map(|n| (*n - normals[0]).length())
+            .fold(0.0, f64::max);
+        let proven = match why {
+            Passed::Feature | Passed::Curved => true,
+            Passed::Point => matches!(surface, Surface::Cone(_)),
+            Passed::NotStraight => match surface {
+                Surface::Sphere(_) => true,
+                Surface::Torus(_) | Surface::Pipe(_) => turn > 0.1,
+                _ => false,
+            },
+            Passed::Flat => turn < 0.11,
+            Passed::HalfTurn | Passed::NotRound | Passed::Bent | Passed::Recess => {
+                h.counted.get(&why).is_some_and(|n| *n > 0)
+            }
+        };
+        assert!(
+            proven,
+            "{prefix}: a wall let go as {why:?} without a word: {h:?}"
+        );
+    }
 }
 
 /// The review's bores: slit out of one side, and out of both, so neither
@@ -419,12 +466,13 @@ fn lettered(font: Option<&str>, raised: bool) {
         let v = check(&mut s, part);
         assert_eq!(v["verdict"], "clear");
         // The round dots aren't lost: each rule has one line with them all.
-        assert!(font.is_some() || raised || h.recesses > 0, "{h:?}");
+        let dots = h.counted.contains_key(&Passed::Recess);
+        assert!(font.is_some() || raised || dots, "{h:?}");
         for r in v["rules"].as_array().unwrap() {
             let lines = r["not_judged"].as_array().map_or(0, Vec::len);
-            assert_eq!(lines, usize::from(h.recesses > 0), "{r}");
+            assert_eq!(lines, h.counted.len(), "{r}");
         }
-        assert_eq!(not_judged(&v), h.recesses as u64);
+        assert_eq!(not_judged(&v), h.counted.values().sum::<usize>() as u64);
     }
     // As shallow as the text, and slit through both sides.
     cut(
@@ -736,4 +784,342 @@ fn every_wall_of_the_files_occt_wrote_is_explained() {
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn every_wall_of_the_nist_parts_is_explained() {
     files("corpus", |_| true);
+}
+
+/// A closed curve, millimetres, in pieces each smooth over `0..=1`, with
+/// its derivative.
+type Pieces = Vec<Box<dyn Fn(f64) -> ([f64; 2], [f64; 2])>>;
+
+/// `r` round with `lobes` lobes `off` of it high.
+fn lobed(r: f64, lobes: u32, off: f64, pieces: u32) -> Pieces {
+    let n = f64::from(lobes);
+    (0..pieces)
+        .map(|i| {
+            let (from, span) = (
+                TAU * f64::from(i) / f64::from(pieces),
+                TAU / f64::from(pieces),
+            );
+            Box::new(move |t: f64| {
+                let a = from + span * t;
+                let ((sin, cos), (ns, nc)) = (math::sin_cos(a), math::sin_cos(n * a));
+                let (q, dq) = (r * (1.0 + off * nc), -r * off * n * ns * span);
+                (
+                    [q * cos, q * sin],
+                    [dq * cos - q * sin * span, dq * sin + q * cos * span],
+                )
+            }) as Box<dyn Fn(f64) -> _>
+        })
+        .collect()
+}
+
+/// Two bores of radius `r`, their axes `apart`.
+fn merged(r: f64, apart: f64) -> Pieces {
+    // Where they cross, seen from the right one.
+    let open = math::acos(-apart / (2.0 * r));
+    [(0.0, apart / 2.0), (PI, -apart / 2.0)]
+        .into_iter()
+        .map(|(turn, x)| {
+            Box::new(move |t: f64| {
+                let (sin, cos) = math::sin_cos(turn - open + 2.0 * open * t);
+                (
+                    [x + r * cos, r * sin],
+                    [-r * sin * 2.0 * open, r * cos * 2.0 * open],
+                )
+            }) as Box<dyn Fn(f64) -> _>
+        })
+        .collect()
+}
+
+/// How a drawn loop's curves become faces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum As {
+    /// One spline: a kink is a knot.
+    One,
+    /// A spline each.
+    Each,
+}
+
+/// A cubic spline through `pieces`, 24 spans each: closed when there is
+/// `closed`, and then with a corner between two pieces.
+fn spline(
+    pieces: &[Box<dyn Fn(f64) -> ([f64; 2], [f64; 2])>],
+    at: [f64; 2],
+    closed: bool,
+) -> Curve2 {
+    const N: usize = 24;
+    let place = |[x, y]: [f64; 2]| Point2::new((at[0] + x) * 1e-3, (at[1] + y) * 1e-3);
+    let corner = if pieces.len() > 1 { 3 } else { 2 };
+    let (mut points, mut knots, mut mults) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, f) in pieces.iter().enumerate() {
+        for k in 0..N {
+            let (a, b) = (k as f64 / N as f64, (k + 1) as f64 / N as f64);
+            let (([ax, ay], [au, av]), ([bx, by], [bu, bv])) = (f(a), f(b));
+            let h = 1.0 / (3.0 * N as f64);
+            if k == 0 && (!closed || corner == 3) {
+                points.push(place([ax, ay]));
+            }
+            points.push(place([ax + au * h, ay + av * h]));
+            points.push(place([bx - bu * h, by - bv * h]));
+            knots.push(i as f64 + a);
+            mults.push(if k == 0 { corner } else { 2 });
+        }
+    }
+    knots.push(pieces.len() as f64);
+    mults.push(corner);
+    let knots = match closed {
+        true => {
+            // A period's control points begin in the span before it.
+            points.rotate_right(2);
+            KnotVector::periodic(3, &knots, &mults)
+        }
+        false => {
+            points.push(place(pieces[pieces.len() - 1](1.0).0));
+            mults[0] = 4;
+            *mults.last_mut().unwrap() = 4;
+            KnotVector::clamped(3, &knots, &mults)
+        }
+    };
+    let c = NurbsCurve2::new(knots.unwrap(), points, None).unwrap();
+    let off = (c.point(0.3) - place(pieces[0](0.3).0)).length();
+    assert!(off < 1e-6, "{off} off the shape");
+    Curve2::Nurbs2(Arc::new(c))
+}
+
+/// `pieces` round `at` as a loop of a profile.
+fn drawn(pieces: &Pieces, at: [f64; 2], how: As) -> Vec<(Curve2, f64, f64)> {
+    match how {
+        As::One => vec![(spline(pieces, at, true), 0.0, pieces.len() as f64)],
+        As::Each => pieces
+            .chunks(1)
+            .map(|p| (spline(p, at, false), 0.0, 1.0))
+            .collect(),
+    }
+}
+
+/// An oval of `a` by `b` (half its widths) from four arcs that run on into
+/// each other.
+fn arcs(a: f64, b: f64, at: [f64; 2]) -> Vec<(Curve2, f64, f64)> {
+    let r = 0.8 * b;
+    let big = ((a - r).powi(2) + b * b - r * r) / (2.0 * (b - r));
+    let (m, k) = (a - r, big - b);
+    // Where the right end's arc meets the top's, seen from its centre.
+    let t = math::atan2(k, m);
+    let arc = |x: f64, y: f64, r: f64, from: f64, to: f64| {
+        let o = Point2::new((at[0] + x) * 1e-3, (at[1] + y) * 1e-3);
+        let f = Frame2::new(o, Vector2::new(1.0, 0.0), true).unwrap();
+        (
+            Curve2::Circle2(Circle2::new(f, r * 1e-3).unwrap()),
+            from,
+            to,
+        )
+    };
+    vec![
+        arc(m, 0.0, r, -t, t),
+        arc(0.0, -k, big, t, PI - t),
+        arc(-m, 0.0, r, PI - t, PI + t),
+        arc(0.0, k, big, PI + t, TAU - t),
+    ]
+}
+
+/// A 40 mm square about the origin with `holes` through it.
+fn pierced(holes: Vec<Vec<(Curve2, f64, f64)>>, frame: Frame) -> ValidProfile {
+    let c = [[-0.02, -0.02], [0.02, -0.02], [0.02, 0.02], [-0.02, 0.02]];
+    let square = (0..4)
+        .map(|i| {
+            let ([ax, ay], [bx, by]) = (c[i], c[(i + 1) % 4]);
+            let line = Line2::through(Point2::new(ax, ay), Point2::new(bx, by)).unwrap();
+            (Curve2::Line2(line), 0.0, 0.04)
+        })
+        .collect();
+    let mut key = 0;
+    let mut segments = |curves: Vec<(Curve2, f64, f64)>| -> Vec<Segment> {
+        curves
+            .into_iter()
+            .map(|(curve, t0, t1)| {
+                key += 1;
+                Segment {
+                    key: SegmentKey(key),
+                    curve,
+                    t0,
+                    t1,
+                }
+            })
+            .collect()
+    };
+    let loops = [vec![square], holes]
+        .concat()
+        .into_iter()
+        .enumerate()
+        .map(|(i, c)| Loop {
+            key: LoopKey(1000 + i as u128),
+            segments: segments(c),
+        })
+        .collect();
+    ValidProfile::new(Profile { frame, loops }).unwrap()
+}
+
+fn flat_frame() -> Frame {
+    let (z, x) = (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0));
+    Frame::new(Point3::ORIGIN, z, x).unwrap()
+}
+
+/// Part `q` of a project: a plate `deep` millimetres thick with `holes`
+/// through it, by way of a STEP file.
+fn plate(holes: Vec<Vec<(Curve2, f64, f64)>>, deep: f64) -> (tempfile::TempDir, Session) {
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let profile = pierced(holes, flat_frame());
+    let (body, _) = extrude(OpKey(1), &profile, up, 0.0, deep * 1e-3).unwrap();
+    imported(body)
+}
+
+fn imported(body: Body) -> (tempfile::TempDir, Session) {
+    let bytes = ryustep::write(
+        &ryustep::WriteModel {
+            products: vec![ryustep::Product {
+                id: "q".into(),
+                name: "q".into(),
+                bodies: vec![body],
+                ..Default::default()
+            }],
+        },
+        &ryustep::WriteOptions::default(),
+    )
+    .unwrap();
+    let (dir, mut s) = project();
+    let file = dir.path().join("q.step");
+    std::fs::write(&file, bytes).unwrap();
+    must(
+        &mut s,
+        "import",
+        json!({"path": file, "part": "q", "solid": true}),
+    );
+    (dir, s)
+}
+
+/// What is said of `s`'s part `q`: its verdict, whether some wall is
+/// `cannot_say`, and how many places are counted.
+fn said(s: &mut Session) -> (Value, bool, u64) {
+    let h = explained(s, "q");
+    let v = check(s, "q");
+    (v["verdict"].clone(), !h.unsure.is_empty(), not_judged(&v))
+}
+
+/// The third review's bores: deep, and just off round.
+#[test]
+fn a_deep_bore_just_off_round_cant_be_said() {
+    let at = [2.0, 1.0];
+    for (name, hole) in [
+        ("two 0.2 mm apart", drawn(&merged(1.5, 0.2), at, As::One)),
+        (
+            "the same, two faces",
+            drawn(&merged(1.5, 0.2), at, As::Each),
+        ),
+        ("an oval", drawn(&lobed(1.5, 2, 0.05, 1), at, As::One)),
+        ("three lobes", drawn(&lobed(1.5, 3, 0.05, 1), at, As::One)),
+        (
+            "an oval of halves",
+            drawn(&lobed(1.5, 2, 0.05, 2), at, As::Each),
+        ),
+        (
+            "an oval of four",
+            drawn(&lobed(1.5, 2, 0.05, 4), at, As::Each),
+        ),
+        ("an oval of arcs", arcs(1.55, 1.45, at)),
+    ] {
+        let (_dir, mut s) = plate(vec![hole.clone()], 40.0);
+        let (verdict, unsure, n) = said(&mut s);
+        assert!(
+            verdict == "cannot_say" && unsure && n > 0,
+            "{name}: {verdict}"
+        );
+        // Slit through both sides, nothing goes round: it is counted.
+        cut_q(&mut s);
+        let (verdict, unsure, n) = said(&mut s);
+        assert!(unsure || n > 0, "{name}, slit: {verdict}");
+        // As shallow as lettering, it is counted too.
+        let (_dir, mut s) = plate(vec![hole], 0.5);
+        let (_, unsure, n) = said(&mut s);
+        assert!(unsure || n > 0, "{name}, shallow");
+    }
+    // Far from round, it isn't a hole's; it is counted.
+    let slot = drawn(&lobed(3.0, 2, 0.3, 1), at, As::One);
+    let (_dir, mut s) = plate(vec![slot], 40.0);
+    assert_eq!(said(&mut s), (json!("clear"), false, 1));
+}
+
+/// Slits part `q`'s bore at (2, 1) through both sides.
+fn cut_q(s: &mut Session) {
+    let target = s.project().part(&id("q")).unwrap().features.keys().next();
+    let target = target.unwrap().to_string();
+    must(
+        s,
+        "feature.add",
+        json!({"part": "q", "type": "box", "id": "slit", "operation": "cut",
+        "targets": [target], "params": {"x": 12, "y": 0.4, "z": 40},
+        "placement": {"origin": [-4, 0.8, 0]}}),
+    );
+}
+
+/// A bore that bends too little to see is a torus's wall; one that bends
+/// as a drill can't isn't a hole.
+#[test]
+fn a_bore_that_hardly_bends_cant_be_said() {
+    for (bend, turn, unsure) in [(2.0, 0.02, true), (0.06, 0.6, false)] {
+        let round = Frame2::new(Point2::ORIGIN, Vector2::new(1.0, 0.0), true).unwrap();
+        let hole = Curve2::Circle2(Circle2::new(round, 0.0015).unwrap());
+        let profile = pierced(vec![vec![(hole, 0.0, TAU)]], flat_frame());
+        let axis = Axis::new(Point3::new(bend, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)).unwrap();
+        let (body, _) = revolve(OpKey(1), &profile, axis, 0.0, turn).unwrap();
+        assert!(
+            body.faces().any(|f| matches!(
+                body.surface(body.face(f).unwrap().surface),
+                Some(Surface::Torus(_))
+            )),
+            "no torus"
+        );
+        let (_dir, mut s) = imported(body);
+        assert_eq!(said(&mut s).1, unsure, "{bend}");
+    }
+}
+
+/// Seeded deep bores up to a tenth off round, however they are drawn, and
+/// slit or not: a whole one can't be said, and none is let go unsaid.
+#[test]
+fn seeded_bores_off_round_are_never_passed_over() {
+    let seeds = if cfg!(debug_assertions) { 24 } else { 200 };
+    (0..seeds).into_par_iter().for_each(|case: u64| {
+        let mut seed = 0x0ff_u64.wrapping_add(case.wrapping_mul(0x9e3779b97f4a7c15));
+        let mut roll = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let r = 1.0 + roll(20) as f64 / 10.0;
+        let off = (5 + roll(96)) as f64 / 1000.0;
+        let at = [2.0, 1.0];
+        let how = [As::One, As::Each][roll(2) as usize];
+        let shape = roll(6);
+        let pieces = if how == As::One {
+            1
+        } else {
+            2 + roll(3) as u32
+        };
+        let hole = match shape {
+            0 | 1 => drawn(&lobed(r, 2, off, pieces), at, how),
+            2 | 3 => drawn(&lobed(r, 3 + roll(3) as u32, off, pieces), at, how),
+            4 => drawn(&merged(r, 2.0 * r * off), at, how),
+            _ => arcs(r * (1.0 + off), r * (1.0 - off), at),
+        };
+        let deep = 3.0 * r + roll(30) as f64;
+        let (_dir, mut s) = plate(vec![hole], deep);
+        let name = format!("case {case}: shape {shape} {how:?}, r {r}, off {off}, deep {deep}");
+        let (verdict, unsure, n) = said(&mut s);
+        assert!(unsure && verdict != "clear" && n > 0, "{name}: {verdict}");
+        if roll(3) == 0 {
+            cut_q(&mut s);
+            let (verdict, unsure, n) = said(&mut s);
+            assert!(unsure || n > 0, "{name}, slit: {verdict}");
+        }
+    });
 }
