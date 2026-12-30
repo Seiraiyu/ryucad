@@ -8,7 +8,7 @@ ok, warn as row text and badges' labels) at least 4.5:1 on app and raised;
 the accent and the focus ring at least 3:1 on app and raised; selected
 text at least 4.5:1 on its selection; the main button's, the band's, the
 heading strips' and the buttons' text at least 4.5:1 on theirs; a field's
-border at least 3:1. Prints each failure and exits 1 on
+border and an icon's lines at least 3:1. Prints each failure and exits 1 on
 any; prints `contrast: N palettes pass` otherwise.
 
     python3 design/app/contrast.py
@@ -54,12 +54,15 @@ RULES = [
     (("text",), ("hover",), 4.5),
     (("field-border",), ("app", "raised"), 3.0),
 ]
+# An icon's lines, wherever a row or a button puts them; high contrast has
+# none of its own.
+ICONS = (("icon-o-line", "icon-b-line"), ("app", "raised", "frame", "select-bg", "hover"), 3.0)
 
 fails = 0
 count = 0
 for sel, t in palettes():
     count += 1
-    for fgs, bgs, need in RULES:
+    for fgs, bgs, need in RULES + ([ICONS] if "icon-ol" in t else []):
         for fg in fgs:
             for bg in bgs:
                 r = ratio(t[fg], t[bg])

@@ -96,6 +96,7 @@ const HIGH_LIGHT: Palette = Palette {
     focus: 0x0037a6,
     annotate: 0x005a62,
     direct: 0x9c0000,
+    icon: None,
 };
 
 /// High contrast in a dark theme: white on black, a yellow accent.
@@ -129,6 +130,7 @@ const HIGH_DARK: Palette = Palette {
     focus: 0xffd400,
     annotate: 0x5ce6ee,
     direct: 0xff8a80,
+    icon: None,
 };
 
 /// A style's colours in one mode, as `0xRRGGBB`: the mockups' palettes
@@ -185,6 +187,22 @@ pub struct Palette {
     /// Direct edit's bar and frame: red, apart from `annotate` for every
     /// simulated vision.
     pub direct: u32,
+    /// The icons'; none in high contrast, which draws them as outlines in
+    /// the text's colour.
+    pub icon: Option<IconColours>,
+}
+
+/// What an icon's fills and lines are drawn in ([`crate::icon`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IconColours {
+    /// The look's first colour, light, middle, dark and for lines.
+    pub first: [u32; 4],
+    /// Its second, the same.
+    pub second: [u32; 4],
+    /// Pale shades of the second: light, middle and dark.
+    pub pale: [u32; 3],
+    /// What shows through a hole, and a page.
+    pub paper: u32,
 }
 
 /// A look's own surfaces, text and status colours: what stays when its
@@ -280,6 +298,41 @@ impl Pair {
             focus: accent,
             annotate: g.annotate,
             direct: g.direct,
+            icon: Some(if dark {
+                IconColours {
+                    first: [
+                        mix(one, WHITE, 0.6),
+                        mix(one, WHITE, 0.18),
+                        mix(one, BLACK, 0.25),
+                        mix(one, WHITE, 0.78),
+                    ],
+                    second: [
+                        mix(two, WHITE, 0.55),
+                        mix(two, WHITE, 0.12),
+                        mix(two, BLACK, 0.25),
+                        mix(two, WHITE, 0.76),
+                    ],
+                    pale: [0.35, 0.52, 0.64].map(|t| mix(two, app, t)),
+                    paper: g.raised,
+                }
+            } else {
+                IconColours {
+                    first: [
+                        mix(one, WHITE, 0.6),
+                        mix(one, WHITE, 0.2),
+                        mix(one, BLACK, 0.12),
+                        mix(one, BLACK, 0.55),
+                    ],
+                    second: [
+                        mix(two, WHITE, 0.62),
+                        mix(two, WHITE, 0.18),
+                        mix(two, BLACK, 0.12),
+                        mix(two, BLACK, 0.42),
+                    ],
+                    pale: [0.88, 0.72, 0.5].map(|t| mix(two, WHITE, t)),
+                    paper: WHITE,
+                }
+            }),
         }
     }
 }
@@ -359,6 +412,12 @@ impl Look {
                 focus: 0xc94c08,
                 annotate: 0x0d6b73,
                 direct: 0xb3261e,
+                icon: Some(IconColours {
+                    first: [0xffc49c, 0xef7a35, 0xc94c08, 0x6b2a05],
+                    second: [0xb3d2ff, 0x3d86f0, 0x2160bf, 0x123a78],
+                    pale: [0xe6f0ff, 0xc3dbff, 0x93bbf5],
+                    paper: 0xffffff,
+                }),
             },
             (Look::Drafting, true) => Palette {
                 app: 0x141412,
@@ -390,6 +449,12 @@ impl Look {
                 focus: 0xff7a2f,
                 annotate: 0x4fc8d1,
                 direct: 0xff7a6e,
+                icon: Some(IconColours {
+                    first: [0xffb98c, 0xe8702a, 0xa84410, 0xffd2b3],
+                    second: [0x8fbcff, 0x3a78d6, 0x234f96, 0xb9d4ff],
+                    pale: [0x41618f, 0x2f4c78, 0x223a5e],
+                    paper: 0x1d1c1a,
+                }),
             },
             (Look::Graphite, false) => GRAPHITE.palette(
                 Greys {
@@ -611,6 +676,16 @@ pub fn apply(ctx: &egui::Context, look: Look, contrast: Contrast) {
     ctx.set_style_of(egui::Theme::Light, look.style_with(false, contrast));
     ctx.set_style_of(egui::Theme::Dark, look.style_with(true, contrast));
     crate::buttons::apply(ctx, look, contrast);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL, (look, contrast)));
+}
+
+/// The colours `ui` is drawn in: the look [`apply`] gave its context, in
+/// its theme.
+pub fn palette(ui: &egui::Ui) -> Palette {
+    let (look, contrast) = ui
+        .data(|d| d.get_temp::<(Look, Contrast)>(egui::Id::NULL))
+        .unwrap_or_default();
+    look.colours(ui.visuals().dark_mode, contrast)
 }
 
 /// Simulated colour vision and CIEDE2000, for apps' colour tests.
@@ -788,6 +863,17 @@ mod tests {
                         "{name} {contrast:?} --viewport"
                     );
                 }
+                // High contrast draws outlines: its block has none.
+                let Some(i) = p.icon else {
+                    assert_eq!(contrast, Contrast::High);
+                    assert!(!block.contains("--icon-ol"));
+                    continue;
+                };
+                let names = "ol om od o-line bl bm bd b-line pl pm pd paper";
+                let values = i.first.iter().chain(&i.second).chain(&i.pale);
+                for (t, v) in names.split(' ').zip(values.chain([&i.paper])) {
+                    assert_eq!(*v, token(&format!("icon-{t}")), "{name} {theme} {t}");
+                }
             }
         }
     }
@@ -838,7 +924,11 @@ mod tests {
                     (&[p.text], &[p.hover], 4.5),
                     (&[p.field_border], &[p.app, p.raised], 3.0),
                 ];
-                for (fgs, bgs, need) in rules {
+                // An icon's lines, wherever a row or a button puts them.
+                let lines = p.icon.map(|i| [i.first[3], i.second[3]]);
+                let under = [p.app, p.raised, p.frame, p.select_bg, p.hover];
+                let icons = lines.iter().map(|l| (&l[..], &under[..], 3.0));
+                for (fgs, bgs, need) in rules.into_iter().chain(icons) {
                     for &fg in fgs {
                         for &bg in bgs {
                             let r = contrast(fg, bg);
