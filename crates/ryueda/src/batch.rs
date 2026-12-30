@@ -239,7 +239,6 @@ mod tests {
     use ryu_session::job::Job;
     use std::path::Path;
 
-    /// A project with block `b` and rail `vin`, and its daemon's state.
     /// Says where a test is, on stderr: a test that hangs is killed with
     /// its output printed, so the last line names the call it hung in
     /// (#2264, #1778).
@@ -251,6 +250,7 @@ mod tests {
         eprintln!("#2264: {now} {}: {step}", t.name().unwrap_or("?"));
     }
 
+    /// A project with block `b` and rail `vin`, and its daemon's state.
     fn project() -> (tempfile::TempDir, Option<Session>, Live<Eda>) {
         at("init");
         let dir = tempfile::tempdir().unwrap();

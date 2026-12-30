@@ -405,6 +405,20 @@ fn an_authored_footprint_is_the_imported_one_as_shapes() {
         &none,
     )
     .unwrap();
+    // KiCad's character width counts the gap after each character (#2190):
+    // the same number is 8/11 of it here.
+    let narrower = |w: &mut i64| *w = (*w * 8 + 5) / 11;
+    for f in [&mut authored.fields.reference, &mut authored.fields.value]
+        .into_iter()
+        .flatten()
+    {
+        narrower(&mut f.size_nm[0]);
+    }
+    for g in authored.graphics.values_mut() {
+        if let ryueda::footprint::Shape::Text { size_nm, .. } = &mut g.shape {
+            narrower(&mut size_nm[0]);
+        }
+    }
     let (a, b) = (
         ryueda::board::shapes::footprint_alone(&authored),
         ryueda::board::shapes::footprint_alone(&imported),

@@ -24,8 +24,9 @@ pub const NEWEST: u64 = 2;
 /// whether it reads mirrored (ryueda 26.B, #1814), else as `NEWEST` says.
 pub const PLACEMENT_NEWEST: u64 = 3;
 /// The newest drawing format read: 2 when a text says whether it reads
-/// mirrored (ryueda 26.B, #1814), else 1.
-pub const DRAWING_NEWEST: u64 = 2;
+/// mirrored (ryueda 26.B, #1814), 3 when it aligns its lines (`justify`,
+/// ryueda 27.C, #2191), else 1.
+pub const DRAWING_NEWEST: u64 = 3;
 /// The newest board format read: 4 when its stackup holds loss data
 /// (`roughness_nm`, `er_at_hz`, ryueda 12.D), 3 when an envelope set its
 /// shape (`mcad`, ryueda 9.C), else as `NEWEST` says; 5 when its envelope
@@ -1055,6 +1056,19 @@ mod tests {
             plain,
             "absent, a drawing stays format 1"
         );
+        // Lines aligned to an edge (#2191): format 3, which a reader of 2
+        // calls too new.
+        let mut j = plain.clone();
+        j["text"] = json!("07/2025\nRev. 1.0.1");
+        j["justify"] = json!("left");
+        j["format"] = json!(3);
+        let d: crate::footprint::Graphic =
+            doc::from_value(j.clone(), "d.json", DRAWING_KIND, DRAWING_NEWEST).unwrap();
+        assert_eq!(value(&d, DRAWING_KIND), j);
+        let text = doc::to_string(&d, DRAWING_KIND, 3);
+        let e = doc::read::<crate::footprint::Graphic>(text.as_bytes(), "d.json", DRAWING_KIND, 2)
+            .unwrap_err();
+        assert_eq!(e.code, crate::error::Code::FormatTooNew);
     }
 
     #[test]

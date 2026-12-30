@@ -244,7 +244,20 @@ pub fn write_with(dir: &Path, sheets: usize, parts: usize, shown: Shown) -> Path
     std::fs::write(dir.join("cell.kicad_sch"), cell(sheets, parts)).unwrap();
     let mut pcb = board(sheets, parts);
     if shown == Shown::Designators {
-        pcb = pcb.replace("(layer \"F.SilkS\") (hide yes)", "(layer \"F.SilkS\")");
+        // Wide ones: at 1 mm ryueda's font no longer runs far enough into
+        // the neighbours for as many findings (#2190).
+        pcb = pcb
+            .lines()
+            .map(|l| {
+                if l.contains("(property \"Reference\"") {
+                    l.replace("(layer \"F.SilkS\") (hide yes)", "(layer \"F.SilkS\")")
+                        .replacen("(size 1 1)", "(size 1 1.6)", 1)
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
     }
     std::fs::write(dir.join("gen.kicad_pcb"), pcb).unwrap();
     dir.join("gen.kicad_pro")
