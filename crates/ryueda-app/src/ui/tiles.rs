@@ -95,6 +95,7 @@ pub struct Behavior<'a> {
     pub copy: &'a mut Option<String>,
     /// The window's wgpu state, which the Board tile draws with.
     pub gpu: Option<&'a eframe::egui_wgpu::RenderState>,
+    pub look: (ryu_app::style::Look, ryu_app::style::Contrast),
 }
 
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
@@ -147,6 +148,27 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             _ => return,
         };
         crate::ui::filter::strip(ui, self.w, canvas);
+    }
+
+    fn tab_bar_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        ryu_app::tabs::bar(visuals)
+    }
+
+    fn tab_bar_height(&self, _: &egui::Style) -> f32 {
+        ryu_app::tabs::HEIGHT
+    }
+
+    fn tab_ui(
+        &mut self,
+        tiles: &mut egui_tiles::Tiles<Pane>,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        tile: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Response {
+        let p = self.look.0.colours(ui.visuals().dark_mode, self.look.1);
+        let (r, _) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile, state);
+        self.on_tab_button(tiles, tile, r)
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {

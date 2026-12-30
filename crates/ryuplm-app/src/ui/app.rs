@@ -470,6 +470,7 @@ impl App {
                 let mut copy = None;
                 let mut b = Behavior {
                     w,
+                    look: self.look,
                     local: &mut self.local,
                     now,
                     copy: &mut copy,

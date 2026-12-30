@@ -23,4 +23,5 @@ pub mod sheet;
 pub mod shell;
 pub mod status;
 pub mod style;
+pub mod tabs;
 pub mod toast;
