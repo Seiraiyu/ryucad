@@ -238,7 +238,11 @@ fn an_idle_repaint_builds_no_tile_again() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    // The doctor's report comes 2 s after the project goes quiet, and
+    // builds the tree again.
+    let quiet = |a: &App| a.opened().ws.idle() && !a.opened().ws.doctor_pending();
     show_tab(&mut h, "activity");
+    frames(&mut h, quiet);
     h.run_steps(3);
     let idle = tile_builds(&h);
     h.run_steps(30);
@@ -257,6 +261,7 @@ fn an_idle_repaint_builds_no_tile_again() {
                 .iter()
                 .any(|r| r.text.starts_with("lid"))
     });
+    frames(&mut h, quiet);
     h.run_steps(3);
     let changed = tile_builds(&h);
     assert!(
@@ -443,6 +448,41 @@ fn the_trees_choice_follows_what_is_picked_and_cleared() {
     click(&h, base);
     h.step();
     assert_eq!(chosen(&h), None);
+}
+
+/// #2419: a solid drawn without faces that wouldn't mesh says how many,
+/// in its row and in the status line, until a whole mesh of it comes.
+#[test]
+fn faces_that_would_not_mesh_are_said_beside_the_solid_and_in_the_status_line() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    common::expand_all(&mut h);
+    let (key, whole) = {
+        let m = &h.state().opened().ws.model;
+        let (k, b) = m.meshes.iter().next().expect("a mesh");
+        (k.clone(), (**b).clone())
+    };
+    let row = format!("{} (solid)", key.1);
+    let status = format!("{}/{}: 2 faces missing", key.0, key.1);
+    h.get_by_label(&row);
+    assert!(h.query_by_label(&status).is_none());
+    let mut holed = whole.clone();
+    holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
+    let model = &mut h.state_mut().opened_mut().ws.model;
+    assert!(model.take_mesh(&key.0, holed));
+    h.run_steps(3);
+    h.get_by_label(&format!("{row}: 2 faces missing"));
+    h.get_by_label(&status);
+    let model = &mut h.state_mut().opened_mut().ws.model;
+    assert!(model.take_mesh(&key.0, whole));
+    h.run_steps(3);
+    h.get_by_label(&row);
+    assert!(h.query_by_label(&status).is_none());
 }
 
 #[test]
@@ -950,16 +990,10 @@ fn a_trackpad_pans_orbits_and_pinches() {
     );
 }
 
-#[test]
-fn the_first_view_frames_the_whole_model() {
-    let _one = one_at_a_time();
-    if !gpu() {
-        return;
-    }
+/// A part of 41 bodies, a small one first and the rest well away from it.
+fn spread() -> Project {
     let p = Project::new();
     p.ok(&["part", "create", "p"]);
-    // A tiny first body, then many well away from it: their meshes arrive
-    // over many frames.
     p.ok(&[
         "feature",
         "add",
@@ -977,6 +1011,247 @@ fn the_first_view_frames_the_whole_model() {
             "--param", "z=10", "--origin", &origin,
         ]);
     }
+    p
+}
+
+/// `p`'s window with all its meshes in, framing them again from a camera
+/// elsewhere, a body a frame, and part of the way there.
+fn mid_landing(p: &Project) -> Harness<'static, App> {
+    let mut h = window(p);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle() && o.ws.model.meshes.len() == 41 && !o.view.landing()
+    });
+    // Past the last mesh's frame, and the camera's last share.
+    frames(&mut h, |a| !a.opened().ws.camera_due());
+    let o = h.state_mut().opened_mut();
+    o.view.landing_work = 1;
+    o.view.nav.camera = ryucad::view::pan(&o.view.nav.camera, 3.0, 1.0);
+    o.ws.view.refocused = true;
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(h.state().opened().view.landing(), "framed too soon");
+    h
+}
+
+/// The camera that frames every point of the model from `c`'s side.
+fn whole_fit(h: &Harness<'static, App>, c: &ryucad::view::Camera) -> ryucad::view::Camera {
+    let o = h.state().opened();
+    let points = ryucad_app::core::pick::Picker::new(&o.ws.model).points(None);
+    let aspect = f64::from(o.view.rect.width() / o.view.rect.height());
+    ryucad::view::refit_points(c, &points, aspect)
+}
+
+fn same_camera(a: &ryucad::view::Camera, b: &ryucad::view::Camera) -> bool {
+    let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
+    near(a.eye, b.eye) && near(a.target, b.target) && a.projection == b.projection
+}
+
+/// #2465: a model framed over many frames ends at the view one fit gives,
+/// in one move, and the session hears only of that view.
+#[test]
+fn a_first_framing_over_many_frames_moves_once_and_is_shared_once_whole() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let heard = || p.ok(&["camera"])["camera"].clone();
+    let before = heard();
+    let camera = |h: &Harness<'static, App>| h.state().opened().view.nav.camera.clone();
+    let (mut at, mut moves, mut steps) = (camera(&h), 0, 0);
+    while h.state().opened().view.landing() {
+        h.step();
+        let now = camera(&h);
+        if now != at {
+            (at, moves) = (now, moves + 1);
+        }
+        steps += 1;
+        if steps == 10 {
+            assert!(h.state().opened().view.landing());
+            assert_eq!(heard(), before, "a camera part of the way was shared");
+        }
+        assert!(steps < 200, "it never ended");
+    }
+    assert!(steps > 10, "{steps} frames");
+    assert_eq!(moves, 1, "it moved part of the way");
+    let c = h.state().opened().view.nav.camera.clone();
+    assert!(same_camera(&c, &whole_fit(&h, &c)), "{c:?}");
+    let t = Instant::now();
+    loop {
+        h.step();
+        let now = heard();
+        if now != before {
+            let now: ryucad::view::Camera = serde_json::from_value(now).unwrap();
+            assert!(same_camera(&now, &c), "{now:?} {c:?}");
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "never shared");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// #2465: the outermost body hidden or deleted part of the way through a
+/// first framing, another moved past it or back, or the model then seen
+/// from another side in a parallel projection: it ends at the view of what
+/// is there, bodies looked at and left out before included.
+#[test]
+fn a_first_framing_begins_again_when_the_outermost_body_goes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let edit = |id, to| ["feature", "edit", "p", id, "--origin", to];
+    for (how, args) in [
+        ("hidden", &["hide", "p/b39"][..]),
+        // One left out before, now the outermost, and then back inside.
+        ("moved out", &edit("b20", "900,300,0")[..]),
+        ("moved in", &edit("b20", "300,0,0")[..]),
+        ("from another side", &edit("b38", "480,-200,50")[..]),
+        ("deleted", &["feature", "delete", "p", "b38"][..]),
+    ] {
+        let mut h = mid_landing(&p);
+        // Into the second pass, past what the first settled.
+        for _ in 0..45 {
+            h.step();
+        }
+        assert!(h.state().opened().view.landing(), "{how}: framed too soon");
+        if how == "from another side" {
+            let o = h.state_mut().opened_mut();
+            let flat = ryucad::view::Projection::Orthographic { height: 1.0 };
+            let side = ryucad::view::StandardView::Top;
+            o.view.nav.camera = ryucad::view::frame([0.0; 3], [0.1; 3], side, flat);
+        }
+        let before = h.state().opened().ws.model.generation;
+        p.ok(args);
+        frames(&mut h, |a| {
+            let o = a.opened();
+            o.ws.model.generation != before && o.ws.idle() && !o.view.landing()
+        });
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{how}: {c:?}");
+    }
+}
+
+/// #2465: a load of 1,000 bodies whose framing never keeps up with what
+/// arrives ends, however it went, at the view of every point of them all.
+#[test]
+fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
+    use ryucad::bench::scale::{Spec, write};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::named("framed-load");
+    let spec = Spec {
+        races: false,
+        ..Spec::parts(100)
+    };
+    let stage = tempfile::tempdir().unwrap();
+    write(stage.path(), &spec, &[]);
+    common::copy_project(stage.path(), &p.root);
+    for work in [20, 16_384] {
+        let mut h = window(&p);
+        h.state_mut().opened_mut().view.landing_work = work;
+        let from = h.state().opened().view.nav.camera.clone();
+        let t = Instant::now();
+        loop {
+            h.step();
+            let o = h.state().opened();
+            let root = o.ws.part("root").map_or(0, |r| r.solids.len());
+            if root >= 1000 && o.ws.model.meshes.len() >= root && o.ws.idle() && !o.view.landing() {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(c != from, "never framed");
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
+    }
+}
+
+/// #2496: a camera someone else set part of the way there (one followed,
+/// and let go) is where the framing begins again.
+#[test]
+fn a_first_framing_goes_on_from_a_camera_let_go() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let nav = &mut h.state_mut().opened_mut().view.nav;
+    let let_go = ryucad::view::orbit(&nav.camera, nav.camera.target, 0.7, 0.3);
+    nav.camera = let_go.clone();
+    let want = whole_fit(&h, &let_go);
+    frames(&mut h, |a| !a.opened().view.landing());
+    let c = h.state().opened().view.nav.camera.clone();
+    assert!(same_camera(&c, &want), "{c:?} {want:?}");
+}
+
+/// #2465: a hand on the camera ends the first framing, and what keeps or
+/// turns the camera takes the whole framing, not part of it.
+#[test]
+fn a_first_framing_gives_way_to_a_hand_and_is_whole_for_what_keeps_it() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let start = h.state().opened().view.rect.center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(start));
+    h.event(button(start, true));
+    for i in 1..6 {
+        h.event(egui::Event::PointerMoved(
+            start + egui::vec2(25.0 * i as f32, 0.0),
+        ));
+        h.step();
+    }
+    assert!(!h.state().opened().view.landing(), "still framing");
+    let d = h.state().opened().view.nav.camera.distance();
+    // Held still, then let go: nothing else moves it.
+    let held = h.state().opened().view.nav.camera.clone();
+    for _ in 0..5 {
+        h.step();
+        assert!(same_camera(&h.state().opened().view.nav.camera, &held));
+    }
+    h.event(button(start + egui::vec2(125.0, 0.0), false));
+    for _ in 0..10 {
+        h.step();
+    }
+    let after = h.state().opened().view.nav.camera.distance();
+    assert!((after - d).abs() < 1e-9 * d, "{after} was {d}");
+    drop(h);
+
+    // The Markup bar, opened part of the way there.
+    let mut h = mid_landing(&p);
+    let ctx = h.ctx.clone();
+    ryucad_app::ui::commands::run(h.state_mut().opened_mut(), &ctx, "annotation.markup", None);
+    let m = h.state().opened().ws.annotations.markup.as_ref();
+    let kept = m.expect("the bar is open").camera.clone();
+    assert!(same_camera(&kept, &whole_fit(&h, &kept)), "{kept:?}");
+}
+
+#[test]
+fn the_first_view_frames_the_whole_model() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // A tiny first body, then many well away from it: their meshes arrive
+    // over many frames.
+    let p = spread();
     let mut h = window(&p);
     frames(&mut h, |a| match &a.screen {
         ryucad_app::ui::app::Screen::Opened(o) => o.ws.idle() && o.ws.model.meshes.len() == 41,
@@ -2396,12 +2671,87 @@ fn the_tree_shows_sketches_and_what_features_read() {
             .is_some_and(|s| s.state == "under")
     });
     h.step();
-    h.get_by_label("s (sketch, under, 1 dof)");
+    h.get_by_label("s (sketch, 1 free)");
     // Choosing the sketch frames it.
     let before = h.state().opened().view.nav.camera.clone();
-    h.get_by_label("s (sketch, under, 1 dof)").click();
+    h.get_by_label("s (sketch, 1 free)").click();
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     assert_ne!(h.state().opened().view.nav.camera, before);
+}
+
+/// The band says what is open, at the window's right (ryucad 59.A).
+#[test]
+fn the_band_names_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&["part", "create", "q"]);
+    let project = p.root.file_name().unwrap().to_string_lossy().into_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.step();
+    h.get_by_label(&project);
+    for part in ["p", "q"] {
+        h.state_mut().opened_mut().ws.model.focus = Some(part.into());
+        h.step();
+        h.get_by_label(&format!("{part}, in {project}"));
+    }
+}
+
+/// The colours `text` is painted in this frame, a piece at a time.
+fn painted(h: &Harness<'static, App>, text: &str) -> Vec<egui::Color32> {
+    let mut out = Vec::new();
+    for s in &h.output().shapes {
+        if let egui::Shape::Text(t) = &s.shape
+            && t.galley.text() == text
+        {
+            out = t
+                .galley
+                .job
+                .sections
+                .iter()
+                .map(|s| s.format.color)
+                .collect();
+        }
+    }
+    out
+}
+
+/// Weak text on the pointed row's fill is under 4.5:1, so the whole row
+/// reads in the text colour there (ryucad 59.A).
+#[test]
+fn a_hovered_row_reads() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && !a.opened().ws.model.meshes.is_empty()
+    });
+    common::expand_all(&mut h);
+    h.step();
+    let row = "base (box)";
+    let look = h
+        .state()
+        .opened()
+        .view
+        .palette(h.ctx.theme() == egui::Theme::Dark);
+    let (text, weak) = (
+        ryucad_app::ui::style::rgb(look.text),
+        ryucad_app::ui::style::rgb(look.text_weak),
+    );
+    h.event(egui::Event::PointerGone);
+    h.step();
+    assert_eq!(painted(&h, row), [text, weak]);
+    h.get_by_label(row).hover();
+    h.step();
+    h.step();
+    // One piece now: what is drawn in one colour is laid out as one.
+    assert_eq!(painted(&h, row), [text]);
 }
 
 #[test]
@@ -2809,6 +3159,7 @@ fn a_merge_conflict_is_settled_from_its_panel() {
     });
     h.step();
     assert!(h.state().title().contains("(merge in progress)"));
+    h.get_by_label_contains(" (merge in progress)");
     // The Conflicts tile opened, the first of the right tabs, showing.
     assert!(ryucad_app::ui::shell::is_open(
         &h.state().opened().tiles,
@@ -3632,7 +3983,7 @@ fn the_viewports_tab_and_the_title_name_what_is_open() {
     // `name` is the tab's text and in its spoken name; the title has both.
     let named = |h: &Harness<'static, App>, name: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Viewport: {name}"));
-        assert_eq!(h.state().title(), format!("{name} — {project} — ryucad"));
+        assert_eq!(h.state().title(), format!("{name}, in {project} — ryucad"));
     };
     // The project's root assembly, with nothing opened by hand.
     named(&h, "frame");
@@ -6044,6 +6395,15 @@ fn view_panels_reaches_its_last_tile_unscrolled() {
             "at {ppp} pixels a point, View > Panels cut Assumptions off: its row {row:?}, the window {:?}",
             h.ctx.content_rect()
         );
+        // Saved before the next window puts the default tiles back, or a
+        // late save would open it with Assumptions already there.
+        let saved = || p.ok(&["config", "get", "ui.layout"])["value"].to_string();
+        let t = Instant::now();
+        while !saved().contains("assumptions") {
+            h.step();
+            assert!(t.elapsed() < Duration::from_secs(30), "never saved");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -7635,6 +7995,63 @@ fn start_pictures() {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("../start");
     std::fs::create_dir_all(&out).unwrap();
     h.render().unwrap().save(out.join("start.png")).unwrap();
+}
+
+/// ryucad 59.A's visual review: the Export dialog and the start window in
+/// every look, light and dark, and Annotate in Studio, whose accent is
+/// nearest Annotate's colour; into `RYUCAD_REVIEW_DIR`. The window itself
+/// in every look is `looks.rs`'s.
+#[test]
+#[ignore = "review pictures: RYUCAD_REVIEW_DIR=<dir>"]
+fn looks_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUCAD_REVIEW_DIR").expect("RYUCAD_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = Project::named("bracket-demo").with_part();
+    let picture = |h: &mut Harness<'static, App>, name: &str| {
+        h.event(egui::Event::PointerGone);
+        h.run_steps(5);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+    };
+    for look in ["drafting", "graphite", "studio"] {
+        for theme in ["light", "dark"] {
+            p.ok(&["config", "set", "ui.style", look]);
+            p.ok(&["config", "set", "ui.theme", theme]);
+            let mut h = window(&p);
+            frames(&mut h, |a| {
+                loaded(a) && a.opened().ws.session.settings.text("ui.style", "") == look
+            });
+            menu(&mut h, "File", "Export…");
+            shown(&mut h, "Save as");
+            // Something to export to, so the main button is on.
+            type_into(&mut h, "Save as", "/tmp/bracket-demo.step");
+            picture(&mut h, &format!("export-{look}-{theme}"));
+            h.state_mut().opened_mut().ws.exchange.export = None;
+            h.run_steps(3);
+            assert!(h.query_by_label("Save as").is_none(), "the dialog closed");
+            if look == "studio" {
+                h.state_mut()
+                    .opened_mut()
+                    .ws
+                    .set_mode(ryucad_app::core::modes::Mode::Annotate);
+                h.run_steps(3);
+                frames(&mut h, |a| a.opened().ws.idle());
+                picture(&mut h, &format!("annotate-{look}-{theme}"));
+            }
+            menu(&mut h, "File", "Close");
+            frames(&mut h, |a| {
+                matches!(a.screen, ryucad_app::ui::app::Screen::Start(_))
+            });
+            picture(&mut h, &format!("start-{look}-{theme}"));
+        }
+    }
+    p.ok(&["config", "set", "ui.style", "drafting"]);
+    p.ok(&["config", "set", "ui.theme", "system"]);
 }
 
 /// The project `with_part` makes, with a datum plane `d1` 3 mm above the
@@ -10649,11 +11066,12 @@ fn exploded_glass_is_drawn_where_it_moved() {
         last = now;
         assert!(t.elapsed() < Duration::from_secs(30), "never still");
     }
-    // The colour where the case went, and where the peg stayed.
+    // The colour where the case went, and where the peg stayed: on their
+    // front faces, clear of the explode's dashed trail between them.
     let look = |h: &mut Harness<'static, App>| {
         viewport_pixels(h);
         let ppp = h.ctx.pixels_per_point();
-        let at = [[0.0, 0.0, 0.06], [0.0; 3]].map(|q| on_screen(h, q) * ppp);
+        let at = [[0.0, -0.02, 0.06], [0.0, -0.006, 0.0]].map(|q| on_screen(h, q) * ppp);
         let img = h.render().unwrap();
         at.map(|p| img.get_pixel(p.x as u32, p.y as u32).0)
     };

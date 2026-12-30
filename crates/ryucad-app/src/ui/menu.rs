@@ -31,11 +31,12 @@ pub enum Action {
     Quit,
 }
 
-/// The menu bar.
+/// The menus, on the band across the window's top.
 pub fn bar(ui: &mut egui::Ui, o: &mut Opened) -> Option<Action> {
     let mut action = None;
     let shown = commands::shown(o, ui.ctx());
-    egui::MenuBar::new().ui(ui, |ui| {
+    let (look, open) = ((o.view.look, o.view.contrast), o.whats_open());
+    ryu_app::band::show(ui, look, "ryucad", &open, |ui| {
         // Room below the bar, not below the menu's cursor: a menu that
         // changed size is drawn a frame where it was, so its cursor moves.
         let room = (ui.ctx().content_rect().bottom() - ui.max_rect().bottom() - 24.0).max(120.0);

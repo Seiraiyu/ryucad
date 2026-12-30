@@ -135,6 +135,11 @@ pub fn reach_all(session: &mut Session, references: &[String]) -> Result<BTreeSe
     reach_all_for(session, references, Doing::Hide)
 }
 
+/// [`reach_all`] of what a render draws see-through.
+pub fn through_all(session: &mut Session, references: &[String]) -> Result<BTreeSet<String>> {
+    reach_all_for(session, references, Doing::SeeThrough)
+}
+
 fn reach_all_for(
     session: &mut Session,
     references: &[String],
@@ -572,6 +577,253 @@ mod tests {
         let mut all = small("pair");
         all["hidden"] = json!([]);
         assert!(ask("render", all).result["warnings"].is_null());
+    }
+
+    /// Design 1838: X-ray in a render is what the request asks for.
+    #[test]
+    fn a_render_is_see_through_where_it_is_asked() {
+        let (dir, s) = project();
+        let r = dir.path();
+        drop(s);
+        let mut live = crate::live::Live::new();
+        let mut slot = Some(Session::open(r).unwrap());
+        let mut png = |v: serde_json::Value| {
+            let mut ask = json!({"part": "frame", "width": 160, "height": 120});
+            ask.as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            let req = crate::proto::Request::from_rpc("render", Some(ask)).unwrap();
+            let live = Some(&mut live);
+            crate::server::handle_safely(&mut slot, live, None, r, req).map(|a| a.binary)
+        };
+        let plain = png(json!({})).unwrap();
+        let xray = png(json!({"xray": true})).unwrap();
+        assert_ne!(plain, xray);
+        // Every part see-through is X-ray; a sub-assembly is all under it.
+        let whole = png(json!({"see_through": ["frame"]})).unwrap();
+        assert_eq!(whole, xray);
+        let pair = png(json!({"see_through": ["frame/p1"]})).unwrap();
+        let both = png(json!({"see_through": ["frame/p1/left", "frame/p1/right"]})).unwrap();
+        assert_eq!(pair, both);
+        assert!(pair != plain && pair != xray);
+        // Nothing it can't find, nor a face, and never a flat pattern.
+        let e = png(json!({"see_through": ["frame/nope"]})).unwrap_err();
+        assert_eq!(e.code, crate::error::Code::NotFound);
+        assert!(e.message.contains("see-through"), "{e}");
+        for v in [json!({"xray": true}), json!({"see_through": ["frame"]})] {
+            let mut flat = v.clone();
+            flat["flat"] = json!("");
+            let e = png(flat).unwrap_err();
+            assert_eq!(e.code, crate::error::Code::InvalidParam, "{v}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_highlight_keeps_its_part_solid_in_a_renders_x_ray() {
+        let (_dir, mut s) = project();
+        let face = {
+            let v = call(
+                &mut s,
+                "inspect",
+                json!({"part": "bolt", "feature": "shank"}),
+            )
+            .unwrap();
+            let name = v["bodies"][0]["faces"][0]["name"].as_str().unwrap();
+            format!("frame/p1/left/shank/{name}")
+        };
+        let mut scene = |xray: bool, through: &[&str], highlight: &[&str]| {
+            let mut ask = crate::scene::RenderAsk::pick(
+                "frame",
+                crate::view::frame(
+                    [0.0; 3],
+                    [1.0; 3],
+                    crate::view::StandardView::Iso,
+                    crate::view::DEFAULT_PROJECTION,
+                ),
+                Vec::new(),
+                Default::default(),
+            );
+            ask.pick = false;
+            ask.xray = xray;
+            ask.see_through = set(through);
+            ask.highlight = highlight.iter().map(|h| h.to_string()).collect();
+            crate::scene::render_scene(&mut s, None, Vec::new(), ask)
+                .unwrap()
+                .g
+        };
+        let all = scene(false, &[], &[]);
+        let (faces, edges) = (all.triangles.len(), all.lines.len());
+        assert!(all.xray.is_empty() && all.xray_lines.is_empty());
+        let g = scene(true, &[], &[]);
+        assert!(g.triangles.is_empty() && g.lines.is_empty());
+        assert_eq!((g.xray.len(), g.xray_lines.len()), (faces, edges));
+        // The bolt pointed at is solid whole, and no other.
+        let g = scene(true, &[], &[&face]);
+        let one = scene(false, &["frame/p1/left"], &[]);
+        assert_eq!(g.triangles.len(), one.xray.len());
+        assert_eq!(g.xray.len(), faces - one.xray.len());
+        assert_eq!(g.lines.len(), one.xray_lines.len());
+        // Asked for by name it is see-through, but for the face itself.
+        let g = scene(true, &["frame/p1/left"], &[&face]);
+        assert!(!g.triangles.is_empty() && g.triangles.len() < one.xray.len());
+        assert_eq!(g.triangles.len() + g.xray.len(), faces);
+        assert!(g.triangles.iter().all(|t| t.color == crate::render::NOTE));
+    }
+
+    /// A tapped hole's rings and a hidden solid follow their body.
+    #[test]
+    fn rings_go_with_their_glass_and_hides_stay_hidden() {
+        let (_dir, mut s) = fresh();
+        for (m, v) in [
+            ("part.create", json!({"part": "p"})),
+            (
+                "feature.add",
+                json!({"part": "p", "type": "box", "id": "b",
+                       "params": {"x": 20, "y": 20, "z": 10}}),
+            ),
+            (
+                "feature.add",
+                json!({"part": "p", "type": "box", "id": "far",
+                       "params": {"x": 5, "y": 5, "z": 5}, "placement": {"origin": [40, 0, 0]}}),
+            ),
+            (
+                "feature.add",
+                json!({"part": "p", "type": "point", "id": "c", "by": "coordinates",
+                       "coordinates": ["10 mm", "10 mm", "10 mm"]}),
+            ),
+            (
+                "feature.add",
+                json!({"part": "p", "type": "hole", "id": "h", "targets": ["b"], "places": {"a": {"at": {"feature": "c"}}},
+                       "spec": "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG"}),
+            ),
+        ] {
+            call(&mut s, m, v.clone()).unwrap_or_else(|e| panic!("{m} {v}: {e}"));
+        }
+        let rings = |lines: &[crate::render::Line]| {
+            (lines.iter())
+                .filter(|l| l.dash && l.color == crate::render::THREAD)
+                .count()
+        };
+        let mut scene = |through: &[&str], hidden: &[&str]| {
+            let camera = crate::view::frame(
+                [0.0; 3],
+                [1.0; 3],
+                crate::view::StandardView::Iso,
+                crate::view::DEFAULT_PROJECTION,
+            );
+            let mut ask = crate::scene::RenderAsk::pick("p", camera, Vec::new(), set(hidden));
+            (ask.pick, ask.threads) = (false, true);
+            ask.see_through = set(through);
+            crate::scene::render_scene(&mut s, None, Vec::new(), ask)
+                .unwrap()
+                .g
+        };
+        let g = scene(&["p/far"], &[]);
+        assert_eq!((rings(&g.lines), rings(&g.xray_lines)), (2, 0));
+        let g = scene(&["p/b"], &[]);
+        assert_eq!((rings(&g.lines), rings(&g.xray_lines)), (0, 2));
+        assert_eq!(g.triangles.len(), 12, "the far box, solid");
+        let g = scene(&["p/b"], &["p/b"]);
+        assert!(g.xray.is_empty() && g.xray_lines.is_empty());
+    }
+
+    #[test]
+    fn a_render_names_at_most_twenty_see_through_parts() {
+        use crate::live::CadLive;
+        let leaves: BTreeSet<String> = (0..25).map(|i| format!("big/i{i:02}")).collect();
+        let parts = [Id::parse("big", "part").unwrap()];
+        let mut live = crate::live::Live::new();
+        let id = (live.hello(crate::live::Kind::Human, Some("ann"), None)).unwrap();
+        live.set_xray(&id, false, leaves).unwrap();
+        let w = crate::scene::WindowXray::of(live.get(&id).unwrap(), &id);
+        let v = crate::scene::window_xray(&w, &parts).unwrap();
+        assert_eq!(v["refs"].as_array().unwrap().len(), 20);
+        assert_eq!(v["more"], 5);
+        assert!(v["message"].as_str().unwrap().contains(" and 5 more; name"));
+    }
+
+    /// With two people about, whose window a render means isn't known: it
+    /// draws, and says nothing until one is named.
+    #[test]
+    fn a_plain_render_with_two_people_says_nothing_of_x_ray() {
+        use crate::live::{CadLive, Kind, Live};
+        let (dir, s) = project();
+        let r = dir.path();
+        drop(s);
+        let mut live = Live::new();
+        let ann = live.hello(Kind::Human, Some("ann"), None).unwrap();
+        live.hello(Kind::Human, Some("bob"), None).unwrap();
+        live.set_xray(&ann, true, BTreeSet::new()).unwrap();
+        let mut slot = Some(Session::open(r).unwrap());
+        let mut ask = |me: Option<&str>, m: &str, v: serde_json::Value| {
+            let req = crate::proto::Request::from_rpc(m, Some(v)).unwrap();
+            crate::server::handle_safely(&mut slot, Some(&mut live), me, r, req).unwrap()
+        };
+        let small = json!({"part": "frame", "width": 64, "height": 48});
+        let plain = ask(None, "render", small.clone());
+        assert!(plain.result["warnings"].is_null(), "{}", plain.result);
+        assert!(plain.binary.is_some_and(|b| !b.is_empty()));
+        // Named, a render is from that person's camera.
+        ask(
+            Some(&ann),
+            "camera.set",
+            json!({"view": "iso", "part": "frame"}),
+        );
+        let mut named = small;
+        named["participant"] = json!(ann);
+        let named = ask(None, "render", named);
+        let w = &named.result["warnings"];
+        assert_eq!(w[0]["code"], "render_window_xray", "{w}");
+        assert_eq!(w[0]["participant"], ann.as_str());
+    }
+
+    #[test]
+    fn a_plain_render_says_the_window_is_in_x_ray() {
+        use crate::live::{Kind, Live};
+        let (dir, s) = project();
+        let r = dir.path();
+        drop(s);
+        let mut live = Live::new();
+        let human = live.hello(Kind::Human, Some("ann"), None).unwrap();
+        let mut slot = Some(Session::open(r).unwrap());
+        let mut ask = |m: &str, v: serde_json::Value| {
+            let req = crate::proto::Request::from_rpc(m, Some(v)).unwrap();
+            crate::server::handle_safely(&mut slot, Some(&mut live), None, r, req).unwrap()
+        };
+        let small = |part: &str| json!({"part": part, "width": 64, "height": 48});
+        let plain = ask("render", small("frame"));
+        assert!(plain.result["warnings"].is_null());
+        ask("xray.set", json!({"on": true}));
+        let a = ask("render", small("frame"));
+        assert_eq!(a.binary, plain.binary, "never in the picture");
+        let w = &a.result["warnings"];
+        assert_eq!(w[0]["code"], "render_window_xray", "{w}");
+        assert_eq!(w[0]["participant"], human.as_str());
+        assert_eq!((&w[0]["xray"], &w[0]["refs"]), (&json!(true), &json!(null)));
+        let message = w[0]["message"].as_str().unwrap();
+        assert!(message.contains("ann's window is in X-ray"), "{message}");
+        assert!(message.contains("--xray"), "{message}");
+        // Asked for either way, there is nothing to say.
+        for v in [json!({"xray": true}), json!({"see_through": ["frame/p1"]})] {
+            let mut asked = small("frame");
+            asked
+                .as_object_mut()
+                .unwrap()
+                .extend(v.as_object().unwrap().clone());
+            assert!(ask("render", asked).result["warnings"].is_null(), "{v}");
+        }
+        // A part made see-through by hand, in what is drawn and not.
+        ask(
+            "xray.set",
+            json!({"on": false, "see_through": ["frame/p1"]}),
+        );
+        let w = ask("render", small("frame")).result["warnings"].clone();
+        assert_eq!(w[0]["refs"], json!(["frame/p1/left", "frame/p1/right"]));
+        assert_eq!(w[0]["xray"], json!(false));
+        assert!(w[0]["message"].as_str().unwrap().contains("--see-through"));
+        assert!(ask("render", small("pair")).result["warnings"].is_null());
+        ask("xray.set", json!({"all_solid": true}));
+        assert!(ask("render", small("frame")).result["warnings"].is_null());
     }
 
     #[test]

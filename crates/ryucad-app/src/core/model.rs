@@ -996,6 +996,9 @@ pub struct Model {
     /// in its part's frame: occurrences of one body share one. Each is at
     /// the level it was fetched at ([`Model::fetch_level`]).
     pub meshes: BTreeMap<BodyKey, Arc<WireBody>>,
+    /// How many faces the mesh of a body (by its hash) left out, for those
+    /// that did: read every frame, so never counted over `meshes`.
+    unmeshed: BTreeMap<String, usize>,
     /// Meshes asked for and not yet answered, by the body hash they were
     /// asked for at: a burst of changes asks for each body once.
     pub asked: BTreeMap<BodyKey, String>,
@@ -1545,6 +1548,10 @@ impl Model {
         if current != Some(&body.hash) {
             return false;
         }
+        match body.mesh.as_ref().map_or(0, |m| m.faults.len()) {
+            0 => self.unmeshed.remove(&body.hash),
+            n => self.unmeshed.insert(body.hash.clone(), n),
+        };
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1556,6 +1563,21 @@ impl Model {
         }
         self.generation += 1;
         true
+    }
+
+    /// The solids whose meshes left faces out, which draw as holes, and
+    /// how many (#2419): each body once, however many occurrences show it,
+    /// by its own part's solid when that is loaded.
+    pub fn missing_faces(&self) -> Vec<(&BodyKey, usize)> {
+        let mut out: Vec<(&BodyKey, usize)> = (self.unmeshed.iter())
+            .filter_map(|(hash, n)| {
+                let keys = self.showing.get(hash)?;
+                let own = |k: &&BodyKey| self.parts.get(&k.0).is_some_and(|p| !p.assembly);
+                Some((keys.iter().find(own).or_else(|| keys.first())?, *n))
+            })
+            .collect();
+        out.sort();
+        out
     }
 
     /// The mesh `key` is drawn with at the user's display quality: the
@@ -1877,6 +1899,7 @@ impl Model {
     /// Drops every mesh: the display quality changed.
     pub fn clear_meshes(&mut self) -> Vec<BodyKey> {
         self.meshes.clear();
+        self.unmeshed.clear();
         self.asked.clear();
         self.mesh_retries.clear();
         self.levels.clear();
@@ -1991,6 +2014,18 @@ impl Model {
             [one] => Some(one),
             _ => Some(PROJECTS_MODEL),
         }
+    }
+
+    /// The icon of what [`Model::open_name`] names: a part's or an
+    /// assembly's; none for several parts.
+    pub fn open_icon(&self) -> Option<&'static str> {
+        let shown = self.shown();
+        let [one] = shown.as_slice() else { return None };
+        let assembly = match self.parts.get(*one) {
+            Some(p) => p.assembly,
+            None => self.listed.get(*one).is_some_and(|l| l.assembly),
+        };
+        Some(if assembly { "assembly" } else { "part" })
     }
 
     /// The drawings of the sketches the window shows: those of the parts
@@ -2395,8 +2430,10 @@ mod tests {
         assert_eq!(m.open_name(), None);
         m.apply_part(&json!({"part": "bolt", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("bolt"), "the only part");
+        assert_eq!(m.open_icon(), Some("part"));
         m.apply_part(&json!({"part": "nut", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("The project's model"));
+        assert_eq!(m.open_icon(), None);
         m.focus = Some("nut".into());
         assert_eq!(m.open_name(), Some("nut"));
         // A focus on a part that is gone shows the project's model.
@@ -2405,6 +2442,7 @@ mod tests {
         m.focus = None;
         m.apply_part(&json!({"part": "rig", "kind": "assembly", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("rig"), "the root assembly");
+        assert_eq!(m.open_icon(), Some("assembly"));
     }
 
     /// #1027: the Properties tile's form is hidden while another part is
@@ -3070,6 +3108,20 @@ mod tests {
         assert_eq!(pose.turn([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
         assert_eq!(pose.unapply([1.0, 1.5, 0.0]), [1.5, 0.0, 0.0]);
         assert_eq!(m.pose(&key("p", "s")), Pose::IDENTITY);
+        // Faces its mesh left out are said once for all that show it, by a
+        // part's own solid; a whole mesh of it takes that back (#2419).
+        assert!(m.missing_faces().is_empty());
+        let mut holed = wire.clone();
+        holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
+        assert!(m.take_mesh("frame", holed.clone()));
+        assert_eq!(m.missing_faces(), [(&key("bolt", "s"), 2)]);
+        assert!(m.take_mesh("frame", wire.clone()));
+        assert!(m.missing_faces().is_empty());
+        // So does dropping every mesh.
+        assert!(m.take_mesh("frame", holed.clone()));
+        m.clear_meshes();
+        assert!(m.missing_faces().is_empty());
+        assert!(m.take_mesh("frame", wire.clone()));
         // A stale body is refused.
         let mut stale = wire;
         stale.hash = "0".into();
@@ -3089,6 +3141,17 @@ mod tests {
             m.drawn().map(|(k, ..)| k.1.clone()).collect::<Vec<_>>(),
             ["s"]
         );
+        // The occurrence names a holed body once its part isn't loaded, and
+        // nothing does once nothing shows it.
+        assert!(m.take_mesh("p", {
+            holed.feature = "s".into();
+            holed
+        }));
+        m.remove_part("p");
+        m.remove_part("bolt");
+        assert_eq!(m.missing_faces(), [(&key("frame", "b1/s"), 2)]);
+        m.remove_part("frame");
+        assert!(m.missing_faces().is_empty());
     }
 
     #[test]

@@ -39,7 +39,9 @@ pub fn empty(
 ) {
     ui.vertical_centered(|ui| {
         ui.add_space(16.0);
-        icon::show(ui, glyph, 28.0, ui.visuals().weak_text_color());
+        // An outline: nothing is here yet.
+        let weak = ui.visuals().weak_text_color();
+        icon::show(ui, glyph, 28.0, icon::Ink::Flat(weak));
         ui.add_space(4.0);
         ui.label(what);
         ui.weak(how);

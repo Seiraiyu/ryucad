@@ -1,0 +1,18 @@
+{
+  "features": [
+    "body",
+    "tiny-at",
+    "tiny",
+    "limit-at",
+    "limit",
+    "cut-at",
+    "cut",
+    "thread-at",
+    "thread",
+    "bottom-at",
+    "bottom",
+    "milled"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

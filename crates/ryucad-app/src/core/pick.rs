@@ -464,6 +464,7 @@ impl MeshTrees {
         if let Some((_, t)) = kept.get(&key) {
             return t.clone();
         }
+        TREES.with(|n| n.set(n.get() + 1));
         let t = mesh_of(mesh).and_then(MeshTree::new).map(Arc::new);
         kept.insert(key, (Arc::clone(mesh), t.clone()));
         t
@@ -488,6 +489,7 @@ impl MeshTrees {
         if missing.is_empty() {
             return;
         }
+        TREES.with(|n| n.set(n.get() + missing.len() as u64));
         let built: Vec<(Arc<WireBody>, Option<Arc<MeshTree>>)> = missing
             .into_par_iter()
             .map(|m| {
@@ -526,6 +528,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// [`Picker::pick_with`]s run on this thread.
     static PICKS: Cell<u64> = const { Cell::new(0) };
+    /// Meshes this thread asked [`MeshTrees`] to build trees for (#2466).
+    static TREES: Cell<u64> = const { Cell::new(0) };
     /// Triangles tested by `face_along` on this thread (#1514's count).
     static TRIANGLE_TESTS: Cell<u64> = const { Cell::new(0) };
 }
@@ -535,6 +539,12 @@ thread_local! {
 /// nothing).
 pub fn picks() -> u64 {
     PICKS.with(Cell::get)
+}
+
+/// How many meshes' trees this thread has built, or waited for: a frame
+/// of an orbit builds the arriving meshes' alone (#2466).
+pub fn trees_built() -> u64 {
+    TREES.with(Cell::get)
 }
 
 /// How many triangles rays have been tested against on this thread.
@@ -829,6 +839,16 @@ fn bounds(points: impl IntoIterator<Item = [f64; 3]>) -> Option<([f64; 3], [f64;
         }
     }
     (lo[0] <= hi[0]).then_some((lo, hi))
+}
+
+/// A body drawn: its mesh, where it is, and its box there (which may be a
+/// little larger than its points').
+#[derive(Clone, Copy)]
+pub struct Drawn<'a> {
+    pub mesh: &'a Arc<WireBody>,
+    pub pose: Pose,
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
 }
 
 impl Picker {
@@ -1269,6 +1289,27 @@ impl Picker {
     /// asking the model again for 4,500 poses and meshes.
     pub fn body_meshes(&self) -> impl Iterator<Item = (&Arc<WireBody>, Pose)> {
         self.bodies.iter().map(|b| (&b.mesh, b.pose))
+    }
+
+    /// How many bodies [`Picker::drawn`] gives.
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// Whether it holds no body.
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// The `i`th of [`Picker::body_meshes`], with its box where it is.
+    pub fn drawn(&self, i: usize) -> Drawn<'_> {
+        let b = &self.bodies[i];
+        Drawn {
+            mesh: &b.mesh,
+            pose: b.pose,
+            lo: b.lo,
+            hi: b.hi,
+        }
     }
 
     /// The mesh points of one body, or the points of one sketch, or of

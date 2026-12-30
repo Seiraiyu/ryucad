@@ -67,10 +67,21 @@ pub(crate) fn of_part(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<Failu
 
 /// The failing features of `part` at `rev` and of every part it places or
 /// inserts, at any depth: what a view of it, a part or an assembly, is
-/// missing, and those parts whose own file can't be read.
+/// missing, and those parts whose own file can't be read. Whether anything
+/// fails in a part that reads no other is asked of its model: fetching the
+/// rebuilds the budget had let go took longer than the answer, and held
+/// them all (#2422).
 pub(crate) fn of_model(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<Failure>> {
     let (mut out, mut inserting) = (Vec::new(), Vec::new());
+    let mut failing = Vec::new();
     s.each_node(part, rev, |r, at| {
+        if r.leaf(&at.0, &at.1) {
+            let fails = r.model(&at.0, &at.1)?.failing.is_some();
+            if !fails && r.files(&at.0, &at.1)?.file.is_ok() {
+                return Ok(());
+            }
+            failing.push(at.0.clone());
+        }
         let (p, result) = r.seen(&at.0, &at.1)?;
         if let Err(e) = &p.file {
             out.push(((at.0.clone(), at.1.clone(), None), e.clone()));
@@ -87,6 +98,13 @@ pub(crate) fn of_model(s: &mut Session, part: &Id, rev: &Rev) -> Result<Vec<Fail
         }
         Ok(())
     })?;
+    // Explained from their rebuilds, which are held now: one just fetched
+    // gives its errors bare.
+    for ((id, rev, _), e) in &mut out {
+        if *rev == Rev::Working && failing.contains(id) {
+            *e = s.explain(id, e.clone());
+        }
+    }
     // The part asked for, then the others by name, each one's features as
     // it lists them.
     out.sort_by(|((a, x, _), _), ((b, y, _), _)| (a != part, a, x).cmp(&(b != part, b, y)));
@@ -394,5 +412,71 @@ mod tests {
             [(0, vec![1, 3, 6]), (2, vec![4]), (5, vec![])]
         );
         assert!(roots(&[]).is_empty());
+    }
+
+    /// #2422: what fails in the parts an assembly places is said the same
+    /// whether their rebuilds are held or the budget let them go, and only
+    /// those of the parts that fail come back.
+    #[test]
+    fn a_views_failing_parts_are_named_without_their_rebuilds() {
+        use crate::testing::call;
+        use serde_json::json;
+        let (d, mut s) = crate::field::tests::beside_plain_parts();
+        let mut must = |m: &str, p: serde_json::Value| {
+            call(&mut s, m, p.clone()).unwrap_or_else(|e| panic!("{m} {p}: {e:?}"))
+        };
+        // q1's fillet can't be as large as its box; q2's second one names
+        // the edge its first took, by a hand edit below.
+        let mut edges = Vec::new();
+        for (part, id, radius, nth) in [
+            ("q1", "f", "50 mm", 0),
+            ("q2", "f", "1 mm", 0),
+            ("q2", "g", "1 mm", 1),
+        ] {
+            let v = must("inspect", json!({"part": part, "feature": "b"}));
+            let edge = v["bodies"][0]["edges"][nth]["name"].as_str().unwrap();
+            must(
+                "feature.add",
+                json!({"part": part, "type": "fillet", "id": id, "radius": radius,
+                       "edges": [format!("{part}/b/{edge}")]}),
+            );
+            edges.push(edge.to_owned());
+        }
+        let g = d.path().join("parts/q2/features/g.json");
+        let text = std::fs::read_to_string(&g).unwrap();
+        std::fs::write(&g, text.replace(&edges[2], &edges[1])).unwrap();
+        must("part.create", json!({"part": "ins"}));
+        must(
+            "feature.add",
+            json!({"part": "ins", "type": "insert", "id": "i", "of": "q1", "rev": "working"}),
+        );
+        must(
+            "feature.add",
+            json!({"part": "a", "type": "instance", "id": "more", "of": "ins"}),
+        );
+        let asked = |s: &mut crate::session::Session, asm: &str| {
+            let part = crate::doc::id::Id::parse(asm, "part").unwrap();
+            super::of_model(s, &part, &crate::doc::assembly::Rev::Working).unwrap()
+        };
+        let plain = crate::field::tests::brings_back(&mut s, 2, |s| asked(s, "plain"));
+        let a = crate::field::tests::brings_back(&mut s, 2, |s| asked(s, "a"));
+        for (failures, want) in [
+            (&plain, &["q1/f", "q2/g"][..]),
+            (&a, &["q1/f", "q2/g", "q1/f"][..]),
+        ] {
+            let mut named = Vec::new();
+            for ((part, _, f), e) in failures {
+                let f = f.as_ref().unwrap();
+                named.push(format!("{part}/{f}"));
+                // As the part's own rebuild says it.
+                let r = s.rebuilt(part).unwrap();
+                let own = r.features.iter().find(|(x, _)| x == f).unwrap();
+                assert_eq!(own.1.as_ref().err(), Some(e));
+            }
+            assert_eq!(named, want);
+        }
+        let g = &plain[1].1;
+        assert_eq!(g.code, crate::error::Code::ReferenceUnresolved);
+        assert_eq!(g.details["removed_by"], json!("f"), "{g:?}");
     }
 }

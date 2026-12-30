@@ -534,7 +534,9 @@ fn nested_inserts_draw_every_occurrence_where_it_is() {
         .iter()
         .flat_map(|o| {
             let path = o["path"].as_str().unwrap().to_owned();
-            o["solids"]
+            let of = |p: &&serde_json::Value| (&p["part"], &p["rev"]) == (&o["part"], &o["rev"]);
+            let part = d["parts"].as_array().unwrap().iter().find(of).unwrap();
+            part["bodies"]
                 .as_array()
                 .unwrap()
                 .iter()
