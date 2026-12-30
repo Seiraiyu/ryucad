@@ -1269,8 +1269,18 @@ impl Workspace {
                     (None, Some(why)) => self.answered(why, answer),
                     (None, None) => {}
                 }
-                let slow = self.meshing.take_slow();
-                self.fetch_again(slow.into_iter().map(|b| (vec![b], Try::Slow)).collect());
+                // The daemon runs here, a thread to a core.
+                static THREADS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+                    std::thread::available_parallelism().map_or(4, usize::from)
+                });
+                loop {
+                    // Until some are sent: none may be, all having changed.
+                    let slow = self.meshing.take_slow(*THREADS);
+                    if slow.is_empty() {
+                        break;
+                    }
+                    self.fetch_again(vec![(slow, Try::Slow)]);
+                }
             }
             Event::Progress { ticket, params } => {
                 let now = Instant::now();

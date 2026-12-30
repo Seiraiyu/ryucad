@@ -624,10 +624,10 @@ fn a_part_list_after_a_loss_asks_for_what_was_lost() {
 }
 
 /// #2268: a batch one body holds up is asked for again in requests that
-/// bring the others, and that body comes last, alone; what changed in the
+/// bring the others, and slow ones come last, together; what changed in the
 /// meantime isn't asked for at its old hash.
 #[test]
-fn a_stalled_batch_is_asked_again_and_the_slow_body_last() {
+fn a_stalled_batch_is_asked_again_and_the_slow_bodies_last_together() {
     let (link, sent, _aside) = Link::detached("me");
     let daemon = Daemon {
         exe: PathBuf::from("ryucad"),
@@ -676,8 +676,9 @@ fn a_stalled_batch_is_asked_again_and_the_slow_body_last() {
     );
     let label = ws.meshing.label(probes[0].0).unwrap();
     assert_eq!(label, "Meshing p/a, 2 more to come");
-    // `a` is the slow one.
+    // `a` and `b` are the slow ones.
     stall(&mut ws, probes[0].0);
+    stall(&mut ws, probes[1].0);
     assert!(meshes().is_empty(), "slow bodies wait for the rest");
     // What an answer brings doesn't matter here.
     let came = |ws: &mut Workspace, ticket: u64| {
@@ -691,11 +692,9 @@ fn a_stalled_batch_is_asked_again_and_the_slow_body_last() {
             }),
         });
     };
-    came(&mut ws, probes[1].0);
-    assert!(meshes().is_empty());
     came(&mut ws, probes[2].0);
     let last = meshes();
-    assert_eq!((last.len(), &last[0].1), (1, &vec!["a".to_owned()]));
+    assert_eq!((last.len(), &last[0].1), (1, &vec!["a".into(), "b".into()]));
     // Never cancelled again, and no failure said of any of it.
     ws.handle(Event::Progress {
         ticket: last[0].0,
@@ -707,7 +706,7 @@ fn a_stalled_batch_is_asked_again_and_the_slow_body_last() {
     ws.model.apply_part(&report("hc2"));
     ws.model.asked.clear();
     let old = (("p".to_owned(), "c".to_owned()), "hc".to_owned());
-    ws.fetch_again(vec![(vec![old], Try::Probe)]);
+    ws.fetch_again(vec![(vec![old], Try::Probe { known: false })]);
     assert!(meshes().is_empty());
 }
 

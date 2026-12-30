@@ -3,7 +3,7 @@
 //! slow body held back every other body of its batch. A batch that stalls
 //! is cancelled and asked for again in smaller requests: the daemon keeps
 //! what it had meshed, so those answer at once, and the bodies that are
-//! slow are left to be asked for last, each alone and never cancelled
+//! slow are left to be asked for last, together and never cancelled
 //! again. Pure: the workspace sends, cancels and asks as this says.
 
 use crate::core::model::BodyKey;
@@ -18,9 +18,10 @@ pub const STALLED: Duration = Duration::from_secs(5);
 /// It is stalled no sooner than this many times the longest it has gone
 /// before: a slow or busy machine takes longer over ordinary bodies.
 const PACE: u32 = 4;
-/// The same for a body asked for alone to find out whether it is slow,
-/// while others wait behind it.
-pub const PROBED: Duration = Duration::from_secs(1);
+/// The least for what is asked for again, while others wait behind it. A
+/// body wrongly taken for slow comes a little later, and little is lost:
+/// slow ones are meshed together.
+pub const PROBED: Duration = Duration::from_millis(300);
 /// How many bodies a stalled batch is asked for again by.
 pub const CHUNK: usize = 32;
 /// A request that lacked at most this many meshes is held up by a few;
@@ -31,6 +32,14 @@ const FEW: u64 = 8;
 /// they are taken for slow beside the rest.
 pub const STRAGGLES: Duration = Duration::from_secs(30);
 
+/// How many slow bodies are asked for at once, for each thread of the
+/// daemon. An answer comes when its last body is meshed, so fewer come
+/// sooner; but threads idle at the end of each request, less the more it
+/// holds.
+const TOGETHER: usize = 8;
+/// The most, as a first batch.
+const MOST: usize = 256;
+
 /// Bodies of one request, each with the hash it was asked for at.
 pub type Bodies = Vec<(BodyKey, String)>;
 
@@ -40,11 +49,13 @@ pub enum Try {
     /// As the window first asks.
     First,
     /// A piece of a batch that stalled, and whether it has stalled itself.
-    Chunk { again: bool },
-    /// One body of a request a few were holding up.
-    Probe,
-    /// A slow body, alone, once nothing else is asked for: never
-    /// cancelled, or it might never come.
+    /// `known`: what the daemon still lacks of it is slow, since the batch
+    /// stalled with every body started.
+    Chunk { again: bool, known: bool },
+    /// One body of a request a few were holding up, `known` as a chunk's.
+    Probe { known: bool },
+    /// Slow bodies, together, once nothing else is asked for: never
+    /// cancelled, or they might never come.
     Slow,
 }
 
@@ -121,8 +132,12 @@ impl Meshing {
         match s.why {
             Try::Slow => None,
             _ if s.bodies.len() == 1 && !others => None,
-            Try::Chunk { again: true } if s.total > FEW => (s.left <= 1).then(|| at + STRAGGLES),
-            Try::Probe => Some(at + PROBED),
+            Try::Chunk { known: true, .. } | Try::Probe { known: true } => Some(at),
+            Try::Chunk { again: true, .. } if s.total > FEW => {
+                (s.left <= 1).then(|| at + STRAGGLES)
+            }
+            Try::Chunk { .. } => Some(at + PROBED.max(s.gap * PACE)),
+            Try::Probe { .. } => Some(at + PROBED),
             _ => Some(at + STALLED.max(s.gap * PACE)),
         }
     }
@@ -159,24 +174,50 @@ impl Meshing {
             self.slow.extend(s.bodies);
             return Some(Vec::new());
         }
+        // Every body started and those left out longer than a stall: they
+        // are the slow ones, and whatever the daemon lacks now is one.
+        let known = match s.why {
+            Try::Chunk { known: true, .. } => true,
+            _ => s.total > 0 && s.left <= 1,
+        };
         let (size, why) = match s.why {
             // In pieces first, whatever is left: at most eight requests,
             // not one a body, should the wait have been for something else.
-            Try::First if s.bodies.len() > CHUNK => (CHUNK, Try::Chunk { again: false }),
-            Try::Chunk { again: true } => (1, Try::Probe),
-            _ if s.total <= FEW => (1, Try::Probe),
-            _ => (CHUNK, Try::Chunk { again: true }),
+            Try::First if s.bodies.len() > CHUNK => (
+                CHUNK,
+                Try::Chunk {
+                    again: false,
+                    known,
+                },
+            ),
+            Try::Chunk { again: true, .. } => (1, Try::Probe { known }),
+            _ if known || s.total <= FEW => (1, Try::Probe { known }),
+            _ => (CHUNK, Try::Chunk { again: true, known }),
         };
         Some(s.bodies.chunks(size).map(|c| (c.to_vec(), why)).collect())
     }
 
-    /// The slow bodies, once nothing else is on its way: to be asked for
-    /// each alone.
-    pub fn take_slow(&mut self) -> Bodies {
-        match self.sent.is_empty() {
-            true => std::mem::take(&mut self.slow),
-            false => Vec::new(),
+    /// The next slow bodies to ask for, of one part, in one request, once
+    /// nothing else is on its way: together, since the daemon meshes a
+    /// request's bodies side by side, enough of them to keep its `threads`
+    /// busy.
+    pub fn take_slow(&mut self, threads: usize) -> Bodies {
+        let Some(part) = self.slow.first().map(|((p, _), _)| p.clone()) else {
+            return Vec::new();
+        };
+        if !self.sent.is_empty() {
+            return Vec::new();
         }
+        let most = (threads.max(1) * TOGETHER).min(MOST);
+        let (mut take, mut keep) = (Vec::new(), Vec::new());
+        for b in std::mem::take(&mut self.slow) {
+            match b.0.0 == part && take.len() < most {
+                true => take.push(b),
+                false => keep.push(b),
+            }
+        }
+        self.slow = keep;
+        take
     }
 
     /// The daemon was lost, and with it every request.
@@ -217,6 +258,17 @@ mod tests {
     /// `cost` is how long each body takes. Returns when each body came and
     /// how many requests were sent.
     fn run(cost: &[Duration], lines: Duration) -> (Vec<Duration>, usize) {
+        run_on(4, true, cost, lines)
+    }
+
+    /// The same on `threads`, or as before #2268, no request ever cancelled
+    /// (`stalls` false).
+    fn run_on(
+        threads: usize,
+        stalls: bool,
+        cost: &[Duration],
+        lines: Duration,
+    ) -> (Vec<Duration>, usize) {
         let t0 = Instant::now();
         let mut now = t0;
         let mut m = Meshing::default();
@@ -249,7 +301,7 @@ mod tests {
             let (mut started, mut line_at) = (0u64, None::<Instant>);
             let mut cancelled = false;
             loop {
-                while on.len() < 4
+                while on.len() < threads
                     && let Some(i) = todo.pop()
                 {
                     on.push((now + cost[i], i));
@@ -264,7 +316,7 @@ mod tests {
                 let Some(next) = on.iter().map(|(t, _)| *t).min() else {
                     break;
                 };
-                if let Some(due) = m.due().filter(|d| *d < next) {
+                if let Some(due) = m.due().filter(|d| stalls && *d < next) {
                     now = now.max(due);
                     assert_eq!(m.stalled(now), [format!("w{ticket}")]);
                     assert!(m.stalled(now).is_empty(), "cancelled once");
@@ -293,8 +345,9 @@ mod tests {
                     }
                 }
             }
-            for b in m.take_slow() {
-                send(&mut m, &mut queue, vec![b], Try::Slow);
+            let slow = m.take_slow(threads);
+            if !slow.is_empty() {
+                send(&mut m, &mut queue, slow, Try::Slow);
             }
         }
         assert!(m.waiting().next().is_none());
@@ -322,9 +375,38 @@ mod tests {
                 .unwrap();
             // The quick ones' own time, and the stalls that found it.
             let own = ms(quick) * 256 / 3;
-            assert!(last <= own + ms(18_000), "{at} {quick}: {last:?}");
+            assert!(last <= own + ms(8_000), "{at} {quick}: {last:?}");
             assert!(came[at] <= last + ms(300_000), "{at}: {:?}", came[at]);
             assert!(sent <= 1 + 8 + 1 + 32 + 1, "{sent}");
+        }
+    }
+
+    #[test]
+    fn many_slow_bodies_are_meshed_side_by_side() {
+        // 40 slow bodies among 500: the quick ones come early, and the
+        // last no later than in the two batches main leaves to run.
+        for threads in [4, 8, 16] {
+            for secs in [
+                |_| 30,
+                |_| 60,
+                |_| 300,
+                |k| 10 + 37 * k % 111,
+                |k| 10 + 97 * k % 591,
+            ] as [fn(u64) -> u64; 5]
+            {
+                let mut cost = vec![ms(20); 500];
+                for k in 0..40 {
+                    cost[k * 12 + k % 7] = ms(1000 * secs(k as u64));
+                }
+                let (came, sent) = run_on(threads, true, &cost, LINES);
+                let (whole, _) = run_on(threads, false, &cost, LINES);
+                let quick = (came.iter().zip(&cost)).filter(|(_, c)| **c == ms(20));
+                let quick = *quick.map(|(t, _)| t).max().unwrap();
+                assert!(quick < ms(45_000), "{threads}: {quick:?}");
+                let (last, was) = (came.iter().max().unwrap(), whole.iter().max().unwrap());
+                assert!(*last < *was * 11 / 10, "{threads}: {last:?}, was {was:?}");
+                assert!(sent < 530, "{sent}");
+            }
         }
     }
 
@@ -389,11 +471,11 @@ mod tests {
         assert_eq!(m.due(), Some(now + STALLED));
         assert_eq!(m.stalled(now + STALLED), ["w1"]);
         assert_eq!(m.answered(1, true), Some(Vec::new()));
-        assert!(m.take_slow().is_empty());
+        assert!(m.take_slow(4).is_empty());
         assert_eq!(m.waiting().count(), 2);
         assert_eq!(m.label(2).unwrap(), "Meshing p/c, 1 more to come");
         assert_eq!(m.answered(2, false), None);
-        assert_eq!(m.take_slow(), [b("a")]);
+        assert_eq!(m.take_slow(4), [b("a")]);
         m.started(3, "w3", vec![b("a")], Try::Slow);
         m.started(4, "w4", vec![b("d")], Try::First);
         m.line(3, &line, now);
