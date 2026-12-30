@@ -601,7 +601,7 @@ jobs:
         env:
           RYUEDA_REQUIRE_KICAD: '1'
       # ryustep's self-intersection checks and mass over the same files and
-      # the pinned STEP corpus: about 8 minutes, run nowhere else (#2168).
+      # the pinned STEP corpus: about 12 minutes, run nowhere else (#2168).
       # Every REQUIRE variable is set, so a missing file fails.
       - run: sh scripts/fetch-corpus.sh
       - name: ryustep over the KiCad and pinned files
