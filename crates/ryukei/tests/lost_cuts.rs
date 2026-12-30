@@ -1162,3 +1162,45 @@ fn a_grazing_box_inside_another_tool_is_not_refused() {
         }
     }
 }
+
+/// A box whose end face stands 0.56 um off a cylinder at one edge and 34 um
+/// at the other: the sliver between is cut off, or the operation is refused,
+/// but the box is never taken whole (#2504). The volumes are from exact
+/// chords; the whole box's differs by 1.8e-11 m3, which a count of points
+/// doesn't show.
+#[test]
+fn a_thin_sliver_past_a_cylinder_is_not_kept_or_dropped() {
+    let i = &Rigid::IDENTITY;
+    let (r, h) = (0.019594518827919228, 0.0165);
+    let rod = primitive::cylinder(OpKey(1), r, h, i).unwrap().0;
+    let from = Point3::new(
+        -0.013855812338543182,
+        -0.013855812338543176,
+        0.005062245059053836,
+    );
+    let x = Vector3::new(0.6753778330920894, 0.7374718859508027, 0.0);
+    let at = Rigid::from_frame(&Frame::new(from, Vector3::new(0.0, 0.0, 1.0), x).unwrap());
+    let (dx, dy, dz) = (
+        0.018579264333529202,
+        0.0005702785181493903,
+        0.0020166823777047604,
+    );
+    let slab = primitive::block(OpKey(2), dx, dy, dz, &at).unwrap().0;
+    let tools = [Tool {
+        key: ToolKey(1),
+        body: &slab,
+        place: Rigid::IDENTITY,
+    }];
+    let (inside, outside) = (2.134921615e-8, 1.825024e-11);
+    let whole = core::f64::consts::PI * r * r * h;
+    for (op, want) in [
+        (BooleanOp::Intersect, inside),
+        (BooleanOp::Subtract, whole - inside),
+        (BooleanOp::Unite, whole + outside),
+    ] {
+        if let Ok((body, _)) = boolean(OpKey(9), op, &rod, &tools) {
+            let got = volume(&body);
+            assert!((got - want).abs() < 1e-12, "{op:?}: {got:e}, not {want:e}");
+        }
+    }
+}
