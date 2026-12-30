@@ -13301,14 +13301,16 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
 /// The RP2040's warnings under ryueda 16.D's default rules, by code: what
 /// 16.F's router is to clear (#1883).
 const RP2040_16D: &[(&str, usize)] = &[
-    ("copper_acute_angle", 9),
-    ("smd_entry", 39),
+    ("copper_acute_angle", 7),
+    ("smd_entry", 37),
     ("smd_neck", 2),
     // 29 since ryueda 16.E: the router keeps off parts' courtyards, so
     // r40's search (C2/1 to via/v23) takes a path whose first corner is
     // 127 µm from C2/1; and r207's (D3/2 to via/v3led) bends near D3/2
-    // now that v3led sits clear of J6.
-    ("smd_to_corner", 29),
+    // now that v3led sits clear of J6. 24 since ryueda 27.D, with two
+    // fewer acute angles and pad entries: `--corners 90` leaves no
+    // diagonal beside a pad.
+    ("smd_to_corner", 24),
     ("smd_to_plane", 4),
 ];
 
@@ -13326,7 +13328,7 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
