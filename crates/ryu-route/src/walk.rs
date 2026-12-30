@@ -520,7 +520,10 @@ fn way_out<K>(
 /// `pts` with every segment's obstacles walked round, or why not. Where
 /// both sides of one are as short, `sides` says which is taken, each in
 /// turn (counterclockwise when true); past them it is ambiguous. `turns`
-/// is how it may turn.
+/// is how it may turn. Inside a ring, an end leaves by its [`way_out`]; a
+/// bend of `pts` only at right angles, where every leg off an axis has
+/// one. At 45° a bend with a way out let the walk thread a connector's
+/// pins one by one and double back, where a search finds a clean way.
 #[allow(clippy::too_many_arguments)]
 pub fn walk<K: Clone + Ord>(
     pts: &[Point],
@@ -536,6 +539,13 @@ pub fn walk<K: Clone + Ord>(
     let mut out = vec![pts[0]];
     let mut todo: Vec<Point> = pts[1..].iter().rev().copied().collect();
     let mut splices = 0;
+    let leaves = |ring: &[Point], p: Point, members: &[(Item<K>, Nm)]| {
+        let end = p == pts[0] || p == pts[pts.len() - 1];
+        if !end && !(turns == Turns::Right && pts.contains(&p)) {
+            return None;
+        }
+        way_out(ring, p, members, w, turns)
+    };
     while let Some(b) = todo.pop() {
         let a = *out.last().expect("a start");
         if a == b {
@@ -552,7 +562,7 @@ pub fn walk<K: Clone + Ord>(
             let ring = (turns.round(&it.body, need + w / 2 + w % 2 + 1)).expect("a body");
             let lone = [(it, need)];
             for p in [a, b] {
-                if inside(&ring, p) && way_out(&ring, p, &lone, w, turns).is_none() {
+                if inside(&ring, p) && leaves(&ring, p, &lone).is_none() {
                     let [(it, need)] = lone;
                     return Err(Refusal::Blocked {
                         beside: Beside::of(&[p], layer, net, w, &it, need),
@@ -591,7 +601,7 @@ pub fn walk<K: Clone + Ord>(
             if !inside(&ring, p) {
                 continue;
             }
-            *way = way_out(&ring, p, &members, w, turns);
+            *way = leaves(&ring, p, &members);
             if way.is_none() {
                 return Err(Refusal::Blocked {
                     by,

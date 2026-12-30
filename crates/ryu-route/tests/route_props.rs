@@ -267,8 +267,14 @@ fn a_disc_never_refuses_an_end_that_clears_it() {
                 mode: Mode::Walkaround,
                 caps: Caps::DEFAULT,
             };
-            // A leg's own corner on the disc is no end of the caller's.
-            if !leg(from, to, ask.posture, corners).into_iter().all(clear) {
+            // A leg's own corner on the disc is no end of the caller's; and
+            // at 45° one beside it, within the octagon round it, is the
+            // search's to route (`walk`: it would thread a row of pads).
+            let pts = leg(from, to, ask.posture, corners);
+            let beside = |p: &P| ryu_math::hypot(p.x as f64, p.y as f64) < 1.09 * reach as f64;
+            if !pts.iter().copied().all(clear)
+                || corners == Corners::Deg45 && pts[1..pts.len() - 1].iter().any(beside)
+            {
                 continue;
             }
             laid += 1;

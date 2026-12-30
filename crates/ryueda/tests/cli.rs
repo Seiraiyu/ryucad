@@ -13297,6 +13297,30 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     }
 }
 
+/// ryueda 27.D: a route past a connector's row of pins doesn't thread them
+/// one by one and double back; the walk stops there and the search finds
+/// the way (11 bends, 30.7 mm; threaded, it was 33 bends and 37.4 mm).
+#[test]
+fn a_route_past_a_row_of_pins_does_not_thread_them() {
+    let p = Pair::fixture("rp2040-round");
+    let v = p.ok(&[
+        "board",
+        "route",
+        rp2040_board::BOARD,
+        "--connection",
+        "ratsnest:gpio18:0",
+        "--width",
+        "0.15",
+        "--dry-run",
+    ]);
+    let bends: usize = (v["tracks"].as_array().unwrap().iter())
+        .map(|t| t["track"]["points"].as_array().unwrap().len() - 2)
+        .sum();
+    assert!(bends <= 15, "{bends} bends: {}", v["tracks"]);
+    let added = &v["checks"]["boards"][0]["drc"]["added"];
+    assert!(!added.to_string().contains("copper_acute_angle"), "{added}");
+}
+
 /// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
 /// The RP2040's warnings under ryueda 16.D's default rules, by code: what
 /// 16.F's router is to clear (#1883).
