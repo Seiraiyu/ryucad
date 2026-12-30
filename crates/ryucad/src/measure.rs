@@ -447,7 +447,7 @@ fn direction(d: UnitVector3) -> Value {
 
 /// Warns `mass_uncertain` when the volume or the area `v` answers for
 /// `of` may be off by as much as it is (#2424).
-fn doubt(v: &mut Value, of: &str) {
+fn doubt(v: &mut Value, of: &str, field: bool) {
     let unsure: Vec<&str> = [("volume", Kind::Volume), ("area", Kind::Area)]
         .into_iter()
         .filter(|(name, kind)| {
@@ -461,7 +461,7 @@ fn doubt(v: &mut Value, of: &str) {
         .map(|(name, _)| name)
         .collect();
     if !unsure.is_empty() {
-        v["warnings"] = json!([crate::mass::uncertain(of, &unsure)]);
+        v["warnings"] = json!([crate::mass::uncertain(of, &unsure, field)]);
     }
 }
 
@@ -1124,7 +1124,7 @@ pub fn run(
             v["commit"] = json!(c);
         }
         v["unit"] = json!(unit.as_str());
-        doubt(&mut v, r);
+        doubt(&mut v, r, true);
         if let Some(p) = args.precision {
             restyle(&mut v, unit, p as usize);
         }
@@ -1519,7 +1519,7 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
             v["entity"] = json!(refs[0]);
             v["kind"] = json!(kind);
             v["solids"] = json!(one.len());
-            doubt(&mut v, refs[0]);
+            doubt(&mut v, refs[0], false);
             v
         }
         [a, b] => {
