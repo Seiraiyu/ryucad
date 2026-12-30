@@ -270,6 +270,12 @@ fn checksum(b: &[u8]) -> u32 {
 
 /// The board: a resistor every 200 mil, rows of `parts`.
 fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
+    ruled_board(spec, step, None)
+}
+
+/// Six copper layers, the inner four named `Inner 1` to `Inner 4`, with
+/// `rules` after the fixture's (ryueda 16.J).
+fn ruled_board(spec: &Spec, step: &[u8], rules: Option<&[&str]>) -> Vec<u8> {
     let nets: Vec<BTreeSet<String>> = netlist(spec).into_iter().collect();
     let net_of = |pin: &str| {
         nets.iter()
@@ -294,11 +300,24 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
         200 * i64::from(spec.parts) + 400,
         200 * i64::from(spec.channels) + 400,
     );
+    let stack = if rules.is_some() {
+        let mut s = String::from("|LAYER1NEXT=2|LAYER1DIELHEIGHT=5mil|LAYER1COPTHICK=1.4mil");
+        for k in 2..=5 {
+            let next = if k == 5 { 32 } else { k + 1 };
+            s.push_str(&format!(
+                "|LAYER{k}NAME=Inner {}|LAYER{k}NEXT={next}|LAYER{k}DIELHEIGHT=10mil|LAYER{k}COPTHICK=1.4mil",
+                k - 1
+            ));
+        }
+        s
+    } else {
+        "|LAYER1NEXT=39|LAYER39NEXT=32|PLANE1NETNAME=GND|LAYER1DIELHEIGHT=5mil|LAYER39DIELHEIGHT=50mil|LAYER1COPTHICK=1.4mil|LAYER39COPTHICK=1.4mil".to_owned()
+    };
     let mut b = Builder::default();
     b.stream(
         "Board6/Data",
         &props(&[format!(
-            "|LAYER1NEXT=39|LAYER39NEXT=32|PLANE1NETNAME=GND|LAYER1DIELHEIGHT=5mil|LAYER39DIELHEIGHT=50mil|LAYER1COPTHICK=1.4mil|LAYER39COPTHICK=1.4mil|LAYER32COPTHICK=1.4mil|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1={w}mil|VY1=0mil|KIND2=0|VX2={w}mil|VY2={h}mil|KIND3=0|VX3=0mil|VY3={h}mil"
+            "{stack}|LAYER32COPTHICK=1.4mil|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1={w}mil|VY1=0mil|KIND2=0|VX2={w}mil|VY2={h}mil|KIND3=0|VX3=0mil|VY3={h}mil"
         )]),
     );
     b.stream(
@@ -367,6 +386,7 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
             "|LAYER=BOTTOM|NET={gnd}|POLYGONTYPE=Polygon|HATCHSTYLE=Solid|POURINDEX=0|REMOVEDEAD=TRUE|UNIQUEID=GNDPOUR|KIND0=0|VX0=0mil|VY0=0mil|KIND1=0|VX1={w}mil|VY1=0mil|KIND2=0|VX2={w}mil|VY2={h}mil|KIND3=0|VX3=0mil|VY3={h}mil"
         )]),
     );
+    let extra = rules.unwrap_or_default();
     let mut rules = Vec::new();
     for r in [
         "|RULEKIND=Clearance|NAME=Clearance|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=6mil",
@@ -381,7 +401,10 @@ fn board(spec: &Spec, step: &[u8]) -> Vec<u8> {
         // joined to the outer polygons by their second scope.
         "|RULEKIND=Clearance|NAME=PolyClearOuter|PRIORITY=3|ENABLED=TRUE|SCOPE1EXPRESSION=InPolygon And (OnBottom Or OnTop)|SCOPE2EXPRESSION=All|GAP=10mil",
         "|RULEKIND=PolygonConnect|NAME=ViasToOuter|PRIORITY=4|ENABLED=TRUE|SCOPE1EXPRESSION=IsVia|SCOPE2EXPRESSION=(OnBottom Or OnTop)|CONNECTSTYLE=Direct",
-    ] {
+    ]
+    .iter()
+    .chain(extra)
+    {
         rules.extend(0u16.to_le_bytes());
         rules.extend(rec(r));
     }
@@ -455,6 +478,22 @@ pub fn write_shaped(
     let p = dir.join("gen.PrjPcb");
     std::fs::write(&p, prj).unwrap();
     (p, netlist(spec))
+}
+
+/// [`write`]'s project with its board of six layers and `rules` beside
+/// the fixture's (ryueda 16.J).
+#[allow(dead_code)]
+pub fn ruled(dir: &Path, spec: &Spec, rules: &[&str]) -> PathBuf {
+    let (p, _) = write(dir, spec);
+    let step =
+        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"))
+            .unwrap();
+    std::fs::write(
+        dir.join("gen.PcbDoc"),
+        ruled_board(spec, &step, Some(rules)),
+    )
+    .unwrap();
+    p
 }
 
 /// A SchDoc of `recs` with an `Additional` stream of `extra` (harness

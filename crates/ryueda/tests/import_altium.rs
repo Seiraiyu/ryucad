@@ -1044,3 +1044,84 @@ fn a_refused_update_says_to_edit_a_file_only_we_changed() {
         "{u}"
     );
 }
+
+/// The rules of the one board of `root`.
+fn rules_of(root: &std::path::Path) -> (String, serde_json::Value) {
+    let board = std::fs::read_dir(root.join("boards"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+    let text = std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap();
+    (board, serde_json::from_slice(&text).unwrap())
+}
+
+/// #1549: a rule for polygons on an inner layer, by the layer's own name,
+/// is a scoped rule on that layer (ryueda 16.J).
+#[test]
+fn inner_layer_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let p = altium_project::ruled(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=Clearance|NAME=InnerPoly|PRIORITY=0|ENABLED=TRUE|SCOPE1EXPRESSION=InPolygon And OnLayer('Inner 3')|SCOPE2EXPRESSION=All|GAP=20mil",
+            "|RULEKIND=Width|NAME=InnerWidth|PRIORITY=0|ENABLED=TRUE|SCOPE1EXPRESSION=OnLayer('Inner 1') Or OnLayer('Inner 2')|MINLIMIT=5mil|PREFEREDWIDTH=5mil|MAXLIMIT=40mil",
+            "|RULEKIND=Width|NAME=NoLayer|PRIORITY=0|ENABLED=TRUE|SCOPE1EXPRESSION=OnLayer('Inner 9')|MINLIMIT=5mil|PREFEREDWIDTH=5mil|MAXLIMIT=40mil",
+        ],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let (_, rules) = rules_of(&root);
+    let of = |id: &str| &rules["scoped"][id];
+    assert_eq!(
+        of("altium-innerpoly")["scope"],
+        serde_json::json!({"all": [{"kind": "pour"}, {"layer": ["in3"]}]}),
+        "{rules}"
+    );
+    assert_eq!(of("altium-innerpoly")["set"]["clearance_nm"], 508_000);
+    assert_eq!(
+        of("altium-innerwidth")["scope"],
+        serde_json::json!({"any": [{"layer": ["in1"]}, {"layer": ["in2"]}]}),
+        "{rules}"
+    );
+    assert_eq!(of("altium-innerwidth")["set"]["track_width_nm"], 127_000);
+    // A layer the board lacks: said, not guessed.
+    let notes = v["result"]["notes"]["list"].as_array().unwrap();
+    let lost = notes
+        .iter()
+        .find(|n| n["details"]["name"] == "NoLayer")
+        .expect("a note");
+    assert_eq!(lost["code"], "import_rule_dropped");
+    assert_eq!(lost["details"]["condition"], "OnLayer('Inner 9')");
+}
+
+/// What the import writes is what the board's own check judges (ryueda
+/// 16.J): a layer Altium's rule keeps tracks off is `route_layer` at each
+/// track on it, by the rule's name.
+#[test]
+fn the_import_reads_what_board_drc_judges() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let p = altium_project::ruled(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=RoutingLayers|NAME=OffTheTop|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=IsTrack And OnTop|TOP LAYER_V5=FALSE|MID LAYER 1_V5=TRUE|MID LAYER 2_V5=TRUE|MID LAYER 3_V5=TRUE|MID LAYER 4_V5=TRUE|BOTTOM LAYER_V5=TRUE",
+        ],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let (board, rules) = rules_of(&root);
+    let rule = &rules["scoped"]["altium-offthetop"];
+    assert_eq!(
+        rule["set"]["layers_allowed"],
+        serde_json::json!(["in1", "in2", "in3", "in4", "bottom"]),
+        "{rules}"
+    );
+    let drc = ryueda(&root, &["board", "drc", &board, "--code", "route_layer"]);
+    let found = drc.to_string();
+    assert!(found.contains("route_layer"), "{drc}");
+    assert!(found.contains("altium-offthetop"), "{drc}");
+}

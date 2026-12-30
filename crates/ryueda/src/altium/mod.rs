@@ -24,6 +24,7 @@ pub mod design;
 pub mod harness_file;
 pub mod import;
 pub mod intlib;
+pub mod kinds;
 pub mod parts;
 pub mod pcb;
 pub mod pcblib;
