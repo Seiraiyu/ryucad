@@ -751,15 +751,15 @@
           "bound": "min",
           "level": "advised",
           "profile": "generic",
-          "read": "2026-12-29",
+          "read": "2026-12-30",
           "source": "https://sendcutsend.com/guidelines/cnc-machining/",
-          "value": "depth / 5"
+          "value": "max(depth / 5, 0.0625 in)"
         },
         {
           "bound": "min",
           "level": "least",
           "profile": "jlccnc",
-          "read": "2026-12-29",
+          "read": "2026-12-30",
           "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
           "value": {
             "above": "depth / 10 + 0.5 mm",
@@ -779,13 +779,13 @@
       "process": "cnc",
       "sources": [
         {
-          "read": "2026-12-29",
+          "read": "2026-12-30",
           "shop": "JLCCNC",
           "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
           "value": "H/10 + 0.5 mm; 0.5 mm up to 3 mm deep"
         },
         {
-          "read": "2026-12-29",
+          "read": "2026-12-30",
           "shop": "SendCutSend",
           "url": "https://sendcutsend.com/guidelines/cnc-machining/",
           "value": "H/5, at least 0.0625 in (1.5875 mm)"
@@ -945,33 +945,42 @@
           "bound": "min",
           "level": "advised",
           "profile": "generic",
-          "read": "2026-12-28",
-          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
-          "value": "2 mm"
-        },
-        {
-          "bound": "min",
-          "level": "least",
-          "profile": "jlccnc",
-          "read": "2026-12-28",
-          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
-          "value": "2 mm"
+          "read": "2026-12-30",
+          "source": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "0.125 in"
         }
       ],
       "measures": "narrowest gap between walls",
+      "note": "no page read states a least slot width as such; a cutter's size isn't one, since a shop may hold a smaller cutter than it lists",
       "process": "cnc",
       "sources": [
         {
-          "read": "2026-12-28",
-          "shop": "JLCCNC",
-          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
-          "value": "smallest listed tool 2 mm"
-        },
-        {
-          "read": "2026-12-28",
+          "gives": "limit",
+          "read": "2026-12-30",
           "shop": "SendCutSend",
           "url": "https://sendcutsend.com/guidelines/cnc-machining/",
-          "value": "3.2 mm"
+          "value": "0.125 in (3.175 mm), the smallest machined cutout"
+        },
+        {
+          "gives": "tool_size",
+          "read": "2026-12-30",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "2 mm, the smallest tool in its table"
+        },
+        {
+          "gives": "tool_size",
+          "read": "2026-12-30",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "2.5 mm, the smallest tool for cavities and holes"
+        },
+        {
+          "gives": "tool_size",
+          "read": "2026-12-30",
+          "shop": "Protolabs",
+          "url": "https://www.protolabs.com/resources/design-tips/mastering-complex-features-on-machined-parts/",
+          "value": "1 mm, its smallest cutter, in pockets up to 9.52 mm deep; 1.2 mm for outer grooves on turned parts"
         }
       ]
     },
