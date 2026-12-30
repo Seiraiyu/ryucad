@@ -1218,6 +1218,44 @@ impl Session {
         self.rebuild(|r| r.build_parts(parts))
     }
 
+    /// Those of `parts` with a field body, in their order, each with the
+    /// features that found one: read from the parts' files, no rebuild
+    /// fetched. Fetching every part's brought back, and held until the
+    /// request answered, all the budget had let go (#2371).
+    pub(crate) fn field_founders(
+        &mut self,
+        parts: &[crate::assembly::Node],
+    ) -> Result<Vec<(crate::assembly::Node, BTreeSet<Id>)>> {
+        let mut out = Vec::new();
+        let labels = parts.iter().filter(|(_, rev)| *rev != Rev::Working);
+        self.rebuild_with(labels.cloned().collect(), |r| {
+            for at in parts {
+                let founders = crate::field::founders(r.files(&at.0, &at.1)?);
+                if !founders.is_empty() {
+                    out.push((at.clone(), founders));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// The field bodies of `parts`, in their order: each one's part and the
+    /// feature that found it, built or failed. Only the parts with one
+    /// ([`Session::field_founders`]) have their rebuilds fetched.
+    pub(crate) fn field_bodies(
+        &mut self,
+        parts: &[crate::assembly::Node],
+    ) -> Result<Vec<(Id, Id)>> {
+        let mut out = Vec::new();
+        for ((part, rev), founders) in self.field_founders(parts)? {
+            let (_, result, _) = self.node(&part, &rev)?;
+            let bodies = crate::field::bodies(&founders, &result);
+            out.extend(bodies.iter().map(|(f, _)| (part.clone(), (*f).clone())));
+        }
+        Ok(out)
+    }
+
     /// `part` at `rev` as rebuilt, every part it places first: its files,
     /// its rebuild, and for a release label how the label resolved. A
     /// label no instance places is looked up too.
