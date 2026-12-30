@@ -791,7 +791,15 @@ fn make_with(
     }
     let work = crate::work::work(job);
     KERNEL_MESHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mesh = ryukei::mesh::tessellate_with(&built.body, &params, &work).map_err(|e| {
+    let begun = std::time::Instant::now();
+    let mesh = ryukei::mesh::tessellate_with(&built.body, &params, &work);
+    println!(
+        "MADE {} {} {:.6}",
+        built.hash,
+        built.body.faces().count(),
+        begun.elapsed().as_secs_f64()
+    );
+    let mesh = mesh.map_err(|e| {
         if let Some(stopped) = crate::work::stopped(&e, job) {
             return stopped;
         }
