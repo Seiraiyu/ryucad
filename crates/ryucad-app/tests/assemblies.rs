@@ -359,6 +359,36 @@ fn the_window_shows_plays_and_follows_a_participants_motion() {
     assert_eq!(written["steps"], 6, "{written}");
 }
 
+/// Someone else takes a drive away from the motion a person has open.
+#[test]
+fn saving_a_motion_whose_drive_was_removed_does_not_crash() {
+    let p = with_motions();
+    let up =
+        r#"{"instances": ["b2"], "translate": {"direction": "z", "from": "0 mm", "to": "30 mm"}}"#;
+    let fixed =
+        r#"{"instances": ["b1"], "translate": {"direction": "z", "from": "0 mm", "to": "10 mm"}}"#;
+    let save = |drives: String| {
+        let args = ["motion", "save", "frame", "lift", "--steps", "4"];
+        p.ok(&[&args[..], &["--drives", &drives]].concat());
+    };
+    save(format!("[{up}, {fixed}]"));
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    p.ok(&["motion", "show", "lift", "--part", "frame"]);
+    let drives = |ws: &Workspace| {
+        let e = ws.assembly.motions.current("frame")?;
+        Some(e.drives.as_array()?.len())
+    };
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && drives(ws) == Some(2)));
+    let entry = ws.assembly.motions.current("frame").unwrap().clone();
+    ws.assembly.motions.edit(&entry).ranges[1].to = "20 mm".into();
+    save(format!("[{up}]"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && drives(ws) == Some(1)));
+    ws.save_motion();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert!(ws.assembly.motions.editing.is_none());
+    assert_eq!(drives(&ws), Some(1));
+}
+
 #[test]
 fn a_sweep_from_the_window_marks_and_lists_what_collides() {
     let p = with_motions();

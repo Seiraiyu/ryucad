@@ -316,9 +316,20 @@ pub fn ranges(drives: &Value) -> Vec<Range> {
     out
 }
 
+/// What `ranges` of `drives` are of: each one's drive, by its mate or
+/// instances, and key.
+fn driven(drives: &Value) -> Vec<(usize, Value, Value, &'static str)> {
+    let of = |r: Range| {
+        let d = &drives[r.drive];
+        (r.drive, d["mate"].clone(), d["instances"].clone(), r.key)
+    };
+    ranges(drives).into_iter().map(of).collect()
+}
+
 /// `motion.save` of motion `id` of `part`: `drives` with each of
 /// `ranges` laid over them, and `steps` as typed; `Err` with the reason
-/// when the steps aren't a whole number.
+/// when the steps aren't a whole number, or a range is of a drive the
+/// motion no longer has.
 pub fn save(
     part: &str,
     id: &str,
@@ -333,7 +344,14 @@ pub fn save(
         .map_err(|_| format!("steps is a whole number, 2 to 1,000: {steps:?}"))?;
     let mut drives = drives.clone();
     for r in ranges {
-        let at = &mut drives[r.drive][r.key];
+        let at = drives.get_mut(r.drive).and_then(|d| d.get_mut(r.key));
+        let Some(at) = at.filter(|at| at.is_object()) else {
+            return Err(format!(
+                "motion {id} has changed: its drive {} has no {} now",
+                r.drive + 1,
+                r.key
+            ));
+        };
         at["from"] = json!(r.from.trim());
         at["to"] = json!(r.to.trim());
     }
@@ -392,22 +410,26 @@ impl Editing {
         }
     }
 
-    /// Whether it still fits `e`: its motion with the same drives, and as
-    /// the file has it unless something is typed.
+    /// Whether it still fits `e`: its motion, and as the file has it unless
+    /// something is typed. `Motions::listed` drops it when the drives change.
     fn fits(&self, e: &Entry) -> bool {
         let now = Editing::of(e);
-        let keys = |r: &[Range]| r.iter().map(|r| (r.drive, r.key)).collect::<Vec<_>>();
         let typed = (&self.ranges, &self.steps) != (&self.from.0, &self.from.1);
-        self.motion == e.id
-            && keys(&self.ranges) == keys(&now.ranges)
-            && (typed || self.from == now.from)
+        self.motion == e.id && (typed || self.from == now.from)
     }
 }
 
 impl Motions {
-    /// Takes a `motion.list` answer for `part`.
+    /// Takes a `motion.list` answer for `part`. Ranges typed for a motion
+    /// whose drives are others now, or that is gone, are dropped (#2533).
     pub fn listed(&mut self, part: &str, v: &Value) {
         self.rev += 1;
+        let drives = |list: &[Entry], id: &str| {
+            let e = list.iter().find(|e| e.id == id);
+            e.map(|e| driven(&e.drives))
+        };
+        let typed = self.editing.as_ref().map(|e| e.motion.clone());
+        let before = typed.as_deref().and_then(|id| drives(&self.list, id));
         self.part = Some(part.to_owned());
         self.revision = v["revisions"][part].as_str().map(str::to_owned);
         self.list = v["motions"]
@@ -427,6 +449,10 @@ impl Motions {
                 error: e["error"]["message"].as_str().map(str::to_owned),
             })
             .collect();
+        let now = typed.as_deref().and_then(|id| drives(&self.list, id));
+        if now.is_none() || now != before {
+            self.editing = None;
+        }
     }
 
     /// The shown motion of `part`, if it is shown and listed.
@@ -573,23 +599,21 @@ mod tests {
     }
 
     #[test]
-    fn typed_text_stays_until_the_motion_s_drives_are_others() {
-        let entry = |to: &str, key: &str| Entry {
+    fn untyped_text_follows_the_file_and_typed_text_stays() {
+        let entry = |to: &str| Entry {
             id: "lift".into(),
-            drives: json!([{"mate": "m1", key: {"from": "0 mm", "to": to}}]),
+            drives: json!([{"mate": "m1", "distance": {"from": "0 mm", "to": to}}]),
             steps: 11,
             warnings: vec![],
             error: None,
         };
         let mut m = Motions::default();
-        assert_eq!(m.edit(&entry("30 mm", "distance")).ranges[0].to, "30 mm");
+        assert_eq!(m.edit(&entry("30 mm")).ranges[0].to, "30 mm");
         // Nothing typed: the file's new range.
-        assert_eq!(m.edit(&entry("35 mm", "distance")).ranges[0].to, "35 mm");
-        m.edit(&entry("35 mm", "distance")).ranges[0].to = "50 mm".into();
-        assert_eq!(m.edit(&entry("35 mm", "distance")).ranges[0].to, "50 mm");
-        assert_eq!(m.edit(&entry("20 mm", "distance")).ranges[0].to, "50 mm");
-        // Another drive: what was typed is of nothing now.
-        assert_eq!(m.edit(&entry("1 mm", "angle")).ranges[0].to, "1 mm");
+        assert_eq!(m.edit(&entry("35 mm")).ranges[0].to, "35 mm");
+        m.edit(&entry("35 mm")).ranges[0].to = "50 mm".into();
+        assert_eq!(m.edit(&entry("35 mm")).ranges[0].to, "50 mm");
+        assert_eq!(m.edit(&entry("20 mm")).ranges[0].to, "50 mm");
     }
 
     #[test]
@@ -667,6 +691,50 @@ mod tests {
         assert_eq!(p["steps"], 13);
         assert_eq!(p["expected_revision"], "r1");
         assert!(save("asm", "twist", &drives, &r, "lots", None).is_err());
+    }
+
+    #[test]
+    fn a_range_of_a_drive_that_is_gone_is_refused() {
+        let hinge = json!({"mate": "hinge", "angle": {"from": "0 deg", "to": "6 deg"}});
+        let slide = json!({"mate": "slide", "distance": {"from": "0 mm", "to": "5 mm"}});
+        let typed = ranges(&json!([hinge, slide]));
+        let why = save("asm", "open", &json!([hinge]), &typed, "11", None).unwrap_err();
+        assert!(why.contains("drive 2"), "{why}");
+        // The drive is there, and drives something else.
+        let why = save("asm", "open", &json!([slide, slide]), &typed, "11", None).unwrap_err();
+        assert!(why.contains("drive 1") && why.contains("angle"), "{why}");
+        assert!(save("asm", "open", &json!([]), &typed, "11", None).is_err());
+        assert!(save("asm", "open", &Value::Null, &typed, "11", None).is_err());
+    }
+
+    #[test]
+    fn typed_ranges_go_when_the_motions_drives_change() {
+        let hinge = |to: &str| json!({"mate": "hinge", "angle": {"from": "0 deg", "to": to}});
+        let slide = json!({"mate": "slide", "distance": {"from": "0 mm", "to": "5 mm"}});
+        let other = json!({"mate": "lid", "angle": {"from": "0 deg", "to": "6 deg"}});
+        let list = |drives: Value| {
+            json!({"revisions": {"asm": "r1"},
+                   "motions": [{"motion": "open", "drives": drives, "steps": 11}]})
+        };
+        let typed = || {
+            let mut m = Motions::default();
+            m.listed("asm", &list(json!([hinge("6 deg"), slide])));
+            let e = m.list[0].clone();
+            m.edit(&e).ranges[0].to = "45 deg".into();
+            m
+        };
+        // The same drives with another range: what was typed stays.
+        let mut m = typed();
+        m.listed("asm", &list(json!([hinge("9 deg"), slide])));
+        assert_eq!(m.editing.as_ref().unwrap().ranges[0].to, "45 deg");
+        for drives in [json!([hinge("6 deg")]), json!([other, slide]), json!([])] {
+            let mut m = typed();
+            m.listed("asm", &list(drives.clone()));
+            assert!(m.editing.is_none(), "{drives}");
+        }
+        let mut m = typed();
+        m.listed("asm", &json!({"motions": []}));
+        assert!(m.editing.is_none(), "the motion is gone");
     }
 
     #[test]

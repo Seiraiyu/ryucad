@@ -7297,6 +7297,44 @@ fn a_motion_s_ranges_are_fields_only_where_they_can_be_saved() {
         Some("55 mm"),
         "typed text is still there"
     );
+    // An agent gives it a second drive, and takes it away once a range is
+    // typed for it (#2533): what was typed goes, and saving is safe.
+    let drives = |more: &str| {
+        let own = r#"{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}"#;
+        let drives = format!("[{own}{more}]");
+        let args = ["motion", "save", "frame", "slam", "--steps", "11"];
+        p.ok(&[&args[..], &["--drives", &drives]].concat());
+    };
+    const SECOND: &str = "drive 2 translate to";
+    drives(
+        r#", {"instances": ["b1"], "translate": {"direction": "z", "from": "0 mm", "to": "10 mm"}}"#,
+    );
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.assembly.motions;
+        m.editing.as_ref().is_some_and(|e| e.ranges.len() == 2)
+    });
+    // Room for both drives' rows in the bottom tile.
+    h.set_size(egui::vec2(1280.0, 1600.0));
+    shown(&mut h, SECOND);
+    assert_eq!(typed(&h).as_deref(), Some("40 mm"), "another set of drives");
+    h.get_by_label(SECOND).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("20 mm".into()));
+    h.run_steps(2);
+    let e = h.state().opened().ws.assembly.motions.editing.clone();
+    assert_eq!(e.unwrap().ranges[1].to, "20 mm");
+    drives("");
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.assembly.motions;
+        a.opened().ws.idle() && m.list[0].drives.as_array().unwrap().len() == 1
+    });
+    h.run_steps(2);
+    assert!(!named(&h, SECOND) && named(&h, TO));
+    h.get_by_label("Save motion").click();
+    frames(&mut h, |a| a.opened().ws.idle());
+    let e = h.state().opened().ws.assembly.motions.editing.clone();
+    assert_eq!(e.map(|e| e.ranges.len()), Some(1));
 }
 
 #[test]
