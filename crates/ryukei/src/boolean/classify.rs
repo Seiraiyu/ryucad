@@ -371,6 +371,10 @@ fn group_classes(
     Ok(out)
 }
 
+/// What becomes of a piece of the operand's face with these classes:
+/// dropped, or kept, reversed or not.
+pub(crate) type Keeps<'a> = &'a dyn Fn(usize, &[Option<Class>]) -> Option<bool>;
+
 /// Pieces whose class their own edges contradict, where a cone's tip lies
 /// in both bodies' boxes: the first such piece's face, and a face of the
 /// body it was classed against (#2355).
@@ -387,14 +391,18 @@ fn group_classes(
 /// Nor does a contradiction matter where the piece lies in another tool,
 /// every one of its own edges certified in it: [`super::select`] settles
 /// such a piece by that tool, whatever its other classes are.
+///
+/// `keeps` says what a piece of an operand's face with such classes
+/// becomes: [`super::select`]'s rule.
 pub(crate) fn contradicted(
     ops: &[Body],
     table: &Table,
     pieces: &[Piece],
     classes: &[Vec<Option<Class>>],
+    keeps: Keeps,
     m: &Meter,
 ) -> Option<Fail> {
-    if let Some(f) = beside_loose_ends(ops, table, pieces, classes, m) {
+    if let Some(f) = beside_loose_ends(ops, table, pieces, classes, keeps, m) {
         return Some(f);
     }
     let tips = Tips::of(ops);
@@ -459,11 +467,15 @@ pub(crate) fn contradicted(
 /// off a sphere left the sphere's face with such a cut, and the whole
 /// sphere came back, or none of it. A loose end contradicts nothing by
 /// itself: right bodies have them, where what is missing is a sliver.
+/// Nor does a piece on both sides, where the part on the other side is
+/// kept or dropped as the piece is: with several tools, faces of two that
+/// touch along a line can leave such a piece inside a third.
 fn beside_loose_ends(
     ops: &[Body],
     table: &Table,
     pieces: &[Piece],
     classes: &[Vec<Option<Class>>],
+    keeps: Keeps,
     m: &Meter,
 ) -> Option<Fail> {
     super::divide::loose_ends(table, pieces)
@@ -475,10 +487,26 @@ fn beside_loose_ends(
                 Some(Class::On { .. }) | None => return None,
             };
             let depth = crate::tol::touch_reach(table.edges[g].tolerance);
+            let own = pieces[i].face.op;
+            // What can't be told contradicts nothing.
+            let lies = |o: usize, x| far_in_body(&ops[o], x, depth, m).unwrap_or(None);
             let wrong = either_side(ops, table, &pieces[i], g).into_iter().any(|x| {
-                // What can't be told contradicts nothing.
-                let found = far_in_body(&ops[by.op], x, depth, m).unwrap_or(None);
-                found.is_some_and(|found| found != inside)
+                if lies(by.op, x).is_none_or(|found| found == inside) {
+                    return false;
+                }
+                let there: Vec<Option<Class>> = classes[i]
+                    .iter()
+                    .enumerate()
+                    .map(|(o, &class)| match class {
+                        Some(_) if o != own => match lies(o, x) {
+                            Some(true) => Some(Class::In),
+                            Some(false) => Some(Class::Out),
+                            None => class,
+                        },
+                        _ => class,
+                    })
+                    .collect();
+                keeps(own, &there) != keeps(own, &classes[i])
             });
             wrong.then_some(Fail::Uncertain(pieces[i].face, by))
         })
