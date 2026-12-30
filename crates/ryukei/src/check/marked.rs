@@ -250,6 +250,13 @@ fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m:
     if pinches && shared.iter().any(|&v| pinched(body, v, a, b, tol)) {
         return true;
     }
+    if let [v] = shared[..]
+        && [(a, b), (b, a)]
+            .into_iter()
+            .any(|(a, b)| leaves((&a.curve, a.from(body, v)), (&b.curve, b.range), tol))
+    {
+        return false;
+    }
     let meets = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m).or_else(|| {
         // Edges tangent where they leave a vertex they share are too close
         // there to be told: that stretch is `pinched`'s to settle, and the
@@ -325,6 +332,32 @@ const PARTED: f64 = 4.0;
 /// other, not along each other to rounding.
 const TURN: f64 = 1e-6;
 
+/// Whether `a`, a line or a conic's arc run from its first parameter,
+/// leaves the line `b` at the vertex they share there, and ends on the side it left to, clear of the line: a
+/// line meets either twice at most and the vertex is one of the two, so there is
+/// no other. Most of a cone cut's outlines are settled by it, without a
+/// search.
+fn leaves((a, [t0, t1]): (&Curve2, [f64; 2]), (b, line): (&Curve2, [f64; 2]), tol: f64) -> bool {
+    let conic = match a {
+        Curve2::Line2(_) | Curve2::Circle2(_) | Curve2::Ellipse2(_) => true,
+        Curve2::Nurbs2(n) => n.degree() == 2 && n.weights().len() == 3,
+    };
+    if !conic || !matches!(b, Curve2::Line2(_)) {
+        return false;
+    }
+    let (Some(u), Some(d)) = (a.tangent(t0), b.tangent(line[0])) else {
+        return false;
+    };
+    let side = |w: Vector2| (d.x * w.y - d.y * w.x) / d.length();
+    let out = side(u) * (t1 - t0).signum() / u.length();
+    let end = side(a.point(t1) - b.point(line[0]));
+    out * end > 0.0 && out.abs() > LEAVES && end.abs() > PARTED * tol
+}
+
+/// The least sine between a line and a conic that leaves it: any less, and
+/// they may run together within their tolerances.
+const LEAVES: f64 = 1e-3;
+
 /// The sine from `a`'s direction at `t` to `b`'s at its nearest point,
 /// `b` run the way `sense` says (1 or -1).
 fn sine(a: &Side, b: &Side, t: f64, sense: f64) -> f64 {
@@ -390,3 +423,56 @@ fn pinched(body: &Body, v: VertexId, a: &Side, b: &Side, tol: f64) -> bool {
 /// The first step [`parting`] takes from the vertex, as a part of the
 /// edge.
 const FIRST_STEP: f64 = 1e-9;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::{Ellipse2, Frame2, KnotVector, Line2, NurbsCurve2, Point2};
+    use crate::math;
+    use ryukei_testkit::Lcg;
+
+    /// An arc taken to leave a line for good meets it nowhere else by the
+    /// search either, and most arcs that do so are found.
+    #[test]
+    fn an_arc_that_leaves_a_line_meets_it_only_there() {
+        let (mut left, mut alone) = (0, 0);
+        for seed in 0..600 {
+            let mut g = Lcg::new(seed * 7919 + 13);
+            let mut u = |lo: f64, hi: f64| g.next_f64(lo, hi);
+            let (curve, range) = if seed % 2 == 0 {
+                let frame = Frame2::new(
+                    Point2::new(u(-1.0, 1.0), u(-1.0, 1.0)),
+                    Vector2::new(1.0, 0.0),
+                    false,
+                );
+                let e = Ellipse2::new(frame.unwrap(), u(1.0, 2.0), u(0.2, 0.9)).unwrap();
+                let from = u(0.0, 6.0);
+                (Curve2::Ellipse2(e), [from, from + u(-6.0, 6.0)])
+            } else {
+                let points = (0..3).map(|_| Point2::new(u(-1.0, 1.0), u(-1.0, 1.0)));
+                let knots = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
+                let points = points.collect();
+                let n = NurbsCurve2::new(knots, points, Some(vec![1.0, u(0.2, 4.0), 1.0]));
+                (Curve2::Nurbs2(n.unwrap().into()), [0.0, 1.0])
+            };
+            let start = curve.point(range[0]);
+            let turn = u(0.0, 6.3);
+            let dir = Vector2::new(math::cos(turn), math::sin(turn));
+            let line = Curve2::Line2(Line2::new(start, dir).unwrap());
+            // Both ways along the line, so that no meeting is past its end.
+            let run = [-10.0, 10.0];
+            let tol = LINEAR_RESOLUTION;
+            let meets = crossings_in((&curve, range), (&line, run), tol, &Meter::free());
+            let elsewhere = |m: &Meet2| match m {
+                Meet2::Point { at, .. } => (*at - start.to_vector()).length() > 1e-4,
+                Meet2::Overlap { .. } => true,
+            };
+            let only = meets.is_some_and(|m| !m.iter().any(elsewhere));
+            let found = leaves((&curve, range), (&line, run), tol);
+            assert!(!found || only, "seed {seed}");
+            left += usize::from(found);
+            alone += usize::from(only);
+        }
+        assert!(left > 100 && left * 10 > alone * 9, "{left} of {alone}");
+    }
+}
