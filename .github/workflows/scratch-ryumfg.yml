@@ -1,0 +1,69 @@
+name: scratch ryumfg 1b census
+on:
+  push:
+    branches: [scratch/ryumfg-1b-census]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp target/release/ryucad /tmp/w/ryucad
+          git archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+          cp scratch-census.py /tmp/w/census.py
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out block $PWD
+      - if: always()
+        run: RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out nist $PWD
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: census, path: /tmp/out}
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo clippy -p ryumfg -p ryucad -p ryukei --all-targets -- -D warnings 2>&1 | tail -200
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryucad --release --no-fail-fast --test mfg_corners --test mfg 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryucad --release --lib mfg 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200
+      - if: always()
+        run: RYUCAD_BARS=1 cargo test -p ryucad --release --test mfg_bar -- --nocapture 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test corpus -- seeded turns_over housings 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryumfg --release 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200
+  walls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: UPDATE_MANIFEST=1 cargo test -p ryucad --release --no-fail-fast --test mfg_walls 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200
+      - if: always()
+        run: cat crates/ryucad/tests/corpus/mfg-nist.txt
+  kernel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryukei --release --no-fail-fast --test mesh_regressions --test determinism 2>&1 | grep -v "^PROBE" | cut -c1-2500 | tail -200

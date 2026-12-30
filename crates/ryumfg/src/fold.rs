@@ -51,6 +51,7 @@ fn cause(a: &Raw, b: &Raw) -> Ordering {
     a.verdict
         .cmp(&b.verdict)
         .then(a.rule.cmp(b.rule))
+        .then(b.impossible.cmp(&a.impossible))
         .then_with(|| match a.verdict {
             Verdict::CannotSay => a.reason.cmp(&b.reason),
             _ => a.features.cmp(&b.features).then(index(a).cmp(&index(b))),
@@ -98,7 +99,7 @@ fn alike(a: &Raw, b: &Raw) -> bool {
 }
 
 /// How far past its limit a place is, at least.
-fn short(r: &Raw) -> f64 {
+pub(crate) fn short(r: &Raw) -> f64 {
     match (r.limit, r.measured.first()) {
         (Some(l), Some((_, m))) => match l.bound {
             Bound::Min => (l.value - *m).lo(),
@@ -120,8 +121,8 @@ fn finding(group: &[&Raw]) -> Finding {
     let worst = group
         .iter()
         .fold(first, |w, r| if short(r) > short(w) { r } else { w });
-    let error =
-        first.verdict == Verdict::Fault && first.limit.is_some_and(|l| l.level == Level::Least);
+    let least = first.limit.is_some_and(|l| l.level == Level::Least);
+    let error = first.verdict == Verdict::Fault && (first.impossible || least);
     Finding {
         rule: first.rule,
         verdict: first.verdict,
@@ -136,6 +137,7 @@ fn finding(group: &[&Raw]) -> Finding {
         members: union(|r| &r.members),
         measured: worst.measured.clone(),
         limit: worst.limit,
+        impossible: first.impossible,
         at: first.at,
     }
 }

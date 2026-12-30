@@ -1,0 +1,15 @@
+{
+  "features": [
+    "body",
+    "shallow",
+    "shallow-corners",
+    "deep",
+    "deep-corners",
+    "past",
+    "past-corners",
+    "slot",
+    "wide"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}
