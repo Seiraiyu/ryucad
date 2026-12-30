@@ -73,6 +73,10 @@ pub const GHOST_ALPHA: f32 = 0.35;
 /// How far a ghost is pushed back, as a fraction of its depth, so a face
 /// it shares with the model shows the model.
 const GHOST_PUSH: f32 = 1e-3;
+/// How far behind the nearest glass a line still lies on it, a fraction of
+/// its depth, as the window draws it. Tighter than an opaque line's slack:
+/// what is just inside a glass wall is inside.
+const GLASS_SLACK: f32 = 1e-3;
 /// Sketch colours by solve state: nothing can move, something can, some
 /// constraint is redundant, some constraint can't hold. They stay apart
 /// for colour-blind eyes too (the app's colour-blindness test).
@@ -1308,7 +1312,7 @@ impl Band {
         for (c, g) in self.color.iter_mut().zip(&self.glass) {
             if g[3] > 0.0 {
                 let most = (1.0 - g[4]).min(XRAY_COVER);
-                *c = [0, 1, 2].map(|k| c[k] + most * (g[k] / g[3] - c[k]));
+                *c = mix(*c, [0, 1, 2].map(|k| g[k] / g[3]), most);
             }
         }
     }
@@ -1317,7 +1321,7 @@ impl Band {
     fn blend_ink(&mut self) {
         for (c, a) in self.color.iter_mut().zip(&self.ink) {
             if *a > 0.0 {
-                *c = [0, 1, 2].map(|k| c[k] + a * (EDGE[k] - c[k]));
+                *c = mix(*c, EDGE, *a);
             }
         }
     }
@@ -1400,7 +1404,7 @@ impl Band {
                         alpha,
                     }),
                     Ink::Glass => {
-                        let inside = z > self.glass_depth[i] + slack;
+                        let inside = z > self.glass_depth[i] + GLASS_SLACK * z.abs();
                         let a = if inside { XRAY_INSIDE } else { 1.0 };
                         self.ink[i] = self.ink[i].max(a);
                     }
@@ -1700,6 +1704,17 @@ enum Facing {
 fn shade(n: [f32; 3], light: [f32; 3]) -> f32 {
     let d = n[0] * light[0] + n[1] * light[1] + n[2] * light[2];
     AMBIENT + DIFFUSE * d.max(0.0)
+}
+
+/// `a` of `to` over `from`, mixed as light and not as display values, so
+/// glass and its lines are as strong here as in the window (which mixes on
+/// the graphics card). A square root stands in for the display's curve:
+/// within a hundredth or so of it, exact on every platform, and cheap.
+fn mix(from: Rgb, to: Rgb, a: f32) -> Rgb {
+    [0, 1, 2].map(|k| {
+        let (f, t) = (from[k] * from[k], to[k] * to[k]);
+        (f + a * (t - f)).max(0.0).sqrt()
+    })
 }
 
 fn to_u8(c: f32) -> u8 {
@@ -2976,7 +2991,7 @@ pub(crate) mod tests {
         let (front, inside) = (darkest(&img, 45..55, 100), darkest(&img, 70..80, 100));
         assert_eq!(front, to_u8(EDGE[0]));
         // Two pixels wide on a pixel's border: it covers both whole.
-        let want = f32::from(glass) + XRAY_INSIDE * (EDGE[0] * 255.0 - f32::from(glass));
+        let want = 255.0 * mix([f32::from(glass) / 255.0; 3], EDGE, XRAY_INSIDE)[0];
         assert!(
             (f32::from(inside) - want).abs() < 4.0,
             "{inside}, not {want}"
@@ -2988,6 +3003,23 @@ pub(crate) mod tests {
             glass < outer && outer < bg && bg - glass < 30,
             "{glass} {outer} {bg}"
         );
+    }
+
+    /// 12 mm behind a wall 5 m away.
+    #[test]
+    fn a_line_just_inside_glass_is_inside() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        let base = g.positions.len() as u32;
+        g.positions.extend([[0.5, 0.012, 0.1], [0.5, 0.012, 0.9]]);
+        g.xray_lines.push(Line {
+            points: vec![base, base + 1],
+            color: EDGE,
+            width: 2.0,
+            dash: false,
+        });
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        assert!(darkest(&img, 95..105, 100) > 180);
     }
 
     #[test]
@@ -3031,8 +3063,9 @@ pub(crate) mod tests {
         let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
         // Square on, the light falls the same on every wall.
         let light = View::new(&square_on(2.0), 200, 200).light();
-        let want = XRAY_COVER * shade([0.0, -1.0, 0.0], light);
-        assert_eq!(at(&img, 100, 100)[0], to_u8(want));
+        let white = [shade([0.0, -1.0, 0.0], light); 3];
+        let want = to_u8(mix([0.0; 3], white, XRAY_COVER)[0]);
+        assert!(at(&img, 100, 100)[0].abs_diff(want) <= 1);
     }
 
     #[test]
