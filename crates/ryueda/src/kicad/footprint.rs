@@ -6,6 +6,7 @@
 //! drawn, as ryueda's do). Models are read as KiCad names them; the
 //! import finds their files.
 
+use super::anchor::{self, Hang};
 use super::sexpr::{self, Sexpr, unreadable};
 use super::{Notes, hidden, yes};
 use crate::board::file::CopperLayer;
@@ -173,6 +174,14 @@ fn distance(a: Point, b: Point, notes: &mut Notes) -> i64 {
     r as i64
 }
 
+/// ryueda's character width for KiCad's: 8/11 of it, to the nearest
+/// nanometre. KiCad's is what a character advances by on the whole, the
+/// gap after it included; ryueda's font's is its box alone, 8 units of
+/// the 11 (#2190).
+pub(crate) fn char_width(kicad: i64) -> i64 {
+    (kicad * 8 + kicad.signum() * 5) / 11
+}
+
 /// The text of a footprint `(fp_text …)` or `(property …)` as a field:
 /// `None` when its layer has no equivalent.
 pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
@@ -188,17 +197,17 @@ pub(crate) fn field(node: &Sexpr, notes: &mut Notes) -> Result<Option<Field>> {
             match f.child("size") {
                 // KiCad writes (size height width).
                 Some(s) => [
-                    notes.mm_at(s, 1, "the width")?,
+                    char_width(notes.mm_at(s, 1, "the width")?),
                     notes.mm_at(s, 0, "the height")?,
                 ],
-                None => [1_000_000, 1_000_000],
+                None => [char_width(1_000_000), 1_000_000],
             },
             match f.child("thickness") {
                 Some(t) => notes.mm_at(t, 0, "the thickness")?,
                 None => 0,
             },
         ),
-        None => ([1_000_000, 1_000_000], 0),
+        None => ([char_width(1_000_000), 1_000_000], 0),
     };
     Ok(Some(Field {
         layer: layer.to_owned(),
@@ -313,8 +322,66 @@ pub struct OnBoard {
     /// The Reference and Value properties' text.
     pub reference: String,
     pub value: String,
+    /// How its fields and its texts, by graphic, hang from their places.
+    pub anchors: Anchors,
+    /// The fields as KiCad draws them on this part, in the footprint's
+    /// frame (`embedded::library_form` fills it): centred for their own
+    /// strings and never upside down.
+    pub shown: Fields,
     /// KiCad's attributes (`smd`, `board_only`, `exclude_from_bom`, `dnp`).
     pub attributes: Vec<String>,
+}
+
+/// The anchors of a footprint's texts (#2398).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Anchors {
+    pub reference: Hang,
+    pub value: Hang,
+    pub texts: BTreeMap<Id, Hang>,
+}
+
+impl Anchors {
+    /// Turns a footprint's texts, read at KiCad's places, into ryueda's
+    /// centred ones. `turn` gives the angle of a text in its place's frame
+    /// from the file's; its last argument says whether it is a user text on
+    /// silkscreen or copper. A field is as long as an unplaced one, and so
+    /// is `${REFERENCE}` in a text: a footprint is one whatever its parts
+    /// are called.
+    pub(super) fn centre(&self, f: &mut Footprint, turn: impl Fn(&Hang, i64, bool) -> i64) {
+        for (fl, a, text) in [
+            (&mut f.fields.reference, &self.reference, anchor::REFERENCE),
+            (&mut f.fields.value, &self.value, anchor::VALUE),
+        ] {
+            if let Some(fl) = fl {
+                fl.rotation_mdeg = turn(a, fl.rotation_mdeg, false);
+                hang(fl, a, text);
+            }
+        }
+        for (id, a) in &self.texts {
+            let Some(g) = f.graphics.get_mut(id) else {
+                continue;
+            };
+            let made = g.layer.starts_with("silk") || g.layer.starts_with("copper");
+            if let Shape::Text {
+                text,
+                at,
+                rotation_mdeg,
+                size_nm,
+                thickness_nm,
+                ..
+            } = &mut g.shape
+            {
+                *rotation_mdeg = turn(a, *rotation_mdeg, made);
+                let shown = crate::board::text::substitute(text, anchor::REFERENCE, anchor::VALUE);
+                *at = a.centre(&shown, *at, *rotation_mdeg, *size_nm, *thickness_nm);
+            }
+        }
+    }
+}
+
+/// A field read at KiCad's place, centred on what it shows.
+pub(super) fn hang(fl: &mut Field, a: &Hang, text: &str) {
+    fl.at = a.centre(text, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm);
 }
 
 /// A footprint list, a library file's (`embedded` false) or a board's
@@ -414,10 +481,12 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
                 match name {
                     "Reference" => {
                         board.reference = value.to_owned();
+                        board.anchors.reference = Hang::read(node);
                         f.fields.reference = field(node, notes)?
                     }
                     "Value" => {
                         board.value = value.to_owned();
+                        board.anchors.value = Hang::read(node);
                         f.fields.value = field(node, notes)?
                     }
                     // A board's copy carries its symbol's fields.
@@ -427,11 +496,18 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
                 }
             }
             "fp_text" => match node.arg(0, "the text's kind")? {
-                "reference" => f.fields.reference = field(node, notes)?,
-                "value" => f.fields.value = field(node, notes)?,
+                "reference" => {
+                    board.anchors.reference = Hang::read(node);
+                    f.fields.reference = field(node, notes)?
+                }
+                "value" => {
+                    board.anchors.value = Hang::read(node);
+                    f.fields.value = field(node, notes)?
+                }
                 _ => {
                     if let Some(g) = user_text(node, notes)? {
                         let id = gen_id("g", f.graphics.len() + 1);
+                        board.anchors.texts.insert(id.clone(), Hang::read(node));
                         f.graphics.insert(id, g);
                     }
                 }
@@ -532,6 +608,8 @@ pub fn read_node(top: &Sexpr, notes: &mut Notes, embedded: bool) -> Result<Read>
                     | "pad.zone_connect"
             )
         });
+    } else {
+        board.anchors.centre(&mut f, |_, a, _| a);
     }
     Ok(Read {
         footprint: f,
@@ -654,6 +732,7 @@ pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphi
             thickness_nm: fl.thickness_nm,
             hidden: fl.hidden,
             mirrored: fl.mirrored,
+            justify: None,
         },
     }))
 }
@@ -1245,7 +1324,7 @@ pub(crate) mod tests {
         let reference = f.fields.reference.as_ref().unwrap();
         assert_eq!(
             (reference.at, reference.size_nm),
-            ([0, 3_000_000], [1_200_000, 1_000_000])
+            ([0, 3_000_000], [872_727, 1_000_000])
         );
         let value = f.fields.value.as_ref().unwrap();
         assert!(value.hidden && value.rotation_mdeg == 90_000);

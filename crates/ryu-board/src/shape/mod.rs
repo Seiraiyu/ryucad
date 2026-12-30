@@ -17,7 +17,7 @@ pub use feature::feature_shape;
 pub use font::{BUILTIN_FONT, builtin_font};
 pub use stroke::{arc_outline, line_outline, path_outline};
 pub use symbols::symbol_shape;
-pub use text::text_shape;
+pub use text::{CharPlace, char_places, text_shape};
 
 use crate::geom::{Edge, Nm, Pen, Place, Rect, Region, Stroke};
 use crate::model::Polarity;

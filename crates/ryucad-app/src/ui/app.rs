@@ -369,7 +369,8 @@ impl App {
         }
     }
 
-    /// The window's title: the project, and a merge in progress.
+    /// The window's title: the open part or assembly (#2403), the project,
+    /// and a merge in progress.
     pub fn title(&self) -> String {
         let name = |root: &Path| {
             root.file_name().map_or_else(
@@ -379,10 +380,17 @@ impl App {
         };
         match &self.screen {
             Screen::Start(_) => "ryucad".to_owned(),
-            Screen::Opened(o) => match &o.ws.branches.merge {
-                Some(m) => format!("{} ({} in progress) — ryucad", name(&o.ws.root), m.step()),
-                None => format!("{} — ryucad", name(&o.ws.root)),
-            },
+            Screen::Opened(o) => {
+                let project = name(&o.ws.root);
+                let project = match &o.ws.branches.merge {
+                    Some(m) => format!("{project} ({} in progress)", m.step()),
+                    None => project,
+                };
+                match o.ws.model.open_name() {
+                    Some(open) => format!("{open} — {project} — ryucad"),
+                    None => format!("{project} — ryucad"),
+                }
+            }
             Screen::Damaged(d) if d.0.openable() => {
                 format!("{} (repaired) — ryucad", name(&d.0.root))
             }

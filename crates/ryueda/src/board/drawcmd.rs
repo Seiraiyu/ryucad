@@ -51,6 +51,24 @@ fn in_nm(v: &Value, unit: Unit) -> Result<Value> {
     Ok(out)
 }
 
+/// Whether a drawing's JSON is a text of one line, which has none to align.
+fn one_line(v: &Value) -> bool {
+    v["text"].as_str().is_some_and(|t| !t.contains('\n'))
+}
+
+/// An ask's `justify` where there is nothing to align (#2191): refused,
+/// since it would change nothing.
+fn alignable(asked: &Value, whole: &Value) -> Result<()> {
+    if field(asked, "justify").is_some_and(|j| !j.is_null()) && one_line(whole) {
+        return Err(Error::new(
+            Code::InvalidParam,
+            "justify aligns the lines of a text of several, and this one has one line; place it by `at`, its centre",
+        )
+        .with("param", "justify"));
+    }
+    Ok(())
+}
+
 fn graphic(v: &Value, unit: Unit) -> Result<Graphic> {
     serde_json::from_value(in_nm(v, unit)?).map_err(|e| {
         Error::new(Code::InvalidParam, format!("a drawing is {{layer, type: line|rect|arc|circle|polygon|bezier|text, …}} as a footprint's graphic: {e}")).with("param", "ops")
@@ -76,6 +94,7 @@ pub fn add(
     let mut w = Writes::default();
     let mut made = Vec::new();
     for a in &asks {
+        alignable(a, a)?;
         let g = graphic(a, unit)?;
         let did = new_id(field(a, "id").and_then(Value::as_str), "drawing", |s| {
             taken.contains(s)
@@ -126,6 +145,13 @@ pub fn edit(
         .flatten()
     {
         v[k] = x.clone();
+    }
+    alignable(changes, &v)?;
+    // Lines a text no longer has take their alignment with them.
+    if one_line(&v)
+        && let Some(o) = v.as_object_mut()
+    {
+        o.remove("justify");
     }
     let g = graphic(&v, unit)?;
     let mut w = Writes::default();

@@ -1,6 +1,7 @@
 //! `imports/<name>.json` (kind `ryueda.import`, format 1, 2 when its
 //! options hold a resolved scope (ryueda 22.B), 3 when it holds its
-//! boards' findings (ryueda 22.C)): what an import
+//! boards' findings (ryueda 22.C), 4 when it holds the footprints of the
+//! parts they name (ryueda 27.C)): what an import
 //! read (each source file by its path from the project and its BLAKE3)
 //! and wrote (each file by its path and the BLAKE3 of what it wrote), so
 //! an update (ryueda 11.B) can tell the project's edits from the
@@ -18,9 +19,10 @@ pub use super::model::SourceKind;
 
 pub const IMPORTS: &str = "imports";
 pub const KIND: &str = "ryueda.import";
-/// The newest format read; a record is written at 3 when it holds its
+/// The newest format read; a record is written at 4 when it holds the
+/// footprints its findings' parts had (ryueda 27.C), 3 when it holds its
 /// boards' findings (ryueda 22.C), 2 when only a resolved scope, else 1.
-pub const FORMAT: u64 = 3;
+pub const FORMAT: u64 = 4;
 
 /// A DRC finding the source's board carried as the import wrote it
 /// (ryueda 22.C, #1552): by ID (code, board and references hashed, so it
@@ -106,6 +108,26 @@ pub struct Record {
     /// `None` for an import with no board (ryueda 22.C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub findings: Option<Vec<Carried>>,
+    /// The footprint of each part those findings name, as the source's
+    /// board placed it, by the part's reference (`<board>:R1`); `None`
+    /// where they name none, and in a record from before ryueda 27.C. A
+    /// finding on a part whose footprint is another now isn't the
+    /// source's (#1918).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footprints: Option<BTreeMap<String, String>>,
+    /// The source's copper texts whose outline here isn't its own, by the
+    /// drawing's file, and whether each came in (ryueda 27.C): an update
+    /// says so only of one that is new or fares otherwise.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<String, TextFate>,
+}
+
+/// Whether a copper text drawn otherwise than the source's came in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextFate {
+    Kept,
+    LeftOut,
 }
 
 impl Record {
@@ -192,6 +214,8 @@ mod tests {
     fn record() -> Record {
         Record {
             findings: None,
+            footprints: None,
+            texts: Default::default(),
             source: SourceKind::Kicad,
             files: [("../src/demo.kicad_pro".to_owned(), "ab".repeat(32))].into(),
             options: Options {
@@ -253,6 +277,16 @@ mod tests {
         let text = crate::doc::to_string(&v, KIND, 3);
         assert!(text.contains("\"measured\": 400000"), "{text}");
         assert_eq!(read(text.as_bytes(), "imports/demo.json").unwrap(), r);
+        // With the footprints of the parts named it is format 4, which a
+        // reader of format 3 refuses as too new.
+        r.footprints = Some([("b:P1".to_owned(), "plug".to_owned())].into());
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(crate::conn::format_of(KIND, &v), 4);
+        let text = crate::doc::to_string(&v, KIND, 4);
+        assert_eq!(read(text.as_bytes(), "imports/demo.json").unwrap(), r);
+        let old = crate::doc::read::<Record>(text.as_bytes(), "imports/demo.json", KIND, 3);
+        assert_eq!(old.unwrap_err().code, Code::FormatTooNew);
+        r.footprints = None;
         // A clean board's record still says so: format 3, an empty list.
         r.findings = Some(Vec::new());
         assert_eq!(

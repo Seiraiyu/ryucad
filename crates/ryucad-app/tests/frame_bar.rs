@@ -1,6 +1,6 @@
 //! Design 1384's frame bar (ryucad 44): the real window (`App`, through
 //! `egui_kittest` on the hardware adapter) against real daemons, each
-//! frame timed by its phases (`core::clock`), in the six scenarios behind
+//! frame timed by its phases (`core::clock`), in the scenarios behind
 //! #1503-#1506, #1514 and #1515. It prints each phase's median, 95th
 //! percentile and worst per scenario; a frame past `STALL` stops its
 //! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2
@@ -764,4 +764,88 @@ fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
         bar(50.0)
     );
     p.ok(&["motion", "show", "--off"]);
+}
+
+/// #2428: the window at rest and turning with much of a large assembly
+/// selected: ryucad 61.A's bars, scenario 2's for the same assembly.
+/// Before 61.A a frame's median was 7 to 15 ms with 2,500 selected and
+/// 43 ms with a hundred instances each named. A mostly idle card may sit
+/// at a low clock and take twice as long, so compare several runs.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s8_a_large_selection_at_rest() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-sel");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let paths: Vec<(String, Vec<String>)> = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let split = |t: &str| t.split('/').map(str::to_owned).collect();
+        (a.occurrences.iter())
+            .map(|o| (name.to_string(), split(&o.path)))
+            .collect()
+    };
+    // What the first `n` steps of the paths name: a module, or subassemblies.
+    let at = |n: usize| -> Vec<String> {
+        let all: std::collections::BTreeSet<String> = (paths.iter())
+            .map(|(a, p)| format!("{a}/{}", p[..n.min(p.len())].join("/")))
+            .collect();
+        all.into_iter().collect()
+    };
+    let subs = at(2);
+    let cases = [
+        ("nothing", Vec::new()),
+        ("one instance", vec![at(9)[0].clone()]),
+        ("one subassembly", subs[..1].to_vec()),
+        ("five subassemblies", subs[..5].to_vec()),
+        ("the module", at(1)),
+        ("a hundred instances, each named", at(9)[..100].to_vec()),
+    ];
+    let camera = h.state().opened().view.nav.camera.clone();
+    let mut runs = Vec::new();
+    for ((what, refs), expected) in cases.into_iter().zip([0, 1, 500, 2500, 4500, 100]) {
+        let count = (paths.iter())
+            .filter(|(a, p)| {
+                let t = format!("{a}/{}", p.join("/"));
+                refs.iter()
+                    .any(|r| t == *r || t.starts_with(&format!("{r}/")))
+            })
+            .count();
+        assert_eq!(count, expected, "{what}: {:?}", refs.first());
+        let want = refs.clone();
+        h.state_mut()
+            .opened_mut()
+            .ws
+            .select(refs.clone(), ryucad::live::SelectMode::Replace);
+        wait_for(&mut h, what, move |a| {
+            let mine = a.opened().ws.myself().map(|m| m.selection.clone());
+            mine.is_some_and(|s| s.len() == want.len() && want.iter().all(|r| s.contains(r)))
+        });
+        measure(&mut h, 10, |_, _| {});
+        let run = measure(&mut h, 120, |_, _| {});
+        report(
+            &format!("8. {what} selected, {count} occurrences {:?}", refs.first()),
+            &run,
+        );
+        let turning = measure(&mut h, 120, |h, _| {
+            let nav = &mut h.state_mut().opened_mut().view.nav;
+            let c = nav.camera.clone();
+            nav.camera = ryucad::view::orbit(&c, c.target, 0.02, 0.0);
+        });
+        report(&format!("8. {what} selected, turning"), &turning);
+        h.state_mut().opened_mut().view.nav.camera = camera.clone();
+        runs.push((format!("{what} selected"), run));
+        runs.push((format!("{what} selected, turning"), turning));
+    }
+    // Every case is printed before any is judged.
+    for (what, run) in &runs {
+        frame_bar(what, run, 6.0, 16.0);
+    }
 }

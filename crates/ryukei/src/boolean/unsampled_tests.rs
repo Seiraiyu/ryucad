@@ -67,7 +67,7 @@ fn made(op: BooleanOp, tools: &[Body]) -> (Body, Vec<EdgeId>, merge::Sources, Ve
         .filter(|(ops, _)| ops.iter().any(|op| of.contains(op)))
         .map(|(_, s)| s)
         .collect();
-    let marked = watched_edges(&table, &sources, m);
+    let marked = edges_from(&sources, |g| table.watched(g, m));
     (body, marked, sources, missed)
 }
 
@@ -171,4 +171,40 @@ fn a_second_looks_body_is_looked_at_along_its_whole_section() {
         "{:?}",
         refused.map(|(body, _)| crate::check::check_intersections(&body))
     );
+}
+
+/// What a first look builds with a flat face crossing itself or another is
+/// refused, whether the samples missed a curve (the first) or saw them all
+/// (#2353); a second look puts the touch those come of on the curves
+/// beside it, and answers (#2352).
+#[test]
+fn a_first_look_refuses_faces_that_cross_and_a_second_builds() {
+    for (r, h, size, at) in [
+        (0.01, 0.05, [1.6, 0.8, 4.0], [6.4, -0.16, 5.99997]),
+        (0.01, 0.1, [3.0, 1.0, 28.0], [3.0, -0.35, 41.99998]),
+        (0.01, 0.1, [3.0, 1.0, 28.0], [3.0, -0.35, 41.99995]),
+    ] {
+        let (cone, _) = crate::primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let post = block(2, at, size);
+        let tool = [Tool {
+            key: ToolKey(1),
+            body: &post,
+            place: Rigid::IDENTITY,
+        }];
+        // unmetered: a unit test
+        let m = &Meter::free();
+        let look = || boolean_look_in(OpKey(100), BooleanOp::Unite, &cone, &tool, None, &[], m);
+        let (first, more) = m.noting(look);
+        assert!(
+            matches!(
+                first,
+                Err(Error::InvalidBoolean(BooleanError::Uncertain { .. }))
+            ),
+            "{at:?}: {:?}",
+            first.map(|(body, _)| crate::check::check_intersections(&body))
+        );
+        assert!(more, "{at:?}");
+        let (body, _) = m.second_look(look).unwrap();
+        assert!(usable(&body, m), "{at:?}");
+    }
 }
