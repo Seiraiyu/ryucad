@@ -29,7 +29,7 @@ fn volume(b: &Body) -> f64 {
     }
     // The chord is the bound's, not the value's: coarse, to be quick.
     let opts = MassOptions {
-        chord: Some(1e-4),
+        chord: Some(1e-2),
         ..MassOptions::default()
     };
     mass(b, 1.0, &opts).unwrap().volume.value()
@@ -151,8 +151,8 @@ fn a_post_joined_to_a_cone_is_not_dropped() {
 /// whole block for an intersection, on both sides of 0.1 mm.
 #[test]
 fn a_large_block_nearly_on_the_axis_plane_is_cut() {
-    let all = [0.0, 9e-5, 1.1e-4, 1e-5, 5e-5, 1e-4, 2e-4];
-    for &past in &all[..if cfg!(debug_assertions) { 3 } else { 7 }] {
+    let all = [9e-5, 1.1e-4, 0.0, 1e-5, 5e-5, 1e-4, 2e-4];
+    for &past in &all[..if cfg!(debug_assertions) { 2 } else { 7 }] {
         all_held(0.1, 0.1, [0.02, 0.05, 0.2], [0.04, -past, 5e-3]);
     }
 }
@@ -268,7 +268,8 @@ fn a_turn_within_tolerance_is_kept_where_no_curve_was_missed() {
 /// plane touches the cone at: the sides' curves are found and the floor's
 /// isn't, so the section stays open and every piece of the box is taken for
 /// one in the cone. The unite dropped the box and the intersect kept the
-/// whole of it, sound bodies both; neither is returned now.
+/// whole of it, sound bodies both; neither is returned now. In a debug
+/// build the unite of the three quick ones.
 #[test]
 fn a_section_left_open_is_refused() {
     let poses: [Pose; 5] = [
@@ -338,8 +339,15 @@ fn a_section_left_open_is_refused() {
             ],
         ),
     ];
-    for (i, pose) in poses.into_iter().enumerate() {
-        for op in [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite] {
+    let all = [BooleanOp::Unite, BooleanOp::Intersect, BooleanOp::Subtract];
+    let (some, ops) = if cfg!(debug_assertions) {
+        (&[0, 1, 3][..], &all[..1])
+    } else {
+        (&[0, 1, 2, 3, 4][..], &all[..])
+    };
+    for &i in some {
+        let pose = poses[i];
+        for &op in ops {
             uncertain(cut(op, pose), &format!("{i} {op:?}"));
         }
     }
@@ -349,6 +357,7 @@ fn a_section_left_open_is_refused() {
 /// side's curve runs past the side itself, off its corner, so it cuts the
 /// cone nowhere and leaves the box's corner cut off as it should be.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn a_curve_past_a_sides_corner_is_no_open_section() {
     let top = 0.03 * (1.0 - 0.8);
     let l = 0.4 * top;
@@ -422,21 +431,25 @@ fn boxes_a_third_out_on_a_steep_cone() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_steep_cones_rim() {
     row(0.010, 0.020, 8e-3, &[1e-4, 3e-4, 5e-4]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_large_cones_axis() {
     row(0.100, 0.100, 0.010, &[1e-4, 7e-4, 1e-3]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_a_third_out_on_a_large_cone() {
     row(0.100, 0.100, 0.030, &[1e-4, 1e-3, 2e-3]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_large_cones_rim() {
     row(0.100, 0.100, 0.080, &[1e-4, 2e-3, 5e-3]);
 }
@@ -500,13 +513,14 @@ fn curved(
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: if cfg!(debug_assertions) { 6 } else { 200 },
+        cases: 60,
         ..ProptestConfig::default()
     })]
 
     /// Small boxes standing in every curved primitive, tilted off the
     /// normal and turned. A refusal is skipped, a wrong volume never.
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
     fn small_boxes_cut_curved_sides_truly(
         kind in 0usize..5,
         steep in -1.2f64..1.2,

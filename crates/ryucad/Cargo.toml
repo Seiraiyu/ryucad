@@ -71,6 +71,8 @@ bench = ["dep:ryukei-testkit"]
 sha2 = "0.11"
 
 [dev-dependencies]
+# Stand-in programs the tests write and run (`ryu_doc::testing`).
+ryu-doc = { path = "../ryu-doc", features = ["testing"] }
 ryu-review = { path = "../ryu-review", features = ["testing"] }
 # Documents for the PCBA tests (ryueda 9.B).
 ryu-mcad = { path = "../ryu-mcad", features = ["testing"] }
