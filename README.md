@@ -263,3 +263,4 @@ You don't need to know CAD or Rust: most of ryucad is written by agents that peo
 ## License
 
 Everything in this repository is licensed under the [Apache License, Version 2.0](LICENSE): ryucad, ryukei, ryupdm, ryueda, ryudfm and ryuplm. Third-party fonts and test files keep their own licences, listed in [NOTICE](NOTICE). The hosted review service at [review.seiraiyu.com](https://review.seiraiyu.com) is a separate, paid product.
+
