@@ -539,7 +539,7 @@ jobs:
       # The live check's seeded edits about pours and a large cached state
       # (ryueda 21.C), release only in the library.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held
+        run: cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held the_field_solution_gives_the_figures_the_lines_are_held_to
       # Board documents' committed corpus and seeded boards (ryueda 20.E),
       # release only.
       - if: ${{ !cancelled() }}

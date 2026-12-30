@@ -6,7 +6,7 @@
 //! read.
 
 use crate::board::file::{Contour, CopperLayer, Op, Placement, PlacementSide};
-use crate::board::stackup::{MAX_COPPER, StackLayer, Stackup, judge};
+use crate::board::stackup::{MAX_COPPER, Role, StackLayer, Stackup, judge};
 use crate::error::{Code, Error};
 use crate::import::model::Note;
 use ryu_ipc2581::parse::Doc;
@@ -158,13 +158,13 @@ pub fn layers(doc: &Doc, source: &str, notes: &mut Vec<Note>) -> Result<Layers, 
             (name.clone(), l)
         })
         .collect();
-    let planes = doc
+    let planes: BTreeSet<String> = doc
         .layers
         .iter()
         .filter(|l| l.function == Function::Copper { plane: true })
         .map(|l| l.name.clone())
         .collect();
-    let stackup = match stackup(doc, &order) {
+    let mut stackup = match stackup(doc, &order) {
         Ok(s) => Some(s),
         Err(why) => {
             if order.len() > 2 || !doc.stackup.is_empty() {
@@ -194,6 +194,20 @@ pub fn layers(doc: &Doc, source: &str, notes: &mut Vec<Note>) -> Result<Layers, 
                 .flatten()
         }
     };
+    // The layers the file calls planes are what lines are referenced to
+    // (#2393). Its nets aren't said here: the file names them on copper.
+    let copper_layers = stackup
+        .iter_mut()
+        .flat_map(|s| &mut s.layers)
+        .filter_map(|l| match l {
+            StackLayer::Copper { role, .. } => Some(role),
+            StackLayer::Dielectric { .. } => None,
+        });
+    for (role, name) in copper_layers.zip(&order) {
+        if planes.contains(name) {
+            *role = Role::Plane;
+        }
+    }
     Ok(Layers {
         order,
         copper,
@@ -492,6 +506,10 @@ mod tests {
         let s = l.stackup.unwrap();
         assert_eq!(s.layers.len(), 11);
         assert_eq!(s.layers[0], StackLayer::copper(25_400));
+        // IS1 and IS2 lie side by side: each is referenced to GND and VCC.
+        for l in [2, 3] {
+            assert_eq!(crate::board::stackup::references(&s, l), [Some(1), Some(4)]);
+        }
         assert_eq!(
             s.layers[1],
             StackLayer::Dielectric {

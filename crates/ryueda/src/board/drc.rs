@@ -8035,7 +8035,7 @@ fn check_by(
     };
     let ctxs = crate::profile::stage("check.ctx");
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
     let (preset, mut rules, read) = match held {
@@ -8474,7 +8474,7 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let conn = connect::connect(b.id.as_str(), shapes);
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     let (_, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
     let mut out = via_in_pad(&conn, shapes, &rules, Scope::All);
     sort(&mut out);
@@ -8498,7 +8498,7 @@ pub(crate) fn crowding(
 ) -> Result<BTreeSet<crate::id::Id>> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     let (preset, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
     let mut d = Dirty::default();
     let mut of: BTreeMap<String, &crate::id::Id> = BTreeMap::new();
