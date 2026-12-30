@@ -219,12 +219,10 @@ impl<'a> Meshed<'a> {
             .reduce(|a, b| a.union(&b))
             .ok_or(MeasureError::NotAnEntity)?;
         let meshed = |params: MeshParams| -> Result<(BodyMesh, Vec<f64>), Error> {
-            let (mesh, turns) = tessellate_turns_in(body, &params, meter).map_err(|e| match e {
-                Error::MeshTooLarge { .. } => Error::from(MeasureError::Unsupported),
-                e => e,
-            })?;
-            if !mesh.faults.is_empty() {
-                return Err(MeasureError::Unsupported.into());
+            let (mesh, turns) =
+                tessellate_turns_in(body, &params, meter).map_err(super::unmeshed)?;
+            if let Some(f) = mesh.faults.first() {
+                return Err(super::face_unmeshed(body, f));
             }
             Ok((mesh, turns))
         };
