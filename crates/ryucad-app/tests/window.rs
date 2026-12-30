@@ -10355,7 +10355,7 @@ fn a_part_is_made_see_through_and_solid_again() {
     let rect = h.state().opened().view.rect;
     let space = rect.left_bottom() + egui::vec2(8.0, -8.0);
     let plain = viewport_pixels(&mut h);
-    let face = on_screen(&h, [0.017, -0.02, 0.017]);
+    let face = on_screen(&h, [0.017, -0.02, -0.017]);
 
     let items = right_click(&mut h, Ok(space));
     assert!(
@@ -10452,6 +10452,51 @@ fn a_part_is_made_see_through_and_solid_again() {
     p.ok(&["see-through", "--all-solid"]);
     through(&mut h, &[]);
     assert!(viewport_pixels(&mut h) == left, "the ordinary picture");
+}
+
+/// Design 1838: with the case made see-through, the pointer finds the peg
+/// inside it, a click selects it and Tab hides it; beside the peg, the
+/// case. In X-ray the nearest part is what is picked, as ever.
+#[test]
+fn a_click_goes_through_a_see_through_case() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (p, mut h) = case_and_peg();
+    let middle = h.state().opened().view.rect.center();
+    let beside = on_screen(&h, [0.017, -0.02, -0.017]);
+    let hovers = |h: &mut Harness<'static, App>, at: egui::Pos2| {
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        let hover = h.state().opened().view.hover.clone();
+        hover.map(|x| x.feature).unwrap_or_default()
+    };
+    assert_eq!(hovers(&mut h, middle), "case/body");
+    // The pointer still: what is under it changes with the glass.
+    p.ok(&["see-through", "unit/case"]);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        (o.view.hover.as_ref()).is_some_and(|x| x.feature == "peg/body")
+    });
+    assert_eq!(hovers(&mut h, beside), "case/body");
+    assert_eq!(hovers(&mut h, middle), "peg/body");
+    click(&h, middle);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        let me = ws.myself().map(|m| m.selection.clone()).unwrap_or_default();
+        ws.idle() && me.len() == 1 && me[0].starts_with("unit/peg/body/")
+    });
+    // X-ray: the wall in front, though it is glass.
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert_eq!(hovers(&mut h, middle), "case/body");
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert_eq!(hovers(&mut h, middle), "peg/body");
+    hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+    frames(&mut h, |a| {
+        hidden(a) == ["unit/peg"] && a.opened().ws.idle()
+    });
+    assert_eq!(hovers(&mut h, middle), "case/body");
 }
 
 /// Design 1838: what is see-through follows the session, and what is

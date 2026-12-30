@@ -660,6 +660,7 @@ impl View {
     /// when either changes or sketches are shown or hidden; meshes at the
     /// display quality that came since are taken in place.
     pub fn picker(&mut self, ws: &Workspace) -> &Picker {
+        let glass = self.glass(ws);
         let wanted = (ws.model.generation, self.sketches, self.datums);
         if let Some(p) = &mut self.picker
             && self.picked_at == wanted
@@ -684,7 +685,9 @@ impl View {
             // The old picker is gone: trees of meshes nothing holds go.
             self.trees.prune();
         }
-        self.picker.as_ref().expect("just made")
+        let picker = self.picker.as_mut().expect("just made");
+        picker.set_glass(&glass);
+        picker
     }
 
     /// How many times the painted instances' bodies were found, and how
@@ -1330,23 +1333,26 @@ impl View {
     /// anyone's highlights; the pointer and `Model::lit` don't.
     pub fn glass(&mut self, ws: &Workspace) -> Arc<Glass> {
         let m = &ws.model;
-        let mut chosen: Vec<String> = Vec::new();
-        if m.xray {
-            chosen.extend(ws.myself().into_iter().flat_map(|me| me.selection.clone()));
+        // Compared in place: picking asks many times a frame.
+        let chosen = || {
+            let mine = ws.myself().into_iter().flat_map(|me| &me.selection);
             let all = ws.session.people.all.values().flat_map(|p| &p.highlights);
-            chosen.extend(all.flat_map(|h| h.entities.iter().cloned()));
-        }
+            (mine.chain(all.flat_map(|h| &h.entities))).filter(|_| m.xray)
+        };
         let kept = self.glass.take().filter(|g| {
             g.generation == m.generation
                 && g.glass.all == m.xray
-                && g.chosen == chosen
+                && g.chosen.iter().eq(chosen())
                 && g.see_through == m.see_through
         });
-        let kept = kept.unwrap_or_else(|| GlassFor {
-            generation: m.generation,
-            see_through: m.see_through.clone(),
-            glass: Arc::new(Glass::of(m, &chosen)),
-            chosen,
+        let kept = kept.unwrap_or_else(|| {
+            let chosen: Vec<String> = chosen().cloned().collect();
+            GlassFor {
+                generation: m.generation,
+                see_through: m.see_through.clone(),
+                glass: Arc::new(Glass::of(m, &chosen)),
+                chosen,
+            }
         });
         debug_assert_eq!(
             *kept.glass,
