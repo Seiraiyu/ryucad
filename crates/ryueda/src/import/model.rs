@@ -355,6 +355,33 @@ impl Import {
     }
 }
 
+/// A board with blind or buried vias has a preset that offers them
+/// (#2394), as KiCad's import gives it; the note says so, since its
+/// fabricator must offer them too. A board of through vias keeps its
+/// preset's.
+pub fn offer_blind_vias(b: &mut Board, source: &str, notes: &mut Vec<Note>) {
+    let count = b
+        .vias
+        .values()
+        .filter(|(_, v)| v.from.is_some() || v.to.is_some())
+        .count();
+    if count == 0 || b.preset.blind_vias {
+        return;
+    }
+    b.preset.blind_vias = true;
+    notes.push(
+        Note::warning(
+            Code::ImportBlindVias,
+            source,
+            "blind_vias",
+            &format!(
+                "{count} blind or buried vias: the board's preset offers them, so check that its fabricator does"
+            ),
+        )
+        .with("count", count),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
