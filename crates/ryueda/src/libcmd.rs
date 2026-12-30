@@ -660,13 +660,44 @@ pub fn footprint_create(
         f.height_nm = height_param(h, p.manifest.default_unit)?;
     }
     let root = session.root().to_path_buf();
+    let copied: Vec<crate::footprint::Model> = f.models.iter().map(|m| m.model.clone()).collect();
     let applied = crate::fpedit::apply(&mut f, ops, p.manifest.default_unit, &|path| {
         model_hash(&root, path)
     })?;
     // A copy from another library keeps a model only where this project
     // has the same file: its path is the other library's.
     if other {
+        // A ryucad project's path is relative to the library it is written
+        // in: kept only where it is the same folder from here (#1946).
+        let theirs = from
+            .and_then(|t| self::target(t, ObjKind::Footprint).ok())
+            .and_then(|(alias, _)| Id::parse(&alias, "library alias").ok())
+            .and_then(|a| p.manifest.libraries.get(&a))
+            .filter(|a| a.url.is_none())
+            .map(|a| root.join(&a.path));
         for (i, m) in f.models.iter().enumerate() {
+            // One the ops set is from here already.
+            if let crate::footprint::Model::Ryucad(r) = &m.model
+                && copied.contains(&m.model)
+            {
+                let real = |base: &std::path::Path| base.join(&r.project).canonicalize().ok();
+                let same = theirs
+                    .as_deref()
+                    .and_then(real)
+                    .is_some_and(|t| real(&root) == Some(t));
+                if !same {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!(
+                            "the copy's model is the ryucad project {}, a path from its own library; \
+                             add {{\"op\": \"remove\", \"model\": {i}}} to --ops, and set the \
+                             model from here",
+                            r.project
+                        ),
+                    )
+                    .with("pointer", format!("/models/{i}")));
+                }
+            }
             if let crate::footprint::Model::Step(st) = &m.model
                 && model_hash(&root, &st.path).ok().as_deref() != Some(st.blake3.as_str())
             {
@@ -2650,6 +2681,53 @@ pub(crate) mod part_data_tests {
         )
         .unwrap();
         assert_eq!(f["models"].as_array().map(Vec::len), Some(1), "{f}");
+    }
+
+    /// #1946: a ryucad model's path is relative to the library it is
+    /// written in, so a copy keeps it only where it is the same project.
+    #[test]
+    fn a_copy_of_another_librarys_ryucad_model_is_refused() {
+        use crate::project::tests::{library_in, manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib) = (dir.path().join("board"), dir.path().join("parts/lib"));
+        std::fs::create_dir_all(&lib).unwrap();
+        manifest(&lib, crate::project::ProjectKind::Library, &[]);
+        library_in(&lib);
+        std::fs::create_dir_all(dir.path().join("parts/case")).unwrap();
+        std::fs::create_dir_all(dir.path().join("case")).unwrap();
+        let at = lib.join("library/footprints/r_0402_1005metric.json");
+        let mut f: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        f["models"] = json!([{"model": {"ryucad": {
+            "project": "../case", "part": "case", "rev": "A"}}}]);
+        f["format"] = json!(2);
+        crate::source::write_atomic(&at, f.to_string().as_bytes()).unwrap();
+        manifest(
+            &board,
+            crate::project::ProjectKind::Design,
+            &[("passives", "../parts/lib")],
+        );
+        library_in(&board);
+        let mut s = Session::open(&board).unwrap();
+        let from = "lib/passives/footprint/r_0402_1005metric";
+        let create = |s: &mut Session, name: &str, ops: &[Value]| {
+            footprint_create(s, name, None, Some(from), None, None, ops, None)
+        };
+        // `../case` is another folder from here.
+        let e = create(&mut s, "Copy", &[]).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert_eq!(e.details["pointer"], "/models/0", "{e:?}");
+        create(&mut s, "Bare", &[json!({"op": "remove", "model": 0})]).unwrap();
+        // One folder by both paths: kept.
+        let near = dir.path().join("lib");
+        std::fs::rename(&lib, &near).unwrap();
+        manifest(
+            &board,
+            crate::project::ProjectKind::Design,
+            &[("passives", "../lib")],
+        );
+        let mut s = Session::open(&board).unwrap();
+        let v = create(&mut s, "Kept", &[]).unwrap();
+        assert!(v.to_string().contains("../case"), "{v}");
     }
 
     /// A footprint's height (ryueda 9.C): set on create and edit, taken off
