@@ -50,8 +50,14 @@ jobs:
       BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
+      # The self-hosted runner's memory is shared with the jobs beside this
+      # one: on 2026-12-30 one job filled it and took every other down.
+      CARGO_BUILD_JOBS: 4
+      MEMORY_MIB: 16384
     steps:
       - uses: actions/checkout@v4
+      - name: End what an earlier job left
+        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
       - name: Toolchain
         run: |
           if ! command -v rustup >/dev/null; then
@@ -71,9 +77,12 @@ jobs:
           lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
           nproc 2>/dev/null || sysctl -n hw.ncpu
           # Every run runs; the job ends red if any failed (#1899).
+          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
+          trap 'kill $guard 2>/dev/null || true' EXIT
           failed=""
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime 2>/dev/null || date)"
+            free -m 2>/dev/null || true
             if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
               echo "== run $k FAILED"
               failed="$failed $k"
@@ -84,3 +93,7 @@ jobs:
             exit 1
           fi
           echo "== all $RUNS runs passed"
+      # Tests end their own daemons; a test that failed or was cancelled may not.
+      - name: End what this job started
+        if: always()
+        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"

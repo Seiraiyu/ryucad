@@ -1,7 +1,7 @@
 //! Measurement of seeded bodies ([`ryukei_testkit::boolean_bytes`]): the
 //! target's mass properties, and the distance from it to the first tool
 //! where the case places it. Each must be a typed refusal
-//! (`Unsupported`, `Uncertain`) or a value whose bound holds against
+//! (`Unsupported`, `Uncertain`, or its mesh too large or not made) or a value whose bound holds against
 //! sampling: the volume a mesh at another chord encloses, and every pair
 //! of mesh points no nearer than the distance's lower end. Any panic, and
 //! any other error, is a bug.
@@ -17,7 +17,12 @@ use ryukei_testkit::boolean_bytes::boolean_case;
 fn refused(e: &Error) -> bool {
     matches!(
         e,
-        Error::InvalidMeasure(MeasureError::Unsupported | MeasureError::Uncertain)
+        Error::InvalidMeasure(
+            MeasureError::Unsupported
+                | MeasureError::Uncertain
+                | MeasureError::MeshTooLarge { .. }
+                | MeasureError::FaceUnmeshed { .. }
+        )
     )
 }
 

@@ -312,9 +312,11 @@ impl Workspace {
             return;
         }
         // An insert paints its solids whole, a delete ghosts what it took
-        // out: neither reads the model's faces by origin.
-        if p.feature(&key.1)
-            .is_none_or(|f| f.sketch.is_some() || f.insert.is_some() || f.delete.is_some())
+        // out: neither reads the model's faces by origin. An assembly's
+        // `inspect` has none to read (#2420).
+        if p.assembly
+            || p.feature(&key.1)
+                .is_none_or(|f| f.sketch.is_some() || f.insert.is_some() || f.delete.is_some())
         {
             return;
         }

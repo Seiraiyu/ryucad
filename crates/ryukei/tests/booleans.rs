@@ -1973,3 +1973,95 @@ fn a_leaning_box_through_a_cones_tip_builds_every_way_or_is_refused() {
         }
     }
 }
+
+/// #2343: a box far taller than the cone it cuts, its edge through the
+/// tip, along the axis, a hair beside it or leaning: refused as uncertain
+/// from a quarter of a metre each side of the tip.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_long_box_edge_through_a_cones_tip_cuts_as_a_short_one() {
+    use ryukei::geom::UnitVector3;
+    for (r, h) in [
+        (0.001, 0.002),
+        (0.01, 0.005),
+        (0.01, 0.02),
+        (0.01, 0.1),
+        (0.1, 0.2),
+    ] {
+        // The tip at the origin.
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h)).unwrap();
+        let whole = PI * r * r * h / 3.0;
+        let half = ryukei::math::atan2(r, h);
+        for (off, lean) in [
+            (0.0, 0.0),
+            (1e-9, 0.0),
+            (1e-7, 0.0),
+            (0.0, 1e-6),
+            (0.0, 0.3 * half),
+            (0.0, 0.8),
+        ] {
+            let mut short: Option<[f64; 2]> = None;
+            // The box holds the cone's whole height at every length.
+            for long in [0.3, 1.0, 2.0, 10.0, 249.0] {
+                let what = format!("cone {r} {h}, off {off}, leaning {lean}, {long} m each side");
+                let wide = 4.0 * (r + h);
+                let (b, _) =
+                    primitive::block(OpKey(2), wide, wide, 2.0 * long, &at(0.0, 0.0, -long))
+                        .unwrap();
+                let place = at(off, 0.0, 0.0).then_after(&Rigid::rotation(UnitVector3::X, lean));
+                let mut parts = [0.0; 2];
+                let mut refused = 0;
+                for (part, op) in parts
+                    .iter_mut()
+                    .zip([BooleanOp::Subtract, BooleanOp::Intersect])
+                {
+                    let tool = Tool {
+                        key: ToolKey(1),
+                        body: &b,
+                        place,
+                    };
+                    let cut = match boolean(OpKey(9), op, &cone, &[tool]) {
+                        Ok((cut, _)) => cut,
+                        // A crossing within the touch rule's reach of the
+                        // tip may be refused (#2355), never lost.
+                        Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::Uncertain {
+                            ..
+                        })) if off == 1e-7 => {
+                            refused += 1;
+                            continue;
+                        }
+                        Err(e) => panic!("{what}, {op:?}: {e}"),
+                    };
+                    assert_eq!(check(&cut), [], "{what}, {op:?}");
+                    assert_eq!(check_intersections(&cut), [], "{what}, {op:?}");
+                    if cut.faces().next().is_none() {
+                        // Only a box leaning past the cone's side, which
+                        // touches the tip and shares nothing.
+                        assert!(op == BooleanOp::Intersect && lean > half, "{what}, {op:?}");
+                        continue;
+                    }
+                    *part = coarse_volume(&cut);
+                }
+                if refused > 0 {
+                    assert_eq!(refused, 2, "{what}: one refused, the other built");
+                    continue;
+                }
+                assert!(
+                    (parts[0] + parts[1] - whole).abs() <= 1e-6 * whole,
+                    "{what}: {parts:?} {whole}"
+                );
+                let first = *short.get_or_insert(parts);
+                for (a, b) in parts.into_iter().zip(first) {
+                    assert!((a - b).abs() <= 1e-6 * whole, "{what}: {parts:?} {first:?}");
+                }
+                if lean == 0.0 {
+                    let quarter = whole / 4.0;
+                    assert!(
+                        (parts[1] - quarter).abs() <= 1e-3 * whole,
+                        "{what}: {parts:?}"
+                    );
+                }
+            }
+        }
+    }
+}

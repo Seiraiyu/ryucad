@@ -67,7 +67,8 @@ ryucad render plate --out plate.png
    a heavy part as one `batch`, which rebuilds once.
 4. **Check**: `ryucad check plate` exits 1 if anything fails.
 5. **Look**: `render` and open the PNG. It leaves out the sketches features
-   consume; `--sketches` draws them too, `--no-sketches` none.
+   consume; `--sketches` draws them too, `--no-sketches` none. `--xray`
+   shows what is inside (`ryucad docs start/loop`).
 6. **Edit** a parameter or a feature and go round again.
 
 Before you say a part is done, `check` passes and you have looked at a render
