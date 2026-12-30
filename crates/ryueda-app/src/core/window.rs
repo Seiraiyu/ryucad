@@ -2510,6 +2510,9 @@ impl Window {
             "block": h.drag.block,
             "moves": moves,
             "expected_revision": h.drag.revision,
+            // The window reads none of the answer's fixes, and trying them
+            // is near half a drop's time on a large sheet (#2227).
+            "skip_fix_trials": true,
         });
         self.send(req("layout.place", p), Why::Drop);
     }
@@ -4597,7 +4600,7 @@ pub(crate) mod tests {
         assert_eq!(
             writes[0].params,
             json!({"block": "top", "moves": ["shift component:r1 right 2 alone", "shift component:r1 down 3 alone"],
-                   "expected_revision": "a"})
+                   "expected_revision": "a", "skip_fix_trials": true})
         );
         // Held in place till its sheet comes, and nothing else starts.
         w.answer_for_test("layout.place", json!({"instructions": [], "revision": "b"}));

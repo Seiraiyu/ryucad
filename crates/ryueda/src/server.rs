@@ -913,6 +913,7 @@ pub(crate) fn working(
             instructions,
             moves,
             dry_run,
+            skip_fix_trials,
             expected_revision,
             render,
         } => crate::schemcmd::place(
@@ -921,6 +922,11 @@ pub(crate) fn working(
             &instructions,
             &moves,
             dry_run,
+            if skip_fix_trials {
+                crate::schem::Fixes::Untried
+            } else {
+                crate::schem::Fixes::Tried
+            },
             expected_revision.as_deref(),
             render,
         ),

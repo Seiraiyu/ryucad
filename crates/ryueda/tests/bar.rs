@@ -938,80 +938,91 @@ fn a_harnessed_blocks_write_is_within_the_layout_bars() {
 /// and on the RP2040's, through a warm daemon: the write within a value
 /// edit's 500 ms (question 1921) and the sheet drawn again within design
 /// 519's 150 ms, the worst of twelve drops each (loose, the median under
-/// ten times that). The times include the CLI's start.
+/// ten times that). The bars hold the window's drops, sent with the fixes
+/// untried (#2227). The same drops sent by plain `place` are timed and
+/// printed only: the owner's decision, 2026-12-30. Each way starts from a
+/// fresh project. The times include the CLI's start.
 #[test]
 #[cfg_attr(
     debug_assertions,
     ignore = "release only: cargo test -p ryueda --release --test bar"
 )]
 fn a_dropped_part_is_written_and_drawn_within_its_bars() {
-    let dir = tempfile::tempdir().unwrap();
-    let five = dir.path().join("five");
-    generated::write(&five, 1, 500);
-    let rp2040 = dir.path().join("rp2040");
-    std::fs::create_dir_all(&rp2040).unwrap();
-    for (board, block) in [(&five, "ch"), (&rp2040, "mitayi")] {
-        let run = dir.path().join(format!("run-{block}"));
-        let ryueda = |args: &[&str]| warm_envelope(board, &run, dir.path(), &[], args);
-        let ok = |args: &[&str]| {
-            let v = ryueda(args);
-            assert_eq!(v["ok"], true, "{args:?}: {v}");
-            v["result"].clone()
-        };
-        if block == "mitayi" {
-            ok(&["init"]);
-            for args in rp2040::script() {
-                ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
-            }
-        }
-        ok(&["layout", "--block", block]);
-        let scene = ok(&["scene", "--block", block]);
-        let parts: Vec<&str> = scene["owners"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|o| o["kind"] == "component")
-            .filter_map(|o| o["ref"].as_str()?.split('/').nth(1))
-            .collect();
-        let (mut writes, mut draws, mut refused) = (Vec::new(), Vec::new(), 0);
-        'drops: for part in &parts {
-            for side in ["up", "left"] {
-                let start = Instant::now();
-                let v = ryueda(&[
-                    "place",
-                    block,
-                    "--move",
-                    &format!("shift {part} {side} 1 alone"),
-                ]);
-                let wrote = start.elapsed();
-                if v["ok"] != true {
-                    assert_eq!(v["error"]["code"], "layout_rule", "{v}");
-                    refused += 1;
-                    continue;
-                }
-                writes.push(wrote);
-                let start = Instant::now();
-                ok(&["scene", "--block", block]);
-                draws.push(start.elapsed());
-                if writes.len() == 12 {
-                    break 'drops;
+    // How a drop is sent, what `place` is given for it, and whether its
+    // times are held to the bars or only printed.
+    let ways: [(&str, &[&str], bool); 2] = [
+        ("place", &[], false),
+        ("window", &["--skip-fix-trials"], true),
+    ];
+    for (way, flags, held) in ways {
+        let dir = tempfile::tempdir().unwrap();
+        let five = dir.path().join("five");
+        generated::write(&five, 1, 500);
+        let rp2040 = dir.path().join("rp2040");
+        std::fs::create_dir_all(&rp2040).unwrap();
+        for (board, block) in [(&five, "ch"), (&rp2040, "mitayi")] {
+            let run = dir.path().join(format!("run-{block}"));
+            let ryueda = |args: &[&str]| warm_envelope(board, &run, dir.path(), &[], args);
+            let ok = |args: &[&str]| {
+                let v = ryueda(args);
+                assert_eq!(v["ok"], true, "{args:?}: {v}");
+                v["result"].clone()
+            };
+            if block == "mitayi" {
+                ok(&["init"]);
+                for args in rp2040::script() {
+                    ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
                 }
             }
+            ok(&["layout", "--block", block]);
+            let scene = ok(&["scene", "--block", block]);
+            let parts: Vec<&str> = scene["owners"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|o| o["kind"] == "component")
+                .filter_map(|o| o["ref"].as_str()?.split('/').nth(1))
+                .collect();
+            let (mut writes, mut draws, mut refused) = (Vec::new(), Vec::new(), 0);
+            'drops: for part in &parts {
+                for side in ["up", "left"] {
+                    let shift = format!("shift {part} {side} 1 alone");
+                    let args = [&["place", block, "--move", &shift], flags].concat();
+                    let start = Instant::now();
+                    let v = ryueda(&args);
+                    let wrote = start.elapsed();
+                    if v["ok"] != true {
+                        assert_eq!(v["error"]["code"], "layout_rule", "{v}");
+                        refused += 1;
+                        continue;
+                    }
+                    writes.push(wrote);
+                    let start = Instant::now();
+                    ok(&["scene", "--block", block]);
+                    draws.push(start.elapsed());
+                    if writes.len() == 12 {
+                        break 'drops;
+                    }
+                }
+            }
+            ok(&["daemon", "stop"]);
+            assert_eq!(writes.len(), 12, "{way}, {block}: {refused} refused");
+            let (wrote, drawn) = (judged(&writes, strict()), judged(&draws, strict()));
+            println!(
+                "{way}, {block}: a drop written in {wrote:?} ({writes:?}), its sheet drawn in {drawn:?} ({draws:?}), {refused} refused"
+            );
+            if !held {
+                continue;
+            }
+            assert!(
+                wrote < bar(Duration::from_millis(500)),
+                "{way}, {block}, the drop: {wrote:?}"
+            );
+            assert!(
+                drawn < bar(Duration::from_millis(150)),
+                "{way}, {block}, drawn: {drawn:?}"
+            );
         }
-        ok(&["daemon", "stop"]);
-        assert_eq!(writes.len(), 12, "{block}: {refused} refused");
-        let (wrote, drawn) = (judged(&writes, strict()), judged(&draws, strict()));
-        println!(
-            "{block}: a drop written in {wrote:?} ({writes:?}), its sheet drawn in {drawn:?} ({draws:?}), {refused} refused"
-        );
-        assert!(
-            wrote < bar(Duration::from_millis(500)),
-            "{block}, the drop: {wrote:?}"
-        );
-        assert!(
-            drawn < bar(Duration::from_millis(150)),
-            "{block}, drawn: {drawn:?}"
-        );
     }
 }
 

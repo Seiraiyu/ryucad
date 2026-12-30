@@ -30559,6 +30559,101 @@ fn a_steering_rule_that_breaks_a_hard_rule_gives_way() {
     );
 }
 
+/// #2227: `place --skip-fix-trials` writes the same layout and gives the
+/// same answer as without it, but for the fixes: none is tried, so each is
+/// offered as the lint suggests it, none is withheld, and the answer and
+/// every finding with fixes, a rule's too, say `fixes_checked: false`.
+#[test]
+fn untried_fixes_say_so_and_change_nothing_else() {
+    let project = || {
+        let p = Pair::breakout();
+        // The move below breaks it, so its finding offers a fix.
+        p.write(
+            "board/rules/upright.json",
+            r#"{"kind":"ryueda.rule","format":1,"id":"upright","what":"C2 upright",
+            "select":{"all":[{"kind":"component"},{"name":"C2"}]},
+            "require":{"orient":{"rotation":0}}}"#,
+        );
+        p.ok(&["layout", "--relayout", "breakout"]);
+        p
+    };
+    let (tried, untried) = (project(), project());
+    let findings = |v: &Value| -> Vec<Value> {
+        v["description"]["blocks"][0]["sheets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s["findings"].as_array().unwrap().clone())
+            .collect()
+    };
+    let offers = |f: &Value| f["fixes"].as_array().is_some_and(|x| !x.is_empty());
+    // The answer without what says how its fixes were come by.
+    let rest = |v: &Value| {
+        let mut v = v.clone();
+        v.as_object_mut().unwrap().remove("fixes_checked");
+        for s in v["description"]["blocks"][0]["sheets"]
+            .as_array_mut()
+            .unwrap()
+        {
+            for f in s["findings"].as_array_mut().unwrap() {
+                let f = f.as_object_mut().unwrap();
+                for k in ["fixes", "fixes_checked", "withheld"] {
+                    f.remove(k);
+                }
+            }
+        }
+        v
+    };
+    let layout = |p: &Pair| {
+        let file = "board/blocks/breakout/layout.json";
+        let text = fs::read(p.daemon.join(file)).unwrap();
+        assert_eq!(text, fs::read(p.direct.join(file)).unwrap());
+        text
+    };
+    let before = layout(&tried);
+    // A dry run first, then the write.
+    for last in [&["--dry-run"][..], &[]] {
+        let mut args = vec!["place", "breakout", "--move", "orient C2 180"];
+        args.extend(last);
+        let a = tried.ok(&args);
+        args.push("--skip-fix-trials");
+        let b = untried.ok(&args);
+        assert_eq!(rest(&a), rest(&b));
+        assert!(!a["scores"].as_array().unwrap().is_empty(), "{a}");
+        assert_eq!(a["scores"], b["scores"]);
+        assert_eq!(layout(&tried), layout(&untried));
+        // By default nothing new is said.
+        assert!(a.get("fixes_checked").is_none(), "{a}");
+        assert_eq!(b["fixes_checked"], false, "{b}");
+        let (a, b) = (findings(&a), findings(&b));
+        assert!(b.iter().any(offers), "{b:?}");
+        for f in &b {
+            assert_eq!(f["fixes_checked"] == false, offers(f), "{f}");
+            assert!(f.get("withheld").is_none(), "{f}");
+        }
+        assert!(
+            b.iter().any(|f| f["code"] == "user_upright" && offers(f)),
+            "a rule's fix is marked too: {b:?}"
+        );
+        // Some of these a trial takes back, one of them for its cost.
+        assert!(a.iter().any(|f| f.get("withheld").is_some()), "{a:?}");
+        let count = |all: &[Value]| -> usize {
+            all.iter()
+                .map(|f| f["fixes"].as_array().map_or(0, Vec::len))
+                .sum()
+        };
+        assert!(count(&a) < count(&b), "{a:?}");
+        assert!(a.iter().any(|f| offers(f) && f["fixes_checked"] != false));
+    }
+    assert_ne!(before, layout(&tried), "the move was written");
+    // The listing has no fixes to try.
+    tried.fails(
+        &["place", "breakout", "--list", "--skip-fix-trials"],
+        "usage",
+        2,
+    );
+}
+
 /// ryueda 18.D Task 22: a rule write whose derived instructions change a
 /// laid-out block's drawing lays that block out again, in the same
 /// logged change (one undo puts both back).
