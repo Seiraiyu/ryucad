@@ -13944,26 +13944,200 @@ fn the_rounds_usage_is_taken_or_explained() {
     let a = p.ok(&["board", "describe", id, "U2"]);
     let b = p.ok(&["board", "describe", id, "--ref", "U2"]);
     assert_eq!(a, b);
-    let (_, v) = p.both_in(
+    // ryueda 27.D (#1998): a point does for a part's --near, the places
+    // nearest it first. It was refused, "a part or pad".
+    let v = p.ok(&[
         "board",
-        &[
-            "board",
-            "find-site",
-            id,
-            "--part",
-            "R10",
-            "--near",
-            "28.4,12.8",
-        ],
-    );
-    assert_eq!(v["error"]["code"], "invalid_param", "{v}");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("part or pad"),
-        "{v}"
-    );
+        "find-site",
+        id,
+        "--part",
+        "R10",
+        "--near",
+        "28.4,12.8",
+    ]);
+    let far: Vec<i64> = (v["sites"].as_array().unwrap().iter())
+        .filter(|s| s["legal"] == true)
+        .map(|s| {
+            let d = |i: usize, c: i64| (s["at"][i].as_i64().unwrap() - c) as f64;
+            let nm = d(0, 28_400_000).hypot(d(1, 12_800_000)).round() as i64;
+            assert_eq!(s["distance_nm"], nm, "{s}");
+            nm
+        })
+        .collect();
+    assert!(far.len() >= 3 && far.is_sorted(), "{v}");
+    assert!(far[0] <= 5_000_000, "{v}");
+}
+
+/// The dry run of each site `find-site` offers `part`, its current place
+/// left out.
+fn sites_placed(p: &Pair, id: &str, part: &str, near: &str) -> Vec<Value> {
+    let v = p.ok(&["board", "find-site", id, "--part", part, "--near", near]);
+    (v["sites"].as_array().unwrap().iter())
+        .filter(|s| s["current"] != true && s["legal"] == true)
+        .map(|s| {
+            let ops = s["ops"].to_string();
+            p.ok(&["--dry-run", "board", "place", id, "--ops", &ops])
+        })
+        .collect()
+}
+
+/// ryueda 27.D (#1914): copper shorted to the part's net away from the
+/// part names the part's pad, wherever it stands: that is no fault of a
+/// site's, and find-site offered none. A short the part's own place makes
+/// is still its fault.
+#[test]
+fn find_site_part_is_judged_by_what_it_adds() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "ss",
+        "--layer",
+        "top",
+        "--path",
+        "11.35,7.095",
+        "11.35,8.365",
+        "--width",
+        "0.2",
+        "--allow-errors",
+    ]);
+    let short = &v["drc"]["added"][0];
+    assert_eq!(short["code"], "net_short", "{v}");
+    assert!(short["refs"].to_string().contains(":C4/2"), "{v}");
+    // Each passes the guard too: what is left is C4's own connection
+    // open, and the short, now named without C4.
+    let placed = sites_placed(&p, id, "C4", "U1");
+    assert!(placed.len() >= 3, "{placed:?}");
+    for v in &placed {
+        let codes = &v["drc"]["added_errors"]["codes"];
+        assert_eq!(*codes, json!({"net_open": 1, "net_short": 1}), "{v}");
+    }
+    // C4 on R1's pads, joining their nets itself.
+    let r1 = "25,7";
+    p.ok(&["board", "place", id, "C4", "--at", r1, "--allow-errors"]);
+    let v = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let sites = v["sites"].as_array().unwrap();
+    let cur = sites.iter().find(|s| s["current"] == true).unwrap();
+    assert_eq!(cur["legal"], false, "{v}");
+    assert!(cur["findings"].to_string().contains("net_short"), "{v}");
+    assert!(sites.iter().any(|s| s["legal"] == true), "{v}");
+}
+
+/// ryueda 27.D (#1914): with nowhere to go, find-site says what stopped
+/// the places it tried, each counted once: a placed part beside its
+/// current place, an unplaced one in `site_none`, and a via too.
+#[test]
+fn find_site_says_what_blocked_every_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let counted = |v: &Value| {
+        let b = v["blocked"].as_array().unwrap().clone();
+        let n: Vec<u64> = b.iter().map(|x| x["count"].as_u64().unwrap()).collect();
+        assert!(n.is_sorted_by(|a, b| a >= b), "{v}");
+        assert_eq!(n.iter().sum::<u64>(), v["tried"].as_u64().unwrap(), "{v}");
+        for x in &b {
+            assert!(
+                (1..=3).contains(&x["refs"].as_array().unwrap().len()),
+                "{v}"
+            );
+        }
+        b.iter()
+            .map(|x| x["code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Between J4's courtyard and the board's edge.
+    let ask = [
+        "board",
+        "find-site",
+        id,
+        "--part",
+        "C4",
+        "--near",
+        "J4",
+        "--within",
+        "0.1",
+    ];
+    let v = p.ok(&ask);
+    assert_eq!(v["sites"].as_array().unwrap().len(), 1, "{v}");
+    let codes = counted(&v);
+    for c in ["drc_edge_clearance", "drc_courtyard_overlap"] {
+        assert!(codes.iter().any(|x| x == c), "{c}: {v}");
+    }
+    p.ok(&["board", "unplace", id, "C4"]);
+    let e = p.fails(&ask, "site_none", 1);
+    assert_eq!(counted(&e["details"]), codes, "{e}");
+    // Under U1, whose own pad is another net's.
+    let via = [
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "ss",
+        "--near",
+        "14,9",
+        "--within",
+        "0.6",
+    ];
+    let e = p.fails(&via, "site_none", 1);
+    assert_eq!(counted(&e["details"]), ["drc_clearance"], "{e}");
+    assert_eq!(e["details"]["blocked_by"], json!([format!("{id}:U1/9")]));
+}
+
+/// ryueda 27.D (#1998): find-site offers no via that would void another
+/// net's controlled reference, as `board route` refuses: on the routed
+/// RP2040 one of C11/1's five, at (19.25, 11.4), did.
+#[test]
+fn find_site_vias_keep_other_nets_references() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let net = "rail:v3v3";
+    let pads = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        net,
+        "--for",
+        "C11/1",
+        "--count",
+        "8",
+    ]);
+    let sites = pads["sites"].as_array().unwrap();
+    assert!(sites.len() >= 4, "{pads}");
+    for s in sites {
+        assert_ne!(s["at"], json!([19_250_000, 11_400_000]), "{pads}");
+        let ops = s["ops"].to_string();
+        p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    }
+}
+
+/// ryueda 27.D (#1998): no site beside a close neighbour overlaps its
+/// courtyard once placed. The issue's overlap was never seen again; this
+/// keeps it so.
+#[test]
+fn find_site_parts_overlap_no_courtyard() {
+    let p = Pair::fixture("rp2040-placed");
+    let id = rp2040_board::BOARD;
+    let mut some = 0;
+    for part in ["C11", "C16", "R9"] {
+        for v in sites_placed(&p, id, part, "U3") {
+            assert!(
+                !v["drc"]["added"]
+                    .to_string()
+                    .contains("drc_courtyard_overlap"),
+                "{v}"
+            );
+            assert_eq!(v["drc"]["added_errors"]["count"], 0, "{v}");
+            some += 1;
+        }
+    }
+    assert!(some > 0, "no site to place");
 }
 
 /// ryueda 24.A (#1708, design 1731): round 3's connections searched

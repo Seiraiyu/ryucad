@@ -2322,7 +2322,7 @@ pub(crate) const NOT_LEGALITY: [Code; 10] = [
 
 /// Connectivity errors a write causes by joining copper: refused when
 /// new, whatever they name (ryueda 8.D).
-const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
+pub(crate) const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
 
 /// The errors a write adds: errors not there before, naming what it
 /// wrote; or copper joined to another net's, whose finding names the

@@ -11,6 +11,7 @@ use ryu_copper::tree::grown;
 use super::drc::{near_rule, openings_on};
 use super::rules::{Rules, ViaMask};
 use super::shapes::{BoardShapes, DesignatorInfo};
+use crate::error::Code;
 use crate::query::Kind;
 
 /// How far out a site may stand from the part's box, and the step.
@@ -133,7 +134,11 @@ impl World {
             }
             for via in s.vias.iter().filter(|v| v.mask == ViaMask::Tented) {
                 if (side == 0 && via.from == 0) || (side == 1 && via.to == n - 1) {
-                    v.push((String::new(), What::Via, Body::of_shape(&via.shape, &opts)));
+                    v.push((
+                        format!("{board}:via/{}", via.id),
+                        What::Via,
+                        Body::of_shape(&via.shape, &opts),
+                    ));
                 }
             }
             for (owner, sh) in s.layers.get(layer).into_iter().flatten() {
@@ -210,6 +215,14 @@ pub fn sites_in(
     d: &DesignatorInfo,
     count: usize,
 ) -> Vec<Site> {
+    let Some(own) = own_of(s, d) else {
+        return Vec::new();
+    };
+    sites_with(w, rules, d, &own, count)
+}
+
+/// `d`'s part where the board has it.
+pub fn own_of(s: &BoardShapes, d: &DesignatorInfo) -> Option<Own> {
     let place = place_of(d);
     // The part's box in its own frame: its courtyard's and its pads'.
     let own: Vec<Point> = s
@@ -226,10 +239,7 @@ pub fn sites_in(
         .flat_map(corners)
         .map(|p| to_part(p, &place))
         .collect();
-    let Some(own) = Own::of(&own, Vec::new(), false) else {
-        return Vec::new();
-    };
-    sites_with(w, rules, d, &own, count)
+    Own::of(&own, Vec::new(), false)
 }
 
 fn corners(b: ryu_board::geom::Rect) -> [Point; 4] {
@@ -329,48 +339,59 @@ impl Need {
     }
 }
 
-/// Whether `shape`, `d`'s designator drawn on the board, is clear of
-/// every silk rule and inside the outline: what a site must be.
-fn clear_shape(
+/// What keeps `shape`, `d`'s designator drawn on the board, from being a
+/// site, if anything: a silk rule it breaks, or the outline it leaves;
+/// by its code and what it met.
+fn stops(
     w: &World,
     need: &Need,
     d: &DesignatorInfo,
     own: &Own,
     shape: &ryu_board::shape::Shape,
-) -> bool {
+) -> Option<(Code, String)> {
     let opts = BodyOptions::default();
     let side = usize::from(d.bottom);
+    let board = d.owner.split_once(':').map_or("", |x| x.0);
+    let edge = || Some((Code::SilkOffBoard, format!("{board}:edge")));
     if let (Some(b), Some(o)) = (shape.bounds(), w.outline_box)
         && (b.min.x < o.min.x || b.min.y < o.min.y || b.max.x > o.max.x || b.max.y > o.max.y)
     {
-        return false;
+        return edge();
     }
     let body = Body::of_shape(shape, &opts);
     let Some(bb) = body.bounds() else {
-        return false;
+        return edge();
     };
     // Clear of what it avoids first, the cheaper refusal on a dense
     // board: the items whose boxes come within reach, judged one by one
     // until one is too near.
     let q = grown(&bb, need.reach + 2 * body.bound + 2 * opts.bound());
     let (avoid, occ) = (&w.avoid[side], &w.occ[side]);
-    let clear = w.index[side].in_box(0, &q).into_iter().all(|k| {
+    let met = w.index[side].in_box(0, &q).into_iter().find(|&k| {
         let (owner, what, b) = &avoid[k];
         // Its own silk and courtyard are its own; moved, its own
         // openings on the board are where it was.
-        (matches!(what, What::Silk(..) | What::Courtyard) && *owner == d.owner)
+        !((matches!(what, What::Silk(..) | What::Courtyard) && *owner == d.owner)
             || (own.moved && occ.get(k).and_then(Option::as_deref) == Some(d.occurrence.as_str()))
-            || near_rule(&body, b, need.of_what(*what)) == Verdict::No
-    }) && own
-        .masks
-        .iter()
-        .all(|m| near_rule(&body, m, need.to_mask) == Verdict::No);
-    clear
-        && body
-            .solids
-            .iter()
-            .all(|x| measure::contains(&w.outline, x.probe()).is_yes())
-        && near_rule(&body, &w.edges, need.to_edge) == Verdict::No
+            || near_rule(&body, b, need.of_what(*what)) == Verdict::No)
+    });
+    if let Some(k) = met {
+        let (owner, what, _) = &avoid[k];
+        let code = match what {
+            What::Mask => Code::SilkOverPad,
+            What::Via => Code::SilkOverVia,
+            What::Silk(..) => Code::SilkOverlap,
+            What::Courtyard => Code::DesignatorUnderPart,
+        };
+        return Some((code, owner.clone()));
+    }
+    let clear_of_own = (own.masks.iter()).all(|m| near_rule(&body, m, need.to_mask) == Verdict::No);
+    if !clear_of_own {
+        return Some((Code::SilkOverPad, d.owner.clone()));
+    }
+    let inside = (body.solids.iter()).all(|x| measure::contains(&w.outline, x.probe()).is_yes())
+        && near_rule(&body, &w.edges, need.to_edge) == Verdict::No;
+    if inside { None } else { edge() }
 }
 
 /// The first other owner whose silk a part drawn at a candidate place
@@ -437,7 +458,7 @@ pub fn masks_in_silk<'a>(
 /// Whether `d`'s designator, where it is drawn, is clear as a site must
 /// be (ryueda 26.B, #1813: the legaliser's own designator).
 pub fn clear_at(w: &World, rules: &Rules, d: &DesignatorInfo, own: &Own) -> bool {
-    clear_shape(w, &Need::of(w, rules, d), d, own, &d.shape)
+    stops(w, &Need::of(w, rules, d), d, own, &d.shape).is_none()
 }
 
 /// Up to `count` sites for `d`'s designator round `own`, nearest first.
@@ -447,6 +468,19 @@ pub fn sites_with(
     d: &DesignatorInfo,
     own: &Own,
     count: usize,
+) -> Vec<Site> {
+    sites_counted(w, rules, d, own, count, None)
+}
+
+/// [`sites_with`], counting in `stopped` each place turned down on the
+/// way by what stopped it (ryueda 27.D, #1914).
+pub fn sites_counted(
+    w: &World,
+    rules: &Rules,
+    d: &DesignatorInfo,
+    own: &Own,
+    count: usize,
+    mut stopped: Option<&mut super::tally::Tally>,
 ) -> Vec<Site> {
     let place = place_of(d);
     let need = Need::of(w, rules, d);
@@ -500,7 +534,10 @@ pub fn sites_with(
                 let shape = text
                     .placed(&shift, Polarity::Positive)
                     .placed(&place, Polarity::Positive);
-                if !clear_shape(w, &need, d, own, &shape) {
+                if let Some((code, by)) = stops(w, &need, d, own, &shape) {
+                    if let Some(t) = stopped.as_deref_mut() {
+                        t.add(code, [by]);
+                    }
                     continue;
                 }
                 let b = place.point(Point::new(at[0], at[1]));
@@ -609,5 +646,15 @@ mod tests {
         let rules = Rules::plain(&preset::JLC_2L);
         let d = s.designators[0].clone();
         assert!(sites(&s, "b", &rules, &d, 3).is_empty());
+        // ryueda 27.D (#1914): and each of the 208 places tried (13 steps
+        // out, two readings, eight ways) says it leaves the board.
+        let mut stopped = crate::board::tally::Tally::default();
+        let own = own_of(&s, &d).unwrap();
+        let w = World::new(&s, "b", &rules);
+        assert!(sites_counted(&w, &rules, &d, &own, 3, Some(&mut stopped)).is_empty());
+        assert_eq!(
+            stopped.json(),
+            serde_json::json!([{"code": "silk_off_board", "count": 208, "refs": ["b:edge"]}])
+        );
     }
 }

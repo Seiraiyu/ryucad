@@ -1681,8 +1681,9 @@ details! {
     ],
     SiteNone => [
         key("searched_nm", Num, "How far round its target the search went."),
-        key("tried", Num, "How many candidate places it judged."),
-        key("blocked_by", Arr, "What blocked the nearest candidate, by board reference, when known."),
+        key("tried", Num, "How many candidate places it turned down."),
+        key("blocked", Arr, "What stopped them, most frequent first: {code, count, refs}, each place counted once, with up to three references."),
+        key("blocked_by", Arr, "The references in `blocked`, in its order."),
     ],
     FanoutNone => [
         key("considered", Num, "How many pads the request named, before those already on a via or track were set aside."),

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
 use ryu_route::route::Step;
+use ryu_route::world::Overlay;
 use serde_json::{Value, json};
 
 use super::cmd::board_of;
@@ -17,11 +18,14 @@ use super::file::{
     Constraint, CopperLayer, PLACEMENT_KIND, Placement, PlacementSide, VIA_KIND, VIAS, Via,
     placement_path, route_path,
 };
+use super::layout::Key;
 use super::route::{Before, field, named_layer, net_of, nets, start};
 use super::routecmd::{
-    Ctx, ROUTING_GRID_NM, VIA_SEARCH_NM, added_errors, as_if, as_if_in, build, judged, steps_json,
+    Ctx, REFERENCE, ROUTING_GRID_NM, VIA_SEARCH_NM, added_errors, as_if, as_if_in, build, judged,
+    steps_json, void_guards,
 };
-use super::routeworld::RouteWorld;
+use super::routeworld::{RouteKey, RouteWorld};
+use super::tally::Tally;
 use crate::coord;
 use crate::error::{Code, Error, Result};
 use crate::id::Id;
@@ -41,14 +45,39 @@ fn invalid(msg: impl Into<String>, param: &str) -> Error {
     Error::new(Code::InvalidParam, msg.into()).with("param", param)
 }
 
-fn none(what: &str, searched_nm: i64, tried: usize, blocked_by: Vec<String>) -> Error {
+/// No place: how far it was sought, and what stopped each place tried
+/// (ryueda 27.D, #1914), the most frequent first.
+fn none(what: &str, searched_nm: i64, stopped: &Tally) -> Error {
+    let refs = stopped.refs();
+    let why = match refs.first() {
+        Some(r) => format!("; {} tried, most stopped by {r}", stopped.count()),
+        None => "; nothing within reach could be tried".into(),
+    };
     Error::new(
         Code::SiteNone,
-        format!("no legal place for {what} within {searched_nm} nm"),
+        format!("no legal place for {what} within {searched_nm} nm{why}"),
     )
     .with("searched_nm", searched_nm)
-    .with("tried", tried)
-    .with("blocked_by", blocked_by)
+    .with("tried", stopped.count())
+    .with("blocked", stopped.json())
+    .with("blocked_by", refs)
+}
+
+/// The sites found, and what stopped the places passed over on the way.
+struct Found {
+    sites: Vec<Value>,
+    stopped: Tally,
+}
+
+/// A place turned down by DRC's first finding there: its code, and what
+/// it names besides what is being placed (`mine`).
+fn turned_down(t: &mut Tally, f: &super::drc::Finding, mine: impl Fn(&str) -> bool) {
+    let other: Vec<&String> = f.refs.iter().filter(|r| !mine(r)).collect();
+    if other.is_empty() {
+        t.add(f.code, f.refs.iter().cloned());
+    } else {
+        t.add(f.code, other.into_iter().cloned());
+    }
 }
 
 /// `board.find_site`: `ask` is `{kind: via|designator|part, count?, …}`.
@@ -61,17 +90,23 @@ pub fn find_site(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
         },
     };
     let (id, before) = start(session, board, None)?;
-    let sites = match field(ask, "kind").and_then(Value::as_str) {
+    let Found { sites, stopped } = match field(ask, "kind").and_then(Value::as_str) {
         Some("via") => vias(session, &id, ask, count, &before)?,
         Some("designator") => designators(session, &id, ask, count, &before)?,
         Some("part") => parts(session, &id, ask, count, &before)?,
         _ => return Err(invalid("give --via, --designator or --part", "kind")),
     };
-    Ok(json!({
+    let mut v = json!({
         "board": format!("board/{id}"),
         "revision": session.project().boards[&id].revision,
-        "sites": sites,
-    }))
+    });
+    // Nowhere but where the part is now: why (ryueda 27.D, #1914).
+    if sites.iter().all(|s| s["current"] == true) {
+        v["tried"] = json!(stopped.count());
+        v["blocked"] = stopped.json();
+    }
+    v["sites"] = json!(sites);
+    Ok(v)
 }
 
 /// The via finder's own rule (ryueda 17.B; shared with 17.C's fanout):
@@ -82,8 +117,9 @@ pub fn find_site(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
 pub(crate) struct ViaSiteRule {
     /// Each pad's reference and copper, on a layer of the span.
     pads: Vec<(String, Body)>,
-    /// Each drill and the spacing a via's drill keeps from it.
-    holes: Vec<(Body, i64)>,
+    /// Each drill's owner, the drill, and the spacing a via's drill keeps
+    /// from it.
+    holes: Vec<(String, Body, i64)>,
     diameter: i64,
     drill: i64,
     via_spacing: i64,
@@ -117,7 +153,7 @@ impl ViaSiteRule {
                 } else {
                     check.preset.hole_spacing_nm
                 };
-                (h.shape.body(), rule)
+                (h.owner.clone(), h.shape.body(), rule)
             })
             .collect();
         ViaSiteRule {
@@ -132,16 +168,23 @@ impl ViaSiteRule {
     /// Whether a via at `at` keeps the rule; `allowed` names the pad
     /// (`<board>:<ref>/<pad>`) it may sit in.
     pub(crate) fn ok(&self, at: Point, allowed: Option<&str>) -> bool {
+        self.stops(at, allowed).is_none()
+    }
+
+    /// What keeps a via at `at` from the rule, if anything: a pad or a
+    /// drill, by the code DRC has for it.
+    fn stops(&self, at: Point, allowed: Option<&str>) -> Option<(Code, &str)> {
         let disc = Body::stroke(at, at, self.diameter);
         let hole = Body::stroke(at, at, self.drill);
-        self.pads
-            .iter()
+        let pad = (self.pads.iter())
             .filter(|(r, _)| Some(r.as_str()) != allowed)
-            .all(|(_, pb)| measure::touches(&disc, pb) == Verdict::No)
-            && self
-                .holes
-                .iter()
-                .all(|(hb, rule)| measure::closer(&hole, hb, *rule) == Verdict::No)
+            .find(|(_, pb)| measure::touches(&disc, pb) != Verdict::No)
+            .map(|(r, _)| (Code::DrcViaInPad, r.as_str()));
+        pad.or_else(|| {
+            (self.holes.iter())
+                .find(|(_, hb, rule)| measure::closer(&hole, hb, *rule) != Verdict::No)
+                .map(|(r, ..)| (Code::DrcHoleSpacing, r.as_str()))
+        })
     }
 
     /// The via size later sites are judged for (a fanout's next net's).
@@ -153,8 +196,11 @@ impl ViaSiteRule {
     /// A via a request will write at `at`: later sites keep their
     /// spacing from its drill.
     pub(crate) fn add_via(&mut self, at: Point) {
-        self.holes
-            .push((Body::stroke(at, at, self.drill), self.via_spacing));
+        self.holes.push((
+            String::new(),
+            Body::stroke(at, at, self.drill),
+            self.via_spacing,
+        ));
     }
 }
 
@@ -168,7 +214,7 @@ fn vias(
     ask: &Value,
     count: usize,
     before: &Before,
-) -> Result<Vec<Value>> {
+) -> Result<Found> {
     let check = session.board_check(id)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
@@ -232,10 +278,24 @@ fn vias(
     let (via, _) = check.rules.via_default(Some(net.as_str()));
     let d = via.diameter_nm;
     let rule = ViaSiteRule::new(&check, &span, via);
-    let off_pads = |at: Point| rule.ok(at, None);
-    let world = RouteWorld::new(&check);
-    let rnet = world.net_or_new(&net);
-    let (cands, by) = ryu_route::via::via_sites(
+    let stopped = std::cell::RefCell::new(Tally::default());
+    let off_pads = |at: Point| match rule.stops(at, None) {
+        None => true,
+        Some((code, r)) => {
+            stopped.borrow_mut().add(code, [r]);
+            false
+        }
+    };
+    let base = RouteWorld::new(&check);
+    let rnet = base.net_or_new(&net);
+    // No site whose via would void another net's controlled reference, as
+    // route and fanout refuse (ryueda 27.D, #1998).
+    let guards = void_guards(&check, &net, &via);
+    let world = Overlay {
+        base: &base,
+        added: &guards,
+    };
+    let (cands, _) = ryu_route::via::via_sites_seen(
         target,
         ROUTING_GRID_NM,
         within,
@@ -243,13 +303,26 @@ fn vias(
         &span,
         rnet,
         &world,
-        &world,
+        &base,
         SITE_TRIES,
         &off_pads,
+        &mut |k| {
+            let r = base.reference(k);
+            let (code, r) = match (k, r.split_once(REFERENCE)) {
+                (RouteKey::Keepout(_), Some((track, _))) => (Code::DrcReferenceVoid, track),
+                (RouteKey::Keepout(_), None) => (Code::DrcKeepout, r.as_str()),
+                (RouteKey::Edge, _) => (Code::DrcEdgeClearance, r.as_str()),
+                (RouteKey::Courtyard(_), _) => (Code::DrcUnderPart, r.as_str()),
+                (RouteKey::Copper(Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_)), _) => {
+                    (Code::DrcHoleClearance, r.as_str())
+                }
+                (RouteKey::Copper(_), _) => (Code::DrcClearance, r.as_str()),
+            };
+            stopped.borrow_mut().add(code, [r]);
+        },
     );
-    let by = by.map(|k| world.reference(&k));
-    drop(world);
-    let tried = cands.len();
+    drop(base);
+    let mut stopped = stopped.into_inner();
     // ryueda 23.D (#1764): sites clear of silk first, those under silk
     // after, each group in the grid's order.
     let (lo, hi) = (span[0], *span.last().expect("a span"));
@@ -285,10 +358,16 @@ fn vias(
                     layer: to_layer,
                     span: (!blind).then_some((0, n - 1)),
                 }];
-                let Ok((w, ours, made, _)) = build(session, &ctx, steps.clone()) else {
-                    continue;
+                let (w, ours, made, _) = match build(session, &ctx, steps.clone()) {
+                    Ok(built) => built,
+                    Err(e) => {
+                        let by = e.details.get("by").and_then(Value::as_str);
+                        stopped.add(e.code, by);
+                        continue;
+                    }
                 };
-                if !judged(session, id, w, &ours, before)?.is_empty() {
+                if let Some(f) = judged(session, id, w, &ours, before)?.first() {
+                    turned_down(&mut stopped, f, |r| ours.contains(r));
                     continue;
                 }
                 let stub: i64 = made["length_nm"]
@@ -331,7 +410,8 @@ fn vias(
                 let mut w = Writes::default();
                 w.put(route_path(id, VIAS, &vid), &v, VIA_KIND);
                 let ours: BTreeSet<String> = [format!("{id}:via/{vid}")].into();
-                if !judged(session, id, w, &ours, before)?.is_empty() {
+                if let Some(f) = judged(session, id, w, &ours, before)?.first() {
+                    turned_down(&mut stopped, f, |r| ours.contains(r));
                     continue;
                 }
                 let dx = (at.x - target.x) as f64;
@@ -352,17 +432,15 @@ fn vias(
         }
     }
     if out.is_empty() {
-        return Err(none(
-            &format!("a via of {net}"),
-            within,
-            tried,
-            by.into_iter().collect(),
-        ));
+        return Err(none(&format!("a via of {net}"), within, &stopped));
     }
     // Clear of silk first (ryueda 23.D), then by the stub's length (or
     // distance), then the grid's order.
     out.sort_by_key(|(k, v)| (v.get("silk").is_some(), *k));
-    Ok(out.into_iter().map(|(_, v)| v).collect())
+    Ok(Found {
+        sites: out.into_iter().map(|(_, v)| v).collect(),
+        stopped,
+    })
 }
 
 /// The occurrence and placement a designator's or part's site is for.
@@ -385,7 +463,7 @@ fn designators(
     ask: &Value,
     count: usize,
     before: &Before,
-) -> Result<Vec<Value>> {
+) -> Result<Found> {
     let check = session.board_check(id)?;
     let p = session.project();
     let b = &p.boards[id];
@@ -423,8 +501,18 @@ fn designators(
             "designator",
         ));
     };
-    let candidates = super::refsite::sites(&check.shapes, &board_s, &check.rules, &d, SITE_TRIES);
-    let tried = candidates.len();
+    let mut stopped = Tally::default();
+    let candidates = match super::refsite::own_of(&check.shapes, &d) {
+        Some(own) => super::refsite::sites_counted(
+            &super::refsite::World::new(&check.shapes, &board_s, &check.rules),
+            &check.rules,
+            &d,
+            &own,
+            SITE_TRIES,
+            Some(&mut stopped),
+        ),
+        None => Vec::new(),
+    };
     let geometric: Vec<(Point, i64, i64, Placement)> = candidates
         .into_iter()
         .map(|c| {
@@ -453,13 +541,16 @@ fn designators(
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &np, PLACEMENT_KIND);
         let silk = as_if(session, id, w, |after| {
-            after.findings.iter().any(|x| {
-                !old.contains(&x.id)
-                    && super::drc::DESIGNATOR_CODES.contains(&x.code)
-                    && x.refs.iter().any(|r| r == &owner)
-            })
+            (after.findings.iter())
+                .find(|x| {
+                    !old.contains(&x.id)
+                        && super::drc::DESIGNATOR_CODES.contains(&x.code)
+                        && x.refs.iter().any(|r| r == &owner)
+                })
+                .cloned()
         })?;
-        if silk {
+        if let Some(f) = silk {
+            turned_down(&mut stopped, &f, |r| r == owner);
             continue;
         }
         found.push(json!({
@@ -477,11 +568,13 @@ fn designators(
         return Err(none(
             &format!("{label}'s designator"),
             DESIGNATOR_REACH_NM,
-            tried,
-            Vec::new(),
+            &stopped,
         ));
     }
-    Ok(found)
+    Ok(Found {
+        sites: found,
+        stopped,
+    })
 }
 
 /// A part's site judged (ryueda 17.D, 23.D): the errors it would have,
@@ -495,10 +588,49 @@ struct Judged {
     lint_points: i64,
 }
 
+/// Whether `r` names the part `me` (`<board>:<label>`), or a pad or hole
+/// of it.
+fn of_part(me: &str, r: &str) -> bool {
+    r.strip_prefix(me)
+        .is_some_and(|t| t.is_empty() || t.starts_with('/') || t.starts_with('#'))
+}
+
+/// The findings of the board without `label` placed: what a site of its
+/// is judged against. The ones naming the part excuse nothing, its
+/// present place may be bad. But copper joined to another net's away
+/// from the part names its pads too, on whichever net they are, and is
+/// there wherever the part stands: with such a finding, the board is
+/// checked once with the part taken off, and what it still joins is no
+/// site's fault (ryueda 27.D, #1914).
+fn without_part(
+    session: &mut Session,
+    id: &Id,
+    label: &str,
+    reference: &str,
+    before: &Before,
+) -> Result<Vec<std::sync::Arc<super::drc::Finding>>> {
+    let me = format!("{id}:{label}");
+    let names_it = |f: &super::drc::Finding| f.refs.iter().any(|r| of_part(&me, r));
+    let all = || before.iter().flat_map(|b| b.iter());
+    let mut base: Vec<_> = all().filter(|f| !names_it(f)).cloned().collect();
+    if all().any(|f| super::routecmd::JOINS.contains(&f.code) && names_it(f)) {
+        let mut w = Writes::default();
+        w.delete(placement_path(id, reference));
+        base.extend(as_if(session, id, w, |off| {
+            (off.findings.iter())
+                .filter(|f| super::routecmd::JOINS.contains(&f.code))
+                .cloned()
+                .map(std::sync::Arc::new)
+                .collect::<Vec<_>>()
+        })?);
+    }
+    Ok(base)
+}
+
 /// The errors a part's site would have (ryueda 17.D): judged as if the
-/// part stood there and nowhere else. The findings the board has now that
-/// name the part (its present place may be bad) excuse nothing, and an
-/// error naming one of its pads or holes (`J11/@p2#hole`) is its own.
+/// part stood there and nowhere else, against `base`, the board without
+/// it ([`without_part`]). An error naming one of its pads or holes
+/// (`J11/@p2#hole`) is its own.
 /// Designators' findings are left out: a designator moves apart. Its
 /// ratsnest (ryueda 23.D, #1684) is the sum of the open connections with
 /// an end on the part, after the dry run's pours are refilled: a net a
@@ -508,21 +640,11 @@ fn part_judged(
     id: &Id,
     w: Writes,
     label: &str,
-    before: &Before,
+    base: &[std::sync::Arc<super::drc::Finding>],
     points: &super::lint::Points,
 ) -> Result<Judged> {
     let me = format!("{id}:{label}");
-    let mine = |r: &str| {
-        r == me
-            || r.strip_prefix(me.as_str())
-                .is_some_and(|t| t.starts_with('/') || t.starts_with('#'))
-    };
-    let base: Vec<std::sync::Arc<super::drc::Finding>> = before
-        .iter()
-        .flat_map(|b| b.iter())
-        .filter(|f| !f.refs.iter().any(|r| mine(r)))
-        .cloned()
-        .collect();
+    let mine = |r: &str| of_part(&me, r);
     let pads = format!("{me}/");
     as_if_in(session, id, w, |p, after| {
         let ours: BTreeSet<String> = after
@@ -534,7 +656,7 @@ fn part_judged(
             .collect();
         // A designator is placed apart (`--ref-at`, its own find-site):
         // where it lands decides no part's site (ryueda 16.B).
-        let mut errors = added_errors(&base, &after.findings, &ours);
+        let mut errors = added_errors(base, &after.findings, &ours);
         errors.retain(|f| !super::drc::about_a_designator(f));
         let shown = errors
             .iter()
@@ -577,7 +699,8 @@ fn part_ratsnest(after: &super::drc::BoardCheck, pads: &str) -> i64 {
 }
 
 /// Part sites: the legaliser's places at each quarter turn on the part's
-/// side, near `--near`, tried in order of the sum of each pad's distance
+/// side, near `--near` (a part, a pad or a point; near a point, the
+/// nearest first), tried in order of the sum of each pad's distance
 /// to the nearest pad of its net elsewhere, then the turn, then the
 /// legaliser's order; each judged by DRC. The part's current place is
 /// answered too, marked `current` and judged the same, legal or not
@@ -590,7 +713,7 @@ fn parts(
     ask: &Value,
     count: usize,
     before: &Before,
-) -> Result<Vec<Value>> {
+) -> Result<Found> {
     let check = session.board_check(id)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
@@ -607,28 +730,27 @@ fn parts(
     let f = o
         .footprint
         .ok_or_else(|| invalid(format!("{} has no footprint", o.label()), "part"))?;
-    // A point isn't a REF (ryueda 17.D's round): said so, with what is.
-    let point = |what: &str| {
-        invalid(
-            format!(
-                "--near for a part's site is a part or pad (U3, U3/24), not a point ({what}): name the part beside the place you want"
-            ),
-            "near",
-        )
+    // A part or pad (U3, U3/24), or a point (ryueda 27.D, #1998).
+    enum Near<'a> {
+        Ref(&'a str),
+        At(Point),
+    }
+    let near = match field(ask, "near") {
+        Some(v @ Value::Array(_)) => {
+            let [x, y] = coord::point(v, unit)?;
+            Near::At(Point::new(x, y))
+        }
+        Some(Value::String(t)) => {
+            let xy: Option<Vec<i64>> = (t.split(','))
+                .map(|x| coord::nm(&json!(x.trim()), unit).ok())
+                .collect();
+            match xy.as_deref() {
+                Some(&[x, y]) => Near::At(Point::new(x, y)),
+                _ => Near::Ref(t),
+            }
+        }
+        _ => return Err(invalid("a part's site needs --near REF or X,Y", "near")),
     };
-    if let Some(v @ Value::Array(_)) = field(ask, "near") {
-        return Err(point(&v.to_string()));
-    }
-    let near = field(ask, "near")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid("a part's site needs --near REF", "near"))?;
-    if near.split(',').count() == 2
-        && near
-            .split(',')
-            .all(|x| coord::nm(&json!(x.trim()), unit).is_ok())
-    {
-        return Err(point(near));
-    }
     let within = match field(ask, "within") {
         Some(v) => coord::nm(v, unit)?,
         None => PART_NEAR_NM,
@@ -640,10 +762,24 @@ fn parts(
         .cloned();
     let side = now.as_ref().map_or(PlacementSide::Top, |x| x.side);
     let n = check.shapes.n();
-    let constraints = [Constraint::Near {
-        near: near.to_owned(),
-        within_nm: within,
-    }];
+    let (constraints, point) = match near {
+        Near::Ref(r) => (
+            vec![Constraint::Near {
+                near: r.to_owned(),
+                within_nm: within,
+            }],
+            None,
+        ),
+        Near::At(at) => (Vec::new(), Some(at)),
+    };
+    // How far a place is from the point asked, which ranks before its
+    // ratsnest; nothing from a part or pad.
+    let off = |at: Point| -> Option<i64> {
+        let q = point?;
+        let (dx, dy) = ((q.x - at.x) as f64, (q.y - at.y) as f64);
+        Some(ryu_math::sqrt(dx * dx + dy * dy).round() as i64)
+    };
+    let mut stopped = Tally::default();
     // Each pad's partners: the other parts' pads of its net.
     let others: Vec<(String, Point)> = check
         .shapes
@@ -675,8 +811,8 @@ fn parts(
             })
             .sum()
     };
+    #[allow(clippy::type_complexity)]
     let mut cands: Vec<(i64, i64, usize, Point, Option<super::refsite::Site>)> = Vec::new();
-    let mut last_err = None;
     // The part's own field overrides: its designator is judged where they
     // put it (#1813).
     let fields = now.as_ref().map(|n| n.fields.clone()).unwrap_or_default();
@@ -690,26 +826,32 @@ fn parts(
             fields: &fields,
             strict: true,
         };
-        match super::place::legal_sites(
+        match super::place::legal_sites_near(
             &board_s,
             &check.shapes,
             &check.rules,
             &check.preset,
             &a,
             super::place::Take::First(count * 4),
+            point.map(|at| (at, within)),
+            Some(&mut stopped),
         ) {
             Ok((sites, _)) => {
                 for (at, tried, moved) in sites {
                     cands.push((score_at(at, rot), rot, tried, at, moved));
                 }
             }
-            Err(e) => last_err = Some(e),
+            // This turn has none; what stopped it is counted.
+            Err(e) if e.code == Code::PlacementNoRoom => {}
+            Err(e) => return Err(e),
         }
     }
     let (label, reference) = (o.label().to_owned(), o.reference.clone());
     let points = super::lint::Points::of(p, b);
     drop(check);
-    cands.sort_by_key(|c| (c.0, c.1, c.2, c.3));
+    cands.sort_by_key(|c| (off(c.3), c.0, c.1, c.2, c.3));
+    let base = without_part(session, id, &label, &reference, before)?;
+    let me = format!("{id}:{label}");
     let mut out = Vec::new();
     for (_, rot, _, at, moved) in &cands {
         if out.len() >= count {
@@ -729,8 +871,9 @@ fn parts(
         }
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
-        let j = part_judged(session, id, w, &label, before, &points)?;
-        if !j.errors.is_empty() {
+        let j = part_judged(session, id, w, &label, &base, &points)?;
+        if let Some(f) = j.errors.first() {
+            turned_down(&mut stopped, f, |r| of_part(&me, r));
             continue;
         }
         let mut op = json!({"ref": label, "at": [at.x, at.y], "rotation": format!("{} deg", crate::coord::degrees(*rot))});
@@ -766,13 +909,13 @@ fn parts(
         if !found {
             let mut w = Writes::default();
             w.put(placement_path(id, &reference), pl0, PLACEMENT_KIND);
-            let j = part_judged(session, id, w, &label, before, &points)?;
+            let j = part_judged(session, id, w, &label, &base, &points)?;
             out.push(json!({
                 "at": pl0.at,
                 "rotation_mdeg": pl0.rotation_mdeg,
                 "side": if pl0.side == PlacementSide::Bottom { "bottom" } else { "top" },
                 "ratsnest_nm": j.ratsnest_nm,
-            "lint_points": j.lint_points,
+                "lint_points": j.lint_points,
                 "current": true,
                 "legal": j.errors.is_empty(),
                 "findings": j.shown,
@@ -781,20 +924,30 @@ fn parts(
             }));
         }
     }
+    if point.is_some() {
+        for v in &mut out {
+            let at = Point::new(
+                v["at"][0].as_i64().expect("a place"),
+                v["at"][1].as_i64().expect("a place"),
+            );
+            v["distance_nm"] = json!(off(at));
+        }
+    }
     out.sort_by_key(|v| {
         (
             v["legal"] == false,
+            v["distance_nm"].as_i64(),
             v["ratsnest_nm"].as_i64(),
             v["lint_points"].as_i64(),
         )
     });
     if out.is_empty() {
-        return Err(match last_err {
-            Some(e) if cands.is_empty() => e,
-            _ => none(&label, within, cands.len(), Vec::new()),
-        });
+        return Err(none(&label, within, &stopped));
     }
-    Ok(out)
+    Ok(Found {
+        sites: out,
+        stopped,
+    })
 }
 
 #[cfg(test)]
