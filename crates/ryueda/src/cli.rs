@@ -2029,7 +2029,9 @@ enum PartsCmd {
     Sources,
     /// Download a catalogue into this machine's parts cache, replacing
     /// the one there once it is whole. A long request: --token names it
-    /// for `ryueda cancel`, --progress prints its progress on stderr.
+    /// for `ryueda cancel`, --progress prints its progress on stderr. The
+    /// cache is `parts` in ryueda's cache folder (`ryueda parts sources`
+    /// answers its path); RYUEDA_CACHE_DIR moves that folder.
     Sync {
         /// The catalogue's name (`ryueda parts sources` lists them).
         source: String,
@@ -2072,7 +2074,9 @@ enum LibcompCmd {
         with: Option<Vec<String>>,
         /// With --from, the part's pins from its datasheet, a JSON or CSV
         /// table (number, name, type, and optional group, side, unit), for
-        /// a part KiCad has no symbol for.
+        /// a part KiCad has no symbol for: `number,name,type,side`, then
+        /// `2,VIN,power_in,left`, a row a pin. `ryueda docs
+        /// ryueda-parts/footprints-and-symbols` shows a whole one.
         #[arg(long, value_name = "FILE", requires = "from")]
         pins: Option<PathBuf>,
         /// Write a part made with --from even with library errors or
