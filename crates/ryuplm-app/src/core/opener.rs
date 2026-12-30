@@ -267,22 +267,19 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_opener_runs_with_the_path() {
-        use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         let said = d.path().join("said");
         let opener = d.path().join("opener");
-        std::fs::write(
+        ryu_doc::testing::write_program(
             &opener,
             // Written aside and moved into place: `said` exists only
             // once it holds the path (a shell's `>` creates it empty
             // first, and the test could read it then).
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
                 said.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let file = d.path().join("spec.pdf");
         std::fs::write(&file, b"%PDF").unwrap();
         open_with(Some(opener.as_os_str()), &file).unwrap();

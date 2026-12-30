@@ -32,6 +32,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Shel
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
+# Stand-in programs the tests write and run (`ryu_doc::testing`).
+ryu-doc = { path = "../ryu-doc", features = ["testing"] }
 egui_kittest = { version = "0.37", features = ["eframe", "snapshot", "wgpu"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 # The seeded catalogues the window tests open (`ryuplm::testing`).
