@@ -542,6 +542,87 @@ fn a_failed_batch_of_meshes_is_asked_again_a_body_at_a_time() {
     );
 }
 
+/// #2281: a mesh whose request failed in a way that may pass is asked for
+/// again after a while, a few times, and only then said to have failed.
+#[test]
+fn a_mesh_that_failed_in_passing_is_asked_again_then_said() {
+    use crate::core::model::MESH_RETRIES;
+    let key = ("p".to_owned(), "b".to_owned());
+    let mut model = Model::default();
+    let fail = |model: &mut Model| {
+        let mut fx = Effects::default();
+        model.answer(
+            model::Asked::Mesh(key.clone(), "h".to_owned()),
+            Err(Error::new(Code::Daemon, "answered badly")),
+            None,
+            &mut fx,
+        );
+        fx.recorded().len()
+    };
+    for after in MESH_RETRIES {
+        let before = Instant::now();
+        assert_eq!(fail(&mut model), 0);
+        // Not before it is due, and once when it is.
+        assert!(model.take_mesh_retries(before).is_empty());
+        let due = model.mesh_retry_at().expect("a retry");
+        assert!(due >= before + after);
+        assert_eq!(model.take_mesh_retries(due), std::slice::from_ref(&key));
+        assert!(model.take_mesh_retries(due).is_empty());
+        assert_eq!(model.mesh_retry_at(), None);
+    }
+    assert_eq!(fail(&mut model), 1);
+    assert_eq!(model.mesh_retry_at(), None);
+}
+
+/// Bodies an answer brings without a mesh are said to have failed, once
+/// for them all: they would only be missing from the view (#2281).
+#[test]
+fn bodies_without_a_mesh_are_said_once() {
+    let failed = || Err(Error::new(Code::MeshFailed, "can't mesh the body"));
+    let bytes = ryucad::mesh::encode_compact(&[("a", failed()), ("b", failed())]);
+    let asked = ["a", "b"].map(|s| (("p".to_owned(), s.to_owned()), "h".to_owned()));
+    let mut fx = Effects::default();
+    Model::default().answer(
+        model::Asked::Meshes(asked.to_vec()),
+        Ok(Answer {
+            result: json!({}),
+            binary: Some(bytes),
+            raw: None,
+        }),
+        None,
+        &mut fx,
+    );
+    assert!(
+        matches!(fx.recorded(), [Effect::Fail(e)] if e.code == Code::MeshFailed
+            && e.message == "can't mesh the body (and 1 more in p)"),
+        "{:?}",
+        fx.recorded()
+    );
+}
+
+/// After a lost daemon the part list has a loaded part at the listed
+/// revision ask for what it lacks, once (#2281).
+#[test]
+fn a_part_list_after_a_loss_asks_for_what_was_lost() {
+    let mut model = Model::default();
+    model.apply_part(&json!({"part": "p", "revision": "r1", "features": [],
+        "solids": [{"solid": "b", "features": [], "ok": true, "hash": "h"}]}));
+    let list = |model: &mut Model| {
+        let mut fx = Effects::default();
+        let parts = json!({"parts": [{"part": "p", "revision": "r1"}], "model": ["p"]});
+        model.answer(model::Asked::Parts, answered(parts), None, &mut fx);
+        fx.recorded()
+            .iter()
+            .filter(|e| matches!(e, Effect::Then(Then::FetchLacking(p)) if p == "p"))
+            .count()
+    };
+    assert_eq!(list(&mut model), 0);
+    model.on_lost();
+    assert_eq!(model.lacking("p"), [("p".to_owned(), "b".to_owned())]);
+    assert_eq!(list(&mut model), 1);
+    assert_eq!(list(&mut model), 0);
+}
+
 #[test]
 fn a_forms_faces_are_kept_by_place() {
     let key = ("p".to_owned(), "d".to_owned());
