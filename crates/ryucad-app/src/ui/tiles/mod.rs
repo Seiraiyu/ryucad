@@ -32,6 +32,7 @@ pub struct Kept {
     pub explode: explode::Steps,
     pub section: section::Planes,
     pub motion: motion::Lines,
+    pub measures: measures::Lines,
 }
 
 /// Draws tile `id`'s contents.
@@ -132,7 +133,9 @@ pub fn show(
         "annotations" => scroll(ui, &mut |ui| {
             annotations::annotations(ui, &mut o.ws, &mut o.view)
         }),
-        "measures" => scroll(ui, &mut |ui| measures::measures(ui, &mut o.ws)),
+        "measures" => panel(ui, &mut |ui| {
+            measures::measures(ui, &mut o.ws, &mut o.kept.measures)
+        }),
         "assumptions" => scroll(ui, &mut |ui| {
             assumptions::assumptions(ui, &mut o.ws, &mut o.view)
         }),

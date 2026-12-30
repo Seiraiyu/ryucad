@@ -10162,7 +10162,11 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
         rows.iter()
             .any(|r| r.name == "Clear above" && r.status == "pass")
     });
-    shown(&mut h, "Clear above");
+    shown(&mut h, "Clear above, 25 mm, ✓ at least 24");
+    // Pointed at, it lights the face it measures.
+    h.get_by_label("Clear above, 25 mm, ✓ at least 24").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["p/base"]);
     // The base grows to 8 mm: 22 mm is under the range, and a toast says so.
     p.ok(&["feature", "edit", "p", "base", "--param", "z=8"]);
     frames(&mut h, |a| {
@@ -10175,11 +10179,11 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
             .any(|r| r.status == "fail")
     });
     shown(&mut h, "Clear above fails its range");
+    shown(&mut h, "Clear above, 22 mm, × at least 24");
 }
 
-/// #1366: in View the Measure window's Save and the Measures tile's
-/// Delete, Set range and Add to drawing are disabled, as every write
-/// control is; in Annotate the saved measurement's own controls are
+/// #1366: in View the Measure window's Save is disabled, and the Measures
+/// tile's Delete, Set range and Add to drawing aren't drawn (59.C); in Annotate the saved measurement's own controls are
 /// enabled (they annotate), and Add to drawing suggests.
 #[test]
 fn saved_measurements_are_gated_by_the_windows_mode() {
@@ -10237,19 +10241,22 @@ fn saved_measurements_are_gated_by_the_windows_mode() {
             .iter()
             .any(|r| r.name == "Clear above")
     });
-    shown(&mut h, "Clear above");
-    h.get_by_label("Range and drawing").click();
-    h.run_steps(2);
+    const DELETE: &str = "Delete Clear above";
+    shown(&mut h, "Show Clear above");
+    let row = h.state().opened().ws.view.measures.rows[0].clone();
+    h.get_by_label(&format!("Clear above, {}, none", row.short()))
+        .click();
+    shown(&mut h, "At least");
+    for edit in [DELETE, "Set range", "Add to drawing"] {
+        assert!(!named(&h, edit), "{edit} in View");
+    }
     let disabled = |h: &Harness<'static, App>, label: &str| {
         h.get_by_label(label).accesskit_node().is_disabled()
     };
-    assert!(disabled(&h, "Delete"));
-    assert!(disabled(&h, "Set range"));
-    assert!(disabled(&h, "Add to drawing"));
     h.state_mut().opened_mut().ws.set_mode(Mode::Annotate);
     frames(&mut h, |a| a.opened().ws.session.mode == Mode::Annotate);
     h.run_steps(2);
-    assert!(!disabled(&h, "Delete"));
+    assert!(!disabled(&h, DELETE));
     assert!(!disabled(&h, "Set range"));
     // Add to drawing's own rule: a drawing and a view named first.
     assert!(disabled(&h, "Add to drawing"));
