@@ -344,6 +344,36 @@ fn a_negative_plane_with_no_copper_turns_the_reference_check_off() {
     assert_eq!(first["details"]["reason"], "checks_off", "{first}");
     assert_eq!(first["details"]["layers"], serde_json::json!(["GND"]));
     assert!(first["message"].as_str().unwrap().contains("#2477"));
+    // `import check` goes on saying so, until the check is on again.
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = assert_cmd::Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .env("RYUEDA_NO_DAEMON", "1")
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .args(args)
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    run(&["init"]);
+    let a = run(&["import", "design", xml.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().unwrap();
+    let off = serde_json::json!(["drc_reference_void"]);
+    assert_eq!(a["checks_off"][board], off);
+    assert_eq!(run(&["import", "check"])["off"][board], off);
+    run(&[
+        "board",
+        "rules",
+        "severity",
+        board,
+        "drc_reference_void=error",
+    ]);
+    assert!(run(&["import", "check"]).get("off").is_none());
     for (negative, target) in [("BOTTOM", true), ("GND", false)] {
         let m = import(negative, target);
         let b = m.boards.values().next().unwrap();

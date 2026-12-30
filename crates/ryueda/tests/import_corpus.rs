@@ -1048,6 +1048,17 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
         if code != 0 {
             failed.push(format!("{set}: import check: {c}"));
         }
+        // Its planes came in with no copper (#2477): the reference check is
+        // off, and DRC and `import check` go on saying so.
+        let off = json!(["drc_reference_void"]);
+        if set == "testcase10" {
+            let (_, v) = ryueda(&root, &["board", "drc", &board]);
+            let r = [&v["result"], &v["error"]["details"]["report"]];
+            assert!(r.iter().any(|r| r["off"] == off), "{v}");
+            assert_eq!(c["result"]["off"][&board], off, "{c}");
+        } else {
+            assert_eq!(c["result"]["off"], Value::Null, "{set}: {c}");
+        }
         let u = ok(&root, &["import", "update", &iname]);
         if u["revision"] != a["revision"] {
             failed.push(format!(
@@ -3273,7 +3284,10 @@ fn altium_copper(
         // the pours joined (#2339): the write is ours, not the board's.
         let mut args = vec!["board", "pour", "delete", board, "--allow-errors"];
         args.extend(ids.iter().map(String::as_str));
-        ok(root, &args);
+        // Nothing but those findings is let through.
+        for f in ok(root, &args)["allowed"].as_array().into_iter().flatten() {
+            assert_eq!(f["code"], "drc_mask_clearance", "{board}: {f}");
+        }
     }
     let fab = tmp.join("fab");
     ok(
