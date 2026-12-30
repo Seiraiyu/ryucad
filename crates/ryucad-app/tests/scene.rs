@@ -1022,3 +1022,227 @@ fn bodies_cut_into_small_buffers_draw_as_whole_ones() {
     assert!(lit > 2000, "drew {lit} pixels");
     assert!(whole == cut, "the cut scene's pixels differ");
 }
+
+/// Four cubes in a row: plain, coloured, half translucent, and one with
+/// every face translucent; `sheet` makes the first a sheet.
+fn four_cubes(sheet: bool) -> ryucad_app::core::model::Model {
+    let every: Vec<[u8; 16]> = cube(0.01).faces.iter().map(|f| f.name).collect();
+    let mut m = placed_bodies(
+        cube(0.01),
+        &[
+            None,
+            Some(look(1, [1.0, 0.0, 0.0], &[])),
+            Some(look(2, [0.0, 0.0, 1.0], &[[5; 16]])),
+            Some(look(3, [0.0, 0.5, 1.0], &every)),
+        ],
+    );
+    if sheet {
+        let row = m.parts.get_mut("row").expect("the assembly");
+        row.solids[0].sheet = true;
+    }
+    m
+}
+
+fn key(i: usize) -> ryucad_app::core::model::BodyKey {
+    ("row".to_owned(), format!("c{i}/s"))
+}
+
+/// #2428: a body painted whole is pixel for pixel all its faces painted
+/// one by one, whatever its look, alone or with others, cut or not, with
+/// edges or without, in one buffer or many.
+#[test]
+fn a_body_painted_whole_is_its_faces_painted() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let colours = [theme::NOTE, theme::CHANGED, [0.1, 0.7, 0.2], theme::PENDING].map(linear);
+    let size = 160u32;
+    let mut seen = std::collections::BTreeSet::new();
+    for sheet in [false, true] {
+        let model = four_cubes(sheet);
+        assert_eq!(model.is_sheet(&key(0)), sheet);
+        let picker = Picker::new(&model);
+        let (lo, hi) = picker.bounds().unwrap();
+        let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+        let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+        let pr = Projector::new(&camera, 1.0, centre, 0.05);
+        let plane = ryucad::section::Plane {
+            normal: [0.0, 0.0, 1.0],
+            origin_m: centre,
+        };
+        for max in [None, Some(200)] {
+            let mut scene = Scene::new(&device, &adapter);
+            if let Some(m) = max {
+                scene.set_max_buffer(&device, m);
+            }
+            scene.sync(&device, &model, centre);
+            for (bodies, cut, edges) in [
+                (vec![], false, true),
+                (vec![0], false, true),
+                (vec![1], false, false),
+                (vec![2], false, true),
+                (vec![3], false, true),
+                (vec![0, 1, 2, 3], false, true),
+                (vec![0, 1, 2, 3], true, true),
+                (vec![0, 1, 2, 3], true, false),
+            ] {
+                let planes = if cut { vec![plane] } else { Vec::new() };
+                scene.cut(scene::Cut::of(&planes, &camera));
+                let faces: Vec<scene::PaintedFace> = (bodies.iter())
+                    .flat_map(|i| {
+                        (0..picker.faces(&key(*i))).map(move |f| (key(*i), f, colours[*i]))
+                    })
+                    .collect();
+                let whole: scene::PaintedBodies =
+                    bodies.iter().map(|i| (key(*i), colours[*i])).collect();
+                let mut draw = |faces: &[scene::PaintedFace], whole: scene::PaintedBodies| {
+                    scene.paint_bodies(&Arc::new(whole));
+                    let list = DrawList {
+                        reference: centre,
+                        matrix: pr.matrix(centre),
+                        perspective: pr.line_pull(),
+                        light: scene::light(&camera),
+                        edges,
+                        faces,
+                        background: theme::BACKGROUND,
+                        overlay: &[],
+                        glass: &[],
+                    };
+                    scene.render(&device, &queue, [size, size], &list);
+                    scene.read_pixels(&device, &queue).unwrap().2
+                };
+                let one_by_one = draw(&faces, Default::default());
+                let at_once = draw(&[], whole);
+                let differ = (one_by_one.chunks(4).zip(at_once.chunks(4)))
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert_eq!(
+                    differ, 0,
+                    "sheet {sheet}, buffers {max:?}, {bodies:?}, cut {cut}, edges {edges}"
+                );
+                seen.insert(at_once);
+            }
+        }
+    }
+    // The cases really look different from one another.
+    assert!(seen.len() >= 8, "{}", seen.len());
+}
+
+/// A face painted shows over its whole body's paint.
+#[test]
+fn a_face_paints_over_its_whole_body() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let model = four_cubes(false);
+    let picker = Picker::new(&model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.05);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &model, centre);
+    let (red, green) = (linear([0.9, 0.1, 0.1]), linear([0.1, 0.8, 0.1]));
+    let mut draw = |faces: &[scene::PaintedFace], whole: scene::PaintedBodies| {
+        scene.paint_bodies(&Arc::new(whole));
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: false,
+            faces,
+            background: theme::BACKGROUND,
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [160, 160], &list);
+        scene.read_pixels(&device, &queue).unwrap().2
+    };
+    let all = |c| -> Vec<scene::PaintedFace> {
+        (0..picker.faces(&key(1))).map(|f| (key(1), f, c)).collect()
+    };
+    let greens = |px: &[u8]| {
+        px.chunks(4)
+            .filter(|p| p[1] > p[0].saturating_add(40) && p[1] > p[2].saturating_add(40))
+            .count()
+    };
+    // Each face alone over the whole body, as over all its faces.
+    let mut shown = 0;
+    for f in 0..picker.faces(&key(1)) {
+        let mut one_by_one = all(red);
+        one_by_one.push((key(1), f, green));
+        let want = draw(&one_by_one, Default::default());
+        let got = draw(&[(key(1), f, green)], [(key(1), red)].into());
+        assert!(want == got, "face {f}");
+        shown += usize::from(greens(&got) > 0);
+    }
+    assert_eq!(shown, 3, "three faces of a cube face the eye");
+}
+
+/// Painted bodies are gathered once, and again only when they, or where
+/// anything is, change.
+#[test]
+fn painted_bodies_are_uploaded_once() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let mut model = four_cubes(false);
+    let (lo, hi) = Picker::new(&model).bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.05);
+    let mut scene = Scene::new(&device, &adapter);
+    let mut frame = |model: &ryucad_app::core::model::Model, whole: &Arc<scene::PaintedBodies>| {
+        scene.sync(&device, model, centre);
+        scene.paint_bodies(whole);
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: true,
+            faces: &[],
+            background: theme::BACKGROUND,
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [80, 80], &list);
+        (
+            scene.paint_uploads(),
+            scene.read_pixels(&device, &queue).unwrap().2,
+        )
+    };
+    let none = Arc::default();
+    let (n, plain) = frame(&model, &none);
+    assert_eq!(n, 0, "nothing painted, nothing uploaded");
+    let one = Arc::new([(key(0), linear(theme::NOTE))].into());
+    let (_, painted) = frame(&model, &one);
+    assert!(painted != plain);
+    for _ in 0..10 {
+        let (n, px) = frame(&model, &one);
+        assert_eq!(n, 1);
+        assert!(px == painted, "the same frame");
+    }
+    // Another set, then the same one with an occurrence moved.
+    let two = Arc::new([(key(0), linear(theme::NOTE)), (key(1), linear(theme::NOTE))].into());
+    assert_eq!(frame(&model, &two).0, 2);
+    let step = ryucad::explode::Step::from_json(&serde_json::json!({
+        "occurrences": ["c0"], "translate_m": [0.0, 0.0, 0.005], "centre_m": [0.0, 0.0, 0.0]}))
+    .unwrap();
+    model.explode(Some(("row".into(), ryucad::explode::offsets(&[step], 1.0))));
+    let (n, moved) = frame(&model, &two);
+    assert_eq!(n, 3);
+    assert_eq!(frame(&model, &two).0, 3);
+    // Another look moves a body to another run.
+    let mut looks = (*model.looks).clone();
+    looks.insert(key(0), Arc::new(look(9, [0.2, 0.2, 0.2], &[])));
+    model.looks = Arc::new(looks);
+    let (n, looked) = frame(&model, &two);
+    assert_eq!(n, 4);
+    assert!(looked == moved, "paint hides the look");
+    assert!(frame(&model, &none).1 != looked);
+}

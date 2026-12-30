@@ -127,7 +127,7 @@ pub struct Ctx<'a> {
 }
 
 pub fn build(cx: &Ctx, ch: &Channel) -> std::result::Result<Built, NotBuilt> {
-    let st = stackup::of(&cx.p.presets, cx.file);
+    let st = stackup::on(&cx.p.presets, &cx.p.boards[cx.board], cx.file);
     let nets = crate::board::route::nets(cx.p, &cx.file.design)?;
     let net = crate::board::route::net_of(&nets, &cx.file.design, ch.net_name())?;
     let pair = if ch.is_pair() {
@@ -233,6 +233,7 @@ struct Lines {
     /// track over a void in its reference runs against.
     far: Vec<Option<Geometry>>,
     loss: Vec<Loss>,
+    refs: Vec<[Option<usize>; 2]>,
     er_mean: f64,
     clearance: BTreeMap<String, i64>,
     reference: String,
@@ -257,9 +258,10 @@ impl Lines {
             }
         }
         Ok(Lines {
-            far: (0..n).map(|l| far_line(st, l, n, mask)).collect(),
+            far: (0..n).map(|l| stackup::far_line(st, l, mask)).collect(),
             geo,
             loss,
+            refs: (0..n).map(|l| stackup::references(st, l)).collect(),
             er_mean: if h > 0.0 { sum / h } else { 1.0 },
             clearance: cx
                 .check
@@ -275,12 +277,7 @@ impl Lines {
     /// The share of a track over no copper of its reference (an outer
     /// layer's; an inner layer's voids aren't modelled).
     fn void_share(&self, cx: &Ctx, id: &Id, layer: usize) -> f64 {
-        let n = cx.check.shapes.n();
-        let r = if layer == 0 {
-            1
-        } else if layer + 1 == n {
-            n - 2
-        } else {
+        let ([Some(r), None] | [None, Some(r)]) = self.refs[layer] else {
             return 0.0;
         };
         cx.check
@@ -478,59 +475,6 @@ impl Lines {
             });
         }
     }
-}
-
-/// An outer layer's microstrip against the copper past its reference:
-/// the two dielectrics and the reference's copper between as one
-/// dielectric, its εr their thickness-weighted mean (stated); `None` on a
-/// board of two layers or a dielectric with no εr.
-fn far_line(
-    st: &Stackup,
-    l: usize,
-    n: usize,
-    mask: Option<crate::board::preset::SolderMask>,
-) -> Option<Geometry> {
-    if n < 3 || (l != 0 && l + 1 != n) {
-        return None;
-    }
-    let layers: Vec<&StackLayer> = if l == 0 {
-        st.layers.iter().collect()
-    } else {
-        st.layers.iter().rev().collect()
-    };
-    let t = match layers.first()? {
-        StackLayer::Copper { thickness_nm, .. } => *thickness_nm as f64,
-        _ => return None,
-    };
-    let (mut h, mut er_h, mut d) = (0.0, 0.0, 0.0);
-    for x in &layers[1..4.min(layers.len())] {
-        match x {
-            StackLayer::Copper { thickness_nm, .. } => h += *thickness_nm as f64,
-            StackLayer::Dielectric {
-                thickness_nm,
-                er_ppm,
-                ..
-            } => {
-                let th = *thickness_nm as f64;
-                h += th;
-                d += th;
-                er_h += th * (*er_ppm)? as f64 / 1e6;
-            }
-        }
-    }
-    let er = er_h / d;
-    Some(match mask {
-        Some(m) => Geometry::CoatedMicrostrip {
-            h,
-            t,
-            er,
-            mask: ryu_board::impedance::Mask {
-                c: m.thickness_nm as f64,
-                er: m.er_ppm as f64 / 1e6,
-            },
-        },
-        None => Geometry::Microstrip { h, t, er },
-    })
 }
 
 /// [`Via::in_range`]'s ranges, as text.
