@@ -60,12 +60,13 @@ jobs:
       - name: Build
         run: |
           lscpu | grep 'Model name'; nproc
-          one() { cargo test -p ryucad-app --release --test zz_real --examples --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "zz_real") | .executable'; }
+          one() { cargo test -p ryucad-app --release --test zz_real --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "zz_real") | .executable'; }
           new=$(one); cp "$new" "$(dirname "$new")/zz_new"
           rm -rf crates/ryucad-app/src
           git checkout 9b0b4ab94 -- crates/ryucad-app/src
           old=$(one); cp "$old" "$(dirname "$old")/zz_main"
           echo "BIN=$(realpath "$(dirname "$old")")" >> "$GITHUB_ENV"
+          cargo build -p ryucad-app --release --example ryucad-test
           rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
           target/release/ryucad version
           echo RYUCAD_TEST_PREBUILT=1 >> "$GITHUB_ENV"
