@@ -114,9 +114,12 @@ pub fn against(session: &mut Session, ask: &Ask, profile: &Profile) -> Result<Va
     Ok(report)
 }
 
+/// A part and how it is made.
+type Made = (Id, ManufactureFile);
+
 /// The parts to judge, each with how it is made, and those left out for
 /// not saying.
-fn asked(s: &mut Session, ask: &Ask) -> Result<(Vec<(Id, ManufactureFile)>, Vec<Id>)> {
+fn asked(s: &mut Session, ask: &Ask) -> Result<(Vec<Made>, Vec<Id>)> {
     let Some(part) = &ask.part else {
         if let Some(p) = [("process", &ask.process), ("method", &ask.method)]
             .iter()
