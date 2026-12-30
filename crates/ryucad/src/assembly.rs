@@ -1371,6 +1371,19 @@ impl<'p> Rebuild<'p> {
 }
 
 impl Rebuild<'_> {
+    /// The files of `part` at `rev`, without its rebuild, which the budget
+    /// may have let go (its model is kept).
+    pub(crate) fn files(&mut self, part: &Id, rev: &Rev) -> Result<&Part> {
+        if *rev == Rev::Working {
+            return self.project.part(part);
+        }
+        self.model(part, rev)?;
+        let Some(Ok(pinned)) = self.pins.get(&(part.clone(), rev.clone())) else {
+            unreachable!("the model was found")
+        };
+        Ok(&pinned.part)
+    }
+
     /// `part` at `rev` as rebuilt, every part it places first: its files,
     /// its rebuild, and for a release label how the label resolved.
     pub fn node(&mut self, part: &Id, rev: &Rev) -> Result<(Part, PartResult, Option<Pin>)> {

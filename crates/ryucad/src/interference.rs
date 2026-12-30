@@ -877,20 +877,20 @@ pub fn run(
     );
     // Field bodies: interference pairs solids only (ryufield 1.B).
     let mut warnings = warnings;
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut placed) = (BTreeSet::new(), Vec::new());
     for o in &model.occurrences {
         if !seen.insert((o.part.clone(), o.rev.clone())) {
             continue;
         }
-        let (p, r, _) = session.node(&o.part, &o.rev)?;
-        for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &r) {
-            warnings.push(json!({
-                "code": "interference_field_skipped",
-                "part": o.part,
-                "solid": fid,
-                "message": format!("{}/{fid} is a field body: interference pairs solids only", o.part),
-            }));
-        }
+        placed.push((o.part.clone(), o.rev.clone()));
+    }
+    for (part, fid) in session.field_bodies(&placed)? {
+        warnings.push(json!({
+            "code": "interference_field_skipped",
+            "message": format!("{part}/{fid} is a field body: interference pairs solids only"),
+            "part": part,
+            "solid": fid,
+        }));
     }
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
@@ -1069,6 +1069,22 @@ mod tests {
                 &json!("infill")
             )
         );
+    }
+
+    /// #2371: with a budget too small to hold a part, interference brings
+    /// back only the rebuilds of parts with a field body, to name it.
+    /// Every other part's stays let go: brought back and held for each
+    /// request, they took 29 s and 2.7 GB at 10,000 parts.
+    #[test]
+    fn interference_brings_back_no_part_without_a_field_body() {
+        let (_d, mut s) = crate::field::tests::beside_plain_parts();
+        for (asm, held) in [("plain", 0), ("a", 1)] {
+            let v =
+                crate::field::tests::brings_back(&mut s, held, |s| run(s, asm, &[], None).unwrap());
+            assert_eq!(v["pairs"], 5, "{v}");
+            let skipped = v["warnings"].as_array().map_or(0, Vec::len);
+            assert_eq!(skipped, held, "{v}");
+        }
     }
 
     #[test]
