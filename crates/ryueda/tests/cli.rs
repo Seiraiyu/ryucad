@@ -20992,6 +20992,78 @@ fn a_class_change_rebuilds_the_kept_openings() {
     );
 }
 
+/// #1922: a kept board's plated hole is opened again when a mask rule
+/// changes, and when its net moves to a class a rule names; each answer
+/// is held to a process that builds the board fresh.
+#[test]
+fn a_kept_plated_holes_opening_follows_the_rules() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        id,
+        "--at",
+        "2.5,2.5",
+        "--drill",
+        "1",
+        "--plated",
+        "--pad",
+        "2",
+        "--net",
+        "rail:gnd",
+        "--id",
+        "h1",
+        "--allow-errors",
+    ]);
+    // From a point 1.5 mm off the hole's centre to its opening.
+    let gap = || {
+        let v = p.ok(&[
+            "board", "near", id, "4,2.5", "--within", "2mm", "--kind", "mask",
+        ]);
+        (v["items"].as_array().unwrap().iter())
+            .find(|i| i["reference"].as_str().unwrap().contains("hole/h1"))
+            .map(|i| i["distance_nm"].as_i64().unwrap())
+    };
+    assert_eq!(gap(), Some(500_000), "the preset opens 1:1");
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "mask.expansion=0.1mm",
+        "--allow-errors",
+    ]);
+    assert_eq!(gap(), Some(400_000), "the board's rule");
+    p.ok(&["class", "add", "Wide", "--id", "wide"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"all":[{"kind":"hole"},{"class":"wide"}]}"#,
+        "--priority",
+        "5",
+        "mask.expansion=0.3mm",
+    ]);
+    assert_eq!(gap(), Some(400_000), "gnd isn't of the class yet");
+    p.ok(&["rail", "edit", "gnd", "--class", "wide", "--allow-errors"]);
+    assert_eq!(gap(), Some(200_000), "the class's holes");
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "mask.none=true",
+        "--allow-errors",
+    ]);
+    p.ok(&["rail", "edit", "gnd", "--class", "", "--allow-errors"]);
+    assert_eq!(gap(), None, "no opening at all");
+}
+
 /// The same for a pair (the review of 16.B): pair membership is no part
 /// of the daemon's rules key, so only the pieces' own hash sees BOOT
 /// paired with PH, where a rule scoped to pairs widens their openings.
