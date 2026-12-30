@@ -781,12 +781,17 @@ impl Workspace {
     }
 
     /// When something feedback shows is due to change: a long request's
-    /// bar to show, a toast to go.
+    /// bar to show, a toast to go, a failed mesh to ask for again.
     pub fn feedback_due(&self, now: Instant) -> Option<Duration> {
-        match (self.progress.due(now), self.toasts.due(now)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let retry = self.model.mesh_retry_at();
+        [
+            self.progress.due(now),
+            self.toasts.due(now),
+            retry.map(|at| at.saturating_duration_since(now)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// This window's participant ID.
@@ -918,6 +923,10 @@ impl Workspace {
         if self.lost {
             self.reconnect(now);
             return;
+        }
+        let again = self.model.take_mesh_retries(now);
+        if !again.is_empty() {
+            self.fetch(again);
         }
         self.follow_views();
         // What others show in Measure (35.D).

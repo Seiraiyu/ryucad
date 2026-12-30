@@ -264,10 +264,10 @@ impl Workspace {
     }
 
     /// Makes what `reference` names see-through, or with `solid` solid
-    /// again: a face's part, everything under a sub-assembly. Drawn once
-    /// the daemon has answered with the parts it came to.
+    /// again: a solid, an occurrence, everything under a sub-assembly.
+    /// Drawn once the daemon has answered with the parts it came to.
     pub fn set_see_through(&mut self, reference: &str, solid: bool) {
-        let part = vec![self.model.part_meant(reference)];
+        let part = vec![reference.to_owned()];
         match solid {
             false => self.ask_xray(None, part, Vec::new(), false),
             true => self.ask_xray(None, Vec::new(), part, false),

@@ -3617,6 +3617,40 @@ fn choosing_a_subassembly_frames_everything_it_places() {
     assert!(t[1].abs() < 0.01, "{t:?}");
 }
 
+/// The open part or assembly is named on the viewport's tab and in the
+/// window's title, whoever opened it (#2403).
+#[test]
+fn the_viewports_tab_and_the_title_name_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let project = p.root.file_name().unwrap().to_str().unwrap().to_owned();
+    // `name` is the tab's text and in its spoken name; the title has both.
+    let named = |h: &Harness<'static, App>, name: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Viewport: {name}"));
+        assert_eq!(h.state().title(), format!("{name} — {project} — ryucad"));
+    };
+    // The project's root assembly, with nothing opened by hand.
+    named(&h, "frame");
+    // An agent opens a part in this window, then the project again.
+    p.ok(&["focus", "bolt"]);
+    frames(&mut h, |a| a.opened().ws.model.shown() == ["bolt"]);
+    h.step();
+    named(&h, "bolt");
+    p.ok(&["focus", "--project"]);
+    frames(&mut h, |a| a.opened().ws.model.shown() == ["frame"]);
+    h.step();
+    named(&h, "frame");
+    // Another tab in front of it hides neither.
+    menu(&mut h, "Help", "Keyboard shortcuts");
+    h.run_steps(3);
+    named(&h, "frame");
+}
+
 #[test]
 fn find_in_tree_goes_to_the_deepest_instance_clicked() {
     let _one = one_at_a_time();
@@ -6055,7 +6089,7 @@ fn context_menus_follow_what_was_right_clicked() {
     context_item(&mut h, "Close");
     frames(&mut h, |a| !shell::is_open(&a.opened().tiles, "history"));
     // ...but not the viewport's.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Viewport")
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Viewport: p")
         .click_secondary();
     for _ in 0..10 {
         h.step();
@@ -6113,7 +6147,7 @@ fn the_tree_expands_and_collapses_all_and_below_a_row() {
 }
 
 #[test]
-fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
+fn a_part_or_instance_row_opens_its_part_as_view_show_does() {
     let _one = one_at_a_time();
     if !gpu() {
         return;
@@ -6122,12 +6156,12 @@ fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
     let mut h = window(&p);
     both_bolts(&mut h);
     let focus = |a: &App| a.opened().ws.model.focus.clone();
-    // An instance's row shows the part it places.
+    // An instance's row opens the part it places.
     h.get_by_label("b1 (bolt @ working, fixed)")
         .click_secondary();
-    context_item(&mut h, "Show");
+    context_item(&mut h, "Open");
     frames(&mut h, |a| focus(a).as_deref() == Some("bolt"));
-    // A solid's visibility is Hide and Unhide, so Show means one thing.
+    // A solid's visibility is Hide and Unhide; opening is a part's.
     h.get_all_by_label("shank (solid)")
         .next()
         .unwrap()
@@ -6140,17 +6174,104 @@ fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
         .last()
         .unwrap();
     assert!(solid.query_by_label("Hide").is_some());
-    assert!(solid.query_by_label("Show").is_none());
+    assert!(solid.query_by_label("Open").is_none());
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    // A part's row shows that part.
+    // A part's row opens that part.
     h.get_by(|n| {
         n.label()
             .is_some_and(|l| l.starts_with("frame") && l.ends_with("(assembly)"))
     })
     .click_secondary();
-    context_item(&mut h, "Show");
+    context_item(&mut h, "Open");
     frames(&mut h, |a| focus(a).as_deref() == Some("frame"));
+}
+
+/// Right-clicks the view at `pos`, and waits for its menu.
+fn right_click(h: &mut Harness<'static, App>, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    for _ in 0..10 {
+        h.step();
+        if h.query_all_by_role(egui::accesskit::Role::Menu).count() > 0 {
+            // It is sized on one frame and drawn on the next.
+            h.run_steps(2);
+            return;
+        }
+    }
+    panic!("no menu opened");
+}
+
+/// What is right-clicked on the model opens, hides, isolates, and is
+/// looked at squarely, as its row and the keys do.
+#[test]
+fn the_models_menu_opens_hides_isolates_and_looks_normal() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let offers = |h: &Harness<'static, App>, item: &str| {
+        h.get_all_by_role(egui::accesskit::Role::Menu)
+            .last()
+            .unwrap()
+            .query_by_label(item)
+            .is_some()
+    };
+    // Hide takes the occurrence, as Tab over it does.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Hide");
+    frames(&mut h, |a| hidden(a) == ["frame/b2"]);
+    // The view's background brings it back.
+    let empty = h.state().opened().view.rect.left_top() + egui::vec2(12.0, 12.0);
+    right_click(&mut h, empty);
+    for item in ["Open", "Hide", "Isolate", "Normal to N"] {
+        assert!(!offers(&h, item), "{item} needs something under it");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_visibility(Vec::new(), Vec::new(), Vec::new(), true);
+    frames(&mut h, |a| hidden(a).is_empty());
+    // Isolate hides every other occurrence.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Isolate");
+    frames(&mut h, |a| hidden(a) == ["frame/b1"]);
+    // Normal to looks square to the face clicked, with nothing selected:
+    // a bolt's cap or, along its axis, its shank.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    // (The menu names the key beside it.)
+    context_item(&mut h, "Normal to N");
+    frames(&mut h, |a| {
+        let (_, _, forward) = a.opened().view.nav.camera.basis();
+        forward[2].abs() > 0.9999
+    });
+    // Open shows the part the occurrence places, alone.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Open");
+    frames(&mut h, |a| {
+        a.opened().ws.model.shown() == ["bolt"] && a.opened().ws.idle()
+    });
+    // It is open already: its own faces don't offer to open it.
+    let at = over_body(&mut h, "shank");
+    right_click(&mut h, at);
+    assert!(offers(&h, "Hide") && !offers(&h, "Open"));
 }
 
 /// Presses or lets go of the primary button at `pos`.
@@ -10296,21 +10417,11 @@ fn x_ray_stays_until_x_again() {
 
 /// The items of the menu opened by a right click at `at`, or on the
 /// tree's `row`; the menu stays open.
-fn right_click(h: &mut Harness<'static, App>, on: Result<egui::Pos2, &str>) -> Vec<String> {
+fn menu_items(h: &mut Harness<'static, App>, on: Result<egui::Pos2, &str>) -> Vec<String> {
     use egui_kittest::kittest::NodeT;
     match on {
         Ok(pos) => {
-            h.event(egui::Event::PointerMoved(pos));
-            h.run_steps(2);
-            for pressed in [true, false] {
-                h.event(egui::Event::PointerButton {
-                    pos,
-                    button: egui::PointerButton::Secondary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                });
-                h.step();
-            }
+            right_click(h, pos);
         }
         Err(row) => h.get_by_label(row).click_secondary(),
     }
@@ -10357,14 +10468,14 @@ fn a_part_is_made_see_through_and_solid_again() {
     let plain = viewport_pixels(&mut h);
     let face = on_screen(&h, [0.017, -0.02, -0.017]);
 
-    let items = right_click(&mut h, Ok(space));
+    let items = menu_items(&mut h, Ok(space));
     assert!(
         has(&items, "Show everything") && !has(&items, ALL),
         "{items:?}"
     );
     close(&mut h);
     // From the model: the face clicked means its part.
-    let items = right_click(&mut h, Ok(face));
+    let items = menu_items(&mut h, Ok(face));
     assert!(has(&items, THROUGH) && !has(&items, SOLID), "{items:?}");
     context_item(&mut h, THROUGH);
     through(&mut h, &["unit/case"]);
@@ -10392,7 +10503,7 @@ fn a_part_is_made_see_through_and_solid_again() {
     (h.state_mut().opened_mut().ws).select(Vec::new(), ryucad::live::SelectMode::Replace);
     assert!(viewport_pixels(&mut h) == glass);
     // Again from the model, it is made solid.
-    let items = right_click(&mut h, Ok(face));
+    let items = menu_items(&mut h, Ok(face));
     assert!(!has(&items, THROUGH) && has(&items, SOLID), "{items:?}");
     context_item(&mut h, SOLID);
     through(&mut h, &[]);
@@ -10412,21 +10523,21 @@ fn a_part_is_made_see_through_and_solid_again() {
     });
     common::expand_all(&mut h);
     let row = "u1 (unit @ working)";
-    let items = right_click(&mut h, Err(row));
+    let items = menu_items(&mut h, Err(row));
     assert!(has(&items, THROUGH) && !has(&items, SOLID), "{items:?}");
     context_item(&mut h, THROUGH);
     through(&mut h, &["pair/u1/case", "pair/u1/peg"]);
-    let items = right_click(&mut h, Err(row));
+    let items = menu_items(&mut h, Err(row));
     assert!(!has(&items, THROUGH) && has(&items, SOLID), "{items:?}");
     close(&mut h);
     // One of its parts solid again: some of it is still to be made so.
     p.ok(&["see-through", "--solid", "pair/u1/peg"]);
     through(&mut h, &["pair/u1/case"]);
-    let items = right_click(&mut h, Err(row));
+    let items = menu_items(&mut h, Err(row));
     assert!(has(&items, THROUGH) && !has(&items, SOLID), "{items:?}");
     close(&mut h);
     // Everything solid, from the space round the model and the View menu.
-    let items = right_click(&mut h, Ok(space));
+    let items = menu_items(&mut h, Ok(space));
     assert!(has(&items, ALL), "{items:?}");
     context_item(&mut h, ALL);
     through(&mut h, &[]);
@@ -10445,7 +10556,7 @@ fn a_part_is_made_see_through_and_solid_again() {
         ws.model.focus.as_deref() == Some("unit") && ws.idle() && ws.model.drawn().count() == 1
     });
     assert_eq!(h.state().opened().ws.model.see_through.len(), 1);
-    let items = right_click(&mut h, Ok(space));
+    let items = menu_items(&mut h, Ok(space));
     assert!(!has(&items, ALL), "{items:?}");
     close(&mut h);
     let left = viewport_pixels(&mut h);

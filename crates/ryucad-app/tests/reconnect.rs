@@ -166,3 +166,49 @@ fn a_reconnected_window_stays_in_xray() {
     });
     assert!(ws.model.xray);
 }
+
+/// #2281: the new daemon lists the part at the revision the window has
+/// loaded, so nothing asked for its meshes again: blank for good. `end`
+/// ends the daemon with the window's requests unanswered.
+fn lost_meshes_come_back(end: impl Fn(&Project)) {
+    // The display quality is every project's here: one test at a time.
+    static QUALITY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = QUALITY.lock().unwrap_or_else(|e| e.into_inner());
+    let p = Project::new().with_sketch();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    let drawn = |ws: &Workspace| (ws.model.meshes.len(), ws.model.sketches.len());
+    p.ok(&["config", "set", "display.quality", "normal"]);
+    frames(&mut ws, |ws| ws.idle() && ws.model.meshes.len() == 1);
+    let before = drawn(&ws);
+    assert!(before.1 > 0);
+    // Another display quality: the window drops what it draws and asks for
+    // it all again, of a daemon that is gone by then.
+    p.ok(&["config", "set", "display.quality", "fine"]);
+    p.ok(&["part", "list"]);
+    end(&p);
+    frames(&mut ws, |ws| ws.lost);
+    assert!(ws.part("p").is_some());
+    assert_eq!(drawn(&ws), (0, 0), "the requests were answered after all");
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    assert_eq!(drawn(&ws), before);
+    assert!(ws.model.asked.is_empty());
+}
+
+#[test]
+fn meshes_asked_for_as_the_daemon_went_are_asked_for_again() {
+    lost_meshes_come_back(|p| {
+        p.ok(&["daemon", "stop"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn meshes_asked_for_as_the_daemon_was_killed_are_asked_for_again() {
+    lost_meshes_come_back(|p| {
+        let pid = p.ok(&["daemon", "status"])["pid"].as_u64().unwrap();
+        let kill = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+    });
+}

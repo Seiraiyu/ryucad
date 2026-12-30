@@ -107,7 +107,7 @@ const ENTITIES: [Context; 5] = [
     Context::Entity(Pick::Datum),
 ];
 
-/// A face alone: what a hole is picked by.
+/// A face alone: what a hole is picked by, and what is looked at squarely.
 const FACE: [Context; 1] = [Context::Entity(Pick::Face)];
 
 /// What can be annotated: every row and entity (a ghost is gone).
@@ -186,20 +186,19 @@ const TREE: [Context; 9] = [
     Context::Tree,
 ];
 
-/// The rows that show a part: a part's, and an instance's for the part
-/// it places (#541).
-const SHOWABLE: [Context; 2] = [Context::Row(Row::Part), Context::Row(Row::Instance)];
-
-/// The rows that can be hidden: a solid, an instance, a copy.
-const HIDEABLE: [Context; 3] = [
-    Context::Row(Row::Solid),
+/// What opens a part: its row, an instance's row for the part it places
+/// (#541), and in the view the body a face, edge or vertex is of.
+const OPENABLE: [Context; 5] = [
+    Context::Row(Row::Part),
     Context::Row(Row::Instance),
-    Context::Row(Row::Copy),
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
 ];
 
-/// What names one part to look through: the rows that can be hidden, and
-/// the model's faces, edges and vertices.
-const PARTS: [Context; 6] = [
+/// What can be hidden: the rows of a solid, an instance and a copy, and
+/// in the view the body a face, edge or vertex is of.
+const HIDEABLE: [Context; 6] = [
     Context::Row(Row::Solid),
     Context::Row(Row::Instance),
     Context::Row(Row::Copy),
@@ -296,7 +295,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.front_top_right", "Isometric", View),
     cmd("view.dimetric", "Dimetric", View),
     cmd("view.trimetric", "Trimetric", View),
-    cmd("view.normal_to", "Normal to", View),
+    cmd("view.normal_to", "Normal to", View).context(&FACE),
     cmd("view.named", "Named views", View).choices(),
     cmd("view.selector", "View selector", View),
     cmd("view.fit", "Zoom to fit", View)
@@ -315,11 +314,11 @@ pub const COMMANDS: &[Command] = &[
         .keys(&["X"])
         .viewport()
         .toggle(),
-    // View > Show for the part a row is or places, so "Show" means the
-    // window's focus everywhere (#541).
-    cmd("view.show_row", "Show", View)
+    // The part a row is or places, or a body in the view is of, opened as
+    // View > Show opens it (#541).
+    cmd("view.show_row", "Open", View)
         .icon("eye")
-        .context(&SHOWABLE)
+        .context(&OPENABLE)
         .hidden(),
     // A row and everything under it opened or closed (#540), offered on
     // rows with rows under them.
@@ -380,6 +379,12 @@ pub const COMMANDS: &[Command] = &[
     cmd("tree.collapse_all", "Collapse all", Edit)
         .icon("caret-right")
         .context(&TREE),
+    // What was right-clicked in the view, as Tab over it does. (A row has
+    // its Hide or Unhide by its own state.)
+    cmd("view.hide_picked", "Hide", View)
+        .icon("eye-slash")
+        .context(&PLACED)
+        .hidden(),
     cmd("view.isolate", "Isolate", View)
         .icon("eye")
         .context(&HIDEABLE)
@@ -388,11 +393,11 @@ pub const COMMANDS: &[Command] = &[
     // lists the one that would change something ([`offered_through`]).
     cmd("view.see_through", "Make see-through", View)
         .icon("xray")
-        .context(&PARTS)
+        .context(&HIDEABLE)
         .hidden(),
     cmd("view.make_solid", "Make solid", View)
         .icon("cube")
-        .context(&PARTS)
+        .context(&HIDEABLE)
         .hidden(),
     cmd("view.hide_under", "Hide what is under the pointer", View)
         .icon("eye-slash")
@@ -795,6 +800,9 @@ pub fn mode_allows(id: &str, s: &State) -> Result<(), &'static str> {
     if s.blink.draws_rev() && WRITES.contains(&id) {
         return Err(crate::core::compare::SWAPPED);
     }
+    if s.marking.is_some() && CAMERA.contains(&id) {
+        return Err("The Markup bar locks the camera: Post or Cancel first.");
+    }
     let need = |ok: bool, why: &'static str| if ok { Ok(()) } else { Err(why) };
     match id {
         "annotation.add" | "annotation.here" => need(
@@ -823,9 +831,6 @@ pub fn mode_allows(id: &str, s: &State) -> Result<(), &'static str> {
 pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
     mode_allows(id, s)?;
     let need = |ok: bool, why: &'static str| if ok { Ok(()) } else { Err(why) };
-    if s.marking.is_some() && CAMERA.contains(&id) {
-        return Err("The Markup bar locks the camera: Post or Cancel first.");
-    }
     match id {
         "file.update_import" if !s.chosen_import => {
             Err("Choose an imported feature in the tree first.")
@@ -1557,8 +1562,19 @@ mod tests {
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex | Pick::Datum) {
                 want.push("view.rotate_about");
             }
+            // A face is looked at squarely; the body any of them is of is
+            // opened, hidden and isolated.
+            if k == Pick::Face {
+                want.push("view.normal_to");
+            }
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
-                want.extend(["view.see_through", "view.make_solid"]);
+                want.extend([
+                    "view.show_row",
+                    "view.hide_picked",
+                    "view.isolate",
+                    "view.see_through",
+                    "view.make_solid",
+                ]);
             }
             want.push("annotation.add");
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
@@ -1584,6 +1600,7 @@ mod tests {
                 "annotation.here"
             ]
         );
+        assert_eq!(get("view.show_row").unwrap().title, "Open");
         assert_eq!(ids(Context::Tab), ["view.close_tile", "view.reset_layout"]);
         assert!(enabled_on("view.close_tile", "viewport").is_err());
         assert_eq!(enabled_on("view.close_tile", "history"), Ok(()));
@@ -1604,6 +1621,21 @@ mod tests {
         s.see_through = true;
         assert!(listed("view.all_solid", &s));
         assert_eq!(enabled("view.all_solid", &s), Ok(()));
+    }
+
+    /// A menu's entries act on what was right-clicked, so only
+    /// [`mode_allows`] gates them: the Markup bar's lock is part of it.
+    #[test]
+    fn the_markup_bar_locks_the_menus_camera_too() {
+        let s = State {
+            marking: Some(crate::core::markup::Tool::Pen),
+            ..State::default()
+        };
+        for id in ["view.normal_to", "view.show_row", "view.fit_row"] {
+            assert!(mode_allows(id, &s).is_err(), "{id}");
+            assert_eq!(mode_allows(id, &State::default()), Ok(()), "{id}");
+        }
+        assert_eq!(mode_allows("view.hide_picked", &s), Ok(()));
     }
 
     #[test]

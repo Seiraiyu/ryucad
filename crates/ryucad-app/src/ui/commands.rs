@@ -162,7 +162,11 @@ pub fn choices(o: &Opened, id: &str) -> Vec<Choice> {
         }
         "view.show" => {
             let focus = o.ws.model.focus.as_deref();
-            let mut out = vec![choice("", "The project's model", focus.is_none())];
+            let mut out = vec![choice(
+                "",
+                crate::core::model::PROJECTS_MODEL,
+                focus.is_none(),
+            )];
             out.extend(o.ws.model.parts.values().map(|p| {
                 let label = if p.assembly {
                     format!("{} (assembly)", p.id)
@@ -380,7 +384,11 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             o.dialogs.preferences = true;
             o.ws.read_cache();
         }
-        "view.normal_to" => o.view.normal_to(&mut o.ws),
+        // A right-clicked face, else the selected one.
+        "view.normal_to" => match target {
+            Some(face) => o.ws.look_normal_to(face),
+            None => o.view.normal_to(&mut o.ws),
+        },
         // At the pointer over the viewport, else its middle; again closes it.
         "view.selector" => {
             let at = ctx.input(|i| i.pointer.latest_pos());
@@ -469,6 +477,11 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             if let Some(t) = target {
                 crate::ui::shell::close(&mut o.tiles, t);
                 o.layout_dirty = true;
+            }
+        }
+        "view.hide_picked" => {
+            if let Some(t) = target {
+                o.ws.set_visibility(vec![t.to_owned()], Vec::new(), Vec::new(), false);
             }
         }
         "view.isolate" => {
