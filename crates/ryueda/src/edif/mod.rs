@@ -352,6 +352,7 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
     );
     crate::ipc2581::impedance::apply(
         &doc,
+        &layers,
         &crate::ipc2581::by_refdes(&placed, &occ),
         &mut design,
         &mut b,

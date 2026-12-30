@@ -3269,7 +3269,9 @@ fn altium_copper(
         .filter_map(|p| p["id"].as_str().map(str::to_owned))
         .collect();
     if !ids.is_empty() {
-        let mut args = vec!["board", "pour", "delete", board];
+        // Without its pours a net falls into islands, and DRC judges what
+        // the pours joined (#2339): the write is ours, not the board's.
+        let mut args = vec!["board", "pour", "delete", board, "--allow-errors"];
         args.extend(ids.iter().map(String::as_str));
         ok(root, &args);
     }

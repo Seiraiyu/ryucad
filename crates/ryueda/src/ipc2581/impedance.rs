@@ -2,13 +2,13 @@
 //! naming one is controlled to, and how far off it a line may be. The rest
 //! of a board's rules an IPC-2581 file doesn't carry.
 
-use super::copper;
-use crate::board::rules::{RuleSet, Scoped};
+use super::{board::Layers, copper};
+use crate::board::rules::{Level, RuleSet, Scoped};
 use crate::error::Code;
 use crate::import::model::{Board, Design, Key, NetRef, Note, ScopedRule, To};
 use crate::query::Query;
 use ryu_ipc2581::parse::Doc;
-use ryu_ipc2581::parse::step::Impedance;
+use ryu_ipc2581::parse::step::{Function, Impedance};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How far off its target a line may be where no rule says (`RuleSet`'s
@@ -62,10 +62,57 @@ fn dropped(source: &str, item: &str, reason: &str, message: &str, nets: &[String
     n
 }
 
+/// The plane layers drawn as negative artwork that came in with no copper
+/// (#2477): their features are what is cleared, which isn't read yet. A
+/// file may say so of a plane it draws as areas (testcase5), whose pours
+/// are its copper.
+fn empty_planes(doc: &Doc, layers: &Layers, b: &Board) -> Vec<String> {
+    doc.layers
+        .iter()
+        .filter(|l| !l.positive && l.function == Function::Copper { plane: true })
+        .filter(|l| {
+            layers
+                .copper
+                .get(&l.name)
+                .is_some_and(|at| b.pours.values().all(|(_, p)| p.layer != *at))
+        })
+        .map(|l| l.name.clone())
+        .collect()
+}
+
+/// Turns `drc_reference_void` off where a controlled board's planes came
+/// in with no copper: every track beside one would be a finding, and none
+/// of them true. Said first, like a check a KiCad project ignores.
+fn without_planes(planes: &[String], b: &mut Board, source: &str, notes: &mut Vec<Note>) {
+    if planes.is_empty() {
+        return;
+    }
+    let code = "drc_reference_void".to_owned();
+    notes.push(
+        Note::warning(
+            Code::ImportIgnored,
+            source,
+            "negative planes",
+            &format!(
+                "{} plane layer(s) are drawn as negative artwork, which isn't read (#2477): {} came in with no copper. {code} is turned off on this board, since every controlled track beside them would be one: pour the planes, then set its severity to error",
+                planes.len(),
+                planes.join(", ")
+            ),
+        )
+        .with("reason", "checks_off")
+        .with("checks", [&code])
+        .with("codes", [&code])
+        .with("layers", planes),
+    );
+    b.severity.insert(code.clone(), Level::Off);
+    b.checks_off.push(code);
+}
+
 /// The file's impedance specs put on `design`'s nets and `b`'s rules, and
 /// what the file says no rule for.
 pub fn apply(
     doc: &Doc,
+    layers: &Layers,
     occ: &BTreeMap<String, Vec<Key>>,
     design: &mut Design,
     b: &mut Board,
@@ -143,6 +190,9 @@ pub fn apply(
         if let Some(t) = tolerance.filter(|t| *t != TOLERANCE_PPM) {
             by_tolerance.entry(t).or_default().insert(name, at.clone());
         }
+    }
+    if set > 0 {
+        without_planes(&empty_planes(doc, layers, b), b, source, notes);
     }
     let rules = by_tolerance.len();
     for (k, (ppm, nets)) in by_tolerance.into_iter().enumerate() {

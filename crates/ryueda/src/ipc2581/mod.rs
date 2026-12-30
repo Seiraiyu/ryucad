@@ -321,6 +321,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
     );
     impedance::apply(
         &doc,
+        &layers,
         &by_refdes(&placed, &occ),
         &mut design,
         &mut b,

@@ -290,6 +290,68 @@ fn impedance_specs_are_the_nets_targets() {
     }
 }
 
+/// ryueda 16.J: a plane drawn as negative artwork comes in with no copper
+/// (#2477), so on a board with targets `drc_reference_void` is turned off
+/// and the import says so first. A plane whose areas are its copper is one
+/// whatever its polarity says (testcase5), and a board with no target
+/// keeps the check.
+#[test]
+fn a_negative_plane_with_no_copper_turns_the_reference_check_off() {
+    use ryueda::board::rules::Level;
+    let dir = tempfile::tempdir().unwrap();
+    let (xml, _) = ipc_gen::write(
+        dir.path(),
+        &ipc_gen::Spec {
+            parts: 8,
+            layers: 4,
+            seed: 7,
+        },
+    );
+    let plain = std::fs::read_to_string(&xml).unwrap();
+    // The generator pours BOTTOM and draws nothing on the inner layer GND.
+    let import = |negative: &str, target: bool| {
+        let mut text = plain.clone();
+        for side in ["INTERNAL", "BOTTOM"] {
+            text = text.replace(
+                &format!(
+                    "<Layer name=\"{negative}\" layerFunction=\"CONDUCTOR\" side=\"{side}\" polarity=\"POSITIVE\"/>"
+                ),
+                &format!(
+                    "<Layer name=\"{negative}\" layerFunction=\"PLANE\" side=\"{side}\" polarity=\"NEGATIVE\"/>"
+                ),
+            );
+        }
+        assert_ne!(text, plain);
+        if target {
+            text = text
+                .replace(
+                    "<CadHeader units=\"MILLIMETER\"/>",
+                    "<CadHeader units=\"MILLIMETER\"><Spec name=\"Z50\"><Impedance value=\"50\" unit=\"OHMS\"/></Spec></CadHeader>",
+                )
+                .replace(
+                    "<LogicalNet name=\"N0\">",
+                    "<LogicalNet name=\"N0\"><SpecRef id=\"Z50\"/>",
+                );
+        }
+        std::fs::write(&xml, text).unwrap();
+        ryueda::ipc2581::read(&xml, &Job::default()).unwrap().0
+    };
+    let m = import("GND", true);
+    let b = m.boards.values().next().unwrap();
+    assert_eq!(b.severity["drc_reference_void"], Level::Off);
+    assert_eq!(b.checks_off, ["drc_reference_void"]);
+    let first = &m.notes_json()["list"][0];
+    assert_eq!(first["details"]["reason"], "checks_off", "{first}");
+    assert_eq!(first["details"]["layers"], serde_json::json!(["GND"]));
+    assert!(first["message"].as_str().unwrap().contains("#2477"));
+    for (negative, target) in [("BOTTOM", true), ("GND", false)] {
+        let m = import(negative, target);
+        let b = m.boards.values().next().unwrap();
+        assert!(b.severity.is_empty(), "{negative} {target}");
+        assert!(b.checks_off.is_empty(), "{negative} {target}");
+    }
+}
+
 /// A track, its taper, a neck, a taper and a track again, as Zuken draws
 /// a neck (#2118): SIG's way down from its via on the bottom, whose tracks
 /// stop short of each other and are joined by the small areas alone.
