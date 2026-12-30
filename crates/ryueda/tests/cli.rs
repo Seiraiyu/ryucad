@@ -28471,6 +28471,84 @@ fn an_update_takes_the_narrower_text_where_it_wasnt_edited() {
     assert_eq!(read(&p), mine);
 }
 
+/// #2398: a designator that hangs from its corner in KiCad came in centred
+/// there. An update of a board imported then moves it to where KiCad has
+/// it; one moved here since stays where it was put, with a conflict.
+#[test]
+fn an_update_hangs_a_designator_as_kicad_does_unless_it_was_moved() {
+    let p = with_kicad_demo();
+    let plain = "(effects (font (size 1 1) (thickness 0.15)))";
+    for uuid in [
+        "a6cff6a3-5519-586c-95cf-72d987371979",
+        "071a3b2f-35d7-5212-b1d4-d75653dcfc3c",
+    ] {
+        let at = format!("(uuid \"{uuid}\") {plain}");
+        let to = at.replace("0.15)))", "0.15)) (justify left bottom))");
+        edit_src(&p, "ryu_demo.kicad_pcb", &at, &to);
+    }
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let mut rec = record_of(&p, &name);
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(path)).unwrap())
+            .unwrap()
+    };
+    // R3's and R12's placements, by where their parts are.
+    let placed = |x: i64, y: i64| -> String {
+        rec["written"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains("/placements/"))
+            .find(|k| read(k)["at"] == json!([x, y]))
+            .unwrap_or_else(|| panic!("no part at {x} {y}"))
+            .clone()
+    };
+    let (r3, r12) = (
+        placed(133_000_000, -110_000_000),
+        placed(137_500_000, -114_000_000),
+    );
+    let (new3, new12) = (read(&r3), read(&r12));
+    for new in [&new3, &new12] {
+        // Its place is (0, 1.17 mm): the centre is up it by 0.585 mm, and
+        // along it by half its length.
+        let at = &new["fields"]["reference"]["at"];
+        assert_eq!(at[1], 1_755_000, "{new}");
+        assert!(at[0].as_i64().unwrap() > 900_000, "{new}");
+    }
+    // As ryueda 0.4 imported them: nothing said, so the footprint's place.
+    for (path, new) in [(&r3, &new3), (&r12, &new12)] {
+        let mut old = new.clone();
+        old["fields"].as_object_mut().unwrap().remove("reference");
+        if old["fields"] == json!({}) {
+            old.as_object_mut().unwrap().remove("fields");
+        }
+        let was = ryueda::canonical::to_string(&old);
+        rec["written"][path] = json!(blake3::hash(was.as_bytes()).to_hex().to_string());
+        if path == &r12 {
+            // Moved here since.
+            old["fields"]["reference"]["at"] = json!([0, -2_000_000]);
+        }
+        p.write(
+            &format!("board/{path}"),
+            &ryueda::canonical::to_string(&old),
+        );
+    }
+    p.write(
+        &format!("board/imports/{name}.json"),
+        &ryueda::canonical::to_string(&rec),
+    );
+    let mine = read(&r12);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([r3]), "{u}");
+    assert_eq!(read(&r3), new3);
+    let c = u["conflicts"].as_array().unwrap();
+    assert_eq!(c.len(), 1, "{u}");
+    assert_eq!(c[0]["code"], "import_conflict");
+    assert_eq!(c[0]["details"]["path"], json!(r12), "{u}");
+    assert_eq!(read(&r12), mine);
+}
+
 /// A record from before ryueda 27.C holds no footprints: it marks as it
 /// did, and the next update writes them, its findings kept.
 #[test]
