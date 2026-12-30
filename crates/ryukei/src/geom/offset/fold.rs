@@ -19,6 +19,7 @@ use super::Cell;
 use crate::Error;
 use crate::geom::{KnotVector, NurbsCurve2, Point2, Surface, Vector2};
 use crate::math;
+use crate::work::Meter;
 
 /// The most steps one fold may take, and the most every fold of one
 /// offset may take together.
@@ -293,12 +294,14 @@ fn march(
     way: Vector2,
     step0: f64,
     steps: &mut usize,
+    m: &Meter,
 ) -> Result<(Vec<Point2>, bool), Error> {
     let mut out = Vec::new();
     let mut p = start;
     let mut t = f.tangent(p, Some(way)).ok_or(Error::Degenerate)?;
     let mut h = step0;
     loop {
+        m.poll().map_err(|_| Error::Cancelled)?;
         *steps += 1;
         if *steps > MAX_STEPS {
             return Err(Error::Degenerate);
@@ -356,8 +359,9 @@ pub(crate) fn trace(
     distance: f64,
     domain: Cell,
     seeds: &[Cell],
+    m: &Meter,
 ) -> Result<Vec<Fold>, Error> {
-    traced(base, distance, domain, seeds, None)
+    traced(base, distance, domain, seeds, None, m)
 }
 
 /// The curves beside the folds on their regular side where the least
@@ -371,8 +375,9 @@ pub(crate) fn trace_beside(
     domain: Cell,
     seeds: &[Cell],
     level: f64,
+    m: &Meter,
 ) -> Result<Vec<Fold>, Error> {
-    traced(base, distance, domain, seeds, Some(level))
+    traced(base, distance, domain, seeds, Some(level), m)
 }
 
 fn traced(
@@ -381,6 +386,7 @@ fn traced(
     domain: Cell,
     seeds: &[Cell],
     level: Option<f64>,
+    m: &Meter,
 ) -> Result<Vec<Fold>, Error> {
     let (pu, pv) = base.periods();
     let width = [domain[0][1] - domain[0][0], domain[1][1] - domain[1][0]];
@@ -401,6 +407,7 @@ fn traced(
     // about a fold, some cells wide where its cells are small.
     let mut settled = vec![false; seeds.len()];
     for (i, seed) in seeds.iter().enumerate() {
+        m.poll().map_err(|_| Error::Cancelled)?;
         if folds.iter().any(|g| near_one(g, *seed, &f.periods)) {
             settled[i] = true;
             continue;
@@ -428,14 +435,14 @@ fn traced(
             continue;
         }
         let t = f.tangent(start, None).ok_or(Error::Degenerate)?;
-        let (ahead, closed) = march(&f, start, t, step0, &mut steps)?;
+        let (ahead, closed) = march(&f, start, t, step0, &mut steps, m)?;
         let mut chain = Vec::new();
         if closed {
             chain.push(start);
             chain.extend(ahead);
             chain.push(start);
         } else {
-            let (back, _) = march(&f, start, -t, step0, &mut steps)?;
+            let (back, _) = march(&f, start, -t, step0, &mut steps, m)?;
             chain.extend(back.into_iter().rev());
             chain.push(start);
             chain.extend(ahead);
@@ -610,6 +617,7 @@ fn near_one(g: &Fold, cell: Cell, periods: &[Option<f64>; 2]) -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::geom::offset::Watch;
     use crate::geom::offset::{Offset, Pass, Want};
     use crate::geom::{Curve, Ellipse, Extrusion, Frame, NurbsSurface, Point3, Sphere, Vector3};
     use core::f64::consts::{PI, TAU};
@@ -641,9 +649,15 @@ pub(crate) mod tests {
     pub(crate) fn folds_of(base: &Surface, d: f64, domain: Cell) -> Result<Vec<Fold>, Error> {
         let s = Offset::prepared(base.clone(), d, domain)?;
         let survey = s
-            .certify(Want::Survey, Pass::Centred, None)
+            .certify(Want::Survey, Pass::Centred, None, Watch::of_a_test())
             .map_err(|_| Error::Degenerate)?;
-        trace(&s.base, s.distance, s.domain, &survey.unsettled)
+        trace(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            &Meter::free(), // unmetered: a unit test
+        )
     }
 
     fn field(base: &Surface, d: f64, domain: Cell) -> Field<'_> {
@@ -710,8 +724,11 @@ pub(crate) mod tests {
         let e = ellipsoid();
         assert!(Offset::inverted_new(e.clone(), -0.3, e.domain()).is_ok());
         let s = Offset::prepared(e.clone(), -0.3, e.domain()).unwrap();
-        let survey = s.certify(Want::Survey, Pass::Centred, None).unwrap();
+        let survey = s
+            .certify(Want::Survey, Pass::Centred, None, Watch::of_a_test())
+            .unwrap();
         assert!(survey.unsettled.is_empty() && !survey.mixed);
-        assert!(trace(&e, -0.3, e.domain(), &[]).unwrap().is_empty());
+        let m = Meter::free(); // unmetered: a unit test
+        assert!(trace(&e, -0.3, e.domain(), &[], &m).unwrap().is_empty());
     }
 }

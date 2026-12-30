@@ -28,6 +28,30 @@ pub fn list<T: Serialize>(ops: Option<Ops<T>>) -> Option<Value> {
     ops.map(|o| Value::Array(crate::input::values(&o.0)))
 }
 
+/// Whose board lint preferences `board lint configure` sets (ryueda 16.I).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LintLayer {
+    #[default]
+    Board,
+    Project,
+    Org,
+}
+
+impl LintLayer {
+    pub fn is_board(&self) -> bool {
+        *self == LintLayer::Board
+    }
+
+    pub fn layer(self) -> crate::board::lint::Layer {
+        match self {
+            LintLayer::Board => crate::board::lint::Layer::Board,
+            LintLayer::Project => crate::board::lint::Layer::Project,
+            LintLayer::Org => crate::board::lint::Layer::Org,
+        }
+    }
+}
+
 /// A hole (`board hole add --ops`): unplated, or plated with its ring.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -548,6 +572,10 @@ pub struct DrawnText {
     /// a bottom layer's text reads mirrored (#1814).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirrored: Option<bool>,
+    /// The edge the lines of a text of several align to, as it reads;
+    /// absent, each is centred (#2191).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justify: Option<crate::footprint::Justify>,
 }
 
 /// A drawing's shape kind, as `drawing edit` may change it.
@@ -603,6 +631,13 @@ pub struct DrawingEditAsk {
     pub thickness_nm: Option<Length>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hidden: Option<bool>,
+    /// `left` or `right`; null centres the lines again (#2191).
+    #[serde(
+        default,
+        deserialize_with = "crate::input::nullable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub justify: Option<Option<crate::footprint::Justify>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
 }
@@ -948,6 +983,11 @@ pub struct RouteAsk {
     /// the start's layer and an end's are always searched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_layers: Option<Vec<String>>,
+    /// Between ways as short (ryueda 16.I): `tied`, the default, and
+    /// `lint` take the one with the fewer lint points, `nearest` refuses
+    /// two sides as short and takes the first via place, unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer: Option<crate::board::cmd::Prefer>,
 }
 
 /// What a band's lanes end on (ryueda 24.B): their nets' pads (or what

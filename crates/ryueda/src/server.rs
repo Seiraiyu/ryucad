@@ -913,6 +913,7 @@ pub(crate) fn working(
             instructions,
             moves,
             dry_run,
+            skip_fix_trials,
             expected_revision,
             render,
         } => crate::schemcmd::place(
@@ -921,6 +922,11 @@ pub(crate) fn working(
             &instructions,
             &moves,
             dry_run,
+            if skip_fix_trials {
+                crate::schem::Fixes::Untried
+            } else {
+                crate::schem::Fixes::Tried
+            },
             expected_revision.as_deref(),
             render,
         ),
@@ -1514,7 +1520,7 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
                 b.revision.clone(),
                 session.board_scene_tokens(&b.id),
             );
-            let prefs = crate::board::lint::prefs(b);
+            let prefs = crate::board::lint::prefs(p, b);
             Ok(crate::board::scene::with_lint(a, &c, &prefs))
         }
         Request::BoardDrc {
@@ -3088,6 +3094,7 @@ fn dispatch(
             ref_show,
             ref_mirror,
             ops,
+            prefer,
             expected_revision,
         } => {
             let mut one = json!({
@@ -3105,7 +3112,7 @@ fn dispatch(
             } else {
                 crate::board::route::asks(crate::board::asks::list(ops), one)?
             };
-            crate::board::cmd::place(session, &board, asks, expected_revision.as_deref())
+            crate::board::cmd::place(session, &board, asks, expected_revision.as_deref(), prefer)
         }
         Request::BoardUnplace {
             board,
@@ -3348,6 +3355,7 @@ fn dispatch(
             region,
             codes,
             explain,
+            reference,
             brief,
         } => crate::board::lint::cmd::lint(
             session,
@@ -3355,6 +3363,7 @@ fn dispatch(
             region.as_deref(),
             &codes,
             explain.as_deref(),
+            reference.as_deref(),
             brief,
         ),
         Request::BoardLintConfigure {
@@ -3363,18 +3372,45 @@ fn dispatch(
             severity,
             params,
             normalise_per,
+            layer,
+            id,
+            scope,
+            priority,
+            label,
+            remove,
+            mandatory,
             expected_revision,
-        } => crate::board::lint::cmd::configure(
-            session,
-            &board,
-            crate::board::lint::cmd::Change {
-                weights: &weights,
-                severity: &severity,
-                params: &params,
-                normalise_per: normalise_per.as_ref(),
-            },
-            expected_revision.as_deref(),
-        ),
+        } => {
+            use crate::board::lint::cmd::{Change, Scoped, configure};
+            if id.is_none() && (scope.is_some() || priority.is_some() || label.is_some()) {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a scoped preference needs an ID: give one with its scope",
+                )
+                .with("param", "id"));
+            }
+            configure(
+                session,
+                // None for the project's or the organisation's.
+                board.0.as_deref().unwrap_or_default(),
+                layer.layer(),
+                Change {
+                    weights: Some(&weights),
+                    severity: Some(&severity),
+                    params: Some(&params),
+                    normalise_per: normalise_per.as_ref(),
+                    mandatory: Some(&mandatory),
+                    scoped: id.as_deref().map(|id| Scoped {
+                        id,
+                        scope: scope.as_ref(),
+                        priority,
+                        label: label.as_deref(),
+                    }),
+                    remove: &remove,
+                },
+                expected_revision.as_deref(),
+            )
+        }
         Request::BoardStatus { board } => crate::board::cmd::status(session, &board),
         Request::BoardRulesShow { board, builtin } => {
             crate::board::rulecmd::show(session.project(), &board, builtin)
@@ -3516,6 +3552,7 @@ fn dispatch(
             thickness,
             rotation,
             mirror,
+            justify,
             id,
             expected_revision,
         } => {
@@ -3532,6 +3569,9 @@ fn dispatch(
             });
             if let Some(m) = mirror {
                 op["mirrored"] = json!(m);
+            }
+            if let Some(j) = justify {
+                op["justify"] = json!(j);
             }
             crate::board::drawcmd::add(session, &board, vec![op], expected_revision.as_deref())
         }
@@ -4230,14 +4270,18 @@ fn dispatch(
             expected_revision,
             dry_run,
         } => crate::rulecmd::edit(session, &full, &set, expected_revision.as_deref(), dry_run),
-        Request::LintRuleTest { rule } => crate::rulecmd::test(session.project(), &rule),
+        Request::LintRuleTest { rule } => crate::rulecmd::test(session, &rule, None),
+        Request::BoardLintRuleTest { rule, board } => {
+            crate::rulecmd::test(session, &rule, Some(&board))
+        }
+        Request::BoardLintRuleList { board } => crate::board::lint::cmd::rules(session, &board),
         Request::LintTest { rules } => crate::rulecmd::lint_test(session.project(), &rules),
         Request::LintRuleRemove {
             full,
             expected_revision,
         } => crate::rulecmd::remove(session, &full, expected_revision.as_deref()),
         Request::LintRuleShow { full } => crate::rulecmd::show(session.project(), &full),
-        Request::LintRuleList {} => crate::rulecmd::list(session.project()),
+        Request::LintRuleList {} => crate::rulecmd::list(session),
         Request::TitleBlockPut {
             id,
             template,
@@ -4933,7 +4977,7 @@ pub fn revisions(p: &Project) -> BTreeMap<String, Value> {
     // The organisation's and the project's style files (plan 2.E): a
     // viewer redraws when the look changes.
     let text = |s: &crate::style::Style| {
-        crate::doc::to_string(s, crate::style::KIND, crate::style::FORMAT)
+        crate::doc::to_string(s, crate::style::KIND, crate::style::format_of(s))
     };
     let org = p
         .org_style
@@ -5240,7 +5284,8 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
         let seen = live.seen.boards.get(id.as_str());
         match session.board_check(&id) {
             Ok(c) => {
-                let prefs = crate::board::lint::prefs(&session.project().boards[&id]);
+                let prefs =
+                    crate::board::lint::prefs(session.project(), &session.project().boards[&id]);
                 let lint = crate::board::lint::Sums::of(&c, &prefs);
                 let same = |a: &crate::board::drc::Finding, b: &crate::board::drc::Finding| {
                     a.id == b.id && a.waived == b.waived

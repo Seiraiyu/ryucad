@@ -125,7 +125,7 @@ fn work_side<'a>(
     let sign = if k == 0 { 1.0 } else { -1.0 };
     let d: BTreeMap<FaceId, f64> = dist.iter().map(|(&f, x)| (f, sign * x[k])).collect();
     let zero = d.values().all(|&x| x == 0.0);
-    let plan = Plan::with_distances(body, d)?;
+    let plan = Plan::with_distances(body, d, meter)?;
     let geo = edges::curves(&plan, meter)?;
     let rails = edges::rails(&plan, meter)?;
     let mut vgeo = vertices::vertices(&plan, &geo, meter)?;

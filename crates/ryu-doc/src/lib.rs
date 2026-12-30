@@ -14,4 +14,6 @@ pub mod id;
 pub mod lock;
 pub mod skills;
 pub mod source;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod units;

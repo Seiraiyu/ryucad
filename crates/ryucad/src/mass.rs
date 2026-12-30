@@ -358,6 +358,11 @@ pub fn run(
             row
         })
         .collect();
+    // A part is weighed as far as it built, and says so (#1950).
+    warnings.extend(crate::missing::warnings(
+        crate::missing::of_reference(s, of)?,
+        |p| format!("so {p} is weighed as the last shape that built"),
+    ));
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
     }
@@ -375,10 +380,10 @@ fn field_skips(
     placed: impl IntoIterator<Item = (Id, crate::doc::assembly::Rev)>,
 ) -> Result<Vec<Value>> {
     let placed: std::collections::BTreeSet<_> = placed.into_iter().collect();
+    let placed: Vec<_> = placed.into_iter().collect();
     let mut out = Vec::new();
-    for (part, rev) in placed {
-        let (p, ..) = s.node(&part, &rev)?;
-        for fid in crate::field::founders(&p) {
+    for ((part, _), founders) in s.field_founders(&placed)? {
+        for fid in founders {
             out.push(json!({
                 "code": "mass_field_skipped",
                 "part": part,
@@ -497,6 +502,148 @@ mod tests {
             json!({"name": "steel", "density": "7850 kg/m^3", "default": true}),
         )
         .unwrap();
+    }
+
+    /// #2371: which parts have a field body is read from their files: no
+    /// part's rebuild the budget let go comes back to say it.
+    #[test]
+    fn the_field_bodies_an_assembly_doesnt_weigh_bring_back_no_part() {
+        let (_d, mut s) = crate::field::tests::beside_plain_parts();
+        for (asm, skipped) in [("plain", 0), ("a", 1)] {
+            let asm = super::Id::parse(asm, "part").unwrap();
+            let out = crate::field::tests::brings_back(&mut s, 0, |s| {
+                let model = s.model(&asm, &crate::doc::assembly::Rev::Working).unwrap();
+                let placed = model.occurrences.iter();
+                super::field_skips(s, placed.map(|o| (o.part.clone(), o.rev.clone()))).unwrap()
+            });
+            assert_eq!(out.len(), skipped, "{out:?}");
+        }
+    }
+
+    /// #1950: a part with a failing feature is weighed as the last shape
+    /// that built, and the answer says so once, for the part, a solid of
+    /// it, and an assembly placing it twice.
+    #[test]
+    fn a_part_that_doesnt_all_build_is_weighed_and_says_so() {
+        let (dir, mut s) = project();
+        steel(&mut s);
+        for (at, x) in [("one", 0.0), ("two", 1.0)] {
+            place_in(
+                dir.path(),
+                "frame",
+                at,
+                "plate",
+                json!("working"),
+                [x, 0.0, 0.0],
+            );
+        }
+        s.reload().unwrap();
+        let asked = ["plate", "plate/slab", "frame", "frame/one"];
+        let whole: Vec<_> = asked
+            .map(|of| {
+                let v = call(&mut s, "mass", json!({"of": of})).unwrap();
+                assert!(v.get("warnings").is_none(), "{of}: {v}");
+                v["volume"].clone()
+            })
+            .into();
+        // Cuts the whole plate away, then two more read what it left.
+        for (id, size) in [("gone", 500), ("c1", 1), ("c2", 1)] {
+            let f = json!({"part": "plate", "type": "box", "id": id, "operation": "cut",
+                           "targets": ["slab"], "params": {"x": size, "y": size, "z": size},
+                           "placement": {"origin": [-1, -1, -1]}, "allow_no_effect": true});
+            call(&mut s, "feature.add", f).unwrap();
+        }
+        for (of, whole) in asked.iter().zip(whole) {
+            let v = call(&mut s, "mass", json!({"of": of})).unwrap();
+            assert_eq!(v["volume"], whole, "{of}");
+            let w = v["warnings"].as_array().unwrap();
+            assert_eq!(w.len(), 1, "{of}: {w:?}");
+            assert_eq!(w[0]["code"], "feature_failed", "{of}");
+            assert_eq!(
+                (&w[0]["part"], &w[0]["feature"]),
+                (&json!("plate"), &json!("gone"))
+            );
+            assert_eq!(w[0]["dependents"]["count"], 2, "{of}: {w:?}");
+            let text = w[0]["message"].as_str().unwrap();
+            assert!(
+                text.contains("so plate is weighed as the last shape that built"),
+                "{text}"
+            );
+        }
+        // Another part is weighed whole.
+        let v = call(&mut s, "mass", json!({"of": "bolt"})).unwrap();
+        assert!(v.get("warnings").is_none(), "{v}");
+    }
+
+    /// A placed part whose own file can't be read holds nothing: what shows
+    /// or weighs the assembly names it once, and an export refuses.
+    #[test]
+    fn a_placed_part_that_cant_be_read_is_named() {
+        let (dir, mut s) = project();
+        steel(&mut s);
+        for (at, part) in [("one", "plate"), ("two", "plate"), ("pin", "bolt")] {
+            place_in(
+                dir.path(),
+                "frame",
+                at,
+                part,
+                json!("working"),
+                [0.0, 0.0, 0.0],
+            );
+        }
+        let file = dir.path().join("parts/plate/part.json");
+        let good = std::fs::read(&file).unwrap();
+        let bolt = call(&mut s, "mass", json!({"of": "bolt"})).unwrap()["volume"].clone();
+        for bad in [Some("{"), Some("{}"), None] {
+            match bad {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            s.reload().unwrap();
+            let v = call(&mut s, "mass", json!({"of": "frame"})).unwrap();
+            assert_eq!(v["volume"], bolt, "{v}");
+            let shown = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
+            let own = call(&mut s, "inspect", json!({"part": "plate"})).unwrap();
+            let one = call(
+                &mut s,
+                "inspect",
+                json!({"part": "frame", "feature": "one"}),
+            )
+            .unwrap();
+            for v in [v, shown, own, one] {
+                let w = v["warnings"].as_array().unwrap();
+                assert_eq!(w.len(), 1, "{bad:?}: {w:?}");
+                assert_eq!(
+                    (&w[0]["code"], &w[0]["part"]),
+                    (&json!("part_failed"), &json!("plate")),
+                    "{w:?}"
+                );
+                assert!(w[0]["error"]["code"].is_string(), "{w:?}");
+            }
+            let mut out = json!({"part": "frame"});
+            let e = call(&mut s, "export", out.clone()).unwrap_err();
+            assert_eq!(e.code, Code::ExportFailed, "{e:?}");
+            assert!(e.message.contains(": 1 part can't be read ("), "{e}");
+            assert_eq!(e.details["failing"][0]["part"], "plate");
+            out["skip_failing"] = json!(true);
+            let v = call(&mut s, "export", out).unwrap();
+            assert_eq!(v["skipped"][0]["part"], "plate", "{v}");
+            let said = v["warnings"][0]["message"].as_str().unwrap();
+            assert!(said.starts_with("part plate can't be read ("), "{said}");
+            let omitted = v["transfer"]["omitted"].as_array().unwrap();
+            let left = omitted.iter().find(|o| o["what"] == "features").unwrap();
+            assert!(
+                left["summary"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("1 part(s) that can't be read left out"),
+                "{left}"
+            );
+        }
+        std::fs::write(&file, good).unwrap();
+        s.reload().unwrap();
+        let v = call(&mut s, "mass", json!({"of": "frame"})).unwrap();
+        assert!(v.get("warnings").is_none(), "{v}");
     }
 
     #[test]

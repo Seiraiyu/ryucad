@@ -22,12 +22,15 @@ use ryueda::library::Loaded;
 use ryueda::project::Project;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MM: i64 = 1_000_000;
 
 /// The RP2040's fixture, with every track the search laid.
 const RP2040: &str = "rp2040-searched-open";
+/// The buck with a fault for each lint threshold neither board shows.
+const SEEDED: &str = "seeded";
 
 /// What a setting's rule is asked of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -277,6 +280,62 @@ fn loaded<T>(item: T) -> Loaded<T> {
     }
 }
 
+const BUCK: &str = "boards/mi637mewmf";
+
+/// [`SEEDED`]'s faults, in its files: every part 50 um off the grid; a
+/// keepout on parts in each 0805, near the next one; pin 1 and the cathode
+/// marked a little way off; a track into its pads aslant; and the 5 V rail
+/// on one thin track.
+fn seed(dir: &Path) {
+    let edit = |path: PathBuf, f: &dyn Fn(&mut Value)| {
+        let mut v = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        f(&mut v);
+        std::fs::write(path, v.to_string()).unwrap();
+    };
+    let all = |of: &str| -> Vec<PathBuf> {
+        (std::fs::read_dir(dir.join(BUCK).join(of)).unwrap())
+            .map(|e| e.unwrap().path())
+            .collect()
+    };
+    for path in all("placements") {
+        edit(path, &|v| {
+            v["at"][0] = json!(v["at"][0].as_i64().unwrap() + 50_000)
+        });
+    }
+    let footprint = |n: &str| dir.join(format!("library/footprints/{n}.json"));
+    edit(footprint("c_0805"), &|v| {
+        let d = 100_000;
+        v["keepouts"] = json!({"k": {"polygon": [[-d, -d], [d, -d], [d, d], [-d, d]],
+            "keeps": ["placements"], "layers": ["copper.top"]}});
+    });
+    for (n, x, y) in [
+        ("d_sma", -3_400_000, 0),
+        ("hsop8_ep", -3_600_000, 1_905_000),
+    ] {
+        edit(footprint(n), &|v| {
+            v["graphics"]["mark"] = json!({"type": "line", "layer": "silk.top",
+                "start": [x, y - 200_000], "end": [x, y + 200_000], "width_nm": 120_000});
+        });
+    }
+    for path in all("tracks") {
+        edit(path, &|v| {
+            if v["net"] == "n_r7_1" {
+                v["points"][1][1] = json!(v["points"][1][1].as_i64().unwrap() + 100_000);
+            }
+        });
+    }
+    for path in all("pours") {
+        let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        if v["net"] == "rail:v5v" {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let track = json!({"format": 1, "kind": "ryueda.track", "layer": "top", "net": "rail:v5v",
+        "points": [[5_350_000, 10_650_000], [6_365_000, 9_635_000], [11_400_000, 9_635_000]], "width_nm": 250_000});
+    let path = dir.join(BUCK).join("tracks/thin.json");
+    std::fs::write(path, track.to_string()).unwrap();
+}
+
 /// A committed board, with room `left` over its left half. The RP2040's
 /// is given what it has none of: a second net's pour across half of its
 /// ground plane, which tracks then cross with capacitors near, and
@@ -286,10 +345,13 @@ fn fixture(name: &str) -> Fixture {
     copy(
         &PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/cli-fixtures")
-            .join(name),
+            .join(if name == SEEDED { "buck-board" } else { name }),
         temp.path(),
     );
     let dir = temp.path().join("board");
+    if name == SEEDED {
+        seed(&dir);
+    }
     if name == RP2040 {
         let board = dir.join("boards/vdosv2vn6l");
         let edges: Vec<Value> = [[26, 0], [26, 22], [0, 22], [0, 0]]
@@ -307,7 +369,21 @@ fn fixture(name: &str) -> Fixture {
             std::fs::write(&path, v.to_string()).unwrap();
         }
     }
-    let project = Project::load(&dir).unwrap();
+    let mut project = Project::load(&dir).unwrap();
+    if name == SEEDED {
+        // Its parts, off the grid, are an import's.
+        let written: serde_json::Map<String, Value> =
+            (std::fs::read_dir(dir.join(BUCK).join("placements")).unwrap())
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .map(|n| (format!("{BUCK}/placements/{n}"), json!("")))
+                .collect();
+        let record = json!({"source": "kicad", "files": {}, "options": {"layout": "keep"},
+            "ryueda": "0", "written": written});
+        project.imports.insert(
+            ryueda::id::Id::parse("x", "import").unwrap(),
+            loaded(serde_json::from_value(record).unwrap()),
+        );
+    }
     let mut board = project.boards.values().next().unwrap().clone();
     let outline = serde_json::to_value(&board.board.item.as_ref().unwrap().outline).unwrap();
     let xs: Vec<i64> = outline["edges"]
@@ -337,6 +413,12 @@ fn fixture(name: &str) -> Fixture {
     r.remove("format");
     r.remove("kind");
     rules["part_classes"] = json!({"caps": {"part": "C*"}});
+    if name == SEEDED {
+        rules["defaults"] = json!({
+            "smd_entry": {"sides": "any", "corners": "allow", "angle": "any"},
+            "pi": {"sources": ["C1/1"], "loads": ["U1/2=0.8A"]},
+        });
+    }
     rules["defaults"]["via_styles"] =
         json!([{"id": "std", "drill_nm": 300_000, "diameter_nm": 600_000}]);
     assert!(
@@ -630,6 +712,324 @@ fn copy(from: &std::path::Path, to: &std::path::Path) {
             copy(&e.path(), &to);
         } else {
             std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+/// Every board rule's explanation says what it judges (ryueda 16.I), which
+/// is what a scope on it may ask.
+#[test]
+fn every_explanation_says_what_its_rule_judges() {
+    use ryueda::board::lint;
+    let f = fixture("buck-board");
+    let lints = lint::prefs(&f.project, &f.board);
+    let mut whole = 0;
+    for r in &lint::RULES {
+        let v = lint::cmd::explain(&f.board, &lints, r.code(), None).unwrap();
+        let by: Vec<&str> = (v["judged_by"].as_array().unwrap().iter())
+            .map(|x| x.as_str().unwrap())
+            .collect();
+        assert!(!by.is_empty(), "{v}");
+        assert_eq!(by == ["board"], r.of.is_empty(), "{v}");
+        whole += usize::from(r.of.is_empty());
+    }
+    assert!(whole > 0 && whole < lint::RULES.len());
+}
+
+/// Board lint's scoped thresholds (ryueda 16.I): each threshold a scope may
+/// set, at its ends and a unit either side of what its rule measured,
+/// under every scope its subject can answer and that scope's `not`. What
+/// is found is what the threshold set for the whole board finds of the
+/// subjects in the scope, and the default of the rest, by the scope's own
+/// answer of what each finding is about. Each threshold must split some
+/// board's findings, or be named here.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "release only: thousands of checks")]
+fn every_lint_threshold_follows_its_scope() {
+    use ryueda::board::lint::{self, scoped};
+    use ryueda::query::Query;
+    let boards = ["buck-board", RP2040, SEEDED].map(fixture);
+    // What only the seeded board shows.
+    const BY_SEED: [&str; 6] = [
+        "pcb_off_grid.imported",
+        "pcb_access_blocked.clear_nm",
+        "pcb_offaxis_entry.off_max_mdeg",
+        "pcb_width_for_current.rise_c",
+        "pcb_width_for_current.margin_per_mille",
+        "pcb_polarity_mark_missing.reach_nm",
+    ];
+    type Found = std::collections::BTreeMap<(String, Vec<String>), (i64, bool)>;
+    // Lint's settings move no shape, so each board's are built once, and
+    // only the lint rules run.
+    let shapes: Vec<_> = (boards.iter())
+        .map(|f| {
+            let s = ryueda::board::shapes::build(&f.project, &f.board).unwrap();
+            let conn = ryueda::board::connect::connect(f.board.id.as_ref(), &s);
+            (Arc::new(s), Arc::new(conn))
+        })
+        .collect();
+    // Which find what they do in a whole check.
+    for (f, (s, conn)) in boards.iter().zip(&shapes) {
+        let whole = drc::check_shapes(&f.project, &f.board, s.clone()).unwrap();
+        let alone = drc::check_lint(&f.project, &f.board, s.clone(), conn.clone()).unwrap();
+        assert!(!whole.lint.is_empty() && whole.lint == alone.lint);
+    }
+    // A rule's findings under `prefs`, for each of `qs` whether it holds
+    // each one's subject: one check, however many are asked.
+    let judge = |n: usize, prefs: &Value, code: &str, qs: &[Query]| -> Vec<Found> {
+        let f = &boards[n];
+        let mut b = f.board.clone();
+        b.rules = Some(loaded(serde_json::from_value(f.rules.clone()).unwrap()));
+        b.lint = Some(loaded(serde_json::from_value(prefs.clone()).unwrap()));
+        let (s, conn) = shapes[n].clone();
+        let c = drc::check_lint(&f.project, &b, s, conn).unwrap();
+        let id = b.id.to_string();
+        let of = scoped::Subjects::new(&c.rules, &c.shapes, &id);
+        // A fill's necks are found only when lint is asked.
+        let whole = (code == "pcb_plane_fragmented")
+            .then(|| lint::lint(&c, &lint::prefs(&f.project, &b), &lint::Regions::of(&c)).findings);
+        let found: Vec<&drc::Finding> = match &whole {
+            Some(all) => all.iter().collect(),
+            None => c.lint.iter().map(|x| &**x).collect(),
+        };
+        let found: Vec<_> = (found.into_iter())
+            .filter(|x| lint::name(x.code) == code)
+            .collect();
+        qs.iter()
+            .map(|q| {
+                (found.iter())
+                    .map(|x| {
+                        let held = of.of(x, |s| q.matches(s));
+                        let held = held.unwrap_or_else(|| panic!("{code}: {x:?} is about nothing"));
+                        let m = x.details["measured"].as_i64().unwrap();
+                        ((x.id.clone(), x.refs.clone()), (m, held))
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    // Every scope and its `not`, then everything.
+    let asked: Vec<(&str, Value)> = (scopes().into_iter())
+        .flat_map(|(key, q)| [(key, q.clone()), (key, json!({"not": q}))])
+        .collect();
+    let mut queries: Vec<Query> = (asked.iter())
+        .map(|(_, q)| serde_json::from_value(q.clone()).unwrap())
+        .collect();
+    queries.push(Query::Everything(true));
+    let everything = asked.len();
+    let mut table: Vec<(&lint::BoardRule, &lint::Param)> = Vec::new();
+    for r in &lint::RULES {
+        table.extend((r.params.iter().filter(|p| scoped::scopable(r, p))).map(|p| (r, p)));
+    }
+    let got: Vec<(String, bool, Vec<String>)> = table
+        .par_iter()
+        .map(|(r, p)| {
+            let (code, name) = (r.code(), format!("{}.{}", r.code(), p.name));
+            // Whether some scope moved it and some other left it, or one
+            // parted it.
+            let (mut moved, mut left, mut bad) = (false, false, Vec::new());
+            let seeded = BY_SEED.contains(&name.as_str());
+            for n in if seeded { 2..3 } else { 0..2 } {
+                let set = |v: i64| json!({"params": {code: {p.name: v}}});
+                // `in_pour` and `via_style` are worked out only where a
+                // rule or a preference asks: this one does, at a price
+                // that is judged apart from what is found.
+                let asks = |mut prefs: Value| {
+                    for (k, q) in [json!({"in_pour": true}), json!({"via_style": "std"})]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        prefs["scoped"][format!("ask{k}")] =
+                            json!({"priority": 90 + k, "rule": code, "scope": q, "weight": 1});
+                    }
+                    prefs
+                };
+                let base = judge(n, &asks(json!({})), code, &queries);
+                let low = judge(n, &asks(set(p.min)), code, &queries);
+                let mut tried = vec![p.min, p.max];
+                let mut seen: Vec<i64> = [&base, &low]
+                    .iter()
+                    .flat_map(|e| e[everything].values().map(|x| x.0))
+                    .collect();
+                seen.sort_unstable();
+                if let Some(m) = seen.get(seen.len() / 2) {
+                    tried.extend([m - 1, *m, m + 1]);
+                }
+                // What it measures is how many necks, not how wide.
+                if p.name == "neck_min_nm" {
+                    tried.extend([MM * 3 / 2, 3 * MM]);
+                }
+                tried.retain(|v| (p.min..=p.max).contains(v));
+                tried.sort_unstable();
+                tried.dedup();
+                for v in tried {
+                    let all = judge(n, &asks(set(v)), code, &queries);
+                    for (k, (key, q)) in asked.iter().enumerate() {
+                        let one = json!({"scoped": {"s": {"priority": 1, "rule": code, "scope": q,
+                                                          "params": {p.name: v}}}});
+                        let prefs: lint::Prefs = serde_json::from_value(one.clone()).unwrap();
+                        if !prefs.check("lint.json").is_empty() {
+                            continue;
+                        }
+                        let (all, plain) = (&all[k], &base[k]);
+                        let is = &judge(n, &one, code, &queries[k..=k])[0];
+                        let mut want: Found = (all.iter().filter(|x| x.1.1))
+                            .chain(plain.iter().filter(|x| !x.1.1))
+                            .map(|(k, x)| (k.clone(), *x))
+                            .collect();
+                        // Pours of one outline on two layers are said once
+                        // while they have one pitch; a scope that parts
+                        // them has each said by its own.
+                        if name == "pcb_stitching_sparse.pitch_nm" {
+                            for (id, x) in is {
+                                let from = if x.1 { all } else { plain };
+                                if from.values().any(|y| y.0 == x.0) {
+                                    want.entry(id.clone()).or_insert(*x);
+                                }
+                            }
+                        }
+                        if all != plain {
+                            moved |= is != plain;
+                            left |= is != all;
+                        }
+                        if *is != want && bad.len() < 3 {
+                            bad.push(format!(
+                                "{name} = {v} by {key} {q}: {} found, not {}: {:?}",
+                                is.len(),
+                                want.len(),
+                                (is.iter().filter(|x| want.get(x.0) != Some(x.1)))
+                                    .chain(want.iter().filter(|x| is.get(x.0) != Some(x.1)))
+                                    .take(3)
+                                    .collect::<Vec<_>>()
+                            ));
+                        }
+                    }
+                }
+            }
+            (name, moved && left, bad)
+        })
+        .collect();
+    let bad: Vec<&String> = got.iter().flat_map(|g| &g.2).collect();
+    assert!(bad.is_empty(), "{bad:#?}");
+    let unshown: Vec<&str> = (got.iter().filter(|g| !g.1))
+        .map(|g| g.0.as_str())
+        .collect();
+    assert_eq!(
+        unshown,
+        Vec::<&str>::new(),
+        "no scope moves it on any board"
+    );
+}
+
+/// Board lint's prices by scope (ryueda 16.I Task 4): every rule at weight
+/// 5, nothing where its subject is on the top, an error of room `left`.
+/// Each finding costs what the scopes that hold its subject say, the score
+/// and each region's are their sums, and a write's sums say the same as
+/// `board lint` wherever a fill's necks aren't counted. Two boards share
+/// the project's preferences, and each one's own come first.
+#[test]
+fn a_findings_price_follows_its_scope() {
+    use ryueda::board::lint::{self, Layer, scoped};
+    use ryueda::query::Query;
+    let mut f = fixture("buck-board");
+    let id = f.board.id.to_string();
+    let weights: Value = (lint::RULES.iter().map(|r| (r.code().to_owned(), json!(5))))
+        .collect::<serde_json::Map<_, _>>()
+        .into();
+    let mut prefs = json!({"weights": weights, "scoped": {}});
+    let scopes = [json!({"side": "top"}), json!({"region": "left"})];
+    for (n, r) in lint::RULES.iter().enumerate() {
+        for (k, set) in [json!({"weight": 0}), json!({"severity": "error"})]
+            .iter()
+            .enumerate()
+        {
+            let mut one = json!({"priority": 2 * n + k + 1, "rule": r.code(), "scope": scopes[k]});
+            one.as_object_mut()
+                .unwrap()
+                .extend(set.as_object().unwrap().clone());
+            let alone: lint::Prefs = serde_json::from_value(json!({"scoped": {"s": one}})).unwrap();
+            if alone.check("lint.json").is_empty() {
+                prefs["scoped"][format!("s{n}-{k}")] = one;
+            }
+        }
+    }
+    f.board.lint = Some(loaded(serde_json::from_value(prefs.clone()).unwrap()));
+    let c = drc::check(&f.project, &f.board).unwrap();
+    let lints = lint::prefs(&f.project, &f.board);
+    let regions = lint::Regions::of(&c);
+    let l = lint::lint(&c, &lints, &regions);
+    let of = scoped::Subjects::new(&c.rules, &c.shapes, &id);
+    let holds = |code: &str, k: usize, x: &drc::Finding| {
+        let n = lint::RULES.iter().position(|r| r.code() == code).unwrap();
+        let q: Query = serde_json::from_value(scopes[k].clone()).unwrap();
+        prefs["scoped"].get(format!("s{n}-{k}")).is_some()
+            && of.of(x, |s| q.matches(s)).unwrap_or(false)
+    };
+    let mut kinds = BTreeSet::new();
+    for x in &l.findings {
+        let code = lint::name(x.code);
+        let (free, error) = (holds(&code, 0, x), holds(&code, 1, x));
+        let units = x.details["units"].as_i64().unwrap_or(1);
+        assert_eq!(
+            x.details["points"],
+            json!(if free { 0 } else { 5 * units }),
+            "{x:?}"
+        );
+        assert_eq!(x.severity == ryueda::fault::Severity::Error, error, "{x:?}");
+        kinds.insert((free, error));
+    }
+    assert!(kinds.len() >= 3, "too few prices to tell apart: {kinds:?}");
+    let points = |x: &drc::Finding| x.details["points"].as_i64().unwrap();
+    assert_eq!(l.score.points, l.findings.iter().map(points).sum::<i64>());
+    let (errors, _) = l.counts();
+    assert_eq!(
+        errors,
+        l.findings
+            .iter()
+            .filter(|x| holds(&lint::name(x.code), 1, x))
+            .count()
+    );
+    for r in &regions.regions {
+        let own = l.clone().in_region(r, &c, &regions);
+        assert_eq!(
+            own.score.points,
+            own.findings.iter().map(points).sum::<i64>(),
+            "{}",
+            r.id
+        );
+    }
+    let sums = lint::Sums::of(&c, &lints);
+    let plain = |all: Vec<drc::Finding>| -> std::collections::BTreeMap<String, String> {
+        (all.into_iter())
+            .filter(|x| x.code != Code::PcbPlaneFragmented)
+            .map(|x| (x.id.clone(), format!("{x:?}")))
+            .collect()
+    };
+    assert_eq!(plain(sums.findings()), plain(l.findings.clone()));
+    // Weights and severities rebuild nothing: what was found is the same.
+    f.board.lint = None;
+    let bare = drc::check(&f.project, &f.board).unwrap();
+    let ids = |c: &drc::BoardCheck| c.lint.iter().map(|x| x.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&bare), ids(&c));
+
+    // The project's, under two boards: one says nothing, one its own.
+    f.project.lint_board =
+        serde_json::from_value(json!({"weights": {"pcb_decap_far": 7}})).unwrap();
+    let mut other = f.board.clone();
+    other.lint = Some(loaded(
+        serde_json::from_value(json!({"weights": {"pcb_decap_far": 2}})).unwrap(),
+    ));
+    for (b, weight, layer) in [(&f.board, 7, Layer::Project), (&other, 2, Layer::Board)] {
+        let lints = lint::prefs(&f.project, b);
+        let offers = lints.weight("pcb_decap_far");
+        assert_eq!(
+            (offers.whole().value, &offers.whole().source),
+            (weight, &scoped::Source::Of(layer))
+        );
+        let l = lint::lint(&bare, &lints, &regions);
+        let far = l.findings.iter().filter(|x| x.code == Code::PcbDecapFar);
+        for x in far {
+            assert_eq!(points(x), weight * x.details["units"].as_i64().unwrap());
         }
     }
 }

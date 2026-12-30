@@ -1275,6 +1275,7 @@ mod tests {
             &["idiom R2 none".to_owned(), "sheet R2 Away".to_owned()],
             &[],
             false,
+            crate::schem::Fixes::Tried,
             None,
             None,
         )

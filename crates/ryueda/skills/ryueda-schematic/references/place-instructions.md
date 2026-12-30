@@ -30,6 +30,8 @@ release X...|ID|net:N                 drop instructions about X, instruction ID,
 
 **Lasting instructions and moves.** Every instruction but `shift` lasts until released. `--move "instruction"` applies one once and keeps the parts where it put them; `shift` is only ever a move. A plain `shift` takes the parts a part leads along with it (an IC its capacitors). With `alone` last, exactly the parts named move, exactly that far, and nothing else does; where that can't be, or a neighbour's label would be left without room, it is refused (`layout_rule`). A lasting instruction on such a part is kept, and may then say `not_held`. `place top --list` lists the lasting instructions and whether each holds.
 
+**Fixes are tested first.** The answer's description offers a finding's `fixes` as place instructions, each tried before it is offered. `--skip-fix-trials` leaves the trials out, for a faster answer on a large sheet (hundreds of parts) when you won't use the fixes. What is written and the scores are the same. The answer, and every finding with fixes, then says `fixes_checked: false`: an untested fix may be refused, change nothing or cost more points than it saves, so run `ryueda describe` for tested ones, or try one with `--dry-run`. Without the flag, a finding past the 24 trials a block gets says `fixes_checked: false` too.
+
 `ryueda place --help` has the same list, and it is the one to trust if this page and the binary differ.
 
 ## Examples

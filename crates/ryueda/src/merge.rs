@@ -53,7 +53,16 @@ fn erc_atom(at: &str) -> bool {
 }
 
 fn style_atom(at: &str) -> bool {
-    matches!(segs(at).as_slice(), ["palette", _])
+    matches!(
+        segs(at).as_slice(),
+        ["palette", _] | ["lint", "board", "scoped", _]
+    )
+}
+
+/// A scoped lint preference is one value (ryueda 16.I): two edits of one
+/// never interleave a scope with a threshold.
+fn lint_atom(at: &str) -> bool {
+    matches!(segs(at).as_slice(), ["scoped", _] | ["board", "scoped", _])
 }
 
 fn symbol_atom(at: &str) -> bool {
@@ -168,6 +177,7 @@ fn atoms(kind: &str) -> fn(&str) -> bool {
         conn::INSTANCE_KIND => instance_atom,
         crate::erc::KIND => erc_atom,
         crate::style::KIND => style_atom,
+        crate::lint::KIND | crate::board::lint::KIND => lint_atom,
         crate::symbol::KIND => symbol_atom,
         crate::footprint::KIND => footprint_atom,
         crate::libcomp::KIND => libcomp_atom,
@@ -364,6 +374,10 @@ fn format_of(kind: &str, v: &Value, ours: &Value, theirs: &Value) -> u64 {
         | conn::INSTANCE_KIND
         | conn::RAIL_KIND
         | conn::CLASS_KIND
+        | crate::board::lint::KIND
+        | crate::lint::KIND
+        | crate::style::KIND
+        | crate::rulelang::rule::KIND
         | crate::sim::bench::KIND => conn::format_of(kind, v),
         crate::symbol::KIND => {
             if v.get("class").is_some() {
@@ -1205,6 +1219,84 @@ mod tests {
         );
         assert!(m.is_clean(), "{:?}", m.conflicts);
         assert_eq!(m.value["locks"], json!(["dash"]));
+    }
+
+    /// ryueda 16.I: weights merge by rule, a scoped preference is one
+    /// value, and the merged file is at the lowest format that holds it.
+    #[test]
+    fn lint_preferences_merge_by_rule_and_scope() {
+        let pref =
+            |w: u64| json!({"priority": 1, "rule": "pcb_jog", "scope": {"net": "A"}, "weight": w});
+        let other =
+            || json!({"priority": 2, "rule": "pcb_bends", "scope": {"net": "B"}, "weight": 1});
+        // A board's own, a project's and an organisation's file alike.
+        let own = |p: Value| {
+            let mut v = p;
+            v["kind"] = json!(crate::board::lint::KIND);
+            v
+        };
+        let project = |p: Value| json!({"kind": crate::lint::KIND, "board": p});
+        let org = |p: Value| json!({"kind": crate::style::KIND, "lint": {"board": p}});
+        type File<'a> = (&'a dyn Fn(Value) -> Value, &'a str);
+        for (file, at) in [
+            (&own as &dyn Fn(Value) -> Value, ""),
+            (&project, "/board"),
+            (&org, "/lint/board"),
+        ] as [File; 3]
+        {
+            let of = |p: Value| {
+                let mut v = file(p);
+                v["format"] = json!(crate::conn::format_of(v["kind"].as_str().unwrap(), &v));
+                v
+            };
+            let base = of(json!({"weights": {"pcb_jog": 1}, "scoped": {"a": pref(1)}}));
+            // One edits a weight, the other adds a scope: both stand.
+            let m = merge(
+                Some(&base),
+                &of(json!({"weights": {"pcb_jog": 1, "pcb_bends": 2}, "scoped": {"a": pref(1)}})),
+                &of(json!({"weights": {"pcb_jog": 1}, "scoped": {"a": pref(1), "b": other()}})),
+            );
+            assert!(m.is_clean(), "{at}: {:?}", m.conflicts);
+            assert_eq!(
+                m.value.pointer(&format!("{at}/weights/pcb_bends")),
+                Some(&json!(2))
+            );
+            assert_eq!(m.value.pointer(&format!("{at}/scoped/b")), Some(&other()));
+            assert_eq!(m.value["format"], 2);
+            // Two edits of one scoped preference are one conflict.
+            let m = merge(
+                Some(&base),
+                &of(json!({"weights": {"pcb_jog": 1}, "scoped": {"a": pref(2)}})),
+                &of(json!({"weights": {"pcb_jog": 1}, "scoped": {"a": {
+                    "priority": 1, "rule": "pcb_jog", "scope": {"net": "C"}, "weight": 1}}})),
+            );
+            assert_eq!(
+                m.conflicts.keys().collect::<Vec<_>>(),
+                [&format!("{at}/scoped/a")]
+            );
+        }
+        // The last scope taken out on one side: format 1 again.
+        let of = |p: Value, format: u64| {
+            let mut v = own(p);
+            v["format"] = json!(format);
+            v
+        };
+        let m = merge(
+            Some(&of(
+                json!({"weights": {"pcb_jog": 1}, "scoped": {"a": pref(1)}}),
+                2,
+            )),
+            &of(json!({"weights": {"pcb_jog": 1}}), 1),
+            &of(
+                json!({"weights": {"pcb_jog": 4}, "scoped": {"a": pref(1)}}),
+                2,
+            ),
+        );
+        assert!(m.is_clean(), "{:?}", m.conflicts);
+        assert_eq!(
+            (&m.value["format"], &m.value["weights"]["pcb_jog"]),
+            (&json!(1), &json!(4))
+        );
     }
 
     #[test]

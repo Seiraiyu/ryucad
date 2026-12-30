@@ -4,7 +4,8 @@
 use super::KnotVector;
 use super::eval::{Coords, Spline};
 use super::refine::{Hom, clamp, insert};
-use crate::geom::{Box3, Point3, Vector3};
+use crate::geom::{Box3, Point3, Rigid, Vector3};
+use std::borrow::Cow;
 
 /// One polynomial piece of a curve: `degree + 1` control points and the
 /// parameter range of the curve it covers. Local parameters run over
@@ -143,6 +144,18 @@ pub(crate) struct BezierPatch {
 }
 
 impl BezierPatch {
+    /// The patch moved by `r`, or the patch itself.
+    pub(crate) fn placed(&self, r: Option<&Rigid>) -> Cow<'_, Self> {
+        let Some(r) = r else {
+            return Cow::Borrowed(self);
+        };
+        let mut out = self.clone();
+        for h in &mut out.pts {
+            h.p = r.apply_point(Point3::ORIGIN + h.p).to_vector();
+        }
+        Cow::Owned(out)
+    }
+
     pub(crate) fn bounds(&self) -> Box3 {
         hull_box(&self.pts)
     }

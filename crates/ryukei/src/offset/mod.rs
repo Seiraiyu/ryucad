@@ -125,7 +125,7 @@ pub(crate) fn local(
     spec: &OffsetSpec,
     meter: &Meter,
 ) -> Result<(Body, Journal), Error> {
-    let plan = classify::Plan::new(body, spec)?;
+    let plan = classify::Plan::new(body, spec, meter)?;
     let geo = edges::curves(&plan, meter)?;
     let rails = edges::rails(&plan, meter)?;
     let walls: std::collections::BTreeMap<_, _> = plan

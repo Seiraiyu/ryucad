@@ -80,6 +80,10 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
     {
         return FORMAT_3;
     }
+    // A text's lines aligned to an edge (ryueda 27.C, #2191).
+    if kind == crate::board::file::DRAWING_KIND && v.get("justify").is_some() {
+        return FORMAT_3;
+    }
     if kind == crate::board::file::DRAWING_KIND && v.get("mirrored").is_some() {
         return FORMAT_2;
     }
@@ -92,6 +96,11 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
                 || v["refdes"].as_str().is_some_and(refdes_placeholder)
         }
         NET_KIND | RAIL_KIND => v.get("tags").is_some(),
+        crate::import::record::KIND
+            if v.get("footprints").is_some() || v.get("texts").is_some() =>
+        {
+            return 4;
+        }
         crate::import::record::KIND if v.get("findings").is_some() => return 3,
         crate::dreview::record::KIND => crate::dreview::record::needs_2(v),
         crate::import::record::KIND => v["options"].get("scope").is_some(),
@@ -157,6 +166,10 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
             return 3;
         }
         crate::sim::bench::KIND => crate::sim::bench::needs_2(v),
+        crate::board::lint::KIND => crate::board::lint::needs_2(v),
+        crate::lint::KIND => v.get(crate::lint::BOARD).is_some(),
+        crate::style::KIND => v["lint"].get("board").is_some(),
+        crate::rulelang::rule::KIND => crate::rulelang::rule::needs_2(v),
         crate::board::HOLE_KIND => v.get("mcad").is_some(),
         crate::board::file::KEEPOUT_KIND => ["mcad", "max_height_nm", "side"]
             .iter()

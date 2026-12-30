@@ -583,6 +583,10 @@ impl App {
                 self.opened_mut().is_some_and(|w| w.take_open_rules()),
             ),
             (
+                "lint_rules",
+                self.opened_mut().is_some_and(|w| w.take_open_lint_rules()),
+            ),
+            (
                 "stackup",
                 self.opened_mut().is_some_and(|w| w.take_open_stackup()),
             ),

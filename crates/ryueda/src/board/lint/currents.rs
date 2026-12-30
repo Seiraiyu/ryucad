@@ -6,6 +6,8 @@ use super::super::connect::Connectivity;
 use super::super::drc::{Ctx, Finding};
 use super::super::layout::Key;
 use super::super::pi::{self, Rail};
+use super::super::rules::Rules;
+use super::super::shapes::BoardShapes;
 use crate::error::Code;
 use ryu_copper::connect::Node;
 use serde_json::json;
@@ -21,7 +23,8 @@ pub(crate) fn run(c: &Ctx) -> Vec<Finding> {
 /// `per_connection_max` a connection (its pads less one). A rail's or a
 /// poured net's vias stitch, and a net with a `vias_max` is DRC's.
 fn vias(c: &Ctx) -> Vec<Finding> {
-    let (each, _) = c
+    let joined = connections(c.shapes);
+    let most = c
         .lint
         .param(&super::name(Code::PcbViasPerNet), "per_connection_max");
     let mut of: BTreeMap<&str, i64> = BTreeMap::new();
@@ -29,23 +32,16 @@ fn vias(c: &Ctx) -> Vec<Finding> {
         *of.entry(&v.net).or_default() += 1;
     }
     // Every net has a connection at the least.
-    of.retain(|n, k| *k > each && !n.starts_with("rail:"));
+    let least = most.least();
+    of.retain(|n, k| *k > least && !n.starts_with("rail:"));
     if of.is_empty() {
         return Vec::new();
     }
-    let poured: BTreeSet<&str> = c.shapes.pours.iter().map(|p| p.net.as_str()).collect();
-    let mut pads: BTreeMap<&str, i64> = BTreeMap::new();
-    for n in c.shapes.pads.iter().filter_map(|p| p.net.as_deref()) {
-        if of.contains_key(n) {
-            *pads.entry(n).or_default() += 1;
-        }
-    }
     of.into_iter()
         .filter_map(|(net, vias)| {
-            let connections = pads.get(net).map_or(1, |p| (p - 1).max(1));
-            let allowed = each * connections;
-            let ruled = || c.rules.vias_max_of(&c.rules.subject_net(Some(net)));
-            if vias <= allowed || poured.contains(net) || ruled().is_some() {
+            let connections = joined.get(net).copied().unwrap_or(1);
+            let allowed = most.value(|| c.subjects.net(net)) * connections;
+            if vias <= allowed || stitched(c.shapes, c.rules, net) {
                 return None;
             }
             Some(super::found(
@@ -64,6 +60,24 @@ fn vias(c: &Ctx) -> Vec<Finding> {
             ))
         })
         .collect()
+}
+
+/// Each net's connections: its pads less one, one at the least.
+pub(crate) fn connections(s: &BoardShapes) -> BTreeMap<&str, i64> {
+    let mut pads: BTreeMap<&str, i64> = BTreeMap::new();
+    for n in s.pads.iter().filter_map(|p| p.net.as_deref()) {
+        *pads.entry(n).or_default() += 1;
+    }
+    pads.values_mut().for_each(|p| *p = (*p - 1).max(1));
+    pads
+}
+
+/// Whether a net's vias stitch, a rail's or a poured net's, or are DRC's
+/// to count, by its `vias_max`.
+pub(crate) fn stitched(s: &BoardShapes, rules: &Rules, net: &str) -> bool {
+    net.starts_with("rail:")
+        || s.pours.iter().any(|p| p.net == net)
+        || rules.vias_max_of(&rules.subject_net(Some(net))).is_some()
 }
 
 /// What each track of a rail alone feeds, amps, by its ID: the loads its
@@ -180,8 +194,8 @@ fn widths(c: &Ctx) -> Vec<Finding> {
         return Vec::new();
     }
     let code = super::name(Code::PcbWidthForCurrent);
-    let (rise, _) = c.lint.param(&code, "rise_c");
-    let (margin, _) = c.lint.param(&code, "margin_per_mille");
+    let rises = c.lint.param(&code, "rise_c");
+    let margins = c.lint.param(&code, "margin_per_mille");
     let n = c.shapes.n();
     let th = pi::thicknesses(&c.stackup);
     let mut out = Vec::new();
@@ -193,6 +207,9 @@ fn widths(c: &Ctx) -> Vec<Finding> {
             };
             let l = t.layer.index(n).unwrap_or(0);
             let thick = th.get(l).copied().unwrap_or(35_000);
+            let me = format!("{}:track/{}", c.board, t.id);
+            let of = || c.subjects.object(&me).unwrap_or_default();
+            let (rise, margin) = (rises.value(of), margins.value(of));
             let need = width_for(amps, thick, rise as f64, l == 0 || l + 1 == n);
             let needed = (need * margin as f64 / 1000.0).ceil() as i64;
             if t.width_nm >= needed {

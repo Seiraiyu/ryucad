@@ -202,6 +202,13 @@ pub(crate) fn rebuild(
         Some(p) => vec![part_id(p)?],
         None => session.project().parts.keys().cloned().collect(),
     };
+    // A part it places whose list can't be read refuses it, as it does the
+    // whole project's (#2278).
+    if part.is_some() {
+        for id in crate::assembly::placed_unread(session.project(), &ids[0]) {
+            order(session.project().part(&id)?)?;
+        }
+    }
     // Members in their sorted order, as a `Value`'s map writes them.
     let mut text = String::from("{");
     if let Some(c) = commit {
@@ -235,33 +242,31 @@ pub(crate) fn rebuild(
         text.push_str(&object_text(&report, occurrences));
     }
     text.push(']');
-    // One assembly's rebuild takes in what fails in every assembly it
-    // places, at any depth (issue #158), as `placed`: each such assembly
-    // with its failing features. The whole project's lists them already.
+    // The first placed part's failure, for the message: people read that
+    // before the details.
+    let mut first = None;
+    // One assembly's rebuild takes in what fails in every part and assembly
+    // it places, at any depth (#158, #2294), as `placed`: each one that
+    // fails, once, with its failing features. The whole project's lists
+    // them already.
     if let Some(top) = part {
-        let top = part_id(top)?;
+        let ids = crate::assembly::placed_parts(session.project(), &part_id(top)?);
         let mut placed = Vec::new();
-        for a in crate::assembly::placed_assemblies(session.project(), &top) {
-            let p = session.project().part(&a)?.clone();
-            let r = match session.rebuilt(&a) {
-                Ok(r) => r,
-                Err(e) if e.code == Code::Cancelled => return Err(e),
-                Err(_) => continue,
-            };
-            let features: Vec<Value> = r
-                .features
+        for (id, failing) in session.failing_of(&ids)? {
+            let p = session.project().part(&id)?;
+            let features: Vec<Value> = failing
                 .iter()
-                .filter_map(|(fid, res)| {
-                    let e = res.as_ref().err()?;
-                    let ty = p.features.get(fid)?.as_ref().ok().map(Feature::type_name);
-                    Some(json!({"id": fid, "type": ty, "ok": false, "error": e}))
+                .map(|(fid, e)| {
+                    let f = p.features.get(fid).and_then(|f| f.as_ref().ok());
+                    json!({"id": fid, "type": f.map(Feature::type_name), "ok": false, "error": e})
                 })
                 .collect();
-            if !features.is_empty() {
-                failed += features.len();
-                placed.push(json!({"part": a, "revision": p.revision,
-                                   "failed": features.len(), "features": features}));
+            failed += features.len();
+            if first.is_none() {
+                first = failing.first().map(|(fid, _)| format!("{id}/{fid}"));
             }
+            placed.push(json!({"part": id, "revision": p.revision,
+                               "failed": features.len(), "features": features}));
         }
         if !placed.is_empty() {
             let mut placed = json!(placed);
@@ -278,10 +283,17 @@ pub(crate) fn rebuild(
     }
     text.push('}');
     if failed > 0 {
+        let mut message = format!("{failed} feature(s) failed to rebuild");
+        if let Some(first) = first {
+            message += &format!(": {first} in a part it places");
+            if failed > 1 {
+                message += &format!(", and {} more", failed - 1);
+            }
+        }
         // Every feature's status still reaches the agent, in the details.
         return Ok(Answer::raw(Raw::Error {
             code: Code::RebuildFailed,
-            message: format!("{failed} feature(s) failed to rebuild"),
+            message,
             details: text,
         }));
     }

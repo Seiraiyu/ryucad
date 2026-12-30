@@ -1272,8 +1272,9 @@ pub enum Code {
     /// `details.rule` is its full layered ID, `details.code` its
     /// `user_<id>`.
     LintRule,
-    /// ryueda: a mandatory user rule's finding, an error a project can't
-    /// lower (ryueda 18.D).
+    /// ryueda: a mandatory rule's finding, an error no layer below can
+    /// lower: a user rule's in `check` (ryueda 18.D), and a built-in board
+    /// lint rule's in `board drc` too (ryueda 16.I).
     LintMandatory,
     /// ryueda: a rule file (or a personal rule) whose values its checks
     /// refuse; its `path` and a JSON `pointer` are in the details

@@ -105,6 +105,7 @@ pub fn as_rules(c: &Checklist) -> Vec<Rule> {
                 select: Query::All(terms),
                 require,
                 examples: Vec::new(),
+                evidence: Vec::new(),
             }
         })
         .collect()

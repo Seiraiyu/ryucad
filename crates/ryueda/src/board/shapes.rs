@@ -1320,6 +1320,7 @@ fn one(
                 thickness_nm,
                 hidden,
                 mirrored,
+                justify: _,
             } => {
                 if *hidden {
                     continue;
@@ -1597,6 +1598,7 @@ pub fn footprint_alone(f: &Footprint) -> BoardShapes {
             refdes: Some("REF**".into()),
             value: Some(f.name.clone()),
             footprint_ref: None,
+            libraries: Vec::new(),
             footprint_error: None,
             nets: BTreeMap::new(),
             dnp: false,
@@ -5541,6 +5543,7 @@ pub(crate) mod tests {
                     refdes: Some("U1".into()),
                     value: None,
                     footprint_ref: None,
+                    libraries: Vec::new(),
                     footprint_error: None,
                     nets: BTreeMap::new(),
                     dnp: false,

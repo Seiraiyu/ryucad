@@ -742,7 +742,7 @@ pub(crate) fn ruled(
             None => return Ok(None),
         }
     }
-    Ok(Some(out.finish()))
+    Ok(out.finish())
 }
 
 #[cfg(test)]

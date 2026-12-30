@@ -954,7 +954,7 @@ fn attempt_capped(
             });
             return done(Err(e));
         }
-        (Err(Fail::Unsupported(a, _)), None) => {
+        (Err(Fail::Unsupported(a, _) | Fail::AtConeTip { cone: a, .. }), None) => {
             return done(Err(TweakError::Uncertain {
                 at: name_of(a.face),
             }

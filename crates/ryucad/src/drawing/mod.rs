@@ -1693,29 +1693,14 @@ pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
     let scores = lint::run(session, part, &file, &sheets, &mut findings);
     // Field bodies: drawings show solids only (ryufield 1.B). Said after
     // the lint, so no sheet's score moves.
-    let (mut seen, mut placed) = (
-        std::collections::BTreeSet::new(),
-        std::collections::BTreeSet::new(),
-    );
+    let mut of = Vec::new();
     for (plan, _) in &plans {
-        if !seen.insert((plan.of.clone(), plan.rev.clone())) {
-            continue;
-        }
-        let model = session.model(&plan.of, &plan.rev)?;
-        for o in &model.occurrences {
-            if !placed.insert((o.part.clone(), o.rev.clone())) {
-                continue;
-            }
-            let (p, r, _) = session.node(&o.part, &o.rev)?;
-            for (fid, _) in crate::field::bodies(&crate::field::founders(&p), &r) {
-                findings.push(json!({
-                    "code": "drawing_field_not_shown", "severity": "warning",
-                    "part": o.part, "solid": fid,
-                    "message": format!("{}/{fid} is a field body: drawings show solids only", o.part),
-                }));
-            }
+        let at = (plan.of.clone(), plan.rev.clone());
+        if !of.contains(&at) {
+            of.push(at);
         }
     }
+    findings.extend(fields_not_shown(session, &of)?);
     Ok(Built {
         part: part.clone(),
         drawing: id.clone(),
@@ -1726,6 +1711,29 @@ pub fn build(session: &mut Session, part: &Id, id: &Id) -> Result<Built> {
         findings,
         scores,
     })
+}
+
+/// `drawing_field_not_shown`, once for each field body of each part that
+/// `of`, the parts and assemblies drawn, show.
+fn fields_not_shown(session: &mut Session, of: &[(Id, Rev)]) -> Result<Vec<Value>> {
+    let (mut seen, mut placed) = (std::collections::BTreeSet::new(), Vec::new());
+    for (part, rev) in of {
+        for o in &session.model(part, rev)?.occurrences {
+            let at = (o.part.clone(), o.rev.clone());
+            if seen.insert(at.clone()) {
+                placed.push(at);
+            }
+        }
+    }
+    let bodies = session.field_bodies(&placed)?;
+    let findings = bodies.into_iter().map(|(part, fid)| {
+        json!({
+            "code": "drawing_field_not_shown", "severity": "warning",
+            "message": format!("{part}/{fid} is a field body: drawings show solids only"),
+            "part": part, "solid": fid,
+        })
+    });
+    Ok(findings.collect())
 }
 
 /// Twice `s`, in lowest terms: a detail's scale where none is written.
@@ -2238,6 +2246,20 @@ fn release_of(session: &mut Session, part: &Id) -> (String, String) {
 pub(crate) mod tests {
     use super::*;
     use crate::testing::{call, fresh};
+
+    /// #2371: only a part with a field body has its rebuild brought back to
+    /// say that a drawing doesn't show it.
+    #[test]
+    fn the_field_bodies_a_drawing_doesnt_show_bring_back_only_their_parts() {
+        let (_d, mut s) = crate::field::tests::beside_plain_parts();
+        for (asm, held) in [("plain", 0), ("a", 1)] {
+            let of = [(Id::parse(asm, "part").unwrap(), Rev::Working)];
+            let out = crate::field::tests::brings_back(&mut s, held, |s| {
+                fields_not_shown(s, &of).unwrap()
+            });
+            assert_eq!(out.len(), held, "{out:?}");
+        }
+    }
 
     /// A project with part `p`, a box `b` of `x` × `y` × `z` mm at the
     /// origin, and drawing `d` of `views` on one ANSI B sheet.

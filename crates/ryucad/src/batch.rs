@@ -527,9 +527,10 @@ fn rebuild(session: &mut Session, parts: &BTreeMap<String, &'static str>) -> Val
     json!({"parts": reports, "failed": failed})
 }
 
-/// A warning for each feature that failed in `rebuilt`, [`rebuild`]'s
-/// answer, and each part that failed whole: its part, its feature, its
-/// error and a message, in the reports' order.
+/// A warning for each feature that failed for its own reason in `rebuilt`,
+/// [`rebuild`]'s answer, with how many failed because of it, and for each
+/// part that failed whole: its part, its feature, its error and a message,
+/// in the reports' order.
 fn failed_warnings(rebuilt: &Value) -> Vec<Value> {
     let mut out = Vec::new();
     for report in rebuilt["parts"].as_array().into_iter().flatten() {
@@ -547,18 +548,18 @@ fn failed_warnings(rebuilt: &Value) -> Vec<Value> {
             }));
             continue;
         }
-        for f in report["features"].as_array().into_iter().flatten() {
-            if f["ok"] != false {
-                continue;
-            }
-            out.push(crate::rebuild::failed_warning(
-                part,
-                &f["id"],
-                &f["error"],
-                "failed in the batch's rebuild",
-                "the batch",
-            ));
-        }
+        let fails: Vec<(&str, Value)> = report["features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["ok"] == false)
+            .map(|f| (f["id"].as_str().unwrap_or_default(), f["error"].clone()))
+            .collect();
+        out.extend(crate::missing::once_each(name, &fails, |f, why| {
+            format!(
+                "part {name}: feature {f} failed in the batch's rebuild: {why} (the batch is written)"
+            )
+        }));
     }
     out
 }

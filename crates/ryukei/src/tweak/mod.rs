@@ -212,11 +212,15 @@ fn offset_faces_on(
         motion
     };
     let mut surface = BTreeMap::new();
+    let watch = crate::geom::offset::Watch::polling(meter);
     for (&f, m) in &motion {
         let Motion::Offset(d) = *m else {
             unreachable!("faces offset")
         };
-        let s = crate::offset::classify::offset_surface(body, f, d).map_err(engine::translate)?;
+        let s = crate::offset::classify::offset_surface(body, f, d, watch).map_err(|e| {
+            // Stopped, it reads as a face that collapses.
+            meter.stop_cause().unwrap_or_else(|| engine::translate(e))
+        })?;
         surface.insert(f, s);
     }
     engine::run_with(

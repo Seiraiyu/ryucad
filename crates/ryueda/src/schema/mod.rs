@@ -311,6 +311,43 @@ pub const FLAGS: &[Flag] = &[
         {"naming": "active_low"}
     ),
     flag!(
+        "board lint configure",
+        "scope",
+        "/scope",
+        crate::query::Query,
+        {"region": "power"}
+    ),
+    flag!(
+        "board lint rule add",
+        "json",
+        "/rule",
+        serde_json::Map<String, serde_json::Value>,
+        {"id": "caps_level", "what": "Capacitors stand one way",
+         "select": {"all": [{"kind": "part"}, {"part": "C*"}]},
+         "require": {"rotation": [0, 180]}}
+    ),
+    flag!(
+        "board lint rule edit",
+        "json",
+        "/rule",
+        serde_json::Map<String, serde_json::Value>,
+        {"severity": "error", "fix": null}
+    ),
+    flag!(
+        "board lint rule add",
+        "require",
+        "/require",
+        crate::rulelang::require::Require,
+        {"board_edge": {"max": "2mm", "edge": "left"}}
+    ),
+    flag!(
+        "board lint rule edit",
+        "require",
+        "/require",
+        crate::rulelang::require::Require,
+        {"on_side": "top"}
+    ),
+    flag!(
         "board keepout add",
         "contour",
         "/contour",
@@ -691,6 +728,8 @@ pub const COMMANDS: &[(&str, &[&str])] = &[
     ("board.document.lint", &["board", "document", "lint"]),
     ("board.lint", &["board", "lint"]),
     ("board.lint.configure", &["board", "lint", "configure"]),
+    ("board.lint.rule.list", &["board", "lint", "rule", "list"]),
+    ("board.lint.rule.test", &["board", "lint", "rule", "test"]),
     ("board.document.edit", &["board", "document", "edit"]),
     ("board.document.layout", &["board", "document", "layout"]),
     ("board.document.render", &["board", "document", "render"]),

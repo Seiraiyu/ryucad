@@ -12,8 +12,8 @@
 
 use super::bezier::{BezierCurve, BezierPatch};
 use super::{NurbsCurve, NurbsSurface};
-use crate::geom::Vector3;
 use crate::geom::bound2::{CurveBound, SurfaceBound};
+use crate::geom::{Rigid, Vector3};
 use crate::interval::Interval;
 
 mod taylor;
@@ -932,7 +932,21 @@ impl NurbsSurface {
     /// the domain (periodic directions wrap): the hull of each Bézier
     /// patch's enclosures over the part of the box it holds. Unbounded
     /// where a patch's ranges can't be inverted.
-    pub(crate) fn jet3_box(&self, [ru, rv]: [[f64; 2]; 2]) -> [V3; 10] {
+    pub(crate) fn jet3_box(&self, cell: [[f64; 2]; 2]) -> [V3; 10] {
+        self.jet3_box_of(cell, None)
+    }
+
+    /// [`Self::jet3_box`] of the surface moved by `r`: only the patches
+    /// the box reaches are moved, not the whole net, which then had to be
+    /// cut into patches again for every box (#1980: an offset of a spline
+    /// of 3,225 spans took a minute to certify, nearly all of it there).
+    /// Certified as the moved surface's own box is, but not its bits: a
+    /// patch's points are moved after the cut, not before it.
+    pub(crate) fn jet3_box_moved(&self, cell: [[f64; 2]; 2], r: &Rigid) -> [V3; 10] {
+        self.jet3_box_of(cell, Some(r))
+    }
+
+    fn jet3_box_of(&self, [ru, rv]: [[f64; 2]; 2], r: Option<&Rigid>) -> [V3; 10] {
         let (pu, pv) = self.periods();
         let [du, dv] = self.domain();
         let (cu, cv) = (clip(du, pu, ru), clip(dv, pv, rv));
@@ -942,7 +956,7 @@ impl NurbsSurface {
         for patch in self
             .patches_meeting(&cu, &cv)
             .into_iter()
-            .map(|k| &patches[k])
+            .map(|k| patches[k].placed(r))
         {
             for &a in &cu {
                 let Some(s) = local(patch.range[0], a) else {
@@ -952,7 +966,7 @@ impl NurbsSurface {
                     let Some(t) = local(patch.range[1], b) else {
                         continue;
                     };
-                    let j = patch_jet3(patch, s, t).unwrap_or([[all; 3]; 10]);
+                    let j = patch_jet3(&patch, s, t).unwrap_or([[all; 3]; 10]);
                     out = Some(match out {
                         None => j,
                         Some(o) => core::array::from_fn(|k| hull3(o[k], j[k])),
@@ -963,7 +977,7 @@ impl NurbsSurface {
         out.unwrap_or_else(|| {
             let u = ru[0].clamp(du[0], du[1]);
             let v = rv[0].clamp(dv[0], dv[1]);
-            self.jet3_box([[u, u], [v, v]])
+            self.jet3_box_of([[u, u], [v, v]], r)
         })
     }
 }

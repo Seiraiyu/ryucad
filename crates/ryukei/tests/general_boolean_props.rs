@@ -341,7 +341,9 @@ fn run(op: BooleanOp, a: &Body, b: &Body) -> Result<Option<Body>, TestCaseError>
     match boolean(OpKey(50), op, a, &tools) {
         Ok((body, _)) => Ok(Some(body)),
         Err(Error::InvalidBoolean(
-            BooleanError::Uncertain { .. } | BooleanError::NonManifold { .. },
+            BooleanError::Uncertain { .. }
+            | BooleanError::AtConeTip { .. }
+            | BooleanError::NonManifold { .. },
         )) => Ok(None),
         Err(e) => Err(TestCaseError::fail(format!("{e:?}"))),
     }

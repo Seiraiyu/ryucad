@@ -79,8 +79,13 @@ fn vertex_at(b: &Body, p: Point3) -> VertexId {
 }
 
 fn classes(b: &Body, d: f64) -> Vec<Class> {
-    let plan = Plan::new(b, &by(d)).unwrap();
+    let plan = planned(b, &by(d)).unwrap();
     plan.edges.iter().map(|e| plan.class[e].0).collect()
+}
+
+fn planned<'a>(b: &'a Body, spec: &OffsetSpec) -> Result<Plan<'a>, Error> {
+    // unmetered: a unit test
+    Plan::new(b, spec, &Meter::free())
 }
 
 #[test]
@@ -93,9 +98,9 @@ fn a_boxs_edges_open_outwards_and_close_inwards() {
 #[test]
 fn an_ls_reflex_edge_closes_outwards() {
     let b = l_block(0.5);
-    let plan = Plan::new(&b, &by(0.1)).unwrap();
+    let plan = planned(&b, &by(0.1)).unwrap();
     assert_eq!(plan.class[&reflex(&b)].0, Class::Closing);
-    let plan = Plan::new(&b, &by(-0.1)).unwrap();
+    let plan = planned(&b, &by(-0.1)).unwrap();
     assert_eq!(plan.class[&reflex(&b)].0, Class::Opening);
 }
 
@@ -108,7 +113,7 @@ fn faces_at_their_own_distances() {
         distance: 0.1,
         faces: vec![(top, 0.0)],
     };
-    let plan = Plan::new(&b, &spec).unwrap();
+    let plan = planned(&b, &spec).unwrap();
     let on_top = |e: EdgeId| {
         plan.fins(e)
             .iter()
@@ -124,7 +129,7 @@ fn faces_at_their_own_distances() {
     }
     // Every face still: kept, and refused as no offset at all.
     assert_eq!(
-        Plan::new(&b, &by(0.0)).err(),
+        planned(&b, &by(0.0)).err(),
         Some(OffsetError::BadDistance.into())
     );
     let twice = OffsetSpec {
@@ -132,11 +137,11 @@ fn faces_at_their_own_distances() {
         faces: vec![(top, 0.0), (top, 0.2)],
     };
     assert_eq!(
-        Plan::new(&b, &twice).err(),
+        planned(&b, &twice).err(),
         Some(OffsetError::NoSuchFace { face: top }.into())
     );
     assert_eq!(
-        Plan::new(&b, &by(1e-9)).err(),
+        planned(&b, &by(1e-9)).err(),
         Some(OffsetError::BadDistance.into())
     );
 }
@@ -157,7 +162,7 @@ fn a_rounded_edges_rails_are_smooth() {
         kind: crate::blend::BlendKind::Fillet { radius: 0.1 },
     }];
     let (r, _) = crate::blend::blend(OpKey(2), &b, &blends).unwrap();
-    let plan = Plan::new(&r, &by(0.05)).unwrap();
+    let plan = planned(&r, &by(0.05)).unwrap();
     let smooth: Vec<f64> = plan
         .class
         .values()
@@ -174,7 +179,7 @@ fn a_cylinder_shrunk_past_its_axis_collapses() {
     let (c, _) = primitive::cylinder(K, 0.3, 1.0, &Rigid::IDENTITY).unwrap();
     let side = Name::derive(K, Role::Face(FaceRole::Side), &[]);
     assert_eq!(
-        Plan::new(&c, &by(-0.3)).err(),
+        planned(&c, &by(-0.3)).err(),
         Some(OffsetError::FaceCollapses { face: side }.into())
     );
 }
@@ -182,7 +187,7 @@ fn a_cylinder_shrunk_past_its_axis_collapses() {
 #[test]
 fn a_boxs_edges_fill_with_cylinders_or_meet_on_lines() {
     let b = block();
-    let plan = Plan::new(&b, &by(0.1)).unwrap();
+    let plan = planned(&b, &by(0.1)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     for (&e, g) in &geo {
@@ -203,7 +208,7 @@ fn a_boxs_edges_fill_with_cylinders_or_meet_on_lines() {
             assert!(r.curve.point(t).distance(want) < 1e-15);
         }
     }
-    let plan = Plan::new(&b, &by(-0.1)).unwrap();
+    let plan = planned(&b, &by(-0.1)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     for g in geo.values() {
@@ -217,7 +222,7 @@ fn a_boxs_edges_fill_with_cylinders_or_meet_on_lines() {
 #[test]
 fn a_cylinders_rims_fill_with_tori() {
     let (c, _) = primitive::cylinder(K, 0.3, 0.5, &Rigid::IDENTITY).unwrap();
-    let plan = Plan::new(&c, &by(0.05)).unwrap();
+    let plan = planned(&c, &by(0.05)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     for g in geo.values() {
@@ -230,7 +235,7 @@ fn a_cylinders_rims_fill_with_tori() {
     // A rim of a cylinder thinner than the distance rolls the band of a
     // spindle torus between its rails: an arc turned about the axis.
     let (thin, _) = primitive::cylinder(K, 0.04, 0.5, &Rigid::IDENTITY).unwrap();
-    let plan = Plan::new(&thin, &by(0.05)).unwrap();
+    let plan = planned(&thin, &by(0.05)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     for g in geo.values() {
@@ -246,7 +251,7 @@ fn a_cylinders_rims_fill_with_tori() {
 fn vertex_classes() {
     let b = block();
     // Grown, a corner is a sphere with three arcs.
-    let plan = Plan::new(&b, &by(0.1)).unwrap();
+    let plan = planned(&b, &by(0.1)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     // unmetered: a test
@@ -259,7 +264,7 @@ fn vertex_classes() {
     assert!(matches!(s, Surface::Sphere(_)));
     assert_eq!(lp.len(), 3);
     // Shrunk, it is one point, where three planes meet.
-    let plan = Plan::new(&b, &by(-0.1)).unwrap();
+    let plan = planned(&b, &by(-0.1)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     // unmetered: a test
@@ -269,7 +274,7 @@ fn vertex_classes() {
     assert!(corner.points[0].distance(Point3::new(0.1, 0.1, 0.1)) < 1e-15);
     // A cylinder's rims, grown: each torus wraps round at its vertex.
     let (c, _) = primitive::cylinder(K, 0.3, 0.5, &Rigid::IDENTITY).unwrap();
-    let plan = Plan::new(&c, &by(0.05)).unwrap();
+    let plan = planned(&c, &by(0.05)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     // unmetered: a test
@@ -287,7 +292,7 @@ fn an_ls_inner_corner_mixes() {
     let top = vertex_at(&b, Point3::new(1.0, 1.0, h));
     // Shrunk, the reflex edge's quarter cylinder ends on the top's offset:
     // an arc there, two points.
-    let plan = Plan::new(&b, &by(-0.1)).unwrap();
+    let plan = planned(&b, &by(-0.1)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     // unmetered: a test
@@ -301,7 +306,7 @@ fn an_ls_inner_corner_mixes() {
     }
     // Grown, the top edges' cylinders trim each other down to where the
     // sides' offsets meet.
-    let plan = Plan::new(&b, &by(0.1)).unwrap();
+    let plan = planned(&b, &by(0.1)).unwrap();
     // unmetered: a test
     let geo = edges::curves(&plan, &crate::work::Meter::free()).unwrap();
     // unmetered: a test
@@ -366,7 +371,14 @@ fn a_rounded_boxs_envelope_keeps_its_fillets_inverted() {
         distance: -0.15,
         faces: Vec::new(),
     };
-    let plan = Plan::with_mode(&b, &spec, Mode::Envelope).unwrap();
+    let plan = Plan::with_ways(
+        &b,
+        &spec,
+        Mode::Envelope,
+        &std::collections::BTreeMap::new(),
+        &Meter::free(), // unmetered: a unit test
+    )
+    .unwrap();
     // 12 fillet cylinders and 8 corner spheres.
     assert_eq!(plan.inversions.len(), 20);
     let m = crate::work::Meter::free(); // unmetered: a test
@@ -388,7 +400,7 @@ fn a_rounded_boxs_envelope_keeps_its_fillets_inverted() {
     assert_eq!(env.counts().faces, b.counts().faces);
     // The local plan refuses it.
     assert!(matches!(
-        Plan::new(&b, &spec),
+        planned(&b, &spec),
         Err(crate::Error::InvalidOffset(
             crate::OffsetError::FaceCollapses { .. }
         ))
@@ -428,7 +440,14 @@ fn a_trays_envelope_splits_its_spindles_at_their_poles() {
         distance: -0.08,
         faces: Vec::new(),
     };
-    let plan = Plan::with_mode(&b, &spec, Mode::Envelope).unwrap();
+    let plan = Plan::with_ways(
+        &b,
+        &spec,
+        Mode::Envelope,
+        &std::collections::BTreeMap::new(),
+        &Meter::free(), // unmetered: a unit test
+    )
+    .unwrap();
     let m = crate::work::Meter::free(); // unmetered: a test
     let geo = super::edges::curves(&plan, &m).unwrap();
     let spindles = geo
@@ -500,7 +519,7 @@ fn an_offset_plans_goes_and_reach_are_the_old_ones() {
         distance: 0.05,
         faces: vec![(top, 0.2)],
     };
-    let plan = Plan::new(&b, &spec).unwrap();
+    let plan = planned(&b, &spec).unwrap();
     for &e in &plan.edges {
         let fins = plan.fins(e);
         let [t0, t1] = b.edges[e].interval;

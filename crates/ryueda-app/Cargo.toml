@@ -35,6 +35,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-csd-adwaita"] }
 
 [dev-dependencies]
+# Stand-in programs the tests write and run (`ryu_doc::testing`).
+ryu-doc = { path = "../ryu-doc", features = ["testing"] }
 # Only for the buck's modelled footprints shared with ryueda's tests
 # (`tests/support/buck_models.rs` hashes its models); ryueda has it.
 blake3 = { version = "1", features = ["pure"] }
