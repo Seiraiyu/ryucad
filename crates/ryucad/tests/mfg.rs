@@ -583,7 +583,7 @@ fn a_check_says_what_is_past_which_limit_and_where_it_is_from() {
         v["not_covered"]
             .as_array()
             .unwrap()
-            .contains(&json!("inner_corner_radius"))
+            .contains(&json!("inner_edge_radius"))
     );
     // The same after an unrelated edit and in a new session, and nothing
     // was written.
@@ -641,7 +641,7 @@ fn a_sound_part_is_clear_of_these_rules_only() {
             .starts_with("clear of these rules")
     );
     assert_eq!(v["allowance_m"], json!(1e-8));
-    assert_eq!(v["rules"].as_array().unwrap().len(), 3);
+    assert_eq!(v["rules"].as_array().unwrap().len(), 5);
 }
 
 #[test]

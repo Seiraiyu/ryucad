@@ -1,0 +1,19 @@
+name: scratch ryumfg 1b dev
+on:
+  push:
+    branches: [scratch/ryumfg-1b-dev]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ryumfg --no-fail-fast 2>&1 | tail -150
+        shell: bash -o pipefail {0}
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test mfg_corners --test mfg 2>&1 | cut -c1-1500 | tail -300
+        shell: bash -o pipefail {0}
+      - if: always()
+        run: cargo clippy -p ryumfg -p ryucad --all-targets -- -D warnings 2>&1 | tail -200
+        shell: bash -o pipefail {0}

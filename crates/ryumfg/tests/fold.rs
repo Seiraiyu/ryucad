@@ -22,6 +22,7 @@ fn deep(feature: &str, n: usize, depth: f64) -> Raw {
             bound: Bound::Max,
             value: at(0.02),
         }),
+        impossible: false,
         at: Some([n as f64, 0.0, 0.0]),
     }
 }
@@ -35,6 +36,7 @@ fn unsure(rule: &'static str, reason: &str, n: usize) -> Raw {
         members: vec![format!("m{n}")],
         measured: vec![("depth", at(n as f64))],
         limit: None,
+        impossible: false,
         at: None,
     }
 }
