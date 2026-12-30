@@ -31,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -60,6 +61,8 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install
+      - if: inputs.runner == 'ubuntu-latest'
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - name: Build
         run: |
           # `lib` names the crate's unit tests (ryu-session's race, #1389).
