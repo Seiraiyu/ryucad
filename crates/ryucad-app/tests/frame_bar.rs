@@ -765,3 +765,76 @@ fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
     );
     p.ok(&["motion", "show", "--off"]);
 }
+
+/// #2428: the window at rest with much of a large assembly selected. It
+/// prints each case and asserts nothing yet.
+#[test]
+#[ignore = "a measurement for hardware adapters: run with --ignored"]
+fn s8_a_large_selection_at_rest() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-sel");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let paths: Vec<(String, Vec<String>)> = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let split = |t: &str| t.split('/').map(str::to_owned).collect();
+        (a.occurrences.iter())
+            .map(|o| (name.to_string(), split(&o.path)))
+            .collect()
+    };
+    // What the first `n` steps of the paths name: a module, or subassemblies.
+    let at = |n: usize| -> Vec<String> {
+        let all: std::collections::BTreeSet<String> = (paths.iter())
+            .map(|(a, p)| format!("{a}/{}", p[..n.min(p.len())].join("/")))
+            .collect();
+        all.into_iter().collect()
+    };
+    let subs = at(2);
+    let cases = [
+        ("nothing", Vec::new()),
+        ("one instance", vec![at(9)[0].clone()]),
+        ("one subassembly", subs[..1].to_vec()),
+        ("five subassemblies", subs[..5].to_vec()),
+        ("the module", at(1)),
+        ("a hundred instances, each named", at(9)[..100].to_vec()),
+    ];
+    let camera = h.state().opened().view.nav.camera.clone();
+    for (what, refs) in cases {
+        let count = (paths.iter())
+            .filter(|(a, p)| {
+                let t = format!("{a}/{}", p.join("/"));
+                refs.iter()
+                    .any(|r| t == *r || t.starts_with(&format!("{r}/")))
+            })
+            .count();
+        let want = refs.clone();
+        h.state_mut()
+            .opened_mut()
+            .ws
+            .select(refs.clone(), ryucad::live::SelectMode::Replace);
+        wait_for(&mut h, what, move |a| {
+            let mine = a.opened().ws.myself().map(|m| m.selection.clone());
+            mine.is_some_and(|s| s.len() == want.len() && want.iter().all(|r| s.contains(r)))
+        });
+        measure(&mut h, 10, |_, _| {});
+        let run = measure(&mut h, 120, |_, _| {});
+        report(
+            &format!("8. {what} selected, {count} occurrences {:?}", refs.first()),
+            &run,
+        );
+        let turning = measure(&mut h, 120, |h, _| {
+            let nav = &mut h.state_mut().opened_mut().view.nav;
+            let c = nav.camera.clone();
+            nav.camera = ryucad::view::orbit(&c, c.target, 0.02, 0.0);
+        });
+        report(&format!("8. {what} selected, turning"), &turning);
+        h.state_mut().opened_mut().view.nav.camera = camera.clone();
+    }
+}
