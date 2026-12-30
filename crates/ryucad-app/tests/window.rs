@@ -3617,6 +3617,40 @@ fn choosing_a_subassembly_frames_everything_it_places() {
     assert!(t[1].abs() < 0.01, "{t:?}");
 }
 
+/// The open part or assembly is named on the viewport's tab and in the
+/// window's title, whoever opened it (#2403).
+#[test]
+fn the_viewports_tab_and_the_title_name_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let project = p.root.file_name().unwrap().to_str().unwrap().to_owned();
+    // `name` is the tab's text and in its spoken name; the title has both.
+    let named = |h: &Harness<'static, App>, name: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Viewport: {name}"));
+        assert_eq!(h.state().title(), format!("{name} — {project} — ryucad"));
+    };
+    // The project's root assembly, with nothing opened by hand.
+    named(&h, "frame");
+    // An agent opens a part in this window, then the project again.
+    p.ok(&["focus", "bolt"]);
+    frames(&mut h, |a| a.opened().ws.model.shown() == ["bolt"]);
+    h.step();
+    named(&h, "bolt");
+    p.ok(&["focus", "--project"]);
+    frames(&mut h, |a| a.opened().ws.model.shown() == ["frame"]);
+    h.step();
+    named(&h, "frame");
+    // Another tab in front of it hides neither.
+    menu(&mut h, "Help", "Keyboard shortcuts");
+    h.run_steps(3);
+    named(&h, "frame");
+}
+
 #[test]
 fn find_in_tree_goes_to_the_deepest_instance_clicked() {
     let _one = one_at_a_time();
@@ -6055,7 +6089,7 @@ fn context_menus_follow_what_was_right_clicked() {
     context_item(&mut h, "Close");
     frames(&mut h, |a| !shell::is_open(&a.opened().tiles, "history"));
     // ...but not the viewport's.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Viewport")
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Viewport: p")
         .click_secondary();
     for _ in 0..10 {
         h.step();

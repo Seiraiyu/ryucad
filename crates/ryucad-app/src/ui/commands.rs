@@ -160,7 +160,11 @@ pub fn choices(o: &Opened, id: &str) -> Vec<Choice> {
         }
         "view.show" => {
             let focus = o.ws.model.focus.as_deref();
-            let mut out = vec![choice("", "The project's model", focus.is_none())];
+            let mut out = vec![choice(
+                "",
+                crate::core::model::PROJECTS_MODEL,
+                focus.is_none(),
+            )];
             out.extend(o.ws.model.parts.values().map(|p| {
                 let label = if p.assembly {
                     format!("{} (assembly)", p.id)
