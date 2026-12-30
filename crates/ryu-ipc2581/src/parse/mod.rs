@@ -391,9 +391,10 @@ pub fn parse(text: &str) -> Result<Doc, ParseError> {
         if let Some(cad) = child(ecad, "CadData") {
             doc.layers = step::layers(cad)?;
             doc.layer_order = doc.layers.iter().map(|l| l.name.clone()).collect();
-            doc.stackup = step::stackup(&mut cx, header, cad)?;
+            let specs = step::specs(&mut cx, header);
+            doc.stackup = step::stackup(&mut cx, &specs, cad)?;
             step::in_stack_order(&mut doc.layers, &doc.stackup);
-            doc.step = step::step(&mut cx, cad)?;
+            doc.step = step::step(&mut cx, &specs, cad)?;
         }
     }
     doc.rounded = cx.rounded;

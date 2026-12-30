@@ -206,3 +206,85 @@ fn a_netless_via_touching_two_nets_stays_out() {
     assert_eq!(gnd_via(&m), (0, vec![]));
     assert_eq!(m.boards.values().next().unwrap().vias.len(), 2);
 }
+
+/// ryueda 16.J: a `LogicalNet`'s impedance spec is its net's target, and
+/// a tolerance that isn't ryueda's own a rule on those nets; what can't be
+/// taken is named.
+#[test]
+fn impedance_specs_are_the_nets_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (xml, _) = ipc_gen::write(
+        dir.path(),
+        &ipc_gen::Spec {
+            parts: 8,
+            layers: 4,
+            seed: 7,
+        },
+    );
+    let mut text = std::fs::read_to_string(&xml).unwrap();
+    text = text.replace(
+        "<CadHeader units=\"MILLIMETER\"/>",
+        "<CadHeader units=\"MILLIMETER\">\
+         <Spec name=\"Z50\"><Impedance value=\"50.000000\" unit=\"OHMS\" tolPlus=\"10\" tolMinus=\"10\" tolPercent=\"true\"/></Spec>\
+         <Spec name=\"Z60\"><Impedance value=\"60.4\" unit=\"OHMS\" tolPlus=\"5\" tolMinus=\"3\" tolPercent=\"true\"/></Spec>\
+         <Spec name=\"D90\"><Impedance value=\"90\" unit=\"OHMS\"><EdgeCoupled structure=\"STRIPLINE\"/></Impedance></Spec>\
+         </CadHeader>",
+    );
+    for (net, spec) in [("N0", "Z50"), ("N1", "Z60"), ("N2", "D90")] {
+        text = text.replace(
+            &format!("<LogicalNet name=\"{net}\">"),
+            &format!("<LogicalNet name=\"{net}\"><SpecRef id=\"{spec}\"/>"),
+        );
+    }
+    std::fs::write(&xml, text).unwrap();
+    let (m, _) = ryueda::ipc2581::read(&xml, &Job::default()).unwrap();
+    let d = m.design.as_ref().unwrap();
+    let target = |name: &str| {
+        d.blocks[&d.root]
+            .nets
+            .values()
+            .find(|n| n.name == name)
+            .unwrap()
+            .impedance
+            .clone()
+    };
+    assert_eq!(target("N0").as_deref(), Some("50 Ohm"));
+    assert_eq!(target("N1").as_deref(), Some("60.4 Ohm"));
+    assert_eq!((target("N2"), target("N3")), (None, None));
+    let b = m.boards.values().next().unwrap();
+    // 10 % is ryueda's own; the wider side of the other's.
+    assert_eq!(b.scoped.len(), 1, "{:?}", b.scoped);
+    let r = &b.scoped["ipc2581-impedance-50000ppm"];
+    assert_eq!(r.rule.set.impedance_tolerance_ppm, Some(50_000));
+    assert_eq!(r.nets.keys().collect::<Vec<_>>(), ["N1"]);
+    let reasons: BTreeSet<String> = m
+        .notes
+        .iter()
+        .filter(|n| n.0.error.details["constraint"] == "impedance")
+        .filter_map(|n| n.0.error.details["reason"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(reasons, ["one_sided".to_owned(), "pair".to_owned()].into());
+
+    // Imported, the board's rules answer with the nets' targets.
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = assert_cmd::Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .env("RYUEDA_NO_DAEMON", "1")
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&["init"])["ok"], true);
+    let v = run(&["import", "design", xml.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap();
+    let z = run(&["board", "impedance", board]);
+    assert_eq!(z["ok"], true, "{z}");
+    let said = z.to_string();
+    assert!(said.contains("50000") && said.contains("60400"), "{z}");
+}
