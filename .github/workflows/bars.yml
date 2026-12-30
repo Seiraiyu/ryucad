@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [cox/fix-2540-feature-form, cox/fix-2540-parameters]
+        ref: [cox/fix-2540-parameters, cox/fix-2540-bom-drawings]
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RYUCAD_REQUIRE_GPU: 1
@@ -64,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [cox/fix-2540-feature-form, cox/fix-2540-parameters]
+        ref: [cox/fix-2540-parameters, cox/fix-2540-bom-drawings]
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RYUCAD_REQUIRE_GPU: 1
