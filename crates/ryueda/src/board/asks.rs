@@ -1704,6 +1704,7 @@ mod tests {
             mask_colour: Some(Colour::Black),
             silk_colour: Some(Colour::White),
             thickness_tolerance_ppm: Some(100_000),
+            drawn: Vec::new(),
         };
         let v = serde_json::to_value(&file).unwrap();
         same::<StackupAsk>(v.clone());
