@@ -350,6 +350,12 @@ fn pinned(kind: &str) -> Vec<(usize, String)> {
 /// builds, by ID.
 fn built_parts(s: &mut Session) -> Vec<String> {
     let built = report(call(s, "rebuild", json!({})));
+    for p in built["parts"].as_array().unwrap() {
+        if p["kind"] != "assembly" {
+            let ok = p["failed"] == 0;
+            println!("ZZ {ok} {}", if ok { p["part"].clone() } else { p.clone() });
+        }
+    }
     built["parts"]
         .as_array()
         .unwrap()
