@@ -623,6 +623,94 @@ fn a_part_list_after_a_loss_asks_for_what_was_lost() {
     assert_eq!(list(&mut model), 0);
 }
 
+/// #2268: a batch one body holds up is asked for again in requests that
+/// bring the others, and that body comes last, alone; what changed in the
+/// meantime isn't asked for at its old hash.
+#[test]
+fn a_stalled_batch_is_asked_again_and_the_slow_body_last() {
+    let (link, sent, _aside) = Link::detached("me");
+    let daemon = Daemon {
+        exe: PathBuf::from("ryucad"),
+        version: ryucad::proto::VersionInfo::current(),
+    };
+    let mut ws = Workspace::over(link, Path::new("."), &daemon, "Ann", Arc::new(|| {}));
+    let report = |hash_c: &str| {
+        let solid = |s: &str, h: &str| json!({"solid": s, "features": [], "ok": true, "hash": h});
+        json!({"part": "p", "revision": hash_c, "features": [],
+               "solids": [solid("a", "ha"), solid("b", "hb"), solid("c", hash_c)]})
+    };
+    // The mesh requests sent since last asked, each with its bodies.
+    let meshes = || -> Vec<(u64, Vec<String>)> {
+        let all = sent.try_iter().filter_map(|(ticket, req, _)| match req {
+            Request::MeshGet {
+                feature, features, ..
+            } => Some((ticket, feature.into_iter().chain(features).collect())),
+            _ => None,
+        });
+        all.collect()
+    };
+    let wanted = ws.model.apply_part(&report("hc"));
+    ws.fetch(wanted);
+    let first = meshes();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1, ["a", "b", "c"]);
+    let stall = |ws: &mut Workspace, ticket: u64| {
+        ws.handle(Event::Progress {
+            ticket,
+            params: json!({"phase": "mesh", "done": 0, "total": 3}),
+        });
+        let now = Instant::now();
+        assert!(ws.feedback_due(now).is_some());
+        ws.tick(now + crate::core::meshing::STALLED);
+        ws.handle(Event::Answer {
+            ticket,
+            answer: Err(Error::new(Code::Cancelled, "mesh.get was cancelled")),
+        });
+    };
+    stall(&mut ws, first[0].0);
+    let probes = meshes();
+    let names: Vec<_> = probes.iter().flat_map(|(_, b)| b.clone()).collect();
+    assert_eq!(
+        (probes.len(), names),
+        (3, vec!["a".into(), "b".into(), "c".into()])
+    );
+    let label = ws.meshing.label(probes[0].0).unwrap();
+    assert_eq!(label, "Meshing p/a, 2 more to come");
+    // `a` is the slow one.
+    stall(&mut ws, probes[0].0);
+    assert!(meshes().is_empty(), "slow bodies wait for the rest");
+    // What an answer brings doesn't matter here.
+    let came = |ws: &mut Workspace, ticket: u64| {
+        let bytes = ryucad::mesh::encode_compact::<&str>(&[]);
+        ws.handle(Event::Answer {
+            ticket,
+            answer: Ok(Answer {
+                result: json!({}),
+                binary: Some(bytes),
+                raw: None,
+            }),
+        });
+    };
+    came(&mut ws, probes[1].0);
+    assert!(meshes().is_empty());
+    came(&mut ws, probes[2].0);
+    let last = meshes();
+    assert_eq!((last.len(), &last[0].1), (1, &vec!["a".to_owned()]));
+    // Never cancelled again, and no failure said of any of it.
+    ws.handle(Event::Progress {
+        ticket: last[0].0,
+        params: json!({"phase": "mesh", "done": 0, "total": 1}),
+    });
+    assert!(ws.meshing.due().is_none());
+    assert!(ws.errors.is_empty(), "{:?}", ws.errors);
+    // A body that changed since isn't asked for as it was.
+    ws.model.apply_part(&report("hc2"));
+    ws.model.asked.clear();
+    let old = (("p".to_owned(), "c".to_owned()), "hc".to_owned());
+    ws.fetch_again(vec![(vec![old], Try::Probe)]);
+    assert!(meshes().is_empty());
+}
+
 #[test]
 fn a_forms_faces_are_kept_by_place() {
     let key = ("p".to_owned(), "d".to_owned());

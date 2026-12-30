@@ -50,7 +50,8 @@ pub fn progress(ui: &mut egui::Ui, ws: &mut Workspace, p: &Palette) -> bool {
         return false;
     };
     icon::show(ui, Icon::SPINNER_GAP, 14.0, style::rgb(p.accent));
-    ui.label(RichText::new(&m.label).color(style::rgb(p.text)));
+    let label = ws.meshing.label(m.ticket).unwrap_or(m.label);
+    ui.label(RichText::new(label).color(style::rgb(p.text)));
     let bar = egui::ProgressBar::new(m.running.fraction().unwrap_or(0.0))
         .desired_width(160.0)
         .desired_height(6.0)

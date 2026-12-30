@@ -36,6 +36,7 @@ pub mod mating;
 pub mod measure;
 pub mod measures;
 pub mod merge;
+pub mod meshing;
 pub mod model;
 pub mod modes;
 pub mod motion;

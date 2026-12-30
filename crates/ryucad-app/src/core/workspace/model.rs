@@ -383,58 +383,20 @@ impl Workspace {
     /// mesh, and a body already asked for at its current hash isn't asked
     /// for again.
     pub(super) fn fetch(&mut self, bodies: Vec<BodyKey>) {
-        // Coarse first in a large view: finer levels follow where they show.
-        let level = self.model.fetch_level();
-        let quality = (level != self.model.base).then(|| level.as_str().to_owned());
-        let mut batches: BTreeMap<String, Vec<(BodyKey, String, String)>> = BTreeMap::new();
+        let mut batches: BTreeMap<String, Bodies> = BTreeMap::new();
         for (key, hash) in self.model.ask(bodies) {
             self.model.fetched += 1;
-            let assembly = self.model.parts.get(&key.0).is_some_and(|p| p.assembly);
-            // What `mesh.get` names: an occurrence by its path, a solid by
-            // its founder. An assembly's own key without a path goes
-            // alone, as it always did.
-            let path = self.model.parts.get(&key.0).and_then(|p| p.path_of(&key.1));
-            let label = match path {
-                Some(path) if assembly => path.to_owned(),
-                None if assembly => {
-                    self.fetch_one(&key.0, &key.1, quality.clone(), key.clone(), hash);
-                    continue;
-                }
-                _ => key.1.clone(),
-            };
-            batches
-                .entry(key.0.clone())
-                .or_default()
-                .push((key, hash, label));
+            match self.mesh_label(&key) {
+                (_, true) => self.fetch_batch(vec![(key, hash)], Try::First),
+                _ => batches.entry(key.0.clone()).or_default().push((key, hash)),
+            }
         }
         // By the batch, meshed side by side: an assembly may place 10,000
         // bodies, and a flattened board's one part holds 4,000 (#801). A
         // part's lone body keeps its own request.
-        for (part, asked) in batches {
-            let assembly = self.model.parts.get(&part).is_some_and(|p| p.assembly);
-            if let [(key, hash, label)] = asked.as_slice()
-                && !assembly
-            {
-                self.fetch_one(&part, label, quality.clone(), key.clone(), hash.clone());
-                continue;
-            }
+        for asked in batches.into_values() {
             for batch in asked.chunks(MESH_BATCH) {
-                let req = Request::MeshGet {
-                    part: part.clone(),
-                    feature: None,
-                    features: batch.iter().map(|(_, _, l)| l.clone()).collect(),
-                    quality: quality.clone(),
-                    transfer: Some(Transfer::Compact),
-                    rev: self.model_rev(),
-                    flat: None,
-                    before: None,
-                };
-                self.model.mesh_requests += 1;
-                let asked = batch
-                    .iter()
-                    .map(|(k, h, _)| (k.clone(), h.clone()))
-                    .collect();
-                self.send(req, Route::Model(model::Asked::Meshes(asked)));
+                self.fetch_batch(batch.to_vec(), Try::First);
             }
         }
     }
@@ -449,44 +411,63 @@ impl Workspace {
         self.fetch_sketches(id);
     }
 
-    /// Each of a failed batch's bodies asked for again in a request of
-    /// its own, at the display quality.
-    pub(super) fn fetch_alone(&mut self, asked: Vec<(BodyKey, String)>) {
-        let level = self.model.fetch_level();
-        let quality = (level != self.model.base).then(|| level.as_str().to_owned());
-        for (key, hash) in asked {
-            let label = self
-                .model
-                .parts
-                .get(&key.0)
-                .filter(|p| p.assembly)
-                .and_then(|p| p.path_of(&key.1))
-                .map_or_else(|| key.1.clone(), str::to_owned);
-            self.fetch_one(&key.0.clone(), &label, quality.clone(), key, hash);
+    /// What `mesh.get` names `key` by: an occurrence by its path, a solid
+    /// by its founder; and whether it only goes alone, as an assembly's
+    /// own key without a path does.
+    fn mesh_label(&self, key: &BodyKey) -> (String, bool) {
+        let part = self.model.parts.get(&key.0).filter(|p| p.assembly);
+        match part.map(|p| p.path_of(&key.1)) {
+            Some(Some(path)) => (path.to_owned(), false),
+            Some(None) => (key.1.clone(), true),
+            None => (key.1.clone(), false),
         }
     }
 
-    /// One body's mesh, in a request of its own.
-    fn fetch_one(
-        &mut self,
-        part: &str,
-        label: &str,
-        quality: Option<String>,
-        key: BodyKey,
-        hash: String,
-    ) {
+    /// One request for `asked`, bodies of one part, at
+    /// [`Model::fetch_level`]: coarse first in a large view, finer levels
+    /// following where they show.
+    fn fetch_batch(&mut self, asked: Bodies, why: Try) {
+        let Some(part) = asked.first().map(|(k, _)| k.0.clone()) else {
+            return;
+        };
+        let level = self.model.fetch_level();
+        let mut labels: Vec<String> = asked.iter().map(|(k, _)| self.mesh_label(k).0).collect();
+        let (feature, route) = match asked.as_slice() {
+            [(key, hash)] => (labels.pop(), model::Asked::Mesh(key.clone(), hash.clone())),
+            _ => (None, model::Asked::Meshes(asked.clone())),
+        };
         let req = Request::MeshGet {
-            part: part.to_owned(),
-            feature: Some(label.to_owned()),
-            features: Vec::new(),
-            quality,
+            part,
+            feature,
+            features: labels,
+            quality: (level != self.model.base).then(|| level.as_str().to_owned()),
             transfer: Some(Transfer::Compact),
             rev: self.model_rev(),
             flat: None,
             before: None,
         };
         self.model.mesh_requests += 1;
-        self.send(req, Route::Model(model::Asked::Mesh(key, hash)));
+        if let Some((ticket, token)) = self.send_now(req, Route::Model(route)) {
+            self.meshing.started(ticket, &token, asked, why);
+        }
+    }
+
+    /// Asks again for what stalled requests were cancelled for, but for
+    /// bodies that changed or went meanwhile.
+    pub(super) fn fetch_again(&mut self, requests: Vec<(Bodies, Try)>) {
+        for (mut bodies, why) in requests {
+            bodies.retain(|(k, h)| self.model.asked.get(k) == Some(h));
+            self.fetch_batch(bodies, why);
+        }
+    }
+
+    /// Each of a failed batch's bodies asked for again in a request of
+    /// its own, at the display quality.
+    pub(super) fn fetch_alone(&mut self, asked: Bodies) {
+        for (key, hash) in asked {
+            self.model.asked.insert(key.clone(), hash.clone());
+            self.fetch_batch(vec![(key, hash)], Try::First);
+        }
     }
 
     /// Fetches bodies' meshes at the levels of detail the view wants,

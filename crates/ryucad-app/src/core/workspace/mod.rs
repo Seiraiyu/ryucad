@@ -12,6 +12,7 @@ use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
 use crate::core::measure::{Clearance, Mass, Tool};
 use crate::core::merge::Merge;
+use crate::core::meshing::{Bodies, Meshing, Try};
 use crate::core::model::{BodyKey, Listed, Model, Part};
 use crate::core::params::Params;
 use crate::core::pdm::States;
@@ -360,6 +361,8 @@ pub struct Workspace {
     /// Long requests: the window's own, with their progress and Cancel,
     /// and other participants', from the `progress` topic (design 199).
     pub progress: Progress,
+    /// The display meshes on their way, and what to do when one stalls.
+    pub meshing: Meshing,
     /// The toasts to draw.
     pub toasts: Toasts,
     /// The failure whose error card is open, by its place in `errors`.
@@ -390,6 +393,11 @@ impl Workspace {
     /// starts loading it.
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Workspace> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        Ok(Workspace::over(link, root, daemon, name, wake))
+    }
+
+    /// The window over a `link` already open, loading.
+    fn over(link: Link, root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Workspace {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
         let mut ws = Workspace {
@@ -423,6 +431,7 @@ impl Workspace {
             lost: false,
             lost_why: None,
             progress: Progress::default(),
+            meshing: Meshing::default(),
             toasts: Toasts::default(),
             card: None,
             focused: true,
@@ -435,7 +444,7 @@ impl Workspace {
             tree_rows: Default::default(),
         };
         ws.load();
-        Ok(ws)
+        ws
     }
 
     /// Asks for everything again: on opening, and after `resync`.
@@ -688,7 +697,9 @@ impl Workspace {
             return;
         }
         match gate(self.session.mode, &req) {
-            Gate::Send => self.send_now(req, why),
+            Gate::Send => {
+                self.send_now(req, why);
+            }
             Gate::Propose => {
                 let request = json!({"method": req.method(), "params": req.params()});
                 let rough = proposal.rough;
@@ -721,12 +732,14 @@ impl Workspace {
         crate::core::modes::control(self.session.mode, method)
     }
 
-    fn send_now(&mut self, req: Request, why: Route) {
+    /// Sends `req` as it is. A long request's ticket and the token its
+    /// cancel names.
+    fn send_now(&mut self, req: Request, why: Route) -> Option<(u64, String)> {
         let method = req.method();
         if !ryucad::daemon::LONG.contains(&method.as_str()) {
             let ticket = self.link.send(req);
             self.pending.insert(ticket, why);
-            return;
+            return None;
         }
         // A long request: its progress for the status line, and a token
         // its Cancel names.
@@ -741,6 +754,7 @@ impl Workspace {
         self.progress
             .started(ticket, &token, &method, label, Instant::now());
         self.pending.insert(ticket, why);
+        Some((ticket, token))
     }
 
     /// [`Workspace::send`] on the link's second connection: for requests
@@ -780,13 +794,15 @@ impl Workspace {
     }
 
     /// When something feedback shows is due to change: a long request's
-    /// bar to show, a toast to go, a failed mesh to ask for again.
+    /// bar to show, a toast to go, a failed mesh to ask for again, a mesh
+    /// request to have stalled.
     pub fn feedback_due(&self, now: Instant) -> Option<Duration> {
-        let retry = self.model.mesh_retry_at();
+        let meshes = [self.model.mesh_retry_at(), self.meshing.due()];
+        let meshes = meshes.into_iter().flatten().min();
         [
             self.progress.due(now),
             self.toasts.due(now),
-            retry.map(|at| at.saturating_duration_since(now)),
+            meshes.map(|at| at.saturating_duration_since(now)),
         ]
         .into_iter()
         .flatten()
@@ -926,6 +942,10 @@ impl Workspace {
         let again = self.model.take_mesh_retries(now);
         if !again.is_empty() {
             self.fetch(again);
+        }
+        // One slow body holds back the rest of its batch no longer (#2268).
+        for token in self.meshing.stalled(now) {
+            self.link.cancel(&token);
         }
         self.follow_views();
         // What others show in Measure (35.D).
@@ -1242,12 +1262,20 @@ impl Workspace {
                         self.toasts.note(&format!("{} done", m.label), false, now);
                     }
                 }
-                if let Some(why) = self.pending.remove(&ticket) {
-                    self.answered(why, answer);
+                let why = self.pending.remove(&ticket);
+                let cancelled = matches!(&answer, Err(e) if e.code == Code::Cancelled);
+                match (self.meshing.answered(ticket, cancelled), why) {
+                    (Some(again), _) => self.fetch_again(again),
+                    (None, Some(why)) => self.answered(why, answer),
+                    (None, None) => {}
                 }
+                let slow = self.meshing.take_slow();
+                self.fetch_again(slow.into_iter().map(|b| (vec![b], Try::Slow)).collect());
             }
             Event::Progress { ticket, params } => {
-                self.progress.line(ticket, &params, Instant::now());
+                let now = Instant::now();
+                self.progress.line(ticket, &params, now);
+                self.meshing.line(ticket, &params, now);
             }
             Event::Note { method, params } => self.noted(&method, &params),
             Event::Lost if !self.lost => {
@@ -1255,6 +1283,7 @@ impl Workspace {
                 self.pending.clear();
                 self.stale = Stale::default();
                 self.progress.lost();
+                self.meshing.lost();
                 self.toasts.lost(Instant::now());
                 // Saves that went unanswered can be tried again, and what
                 // was asked for asked again.
