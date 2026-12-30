@@ -67,7 +67,7 @@ fn made(op: BooleanOp, tools: &[Body]) -> (Body, Vec<EdgeId>, merge::Sources, Ve
         .filter(|(ops, _)| ops.iter().any(|op| of.contains(op)))
         .map(|(_, s)| s)
         .collect();
-    let marked = watched_edges(&table, &sources, m);
+    let marked = edges_from(&sources, |g| table.watched(g, m));
     (body, marked, sources, missed)
 }
 

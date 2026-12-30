@@ -12,7 +12,7 @@
 use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -196,6 +196,72 @@ fn a_cut_whose_faces_would_cross_is_refused() {
         [6.4e-3, -1.6e-4, 0.012 - 5e-8],
     );
     uncertain(cut(BooleanOp::Unite, pose), "steeper");
+}
+
+/// The same from curves the samples all found, so that nothing marks the
+/// cut (#2353): the unite's flat face crosses itself, and measures, meshes
+/// or cuts wrongly after.
+#[test]
+fn an_outline_crossing_itself_is_refused_in_any_cone_cut() {
+    for e in [2e-8, 5e-8] {
+        let size = [3e-3, 1e-3, 0.028];
+        let pose = ([0.01, 0.1], size, [3e-3, -3.5e-4, 0.042 - e]);
+        uncertain(cut(BooleanOp::Unite, pose), &format!("{e:e}"));
+    }
+}
+
+/// A post whose lid's edge touches a cone's side: the side's curve is
+/// tangent to that edge where they share a vertex, and nothing crosses.
+/// (The cone less the post is refused: it touches itself there.)
+#[test]
+fn edges_tangent_at_a_vertex_are_not_crossed() {
+    let (solid, inside) = cone(0.01, 0.01);
+    for ([w, d, l], [x, y, z]) in [
+        ([1e-3, 3e-3, 2e-3], [1e-3, -1.5e-3, 6e-3]),
+        ([1e-3, 3e-3, 3.2e-3], [1e-3, -1.5e-3, 4.8e-3]),
+        ([2e-3, 2e-3, 2e-3], [0.0, -1e-3, 6e-3]),
+    ] {
+        let place = at(x, y, z);
+        let both = shared(&inside, [w, d, l], &place);
+        let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+        let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+        let joined = volume(&run(BooleanOp::Unite, &solid, &tool).unwrap());
+        let whole = volume(&solid);
+        assert!((kept / both - 1.0).abs() < 1e-3, "{kept:e} {both:e}");
+        let sum = whole + w * d * l;
+        assert!(
+            (joined + kept - sum).abs() <= 1e-8 * sum,
+            "{joined:e} {kept:e}"
+        );
+    }
+}
+
+/// A box's side leaning along a flat cone's own, 0.87 um off its axis: the
+/// section leaves the box's corner beside its edge, and turns across it
+/// under a nanometre off before they part. The edges are together within
+/// tolerance all that way, so no curve was missed and nothing crosses.
+#[test]
+fn a_turn_within_tolerance_is_kept_where_no_curve_was_missed() {
+    let (r, h) = (6.95e-3, 9.25e-4);
+    let solid = cone(r, h).0;
+    let [w, d, l] = [4.8e-3, 2.84e-3, 2e-3];
+    let turned = Rigid::rotation(UnitVector3::Z, core::f64::consts::FRAC_PI_2);
+    let place = at(8.7e-7, 0.0, 0.0)
+        .then_after(&turned)
+        .then_after(&Rigid::rotation(UnitVector3::Y, math::atan2(r, h)))
+        .then_after(&at(0.0, 0.0, -1.3e-3));
+    let place = at(0.0, 0.0, h).then_after(&place);
+    let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+    let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+    let joined = volume(&run(BooleanOp::Unite, &solid, &tool).unwrap());
+    let sum = volume(&solid) + w * d * l;
+    // `shared`'s lines run along the cone here: its grid is too coarse, and
+    // this is what 800 by 800 of them come to.
+    assert!((kept / 4.0833e-9 - 1.0).abs() < 1e-3, "{kept:e}");
+    assert!(
+        (joined + kept - sum).abs() <= 1e-6 * sum,
+        "{joined:e} {kept:e} {sum:e}"
+    );
 }
 
 /// A box's floor or lid a nanometre to a micrometre off the height a side's
