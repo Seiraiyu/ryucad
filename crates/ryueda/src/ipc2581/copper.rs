@@ -396,7 +396,8 @@ fn touching_nets(
 /// Vias from via pads and their holes, and the board's holes (Task 17):
 /// each `VIA` set's pads at one place (and Zuken's placed pad stacks with
 /// a hole at no pin) one via, its copper from its top pad, its drill the
-/// hole there, its span its pads' first and last layers. A via the file
+/// hole there of its own net (#2381), its span its pads' first and last
+/// layers. A via the file
 /// leaves on no net takes the net whose copper touches its pad when
 /// exactly one net's does, counted in one `import_via_net_inferred` note
 /// (#1520); otherwise it is left out. A non-plated hole at no pin and no
@@ -416,9 +417,10 @@ pub fn vias(
     let mut left = Left::default();
     // (net, place) → each pad's layer rank and width.
     let mut found: BTreeMap<(String, Point), Vec<ViaPad>> = BTreeMap::new();
-    // Each drill's own span, by its hole's place: its drill layer's, or
-    // a placed stack's.
-    let mut spans: BTreeMap<Point, (usize, usize)> = BTreeMap::new();
+    // Each drill's own span, by its hole's net and place (two nets' blind
+    // vias stack at one place, #2381): its drill layer's, or a placed
+    // stack's.
+    let mut spans: BTreeMap<(&str, Point), (usize, usize)> = BTreeMap::new();
     let span_of = |from: &Option<String>, to: &Option<String>| {
         let r = |l: &Option<String>| l.as_deref().and_then(|l| rank(layers, l));
         let (a, b) = (r(from)?, r(to)?);
@@ -434,7 +436,7 @@ pub fn vias(
         for f in doc.step.features.iter().filter(|f| f.layer == l.name) {
             for s in &f.sets {
                 for h in &s.holes {
-                    spans.insert(h.at, span);
+                    spans.insert((s.net.as_deref().unwrap_or(""), h.at), span);
                 }
             }
         }
@@ -443,7 +445,7 @@ pub fn vias(
         if let (Some(h), Some((from, to))) = (&st.hole, &st.span)
             && let Some(span) = span_of(from, to)
         {
-            spans.insert(h.at, span);
+            spans.insert((st.net.as_deref().unwrap_or(""), h.at), span);
         }
     }
     for f in &doc.step.features {
@@ -513,7 +515,7 @@ pub fn vias(
         .iter()
         .filter(|((net, _), _)| net.is_empty())
         .filter_map(|((_, at), pads)| {
-            let drill = holes.list[holes.index_at(*at, "")?].1;
+            let drill = holes.list[holes.index_on(*at, "")?].1;
             let d = pads.iter().find_map(|p| p.1).unwrap_or(drill).max(drill);
             Some((*at, d / 2))
         })
@@ -522,7 +524,7 @@ pub fn vias(
     let mut inferred = 0usize;
     for ((net, at), mut pads) in found {
         pads.sort();
-        let Some(i) = holes.index_at(at, "") else {
+        let Some(i) = holes.index_on(at, &net) else {
             left.add("via_without_drill");
             continue;
         };
@@ -553,7 +555,7 @@ pub fn vias(
         let drill = holes.list[i].1;
         let diameter = pads.iter().find_map(|p| p.1).unwrap_or(drill).max(drill);
         let (mut from, mut to) = (pads[0].0, pads[pads.len() - 1].0);
-        if let Some(&(a, z)) = spans.get(&holes.list[i].0) {
+        if let Some(&(a, z)) = spans.get(&(holes.net(i), holes.list[i].0)) {
             (from, to) = (from.min(a), to.max(z));
         }
         if from == to {
@@ -1084,6 +1086,94 @@ mod tests {
             )),
             "{spans:?}"
         );
+    }
+
+    /// #2381: a four-layer board with a blind via of net A on L3 to L4
+    /// and one of net B on L1 to L2 stacked at (1, 1), each with its own
+    /// drill size, drawn as placed pad stacks (Zuken's way) or as sets
+    /// with drill layers (Allegro's), either via first.
+    fn stacked_board(sets: bool, a_first: bool) -> String {
+        let via = |net: &str, from: &str, to: &str, d: &str| {
+            let pad = |l: &str| {
+                format!(
+                    r#"<LayerFeature layerRef="{l}"><Set net="{net}" padUsage="VIA"><Pad padstackDefRef="V"><Location x="1" y="1"/><StandardPrimitiveRef id="C"/></Pad></Set></LayerFeature>"#
+                )
+            };
+            if sets {
+                format!(
+                    r#"{}{}<LayerFeature layerRef="D_{from}_{to}"><Set net="{net}"><Hole name="H" diameter="{d}" platingStatus="VIA" x="1" y="1"/></Set></LayerFeature>"#,
+                    pad(from),
+                    pad(to)
+                )
+            } else {
+                let pad = |l: &str| {
+                    format!(
+                        r#"<LayerPad layerRef="{l}"><Location x="1" y="1"/><StandardPrimitiveRef id="C"/></LayerPad>"#
+                    )
+                };
+                format!(
+                    r#"<PadStack net="{net}"><LayerHole x="1" y="1" name="H" diameter="{d}" platingStatus="PLATED"><Span fromLayer="{from}" toLayer="{to}"/></LayerHole>{}{}</PadStack>"#,
+                    pad(from),
+                    pad(to)
+                )
+            }
+        };
+        let mut vias = [via("A", "L3", "L4", "0.2"), via("B", "L1", "L2", "0.1")];
+        if !a_first {
+            vias.reverse();
+        }
+        let copper: String = (1..=4)
+            .map(|k| format!(r#"<Layer name="L{k}" layerFunction="CONDUCTOR" side="INTERNAL" polarity="POSITIVE"/>"#))
+            .collect();
+        let drills: String = [("L1", "L2"), ("L3", "L4")]
+            .map(|(a, b)| format!(r#"<Layer name="D_{a}_{b}" layerFunction="DRILL" side="ALL" polarity="POSITIVE"><Span fromLayer="{a}" toLayer="{b}"/></Layer>"#))
+            .concat();
+        format!(
+            r#"<IPC-2581 revision="C" xmlns="http://webstds.ipc.org/2581"><Content roleRef="Owner"><DictionaryStandard units="MILLIMETER"><EntryStandard id="C"><Circle diameter="0.35"/></EntryStandard></DictionaryStandard></Content><Ecad name="e"><CadHeader units="MILLIMETER"/><CadData>{copper}{drills}<Step name="s"><LogicalNet name="A"><PinRef pin="1" componentRef="U1"/></LogicalNet><LogicalNet name="B"><PinRef pin="2" componentRef="U1"/></LogicalNet>{}</Step></CadData></Ecad></IPC-2581>"#,
+            vias.concat()
+        )
+    }
+
+    #[test]
+    fn stacked_vias_of_two_nets_keep_their_own_spans_and_drills() {
+        for (sets, a_first) in [(false, true), (false, false), (true, true), (true, false)] {
+            let doc = parse(&stacked_board(sets, a_first)).unwrap();
+            let layers = super::super::board::layers(&doc, "b.xml", &mut Vec::new()).unwrap();
+            let occ = BTreeMap::from([("U1".to_owned(), vec![Key::new("component", "u1")])]);
+            let refs = net_refs(&doc, &occ, &BTreeSet::new());
+            let (mut b, mut notes) = (empty(), Vec::new());
+            vias(
+                &doc,
+                &layers,
+                &refs,
+                &BTreeSet::new(),
+                &mut b,
+                "b.xml",
+                &mut notes,
+            );
+            let mut got: Vec<_> = b
+                .vias
+                .values()
+                .map(|(net, v)| {
+                    let NetRef::Pad(_, pin) = net else {
+                        panic!("{net:?}")
+                    };
+                    (pin.as_str(), v.from, v.to, v.drill_nm)
+                })
+                .collect();
+            got.sort_by_key(|v| v.0);
+            let inner = |k| Some(CopperLayer::Inner(k));
+            assert_eq!(
+                got,
+                [
+                    ("1", inner(2), Some(CopperLayer::Bottom), 200_000),
+                    ("2", Some(CopperLayer::Top), inner(1), 100_000),
+                ],
+                "sets {sets}, A first {a_first}"
+            );
+            // Neither drill is said to be left out.
+            assert!(notes.is_empty(), "{notes:?}");
+        }
     }
 
     #[test]
