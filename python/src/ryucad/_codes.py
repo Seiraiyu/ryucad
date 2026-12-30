@@ -390,6 +390,7 @@ class Code(str, Enum):
     DWG_STACKUP_MISSING = "dwg_stackup_missing"
     DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
     DWG_BOM_MISSING = "dwg_bom_missing"
+    DWG_PART_NUMBER_MISSING = "dwg_part_number_missing"
     DWG_FIELD_MISSING = "dwg_field_missing"
     PCB_DECAP_FAR = "pcb_decap_far"
     PCB_IDIOM_APART = "pcb_idiom_apart"
@@ -1177,6 +1178,7 @@ EXIT: dict[Code, int] = {
     Code.DWG_STACKUP_MISSING: 1,
     Code.DWG_BOTTOM_VIEW_MISSING: 1,
     Code.DWG_BOM_MISSING: 1,
+    Code.DWG_PART_NUMBER_MISSING: 1,
     Code.DWG_FIELD_MISSING: 1,
     Code.PCB_DECAP_FAR: 1,
     Code.PCB_IDIOM_APART: 1,

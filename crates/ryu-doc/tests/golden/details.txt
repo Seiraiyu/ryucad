@@ -696,6 +696,15 @@ dwg_bom_missing exit 1 "Dwg BOM missing"
   points num What the finding takes from its sheet's score.
   fixes arr Op batches for `board document edit` that each fix it.
 
+dwg_part_number_missing exit 1 "Dwg part number missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  parts arr Every fitted part with no part number, by designator.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Empty: only the designer knows the number.
+
 dwg_field_missing exit 1 "Dwg field missing"
   board str The board the document is of.
   document str The board document.

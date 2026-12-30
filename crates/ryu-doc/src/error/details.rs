@@ -841,6 +841,15 @@ details! {
         key("points", Num, "What the finding takes from its sheet's score."),
         key("fixes", Arr, "Op batches for `board document edit` that each fix it."),
     ],
+    DwgPartNumberMissing => [
+        key("board", Str, "The board the document is of."),
+        key("document", Str, "The board document."),
+        key("sheet", Str, "The sheet, by key."),
+        key("parts", Arr, "Every fitted part with no part number, by designator."),
+        key("lint", Bool, "Always true: a drawing lint finding."),
+        key("points", Num, "What the finding takes from its sheet's score."),
+        key("fixes", Arr, "Empty: only the designer knows the number."),
+    ],
     DwgFieldMissing => [
         key("board", Str, "The board the document is of."),
         key("document", Str, "The board document."),

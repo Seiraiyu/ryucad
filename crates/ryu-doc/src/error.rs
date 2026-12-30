@@ -1159,6 +1159,9 @@ pub enum Code {
     DwgBottomViewMissing,
     /// Board drawing lint: an assembly document with no BOM table.
     DwgBomMissing,
+    /// Board drawing lint: an assembly document whose BOM table has parts
+    /// with no part number.
+    DwgPartNumberMissing,
     /// Board drawing lint: a note's `{field}` the document doesn't fill.
     DwgFieldMissing,
     /// Board lint (ryueda 16.H, a warning): A decoupling capacitor's loop to the pin it serves past its lint limit.
@@ -2822,6 +2825,7 @@ impl Code {
         Code::DwgStackupMissing,
         Code::DwgBottomViewMissing,
         Code::DwgBomMissing,
+        Code::DwgPartNumberMissing,
         Code::DwgFieldMissing,
         Code::PcbDecapFar,
         Code::PcbIdiomApart,
@@ -4296,6 +4300,7 @@ mod tests {
             (Code::DwgStackupMissing, "dwg_stackup_missing"),
             (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
             (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgPartNumberMissing, "dwg_part_number_missing"),
             (Code::DwgFieldMissing, "dwg_field_missing"),
         ] {
             assert_eq!(json!(c), json!(name));
