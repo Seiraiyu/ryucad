@@ -12,7 +12,7 @@
 use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -234,6 +234,34 @@ fn edges_tangent_at_a_vertex_are_not_crossed() {
             "{joined:e} {kept:e}"
         );
     }
+}
+
+/// A box's side leaning along a flat cone's own, 0.87 um off its axis: the
+/// section leaves the box's corner beside its edge, and turns across it
+/// under a nanometre off before they part. The edges are together within
+/// tolerance all that way, so no curve was missed and nothing crosses.
+#[test]
+fn a_turn_within_tolerance_is_kept_where_no_curve_was_missed() {
+    let (r, h) = (6.95e-3, 9.25e-4);
+    let solid = cone(r, h).0;
+    let [w, d, l] = [4.8e-3, 2.84e-3, 2e-3];
+    let turned = Rigid::rotation(UnitVector3::Z, core::f64::consts::FRAC_PI_2);
+    let place = at(8.7e-7, 0.0, 0.0)
+        .then_after(&turned)
+        .then_after(&Rigid::rotation(UnitVector3::Y, math::atan2(r, h)))
+        .then_after(&at(0.0, 0.0, -1.3e-3));
+    let place = at(0.0, 0.0, h).then_after(&place);
+    let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+    let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+    let joined = volume(&run(BooleanOp::Unite, &solid, &tool).unwrap());
+    let sum = volume(&solid) + w * d * l;
+    // `shared`'s lines run along the cone here: its grid is too coarse, and
+    // this is what 800 by 800 of them come to.
+    assert!((kept / 4.0833e-9 - 1.0).abs() < 1e-3, "{kept:e}");
+    assert!(
+        (joined + kept - sum).abs() <= 1e-6 * sum,
+        "{joined:e} {kept:e} {sum:e}"
+    );
 }
 
 /// A box's floor or lid a nanometre to a micrometre off the height a side's

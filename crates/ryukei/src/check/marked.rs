@@ -58,7 +58,7 @@ pub(crate) fn first_fault_beside(
         .map(|&(_, j)| faces[j])
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    if let Some(at) = first_crossed(body, &flat, m) {
+    if let Some(at) = first_crossed(body, &flat, true, m) {
         return Some(at);
     }
     let index = |f: FaceId| faces.binary_search(&f).ok();
@@ -98,8 +98,8 @@ pub(crate) fn first_fault_beside(
 }
 
 /// The first flat face with an edge in `edges` whose outline meets itself
-/// off its edges' shared vertices ([`outline_crosses`]), and the face over
-/// the edge it meets at.
+/// off its edges' shared vertices ([`outline_crosses`], pinches let be),
+/// and the face over the edge it meets at.
 pub(crate) fn first_outline_fault(
     body: &Body,
     edges: &[EdgeId],
@@ -110,14 +110,21 @@ pub(crate) fn first_outline_fault(
         .flat_map(|&e| faces_of(body, e))
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    first_crossed(body, &flat, m)
+    first_crossed(body, &flat, false, m)
 }
 
 /// The first of the flat faces `flat` whose outline crosses itself.
-fn first_crossed(body: &Body, flat: &BTreeSet<FaceId>, m: &Meter) -> Option<(FaceId, FaceId)> {
+fn first_crossed(
+    body: &Body,
+    flat: &BTreeSet<FaceId>,
+    pinches: bool,
+    m: &Meter,
+) -> Option<(FaceId, FaceId)> {
     let flat: Vec<FaceId> = flat.iter().copied().collect();
     let (f, e) = m
-        .par_map(&flat, |m, &f| outline_crosses(body, f, m).map(|e| (f, e)))
+        .par_map(&flat, |m, &f| {
+            outline_crosses(body, f, pinches, m).map(|e| (f, e))
+        })
         .into_iter()
         .flatten()
         .next()?;
@@ -195,7 +202,9 @@ impl Side {
 /// come back to touch are not, however little they part (an arc tangent to
 /// a side a micrometre from their corner): the piece of the face between
 /// is pinched off, and no mesh finer or coarser than it can be sure of it.
-pub(crate) fn outline_crosses(body: &Body, f: FaceId, m: &Meter) -> Option<EdgeId> {
+/// `pinches` asks for that too: without it, edges within their tolerances
+/// of each other all the way from the vertex are sound however they turn.
+pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) -> Option<EdgeId> {
     let surface = &body.surfaces[body.faces[f].surface];
     let fins: Vec<_> = body.face_loops(f).flat_map(|l| body.loop_fins(l)).collect();
     let mut sides = Vec::with_capacity(fins.len());
@@ -224,13 +233,13 @@ pub(crate) fn outline_crosses(body: &Body, f: FaceId, m: &Meter) -> Option<EdgeI
         .self_pairs()
         .into_iter()
         .map(|(i, j)| (&sides[i], &sides[j]))
-        .find(|(a, b)| a.edge != b.edge && sides_cross(body, f, a, b, m))
+        .find(|(a, b)| a.edge != b.edge && sides_cross(body, f, (a, b), pinches, m))
         .map(|(_, b)| b.edge)
 }
 
 /// Whether two edges of the flat face `f` meet off the vertices they
 /// share: see [`outline_crosses`].
-fn sides_cross(body: &Body, f: FaceId, a: &Side, b: &Side, m: &Meter) -> bool {
+fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m: &Meter) -> bool {
     let (x, y) = (&body.edges[a.edge], &body.edges[b.edge]);
     let mut shared: Vec<VertexId> = [x.start, x.end]
         .into_iter()
@@ -238,12 +247,12 @@ fn sides_cross(body: &Body, f: FaceId, a: &Side, b: &Side, m: &Meter) -> bool {
         .collect();
     shared.dedup();
     let tol = x.tolerance.get().max(y.tolerance.get());
-    if shared.iter().any(|&v| pinched(body, v, a, b, tol)) {
+    if pinches && shared.iter().any(|&v| pinched(body, v, a, b, tol)) {
         return true;
     }
     let meets = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m).or_else(|| {
         // Edges tangent where they leave a vertex they share are too close
-        // there to be told: `pinched` has settled that stretch, and the
+        // there to be told: that stretch is `pinched`'s to settle, and the
         // rest of `a`, from where they have parted, is met alone.
         let rest = shared.iter().fold(a.range, |r, &v| {
             let start = usize::from(x.start != v);
@@ -282,7 +291,7 @@ fn sides_cross(body: &Body, f: FaceId, a: &Side, b: &Side, m: &Meter) -> bool {
     // between two parameters of `a`.
     let turns = |t0: f64, t1: f64| {
         let (s0, s1) = (sine(a, b, t0, 1.0), sine(a, b, t1, 1.0));
-        s0 * s1 < 0.0 && s0.abs().min(s1.abs()) > TURN
+        pinches && s0 * s1 < 0.0 && s0.abs().min(s1.abs()) > TURN
     };
     let other = &body.curves[y.curve];
     meets.into_iter().any(|meet| match meet {
