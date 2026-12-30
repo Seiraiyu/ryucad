@@ -27,7 +27,7 @@ use super::names::{self, Names};
 use super::pcurves::{self, MaybePcurves};
 use super::{Loop, Shape, Shell, Use, build, orient, pieces, unseam, validate};
 use crate::check::check_topology;
-use crate::geom::Curve;
+use crate::geom::{Curve, NurbsSurface, Surface};
 use crate::name::Derive;
 use crate::name::{Name, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, TOLERANCE_CAP};
@@ -332,9 +332,9 @@ fn tolerate(s: &mut Shape, cap: f64, m: &Meter) {
         let at = params(curve, e.interval);
         edge_faces[g]
             .iter()
-            .map(|&k| {
-                let surface = &shape.surfaces[shape.faces[k].surface];
-                worst(&at, false, |t| surface.distance(curve.point(t)))
+            .map(|&k| match &shape.surfaces[shape.faces[k].surface] {
+                Surface::Nurbs(n) => spline_gap(n, curve, &at, m),
+                surface => worst(&at, false, |t| surface.distance(curve.point(t))),
             })
             .fold(0.0, f64::max)
     });
@@ -408,6 +408,11 @@ fn params(curve: &Curve, [t0, t1]: [f64; 2]) -> Vec<(f64, bool)> {
 /// wherever its maximum lies).
 fn worst(at: &[(f64, bool)], always: bool, gap: impl Fn(f64) -> f64) -> f64 {
     let gaps: Vec<f64> = at.iter().map(|&(t, _)| gap(t)).collect();
+    worst_of(at, gaps, always, gap)
+}
+
+/// [`worst`], given the gaps at `at`.
+fn worst_of(at: &[(f64, bool)], gaps: Vec<f64>, always: bool, gap: impl Fn(f64) -> f64) -> f64 {
     let Some((i, &most)) = gaps
         .iter()
         .enumerate()
@@ -418,8 +423,13 @@ fn worst(at: &[(f64, bool)], always: bool, gap: impl Fn(f64) -> f64) -> f64 {
     if !(always || at[i].1) {
         return most;
     }
-    let (mut a, mut b) = (at[i.saturating_sub(1)].0, at[(i + 1).min(at.len() - 1)].0);
-    let mut best = most;
+    let ends = [at[i.saturating_sub(1)].0, at[(i + 1).min(at.len() - 1)].0];
+    refined(ends, most, gap)
+}
+
+/// The largest of `gap` a golden-section search between `a` and `b`
+/// finds, at least `best`.
+fn refined([mut a, mut b]: [f64; 2], mut best: f64, gap: impl Fn(f64) -> f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_894_8;
     let (mut c, mut d) = (b - PHI * (b - a), a + PHI * (b - a));
     let (mut gc, mut gd) = (gap(c), gap(d));
@@ -440,6 +450,56 @@ fn worst(at: &[(f64, bool)], always: bool, gap: impl Fn(f64) -> f64) -> f64 {
         }
     }
     best.max(gc).max(gd)
+}
+
+/// [`worst`] of an edge's gap from a spline surface, or where the edge
+/// strays from it farther than the tolerance that gives between two of
+/// the samples, inside a knot span of the surface neither of them lies
+/// in, the largest found there (#2405: a file's edge on a face whose
+/// spans near its border are shorter than the samples' spacing; #795 is
+/// the same of the edge's own spans). An edge no such span takes past its
+/// tolerance has the gap it had.
+fn spline_gap(n: &NurbsSurface, curve: &Curve, at: &[(f64, bool)], m: &Meter) -> f64 {
+    let feet: Vec<_> = at.iter().map(|&(t, _)| n.project(curve.point(t))).collect();
+    let gap = |t: f64| n.project(curve.point(t)).distance;
+    let base = worst_of(at, feet.iter().map(|f| f.distance).collect(), false, gap);
+    let mut most = base;
+    let mut inside: Vec<f64> = Vec::new();
+    for (w, f) in at.windows(2).zip(feet.windows(2)) {
+        inside.clear();
+        for (k, knots) in n.knots().iter().enumerate() {
+            let x = |i: usize| [f[i].param.0, f[i].param.1][k];
+            let (a, b) = (x(0), x(1));
+            let (lo, hi) = (a.min(b), a.max(b));
+            let knots = knots.knots();
+            // Across a seam, or beside a collapsed row, the two feet's
+            // parameters jump: what lies between them isn't the edge's.
+            if hi - lo > 0.5 * (knots[knots.len() - 1] - knots[0]) {
+                continue;
+            }
+            let from = knots.partition_point(|&t| t <= lo);
+            let to = knots.partition_point(|&t| t < hi);
+            for s in knots[from..to.max(from)].windows(2) {
+                let mid = 0.5 * (s[0] + s[1]);
+                inside.push(w[0].0 + (w[1].0 - w[0].0) * ((mid - a) / (b - a)));
+            }
+        }
+        inside.sort_by(f64::total_cmp);
+        inside.dedup();
+        // A span's middle projected.
+        let _ = m.charge(inside.len() as u64);
+        for i in 0..inside.len() {
+            let t = inside[i];
+            let d = gap(t);
+            if d <= most.max(base * UNSAMPLED) {
+                continue;
+            }
+            let lo = if i == 0 { w[0].0 } else { inside[i - 1] };
+            let hi = inside.get(i + 1).copied().unwrap_or(w[1].0);
+            most = refined([lo, hi], d, gap);
+        }
+    }
+    most
 }
 
 /// Every edge's tolerance grown where one of its pcurves' images lies

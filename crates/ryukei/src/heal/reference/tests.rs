@@ -623,3 +623,63 @@ fn a_file_pcurve_straying_between_samples_is_covered() {
         s.edges[0].tolerance
     );
 }
+
+/// #2405: a straight edge on a spline face everywhere but inside one knot
+/// span of the face, shorter than the samples' spacing and between two of
+/// them, where the face dips a micrometre. The 33 even samples all lie on the face; the tolerance is to cover the
+/// stray, as the mesher's samples there find it. The edge runs either way
+/// along the face.
+#[test]
+fn a_stray_inside_a_short_span_of_the_face_is_covered() {
+    use crate::geom::{Curve, KnotVector, Line, NurbsSurface, Point3, Surface, Vector3};
+    let (l, h) = (0.01, 1e-6);
+    // Spans of 1/32 but for one between the samples at 30/32 and 31/32,
+    // and rows of the surface across it lifted to h.
+    let mut knots: Vec<f64> = (0..=30).map(|i| i as f64 / 32.0).collect();
+    knots.extend([30.2, 30.4, 30.6, 30.8, 31.0, 32.0].map(|x| x / 32.0));
+    let up = [30.4 / 32.0, 30.6 / 32.0];
+    let mut points = Vec::new();
+    for &u in &knots {
+        for y in [-1e-3, 1e-3] {
+            points.push(Point3::new(l * u, y, if up.contains(&u) { h } else { 0.0 }));
+        }
+    }
+    let mut mults = vec![1; knots.len()];
+    mults[0] = 2;
+    *mults.last_mut().unwrap() = 2;
+    let surface = Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new(
+            [
+                KnotVector::clamped(1, &knots, &mults).unwrap(),
+                KnotVector::clamped(1, &[0.0, 1.0], &[2, 2]).unwrap(),
+            ],
+            points,
+            None,
+        )
+        .unwrap(),
+    ));
+    for back in [false, true] {
+        let (from, to) = if back { (l, 0.0) } else { (0.0, l) };
+        let line = Line::new(
+            Point3::new(from, 0.0, 0.0),
+            Vector3::new((to - from).signum(), 0.0, 0.0),
+        )
+        .unwrap();
+        let mut s = one_edge_face(surface.clone(), Curve::Line(line), None);
+        s.edges[0].interval = [0.0, l];
+        s.vertices[1].point = Point3::new(to, 0.0, 0.0);
+        let work = Work::unlimited();
+        crate::work::run(&work, |m| {
+            tolerate(&mut s, 1e-4, m);
+            Ok(())
+        })
+        .unwrap();
+        let gap = sampled_gap(&s, 0, 0, None);
+        assert!(gap >= h * 0.99, "{gap}");
+        let tolerance = s.edges[0].tolerance;
+        assert!(
+            tolerance >= gap && tolerance <= 2.0 * gap,
+            "back {back}: tolerance {tolerance}, gap {gap}"
+        );
+    }
+}
