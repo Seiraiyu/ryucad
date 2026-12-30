@@ -242,6 +242,9 @@ pub(crate) fn rebuild(
         text.push_str(&object_text(&report, occurrences));
     }
     text.push(']');
+    // The first placed part's failure, for the message: people read that
+    // before the details.
+    let mut first = None;
     // One assembly's rebuild takes in what fails in every part and assembly
     // it places, at any depth (#158, #2294), as `placed`: each one that
     // fails, once, with its failing features. The whole project's lists
@@ -259,6 +262,9 @@ pub(crate) fn rebuild(
                 })
                 .collect();
             failed += features.len();
+            if first.is_none() {
+                first = failing.first().map(|(fid, _)| format!("{id}/{fid}"));
+            }
             placed.push(json!({"part": id, "revision": p.revision,
                                "failed": features.len(), "features": features}));
         }
@@ -277,10 +283,17 @@ pub(crate) fn rebuild(
     }
     text.push('}');
     if failed > 0 {
+        let mut message = format!("{failed} feature(s) failed to rebuild");
+        if let Some(first) = first {
+            message += &format!(": {first} in a part it places");
+            if failed > 1 {
+                message += &format!(", and {} more", failed - 1);
+            }
+        }
         // Every feature's status still reaches the agent, in the details.
         return Ok(Answer::raw(Raw::Error {
             code: Code::RebuildFailed,
-            message: format!("{failed} feature(s) failed to rebuild"),
+            message,
             details: text,
         }));
     }

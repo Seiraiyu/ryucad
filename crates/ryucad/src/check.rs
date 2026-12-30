@@ -1554,6 +1554,18 @@ mod tests {
             let e = call(s, "rebuild", json!({"part": part})).unwrap_err();
             assert_eq!(e.code, Code::RebuildFailed, "{e:?}");
             assert_eq!(e.details["parts"][0]["failed"], 0, "{e:?}");
+            // The message names the first, and counts the rest.
+            let n = checked.len();
+            let text = |v: &Value| v.as_str().unwrap().to_owned();
+            let (p, f) = (text(&checked[0][0]), text(&checked[0][1]));
+            let more = match n {
+                1 => String::new(),
+                _ => format!(", and {} more", n - 1),
+            };
+            assert_eq!(
+                e.message,
+                format!("{n} feature(s) failed to rebuild: {p}/{f} in a part it places{more}")
+            );
             let mut rebuilt = Vec::new();
             for p in e.details["placed"].as_array().unwrap() {
                 let features = p["features"].as_array().unwrap();
@@ -1606,6 +1618,16 @@ mod tests {
                 clean(&mut s, part);
             }
         }
+        // Two parts fail: the first is named, the other counted.
+        std::fs::write(&file, "{").unwrap();
+        let bolt = root.join("parts/bolt/features");
+        let shank = std::fs::read_dir(&bolt).unwrap().next().unwrap().unwrap();
+        let kept = std::fs::read(shank.path()).unwrap();
+        std::fs::write(shank.path(), "{").unwrap();
+        s.reload().unwrap();
+        assert_eq!(fails(&mut s, "frame").len(), 2);
+        std::fs::write(&file, &good).unwrap();
+        std::fs::write(shank.path(), kept).unwrap();
         // A placed part fails because a part it inserts can't be read.
         std::fs::write(root.join("parts/bolt/part.json"), "{").unwrap();
         s.reload().unwrap();
