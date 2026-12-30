@@ -7,7 +7,7 @@ use crate::core::cube::{Cube, Hit as CubeHit};
 use crate::core::glass::Glass;
 use crate::core::model::BodyKey;
 use crate::core::nav::{Buttons, Gesture, Modifiers, Nav, Projector};
-use crate::core::pick::{Hit, Picker, Place};
+use crate::core::pick::{Drawn, Hit, Picker, Place};
 use crate::core::workspace::Workspace;
 use crate::ui::icon::Icon;
 use crate::ui::scene::{self, DrawList, PaintedBodies, PaintedFace, Scene, linear};
@@ -281,12 +281,11 @@ fn frame_mesh(
 
 /// The first framing of a model as it loads (#2465): each frame does at
 /// most [`LANDING_WORK`] of it on the window's own thread, as the workers
-/// may be waiting for a core the daemon's meshing has. It takes the bodies
-/// drawn, frames them over as many frames as they need, moves the camera
-/// once, then takes those drawn since. So each move is to a view of all
-/// that was drawn at some moment, never of the part of it framed so far.
+/// may be waiting for a core the daemon's meshing has. It goes in rounds
+/// ([`Round`]), each over the bodies drawn, and moves the camera once a
+/// round ends: always to a view of all that was drawn, never of part.
 struct Landing {
-    /// The picker whose bodies `todo` was worked out from.
+    /// The picker whose bodies the round is over, or was.
     picker: u64,
     /// The camera it began from: every fit starts there, so the last one
     /// doesn't depend on how many came before it.
@@ -294,11 +293,11 @@ struct Landing {
     /// The camera it last left: any other is someone else's, and the
     /// framing begins again from that.
     left: Camera,
-    /// The bodies framed so far, and the points that frame them together.
-    placed: std::collections::HashSet<PlacedKey>,
-    points: Vec<[f64; 3]>,
-    /// Those of `picker`'s bodies not framed yet, in the model's order.
-    todo: std::collections::VecDeque<(FramerKey, Arc<WireBody>, crate::core::model::Pose)>,
+    round: Option<Round>,
+    /// Rounds begun and not ended since one ended: the picker changed
+    /// under them. Each doubles what a frame may do, so one ends however
+    /// often bodies come.
+    cut: u32,
     /// The camera moved since the session last heard of it.
     unshared: bool,
 }
@@ -309,101 +308,267 @@ impl Landing {
             picker: 0,
             from: from.clone(),
             left: from.clone(),
-            placed: Default::default(),
-            points: Vec::new(),
-            todo: Default::default(),
+            round: None,
+            cut: 0,
             unshared: false,
         }
     }
+}
 
-    /// The direction it frames for, unit back (towards the eye) and up.
-    fn toward(&self) -> ([f64; 3], [f64; 3]) {
-        (
-            unit(sub(self.from.eye, self.from.target)),
-            unit(self.from.up),
-        )
+/// One framing of every body drawn, a few in each frame. First the bodies
+/// that reach furthest each way are found by their boxes and framed. Then
+/// every other body whose box lies within what those reach is left out:
+/// it can't change the view. The rest, few in a large model, are framed.
+struct Round {
+    /// Unit back (towards the eye) and up, as the camera looks.
+    back: [f64; 3],
+    up: [f64; 3],
+    /// The bodies looked at so far, in this pass over them.
+    next: usize,
+    /// In the first pass, the furthest body along each of [`Round::ways`].
+    ways: [[f64; 3]; WAYS],
+    furthest: [(f64, usize); WAYS],
+    /// In the second, what the furthest bodies reach.
+    reach: Option<Reach>,
+    /// Bodies to frame next, and their meshes' points: framed together, so
+    /// the outcome doesn't depend on where a frame ended.
+    chosen: (Vec<usize>, usize),
+    /// The points that frame the bodies framed so far.
+    points: Vec<[f64; 3]>,
+    /// How many bodies it framed.
+    framed: usize,
+    /// The meshes it framed: the others it keeps no points of.
+    used: std::collections::HashSet<FramerKey>,
+}
+
+/// Eight ways about each of the two planes the eye's distance is set in
+/// (six shared, or opposite, are counted twice), and both ways along the
+/// model's axes.
+const WAYS: usize = 22;
+
+/// Corners kept of the outline of what is framed, in each plane.
+const SIDES: usize = 12;
+
+/// Bodies a round frames together, and the mesh points past which it
+/// frames fewer: what it knows to be filled grows after each.
+const ROUND_CHUNK: (usize, usize) = (16, 4096);
+
+/// What that costs besides its bodies, in [`LANDING_WORK`]'s measure.
+const REACH_WORK: usize = 256;
+
+/// How far the box `lo`..`hi` reaches along `way`.
+fn support(way: &[f64; 3], lo: &[f64; 3], hi: &[f64; 3]) -> f64 {
+    (0..3)
+        .map(|k| (way[k] * lo[k]).max(way[k] * hi[k]))
+        .sum::<f64>()
+}
+
+/// The half spaces (a unit way, and how far along it) whose common part
+/// some points are known to fill, as the camera sees them: a box within
+/// all of them changes neither the hulls nor the box that set the view.
+struct Reach(Vec<([f64; 3], f64)>);
+
+impl Reach {
+    /// Of `points`, along `ways` ([`Round::ways`]).
+    fn of(points: &[[f64; 3]], ways: &[[f64; 3]; WAYS]) -> Reach {
+        let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let far = |way: &[f64; 3]| {
+            let at = |p: &&[f64; 3]| dot(p, way);
+            points
+                .iter()
+                .max_by(|a, b| at(a).total_cmp(&at(b)))
+                .expect("a body has points")
+        };
+        let ends: Vec<f64> = ways[16..].iter().map(|w| dot(far(w), w)).collect();
+        // Rounding along a shared face or edge isn't reach.
+        let slack = ends.iter().sum::<f64>().abs() * 1e-12;
+        let mut within: Vec<([f64; 3], f64)> = ways[16..].iter().copied().zip(ends).collect();
+        // In each plane, the outline of the points, its corners cut off
+        // where that loses least until few are left: still filled.
+        for plane in [0, 8] {
+            let axes = (ways[plane], ways[plane + 2]);
+            let seen: Vec<[f64; 2]> = points
+                .iter()
+                .map(|p| [dot(p, &axes.0), dot(p, &axes.1)])
+                .collect();
+            let mut corners: Vec<[f64; 2]> = view::hull2(&seen).iter().map(|i| seen[*i]).collect();
+            let area = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| {
+                (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            };
+            while corners.len() > SIDES {
+                let n = corners.len();
+                let lost =
+                    |i: usize| area(corners[(i + n - 1) % n], corners[i], corners[(i + 1) % n]);
+                let least = (0..n).min_by(|a, b| lost(*a).total_cmp(&lost(*b)));
+                corners.remove(least.expect("more than none"));
+            }
+            for i in 0..corners.len() {
+                let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let n = (d[0] * d[0] + d[1] * d[1]).sqrt();
+                if n <= slack {
+                    continue;
+                }
+                // Outwards, the corners going round anticlockwise.
+                let out = [d[1] / n, -d[0] / n];
+                let way = [0, 1, 2].map(|k| out[0] * axes.0[k] + out[1] * axes.1[k]);
+                within.push((way, out[0] * a[0] + out[1] * a[1]));
+            }
+        }
+        within.iter_mut().for_each(|w| w.1 += slack);
+        Reach(within)
     }
 
-    /// Takes the bodies drawn now, each its mesh and where it is: those
-    /// not framed yet are to do. How many are drawn.
-    fn drawn<'a>(
+    fn holds(&self, lo: &[f64; 3], hi: &[f64; 3]) -> bool {
+        self.0.iter().all(|(way, to)| support(way, lo, hi) <= *to)
+    }
+}
+
+impl Round {
+    fn new(from: &Camera) -> Round {
+        let (back, up) = (unit(sub(from.eye, from.target)), unit(from.up));
+        let right = unit(cross(up, back));
+        let up_ = cross(back, right);
+        let mut ways = [[0.0; 3]; WAYS];
+        for (plane, across) in [right, up_].into_iter().enumerate() {
+            // Anticlockwise from `across` to `back`.
+            let r = core::f64::consts::FRAC_1_SQRT_2;
+            let turns = [
+                [1.0, 0.0],
+                [r, r],
+                [0.0, 1.0],
+                [-r, r],
+                [-1.0, 0.0],
+                [-r, -r],
+                [0.0, -1.0],
+                [r, -r],
+            ];
+            for (i, t) in turns.into_iter().enumerate() {
+                ways[plane * 8 + i] = [0, 1, 2].map(|k| t[0] * across[k] + t[1] * back[k]);
+            }
+        }
+        for k in 0..3 {
+            ways[16 + 2 * k][k] = 1.0;
+            ways[17 + 2 * k][k] = -1.0;
+        }
+        Round {
+            back,
+            up,
+            next: 0,
+            ways,
+            furthest: [(f64::NEG_INFINITY, 0); WAYS],
+            reach: None,
+            chosen: Default::default(),
+            points: Vec::new(),
+            framed: 0,
+            used: Default::default(),
+        }
+    }
+
+    /// Goes on over the `n` bodies `body` gives until `work` is spent (one
+    /// body at least, unless it is none). Whether it has ended.
+    fn work<'a>(
         &mut self,
         framers: &mut Framers,
-        bodies: impl Iterator<Item = (&'a Arc<WireBody>, crate::core::model::Pose)>,
-    ) -> usize {
-        let bodies: Vec<_> = bodies
-            .map(|(mesh, pose)| (framer_key(mesh, &pose), mesh, pose))
-            .collect();
-        let drawn: std::collections::HashSet<PlacedKey> =
-            bodies.iter().map(|(k, _, p)| placed_key(k, p)).collect();
-        // A body framed before is gone or changed: from the beginning.
-        if !self.placed.is_subset(&drawn) {
-            self.placed.clear();
-            self.points.clear();
-        }
-        self.todo = bodies
-            .iter()
-            .filter(|(k, _, p)| !self.placed.contains(&placed_key(k, p)))
-            .map(|(k, mesh, pose)| (*k, Arc::clone(mesh), *pose))
-            .collect();
-        // Meshes no longer drawn go.
-        let used: std::collections::HashSet<&FramerKey> = bodies.iter().map(|(k, ..)| k).collect();
-        framers.by_mesh.retain(|k, _| used.contains(k));
-        bodies.len()
-    }
-
-    /// Frames bodies still to do, in order, until `work` is spent (at
-    /// least one of them, unless it is none).
-    fn work(&mut self, framers: &mut Framers, work: usize) {
-        let (back, up) = self.toward();
-        framers.face(back, up);
+        n: usize,
+        body: impl Fn(usize) -> Drawn<'a>,
+        work: usize,
+    ) -> bool {
+        framers.face(self.back, self.up);
         let mut spent = 0;
-        while spent < work && !self.todo.is_empty() {
-            let mut placed = Vec::new();
-            while spent < work
-                && placed.len() < FRAMING_CHUNK
-                && let Some((k, mesh, pose)) = self.todo.pop_front()
-            {
-                if self.placed.insert(placed_key(&k, &pose)) {
-                    framers.by_mesh.entry(k).or_insert_with(|| {
-                        let points = crate::core::pick::mesh_points(&mesh);
-                        spent += points.len();
-                        let few = frame_mesh(&points, &pose, back, up);
-                        (mesh, few)
-                    });
-                    placed.push((k, pose));
+        while self.reach.is_none() && spent < work {
+            if self.next < n {
+                let b = body(self.next);
+                for (way, far) in self.ways.iter().zip(&mut self.furthest) {
+                    let to = support(way, &b.lo, &b.hi);
+                    if to > far.0 {
+                        *far = (to, self.next);
+                    }
                 }
+                self.next += 1;
+                spent += 1;
+                continue;
+            }
+            self.next = 0;
+            let mut first: Vec<usize> = self.furthest.iter().map(|f| f.1).collect();
+            first.sort_unstable();
+            first.dedup();
+            if n > 0 {
+                spent += self.frame(framers, first.into_iter().map(&body));
+            }
+            // Bodies without a point draw nothing.
+            self.reach = Some(match self.points.is_empty() {
+                true => Reach(Vec::new()),
+                false => Reach::of(&self.points, &self.ways),
+            });
+        }
+        while let Some(reach) = &self.reach
+            && spent < work
+            && self.next < n
+        {
+            let b = body(self.next);
+            if !reach.holds(&b.lo, &b.hi) {
+                self.chosen.0.push(self.next);
+                self.chosen.1 += b.mesh.mesh.as_ref().map_or(0, |m| m.positions.len());
                 spent += PLACING_WORK;
             }
+            self.next += 1;
+            spent += 1;
+            let (many, points) = ROUND_CHUNK;
+            if self.chosen.0.len() >= many || self.chosen.1 >= points || self.next == n {
+                let chosen = std::mem::take(&mut self.chosen).0;
+                if !chosen.is_empty() {
+                    spent += self.frame(framers, chosen.into_iter().map(&body)) + REACH_WORK;
+                    self.reach = Some(Reach::of(&self.points, &self.ways));
+                }
+            }
+        }
+        let ended = self.reach.is_some() && self.next >= n;
+        if ended {
+            framers.by_mesh.retain(|k, _| self.used.contains(k));
+        }
+        ended
+    }
+
+    /// Frames `bodies`; the mesh points that took.
+    fn frame<'a>(
+        &mut self,
+        framers: &mut Framers,
+        bodies: impl Iterator<Item = Drawn<'a>>,
+    ) -> usize {
+        let mut read = 0;
+        let mut placed = Vec::new();
+        for b in bodies {
+            let k = framer_key(b.mesh, &b.pose);
+            framers.by_mesh.entry(k).or_insert_with(|| {
+                let points = crate::core::pick::mesh_points(b.mesh);
+                read += points.len();
+                let few = frame_mesh(&points, &b.pose, self.back, self.up);
+                (Arc::clone(b.mesh), few)
+            });
+            self.used.insert(k);
+            self.framed += 1;
+            placed.push((k, b.pose));
+        }
+        if !placed.is_empty() {
             let at: Vec<(&[[f64; 3]], crate::core::model::Pose)> = placed
                 .iter()
                 .map(|(k, pose)| (framers.by_mesh[k].1.as_slice(), *pose))
                 .collect();
-            self.points.extend(frame_placed(&at, back, up));
-            self.points = view::framing_points(&self.points, back, up);
+            for chunk in at.chunks(FRAMING_CHUNK) {
+                self.points.extend(frame_placed(chunk, self.back, self.up));
+            }
+            self.points = view::framing_points(&self.points, self.back, self.up);
         }
+        read
     }
-
-    /// Whether every body it took is framed.
-    fn done(&self) -> bool {
-        self.todo.is_empty()
-    }
-}
-
-/// A mesh, an occurrence's turn and where it is.
-type PlacedKey = (FramerKey, [u64; 3]);
-
-fn placed_key(k: &FramerKey, pose: &crate::core::model::Pose) -> PlacedKey {
-    (*k, pose.origin.map(f64::to_bits))
 }
 
 /// What one frame of a landing may do, in mesh points framed: about 1 ms
 /// of a core (#2465). The window's thread may wait a few ms more for its
 /// core while the daemon is meshing, so this is well under the 5 ms bar.
+/// Looking at one body's box counts as one.
 const LANDING_WORK: usize = 16_384;
-
-/// What listing one body drawn costs, in the same measure.
-const LISTING_WORK: usize = 4;
 
 /// What placing one body costs, in the same measure.
 const PLACING_WORK: usize = 28;
@@ -451,6 +616,14 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn unit(a: [f64; 3]) -> [f64; 3] {
     let n = (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
     a.map(|x| x / n)
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 /// Whether unit `a` and `b` point the same way, but for rounding.
@@ -1061,9 +1234,8 @@ impl View {
     }
 
     /// Frames more of the model as it loads, at most `work` of it (see
-    /// [`Landing`]), and moves the camera once the bodies it took are all
-    /// framed. Whether they are everything drawn: only then does the
-    /// session hear of the camera.
+    /// [`Landing`]), and moves the camera once everything drawn is framed.
+    /// Whether it is: only then does the session hear of the camera.
     fn land(&mut self, ws: &mut Workspace, work: usize) -> bool {
         self.picker(ws);
         let timed = crate::core::clock::enter("framing");
@@ -1072,31 +1244,33 @@ impl View {
             Some(l) if l.left == self.nav.camera => l,
             // Someone else's camera (one followed, and let go): it stays
             // until more is drawn, or what was drawn is all framed.
-            Some(was) => {
-                let mut l = Landing::new(&self.nav.camera);
-                l.picker = if was.done() { was.picker } else { 0 };
-                l
-            }
+            Some(was) => Landing {
+                picker: was.round.map_or(was.picker, |_| 0),
+                ..Landing::new(&self.nav.camera)
+            },
             None => Landing::new(&self.nav.camera),
         };
-        let (mut moves, mut left) = (!l.done(), work);
-        if l.done() && l.picker != picker.id() {
+        if l.picker != picker.id() {
             l.picker = picker.id();
-            let listed = l.drawn(&mut self.framers, picker.body_meshes());
-            left = left.saturating_sub(listed * LISTING_WORK);
-            moves = true;
+            l.cut += u32::from(l.round.is_some());
+            l.round = Some(Round::new(&l.from));
         }
-        l.work(&mut self.framers, left);
-        let whole = l.done() && l.picker == picker.id();
-        if moves && l.done() {
-            let mut points = l.points.clone();
-            self.add_drawn_points(ws, &mut points);
-            if !points.is_empty() {
-                self.nav.fit_from(&l.from, &points, self.aspect());
-                l.unshared |= l.left != self.nav.camera;
-                l.left = self.nav.camera.clone();
+        let work = work.saturating_mul(1 << l.cut.min(16));
+        if let Some(mut round) = l.round.take() {
+            if round.work(&mut self.framers, picker.len(), |i| picker.drawn(i), work) {
+                l.cut = 0;
+                let mut points = round.points;
+                self.add_drawn_points(ws, &mut points);
+                if !points.is_empty() {
+                    self.nav.fit_from(&l.from, &points, self.aspect());
+                    l.unshared |= l.left != self.nav.camera;
+                    l.left = self.nav.camera.clone();
+                }
+            } else {
+                l.round = Some(round);
             }
         }
+        let whole = l.round.is_none();
         drop(timed);
         if whole && std::mem::take(&mut l.unshared) {
             ws.share_camera(&self.nav.camera);
@@ -1118,7 +1292,7 @@ impl View {
     pub fn landing(&self) -> bool {
         !self.framed
             && self.landing.as_ref().is_some_and(|l| {
-                !l.done() || self.picker.as_ref().is_some_and(|p| p.id() != l.picker)
+                l.round.is_some() || self.picker.as_ref().is_some_and(|p| p.id() != l.picker)
             })
     }
 
@@ -4125,8 +4299,9 @@ mod tests {
         }
     }
 
-    /// 200 bodies of 12 random meshes, two of them turned off every axis.
-    fn landing_bodies(seed: u64) -> Vec<(Arc<WireBody>, Pose)> {
+    /// `n` bodies of 12 random meshes, a third turned off every axis, spread
+    /// over a slab.
+    fn landing_bodies(seed: u64, n: usize) -> Vec<(Arc<WireBody>, Pose)> {
         let mut r = seeded(seed);
         let meshes: Vec<Arc<WireBody>> = (0..12)
             .map(|_| {
@@ -4156,7 +4331,7 @@ mod tests {
             ([1.0, 1.0, 0.2], [0.0, 0.0, 1.0]),
             ([0.31, -0.62, 0.72], [0.9, 0.4, 0.1]),
         ];
-        (0..200)
+        (0..n)
             .map(|i| {
                 let (z, x) = turns[i % 3];
                 let at = [r() * 2.0, r() * 2.0, r() * 0.5];
@@ -4175,86 +4350,147 @@ mod tests {
         view::orbit(&c, c.target, 0.4, 0.2)
     }
 
-    #[test]
-    fn a_landing_ends_where_one_fit_of_everything_does() {
-        // However many bodies arrive at once, in whatever order, and
-        // however little a frame does (#2465).
-        let all = landing_bodies(5);
-        let from = landing_camera();
-        let every: Vec<[f64; 3]> = all
+    /// Each body with its box, as the picker holds it.
+    fn boxed(bodies: &[(Arc<WireBody>, Pose)]) -> Vec<Drawn<'_>> {
+        bodies
             .iter()
-            .flat_map(|(m, pose)| {
-                let points = crate::core::pick::mesh_points(m);
-                points.into_iter().map(|p| pose.apply(p))
+            .map(|(mesh, pose)| {
+                let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+                for p in crate::core::pick::mesh_points(mesh) {
+                    let p = pose.apply(p);
+                    lo = [0, 1, 2].map(|k| lo[k].min(p[k]));
+                    hi = [0, 1, 2].map(|k| hi[k].max(p[k]));
+                }
+                let pose = *pose;
+                Drawn { mesh, pose, lo, hi }
             })
-            .collect();
-        let want = view::refit_points(&from, &every, 1.6);
-        let mut r = seeded(9);
-        let mut first: Option<Camera> = None;
-        for (batch, work) in [
-            (200, usize::MAX),
-            (200, 1),
-            (1, 500),
-            (37, 700),
-            (60, 1),
-            (90, 3000),
-        ] {
-            // The order they arrive in; the model lists them in its own.
-            let mut order: Vec<usize> = (0..all.len()).collect();
-            for i in (1..order.len()).rev() {
-                order.swap(i, (r() * (i + 1) as f64) as usize);
-            }
-            let (mut l, mut framers) = (Landing::new(&from), Framers::default());
-            let (mut came, mut took, mut last) = (0, 0, None);
-            while took < all.len() || !l.done() {
-                came = (came + batch).min(all.len());
-                if l.done() {
-                    took = came;
-                    let mut here = order[..came].to_vec();
-                    here.sort_unstable();
-                    let here = here.iter().map(|i| (&all[*i].0, all[*i].1));
-                    l.drawn(&mut framers, here);
-                }
-                let before = l.todo.len();
-                l.work(&mut framers, work);
-                assert!(l.todo.len() < before || before == 0, "no body framed");
-                if l.done() {
-                    last = Some(view::refit_points(&l.from, &l.points, 1.6));
-                }
-            }
-            let last = last.unwrap();
-            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
-            assert!(
-                near(last.eye, want.eye) && near(last.target, want.target),
-                "{last:?} {want:?}"
+            .collect()
+    }
+
+    #[test]
+    fn a_landing_frames_as_every_point_does() {
+        // However little a frame does, from every side, and whether the
+        // bodies fill a slab, lie on one plane or stand in one line, where
+        // all of them reach the edge of what is seen (#2465).
+        let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
+        let slab = landing_bodies(5, 3000);
+        let mut plane = slab.clone();
+        plane.iter_mut().for_each(|(mesh, pose)| {
+            *mesh = Arc::clone(&slab[0].0);
+            *pose = Pose::of(
+                [pose.origin[0], pose.origin[1], 0.0],
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
             );
-            assert_eq!(last.projection, want.projection);
-            // The same to the last bit, whatever the order.
-            assert_eq!(*first.get_or_insert_with(|| last.clone()), last);
+        });
+        let mut line = plane.clone();
+        line.iter_mut().for_each(|(_, pose)| pose.origin[1] = 0.0);
+        for (name, all, most) in [
+            ("slab", &slab, 600),
+            ("plane", &plane, 600),
+            // Each one's box may reach past the rest: none can be left out.
+            ("line", &line, 3100),
+            ("few", &slab[..5].to_vec(), 10),
+            ("one", &slab[..1].to_vec(), 2),
+        ] {
+            let bodies = boxed(all);
+            let every: Vec<[f64; 3]> = all
+                .iter()
+                .flat_map(|(m, pose)| {
+                    let points = crate::core::pick::mesh_points(m);
+                    points.into_iter().map(|p| pose.apply(p))
+                })
+                .collect();
+            for (view, projection) in [
+                (StandardView::Iso, view::DEFAULT_PROJECTION),
+                (StandardView::Front, view::DEFAULT_PROJECTION),
+                (StandardView::Top, Projection::Orthographic { height: 1.0 }),
+            ] {
+                let square = view::frame([0.0; 3], [0.1; 3], view, projection);
+                for from in [
+                    view::orbit(&square, square.target, 0.4, 0.2),
+                    square.clone(),
+                ] {
+                    let want = view::refit_points(&from, &every, 1.6);
+                    let mut first: Option<Camera> = None;
+                    for work in [usize::MAX, 1, 700] {
+                        let (mut round, mut framers) = (Round::new(&from), Framers::default());
+                        let mut frames = 0;
+                        while !round.work(&mut framers, bodies.len(), |i| bodies[i], work) {
+                            frames += 1;
+                            assert!(frames < 40_000, "{name}: it never ends");
+                        }
+                        assert!(work == usize::MAX || all.len() < 10 || frames > 5);
+                        let got = view::refit_points(&from, &round.points, 1.6);
+                        assert!(
+                            near(got.eye, want.eye) && near(got.target, want.target),
+                            "{name}, {view:?}: {got:?} {want:?}"
+                        );
+                        // The same bit for bit, however it was shared out.
+                        assert_eq!(*first.get_or_insert_with(|| got.clone()), got);
+                        // Most of a large model is never framed.
+                        let framed = round.framed;
+                        assert!(framed <= most, "{name}, {view:?}: {framed} framed");
+                    }
+                }
+            }
         }
     }
 
     #[test]
-    fn a_landing_begins_again_when_a_body_it_framed_goes() {
-        let all = landing_bodies(6);
+    fn a_body_left_out_counts_once_the_outline_changes() {
+        // Bodies left out because others reached further are framed after
+        // all when those are gone, have moved in, or are seen from another
+        // side: every round begins again (#2465).
         let from = landing_camera();
-        let (mut l, mut framers) = (Landing::new(&from), Framers::default());
-        let bodies = |n: usize| all[..n].iter().map(|(m, pose)| (m, *pose));
-        l.drawn(&mut framers, bodies(200));
-        l.work(&mut framers, usize::MAX);
-        assert!(l.done() && !l.points.is_empty());
-        // The first body goes: what it alone reached must not stay framed.
-        let rest = || all[1..].iter().map(|(m, pose)| (m, *pose));
-        l.drawn(&mut framers, rest());
-        assert!(l.points.is_empty() && l.todo.len() == 199);
-        l.work(&mut framers, usize::MAX);
-        let (mut fresh, mut other) = (Landing::new(&from), Framers::default());
-        fresh.drawn(&mut other, rest());
-        fresh.work(&mut other, usize::MAX);
-        assert_eq!(
-            view::refit_points(&from, &l.points, 1.6),
-            view::refit_points(&from, &fresh.points, 1.6)
-        );
+        let mut framers = Framers::default();
+        let mut fit = |from: &Camera, all: &[(Arc<WireBody>, Pose)]| {
+            let bodies = boxed(all);
+            let mut round = Round::new(from);
+            while !round.work(&mut framers, bodies.len(), |i| bodies[i], 500) {}
+            let every: Vec<[f64; 3]> = all
+                .iter()
+                .flat_map(|(m, pose)| {
+                    let points = crate::core::pick::mesh_points(m);
+                    points.into_iter().map(|p| pose.apply(p))
+                })
+                .collect();
+            let (got, want) = (
+                view::refit_points(from, &round.points, 1.6),
+                view::refit_points(from, &every, 1.6),
+            );
+            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
+            assert!(
+                near(got.eye, want.eye) && near(got.target, want.target),
+                "{got:?} {want:?}"
+            );
+            got.eye
+        };
+        // Everything lies between the first two bodies, far out.
+        let mut all = landing_bodies(8, 2000);
+        all[0].1.origin = [-50.0, -50.0, -5.0];
+        all[1].1.origin = [50.0, 50.0, 5.0];
+        let whole = fit(&from, &all);
+        assert_ne!(fit(&from, &all[2..]), whole, "both gone");
+        let mut moved = all.clone();
+        moved[1].1.origin = [1.0, 1.0, 0.2];
+        assert_ne!(fit(&from, &moved), whole, "one moved in");
+        assert_ne!(fit(&view::orbit(&from, from.target, 1.5, 0.3), &all), whole);
+        let flat = Camera {
+            projection: Projection::Orthographic { height: 1.0 },
+            ..from.clone()
+        };
+        assert_ne!(fit(&flat, &all), whole);
+        assert_eq!(fit(&from, &all), whole, "and as it was");
+    }
+
+    #[test]
+    fn a_landing_over_nothing_ends() {
+        let from = landing_camera();
+        let (mut round, mut framers) = (Round::new(&from), Framers::default());
+        let none = |_: usize| -> Drawn<'static> { unreachable!() };
+        assert!(round.work(&mut framers, 0, none, 100));
+        assert!(round.points.is_empty());
     }
 
     #[test]

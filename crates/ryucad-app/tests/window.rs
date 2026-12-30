@@ -1033,7 +1033,7 @@ fn a_first_framing_over_many_frames_moves_once_and_is_shared_once_whole() {
             assert!(h.state().opened().view.landing());
             assert_eq!(heard(), before, "a camera part of the way was shared");
         }
-        assert!(steps < 100, "it never ended");
+        assert!(steps < 200, "it never ended");
     }
     assert!(steps > 10, "{steps} frames");
     assert_eq!(moves, 1, "it moved part of the way");
@@ -1051,6 +1051,94 @@ fn a_first_framing_over_many_frames_moves_once_and_is_shared_once_whole() {
         assert!(t.elapsed() < Duration::from_secs(20), "never shared");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// #2465: the outermost body hidden or deleted part of the way through a
+/// first framing: it ends at the view of what is left, bodies looked at
+/// and left out before included.
+#[test]
+fn a_first_framing_begins_again_when_the_outermost_body_goes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    for (how, args) in [
+        ("hidden", &["hide", "p/b39"][..]),
+        ("deleted", &["feature", "delete", "p", "b38"][..]),
+    ] {
+        let mut h = mid_landing(&p);
+        // Into the second pass, past what the first settled.
+        for _ in 0..45 {
+            h.step();
+        }
+        assert!(h.state().opened().view.landing(), "{how}: framed too soon");
+        let before = h.state().opened().ws.model.generation;
+        p.ok(args);
+        frames(&mut h, |a| {
+            let o = a.opened();
+            o.ws.model.generation != before && o.ws.idle() && !o.view.landing()
+        });
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{how}: {c:?}");
+    }
+}
+
+/// #2465: a load of 1,000 bodies whose framing never keeps up with what
+/// arrives ends, however it went, at the view of every point of them all.
+#[test]
+fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
+    use ryucad::bench::scale::{Spec, write};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::named("framed-load");
+    let spec = Spec {
+        races: false,
+        ..Spec::parts(100)
+    };
+    let stage = tempfile::tempdir().unwrap();
+    write(stage.path(), &spec, &[]);
+    common::copy_project(stage.path(), &p.root);
+    for work in [20, 16_384] {
+        let mut h = window(&p);
+        h.state_mut().opened_mut().view.landing_work = work;
+        let from = h.state().opened().view.nav.camera.clone();
+        let t = Instant::now();
+        loop {
+            h.step();
+            let o = h.state().opened();
+            let root = o.ws.part("root").map_or(0, |r| r.solids.len());
+            if root >= 1000 && o.ws.model.meshes.len() >= root && o.ws.idle() && !o.view.landing() {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(c != from, "never framed");
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
+    }
+}
+
+/// #2496: a camera someone else set part of the way there (one followed,
+/// and let go) is where the framing begins again.
+#[test]
+fn a_first_framing_goes_on_from_a_camera_let_go() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let nav = &mut h.state_mut().opened_mut().view.nav;
+    let let_go = ryucad::view::orbit(&nav.camera, nav.camera.target, 0.7, 0.3);
+    nav.camera = let_go.clone();
+    let want = whole_fit(&h, &let_go);
+    frames(&mut h, |a| !a.opened().view.landing());
+    let c = h.state().opened().view.nav.camera.clone();
+    assert!(same_camera(&c, &want), "{c:?} {want:?}");
 }
 
 /// #2465: a hand on the camera ends the first framing, and what keeps or
