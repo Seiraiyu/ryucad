@@ -464,6 +464,7 @@ impl MeshTrees {
         if let Some((_, t)) = kept.get(&key) {
             return t.clone();
         }
+        TREES.with(|n| n.set(n.get() + 1));
         let t = mesh_of(mesh).and_then(MeshTree::new).map(Arc::new);
         kept.insert(key, (Arc::clone(mesh), t.clone()));
         t
@@ -488,6 +489,7 @@ impl MeshTrees {
         if missing.is_empty() {
             return;
         }
+        TREES.with(|n| n.set(n.get() + missing.len() as u64));
         let built: Vec<(Arc<WireBody>, Option<Arc<MeshTree>>)> = missing
             .into_par_iter()
             .map(|m| {
@@ -526,6 +528,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// [`Picker::pick_with`]s run on this thread.
     static PICKS: Cell<u64> = const { Cell::new(0) };
+    /// Meshes this thread asked [`MeshTrees`] to build trees for (#2466).
+    static TREES: Cell<u64> = const { Cell::new(0) };
     /// Triangles tested by `face_along` on this thread (#1514's count).
     static TRIANGLE_TESTS: Cell<u64> = const { Cell::new(0) };
 }
@@ -535,6 +539,12 @@ thread_local! {
 /// nothing).
 pub fn picks() -> u64 {
     PICKS.with(Cell::get)
+}
+
+/// How many meshes' trees this thread has built, or waited for: a frame
+/// of an orbit builds the arriving meshes' alone (#2466).
+pub fn trees_built() -> u64 {
+    TREES.with(Cell::get)
 }
 
 /// How many triangles rays have been tested against on this thread.
