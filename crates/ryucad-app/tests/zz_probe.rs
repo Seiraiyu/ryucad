@@ -10,7 +10,7 @@ fn watch(ws: &mut Workspace, name: &str) {
     let (mut had, mut quiet) = (usize::MAX, 0);
     while quiet < 20 {
         assert!(
-            t.elapsed() < Duration::from_secs(480),
+            t.elapsed() < Duration::from_secs(1500),
             "{name}: {}",
             ws.waiting_on()
         );
@@ -60,7 +60,7 @@ fn slow_4_two_windows() {
 fn slow(slow: usize, two: bool) {
     let p = Project::new();
     p.ok(&["part", "create", "p"]);
-    let res = 0.3f64;
+    let res = 0.15f64;
     let tree: serde_json::Value = serde_json::from_str(include_str!("zz_tree.json")).unwrap();
     for k in 0..slow {
         p.ok(&[
