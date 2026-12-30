@@ -1852,6 +1852,12 @@ pub enum Code {
     /// ryuplm check finding (a warning): an item's own line names an item
     /// its representation places too; remove the line.
     BomLineTwice,
+    /// ryuplm finding: a file an item's representation is read from can't
+    /// be read (`details.path`, with its `format` and the newest one read,
+    /// `supported`, when that is why). An error when what it places is
+    /// missing from the BOM; a warning when the part it is of is a line
+    /// all the same (`child`) (#2550).
+    BomUnread,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
     /// ryuplm check finding (a warning): an item counted in anything but
@@ -2972,6 +2978,7 @@ impl Code {
         Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
+        Code::BomUnread,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
@@ -3596,6 +3603,7 @@ mod tests {
             (Code::AmlComponentMissing, "aml_component_missing"),
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
+            (Code::BomUnread, "bom_unread"),
             (Code::BomCycle, "bom_cycle"),
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),

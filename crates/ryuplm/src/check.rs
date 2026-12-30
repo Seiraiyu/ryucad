@@ -22,7 +22,8 @@ pub fn elsewhere(within: &[String]) -> Vec<PathBuf> {
 }
 
 /// What tells one fault from another across revisions: its code, the item
-/// it names (else its file), and where in it.
+/// it names (else its file), and where in it (for `bom_unread`, the file
+/// that can't be read).
 type Key = (String, String, String);
 
 /// The faults a base revision raised, by [`key`].
@@ -36,10 +37,16 @@ fn key(f: &crate::fault::Fault) -> Key {
     } else {
         s("path")
     };
+    // Two files an item's BOM can't read are two faults (#2550).
+    let within = if f.error.code == Code::BomUnread {
+        s("path")
+    } else {
+        s("pointer")
+    };
     (
         json!(f.error.code).as_str().unwrap_or("").to_owned(),
         at,
-        s("pointer"),
+        within,
     )
 }
 
