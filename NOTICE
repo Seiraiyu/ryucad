@@ -32,7 +32,8 @@ Third-party material kept under its own licence:
   4.0 with the KiCad library exception) into test files:
   crates/ryueda/tests/support/buck_parts.rs and
   crates/ryueda/tests/support/rp2040_parts.rs, each footprint naming its
-  library and file. No KiCad file is committed.
+  library and file, and the first of them again in
+  scripts/ryueda-gifs/buck.jsonl. No KiCad file is committed.
 - Code adapted from other projects says so where it appears, with its
   licence and copyright (for example egui_tiles, MIT OR Apache-2.0, in
   crates/ryucad-app/src/ui/shell.rs).
