@@ -24,7 +24,7 @@ pub fn history(ui: &mut egui::Ui, ws: &mut Workspace) {
         return;
     }
     if h["repository"] == false {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
             crate::ui::icon::Icon::CLOCK_COUNTER_CLOCKWISE,
             "Not a Git repository",

@@ -996,7 +996,7 @@ pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
         .as_ref()
         .is_some_and(|f| ws.model.choice_is_hidden(&f.part));
     let Some(form) = ws.forms.form.as_mut().filter(|_| !hidden) else {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
             crate::ui::icon::Icon::SLIDERS_HORIZONTAL,
             "Choose a feature in the tree to see and edit it",
