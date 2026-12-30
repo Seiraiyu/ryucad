@@ -15979,6 +15979,7 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
     assert_eq!(c["single"]["model"], "coated-microstrip", "{c}");
     assert_eq!(c["single"]["impedance_mohm"], 65_889, "{c}");
     assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    assert_eq!(c["references"], json!(["in1"]), "{c}");
     assert_eq!(c["inputs"]["mask"]["thickness_nm"], 25_400, "{c}");
     let c = p.ok(&[
         "board",

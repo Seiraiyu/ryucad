@@ -2527,6 +2527,9 @@ pub struct Rules {
     /// Each copper layer's line, from the stackup: only when some net is
     /// controlled.
     pub lines: Vec<Result<ryu_board::impedance::Geometry, super::stackup::NoData>>,
+    /// The copper layers each line is referenced to, above and below
+    /// (`stackup::references`), beside `lines`.
+    pub refs: Vec<[Option<usize>; 2]>,
     /// Each controlled net's solve on each layer.
     pub solved: BTreeMap<(String, usize), Solved>,
     /// Each placed part's designator and footprint, by occurrence (the
@@ -2681,6 +2684,7 @@ impl Rules {
             target_of: BTreeMap::new(),
             copper: 2,
             lines: Vec::new(),
+            refs: Vec::new(),
             solved: BTreeMap::new(),
             rooms: Default::default(),
             facts: Default::default(),
@@ -2705,6 +2709,7 @@ impl Rules {
     /// on a board without targets, only its copper count.
     pub fn with_stackup(mut self, s: &super::stackup::Stackup) -> Rules {
         self.lines.clear();
+        self.refs.clear();
         self.solved.clear();
         let valid = super::stackup::judge(s).is_empty();
         self.copper = if valid { s.copper() } else { 2 };
@@ -2713,6 +2718,9 @@ impl Rules {
         }
         self.lines = (0..s.copper())
             .map(|l| super::stackup::line(s, l, self.preset.solder_mask))
+            .collect();
+        self.refs = (0..s.copper())
+            .map(|l| super::stackup::references(s, l))
             .collect();
         let nets: Vec<(String, i64)> = self
             .target_of
@@ -4707,7 +4715,7 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
     let rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
     let cats = part_categories(p, &file.design, &n);
     Ok(Rules::new(preset, rules, &n)
-        .with_stackup(&super::stackup::of(&p.presets, file))
+        .with_stackup(&super::stackup::on(&p.presets, b, file))
         .with_parts(&occs, &cats))
 }
 

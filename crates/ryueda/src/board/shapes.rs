@@ -615,7 +615,7 @@ impl PadInfo {
 }
 
 /// The outline region (cutouts as holes) and its boundary.
-fn outline_of_file(b: &Board) -> (Shape, Shape) {
+pub(crate) fn outline_of_file(b: &Board) -> (Shape, Shape) {
     let Ok(outer) = super::outline::contour(&b.outline) else {
         return (Shape::default(), Shape::default());
     };

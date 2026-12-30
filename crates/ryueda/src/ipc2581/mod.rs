@@ -112,6 +112,27 @@ pub fn load(path: &Path, job: &Job) -> Result<(ryu_ipc2581::parse::Doc, String, 
     Ok((doc, source, stem))
 }
 
+/// A plane layer that carries tracks is mixed, not a plane alone (#2393).
+fn mixed_planes(b: &mut Board) {
+    use crate::board::stackup::{Role, StackLayer};
+    let Some(s) = &mut b.stackup else {
+        return;
+    };
+    let n = s.copper();
+    let tracked: BTreeSet<usize> = (b.tracks.values())
+        .filter_map(|(_, t)| t.layer.index(n))
+        .collect();
+    let roles = s.layers.iter_mut().filter_map(|l| match l {
+        StackLayer::Copper { role, .. } => Some(role),
+        StackLayer::Dielectric { .. } => None,
+    });
+    for (l, role) in roles.enumerate() {
+        if *role == Role::Plane && tracked.contains(&l) {
+            *role = Role::Mixed;
+        }
+    }
+}
+
 /// The board of a parsed file whose placed components (`placed`) have
 /// taken the occurrences `occ` (one each, in `placed`'s order; `None` for
 /// one that took none): placements, copper on the nets those
@@ -184,6 +205,7 @@ pub fn build_board(
     copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
     crate::import::model::offer_blind_vias(&mut b, source, notes);
     copper::shapes(doc, layers, &refs, &mut b, source, notes);
+    mixed_planes(&mut b);
     // IPC-4761's filled and capped vias (ryueda 23.C, #1709, plan 1561
     // Decision 5): a board that caps any via is made with filled vias in
     // pads.

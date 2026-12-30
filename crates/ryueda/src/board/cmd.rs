@@ -550,6 +550,7 @@ pub(crate) fn template(
         mask_colour: now.mask_colour,
         silk_colour: now.silk_colour,
         thickness_tolerance_ppm: now.thickness_tolerance_ppm,
+        drawn: Vec::new(),
         ..t
     };
     chosen

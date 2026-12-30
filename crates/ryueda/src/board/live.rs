@@ -521,7 +521,19 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
         // classes, pairs and impedance targets): a term it gains is hashed
         // here with it.
         if let Ok(n) = crate::netlist::flattened(p, &f.design) {
-            h.update(format!("{:?}", super::rules::NetTerms::of(&n)).as_bytes());
+            let terms = super::rules::NetTerms::of(&n);
+            h.update(format!("{terms:?}").as_bytes());
+            // What each layer's line is referenced to, which the tracks and
+            // pours on the layers decide (#2393): the rules hold lines and
+            // solves only where some net has a target.
+            if !terms.target_of.is_empty() {
+                let s = super::stackup::on(&p.presets, b, f);
+                if super::stackup::judge(&s).is_empty() {
+                    for l in 0..s.copper() {
+                        h.update(format!("{:?}", super::stackup::references(&s, l)).as_bytes());
+                    }
+                }
+            }
         }
         // What `Rules::with_parts` reads (ryueda 16.A's part and footprint
         // terms).
@@ -2091,6 +2103,94 @@ pub(crate) mod tests {
                 .any(|f| f.code == crate::error::Code::DrcTrackWidth)
         );
         assert_eq!(said(live.check()), said(&fresh));
+    }
+
+    /// #2393: a controlled track's reference is the nearest plane, and what
+    /// makes a layer one (its pours, its tracks) is the board's own copper:
+    /// an edit that changes it moves the reference, warm as fresh.
+    #[test]
+    fn a_reference_follows_what_the_layers_carry_as_a_rebuild() {
+        use crate::board::file::CopperLayer;
+        use crate::board::pour::{Islands, Pour};
+        let project = || {
+            crate::netlist::tests::project(&[(
+                "rails/gnd.json",
+                serde_json::json!({"format": 1, "kind": "ryueda.rail", "name": "GND",
+                                   "impedance": "50 Ohm"}),
+            )])
+        };
+        let (_d, p) = project();
+        let design = crate::netlist::one_design(&p, None).unwrap();
+        let nets: std::collections::BTreeSet<String> = crate::board::occ::occurrences(&p, &design)
+            .unwrap()
+            .1
+            .iter()
+            .flat_map(|o| o.nets.values().cloned())
+            .collect();
+        let gnd = nets.iter().find(|n| n.contains("gnd")).unwrap();
+        let other = nets.iter().find(|n| !n.contains("gnd")).unwrap();
+        // GND on top; whole pours of it on `poured`, a track of another net
+        // on each of `traced`.
+        let board = |poured: &[u8], traced: &[u8]| {
+            let track = |net: &str, layer: &str, y: i64| {
+                format!(
+                    r#"{{"format":1,"kind":"ryueda.track","layer":"{layer}","net":"{net}","points":[[5000000,{y}],[15000000,{y}]],"width_nm":300000}}"#
+                )
+            };
+            let mut files = vec![(
+                "boards/b/tracks/t.json".to_owned(),
+                track(gnd, "top", 30_000_000),
+            )];
+            for l in poured {
+                let mut pour = Pour::whole(gnd, CopperLayer::Inner(*l));
+                pour.islands = Islands::Keep;
+                files.push((
+                    format!("boards/b/pours/p{l}.json"),
+                    crate::doc::to_string(&pour, crate::board::file::POUR_KIND, 1),
+                ));
+            }
+            for l in traced {
+                files.push((
+                    format!("boards/b/tracks/in{l}.json"),
+                    track(other, &format!("in{l}"), 40_000_000),
+                ));
+            }
+            let (dir, p) = project();
+            let (dir, mut p, id) = crate::board::shapes::tests::placed_in(dir, p, 4, &files);
+            let b = p.boards.get_mut(&id).unwrap();
+            b.board.item.as_mut().unwrap().stackup = Some(crate::board::preset::jlc_4l_stackup());
+            (dir, p, id)
+        };
+        let voids = |c: &drc::BoardCheck| -> Vec<String> {
+            (c.findings.iter())
+                .filter(|f| f.code == crate::error::Code::DrcReferenceVoid)
+                .map(|f| f.details["reference"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let height = |c: &drc::BoardCheck| match c.rules.lines[0] {
+            Ok(ryu_board::impedance::Geometry::Microstrip { h, .. }) => h,
+            ref x => panic!("{x:?}"),
+        };
+        // jlc-4l's: 0.2104 mm to in1; past it, its 15.2 um and the core.
+        let (near, past) = (210_400.0, 210_400.0 + 15_200.0 + 1_065_000.0);
+        let (_d, p, id) = board(&[1, 2], &[]);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        for (what, poured, traced, refs, h, void) in [
+            ("two planes", &[1u8, 2][..], &[][..], 1, near, &[][..]),
+            ("in1 carries tracks", &[2], &[1], 2, past, &[]),
+            ("in1 poured round them", &[1, 2], &[1], 1, near, &[]),
+            ("in1 has nothing yet", &[2], &[], 1, near, &["in1"]),
+            ("no plane drawn", &[], &[1], 2, past, &["in2"]),
+        ] {
+            let (_d, p, _) = board(poured, traced);
+            live.update(&p, &p.boards[&id]).unwrap();
+            let fresh = drc::check(&p, &p.boards[&id]).unwrap();
+            assert_eq!(fresh.rules.refs[0], [None, Some(refs)], "{what}");
+            assert_eq!(height(&fresh), h, "{what}");
+            assert_eq!(voids(&fresh), void, "{what}");
+            assert_eq!(live.check().rules.refs, fresh.rules.refs, "{what}");
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+        }
     }
 
     /// ryueda #2323: how wide a hole a via cuts in a layer is by every pour
