@@ -274,6 +274,8 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
     switch
 }
 
+pub static OFF_2419: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The model's state, when nothing else holds the status line's left:
 /// what agents are doing, the parts and features, what failed.
 fn model_state(ui: &mut egui::Ui, ws: &Workspace) {
@@ -304,6 +306,12 @@ fn model_state(ui: &mut egui::Ui, ws: &Workspace) {
         ui.colored_label(ui.visuals().error_fg_color, format!("{failed} failed"));
     }
     // Solids drawn with holes where faces wouldn't mesh (#2419).
+    if OFF_2419.load(std::sync::atomic::Ordering::Relaxed) {
+        if !ws.idle() {
+            ui.spinner();
+        }
+        return;
+    }
     let missing = m.missing_faces();
     if let Some(text) = crate::core::tree::missing_status(&missing) {
         let r = ui.colored_label(ui.visuals().warn_fg_color, text);

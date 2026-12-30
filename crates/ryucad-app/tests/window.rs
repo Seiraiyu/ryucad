@@ -227,6 +227,36 @@ fn tile_builds(h: &Harness<'static, App>) -> (u64, u64, u64) {
 }
 
 #[test]
+fn zz_step_times() {
+    let _one = one_at_a_time();
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    show_tab(&mut h, "activity");
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && !a.opened().ws.doctor_pending()
+    });
+    h.run_steps(20);
+    let mut times = [Vec::new(), Vec::new()];
+    for i in 0..600 {
+        let off = i / 5 % 2 == 1;
+        ryucad_app::ui::panels::OFF_2419.store(off, std::sync::atomic::Ordering::Relaxed);
+        let t = Instant::now();
+        h.run_steps(1);
+        times[usize::from(off)].push(t.elapsed().as_secs_f64() * 1e3);
+    }
+    for (name, t) in ["with", "without"].iter().zip(&mut times) {
+        t.sort_by(f64::total_cmp);
+        println!(
+            "STEPS {name}: median {:.2} ms, p90 {:.2}, mean {:.2}",
+            t[t.len() / 2],
+            t[t.len() * 9 / 10],
+            t.iter().sum::<f64>() / t.len() as f64
+        );
+    }
+}
+
+#[test]
 fn an_idle_repaint_builds_no_tile_again() {
     // #1503, #1504: a repaint with nothing changed builds neither the
     // tree's rows, nor what it shows, nor the activity feed; a change
