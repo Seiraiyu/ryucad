@@ -9,6 +9,7 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::edit::{Changed, Field, Form};
 use ryucad_app::core::workspace::Workspace;
 use serde_json::Value;
@@ -431,4 +432,108 @@ fn a_property_is_saved_after_a_dependency_is_added() {
         p.ok(&["props", "show", "p"])["properties"][0]["value"],
         "101"
     );
+}
+
+/// Two bolts in assembly `frame`, its BOM shown, and `5` being typed as
+/// the bolt's item number.
+fn item_typed(p: &Project) -> (Workspace, String) {
+    let mut ws = open(p);
+    ws.load_bom();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && !ws.pdm.bom.tree.is_empty()));
+    let line = ws.pdm.bom.tree[0].clone();
+    ws.pdm.bom.edit(&line);
+    ws.pdm.bom.editing.as_mut().unwrap().text = "5".into();
+    (ws, line.part)
+}
+
+#[test]
+fn an_item_number_is_set_after_a_dependency_is_added() {
+    let p = common::two_bolts();
+    let (mut ws, part) = item_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_item();
+    settled(&mut ws);
+    assert_eq!(ws.pdm.bom.changed, None);
+    assert!(ws.pdm.bom.editing.is_none() && !ws.pdm.bom.saving);
+    let bom = p.ok(&["bom", "frame"]);
+    let lines = bom["tree"]["children"].as_array().unwrap();
+    let line = lines.iter().find(|l| l["part"] == part.as_str()).unwrap();
+    assert_eq!(line["item"], 5, "{bom}");
+}
+
+#[test]
+fn an_item_number_someone_changed_is_said_and_stays_typed() {
+    let p = common::two_bolts();
+    let (mut ws, part) = item_typed(&p);
+    ws.deaf = true;
+    p.ok(&["bom", "renumber", "frame", &format!("{part}=3")]);
+    ws.save_item();
+    settled(&mut ws);
+    let said = ws.pdm.bom.changed.as_deref().expect("said");
+    assert!(said.contains("is now 3 (you typed 5)"), "{said}");
+    assert_eq!(ws.pdm.bom.editing.as_ref().unwrap().text, "5");
+    assert!(!ws.pdm.bom.saving);
+}
+
+/// `p`'s drawing `d` shown, its dimension's form open with a tolerance of
+/// 0.2 mm typed over 0.1 mm.
+fn tolerance_typed(p: &Project) -> Workspace {
+    let mut ws = open(p);
+    ws.open_drawing("p", "d");
+    ws.show_drawings(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.drawings.sheet.is_some()));
+    ws.drawings.choose(Some(Pick::Annotation("d1".into())));
+    ws.drawings.form.as_mut().unwrap().value.text = "0.2 mm".into();
+    ws
+}
+
+fn dimension(p: &Project) -> Value {
+    let file = std::fs::read_to_string(p.root.join("parts/p/drawings/d.json")).unwrap();
+    serde_json::from_str::<Value>(&file).unwrap()["annotations"]["d1"].clone()
+}
+
+#[test]
+fn a_drawings_dimension_is_written_after_a_dependency_is_added() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_drawing_dimension();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.2 mm");
+    assert_eq!(ws.drawings.note, None);
+}
+
+#[test]
+fn a_drawings_dimension_someone_changed_is_said_and_stays_typed() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    ws.deaf = true;
+    let ops = r#"[{"op": "set", "id": "d1", "fields": {"tolerance": {"symmetric": "0.3 mm"}}}]"#;
+    p.ok(&["drawing", "edit", "p", "d", "--ops", ops]);
+    ws.save_drawing_dimension();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.3 mm");
+    let note = ws.drawings.note.as_deref().expect("said");
+    assert!(note.contains("is now 0.3 mm (you typed 0.2 mm)"), "{note}");
+    assert_eq!(ws.drawings.form.as_ref().unwrap().value.text, "0.2 mm");
+}
+
+#[test]
+fn a_mate_is_added_after_a_dependency_is() {
+    let (p, top, foot) = common::plate_and_bolt();
+    let mut ws = open(&p);
+    let middles = |ws: &Workspace| ws.idle() && ws.model.middles("frame").len() == 2;
+    assert!(ws.wait_until(WAIT, middles));
+    ws.open_mate("frame", Some("pin"));
+    ws.mate_pick(&foot).unwrap();
+    ws.mate_pick(&top).unwrap();
+    ws.assembly.mating.as_mut().unwrap().flip = true;
+    ws.preview_mate();
+    let addable = |ws: &Workspace| ws.assembly.mating.as_ref().is_some_and(|d| d.addable());
+    assert!(ws.wait_until(WAIT, addable));
+    let _lib = dependency_added(&p, &mut ws);
+    ws.add_mate();
+    settled(&mut ws);
+    let features = p.ok(&["feature", "list", "frame"]).to_string();
+    assert!(features.contains("\"mate\""), "{features}");
 }

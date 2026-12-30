@@ -96,8 +96,10 @@ pub(super) enum Then {
     SaveDimension,
     SaveEquation(Written),
     SaveForm,
+    SaveItem,
     SaveParams,
     SaveProps,
+    WriteDrawing(Value),
     /// `show_explode(Some(id), Some(1.0), false)`: a saved explode shown
     /// whole.
     ShowExplode(String),
@@ -228,8 +230,10 @@ impl Workspace {
             Then::SaveDimension => self.save_dimension(),
             Then::SaveEquation(what) => self.save_equation_again(&what),
             Then::SaveForm => self.save_form(),
+            Then::SaveItem => self.save_item(),
             Then::SaveParams => self.save_params(),
             Then::SaveProps => self.save_props(),
+            Then::WriteDrawing(ops) => self.write_drawing(ops),
             Then::ShowExplode(id) => self.show_explode(Some(&id), Some(1.0), false),
             Then::SyncExplode => self.sync_explode(),
             Then::SyncMoved => self.sync_moved(),
