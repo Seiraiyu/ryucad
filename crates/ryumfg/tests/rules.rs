@@ -70,6 +70,7 @@ fn run_with(rule: &str, holes: &[Hole], limits: &[Entry]) -> Outcome {
         holes: holes.to_vec(),
         unsure: Vec::new(),
         passed: Vec::new(),
+        recesses: 0,
     };
     let rule = rules("cnc").iter().find(|r| r.name == rule).unwrap();
     (rule.run)(&part, limits)
@@ -205,6 +206,7 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
         holes: Vec::new(),
         unsure: vec![u(true), u(false)],
         passed: Vec::new(),
+        recesses: 0,
     };
     let said: Vec<usize> = rules("cnc")
         .iter()
@@ -222,6 +224,18 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
         o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 1,
         "{o:?}"
     );
+    // Every rule counts the pockets that aren't drilled holes.
+    let dots = Holes {
+        recesses: 3,
+        ..Holes::default()
+    };
+    for r in rules("cnc") {
+        let o = (r.run)(&dots, &limits(r.name));
+        assert!(
+            o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 3,
+            "{o:?}"
+        );
+    }
     // Nor is a rule without a limit clear.
     let o = run_with("hole_depth", &[hole(5.0, 1.0)], &[]);
     assert_eq!(o.verdict(), Verdict::CannotSay);

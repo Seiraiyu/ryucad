@@ -170,10 +170,15 @@ fn each(
         reason: u.reason.clone(),
         ..blank(rule, &u.features, &u.members, u.at)
     }));
+    let recess = "a shallow round pocket with a flat floor isn't a drilled hole";
+    let skipped = match part.recesses {
+        0 => Vec::new(),
+        n => vec![(recess, n)],
+    };
     Outcome {
         raws,
         judged,
-        skipped: Vec::new(),
+        skipped,
     }
 }
 

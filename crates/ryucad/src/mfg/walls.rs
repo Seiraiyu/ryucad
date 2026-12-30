@@ -15,6 +15,12 @@ pub const SAME: f64 = 1e-7;
 /// The most two such walls' unit axes may differ.
 const ALONG: f64 = 1e-9;
 
+/// How near one circle a free-form wall must keep for more than half a
+/// turn to be a hole's with something else on the same face (a keyway),
+/// over its radius. Half a turn of a letter's side isn't within ten times
+/// a font's own error of a circle, unless its bowls are drawn as circles.
+const ROUND: f64 = 2e-3;
+
 /// The same for a wall that isn't a plain cylinder, whose axis may be
 /// fitted: over its radius, and between unit axes.
 const LOOSE: f64 = 1e-2;
@@ -29,6 +35,8 @@ pub struct Wall {
     /// A cylinder's; else a taper's or a free-form surface's, which no
     /// rule measures.
     pub plain: bool,
+    /// Places on it, for a fitted one.
+    pub seen: Vec<Seen>,
 }
 
 impl Wall {
@@ -51,6 +59,16 @@ impl Wall {
         match self.plain && o.plain {
             true => self.coaxial(o),
             false => self.lines_up(o, LOOSE, LOOSE * self.radius.max(o.radius)),
+        }
+    }
+
+    /// Whether two that touch are one wall: free-form ones are each fitted
+    /// apart, so the halves of a dot that isn't quite round differ more.
+    pub fn joins(&self, o: &Wall) -> bool {
+        match (self.plain, o.plain) {
+            (true, true) => self.coaxial(o),
+            (false, false) => self.lines_up(o, LOOSE, 0.1 * self.radius.max(o.radius)),
+            _ => false,
         }
     }
 
@@ -79,14 +97,30 @@ fn across(u: Vector3) -> [Vector3; 2] {
     [x.get(), u.cross(x.get())]
 }
 
+/// A place on a wall, seen from its axis: which way, how far off, and its
+/// outward normal.
+#[derive(Clone, Copy)]
+pub struct Seen {
+    pub way: Vector3,
+    pub off: f64,
+    pub normal: Vector3,
+}
+
+/// A round wall's axis, a point of it and the radius there.
+pub struct Round {
+    pub origin: Point3,
+    pub axis: UnitVector3,
+    pub radius: f64,
+    pub plain: bool,
+    pub seen: Vec<Seen>,
+}
+
 /// What a face is to the hole rules.
 pub enum Kind {
     /// Flat, or a stud's side.
     Outward,
     Passed(Passed),
-    /// An axis, a point of it and the radius there, and whether it is a
-    /// plain cylinder.
-    Wall(Point3, UnitVector3, f64, bool),
+    Wall(Round),
     /// Its shape has to be sampled: [`fitted`].
     Free,
 }
@@ -110,14 +144,21 @@ pub fn kind(surface: &Surface, sense: Sense) -> Kind {
 
 fn axis_of(surface: &Surface, radius: f64, plain: bool) -> Kind {
     let f = surface.frame().expect("a cylinder or a cone has one");
-    Kind::Wall(f.origin(), f.z(), radius, plain)
+    Kind::Wall(Round {
+        origin: f.origin(),
+        axis: f.z(),
+        radius,
+        plain,
+        seen: Vec::new(),
+    })
 }
 
 /// A free-form face from points on it and its outward normals there.
 pub enum Fitted {
     Is(Kind),
-    /// Straight, and it goes more than half way round, but not on a circle.
-    Odd,
+    /// Straight, and more than half a turn of it lies on this circle, but
+    /// not all of it.
+    Partly(Round),
 }
 
 /// What a free-form face is. A straight wall's normals all make one angle
@@ -158,6 +199,7 @@ pub fn fitted(all: &[(Point3, Vector3)]) -> Fitted {
     }
     let det = a * c - b * b;
     let at = [(c * e - b * f) / det, (a * f - b * e) / det];
+    // How far each point is from it, and by how much its normal misses it.
     let seen: Vec<(f64, f64)> = flat
         .iter()
         .map(|[px, py, mx, my]| {
@@ -165,21 +207,47 @@ pub fn fitted(all: &[(Point3, Vector3)]) -> Fitted {
             (dx * mx + dy * my, (dx * my - dy * mx).abs())
         })
         .collect();
-    if at.iter().all(|v| v.is_finite()) && seen.iter().all(|(t, off)| *off <= 0.05 * t.abs()) {
+    let radius = seen.iter().map(|(t, _)| t).sum::<f64>() / seen.len() as f64;
+    let up = s
+        .iter()
+        .map(|(p, _)| (*p - Point3::ORIGIN).dot(axis))
+        .sum::<f64>()
+        * k;
+    let round = |at: [f64; 2], radius: f64, points: &[&[f64; 4]]| {
+        let seen = points.iter().filter_map(|[px, py, mx, my]| {
+            let d = x * (px - at[0]) + y * (py - at[1]);
+            Some(Seen {
+                way: d.normalize()?.get(),
+                off: d.length(),
+                normal: x * *mx + y * *my,
+            })
+        });
+        Round {
+            origin: Point3::ORIGIN + x * at[0] + y * at[1] + axis * up,
+            axis: axis.normalize().expect("a unit vector"),
+            radius,
+            plain: false,
+            seen: seen.collect(),
+        }
+    };
+    let level = lean.abs() > 1e-3
+        || seen
+            .iter()
+            .all(|(t, _)| (t - radius).abs() <= 0.02 * radius.abs());
+    if at.iter().all(|v| v.is_finite())
+        && level
+        && seen.iter().all(|(t, off)| *off <= 0.05 * t.abs())
+    {
         if seen.iter().all(|(t, _)| *t < 0.0) {
             return Fitted::Is(Kind::Outward);
         }
         if seen.iter().all(|(t, _)| *t > 0.0) {
-            let up = s
-                .iter()
-                .map(|(p, _)| (*p - Point3::ORIGIN).dot(axis))
-                .sum::<f64>()
-                * k;
-            let radius = seen.iter().map(|(t, _)| t).sum::<f64>() / seen.len() as f64;
-            let origin = Point3::ORIGIN + x * at[0] + y * at[1] + axis * up;
-            let axis = axis.normalize().expect("a unit vector");
-            return Fitted::Is(Kind::Wall(origin, axis, radius, false));
+            let all: Vec<&[f64; 4]> = flat.iter().collect();
+            return Fitted::Is(Kind::Wall(round(at, radius, &all)));
         }
+    }
+    if let Some((at, radius, on)) = circle(&flat) {
+        return Fitted::Partly(round(at, radius, &on));
     }
     let turns: Vec<[f64; 2]> = flat
         .iter()
@@ -188,19 +256,56 @@ pub fn fitted(all: &[(Point3, Vector3)]) -> Fitted {
             [t, t]
         })
         .collect();
-    // Two places that look at each other across the air between them.
-    let facing = flat.iter().enumerate().any(|(i, [px, py, mx, my])| {
-        flat[..i].iter().any(|[qx, qy, nx, ny]| {
-            let (dx, dy) = (qx - px, qy - py);
-            mx * nx + my * ny < -0.5 && dx * mx + dy * my > 0.0 && dx * nx + dy * ny < 0.0
-        })
-    });
-    match (past_half(&turns, 0.1), facing) {
-        (true, true) => Fitted::Odd,
-        // A boss that isn't round.
-        (true, false) => Fitted::Is(Kind::Outward),
-        (false, _) => passed(Passed::HalfTurn),
+    passed(match past_half(&turns, 0.1) {
+        true => Passed::NotRound,
+        false => Passed::HalfTurn,
+    })
+}
+
+/// A circle's centre and radius, and the points on it with their normals.
+type Circle<'a> = ([f64; 2], f64, Vec<&'a [f64; 4]>);
+
+/// The circle more than half a turn of `flat` (points and their normals)
+/// lies on from inside, within [`ROUND`], with the points that do. Each
+/// pair of normals that cross gives one to try.
+fn circle(flat: &[[f64; 4]]) -> Option<Circle<'_>> {
+    let few: Vec<&[f64; 4]> = flat
+        .iter()
+        .step_by(flat.len().div_ceil(60).max(1))
+        .collect();
+    let mut best: (usize, [f64; 2], f64) = (0, [0.0; 2], 0.0);
+    let on = |[px, py, mx, my]: &[f64; 4], at: [f64; 2], r: f64| {
+        let (dx, dy) = (at[0] - px, at[1] - py);
+        let d = (dx * dx + dy * dy).sqrt();
+        (d - r).abs() <= ROUND * r && dx * mx + dy * my >= 0.995 * d
+    };
+    for (i, [ax, ay, mx, my]) in few.iter().enumerate() {
+        for [bx, by, nx, ny] in &few[..i] {
+            let det = mx * ny - my * nx;
+            if det.abs() < 0.3 {
+                continue;
+            }
+            let (dx, dy) = (bx - ax, by - ay);
+            let (t, u) = ((dx * ny - dy * nx) / det, (dx * my - dy * mx) / det);
+            if t <= 0.0 || (t - u).abs() > 2.0 * ROUND * t {
+                continue;
+            }
+            let at = [ax + mx * t, ay + my * t];
+            // Which tens of degrees of it the wall covers.
+            let mut turn = [false; 36];
+            for p in flat.iter().filter(|p| on(p, at, t)) {
+                let a = ryukei::math::atan2(p[3], p[2]) + PI;
+                turn[(a * 18.0 / PI) as usize % 36] = true;
+            }
+            let n = turn.iter().filter(|b| **b).count();
+            if n > best.0 {
+                best = (n, at, t);
+            }
+        }
     }
+    // Half a turn can touch nineteen of them.
+    let (n, at, r) = best;
+    (n > 19).then(|| (at, r, flat.iter().filter(|p| on(p, at, r)).collect()))
 }
 
 /// The direction `s`'s normals vary least along: their covariance's
@@ -309,11 +414,10 @@ mod tests {
     fn free_form_walls_are_known_by_their_normals() {
         for turn in [0.4, 2.0, TAU] {
             for taper in [0.0, 0.05] {
-                let Fitted::Is(Kind::Wall(at, axis, r, false)) =
-                    fitted(&wall(turn, taper, 1.0, -1.0))
-                else {
+                let Fitted::Is(Kind::Wall(w)) = fitted(&wall(turn, taper, 1.0, -1.0)) else {
                     panic!("{turn} {taper} isn't a wall")
                 };
+                let (at, axis, r) = (w.origin, w.axis, w.radius);
                 let u = Vector3::new(1.0, 2.0, 3.0).normalize().unwrap().get();
                 assert!(axis.get().cross(u).length() < 1e-6, "{turn} {taper}");
                 let d = at - Point3::new(0.1, 0.0, 0.2);
@@ -323,12 +427,27 @@ mod tests {
                 assert!(matches!(stud, Fitted::Is(Kind::Outward)));
             }
         }
-        // An oval opening, and an oval boss.
-        assert!(matches!(fitted(&wall(TAU, 0.0, 2.0, -1.0)), Fitted::Odd));
+        // An oval opening.
         assert!(matches!(
-            fitted(&wall(TAU, 0.0, 2.0, 1.0)),
-            Fitted::Is(Kind::Outward)
+            fitted(&wall(TAU, 0.0, 2.0, -1.0)),
+            Fitted::Is(Kind::Passed(Passed::NotRound))
         ));
+        // A round one with a keyway's far side on the same face.
+        let mut keyed = wall(5.5, 0.0, 1.0, -1.0);
+        let [x, y] = across(Vector3::new(1.0, 2.0, 3.0).normalize().unwrap().get());
+        let (sin, cos) = ryukei::math::sin_cos((5.5 + TAU) / 2.0);
+        let out = x * cos + y * sin;
+        for i in -5..=5 {
+            let across = (x * -sin + y * cos) * (f64::from(i) * 1e-4);
+            keyed.push((
+                Point3::new(0.1, 0.0, 0.2) + out * 0.004 + across,
+                out * -1.0,
+            ));
+        }
+        let Fitted::Partly(w) = fitted(&keyed) else {
+            panic!("a keyed bore isn't partly round")
+        };
+        assert!((w.radius - 0.003).abs() < 1e-5, "{}", w.radius);
         // A wide taper is a point's.
         assert!(matches!(
             fitted(&wall(TAU, 1.0, 1.0, -1.0)),

@@ -418,10 +418,16 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
         (some, n) => format!("{n} holes of {}", some.join(", ")),
     };
     if f.verdict == Verdict::CannotSay {
-        let of = if whose.is_empty() {
-            String::new()
-        } else {
-            format!(" ({whose})")
+        // Which faces, so it can be seen what they are: a letter's, say.
+        let faces = match f.members.as_slice() {
+            [] => String::new(),
+            [a] => format!(", {a}"),
+            [a, b] => format!(", {a} and {b}"),
+            [a, b, more @ ..] => format!(", {a}, {b} and {} more", more.len()),
+        };
+        let of = match whose.is_empty() {
+            true => String::new(),
+            false => format!(" ({whose}{faces})"),
         };
         return format!("{} can't be judged{of}: {}", f.rule, f.reason);
     }

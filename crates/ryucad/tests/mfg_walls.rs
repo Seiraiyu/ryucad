@@ -84,7 +84,7 @@ fn hollow(body: &Body) -> BTreeSet<FaceId> {
 /// Whether the wall `face`, a cylinder, looks at itself across the air at
 /// some height: places on it that don't fit in half a turn, with nothing
 /// between them and the axis.
-fn opposed(body: &Body, face: FaceId) -> bool {
+fn opposed(body: &Body, face: FaceId, probes: u32) -> bool {
     let f = body.face(face).unwrap();
     let Some(Surface::Cylinder(k)) = body.surface(f.surface) else {
         return false;
@@ -113,7 +113,9 @@ fn opposed(body: &Body, face: FaceId) -> bool {
             .map(|i| {
                 let (sin, cos) = math::sin_cos(0.01 + i as f64 * std::f64::consts::TAU / N as f64);
                 let d = x * cos + y * sin;
-                inside(h, d, r * 1.002) && ![0.998, 0.6, 0.2].iter().any(|k| inside(h, d, r * k))
+                inside(h, d, r * 1.002)
+                    && !(0..probes)
+                        .any(|k| inside(h, d, r * (0.998 - f64::from(k) / f64::from(probes))))
             })
             .collect();
         // The longest run of directions with no wall.
@@ -172,7 +174,8 @@ fn explained(s: &mut Session, part: &str) -> Holes {
             .collect();
         let missed: Vec<&String> = corners
             .par_iter()
-            .filter(|(f, _)| opposed(&b.body, *f))
+            // Few probes first, then as many as see a thin ring.
+            .filter(|(f, _)| opposed(&b.body, *f, 3) && opposed(&b.body, *f, 60))
             .map(|(_, n)| n)
             .collect();
         assert!(missed.is_empty(), "passed over as corners: {missed:?}");
@@ -309,6 +312,232 @@ fn curved_slots_about_a_centre_arent_a_hole() {
     let curved = h.passed.iter().filter(|p| p.1 == Passed::Curved).count();
     assert_eq!(curved, 2, "{h:?}");
     assert_eq!(check(&mut s, "p")["verdict"], "clear");
+}
+
+/// The same with a ring of material between the slots and a bore, down to
+/// 0.4 mm thick: proven from where a line crosses it, wherever it lies.
+#[test]
+fn a_thin_ring_between_slots_and_a_bore_is_seen() {
+    for (ring, bore) in [
+        (13.0, 12.0),
+        (12.0, 11.0),
+        (10.0, 9.2),
+        (14.4, 14.0),
+        (6.0, 5.0),
+        (4.0, 3.5),
+    ] {
+        let (_dir, mut s) = project();
+        cube(&mut s);
+        let round = |r: f64| json!({"radius": r, "height": 40});
+        cut(&mut s, "slots", "cylinder", round(15.0), [20.0, 20.0, 0.0]);
+        for (kind, name, params, at) in [
+            (
+                "box",
+                "bar",
+                json!({"x": 36, "y": 2, "z": 40}),
+                [2.0, 19.0, 0.0],
+            ),
+            ("cylinder", "ring", round(ring), [20.0, 20.0, 0.0]),
+        ] {
+            add(
+                &mut s,
+                json!({"type": kind, "id": name, "operation": "join", "targets": ["b"],
+                "params": params, "placement": {"origin": at}}),
+            );
+        }
+        cut(&mut s, "bore", "cylinder", round(bore), [20.0, 20.0, 0.0]);
+        let h = explained(&mut s, "p");
+        assert_eq!(
+            (h.holes.len(), h.unsure.len()),
+            (1, 0),
+            "{ring} {bore}: {h:?}"
+        );
+        assert_eq!(check(&mut s, "p")["verdict"], "clear");
+    }
+}
+
+/// Every digit, the letters whose sides go furthest round, and round dots,
+/// cut into a plate and raised on it, in the default font and one of the
+/// project's: they are let go by their shape, through STEP too, and a slit
+/// bore as shallow as they are, beside them, is not.
+fn lettered(font: Option<&str>, raised: bool) {
+    let (dir, mut s) = project();
+    let build = |s: &mut Session, mut f: Value| {
+        f["part"] = json!("p");
+        must(s, "feature.add", f);
+    };
+    build(
+        &mut s,
+        json!({"type": "box", "id": "b", "params": {"x": 200, "y": 40, "z": 5}}),
+    );
+    build(
+        &mut s,
+        json!({"type": "sketch", "id": "s", "placement": {"origin": [0, 0, 5]}}),
+    );
+    let mut text = json!({"op": "add", "type": "text", "id": "t1", "height": "5 mm",
+        "text": LETTERS, "at": [10, 35], "valign": "top"});
+    if let Some(font) = font {
+        std::fs::create_dir_all(dir.path().join("fonts")).unwrap();
+        std::fs::copy(font, dir.path().join("fonts/f.ttf")).unwrap();
+        s.refresh().unwrap();
+        text["font"] = json!("fonts/f.ttf");
+    }
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "s", "ops": [text, {"op": "add", "type": "fix", "a": "p1"}]}),
+    );
+    let (operation, reverse) = if raised {
+        ("join", false)
+    } else {
+        ("cut", true)
+    };
+    build(
+        &mut s,
+        json!({"type": "extrude", "id": "e", "sketch": "s", "operation": operation,
+        "targets": ["b"], "reverse": reverse, "extent": {"type": "blind", "length": "0.5 mm"}}),
+    );
+    let file = dir.path().join("p.step");
+    let back = |s: &mut Session, name: &str| {
+        must(s, "export", json!({"part": "p", "out": file}));
+        must(
+            s,
+            "import",
+            json!({"path": file, "part": name, "solid": true}),
+        );
+    };
+    back(&mut s, "back");
+    for part in ["p", "back"] {
+        let h = explained(&mut s, part);
+        assert_eq!(
+            (h.holes.len(), h.unsure.len()),
+            (0, 0),
+            "{part}: {:?}",
+            h.unsure
+        );
+        assert!(h.passed.iter().any(|p| p.1 == Passed::NotRound), "{h:?}");
+        let v = check(&mut s, part);
+        assert_eq!(v["verdict"], "clear");
+        // The round dots aren't lost: each rule has one line with them all.
+        assert!(font.is_some() || raised || h.recesses > 0, "{h:?}");
+        for r in v["rules"].as_array().unwrap() {
+            let lines = r["not_judged"].as_array().map_or(0, Vec::len);
+            assert_eq!(lines, usize::from(h.recesses > 0), "{r}");
+        }
+        assert_eq!(not_judged(&v), h.recesses as u64);
+    }
+    // As shallow as the text, and slit through both sides.
+    cut(
+        &mut s,
+        "bore",
+        "cylinder",
+        json!({"radius": 2, "height": 1}),
+        [185.0, 20.0, 4.5],
+    );
+    cut(
+        &mut s,
+        "slit",
+        "box",
+        json!({"x": 12, "y": 0.5, "z": 1}),
+        [179.0, 19.75, 4.5],
+    );
+    back(&mut s, "again");
+    for part in ["p", "again"] {
+        let h = explained(&mut s, part);
+        assert_eq!((h.holes.len(), h.unsure.len()), (0, 1), "{part}: {h:?}");
+        assert_eq!(h.unsure[0].members.len(), 2, "{h:?}");
+        let v = check(&mut s, part);
+        assert_eq!(v["verdict"], "cannot_say");
+        // It names the faces.
+        for f in v["findings"].as_array().unwrap() {
+            let said = f["message"].as_str().unwrap();
+            let all = h.unsure[0]
+                .members
+                .iter()
+                .all(|m| said.contains(m.as_str()));
+            assert!(all, "{said}");
+        }
+    }
+}
+
+/// In a debug build, one of each shape.
+const LETTERS: &str = match cfg!(debug_assertions) {
+    true => "S/N 069\nCe@:;",
+    false => "S/N 0123456789\nCGJOQSU&@%.:;?!\nabcdeghjmnopqsu",
+};
+
+const MONO: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../ryu-app/fonts/JetBrainsMono-Regular.ttf"
+);
+
+#[test]
+fn engraved_text_isnt_a_hole() {
+    lettered(None, false);
+}
+
+#[test]
+fn raised_text_isnt_a_hole() {
+    lettered(None, true);
+}
+
+#[test]
+fn engraved_text_in_another_font_isnt_a_hole() {
+    lettered(Some(MONO), false);
+}
+
+#[test]
+fn raised_text_in_another_font_isnt_a_hole() {
+    lettered(Some(MONO), true);
+}
+
+/// A shallow spline-walled bore slit through both sides is no recess: it
+/// isn't whole. Whole, with a flat floor, it is.
+#[test]
+fn a_shallow_spline_bore_is_a_recess_only_when_whole() {
+    for slit in [false, true] {
+        let (_dir, mut s) = project();
+        let path = occt("data/occt/nurbs_cylinder.stp");
+        must(
+            &mut s,
+            "import",
+            json!({"path": path, "part": "q", "solid": true}),
+        );
+        let tool = s
+            .project()
+            .part(&id("q"))
+            .unwrap()
+            .features
+            .keys()
+            .next()
+            .unwrap()
+            .to_string();
+        let mut build = |mut f: Value| {
+            f["part"] = json!("q");
+            must(&mut s, "feature.add", f);
+        };
+        // Its top is just above the tool's foot.
+        build(
+            json!({"type": "box", "id": "plate", "params": {"x": 60, "y": 60, "z": 30},
+            "placement": {"origin": [-30, -30, -29]}}),
+        );
+        build(
+            json!({"type": "boolean", "id": "cut", "op": "subtract", "target": "plate", "tools": [tool]}),
+        );
+        if slit {
+            build(
+                json!({"type": "box", "id": "slit", "operation": "cut", "targets": ["plate"],
+                "params": {"x": 60, "y": 0.5, "z": 1}, "placement": {"origin": [-30, -0.25, 0]}}),
+            );
+        }
+        let h = explained(&mut s, "q");
+        let recess = h.passed.iter().any(|p| p.1 == Passed::Recess);
+        assert_eq!(
+            (h.unsure.len(), recess),
+            (usize::from(slit), !slit),
+            "{h:?}"
+        );
+    }
 }
 
 fn occt(name: &str) -> PathBuf {

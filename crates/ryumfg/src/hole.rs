@@ -78,8 +78,16 @@ pub enum Passed {
     /// It and the walls on its axis fit in half a turn: a rounded corner,
     /// or a slot's end.
     HalfTurn,
-    /// There is material between it and its axis: a curved slot's side.
+    /// There is material between most of it and its axis: a curved slot's
+    /// side, or the outer side of an engraved letter's bowl.
     Curved,
+    /// No circle holds more than half a turn of it, as one would a drilled
+    /// wall: a letter's side, or an oval pocket's.
+    NotRound,
+    /// A free-form round pocket, whole, with a flat floor and shallower
+    /// than it is wide: an engraved dot, or the inside of a raised `o`. A
+    /// drill leaves a point, and a bore cut open isn't whole.
+    Recess,
 }
 
 /// A part's holes.
@@ -90,4 +98,7 @@ pub struct Holes {
     /// The inward curved walls that aren't holes', each with the rule that
     /// says so.
     pub passed: Vec<(String, Passed)>,
+    /// How many pockets were let go as [`Passed::Recess`]. They are round,
+    /// so every rule says it didn't judge them.
+    pub recesses: usize,
 }
