@@ -206,3 +206,78 @@ fn a_netless_via_touching_two_nets_stays_out() {
     assert_eq!(gnd_via(&m), (0, vec![]));
     assert_eq!(m.boards.values().next().unwrap().vias.len(), 2);
 }
+
+/// allegro-small.xml with two inner layers and, when `blind`, a SIG via
+/// from TOP to IS1: its preset then offers blind vias, said once; without
+/// it the preset is the base one's (#2394).
+#[test]
+fn a_board_with_blind_vias_has_a_preset_that_offers_them() {
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/ipc2581");
+    let text = std::fs::read_to_string(data.join("allegro-small.xml")).unwrap();
+    let once = |text: String, at: &str, with: &str| {
+        assert_eq!(text.matches(at).count(), 1, "{at}");
+        text.replace(at, &format!("{with}{at}"))
+    };
+    let layer = |n: &str, f: &str| {
+        format!(r#"<Layer name="{n}" layerFunction="{f}" side="INTERNAL" polarity="POSITIVE"/>"#)
+    };
+    let text = once(
+        text,
+        r#"<Layer name="BOTTOM""#,
+        &[
+            layer("IS1", "SIGNAL"),
+            layer("D4", "DIELCORE"),
+            layer("IS2", "SIGNAL"),
+            layer("D6", "DIELCORE"),
+        ]
+        .concat(),
+    );
+    let text = once(
+        text,
+        r#"<Layer name="SS_TOP""#,
+        r#"<Layer name="DRILL_T1" layerFunction="DRILL" side="ALL" polarity="POSITIVE"><Span fromLayer="TOP" toLayer="IS1"/></Layer>"#,
+    );
+    let stack = [("IS1", "0.0014", "CU"), ("D4", "0.01", "FR4"), ("IS2", "0.0014", "CU"), ("D6", "0.01", "FR4")]
+        .iter()
+        .enumerate()
+        .map(|(k, (n, t, m))| format!(r#"<StackupLayer layerOrGroupRef="{n}" thickness="{t}" tolPlus="0.0" tolMinus="0.0" sequence="{}"><SpecRef id="SPEC_{m}"/></StackupLayer>"#, k + 3))
+        .collect::<String>();
+    let bottom = r#"<StackupLayer layerOrGroupRef="BOTTOM""#;
+    let text = once(text, bottom, &stack).replace(
+        r#"tolMinus="0.0" sequence="3"><SpecRef id="SPEC_CU"/></StackupLayer>
+        </StackupGroup>"#,
+        r#"tolMinus="0.0" sequence="7"><SpecRef id="SPEC_CU"/></StackupLayer>
+        </StackupGroup>"#,
+    );
+    let pad = |l: &str| {
+        format!(
+            r#"<LayerFeature layerRef="{l}"><Set net="SIG" padUsage="VIA"><Pad padstackDefRef="VIA"><Location x="0.3" y="0.3"/><StandardPrimitiveRef id="CIRCLE_V"/></Pad></Set></LayerFeature>"#
+        )
+    };
+    let via = format!(
+        r#"{}{}<LayerFeature layerRef="DRILL_T1"><Set net="SIG"><Hole name="B1" diameter="0.008" platingStatus="VIA" plusTol="0.0" minusTol="0.0" x="0.3" y="0.3"/></Set></LayerFeature>"#,
+        pad("TOP"),
+        pad("IS1")
+    );
+    for blind in [true, false] {
+        let text = if blind {
+            once(text.clone(), r#"<LayerFeature layerRef="DRILL_1-2">"#, &via)
+        } else {
+            text.clone()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("blind.xml");
+        std::fs::write(&file, text).unwrap();
+        let (m, _) = ryueda::ipc2581::read(&file, &Job::default()).unwrap();
+        let b = m.boards.values().next().unwrap();
+        assert_eq!(b.vias.len(), 3 + usize::from(blind));
+        assert_eq!(b.preset.blind_vias, blind);
+        let said: Vec<Value> = m
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == ryueda::error::Code::ImportBlindVias)
+            .map(|n| n.0.error.details["count"].clone())
+            .collect();
+        assert_eq!(said, vec![json!(1); usize::from(blind)]);
+    }
+}
